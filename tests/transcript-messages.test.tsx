@@ -160,6 +160,24 @@ describe('work in flight', () => {
   const heads = (container: HTMLElement) => [...container.querySelectorAll('.work-head')].map((head) => `${head.querySelector('.work-label')!.textContent} ${head.getAttribute('aria-expanded')}`);
   const set = (items: TranscriptItem[]) => act(() => useStore.setState({ transcripts: { [SID]: items } }));
 
+  it('keeps the question and its answer on screen when work resumes and folds away', () => {
+    const question: Extract<TranscriptItem, { kind: 'approval' }> = {
+      id: 'ap1', kind: 'approval', ts: 3,
+      request: {
+        id: 'ap1', sessionId: SID, harness: 'pi', kind: 'question', title: 'Deployment', createdAt: 3,
+        questions: [{ id: 'env', question: 'Which environment?' }],
+        options: [{ id: 'submit', kind: 'allow', label: 'Answer' }]
+      }
+    };
+    const { c1, c2 } = steps();
+    const { container, getByRole } = show([user, c1, question], 'running');
+    expect(getByRole('group', { name: 'Which environment?' })).toBeTruthy();
+
+    set([user, c1, { ...question, decision: { optionId: 'submit', answers: { env: 'staging' } } }, c2, say('a1', ANSWER), turn]);
+    expect(getByRole('group', { name: 'Which environment?' }).textContent).toContain('staging');
+    expect(heads(container)).toEqual(['Worked false', 'Worked false']);
+  });
+
   it('keeps the running stretch open and folds it once the next message starts', () => {
     const first = step('c1', 'git status --short', { status: 'running' });
     const { container } = show([user, say('a1', M1), first], 'running');
