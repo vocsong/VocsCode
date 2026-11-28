@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { sanitizePersistedContextUsage } from '../shared/compaction';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
 import { appendLine, ensureDir, exists, readJson, readJsonl, rmrf, writeJson, writeText } from './util/fs';
@@ -61,6 +62,7 @@ export class SessionStore {
     if (dropped) this.log('warn', `${this.indexFile}: dropped ${dropped} malformed session entr${dropped === 1 ? 'y' : 'ies'}`);
     // Any session that was running when the app closed is now idle.
     let reset = 0;
+    let sanitizedContext = 0;
     for (const s of this.sessions) {
       if (s.status === 'running' || s.status === 'awaiting' || s.status === 'starting') {
         s.status = 'idle';
@@ -70,8 +72,10 @@ export class SessionStore {
       delete s.ongoing;
       // A previous process's tier observation is never evidence for a resumed request.
       if (s.fastModeStatus || s.config?.fastMode === true) s.fastModeStatus = { state: s.config?.fastMode === true ? 'requested' : 'off' };
+      if (sanitizePersistedContextUsage(s.config?.harness, s.usage)) sanitizedContext++;
     }
-    this.log('info', `loaded ${this.sessions.length} session(s)${reset ? `; ${reset} were still running at the last shutdown and are now idle` : ''}`);
+    if (sanitizedContext) await this.flushIndex();
+    this.log('info', `loaded ${this.sessions.length} session(s)${reset ? `; ${reset} were still running at the last shutdown and are now idle` : ''}${sanitizedContext ? `; cleared inflated context count on ${sanitizedContext} claude session(s)` : ''}`);
     return this.sessions;
   }
 

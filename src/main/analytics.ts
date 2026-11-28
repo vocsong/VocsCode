@@ -17,6 +17,7 @@ import type {
   UsageTotals
 } from '../shared/types';
 import { modelKeyLabel, UNKNOWN_MODEL_KEY } from '../shared/model-names';
+import { sanitizePersistedContextUsage } from '../shared/compaction';
 import { addCounters, addFileUsage, addSlice, addToolUsage, COUNTER_FIELDS, emptyCounters, emptyDimensions, emptyFileUsage, emptyToolUsage, emptySlice, harnessModelKey } from '../shared/usage-rollup';
 import { addSpeed, addTotals, dayKey, emptySpeed, summarize, type UsageSummary } from '../shared/analytics/usage-summary';
 import { buildAnalyticsSnapshot, SNAPSHOT_RANGES, type AnalyticsSnapshot, type AnalyticsSnapshotMeta, type SnapshotReports } from '../shared/analytics/snapshot';
@@ -251,6 +252,11 @@ export class AnalyticsStore {
       if (day.by !== undefined && (typeof day.by !== 'object' || day.by === null)) delete day.by;
       if (day.by) for (const dim of ['harness', 'model', 'harnessModel', 'project', 'tool', 'modelTool', 'harnessModelTool', 'file'] as const) if (typeof day.by[dim] !== 'object' || day.by[dim] === null) day.by[dim] = {};
       if (day.by?.harnessTool !== undefined && (typeof day.by.harnessTool !== 'object' || day.by.harnessTool === null)) delete day.by.harnessTool;
+    }
+    for (const rec of Object.values(this.data.sessions)) {
+      if (sanitizePersistedContextUsage(rec.harness, rec.usage)) {
+        sanitizePersistedContextUsage(rec.harness, this.data.recorded[rec.id]);
+      }
     }
     // One-time repair before anything reads the numbers: version-1 stores were written entirely by
     // builds that double-counted Codex's cached input, so every codex record on disk needs it.

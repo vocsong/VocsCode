@@ -92,8 +92,8 @@ export class TurnUsageTracker {
       this.pendingAdditions[field] = 0;
       if (first) epoch.add(field);
     }
-    if (typeof usage.contextTokens === 'number' && Number.isFinite(usage.contextTokens)) this.totals.contextTokens = usage.contextTokens;
-    if (typeof usage.contextWindow === 'number' && Number.isFinite(usage.contextWindow)) this.totals.contextWindow = usage.contextWindow;
+    if (typeof usage.contextTokens === 'number' && Number.isFinite(usage.contextTokens) && usage.contextTokens >= 0) this.totals.contextTokens = usage.contextTokens;
+    if (typeof usage.contextWindow === 'number' && Number.isFinite(usage.contextWindow) && usage.contextWindow > 0) this.totals.contextWindow = usage.contextWindow;
   }
 
   /** Ends an active turn, optionally incrementing completed turns, and returns its usage delta. */
