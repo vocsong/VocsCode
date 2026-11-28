@@ -329,17 +329,31 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     await park(win);
     await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(52);
 
-    const marker = (id: string) => win.locator(`[data-session-id="${id}"] .session-pin`).evaluate((el) => {
-      const { clipPath, borderRadius } = getComputedStyle(el, '::before');
-      return { clipPath, borderRadius };
-    });
-    expect((await marker(FIRST)).clipPath, 'pinned session marker points up').toBe('polygon(50% 0%, 100% 100%, 0% 100%)');
-    expect(await marker(SECOND), 'unpinned session marker stays round').toEqual({ clipPath: 'none', borderRadius: '50%' });
+    const marker = (id: string, pseudo: '::before' | '::after') => win.locator(`[data-session-id="${id}"] .session-pin`).evaluate((el, part) => {
+      const { clipPath, borderRadius, boxShadow, backgroundColor } = getComputedStyle(el, part);
+      return { clipPath, borderRadius, boxShadow, backgroundColor };
+    }, pseudo);
+    expect((await marker(FIRST, '::before')).clipPath, 'pinned session marker points up')
+      .toBe('polygon(50% 0%, 100% 100%, 0% 100%)');
+    expect(await marker(SECOND, '::before'), 'unpinned session marker stays round')
+      .toMatchObject({ clipPath: 'none', borderRadius: '50%' });
+
+    expect(await activeRow(win)).toBe(SECOND);
+    const roundHalo = await marker(SECOND, '::after');
+    expect(roundHalo, 'selected unpinned session halo stays round').toMatchObject({ clipPath: 'none', borderRadius: '50%' });
+    expect(roundHalo.boxShadow, 'selected unpinned session keeps its halo shadow').not.toBe('none');
 
     // The triangle is clickable even while the rail is closed.
     await clickDot(win, FIRST);
     await expect.poll(() => activeRow(win)).toBe(FIRST);
     expect(await draft(win)).toBe(DRAFT);
+    await park(win);
+    await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(52);
+    const triangleHalo = await marker(FIRST, '::after');
+    expect(triangleHalo.clipPath, 'selected pinned session has a hollow triangle').toMatch(/^polygon\(evenodd, 50% 0%, 100% 100%, 0% 100%,/);
+    expect(triangleHalo, 'the corners are not rounded or surrounded by a shadow').toMatchObject({ borderRadius: '0px', boxShadow: 'none' });
+    expect(triangleHalo.backgroundColor, 'selected pinned session has a visible outline color').not.toBe('rgba(0, 0, 0, 0)');
+    await shot(win, 'zen-pinned-selection');
 
     // The one-button menu → View → Standard interface.
     await win.getByRole('button', { name: 'Menu', exact: true }).click();

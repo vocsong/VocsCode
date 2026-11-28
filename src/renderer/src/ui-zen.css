@@ -331,6 +331,7 @@
   box-shadow: none;
 }
 :root[data-ui='zen'] .session-pin {
+  position: relative;
   display: grid;
   place-content: center;
   align-self: center;
@@ -364,6 +365,21 @@
   border-radius: 0;
   clip-path: polygon(50% 0%, 100% 100%, 0% 100%);
 }
+/* Lift the outline around the point, but keep its scale and pulse centered on the marker. */
+:root[data-ui='zen'] .session-row.active[data-pinned] .session-pin::after {
+  position: absolute;
+  grid-area: auto;
+  inset: -4px 0 0;
+  margin: auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 0;
+  transform-origin: 50% calc(50% + 2px);
+  background: var(--zen-marker-halo-color);
+  box-shadow: none;
+  clip-path: polygon(evenodd, 50% 0%, 100% 100%, 0% 100%, 50% 0%, 50% 18%, 87% 92%, 13% 92%, 50% 18%);
+  pointer-events: none;
+}
 :root[data-ui='zen'] .session-row:hover .session-pin {
   --zen-marker-opacity: 0.9;
 }
@@ -373,12 +389,14 @@
 :root[data-ui='zen'] .session-row.active .session-pin {
   --zen-marker-opacity: 1;
   --zen-marker-transform: scale(1.3);
-  --zen-marker-halo: 0 0 0 3px var(--bg), 0 0 0 4.5px var(--zen-dot);
+  --zen-marker-halo: 0 0 0 3px var(--bg), 0 0 0 4.5px var(--zen-marker-halo-color);
+  --zen-marker-halo-color: var(--zen-dot);
 }
 :root[data-ui='zen'] .session-row.unseen .session-pin {
   --zen-marker-opacity: 1;
   --zen-marker-fill: var(--accent);
-  --zen-marker-halo: 0 0 0 3px var(--accent-soft);
+  --zen-marker-halo: 0 0 0 3px var(--zen-marker-halo-color);
+  --zen-marker-halo-color: var(--accent-soft);
 }
 :root[data-ui='zen'] .session-row:is([data-status='running'], [data-status='starting'], [data-ongoing='true']) .session-pin {
   --zen-marker-opacity: 1;
@@ -394,6 +412,7 @@
   --zen-marker-opacity: 1;
   --zen-marker-fill: transparent;
   --zen-marker-halo: none;
+  --zen-marker-halo-color: transparent;
   --zen-marker-outline: var(--red);
 }
 :root[data-ui='zen'] .session-row[data-status='archiving'] .session-pin {
