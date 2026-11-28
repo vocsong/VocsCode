@@ -357,12 +357,9 @@ describe.runIf(enabled)('electron e2e: Pi tool compatibility', () => {
       win = await launch();
       expect(await invoke(win, 'sessions:transcript', { id })).toEqual(saved);
       await win.getByTestId('session-row').filter({ hasText: 'Pi structured questions' }).click();
-      // Completed approvals live with the turn's collapsed work. Reopen that history as a user
-      // would, rather than confusing intentional collapse with missing persisted context.
-      await win.locator('.work-head').first().waitFor({ timeout: 20_000 });
-      for (const head of await win.locator('.work-head').all()) await head.click();
-      expect(await win.locator('.approval.decided').count()).toBe(3);
-      for (const expected of cases) await win.locator('.approval.decided').filter({ hasText: expected.comment }).waitFor({ state: 'visible', timeout: 20_000 });
+      const decided = win.locator('.approval.decided');
+      for (const expected of cases) await decided.filter({ hasText: expected.comment }).waitFor({ state: 'visible', timeout: 20_000 });
+      expect(await decided.count()).toBe(cases.length);
     } finally {
       await app?.close();
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
