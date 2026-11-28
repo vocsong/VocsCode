@@ -84,9 +84,10 @@ tests             unit + format + review-fixes run offline; smoke and e2e are op
 `Transcript.tsx` (`groupTranscript`) keeps everything written for the reader on screen and collapses
 only machinery. Every assistant row that carries prose is a message and is never collapsed,
 whatever `phase` its harness gave it and whether or not a tool call follows. The steps between two
-messages — tool calls, approvals, plans, with the thinking and info-level notices among them —
+messages — tool calls, permission approvals, plans, with the thinking and info-level notices among them —
 collapse into one **Worked** header per stretch, so a turn reads message, work, message, work,
-answer. User rows, turn footers and warnings/errors always stay visible.
+answer. Structured questions stay in place with their saved answers, even after reopening the
+session. User rows, turn footers and warnings/errors also stay visible.
 
 The adapters differ in what they emit, and the renderer is where that is evened out, so a turn
 looks the same on every harness and when a saved transcript is reopened:

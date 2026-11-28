@@ -67,13 +67,15 @@ export const isRunningEntry = (item: TranscriptItem): boolean =>
 export const isThinkingOnly = (item: TranscriptItem): boolean => item.kind === 'assistant' && item.text.trim() === '';
 
 /** A step the agent took, as opposed to a line that merely sits beside the steps. */
-export const isStep = (item: TranscriptItem): boolean => item.kind === 'tool' || item.kind === 'approval' || item.kind === 'plan';
+export const isStep = (item: TranscriptItem): boolean =>
+  item.kind === 'tool' || item.kind === 'plan' || (item.kind === 'approval' && item.request.kind !== 'question');
 
 /**
  * Whether an item is machinery (it may collapse behind a work header) rather than something
  * written for the reader. Everything the model says in prose is a message and stays on screen,
  * whatever phase the harness gave it and whether or not more tool calls follow: only tool calls,
- * reasoning with no prose, info-level notices, approvals and plans are work. Approvals keep their
+ * reasoning with no prose, info-level notices, non-question approvals and plans are work. Questions
+ * and their saved answers stay in the conversation. Other approvals keep their
  * header open while undecided; plans are work that `WorkGroup` keeps on screen as one card under
  * its header, so a plan update does not split a stretch of work in two.
  */
