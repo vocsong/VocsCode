@@ -18,6 +18,7 @@ import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { MissionService, type MissionRecord } from '../src/main/mission-mode/service';
 import { AssignmentService } from '../src/main/assignments/service';
+import type { CiPort } from '../src/main/mission-mode/ci';
 import type { MissionGatewayPort } from '../src/main/mission-mode/contracts';
 import type { MissionTool, MissionToolArgs } from '../src/shared/mission-mode';
 import type { ApprovalDecision, SessionMeta, TranscriptItem, UserInput } from '../src/shared/types';
@@ -44,6 +45,8 @@ let store: SessionStore;
 let manager: SessionManager;
 let service: MissionService;
 let assignments: AssignmentService;
+/** GitHub as the CI watch and the merge receipt see it; offline unless a test says otherwise. */
+let ciPort: { read: Mock<CiPort['read']>; markReady: Mock<CiPort['markReady']> };
 let settings: ReturnType<typeof defaultSettings>;
 let runtimes: ReturnType<typeof scripted>[];
 let deps: ReturnType<typeof dependencies>;
@@ -103,6 +106,8 @@ function boot(sessionStore: SessionStore, deliveryDelayMs = DELAY) {
     gateway: () => gateway,
     assignments,
     evidenceDir: path.join(userData, 'assignments', 'evidence'),
+    ci: ciPort,
+    ciTiming: { pollMs: 25, noChecksGraceMs: 60_000, timeoutMs: 600_000 },
     log: vi.fn(),
     deliveryDelayMs,
   });
@@ -128,6 +133,7 @@ beforeEach(async () => {
   runtimes = [];
   gateway = { attach: vi.fn<MissionGatewayPort['attach']>(() => null), revoke: vi.fn<MissionGatewayPort['revoke']>() };
   disk.failMission = false;
+  ciPort = { read: vi.fn<CiPort['read']>(async () => ({ ok: false, error: 'offline' })), markReady: vi.fn<CiPort['markReady']>(async () => ({ ok: true })) };
   ({ mgr: manager, svc: service } = boot(store));
   vi.mocked(createAdapter).mockReset().mockImplementation((_id, ctx) => {
     const runtime = scripted(ctx);
@@ -578,6 +584,7 @@ describe('Assignments', () => {
     await restart();
     expect(assignments.forMission(missionId)).toMatchObject({ status: 'pr_open', queue: 'needs_you', pr: { url: 'https://github.com/o/r/pull/7' } });
 
+    ciPort.read.mockResolvedValue({ ok: true, head: 'a'.repeat(40), draft: false, state: 'MERGED', checks: [], mergeSha: 'b'.repeat(40) });
     service.gitState(manager.get(leadId)!, { pr: true, merged: true });
     await vi.waitFor(() => expect(service.get(leadId)?.state ?? 'ended').toBe('ended'));
     await vi.waitFor(async () => {
@@ -585,6 +592,9 @@ describe('Assignments', () => {
       expect(assignments.forMission(missionId)).toMatchObject({ status: 'merged', queue: 'done', pr: { outcome: 'merged' } });
     });
     expect((await record(leadId)).prOutcome).toBe('merged');
+    // What actually landed, as GitHub reported it.
+    expect((await record(leadId)).pr?.mergeSha).toBe('b'.repeat(40));
+    expect(assignments.forMission(missionId)!.pr).toMatchObject({ outcome: 'merged', mergeSha: 'b'.repeat(40) });
     const a = assignments.forMission(missionId)!;
     expect(a.runs[0].endedAt).toEqual(expect.any(Number));
     expect((await assignments.detail(a.id))!.events.at(-1)).toMatchObject({ type: 'assignment.status', from: 'pr_open', to: 'merged', actor: { kind: 'github' } });
@@ -844,6 +854,99 @@ describe('Issue→PR', () => {
     expect(done.text).toMatch(/^The investigation is finished/);
     expect(await record(leadId)).toMatchObject({ state: 'done_local', stage: 'published' });
     expect(reviewerOf(missionId)).toBeUndefined();
+  });
+
+  /** An Issue→PR mission whose draft PR waits on CI, as left by an earlier run of the app (no remote here). */
+  async function waitingOnCi(): Promise<{ leadId: string; missionId: string; head: string; url: string }> {
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const { leadId, missionId } = await issuePr();
+    const head = await git(['rev-parse', 'HEAD'], manager.get(leadId)!.cwd);
+    const url = 'https://github.com/acme/app/pull/7';
+    service.dispose();
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+    const saved = await record(leadId);
+    await fs.writeFile(path.join(store.sessionDir(leadId), 'mission.json'), JSON.stringify({
+      ...saved, state: 'pr_open', stage: 'ci', pr: { url, number: 7, draft: true, lastPushedSha: head }, ci: { since: Date.now(), sha: head }
+    }));
+    return { leadId, missionId, head, url };
+  }
+
+  async function restartApp(): Promise<void> {
+    const reloaded = new SessionStore(userData);
+    await reloaded.load();
+    runtimes = [];
+    ({ mgr: manager, svc: service } = boot(reloaded));
+    store = reloaded;
+    await assignments.load();
+    await service.recover();
+  }
+
+  const ci = (head: string, list: { name: string; bucket: 'pass' | 'fail' | 'pending'; required?: boolean; link?: string }[], over: Partial<{ draft: boolean; state: 'OPEN' | 'MERGED' }> = {}) =>
+    ({ ok: true as const, head, draft: true, state: 'OPEN' as const, checks: list.map((c) => ({ required: false, ...c })), ...over });
+
+  it('picks up a draft PR’s CI wait after a restart and marks the PR ready once the required checks pass', async () => {
+    const { leadId, missionId, head, url } = await waitingOnCi();
+    ciPort.read
+      .mockResolvedValueOnce({ ok: false, error: 'HTTP 502' })
+      .mockResolvedValueOnce(ci(head, [{ name: 'unit', bucket: 'pending', required: true }, { name: 'docs', bucket: 'fail' }]))
+      .mockResolvedValue(ci(head, [{ name: 'unit', bucket: 'pass', required: true }, { name: 'docs', bucket: 'fail' }]));
+    await restartApp();
+    await vi.waitFor(() => expect(service.get(leadId)!.stage).toBe('ready'));
+    expect(ciPort.markReady).toHaveBeenCalledTimes(1);
+    expect(ciPort.markReady).toHaveBeenCalledWith(manager.get(leadId)!.cwd, url);
+    const saved = await record(leadId);
+    expect(saved.pr).toMatchObject({ url, draft: false });
+    expect(saved.ci).toBeUndefined();
+    // The Lead hears about it at its next idle boundary.
+    await vi.waitFor(() => expect(sent(leadId).some((t) => /CI passed on [0-9a-f]{9} \(unit\), so the PR is marked ready/.test(t))).toBe(true));
+    await assignments.idle();
+    expect(assignments.forMission(missionId)).toMatchObject({ stage: 'ready' });
+    // No more readings once it is ready.
+    const reads = ciPort.read.mock.calls.length;
+    await settle(200);
+    expect(ciPort.read.mock.calls.length).toBe(reads);
+  });
+
+  it('counts an Assignment waiting on CI as running, not as needing the owner', async () => {
+    const { missionId, head } = await waitingOnCi();
+    ciPort.read.mockResolvedValue(ci(head, [{ name: 'unit', bucket: 'pending', required: true }]));
+    await restartApp();
+    await assignments.idle();
+    expect(assignments.forMission(missionId)).toMatchObject({ status: 'pr_open', stage: 'ci', queue: 'running' });
+  });
+
+  it('hands a CI failure back to the Lead and stops watching; the PR stays a draft', async () => {
+    const { leadId, head } = await waitingOnCi();
+    ciPort.read.mockResolvedValue(ci(head, [{ name: 'unit', bucket: 'fail', required: true, link: 'https://ci.example/run/9' }]));
+    await restartApp();
+    await vi.waitFor(() => expect(service.get(leadId)!.stage).toBe('working'));
+    expect(ciPort.markReady).not.toHaveBeenCalled();
+    expect((await record(leadId)).pr).toMatchObject({ draft: true });
+    await vi.waitFor(() => expect(sent(leadId).some((t) => /CI failed on [0-9a-f]{9}[\s\S]*- unit: failed \(https:\/\/ci\.example\/run\/9\)[\s\S]*finish_mission again/.test(t))).toBe(true));
+  });
+
+  it('stops when the PR has a commit the mission did not push, without marking it ready', async () => {
+    const { leadId } = await waitingOnCi();
+    ciPort.read.mockResolvedValue(ci('c'.repeat(40), [{ name: 'unit', bucket: 'pass', required: true }]));
+    await restartApp();
+    await vi.waitFor(() => expect(service.get(leadId)!.stage).toBe('working'));
+    expect(ciPort.markReady).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sent(leadId).some((t) => /a commit the mission did not push \(ccccccccc\)/.test(t))).toBe(true));
+  });
+
+  it('gives up after the time limit and says so, leaving the draft as it is', async () => {
+    const { leadId, head } = await waitingOnCi();
+    const saved = await record(leadId);
+    await fs.writeFile(path.join(store.sessionDir(leadId), 'mission.json'), JSON.stringify({ ...saved, ci: { since: Date.now() - 700_000, sha: head } }));
+    ciPort.read.mockResolvedValue(ci(head, [{ name: 'unit', bucket: 'pending', required: true }]));
+    await restartApp();
+    await vi.waitFor(async () => expect((await record(leadId)).ci?.timedOut).toBe(true));
+    expect(service.get(leadId)!.stage).toBe('ci');
+    const reads = ciPort.read.mock.calls.length;
+    await settle(200);
+    expect(ciPort.read.mock.calls.length).toBe(reads);
+    expect(ciPort.markReady).not.toHaveBeenCalled();
   });
 
   it('drops a review cut short by a restart, so the next finish asks again', async () => {
