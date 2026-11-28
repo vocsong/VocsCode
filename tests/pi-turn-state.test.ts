@@ -311,6 +311,36 @@ describe('Pi adapter turn-state tracking', () => {
     const infos = events.filter((e): e is Extract<SessionEvent, { type: 'item.upsert' }> => e.type === 'item.upsert').map((e) => e.item as Extract<TranscriptItem, { kind: 'info' }>).filter((i) => i.kind === 'info');
     expect(infos.at(-1)?.text).toBe('Compaction failed: quota exceeded');
   });
+
+  it('tracks live contextTokens and contextWindow during streaming, keeps them when stats fail, and drops them on compaction', async () => {
+    const { ctx, events } = stubCtx();
+    const a = new PiAdapter(ctx);
+    (a as unknown as { models: unknown[] }).models = [
+      { id: 'claude-sonnet-5', provider: 'anthropic', displayName: 'Claude Sonnet 5', contextWindow: 1_000_000 }
+    ];
+    ctx.session().activeModel = { provider: 'anthropic', model: 'claude-sonnet-5' };
+
+    feed(a, { type: 'agent_start' });
+    feed(a, { type: 'message_start', message: { role: 'assistant', content: [] } });
+    feed(a, {
+      type: 'message_update',
+      usage: { input: 20_000, output: 1_500, cacheRead: 180_000, cacheWrite: 500, reasoning: 0, totalTokens: 202_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.1 } },
+      assistantMessageEvent: { type: 'text_delta', delta: 'hello' }
+    });
+    const lastTotals = () => events.filter((e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage').at(-1)?.totals;
+    expect(lastTotals()).toMatchObject({ contextTokens: 202_000, contextWindow: 1_000_000 });
+
+    // Even when get_session_stats fails at turn end, the live context reading survives.
+    feed(a, { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } });
+    feed(a, { type: 'agent_end', messages: [] });
+    feed(a, { type: 'agent_settled' });
+    await settle();
+    expect(lastTotals()).toMatchObject({ contextTokens: 202_000, contextWindow: 1_000_000 });
+
+    // Compaction updates contextTokens immediately to the post-compaction estimate.
+    feed(a, { type: 'compaction_end', aborted: false, result: { tokensBefore: 202_000, estimatedTokensAfter: 35_000 } });
+    expect(lastTotals()).toMatchObject({ contextTokens: 35_000, contextWindow: 1_000_000 });
+  });
 });
 
 describe('Pi adapter subagent reporting', () => {

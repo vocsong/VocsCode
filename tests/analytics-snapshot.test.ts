@@ -110,6 +110,26 @@ describe('the desktop snapshot leaves paths and receipts behind', () => {
     expect(projectFolderName('plain')).toBe('plain');
     expect(redactPaths('a | b | ./x/y.sh')).toBe('a | b | y.sh');
   });
+
+  it('preserves valid per-session contextWindow and contextTokens in uploaded snapshots', () => {
+    const source: AnalyticsSnapshotSource = {
+      days: {},
+      sessions: [
+        { ...session('s-ctx', 'A', 1), usage: usage({ costUsd: 1, turns: 1, contextTokens: 240_000, contextWindow: 1_000_000 }) },
+        { ...session('s-bad', 'A', 1), usage: usage({ costUsd: 1, turns: 1, contextTokens: -5, contextWindow: 0 }) }
+      ],
+      tools: {},
+      modelTools: {},
+      harnessTools: {},
+      harnessModelTools: {},
+      reports: { '30': { reliability: emptyReliabilityReport(T0, 30), codeOutput: emptyCodeOutputReport(T0, 30) } }
+    };
+    const out = buildAnalyticsSnapshot(source, { ...META, generatedAt: T0 });
+    expect(out.sessions.find((s) => s.id === 's-ctx')?.usage).toMatchObject({ contextTokens: 240_000, contextWindow: 1_000_000 });
+    const bad = out.sessions.find((s) => s.id === 's-bad')?.usage;
+    expect(bad?.contextTokens).toBeUndefined();
+    expect(bad?.contextWindow).toBeUndefined();
+  });
 });
 
 // ---------------------------------------------------------------------------------------------

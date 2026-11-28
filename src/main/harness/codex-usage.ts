@@ -1,9 +1,13 @@
 /** Codex cumulative token usage accounting, uncached-input normalization, and per-model/Fast-mode cost estimation. */
 import type { ModelInfo, SessionEvent, UsageTotals } from '../../shared/types';
-import { estimateCostUsd, findPricing } from '../models/static-models';
+import { estimateCostUsd, findContextWindow, findPricing } from '../models/static-models';
 import { TurnUsageTracker } from '../util/turn-usage';
 import { CODEX_FAST_PRICING_UNAVAILABLE_MSG, isCodexFastTier } from './codex-provider';
 import { fastModePricing } from './native/fast-mode-pricing';
+
+function positiveFinite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
 
 export interface CodexTokenUsageNotification {
   tokenUsage: {
@@ -52,9 +56,24 @@ export class CodexUsageTracker {
     return this.usage.finishTurn();
   }
 
+  /** Refreshes the context window limit when switching models on a session that already reports context. */
+  reportModelSwitch(): void {
+    const before = this.usage.snapshot();
+    if (!(before.contextTokens && before.contextTokens > 0)) return;
+    const ctx = this.deps.pricingContext();
+    const contextWindow = ctx.model ? findContextWindow(ctx.provider, ctx.model, ctx.models) : undefined;
+    if (!contextWindow || contextWindow === before.contextWindow) return;
+    this.usage.setCumulative({ contextWindow });
+    this.deps.emit({ type: 'usage', totals: this.usage.snapshot() });
+  }
+
   applyNotification(n: CodexTokenUsageNotification): void {
     const t = n.tokenUsage.total;
     const before = this.usage.snapshot();
+    const ctx = this.deps.pricingContext();
+    const reportedWindow = positiveFinite(n.tokenUsage.modelContextWindow);
+    const catalogWindow = ctx.model ? findContextWindow(ctx.provider, ctx.model, ctx.models) : undefined;
+    const reportedContext = positiveFinite(n.tokenUsage.last?.totalTokens);
     // Codex counts cached input inside its input tokens (OpenAI convention); store the uncached
     // remainder so cache reads are not counted twice in rates and cost estimates.
     const cumulative = {
@@ -63,8 +82,8 @@ export class CodexUsageTracker {
       cacheReadTokens: t.cachedInputTokens,
       cacheWriteTokens: t.cacheWriteInputTokens,
       reasoningTokens: t.reasoningOutputTokens,
-      contextWindow: n.tokenUsage.modelContextWindow ?? before.contextWindow,
-      contextTokens: n.tokenUsage.last?.totalTokens ?? before.contextTokens
+      contextWindow: reportedWindow ?? catalogWindow ?? before.contextWindow,
+      contextTokens: reportedContext ?? before.contextTokens
     };
     this.usage.setCumulative(cumulative);
     // Codex reports these counters but no price, and a rate belongs to the model that produced
@@ -81,7 +100,6 @@ export class CodexUsageTracker {
     };
     // Spend is additive and never reconciled: Codex reports no cost to reconcile it against, and
     // money spent at an earlier model's rate stays spent.
-    const ctx = this.deps.pricingContext();
     const fast = ctx.fastMode && isCodexFastTier(ctx.serviceTier);
     const pricing = fast
       ? fastModePricing(ctx.model, added.inputTokens + added.cacheReadTokens + added.cacheWriteTokens)

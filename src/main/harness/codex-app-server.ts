@@ -736,6 +736,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     this.fastModeModel = model;
     this.ctx.updateMeta({ activeModel: model });
     this.reportFastMode();
+    this.usage.reportModelSwitch();
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

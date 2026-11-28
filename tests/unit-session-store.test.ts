@@ -192,4 +192,34 @@ describe('SessionStore round-trip', () => {
       await fs.rm(brokenRoot, { recursive: true, force: true }).catch(() => undefined);
     }
   });
+
+  it('sanitizes impossible persisted Claude contextTokens on load and rewrites sessions.json', async () => {
+    const sanitizeRoot = path.join(os.tmpdir(), `vocs-code-store-sanitize-${Date.now()}-${process.pid}`);
+    await fs.mkdir(sanitizeRoot, { recursive: true });
+    const badClaude: SessionMeta = {
+      ...meta('claude_inflated'),
+      config: { harness: 'claude', projectRoot: sanitizeRoot, permissionMode: 'ask' },
+      usage: { inputTokens: 80_000, outputTokens: 12_000, cacheReadTokens: 5_500_000, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 1.5, turns: 1, contextTokens: 5_580_000, contextWindow: 1_000_000 }
+    };
+    const okClaude: SessionMeta = {
+      ...meta('claude_ok'),
+      config: { harness: 'claude', projectRoot: sanitizeRoot, permissionMode: 'ask' },
+      usage: { inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 90_000, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.2, turns: 1, contextTokens: 100_000, contextWindow: 1_000_000 }
+    };
+    await fs.writeFile(path.join(sanitizeRoot, 'sessions.json'), JSON.stringify([badClaude, okClaude]), 'utf8');
+    try {
+      const store = new SessionStore(sanitizeRoot);
+      await store.load();
+      expect(store.get('claude_inflated')?.usage.contextTokens).toBeUndefined();
+      expect(store.get('claude_inflated')?.usage.contextWindow).toBe(1_000_000);
+      expect(store.get('claude_inflated')?.usage.cacheReadTokens).toBe(5_500_000);
+      expect(store.get('claude_ok')?.usage).toMatchObject({ contextTokens: 100_000, contextWindow: 1_000_000 });
+
+      const persisted = JSON.parse(await fs.readFile(path.join(sanitizeRoot, 'sessions.json'), 'utf8')) as SessionMeta[];
+      expect(persisted.find((s) => s.id === 'claude_inflated')?.usage.contextTokens).toBeUndefined();
+      expect(persisted.find((s) => s.id === 'claude_ok')?.usage.contextTokens).toBe(100_000);
+    } finally {
+      await fs.rm(sanitizeRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
 });

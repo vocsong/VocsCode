@@ -171,4 +171,35 @@ describe('codex token usage accounting', () => {
     notify(300, 300);
     expect(spend()).toBeCloseTo((100 * 0.2 + 100 * 1.2 + 200 * 5 + 200 * 30) / 1_000_000, 10);
   });
+
+  it('falls back to catalog contextWindow when modelContextWindow is null, ignores zero last.totalTokens, and updates on setModel', async () => {
+    const { adapter, events, notifications } = fixture();
+    const lastTotals = () => [...events].reverse().find((e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage')?.totals;
+
+    await adapter.setModel({ provider: 'openai', model: 'gpt-5.4' });
+    notifications.get('thread/tokenUsage/updated')!({
+      threadId: 'thread-1',
+      tokenUsage: {
+        total: { inputTokens: 80_000, cachedInputTokens: 60_000, cacheWriteInputTokens: 0, outputTokens: 2_000, reasoningOutputTokens: 0, totalTokens: 82_000 },
+        last: { totalTokens: 68_000 },
+        modelContextWindow: null
+      }
+    });
+    expect(lastTotals()).toMatchObject({ contextTokens: 68_000, contextWindow: 272_000 });
+
+    // A zero last.totalTokens update must not erase the known context occupancy.
+    notifications.get('thread/tokenUsage/updated')!({
+      threadId: 'thread-1',
+      tokenUsage: {
+        total: { inputTokens: 80_000, cachedInputTokens: 60_000, cacheWriteInputTokens: 0, outputTokens: 2_000, reasoningOutputTokens: 0, totalTokens: 82_000 },
+        last: { totalTokens: 0 },
+        modelContextWindow: 0
+      }
+    });
+    expect(lastTotals()).toMatchObject({ contextTokens: 68_000, contextWindow: 272_000 });
+
+    // Switching models refreshes contextWindow immediately for the active context reading.
+    await adapter.setModel({ provider: 'openai', model: 'gpt-5.3-codex-spark' });
+    expect(lastTotals()).toMatchObject({ contextTokens: 68_000, contextWindow: 128_000 });
+  });
 });

@@ -77,7 +77,10 @@ function counters(from: Partial<UsageCounters>): UsageCounters {
 }
 
 function totals(from: UsageTotals): UsageTotals {
-  return { inputTokens: from.inputTokens ?? 0, outputTokens: from.outputTokens ?? 0, cacheReadTokens: from.cacheReadTokens ?? 0, cacheWriteTokens: from.cacheWriteTokens ?? 0, reasoningTokens: from.reasoningTokens ?? 0, costUsd: from.costUsd ?? 0, turns: from.turns ?? 0 };
+  const out: UsageTotals = { inputTokens: from.inputTokens ?? 0, outputTokens: from.outputTokens ?? 0, cacheReadTokens: from.cacheReadTokens ?? 0, cacheWriteTokens: from.cacheWriteTokens ?? 0, reasoningTokens: from.reasoningTokens ?? 0, costUsd: from.costUsd ?? 0, turns: from.turns ?? 0 };
+  if (typeof from.contextWindow === 'number' && Number.isFinite(from.contextWindow) && from.contextWindow > 0) out.contextWindow = from.contextWindow;
+  if (typeof from.contextTokens === 'number' && Number.isFinite(from.contextTokens) && from.contextTokens > 0) out.contextTokens = from.contextTokens;
+  return out;
 }
 
 function toolUsage(from: ToolUsage): ToolUsage {
