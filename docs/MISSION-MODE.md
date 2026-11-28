@@ -51,6 +51,13 @@ The strip at the top of the Lead shows the mission's state, how many Builders ar
 link, with **Stop** and **Resume**. If the app closes mid-mission, the mission shows **Interrupted**; nothing resumes
 until you click Resume, which tells the Lead where each Builder stopped.
 
+## Assignments
+
+Each mission is also recorded as an **Assignment**: what you asked, where, and how it ended (merged,
+closed, finished locally or stopped), with a short audit trail. The Assignment stays after the Lead
+session is deleted. Mission Control, the screen that lists them, is on the way; see
+[ASSIGNMENTS.md](ASSIGNMENTS.md).
+
 ## Settings and instructions
 
 - **Settings → Session defaults → Mission mode:** the Builders' harness (or *Same as Lead*), model, effort and

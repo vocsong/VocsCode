@@ -42,3 +42,26 @@ export interface MissionGatewayPort {
   attach(sessionId: string): MissionGatewayAttachment | null;
   revoke(sessionId: string): void;
 }
+
+/**
+ * Where every mission's Assignment is kept (AssignmentService). Called after a mission record change
+ * is saved, and never awaited: a failed Assignment write must not fail or delay the mission, and the
+ * next change of the same mission repairs it.
+ */
+export interface MissionAssignmentPort {
+  /**
+   * A saved mission record: its start (with the owner's request), each committed change, and every
+   * record loaded at startup. The first call for a mission creates its Assignment.
+   */
+  missionChanged(
+    record: Readonly<import('./record').MissionRecord>,
+    context: {
+      title: string;
+      brief?: string;
+      /** For an `ended` record saved before `prOutcome` existed: what the Lead's git state shows. */
+      prOutcome?: 'merged' | 'closed';
+    }
+  ): void;
+  /** The Lead session was deleted, and the mission record with it. */
+  missionRemoved(record: Readonly<import('./record').MissionRecord>): void;
+}

@@ -5,6 +5,7 @@ import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
 import type { HarnessAvailability, HarnessId, ImageAttachment, SessionMeta } from '../../shared/types';
 import type { AnalyticsStore } from '../analytics';
 import type { AppInstructions } from '../app-instructions';
+import type { AssignmentService } from '../assignments/service';
 import type { DesktopFocusTracker } from '../desktop-focus';
 import type { DictationService } from '../dictation/service';
 import type { IntelligenceService } from '../intelligence/service';
@@ -104,6 +105,8 @@ export interface HandlerDeps {
   dictation?: DictationService;
   /** Mission mode (desktop owner only); absent in hosts that do not run it. */
   mission?: Pick<MissionService, 'start' | 'createLead' | 'get' | 'stop' | 'resume'>;
+  /** Every mission's Assignment (desktop owner only); absent in hosts that do not run Mission mode. */
+  assignments?: Pick<AssignmentService, 'list' | 'detail'>;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Push an async event to the connected client (the window today, remote clients later). */
   push: (channel: string, payload: unknown) => void;
