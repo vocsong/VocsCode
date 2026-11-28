@@ -103,8 +103,8 @@ export function McpView() {
           <Button size="sm" icon="refresh" onClick={() => void load()} title="Re-read the harness stores">
             Refresh
           </Button>
-          <Button size="sm" icon="sparkles" onClick={() => openVesta('Set up this MCP server for me: ')} title="Describe or paste a server and let Vesta configure it">
-            Set up with Vesta
+          <Button size="sm" icon="sparkles" onClick={() => openVesta('Set up this MCP server for me: ')} title="Describe or paste a server and let Vox Bot configure it">
+            Set up with Vox Bot
           </Button>
           <Button variant="primary" size="sm" icon="plus" onClick={() => { setTab(OWN_TAB); setEditing(emptyServer()); }}>
             Add server

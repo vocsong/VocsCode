@@ -40,7 +40,7 @@ Anything that only makes sense with "in session X we found…" is L3, not L2.
                       │  publish · recordEpisode · generate · reflect      │
                       └──┬──────────────┬────────────────┬─────────────────┘
     pull (MCP, all       │              │ app IPC        │ jobs (utility model)
-    inject/client        │              │ (panel, Vesta) │
+    inject/client        │              │ (panel, bot)   │
     harnesses)           │              │                │
 ┌────────────────────────▼───┐   ┌──────▼──────────┐  ┌──▼─────────────────────┐
 │ vocs-memory (stdio MCP)    │   │  Knowledge panel │  │ bootstrap: repo docs → │
@@ -82,7 +82,7 @@ Five seams:
    as a once-per-session preamble on the first turn instead — the same mechanism a cross-harness
    fork uses, so the transcript still records only what the user typed. pi subagent children get it
    for free, inheriting the parent system prompt.
-3. **App surface.** The Knowledge panel and Vesta read the same service, so the panel, the tools and
+3. **App surface.** The Knowledge panel and Vox Bot read the same service, so the panel, the tools and
    the jobs can never disagree about what the wiki says.
 4. **Jobs.** One background completion at a time per project, on the `utilityModel`. A job ingests
    pages as `current`, distills an episode, or reflects a PR over the existing wiki. It never

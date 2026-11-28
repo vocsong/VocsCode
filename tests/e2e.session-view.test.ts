@@ -800,12 +800,12 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
     // Vesta opens from, and minimizes back to, the title bar; nothing of it floats while minimized.
     const launcher = win.locator('.titlebar-vesta');
-    await win.getByRole('button', { name: 'Open Vesta' }).click();
-    await win.getByRole('dialog', { name: 'Vesta' }).waitFor({ timeout: 10_000 });
+    await win.getByRole('button', { name: 'Open Vox Bot' }).click();
+    await win.getByRole('dialog', { name: 'Vox Bot' }).waitFor({ timeout: 10_000 });
     await expect.poll(() => launcher.getAttribute('aria-pressed')).toBe('true');
     await win.screenshot({ path: path.join(shots, 'session-view-03-vesta.png') });
-    await win.getByRole('button', { name: 'Minimize Vesta' }).click();
-    await expect.poll(() => win.getByRole('dialog', { name: 'Vesta' }).count()).toBe(0);
+    await win.getByRole('button', { name: 'Minimize Vox Bot' }).click();
+    await expect.poll(() => win.getByRole('dialog', { name: 'Vox Bot' }).count()).toBe(0);
     expect(await win.locator('.vesta').count()).toBe(0);
 
     // The split picker and narrow pane headers keep session labels as the folder and branch controls fold away.

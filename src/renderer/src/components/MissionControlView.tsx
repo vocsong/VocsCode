@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AssignmentDetail, AssignmentEvent, AssignmentQueue, AssignmentStatus, AssignmentView } from '../../../shared/assignments';
 import { HARNESS_BY_ID } from '../../../shared/harness-meta';
+import type { GitIssue } from '../../../shared/git-types';
 import type { HarnessId } from '../../../shared/harness-types';
 import { missionSupport, type IssuePrVariant, type MissionStage } from '../../../shared/mission-mode';
 import { invoke, invokeErrorMessage } from '../api';
@@ -439,6 +440,37 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
   // One key per form: a double submit or a retry after an error never starts a second mission.
   const key = useRef(`mc-${crypto.randomUUID()}`);
 
+  // The issue picker reads the project's open issues through a session in it (`git:issues`).
+  const issueSession = sessions.find((s) => s.config.projectRoot === projectRoot && !s.archived);
+  const [issues, setIssues] = useState<GitIssue[] | null>(null);
+  const [issuesError, setIssuesError] = useState<string | null>(null);
+  const [loadingIssues, setLoadingIssues] = useState(false);
+  useEffect(() => {
+    setIssues(null);
+    setIssuesError(null);
+  }, [projectRoot]);
+  const loadIssues = async () => {
+    if (!issueSession) return;
+    setLoadingIssues(true);
+    setIssuesError(null);
+    try {
+      const list = await invoke('git:issues', { sessionId: issueSession.id });
+      setIssues(list.issues.filter((i) => i.state === 'OPEN'));
+      if (list.error) setIssuesError(list.error);
+    } catch (e) {
+      setIssuesError(invokeErrorMessage(e));
+    } finally {
+      setLoadingIssues(false);
+    }
+  };
+  const pickIssue = (url: string) => {
+    const issue = issues?.find((i) => i.url === url);
+    if (!issue) return;
+    setIssueUrl(issue.url);
+    if (!brief.trim()) setBrief(`${issue.title}${issue.body?.trim() ? `\n\n${issue.body.trim().slice(0, 4_000)}` : ''}`);
+    if (issue.labels?.some((l) => /bug/i.test(l.name))) setVariant('bug');
+  };
+
   const issueOk = !issueUrl.trim() || /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d{1,9}$/.test(issueUrl.trim());
   const canSend = !!projectRoot && !!brief.trim() && issueOk && !sending;
 
@@ -489,6 +521,20 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
             {!folders.length && <option value="">Open a project folder first</option>}
             {folders.map((f) => <option key={f} value={f}>{folderName(f)} — {f}</option>)}
           </select>
+        </Field>
+        <Field label="From a GitHub issue" hint={issueSession ? (issuesError ?? undefined) : 'Open a session in this project to list its issues.'}>
+          <div className="mc-issue-pick">
+            {issues ? (
+              <select value="" onChange={(e) => pickIssue(e.target.value)} data-testid="mc-issue">
+                <option value="">{issues.length ? `${issues.length} open issue${issues.length === 1 ? '' : 's'}: pick one` : 'No open issues'}</option>
+                {issues.map((i) => <option key={i.url} value={i.url}>#{i.number} {i.title}</option>)}
+              </select>
+            ) : (
+              <Button size="sm" icon="search" onClick={() => void loadIssues()} disabled={!issueSession || loadingIssues} data-testid="mc-load-issues">
+                {loadingIssues ? 'Loading issues…' : 'Load open issues'}
+              </Button>
+            )}
+          </div>
         </Field>
         <div className="mc-form-row">
           <Field label="Kind">

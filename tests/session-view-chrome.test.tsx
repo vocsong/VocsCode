@@ -72,12 +72,12 @@ describe('title bar', () => {
 
   it('holds Vesta’s launcher, and none once Vesta is switched off', () => {
     const { unmount } = render(<TitleBar />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open Vesta' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Vox Bot' }));
     expect(invokeMock).toHaveBeenCalledWith('settings:update', { agent: { enabled: true, collapsed: false } });
     unmount();
     useStore.setState({ settings: { ...settings, agent: { enabled: false } } as AppSettings });
     render(<TitleBar />);
-    expect(screen.queryByRole('button', { name: 'Open Vesta' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open Vox Bot' })).toBeNull();
   });
 });
 

@@ -39,6 +39,9 @@ import { registerSettingsProviderHandlers } from './handlers/settings-providers'
 
 export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, SaveDialogOptions };
 
+/** The Assignment channels Vox Bot reaches through its capability allowlist (docs/VESTA.md). */
+const VOX_BOT_ASSIGNMENT_CHANNELS: ReadonlySet<string> = new Set(['assignments:list', 'assignments:get', 'assignments:create']);
+
 export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   const { settings, sessions } = deps;
   const handlers = new Map<IpcChannel, (req: never) => unknown>();
@@ -126,7 +129,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
       if (isMissionCreate(channel, req)) throw new Error('Mission mode requires the local desktop owner.');
     }
     if (channel.startsWith('mission:')) throw new Error('Mission mode requires the local desktop owner.');
-    if (channel.startsWith('assignments:')) throw new Error('Assignments require the local desktop owner.');
+    if (channel.startsWith('assignments:') && !VOX_BOT_ASSIGNMENT_CHANNELS.has(channel)) throw new Error('Assignments require the local desktop owner.');
   }
 
   async function invokeChannel(channel: string, req: unknown, actor: 'user' | 'agent' | 'desktop' = 'user'): Promise<unknown> {
@@ -140,8 +143,10 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel === 'fs:writeText' && actor !== 'desktop') throw new Error('Saving workspace text requires the local desktop owner.');
     // Mission mode pushes a branch and opens a PR on the user's behalf: the desktop owner only.
     if ((channel.startsWith('mission:') || isMissionCreate(channel, req)) && actor !== 'desktop') throw new Error('Mission mode requires the local desktop owner.');
-    // Assignments carry the owner's requests and PR links: the desktop owner only.
-    if (channel.startsWith('assignments:') && actor !== 'desktop') throw new Error('Assignments require the local desktop owner.');
+    // Assignments carry the owner's requests and PR links: the desktop owner, and Vox Bot (the
+    // `agent` actor, the in-app assistant whose writes the owner approves first) for the queue and
+    // submitting one. Paired browsers and the local web client (`user`) never reach them.
+    if (channel.startsWith('assignments:') && actor !== 'desktop' && !(actor === 'agent' && VOX_BOT_ASSIGNMENT_CHANNELS.has(channel))) throw new Error('Assignments require the local desktop owner.');
     const fn = handlers.get(channel as IpcChannel);
     if (!fn) {
       deps.log('warn', `ipc: unknown channel ${channel}`);

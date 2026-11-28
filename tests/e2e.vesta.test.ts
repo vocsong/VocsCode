@@ -68,8 +68,8 @@ describe.runIf(enabled)('electron e2e: Vesta on pi', () => {
       await expect.poll(() => win.evaluate(() => typeof window.harness?.invoke), { timeout: 30_000 }).toBe('function');
 
       // Open from the avatar the way a user does, then check where the panel sits.
-      await win.getByLabel('Open Vesta').click();
-      const panel = win.getByRole('dialog', { name: 'Vesta' });
+      await win.getByLabel('Open Vox Bot').click();
+      const panel = win.getByRole('dialog', { name: 'Vox Bot' });
       await panel.waitFor();
       const parked = (await panel.boundingBox())!;
       const viewport = await win.evaluate(() => window.innerHeight);
@@ -77,7 +77,7 @@ describe.runIf(enabled)('electron e2e: Vesta on pi', () => {
 
       // A read capability runs without a proposal and its result reaches the model. The filler
       // makes the user bubble taller than the panel's empty-state minimum, so growth is visible.
-      const composer = win.getByPlaceholder('Ask Vesta…');
+      const composer = win.getByPlaceholder('Ask Vox Bot…');
       const filler = 'which sessions are active right now? '.repeat(6);
       await composer.fill(JSON.stringify({ note: filler, calls: [{ id: 'r1', name: 'list_sessions', arguments: {} }] }));
       await composer.press('Enter');
