@@ -1,8 +1,8 @@
 # Assignments and Mission Control
 
-Status: **Phase 1 in progress.** Live: the Assignment store and its audit log; every mission has a
-Classic Assignment. Not yet: Mission Control (the screen), the Issue→PR preset, app-run checks, the
-Reviewer, and Vox Bot intake.
+Status: **Phase 1 in progress.** Built: the Assignment store and its audit log (every mission has a
+Classic Assignment), and app-run repository checks that gate finishing. Not yet: Mission Control (the
+screen), the Issue→PR preset, the Reviewer, and Vox Bot intake.
 
 This is the project's adaptation of the *Vox Bot + Mission Control* spec (28 November 2026): Vox Bot
 turns intent into durable work, Mission carries it out, Mission Control makes it inspectable, and
@@ -48,8 +48,8 @@ polling or webhooks); audit metadata is kept 180 days.
 
 | Step | What | Lands |
 | --- | --- | --- |
-| 1 | Assignment store, audit log, a Classic Assignment for every mission, owner-only `assignments:list/get` | **Live** |
-| 2 | Check policy file, app-run checks on the candidate commit, verification records | Merged when verified |
+| 1 | Assignment store, audit log, a Classic Assignment for every mission, owner-only `assignments:list/get` | **Built** |
+| 2 | Check policy file, app-run checks on the candidate commit, verification records, finishing gated on required checks | **Built**; held for review (new execution path, scrubbed environment) |
 | 3 | Issue→PR preset: Reviewer, draft→ready, CI reading, restart reconciliation by branch | Held for review (permission gating) |
 | 4 | Mission Control: queue, inspector, decision panel, setup | Held for before/after screenshots |
 | 5 | Vox Bot rename and intake (submit, list, status), issue picker | Held for review (assistant allowlist) |
@@ -94,5 +94,52 @@ Assignment itself stays.
   more than 180 days ago.
 - `assignments:*` is for the desktop owner only: refused for agents, paired browsers and the local
   web client, and from any frame but the trusted window. The change push carries nothing.
+
+## Repository checks
+
+A repository opts in with `.github/vocs-code-policy.json` on its base branch:
+
+```json
+{
+  "version": 1,
+  "checks": [
+    { "id": "typecheck", "run": "npm run typecheck", "timeoutMinutes": 20 },
+    { "id": "unit", "run": "npm test" },
+    { "id": "e2e", "run": "npm run test:e2e", "required": false }
+  ],
+  "env": ["NODE_OPTIONS"]
+}
+```
+
+`id` is lowercase letters, digits and dashes; `run` is one command line; `required` defaults to true
+and `timeoutMinutes` to 30 (1–120); `env` names extra variables the checks may see. Unknown fields,
+duplicate ids or anything else that does not match make the policy invalid, and a mission with an
+invalid policy cannot finish until the base branch fixes it.
+
+- **Pinned where the mission started** (`src/main/assignments/policy.ts`): the policy is read from
+  git at the commit the mission started from (`MissionRecord.startSha`), never from the worktree or
+  the mission branch. Work under check cannot weaken its own checks; a policy change takes a reviewed
+  change on the base branch and applies to the next mission.
+- **Run by the app** (`src/main/assignments/checks.ts`), never chosen by a model: one at a time, in
+  the Lead's worktree, through a non-login shell (`cmd.exe /d` on Windows, `/bin/sh` elsewhere, so no
+  AutoRun or profile script re-adds variables). The environment is scrubbed to system and path
+  variables plus the policy's `env` names: no provider keys or tokens from the app's environment. The
+  checks still run as the user, with the user's files; scrubbing covers the environment, not the disk.
+- **Exactly one commit.** Before anything runs, HEAD must be the candidate and the tree clean
+  (untracked files included); afterwards HEAD must be unchanged and no tracked file modified, or every
+  result is `BLOCKED` and discarded. Untracked output a check leaves behind is allowed.
+- **Outcome.** `pass` when every required check is `PASS`; `fail` when one fails or times out;
+  `blocked` when a required one could not run or was discarded. Optional checks are reported, never
+  gating.
+- **Evidence** stays local under `<userData>/assignments/evidence/<missionId>/<runId>/`: a head-and-tail
+  log per check and a version 1 [verification record](VERIFICATION-RECORDS.md) whose entries are bound
+  to `value:candidate` (the commit) and `value:policy` (the policy digest). The mission record and the
+  Assignment keep the latest run's summary; the audit log gets one `checks.recorded` line per run (the
+  commit and the outcome, nothing else).
+- **In Mission mode** the Lead can call `run_checks` at any time on a clean worktree with no shared
+  Builder working in it. `finish_mission` runs the required checks itself, reusing a passing run on the
+  same commit and policy, and publishes only on `pass`; otherwise the Lead gets each result and the end
+  of each failing log. The PR's Verification section lists the app-run results first, apart from what
+  the Lead reports. Stopping or ending a mission stops a run in progress.
 
 Tests: see [TESTING.md](TESTING.md) (Assignments row).

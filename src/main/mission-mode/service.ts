@@ -73,7 +73,10 @@ import type { MissionHooks } from './hooks';
 import { adoptLeadSession, forkLeadSession, removeMissionWorktree, type LeadSetupDeps } from './lead-setup';
 import { composeMissionInstructions, kickoffMessage, resumeMessage, type MissionPromptContext } from './prompts';
 import type { BuilderRecord, InboxEntry, MissionRecord } from './record';
-import { renderReport } from './report';
+import { renderReport, type ReportChecks } from './report';
+import type { CheckRunSummary } from '../../shared/assignments';
+import { checksMessage, describeResults, runPolicyChecks } from '../assignments/checks';
+import { POLICY_PATH, readCheckPolicy, type PolicyRead } from '../assignments/policy';
 import { cleanBuilderWorktree, cleanLeadWorktree, orphanMissionWorktrees } from './sweep';
 
 export type { BuilderRecord, InboxEntry, MissionRecord };
@@ -96,6 +99,8 @@ export interface MissionServiceDeps {
   gateway?: () => MissionGatewayPort | undefined;
   /** Every mission's Assignment (AssignmentService); told after each saved record change. */
   assignments?: MissionAssignmentPort;
+  /** `<userData>/assignments/evidence`: where app-run check logs and records go. Without it the app runs no checks. */
+  evidenceDir?: string;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Test seam: the debounce before a host message goes out (default 1.5 s). */
   deliveryDelayMs?: number;
@@ -131,6 +136,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   private readonly delivery: MissionDeliveryQueue;
   private readonly lastAssistant = new Map<string, string>();
   private readonly finishing = new Set<string>();
+  /** Missions whose repository checks are running, with the way to stop them. */
+  private readonly checking = new Map<string, AbortController>();
   private readonly unsubscribe: () => void;
   private disposed = false;
 
@@ -149,6 +156,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     this.disposed = true;
     this.unsubscribe();
     this.delivery.dispose();
+    for (const controller of this.checking.values()) controller.abort();
   }
 
   private gitActionDeps(): MissionGitActionsDeps {
@@ -262,6 +270,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     });
     this.dropMissionApprovals(record.id);
     this.revokeAll(after);
+    this.abortChecks(record.id);
     await Promise.allSettled([after.leadId, ...after.builders.filter((b) => !b.cleaned).map((b) => b.sessionId)].map((id) => this.deps.sessions.stop(id)));
     this.deps.sessions.note(after.leadId, 'Mission stopped. No Builder runs; unmerged work stays on its branch.');
     void cleanMissionBuilders(this.gitActionDeps(), after.id, (b) => !!b.worktree && (!!b.landed || !!b.accepted));
@@ -456,6 +465,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       }
       this.dropMissionApprovals(record.id);
       this.revokeAll(after);
+      this.abortChecks(record.id);
       this.reportAssignment(after.id, (port) => port.missionRemoved(after));
       await Promise.allSettled(after.builders.map((b) => this.deps.sessions.stop(b.sessionId)));
       for (const b of after.builders) if (b.state === 'stopped') this.deps.sessions.setMission(b.sessionId, { builderState: 'stopped' });
@@ -528,6 +538,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       case 'builder_diff': return inspectBuilderGitView(this.records.get(missionId)!, (call.args as MissionToolArgs['builder_diff']).builderId, 'diff', (call.args as MissionToolArgs['builder_diff']).stat);
       case 'builder_log': return inspectBuilderGitView(this.records.get(missionId)!, (call.args as MissionToolArgs['builder_log']).builderId, 'log');
       case 'record_check': return this.recordCheck(missionId, call.args as MissionToolArgs['record_check']);
+      case 'run_checks': return this.serialOp(missionId, () => this.runChecksTool(missionId));
       case 'accept_builder': return this.serialOp(missionId, () => this.acceptBuilder(missionId, (call.args as MissionToolArgs['accept_builder']).builderId));
       case 'stop_builder': return this.serialOp(missionId, () => this.stopBuilder(missionId, (call.args as MissionToolArgs['stop_builder']).builderId));
       case 'finish_mission': return this.serialOp(missionId, () => this.finishMission(missionId, call.args as MissionToolArgs['finish_mission']));
@@ -753,11 +764,113 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     if (!status.ok) refuse(status.error);
     const s = status as Extract<typeof status, { ok: true }>;
     if (!s.clean) refuse(`Your worktree has uncommitted changes (${s.entries.slice(0, 20).map((e) => e.path).join(', ')}). Have a Builder commit or discard them, then finish again.`);
+    if (this.checking.has(missionId)) refuse('The repository checks are still running; wait for their results, then finish.');
+    const policy = await this.policyFor(record);
+    if (policy.kind === 'invalid') refuse(`The repository's check policy cannot be used, so the mission cannot be verified: ${policy.error}. Tell the user; it is fixed on the base branch, not in this mission.`);
+    if (policy.kind === 'ok' && !this.deps.evidenceDir) refuse('This repository has a check policy, but this app cannot run checks, so the mission cannot finish here.');
     this.finishing.add(missionId);
-    void publishMission(this.gitActionDeps(), missionId, args).finally(() => this.finishing.delete(missionId));
-    return ok(record.pr
-      ? 'Finishing: pushing the new commits and updating the PR description. End your turn; the app messages you when it is done.'
-      : 'Finishing: pushing the branch and opening the PR. End your turn; the app messages you when it is done.');
+    void this.verifyThenPublish(missionId, args, policy).finally(() => this.finishing.delete(missionId));
+    const publish = record.pr ? 'push the new commits and update the PR description' : 'push the branch and open the PR';
+    return ok(policy.kind === 'ok'
+      ? `Finishing: the app runs the repository's required checks on your branch, then will ${publish} only if they pass. End your turn; the app messages you with the outcome.`
+      : `Finishing: the app will ${publish}. End your turn; the app messages you when it is done.`);
+  }
+
+  /** finish_mission's background half: the policy's required checks (when it has one), then publishing. */
+  private async verifyThenPublish(missionId: string, args: MissionToolArgs['finish_mission'], policy: PolicyRead): Promise<void> {
+    let checks: ReportChecks | undefined;
+    if (policy.kind === 'ok') {
+      const record = this.records.get(missionId);
+      if (!record) return;
+      const head = await currentHead(record.leadWorktree);
+      if (!head.ok) return void this.tellLead(missionId, `finish_mission did not publish: ${head.error}`);
+      const sha = (head as Extract<typeof head, { ok: true }>).sha;
+      const prior = record.checks;
+      // A passing run on this exact commit under this exact policy needs no second run.
+      const summary = prior && prior.sha === sha && prior.policyDigest === policy.digest && prior.outcome === 'pass'
+        ? prior
+        : await this.executeChecks(missionId, policy, sha);
+      if (!summary) return void this.tellLead(missionId, 'finish_mission did not publish: the repository checks could not run. Tell the user.');
+      if (summary.outcome !== 'pass') {
+        const results = await checksMessage(summary, this.evidenceRunDir(missionId, summary.runId));
+        return void this.tellLead(missionId, `finish_mission did not publish. ${results}\n\nFix what failed (send it back to a Builder), then call finish_mission again.`);
+      }
+      checks = { sha: summary.sha, lines: describeResults(summary) };
+    }
+    await publishMission(this.gitActionDeps(), missionId, args, checks);
+  }
+
+  private async runChecksTool(missionId: string): Promise<MissionToolResult> {
+    const record = this.dispatchable(missionId);
+    if (!this.deps.evidenceDir) refuse('This app cannot run repository checks.');
+    if (this.checking.has(missionId)) refuse('The repository checks are already running; the app messages you with the results.');
+    const policy = await this.policyFor(record);
+    if (policy.kind === 'none') refuse(`This repository has no check policy (${POLICY_PATH} on the commit the mission started from), so the app has no checks to run. Verify through your Builders as usual.`);
+    if (policy.kind === 'invalid') refuse(`The repository's check policy cannot be used: ${policy.error}. Tell the user; it is fixed on the base branch, not in this mission.`);
+    const shared = record.builders.filter((b) => isActive(b) && !b.worktree);
+    if (shared.length) refuse(`${shared.map((b) => who(b)).join(', ')} ${shared.length === 1 ? 'still works' : 'still work'} in your worktree, and the checks need it to themselves. Wait for ${shared.length === 1 ? 'it' : 'them'} to report first.`);
+    const status = await statusPorcelain(record.leadWorktree);
+    if (!status.ok) refuse(status.error);
+    const st = status as Extract<typeof status, { ok: true }>;
+    if (!st.clean) refuse(`Your worktree has uncommitted changes (${st.entries.slice(0, 20).map((e) => e.path).join(', ')}). The checks run on a commit: have a Builder commit or discard them first.`);
+    const head = await currentHead(record.leadWorktree);
+    if (!head.ok) refuse(head.error);
+    const sha = (head as Extract<typeof head, { ok: true }>).sha;
+    const ready = policy as Extract<PolicyRead, { kind: 'ok' }>;
+    void this.executeChecks(missionId, ready, sha).then(async (summary) =>
+      this.tellLead(missionId, summary ? await checksMessage(summary, this.evidenceRunDir(missionId, summary.runId)) : 'The repository checks could not run. Tell the user.')
+    );
+    return ok(`Running ${ready.policy.checks.length} check(s) from the repository's policy on ${sha.slice(0, 9)}. End your turn: the app messages you with the results.`);
+  }
+
+  /** The policy as committed where the mission started: the work under check cannot change it. */
+  private async policyFor(record: MissionRecord): Promise<PolicyRead> {
+    if (!record.git || !record.startSha) return { kind: 'none' };
+    return readCheckPolicy(record.leadWorktree, record.startSha);
+  }
+
+  private evidenceRunDir(missionId: string, runId: string): string {
+    return path.join(this.deps.evidenceDir ?? '', missionId, runId);
+  }
+
+  /** Runs the checks on `sha` and saves the summary on the record. Undefined when the run itself broke. */
+  private async executeChecks(missionId: string, policy: Extract<PolicyRead, { kind: 'ok' }>, sha: string): Promise<CheckRunSummary | undefined> {
+    const record = this.records.get(missionId);
+    if (!record || !this.deps.evidenceDir) return undefined;
+    const controller = new AbortController();
+    this.checking.set(missionId, controller);
+    try {
+      const runId = shortId('cr_');
+      const { summary } = await runPolicyChecks({
+        runId,
+        cwd: record.leadWorktree,
+        sha,
+        policy: policy.policy,
+        policyDigest: policy.digest,
+        dir: this.evidenceRunDir(missionId, runId),
+        task: `mission:${missionId}`,
+        log: this.deps.log,
+        signal: controller.signal
+      });
+      await this.mutate(missionId, (d) => {
+        d.checks = summary;
+      });
+      return summary;
+    } catch (e) {
+      this.deps.log('warn', `mission ${missionId}: the repository checks failed to run: ${errorMessage(e)}`);
+      return undefined;
+    } finally {
+      if (this.checking.get(missionId) === controller) this.checking.delete(missionId);
+    }
+  }
+
+  private async tellLead(missionId: string, text: string): Promise<void> {
+    if (!this.records.has(missionId)) return;
+    await this.delivery.enqueue(missionId, 'lead', { kind: 'note', text }).catch((e) => this.deps.log('warn', `mission ${missionId}: could not queue a message for the Lead: ${errorMessage(e)}`));
+  }
+
+  private abortChecks(missionId: string): void {
+    this.checking.get(missionId)?.abort();
   }
 
   private async askLead(missionId: string, builderId: string, question: string): Promise<MissionToolResult> {
@@ -950,6 +1063,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     });
     this.dropMissionApprovals(missionId);
     this.revokeAll(after);
+    this.abortChecks(missionId);
     await Promise.allSettled(after.builders.filter((b) => !b.cleaned).map((b) => this.deps.sessions.stop(b.sessionId)));
     const notes: string[] = [];
     await cleanMissionBuilders(this.gitActionDeps(), missionId, (b) => !!b.worktree && !b.cleaned, notes);

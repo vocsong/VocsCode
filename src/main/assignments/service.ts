@@ -24,7 +24,8 @@ import {
   type AssignmentEvent,
   type AssignmentEventType,
   type AssignmentStatus,
-  type AssignmentView
+  type AssignmentView,
+  type CheckRunSummary
 } from '../../shared/assignments';
 import type { MissionState } from '../../shared/mission-mode';
 import type { Logger } from '../log';
@@ -69,6 +70,7 @@ interface MissionFacts {
   baseBranch?: string;
   leadBranch?: string;
   prUrl?: string;
+  checks?: CheckRunSummary;
 }
 
 /** Classic follows its mission one to one. */
@@ -228,10 +230,12 @@ export class AssignmentService implements MissionAssignmentPort {
     }
     if (ASSIGNMENT_FINAL.has(status)) run.endedAt ??= this.now();
     else delete run.endedAt;
+    if (facts.checks) next.checks = facts.checks;
 
     const events: PendingEvent[] = [];
     if (status !== current.status) events.push({ type: 'assignment.status', actor: actorFor(status), missionId: facts.missionId, from: current.status, to: status });
     if (facts.prUrl && facts.prUrl !== current.pr?.url) events.push({ type: 'pr.linked', actor: { kind: 'app' }, missionId: facts.missionId, prUrl: facts.prUrl });
+    if (facts.checks && facts.checks.runId !== current.checks?.runId) events.push(checksEvent(facts.missionId, facts.checks));
     await this.commit(current, next, events);
   }
 
@@ -251,6 +255,7 @@ export class AssignmentService implements MissionAssignmentPort {
       ...(facts.baseBranch ? { baseBranch: facts.baseBranch } : {}),
       ...(facts.leadBranch ? { branch: facts.leadBranch } : {}),
       ...(facts.prUrl ? { pr: { url: facts.prUrl, ...(status === 'merged' || status === 'closed' ? { outcome: status } : {}) } } : {}),
+      ...(facts.checks ? { checks: facts.checks } : {}),
       runs: [{ missionId: facts.missionId, leadId: facts.leadId, startedAt: facts.createdAt, ...(ASSIGNMENT_FINAL.has(status) ? { endedAt: now } : {}) }],
       createdAt: now,
       updatedAt: now
@@ -260,6 +265,7 @@ export class AssignmentService implements MissionAssignmentPort {
       { type: 'run.started', actor: start ? { kind: 'owner' } : { kind: 'app' }, missionId: facts.missionId }
     ];
     if (facts.prUrl) events.push({ type: 'pr.linked', actor: { kind: 'app' }, missionId: facts.missionId, prUrl: facts.prUrl });
+    if (facts.checks) events.push(checksEvent(facts.missionId, facts.checks));
     await this.commit(undefined, record, events);
     this.byMission.set(facts.missionId, record.id);
     this.pendingStart.delete(facts.missionId);
@@ -303,7 +309,12 @@ export class AssignmentService implements MissionAssignmentPort {
   }
 }
 
-type PendingEvent = { type: AssignmentEventType; actor: AssignmentActor } & Partial<Pick<AssignmentEvent, 'from' | 'to' | 'missionId' | 'prUrl' | 'reason'>>;
+type PendingEvent = { type: AssignmentEventType; actor: AssignmentActor } & Partial<Pick<AssignmentEvent, 'from' | 'to' | 'missionId' | 'prUrl' | 'sha' | 'outcome' | 'reason'>>;
+
+/** The app ran the checks itself, so the app is the actor; the line names the commit and the outcome only. */
+function checksEvent(missionId: string, checks: CheckRunSummary): PendingEvent {
+  return { type: 'checks.recorded', actor: { kind: 'app' }, missionId, sha: checks.sha, outcome: checks.outcome };
+}
 
 /** A merged or closed PR is what GitHub reported; other changes are what the mission engine saved. */
 function actorFor(status: AssignmentStatus): AssignmentActor {
@@ -321,7 +332,8 @@ function factsOf(record: Readonly<MissionRecord>, legacyOutcome?: 'merged' | 'cl
     projectRoot: record.projectRoot,
     ...(record.baseBranch ? { baseBranch: record.baseBranch } : {}),
     ...(record.leadBranch ? { leadBranch: record.leadBranch } : {}),
-    ...(record.pr?.url ? { prUrl: record.pr.url } : {})
+    ...(record.pr?.url ? { prUrl: record.pr.url } : {}),
+    ...(record.checks ? { checks: structuredClone(record.checks) } : {})
   };
 }
 

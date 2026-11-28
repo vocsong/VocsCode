@@ -42,6 +42,7 @@ const SCHEMAS: { [T in MissionTool]: z.ZodType<MissionToolArgs[T]> } = {
     passed: z.boolean().describe('Whether the Builder’s work passed your check.'),
     note: optionalText(4_000, 'What you checked and what failed.')
   }),
+  run_checks: z.strictObject({}),
   accept_builder: z.strictObject({ builderId }),
   stop_builder: z.strictObject({ builderId }),
   finish_mission: z.strictObject({
@@ -75,9 +76,10 @@ const DESCRIPTIONS: Record<MissionTool, string> = {
   builder_diff: 'Show a Builder’s changes since it started (stat: true for the per-file summary only).',
   builder_log: 'Show a Builder’s commits since it started.',
   record_check: 'Record the result of your check of a Builder’s work. The third failed check on one task blocks that Builder until the user next messages you.',
+  run_checks: 'Have the app run the repository’s own checks (its .github/vocs-code-policy.json) on your branch’s current commit. Needs a clean worktree and no Builder working in it. Returns at once; the app messages you with each check’s result. finish_mission runs the required ones itself before publishing.',
   accept_builder: 'Accept a Builder’s finished work: it must have landed on your branch (own worktree) or be committed (shared worktree). Stops the Builder and cleans up its worktree.',
   stop_builder: 'Stop a Builder without accepting its work. Unmerged work is kept and reported.',
-  finish_mission: 'Finish the mission with the final report (Task / Done / Decisions / Files / Verification / Notes). Needs no Builder running and a clean Lead tree. The app pushes the mission branch once and opens a PR with the report as its body, or ends on a local branch.',
+  finish_mission: 'Finish the mission with the final report (Task / Done / Decisions / Files / Verification / Notes). Needs no Builder running and a clean Lead tree. When the repository has a check policy, the app first runs its required checks on your branch and publishes only if they all pass. The app pushes the mission branch once and opens a PR with the report as its body, or ends on a local branch.',
   ask_lead: 'Ask your Lead a question instead of guessing. Returns at once: end your turn, and the answer arrives as a message.',
   report_done: 'Report your task done to the Lead, with what you verified. Test and verify first. In a shared worktree, commit before reporting; in your own worktree, land_on_lead first.',
   report_blocked: 'Tell the Lead you cannot continue, and why.',
