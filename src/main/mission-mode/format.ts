@@ -8,6 +8,7 @@ import {
   type BuilderState,
   type MissionMessageKind,
   type MissionMessageMeta,
+  type MissionPreset,
   type MissionState,
   type MissionView
 } from '../../shared/mission-mode';
@@ -43,6 +44,9 @@ export const STATE_WORDS: Record<BuilderState, string> = {
 };
 
 export type DeliveryTarget = 'lead' | string;
+
+/** The Issue→PR Reviewer's inbox key; Builder ids are always `b<n>`, so it never collides. */
+export const REVIEWER_TARGET = 'reviewer';
 
 export interface LeadPlan {
   cwd: string;
@@ -93,11 +97,15 @@ export function createMissionRecord(
   projectRoot: string,
   git: boolean,
   plan: LeadPlan,
-  overrides: { uncommittedAtStart?: boolean; baseBranch?: string }
+  overrides: { uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string }
 ): MissionRecord {
   const now = Date.now();
   const baseBranch = overrides.baseBranch ?? plan.baseBranch;
+  const issuePr = overrides.preset?.id === 'issue_pr';
   return {
+    ...(issuePr ? { preset: overrides.preset, stage: 'working' as const } : {}),
+    ...(issuePr && overrides.brief ? { brief: overrides.brief } : {}),
+    ...(overrides.assignmentKey ? { assignmentKey: overrides.assignmentKey } : {}),
     v: 1,
     id: missionId,
     leadId,
@@ -150,7 +158,20 @@ export function missionView(record: MissionRecord): MissionView {
     ...(record.leadBranch ? { leadBranch: record.leadBranch } : {}),
     ...(record.pr?.url ? { prUrl: record.pr.url } : {}),
     builders: record.builders.map((b) => ({ id: b.id, sessionId: b.sessionId, index: b.index, title: b.title, state: b.state, ownWorktree: !!b.worktree, failedChecks: b.failedChecks })),
-    blockedOnUser: [...(record.checksBlockedUntilUser ?? [])]
+    blockedOnUser: [...(record.checksBlockedUntilUser ?? [])],
+    ...(record.preset ? { preset: { ...record.preset } } : {}),
+    ...(record.stage ? { stage: record.stage } : {}),
+    ...(record.review
+      ? {
+          review: {
+            status: record.review.status,
+            ...(record.review.sessionId ? { sessionId: record.review.sessionId } : {}),
+            ...(record.review.sha ? { sha: record.review.sha } : {}),
+            changesRounds: record.review.changesRounds,
+            blocking: (record.review.findings ?? []).filter((f) => f.severity === 'blocking').length
+          }
+        }
+      : {})
   };
 }
 

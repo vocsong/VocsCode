@@ -334,6 +334,11 @@ describe('sidebar nesting', () => {
     expect(nestMissionRows(sortSessionRows(orphaned)).map((s) => s.id)).toEqual(['s_b2', 's_plain', 's_b1']);
   });
 
+  it('puts the Issue→PR Reviewer under its Lead too, after the Builders', () => {
+    const reviewer = meta('s_rev', { lastUserMessageAt: 4_000, mission: { missionId: 'm_1', role: 'reviewer', leadId: 's_lead', builderState: 'working' } });
+    expect(nestMissionRows(sortSessionRows([...sessions, reviewer])).map((s) => s.id)).toEqual(['s_plain', 's_lead', 's_b1', 's_b2', 's_rev']);
+  });
+
   it('renders the nested order with Builder status dots and a Lead marker, and keyboard order matches it', () => {
     useStore.setState({ sessions, activeId: 's_lead' });
     const { container } = render(<Sidebar />);

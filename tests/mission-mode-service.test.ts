@@ -164,7 +164,7 @@ async function idleLead(task = 'Add a rate limiter to the API'): Promise<{ leadI
   return { leadId, missionId: manager.get(leadId)!.mission!.missionId };
 }
 
-function tool<T extends MissionTool>(sessionId: string, missionId: string, role: 'lead' | 'builder', name: T, args: MissionToolArgs[T]) {
+function tool<T extends MissionTool>(sessionId: string, missionId: string, role: 'lead' | 'builder' | 'reviewer', name: T, args: MissionToolArgs[T]) {
   return service.call({ sessionId, missionId, role, tool: name, args });
 }
 
@@ -184,6 +184,25 @@ const builderState = (leadId: string, builderId: string) => service.get(leadId)!
 const missionItems = async (id: string) => (await manager.transcript(id)).filter((i): i is Extract<TranscriptItem, { kind: 'user' }> => i.kind === 'user' && i.origin === 'mission');
 
 // ---------------------------------------------------------------------------------------------
+
+const node = (code: string) => `node -e "${code}"`;
+
+/** Commits `.github/vocs-code-policy.json` on develop, before the mission starts from it. */
+async function commitPolicy(checks: { id: string; run: string; required?: boolean }[]): Promise<void> {
+  await fs.mkdir(path.join(repo, '.github'), { recursive: true });
+  await fs.writeFile(path.join(repo, '.github', 'vocs-code-policy.json'), JSON.stringify({ version: 1, checks }));
+  await git(['add', '.github/vocs-code-policy.json'], repo);
+  await git(['commit', '-qm', 'check policy'], repo);
+}
+
+/** A Builder's commit in the Lead's worktree. */
+async function commitInLead(leadId: string, file: string, content: string): Promise<void> {
+  const cwd = manager.get(leadId)!.cwd;
+  await fs.mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+  await fs.writeFile(path.join(cwd, file), content);
+  await git(['add', file], cwd);
+  await git(['-c', 'user.email=b@example.com', '-c', 'user.name=Builder', 'commit', '-qm', `builder: ${file}`], cwd);
+}
 
 describe('starting a mission', () => {
   it('turns an empty session into the Lead, in Plan, on its own mission/<slug> worktree, and sends the task as the user', async () => {
@@ -600,25 +619,6 @@ describe('Assignments', () => {
 });
 
 describe('repository checks', () => {
-  const node = (code: string) => `node -e "${code}"`;
-
-  /** Commits `.github/vocs-code-policy.json` on develop, before the mission starts from it. */
-  async function commitPolicy(checks: { id: string; run: string; required?: boolean }[]): Promise<void> {
-    await fs.mkdir(path.join(repo, '.github'), { recursive: true });
-    await fs.writeFile(path.join(repo, '.github', 'vocs-code-policy.json'), JSON.stringify({ version: 1, checks }));
-    await git(['add', '.github/vocs-code-policy.json'], repo);
-    await git(['commit', '-qm', 'check policy'], repo);
-  }
-
-  /** A Builder's commit in the Lead's worktree. */
-  async function commitInLead(leadId: string, file: string, content: string): Promise<void> {
-    const cwd = manager.get(leadId)!.cwd;
-    await fs.mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
-    await fs.writeFile(path.join(cwd, file), content);
-    await git(['add', file], cwd);
-    await git(['-c', 'user.email=b@example.com', '-c', 'user.name=Builder', 'commit', '-qm', `builder: ${file}`], cwd);
-  }
-
   const report = { task: 'Add a limiter', done: ['Limiter'], decisions: [], files: ['src/limit.ts'], verification: ['npm test: pass'] };
 
   it('has nothing to run without a policy, and finishing is unchanged', async () => {
@@ -682,6 +682,188 @@ describe('repository checks', () => {
     await fs.rm(path.join(manager.get(leadId)!.cwd, 'scratch.txt'));
     await startBuilder(leadId, missionId, 'api');
     expect((await tool(leadId, missionId, 'lead', 'run_checks', {})).text).toMatch(/Builder 1 \(b1\) still works in your worktree.*Wait for it to report first/);
+  });
+});
+
+describe('Issue→PR', () => {
+  const config = () => ({ harness: 'native' as const, projectRoot: repo, permissionMode: 'plan' as const, model: { provider: 'local', model: 'exact-model' } });
+  const report = { task: 'Fix the login redirect', done: ['Redirect fixed'], decisions: [], files: ['src/login.ts'], verification: ['npm test: pass'] };
+  const reviewerOf = (missionId: string) => manager.list().find((s) => s.mission?.missionId === missionId && s.mission.role === 'reviewer');
+
+  /** An Issue→PR mission whose Lead finished its first turn. */
+  async function issuePr(variant: 'feature' | 'bug' | 'investigate' = 'bug', key = `key-${Math.random().toString(36).slice(2, 12)}`) {
+    const created = await service.createAssignment({ idempotencyKey: key, config: config(), brief: 'Fix the login redirect', criteria: ['Logged-in users land on /home'], variant, issueUrl: 'https://github.com/acme/app/issues/42' });
+    await vi.waitFor(() => expect(sent(created.leadId)).toHaveLength(1));
+    runtimeOf(created.leadId).finish();
+    return created;
+  }
+
+  function review(reviewerId: string, missionId: string, verdict: 'approve' | 'changes', findings: { severity: 'blocking' | 'suggestion'; issue: string; file?: string }[] = []) {
+    return tool(reviewerId, missionId, 'reviewer', 'submit_review', { verdict, summary: verdict === 'approve' ? 'Looks right.' : 'Not yet.', findings });
+  }
+
+  it('needs a check policy, starts once per idempotency key, and carries the request to the Lead and the Assignment', async () => {
+    await expect(service.createAssignment({ idempotencyKey: 'key-nopolicy', config: config(), brief: 'Fix it' })).rejects.toThrow(/needs the repository's check policy/);
+    expect(manager.list()).toHaveLength(0);
+
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const req = { idempotencyKey: 'key-once-only', config: config(), brief: 'Fix the login redirect', criteria: ['Logged-in users land on /home'], variant: 'bug' as const, issueUrl: 'https://github.com/acme/app/issues/42' };
+    const [a, b] = await Promise.all([service.createAssignment(req), service.createAssignment(req)]);
+    expect(b).toEqual(a);
+    expect(manager.list().filter((s) => s.mission?.role === 'lead')).toHaveLength(1);
+    await vi.waitFor(() => expect(sent(a.leadId)).toHaveLength(1));
+    expect(sent(a.leadId)[0]).toBe('Fix the login redirect\n\nIssue: https://github.com/acme/app/issues/42\n\nAcceptance criteria:\n- Logged-in users land on /home');
+    expect(await record(a.leadId)).toMatchObject({ preset: { id: 'issue_pr', variant: 'bug' }, stage: 'working', brief: { text: 'Fix the login redirect', criteria: ['Logged-in users land on /home'] }, assignmentKey: 'key-once-only' });
+    expect(await service.instructions(manager.get(a.leadId)!)).toMatch(/## This mission: Issue → PR, bug[\s\S]*a test reproduces the bug and fails without the fix/);
+
+    await assignments.idle();
+    expect(assignments.forMission(a.missionId)).toMatchObject({ source: { kind: 'request', issueUrl: 'https://github.com/acme/app/issues/42' }, preset: { id: 'issue_pr', variant: 'bug' }, criteria: ['Logged-in users land on /home'], stage: 'working', brief: 'Fix the login redirect' });
+
+    // A retry after a restart answers with the same mission.
+    runtimeOf(a.leadId).finish();
+    service.dispose();
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+    await assignments.idle();
+    const reloaded = new SessionStore(userData);
+    await reloaded.load();
+    ({ mgr: manager, svc: service } = boot(reloaded));
+    store = reloaded;
+    await assignments.load();
+    await service.recover();
+    await expect(service.createAssignment(req)).resolves.toEqual(a);
+    expect(manager.list().filter((s) => s.mission?.role === 'lead')).toHaveLength(1);
+  });
+
+  it('reviews before it verifies: changes go back to the Lead, a new commit is reviewed again, and approval leads to the checks and the PR', async () => {
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const { leadId, missionId } = await issuePr();
+    await commitInLead(leadId, 'src/login.ts', 'redirect("/home")\n');
+    const first = await tool(leadId, missionId, 'lead', 'finish_mission', report);
+    expect(first.text).toMatch(/^Review requested for [0-9a-f]{9}/);
+    await vi.waitFor(() => expect(reviewerOf(missionId)).toBeDefined());
+    const reviewer = reviewerOf(missionId)!;
+    expect(reviewer).toMatchObject({ cwd: manager.get(leadId)!.cwd, mission: { role: 'reviewer', leadId, builderState: 'working' }, config: { permissionMode: 'plan', harness: 'native' } });
+    await expect(manager.setPermissionMode(reviewer.id, 'auto')).rejects.toThrow(/Reviewer always runs in Plan/);
+    await vi.waitFor(() => expect(sent(reviewer.id)).toHaveLength(1));
+    expect(sent(reviewer.id)[0]).toMatch(/^Review request 1: candidate commit [0-9a-f]{40}\.[\s\S]*Fix the login redirect[\s\S]*- Logged-in users land on \/home/);
+    expect(await service.instructions(reviewer)).toMatch(/you are the Reviewer[\s\S]*a test reproduces the bug/);
+    expect(service.identity(reviewer.id)).toEqual({ missionId, role: 'reviewer' });
+
+    const diff = await tool(reviewer.id, missionId, 'reviewer', 'review_diff', {});
+    expect(diff.text).toContain('src/login.ts');
+    // Lead tools are not the Reviewer's, and the verdict must match the findings.
+    expect((await tool(reviewer.id, missionId, 'reviewer', 'finish_mission' as never, report as never)).isError).toBe(true);
+    expect((await review(reviewer.id, missionId, 'approve', [{ severity: 'blocking', issue: 'No test' }])).text).toMatch(/approve only when nothing blocks/);
+    expect((await review(reviewer.id, missionId, 'changes', [{ severity: 'suggestion', issue: 'Rename' }])).text).toMatch(/needs at least one blocking finding/);
+
+    expect((await review(reviewer.id, missionId, 'changes', [{ severity: 'blocking', issue: 'No regression test for the redirect', file: 'src/login.ts' }])).isError).toBeFalsy();
+    await vi.waitFor(() => expect(sent(leadId)).toHaveLength(2));
+    expect(sent(leadId)[1]).toMatch(/The Reviewer asked for changes on [0-9a-f]{9} \(round 1 of 3\)[\s\S]*- No regression test for the redirect \(src\/login\.ts\)[\s\S]*call finish_mission again/);
+    expect(service.get(leadId)).toMatchObject({ stage: 'working', review: { status: 'changes', changesRounds: 1, blocking: 1 } });
+    expect(manager.get(reviewer.id)!.mission?.builderState).toBe('done');
+    // Nothing was published.
+    expect((await record(leadId)).state).toBe('running');
+
+    runtimeOf(leadId).finish();
+    runtimeOf(reviewer.id).finish();
+    await commitInLead(leadId, 'test/login.test.ts', 'test("redirect")\n');
+    expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).text).toMatch(/^Review requested/);
+    await vi.waitFor(() => expect(sent(reviewer.id)).toHaveLength(2));
+    expect(sent(reviewer.id)[1]).toMatch(/^Review request 2[\s\S]*Your findings on the previous candidate[\s\S]*\[blocking\] No regression test/);
+    expect(reviewerOf(missionId)!.id).toBe(reviewer.id);
+
+    expect((await review(reviewer.id, missionId, 'approve', [{ severity: 'suggestion', issue: 'Name the constant' }])).isError).toBeFalsy();
+    await vi.waitFor(() => expect(service.get(leadId)!.state).toBe('done_local'), { timeout: 15_000 });
+    const saved = await record(leadId);
+    expect(saved).toMatchObject({ stage: 'published', review: { status: 'approved' }, checks: { outcome: 'pass' } });
+    expect(saved.checks!.sha).toBe(saved.review!.sha);
+    expect(saved.pendingReport).toBeUndefined();
+    expect(saved.report).toMatch(/App-run checks on/);
+
+    await assignments.idle();
+    const a = assignments.forMission(missionId)!;
+    expect(a).toMatchObject({ stage: 'published', review: { status: 'approved', changesRounds: 1 } });
+    const events = (await assignments.detail(a.id))!.events;
+    expect(events.filter((e) => e.type.startsWith('review.')).map((e) => [e.type, e.verdict])).toEqual([
+      ['review.requested', undefined],
+      ['review.returned', 'changes'],
+      ['review.requested', undefined],
+      ['review.returned', 'approve']
+    ]);
+    expect(events.some((e) => e.type === 'checks.recorded' && e.outcome === 'pass')).toBe(true);
+  });
+
+  it('reminds a Reviewer that ends without a verdict once, then drops the request without counting a round', async () => {
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const { leadId, missionId } = await issuePr('feature');
+    await tool(leadId, missionId, 'lead', 'finish_mission', report);
+    await vi.waitFor(() => expect(reviewerOf(missionId)).toBeDefined());
+    const reviewer = reviewerOf(missionId)!;
+    await vi.waitFor(() => expect(sent(reviewer.id)).toHaveLength(1));
+    runtimeOf(reviewer.id).finish();
+    await vi.waitFor(() => expect(sent(reviewer.id)).toHaveLength(2));
+    expect(sent(reviewer.id)[1]).toMatch(/without a verdict. Call submit_review/);
+    runtimeOf(reviewer.id).finish();
+    await vi.waitFor(() => expect(sent(leadId)).toHaveLength(2));
+    expect(sent(leadId)[1]).toMatch(/The Reviewer ended its turn twice without submit_review/);
+    expect(service.get(leadId)).toMatchObject({ stage: 'working', review: { status: 'abandoned', changesRounds: 0 } });
+    expect(manager.get(reviewer.id)!.mission?.builderState).toBe('failed');
+  });
+
+  it('after three rounds asking for changes, refuses to finish until the user replies', async () => {
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const { leadId, missionId } = await issuePr();
+    for (let round = 1; round <= 3; round++) {
+      await commitInLead(leadId, `src/try${round}.ts`, `${round}\n`);
+      expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).text).toMatch(/^Review requested/);
+      await vi.waitFor(() => expect(reviewerOf(missionId)).toBeDefined());
+      const reviewer = reviewerOf(missionId)!;
+      await vi.waitFor(() => expect(sent(reviewer.id)).toHaveLength(round));
+      expect((await review(reviewer.id, missionId, 'changes', [{ severity: 'blocking', issue: `Still wrong ${round}` }])).isError).toBeFalsy();
+      await vi.waitFor(() => expect(sent(leadId)).toHaveLength(round + 1));
+      runtimeOf(leadId).finish();
+      runtimeOf(reviewer.id).finish();
+    }
+    expect(sent(leadId).at(-1)).toMatch(/That is the 3th round|ask the user how to proceed/);
+    expect(service.get(leadId)!.state).toBe('waiting_user');
+    expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).text).toMatch(/asked for changes 3 times. Ask the user/);
+    // The user answers the Lead; the block lifts.
+    await manager.send(leadId, { text: 'Ship it without the edge case' });
+    await vi.waitFor(() => expect(service.get(leadId)!.review).toMatchObject({ changesRounds: 0 }));
+    runtimeOf(leadId).finish();
+    expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).text).toMatch(/^Review requested/);
+  });
+
+  it('ends an investigation with its findings and no PR, and refuses one that committed code', async () => {
+    const { leadId, missionId } = await issuePr('investigate');
+    await commitInLead(leadId, 'src/hack.ts', 'x\n');
+    expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).text).toMatch(/An investigation changes no code, but the mission branch has 1 commit/);
+    await git(['reset', '-q', '--hard', 'HEAD~1'], manager.get(leadId)!.cwd);
+    const done = await tool(leadId, missionId, 'lead', 'finish_mission', report);
+    expect(done.text).toMatch(/^The investigation is finished/);
+    expect(await record(leadId)).toMatchObject({ state: 'done_local', stage: 'published' });
+    expect(reviewerOf(missionId)).toBeUndefined();
+  });
+
+  it('drops a review cut short by a restart, so the next finish asks again', async () => {
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const { leadId, missionId } = await issuePr();
+    await tool(leadId, missionId, 'lead', 'finish_mission', report);
+    await vi.waitFor(() => expect(reviewerOf(missionId)).toBeDefined());
+    service.dispose();
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+    const reloaded = new SessionStore(userData);
+    await reloaded.load();
+    runtimes = [];
+    ({ mgr: manager, svc: service } = boot(reloaded));
+    store = reloaded;
+    await service.recover();
+    expect(service.get(leadId)).toMatchObject({ state: 'interrupted', stage: 'working', review: { status: 'abandoned' } });
+    await service.resume(leadId);
+    runtimeOf(leadId).finish();
+    expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).text).toMatch(/^Review requested/);
   });
 });
 

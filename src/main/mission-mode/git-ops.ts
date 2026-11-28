@@ -518,12 +518,12 @@ export async function pushBranch(cwd: string, branch: string): Promise<PrResult<
  * Pushes `head` once and opens a PR into `base` with `body` as its description (through stdin).
  * A PR that already exists for the branch is returned with `existing`.
  */
-export async function openPr(cwd: string, pr: { base: string; head: string; title: string; body: string }): Promise<PrResult<{ url?: string; existing?: true; output: string }>> {
+export async function openPr(cwd: string, pr: { base: string; head: string; title: string; body: string; draft?: boolean }): Promise<PrResult<{ url?: string; existing?: true; output: string }>> {
   if (!validBranch(pr.base) || !validBranch(pr.head)) return fail('Invalid branch name.');
   if (!(await hasOrigin(cwd))) return unavailable(`There is no origin remote, so no PR was opened; the work stays on the local branch ${pr.head}.`);
   if (!which('gh')) return unavailable(GH_MISSING);
   const title = pr.title.replace(/\s+/g, ' ').trim().slice(0, 240) || pr.head;
-  const r = await gitCreatePr(cwd, pr.base, pr.head, { title, body: pr.body });
+  const r = await gitCreatePr(cwd, pr.base, pr.head, { title, body: pr.body, ...(pr.draft ? { draft: true } : {}) });
   const output = r.output ?? '';
   if (r.ok) return { ok: true, output, ...(r.url ? { url: r.url } : {}) };
   const existing = /already exists/i.test(output) ? output.match(PR_URL)?.[0] : undefined;

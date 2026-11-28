@@ -104,7 +104,7 @@ export interface HandlerDeps {
   /** Composer dictation; built from userData on first use when absent. */
   dictation?: DictationService;
   /** Mission mode (desktop owner only); absent in hosts that do not run it. */
-  mission?: Pick<MissionService, 'start' | 'createLead' | 'get' | 'stop' | 'resume'>;
+  mission?: Pick<MissionService, 'start' | 'createLead' | 'get' | 'stop' | 'resume' | 'createAssignment'>;
   /** Every mission's Assignment (desktop owner only); absent in hosts that do not run Mission mode. */
   assignments?: Pick<AssignmentService, 'list' | 'detail'>;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;

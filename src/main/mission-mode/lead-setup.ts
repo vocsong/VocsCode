@@ -1,6 +1,7 @@
 /** Lead session adoption, forking, and worktree planning for Mission mode startup. */
 import { promises as fs } from 'node:fs';
 import { branchSlug } from '../../shared/branch-prefix';
+import type { MissionPreset } from '../../shared/mission-mode';
 import type { SessionConfig, SessionMeta, UserInput } from '../../shared/types';
 import { createWorktree, gitRoot } from '../git';
 import { titleFromPrompt } from '../session-title';
@@ -89,7 +90,7 @@ async function planLeadWorktree(source: SessionMeta, projectRoot: string, slug: 
 export async function adoptLeadSession(
   deps: LeadSetupDeps,
   source: SessionMeta,
-  p: { missionId: string; projectRoot: string; git: boolean; slug: string; input: UserInput; uncommittedAtStart?: boolean; baseBranch?: string }
+  p: { missionId: string; projectRoot: string; git: boolean; slug: string; input: UserInput; uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string }
 ): Promise<{ leadId: string }> {
   const { sessions } = deps;
   const originalCwd = source.cwd;

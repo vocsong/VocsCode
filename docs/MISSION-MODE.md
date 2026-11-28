@@ -68,6 +68,16 @@ variables but none of the app's API keys or tokens. The policy is read as it was
 started, so nothing a mission changes can loosen it. Format and rules:
 [ASSIGNMENTS.md](ASSIGNMENTS.md#repository-checks).
 
+## Issue→PR missions
+
+An Issue→PR Assignment (started from Mission Control's New assignment form, once that ships) runs the
+same Lead and Builders with three differences: finishing first asks an independent **Reviewer** (a
+read-only session nested under the Lead) to review the change against the request; the repository's
+required checks then run on exactly the approved commit; and the PR opens as a **draft**. If the
+Reviewer asks for changes, the Lead reworks and finishes again; after three such rounds it asks you.
+An investigation variant changes no code and ends with findings instead of a PR. See
+[ASSIGNMENTS.md](ASSIGNMENTS.md#issuepr-preset).
+
 ## Assignments
 
 Each mission is also recorded as an **Assignment**: what you asked, where, and how it ended (merged,

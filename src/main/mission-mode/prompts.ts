@@ -6,7 +6,35 @@
  * over project instructions such as "merge PRs". Adapters append the result after every other
  * instruction layer (`sessionAppendPrompt`), which keeps the recap last overall.
  */
-import { MISSION_LIMITS, type BuilderState, type MissionRole } from '../../shared/mission-mode';
+import { MISSION_LIMITS, type BuilderState, type IssuePrVariant, type MissionPreset, type MissionRole } from '../../shared/mission-mode';
+
+/** What each Issue→PR variant asks of the work; the Lead plans by it and the Reviewer judges by it. */
+export const VARIANT_RULES: Record<IssuePrVariant, string> = {
+  feature: 'a feature: the acceptance flows are covered by tests, and existing behavior keeps its regression tests.',
+  bug: 'a bug fix: a test reproduces the bug and fails without the fix, then passes with it and stays as the regression test.',
+  ui: 'a UI change: the change is verified in the running app with real assertions on what the user sees; a screenshot alone is not proof.',
+  investigate: 'an investigation: no code changes. It ends with findings and a recommendation, not a PR.'
+};
+
+function issuePrSection(preset: MissionPreset | undefined): string[] {
+  if (preset?.id !== 'issue_pr') return [];
+  const variant = preset.variant ?? 'feature';
+  if (variant === 'investigate') {
+    return [
+      '',
+      '## This mission: Issue → PR, investigation',
+      `- This is ${VARIANT_RULES.investigate} Builders may read, run and experiment, but nothing is committed.`,
+      '- finish_mission ends the mission with your report as the findings; it is refused if the mission branch has commits.'
+    ];
+  }
+  return [
+    '',
+    `## This mission: Issue → PR, ${variant}`,
+    `- This is ${VARIANT_RULES[variant]} Plan the Builders' tasks around that.`,
+    `- finish_mission does not publish at once. An independent Reviewer first reviews everything the mission changed against the request. If it asks for changes, you get its findings: send the work back to a Builder, then call finish_mission again, which asks for a new review of the new commit. After ${MISSION_LIMITS.reviewRounds} rounds that ask for changes, ask the user how to proceed.`,
+    "- Once the Reviewer approves, the app runs the repository's required checks on that same commit and opens a draft PR only if they pass. A commit added after the approval needs a new review."
+  ];
+}
 
 export interface MissionPromptContext {
   missionId: string;
@@ -18,6 +46,8 @@ export interface MissionPromptContext {
   /** The branch the PR goes into. */
   baseBranch?: string;
   limits?: { builders: number; failedChecks: number };
+  /** Absent: Classic. */
+  preset?: MissionPreset;
   /** Set for a Builder's prompt. */
   builder?: {
     index: number;
@@ -60,6 +90,7 @@ function leadPrompt(ctx: MissionPromptContext): string {
     "7. Call accept_builder when a Builder's work passes: one with its own worktree must have landed, one sharing yours must have committed. Call stop_builder for work you abandon.",
     `8. When every Builder is accepted or stopped and your worktree is clean, call finish_mission with the report. ${ctx.git ? `If the repository has a check policy (.github/vocs-code-policy.json), the app first runs its required checks on your branch itself and publishes only if they all pass; run them earlier with run_checks to find failures sooner. The app then pushes ${lead} once and opens a PR into ${base} with your report as its description, or finishes on the local branch when there is no remote.` : 'The mission then ends with the work in the folder.'}`,
     `9. ${ctx.git ? 'While the PR is open, a new message from the user puts you back to work on the same branch; finish_mission again pushes the new commits and updates the PR description.' : 'A new message from the user after the finish puts you back to work in the same folder.'}`,
+    ...issuePrSection(ctx.preset),
     '',
     '## The report (finish_mission)',
     '- task: one line restating what the user asked.',
@@ -109,6 +140,25 @@ function builderPrompt(ctx: MissionPromptContext): string {
   ].join('\n');
 }
 
+function reviewerPrompt(ctx: MissionPromptContext): string {
+  const variant = ctx.preset?.variant ?? 'feature';
+  return [
+    '# Mission mode: you are the Reviewer',
+    '',
+    `You review the work of mission ${ctx.missionId} before it becomes a pull request. You did not write it, and you judge it independently of the Lead and the Builders who did. You run in Plan mode: you read and judge; you never edit, commit or push. After you approve, the app runs the repository's own checks, so spend your attention on what tests cannot show.`,
+    '',
+    '## What you review',
+    `- The mission's work is on ${code(ctx.leadBranch, 'the mission branch')} in ${code(ctx.leadWorktree, 'the mission worktree')}. Each review request names the candidate commit, the request and its acceptance criteria.`,
+    '- review_diff shows everything the mission changed, from where it started to the candidate commit. Read the surrounding code as you need.',
+    '',
+    '## How you review',
+    `- This is ${VARIANT_RULES[variant]} Judge the change by that, by the request and each acceptance criterion, and by the project's own instructions (AGENTS.md and similar).`,
+    '- A finding is blocking when it must change before a PR: wrong or missing behavior, an unmet criterion, a missing required test, a security, data-loss or concurrency risk. Everything else is a suggestion.',
+    '- Say for each finding what is wrong, where, and what shows it. Do not restate what is fine.',
+    '- Call submit_review({ verdict, summary, findings }) exactly once per request, then end your turn. verdict "approve" only when nothing is blocking. If the work comes back, the app asks you again with the new commit; check that your earlier findings were addressed.'
+  ].join('\n');
+}
+
 /** The rules every other instruction yields to; always the last block of a role prompt. */
 function recap(role: MissionRole, ctx: MissionPromptContext): string {
   const limits = ctx.limits ?? MISSION_LIMITS;
@@ -125,6 +175,14 @@ function recap(role: MissionRole, ctx: MissionPromptContext): string {
       '- Finish with finish_mission and its report: Task, Done, Decisions, Files, Verification, PR, Notes.'
     ].join('\n');
   }
+  if (role === 'reviewer') {
+    return [
+      ...head,
+      '- Never edit files, commit, push, open or merge a PR, or run anything that changes the project.',
+      '- Review only the candidate commit you were asked about, and submit exactly one review per request with submit_review.',
+      '- approve only when no finding is blocking.'
+    ].join('\n');
+  }
   const finish = !ctx.git ? '' : ctx.builder?.ownWorktree ? '; land your work with land_on_lead first' : '; commit your work first';
   return [
     ...head,
@@ -137,23 +195,41 @@ function recap(role: MissionRole, ctx: MissionPromptContext): string {
 
 /** The built-in prompt of a role, without the user's add-on or the recap. */
 export function builtInPrompt(role: MissionRole, ctx: MissionPromptContext): string {
-  return role === 'lead' ? leadPrompt(ctx) : builderPrompt(ctx);
+  return role === 'lead' ? leadPrompt(ctx) : role === 'reviewer' ? reviewerPrompt(ctx) : builderPrompt(ctx);
 }
 
 /** Built-in prompt, then the user's add-on, then the Mission rules recap last. */
 export function composeMissionInstructions(role: MissionRole, addOn: string | undefined, ctx: MissionPromptContext): string {
   const extra = addOn?.trim();
   const parts = [builtInPrompt(role, ctx)];
-  if (extra) parts.push(`## Your additions for ${role === 'lead' ? 'the Lead' : 'Builders'} (Settings → Instructions)\n${extra}`);
+  if (extra) parts.push(`## Your additions for ${role === 'lead' ? 'the Lead' : role === 'reviewer' ? 'the Reviewer' : 'Builders'} (Settings → Instructions)\n${extra}`);
   parts.push(recap(role, ctx));
   return parts.join('\n\n');
 }
 
 /** One line that re-anchors a harness whose role prompt only arrived with its first message (ACP). */
 export function roleReminder(role: MissionRole): string {
-  return role === 'lead'
-    ? '(Mission mode: you are the Lead. Plan and coordinate through the Mission tools; never edit, push or merge.)'
-    : '(Mission mode: you are a Builder. Implement, test, verify, then report_done; ask_lead instead of guessing; never push.)';
+  if (role === 'lead') return '(Mission mode: you are the Lead. Plan and coordinate through the Mission tools; never edit, push or merge.)';
+  if (role === 'reviewer') return '(Mission mode: you are the Reviewer. Read review_diff, judge, then submit_review once; never edit.)';
+  return '(Mission mode: you are a Builder. Implement, test, verify, then report_done; ask_lead instead of guessing; never push.)';
+}
+
+/** One review request to the Reviewer: the candidate, the request and, after a return, what it asked for last time. */
+export function reviewRequestMessage(input: {
+  sha: string;
+  round: number;
+  brief: { text: string; criteria?: string[]; issueUrl?: string };
+  previous?: { summary?: string; findings?: { severity: string; issue: string; file?: string }[] };
+}): string {
+  const lines = [`Review request ${input.round}: candidate commit ${input.sha}.`, '', 'The request:', input.brief.text.trim()];
+  if (input.brief.issueUrl) lines.push('', `Issue: ${input.brief.issueUrl}`);
+  if (input.brief.criteria?.length) lines.push('', 'Acceptance criteria:', ...input.brief.criteria.map((c) => `- ${c}`));
+  if (input.previous?.findings?.length) {
+    lines.push('', 'Your findings on the previous candidate (check that each blocking one was addressed):');
+    for (const f of input.previous.findings) lines.push(`- [${f.severity}] ${f.issue}${f.file ? ` (${f.file})` : ''}`);
+  }
+  lines.push('', 'Read the change with review_diff, then call submit_review once and end your turn.');
+  return lines.join('\n');
 }
 
 export type KickoffInput =

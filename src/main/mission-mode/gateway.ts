@@ -186,7 +186,7 @@ export class MissionGateway implements MissionGatewayPort {
     } catch {
       return null;
     }
-    if (!identity || typeof identity.missionId !== 'string' || !identity.missionId || (identity.role !== 'lead' && identity.role !== 'builder')) return null;
+    if (!identity || typeof identity.missionId !== 'string' || !identity.missionId || (identity.role !== 'lead' && identity.role !== 'builder' && identity.role !== 'reviewer')) return null;
     return { missionId: identity.missionId, role: identity.role };
   }
 
@@ -257,7 +257,7 @@ export class MissionGateway implements MissionGatewayPort {
     if (!isObject(message) || Object.keys(message).length !== 2 || typeof message.tool !== 'string' || !isObject(message.arguments)) return this.reject(req, res, 400, 'Expected a tool and an arguments object');
     const { tool, arguments: raw } = message;
     // A token only reaches its own role's tools; the other role's are as unknown as a made-up name.
-    if (!isMissionToolFor(role, tool)) return this.json(res, 200, { result: errorResult(`Unknown Mission tool for a ${role === 'lead' ? 'Lead' : 'Builder'}.`) });
+    if (!isMissionToolFor(role, tool)) return this.json(res, 200, { result: errorResult(`Unknown Mission tool for a ${role === 'lead' ? 'Lead' : role === 'reviewer' ? 'Reviewer' : 'Builder'}.`) });
     if (JSON.stringify(raw).includes(token)) return this.reject(req, res, 400, 'A credential cannot be used as tool data');
     const valid = validateMissionToolArgs(tool, raw);
     if (!valid.ok) return this.json(res, 200, { result: errorResult(valid.error) });

@@ -35,7 +35,8 @@ export function nestMissionRows(sorted: SessionMeta[]): SessionMeta[] {
   if (!leads.size) return sorted;
   const builders = new Map<string, SessionMeta[]>();
   for (const s of sorted) {
-    const lead = s.mission?.role === 'builder' ? s.mission.leadId : undefined;
+    // Builders and the Reviewer both sit under their Lead; the Reviewer (no index) comes last.
+    const lead = s.mission?.role === 'builder' || s.mission?.role === 'reviewer' ? s.mission.leadId : undefined;
     if (lead && lead !== s.id && leads.has(lead)) builders.set(lead, [...(builders.get(lead) ?? []), s]);
   }
   if (!builders.size) return sorted;
