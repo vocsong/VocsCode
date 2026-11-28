@@ -250,7 +250,6 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       const reopened = await app.firstWindow();
       await reopened.waitForSelector('.brand', { timeout: 20_000 });
       await expectQuietWindow(app);
-      await reopened.locator('.work-head').first().click();
       const saved = reopened.locator('.approval.decided');
       await saved.waitFor({ state: 'visible', timeout: 15_000 });
       expect(await saved.getByText('10:00–10:30 ET', { exact: true }).isVisible()).toBe(true);
