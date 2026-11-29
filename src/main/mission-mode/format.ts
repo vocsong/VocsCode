@@ -94,7 +94,7 @@ export function createMissionRecord(
   projectRoot: string,
   git: boolean,
   plan: LeadPlan,
-  overrides: { uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string }
+  overrides: { uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string }
 ): MissionRecord {
   const now = Date.now();
   const baseBranch = overrides.baseBranch ?? plan.baseBranch;
@@ -103,6 +103,7 @@ export function createMissionRecord(
     ...(issuePr ? { preset: overrides.preset, stage: 'working' as const } : {}),
     ...(issuePr && overrides.brief ? { brief: overrides.brief } : {}),
     ...(overrides.assignmentKey ? { assignmentKey: overrides.assignmentKey } : {}),
+    ...(overrides.sourceSessionId ? { sourceSessionId: overrides.sourceSessionId } : {}),
     v: 1,
     id: missionId,
     leadId,

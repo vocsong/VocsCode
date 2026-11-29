@@ -66,4 +66,6 @@ export interface MissionAssignmentPort {
   missionRemoved(record: Readonly<import('./record').MissionRecord>): void;
   /** The Assignment an `assignments:create` idempotency key already created, across restarts. */
   forKey?(key: string): { leadId: string; missionId: string } | undefined;
+  /** Wait for queued projections; callers still check for a saved record. */
+  idle?(): Promise<void>;
 }

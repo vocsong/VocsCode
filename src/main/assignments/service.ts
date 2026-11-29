@@ -80,6 +80,7 @@ interface MissionFacts {
   review?: AssignmentReview & { requestedAt?: number; submittedAt?: number; verdict?: 'approve' | 'changes' };
   brief?: { text: string; criteria?: string[]; issueUrl?: string };
   assignmentKey?: string;
+  sourceSessionId?: string;
 }
 
 /** Classic follows its mission one to one. */
@@ -274,7 +275,7 @@ export class AssignmentService implements MissionAssignmentPort {
       rev: 1,
       title: clip((start?.title ?? (facts.brief ? firstLine(facts.brief.text) : '') ?? '').trim() || fallbackTitle.trim() || 'Mission', MAX_TITLE),
       ...(briefText ? { brief: clip(briefText, MAX_BRIEF) } : {}),
-      source: requested ? { kind: 'request', ...(facts.brief?.issueUrl ? { issueUrl: facts.brief.issueUrl } : {}) } : start ? { kind: 'mission' } : { kind: 'backfill' },
+      source: requested ? { kind: 'request', ...(facts.brief?.issueUrl ? { issueUrl: facts.brief.issueUrl } : {}), ...(facts.sourceSessionId ? { sessionId: facts.sourceSessionId } : {}) } : start ? { kind: 'mission' } : { kind: 'backfill' },
       preset: facts.preset ? { ...facts.preset } : { ...CLASSIC_PRESET },
       ...(facts.brief?.criteria?.length ? { criteria: facts.brief.criteria } : {}),
       ...(facts.stage ? { stage: facts.stage } : {}),
@@ -409,7 +410,8 @@ function factsOf(record: Readonly<MissionRecord>, legacyOutcome?: 'merged' | 'cl
         }
       : {}),
     ...(record.brief ? { brief: structuredClone(record.brief) } : {}),
-    ...(record.assignmentKey ? { assignmentKey: record.assignmentKey } : {})
+    ...(record.assignmentKey ? { assignmentKey: record.assignmentKey } : {}),
+    ...(record.sourceSessionId ? { sourceSessionId: record.sourceSessionId } : {})
   };
 }
 

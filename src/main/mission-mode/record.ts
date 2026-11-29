@@ -70,6 +70,8 @@ export interface MissionRecord {
   preset?: MissionPreset;
   /** The idempotency key of the `assignments:create` request that started it. */
   assignmentKey?: string;
+  /** The ordinary Session that requested a host-owned chat handoff, not the Lead. */
+  sourceSessionId?: string;
   /** Issue→PR: where the current candidate is. */
   stage?: MissionStage;
   /** Issue→PR: what was asked, as the Reviewer judges against it. */
