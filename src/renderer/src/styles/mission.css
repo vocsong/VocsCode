@@ -291,3 +291,50 @@ button.mission-card-head:hover {
   color: var(--accent);
   font-weight: 600;
 }
+/* A Lead with Builders under it folds them away with a chevron, like a folder header. Folded, it
+   shows how many it holds and one dot for the most urgent thing they hide. */
+.mission-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 16px;
+  margin-left: -2px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-faint);
+  cursor: pointer;
+}
+.mission-fold-btn:hover,
+.mission-fold-btn:focus-visible {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.mission-child-count {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 15px;
+}
+.mission-fold-alert {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.mission-fold-alert[data-state='running'] {
+  background: var(--blue);
+  animation: status-fade 1.2s ease-in-out infinite;
+}
+.mission-fold-alert[data-state='awaiting'] {
+  background: var(--red);
+  animation: status-fade 0.8s ease-in-out infinite;
+}

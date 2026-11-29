@@ -21,7 +21,7 @@ pull request for you to review.
    plan-approval step; the plan appears in the Lead's transcript and you can steer or stop at any time.
 2. The Lead starts Builders. A Builder shares the Lead's worktree unless the Lead gives it its own (for overlapping
    work). Builders appear nested under the Lead in the sidebar with a status dot: working, waiting on the Lead, done,
-   failed or stopped.
+   failed or stopped. See [Folding a mission in the sidebar](#folding-a-mission-in-the-sidebar).
 3. Builders implement, test and verify before reporting done, and ask the Lead instead of guessing. A Builder with its
    own worktree merges the Lead's branch into its own, resolves conflicts and tests there, then lands on the Lead's
    branch with a fast-forward the app runs one at a time.
@@ -34,6 +34,22 @@ pull request for you to review.
 
 While the PR is open, a message to the Lead resumes work on the same branch and PR. When the PR is merged or closed the
 mission ends and its worktrees and branches are cleaned up; work that never reached the Lead's branch is kept and listed.
+
+## Folding a mission in the sidebar
+
+A Lead with Builders (or a Reviewer) under it has a chevron at the start of its row; the row's right-click menu offers
+**Collapse Builders** / **Expand Builders** too. Folded, the Lead's row stands alone and shows how many sessions it
+holds, plus one dot for the most urgent thing it hides: red for a Builder awaiting approval, blue for one running, the
+accent color for one that finished since you last looked (its tooltip lists them). The fold works the same in the
+Projects and Recent layouts and in the Archived list, is kept per Lead in settings (`collapsedMissions`) across
+restarts, and every mission starts expanded. Ctrl+Arrow skips folded Builders. A folded Builder you open from
+elsewhere (the activity tray, search, Mission Control, a notification) or show in a split pane stays listed under its
+Lead while it is open, without unfolding the rest. In Zen the folded Lead's rail marker turns red while a Builder it
+hides awaits approval.
+
+| Projects, expanded | Projects, folded | Recent, folded |
+| --- | --- | --- |
+| ![A Lead row with its Builder nested beneath it](images/mission-collapse-projects-expanded.png) | ![The same Lead folded, with a count of 1 and a dot for an unseen Builder](images/mission-collapse-projects-collapsed.png) | ![The folded Lead in the Recent view](images/mission-collapse-recent-collapsed.png) |
 
 ## Permissions
 

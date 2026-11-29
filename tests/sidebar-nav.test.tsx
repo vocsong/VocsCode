@@ -130,3 +130,30 @@ describe('Recent view nav model', () => {
     expect(nextFolderTarget(recentModel(), 'b2', true)).toEqual({ sessionId: 'a2', root: 'G:/proj/a' });
   });
 });
+describe('folded mission Leads in the nav model', () => {
+  const lead = session('G:/proj/a', 'lead', { lastUserMessageAt: 300, mission: { missionId: 'm', role: 'lead', state: 'running' } });
+  const b1 = session('G:/proj/a', 'b1', { lastUserMessageAt: 100, mission: { missionId: 'm', role: 'builder', leadId: 'lead', builderIndex: 1 } });
+  const b2 = session('G:/proj/a', 'b2', { lastUserMessageAt: 900, mission: { missionId: 'm', role: 'builder', leadId: 'lead', builderIndex: 2 } });
+  const other = session('G:/proj/b', 'other', { lastUserMessageAt: 200 });
+  const list = [lead, b1, b2, other];
+  const folded = { ...settings, collapsedMissions: ['lead'] } as AppSettings;
+
+  it('lists the Builders under their Lead until it is folded, in the Projects view', () => {
+    expect(sidebarNavModel(list, settings).find((f) => f.root === 'G:/proj/a')?.sessionIds).toEqual(['lead', 'b1', 'b2']);
+    expect(sidebarNavModel(list, folded).find((f) => f.root === 'G:/proj/a')?.sessionIds).toEqual(['lead']);
+    // Folder B sorts first, so the row after the folded Lead wraps round to it, past both Builders.
+    expect(nextSessionTarget(sidebarNavModel(list, folded), 'lead', true)).toEqual({ sessionId: 'other', root: 'G:/proj/b' });
+    expect(nextSessionTarget(sidebarNavModel(list, settings), 'lead', true)).toEqual({ sessionId: 'b1', root: 'G:/proj/a' });
+  });
+
+  it('skips folded Builders in the Recent view, so Ctrl+Arrow leaves the Lead for the next folder', () => {
+    const recent = { ...folded, sidebarView: 'recent' } as AppSettings;
+    expect(sidebarNavModel(list, recent)).toEqual([
+      { root: 'G:/proj/a', sessionIds: ['lead'] },
+      { root: 'G:/proj/b', sessionIds: ['other'] },
+    ]);
+    expect(nextSessionTarget(sidebarNavModel(list, recent), 'lead', true)).toEqual({ sessionId: 'other', root: 'G:/proj/b' });
+    // A kept row (the active Builder) stays where the sidebar shows it.
+    expect(sidebarNavModel(list, recent, ['b2'])[0].sessionIds).toEqual(['lead', 'b2']);
+  });
+});

@@ -262,6 +262,28 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       }
     };
 
+    /** Review shot of the sidebar alone, in the dark theme, cropped below its last session row. */
+    const captureSidebar = async (name: string) => {
+      const narrow = await win.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+      await win.setViewportSize({ width: 1280, height: 800 });
+      try {
+        await win.mouse.move(1270, 790);
+        // Focus left on a clicked control reveals the row's hover-only parts; the shot shows it at rest.
+        await win.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        const sidebar = await win.locator('.sidebar').boundingBox(wait);
+        const last = await win.getByTestId('session-row').last().boundingBox(wait);
+        if (!sidebar || !last) throw new Error('Expected rendered boxes for the sidebar and its last row');
+        const height = Math.min(sidebar.height, last.y + last.height + 20 - sidebar.y);
+        await win.screenshot({ path: path.join(root, 'tests', 'artifacts', `mission-mode-${name}.png`), animations: 'disabled', clip: { ...sidebar, height } });
+      } finally {
+        await win.setViewportSize(narrow);
+      }
+    };
+    const setTheme = async (theme: 'dark' | 'light') => {
+      await win.evaluate((t) => window.harness.invoke('settings:update', { theme: t }), theme);
+      await expect.poll(() => win.evaluate(() => document.documentElement.getAttribute('data-theme')), wait).toBe(theme);
+    };
+
     // --- New Session with Mission on: Plan, locked; a worktree, forced; a task, required.
     await openNewSession(win);
     const missionSwitch = win.getByRole('checkbox', { name: 'Mission mode', exact: true });
@@ -418,6 +440,41 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       await capture('03-builder');
     }
 
+    // --- Fold the Lead's Builders away in the sidebar: a chevron on the Lead, a count while folded,
+    // the same fold in the Recent view, and kept in settings for the restart below.
+    const sidebarRow = (id: string) => win.locator(`[data-testid="session-row"][data-session-id="${id}"]`);
+    const isActive = (id: string) => sidebarRow(id).evaluate((el) => el.classList.contains('active'));
+    const savedFolds = async () => (JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')) as { collapsedMissions?: string[] }).collapsedMissions;
+    await sidebarRow(leadId).click(wait);
+    await expect.poll(() => isActive(leadId), wait).toBe(true);
+    await sidebarRow(builderId).waitFor(wait);
+    const fold = sidebarRow(leadId).getByTestId('mission-fold');
+    expect(await fold.getAttribute('aria-expanded', wait)).toBe('true');
+    expect(await fold.getAttribute('aria-label')).toBe('Collapse mission Builders');
+    expect(await sidebarRow(leadId).getByTestId('mission-child-count').count()).toBe(0);
+    if (reviewShots) {
+      await setTheme('dark');
+      await captureSidebar('06-sidebar-projects-expanded');
+    }
+    await fold.click(wait);
+    await sidebarRow(builderId).waitFor({ state: 'detached', ...wait });
+    expect(await fold.getAttribute('aria-expanded')).toBe('false');
+    expect(await sidebarRow(leadId).getByTestId('mission-child-count').innerText(wait)).toBe('1');
+    // The chevron only folds: the Lead stays the open session.
+    expect(await isActive(leadId)).toBe(true);
+    await expect.poll(savedFolds, wait).toEqual([leadId]);
+    if (reviewShots) await captureSidebar('07-sidebar-projects-collapsed');
+    await win.getByTestId('sidebar-recent').click(wait);
+    await expect.poll(() => win.getByTestId('sidebar-recent').getAttribute('aria-pressed'), wait).toBe('true');
+    await sidebarRow(leadId).getByTestId('mission-child-count').waitFor(wait);
+    expect(await sidebarRow(builderId).count()).toBe(0);
+    if (reviewShots) {
+      await captureSidebar('08-sidebar-recent-collapsed');
+      await setTheme('light');
+    }
+    await win.getByTestId('sidebar-folders').click(wait);
+    await expect.poll(() => win.getByTestId('sidebar-folders').getAttribute('aria-pressed'), wait).toBe('true');
+
     // --- Quit and relaunch: still done, and nothing is dispatched to any session.
     const modelTurns = turns.length;
     const powerCalls = (await power()).length;
@@ -429,6 +486,12 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
     win = await launch();
     await win.locator(`[data-testid="session-row"][data-session-id="${leadId}"]`).click(wait);
+    // The fold came back with the app; unfolding it from the chevron lists the Builder again.
+    expect(await sidebarRow(leadId).getByTestId('mission-child-count').innerText(wait)).toBe('1');
+    expect(await sidebarRow(builderId).count()).toBe(0);
+    await sidebarRow(leadId).getByTestId('mission-fold').click(wait);
+    await sidebarRow(builderId).waitFor(wait);
+    await expect.poll(savedFolds, wait).toEqual([]);
     await expectFinished(win);
     expect(await mission()).toEqual(view);
     // Longer than the delivery debounce: a re-dispatch would have reached the provider by now.

@@ -4,7 +4,7 @@
  */
 import type { AppSettings, SessionMeta, SidebarView } from '../../../../shared/types';
 import { basename } from '../../format';
-import { nestMissionRows, sortSessionRows } from '../../sessionOrder';
+import { foldMissionRows, nestMissionRows, sortSessionRows } from '../../sessionOrder';
 
 export { sortSessionRows };
 
@@ -65,9 +65,9 @@ export function groupSidebarFolders(
  * cut into runs of consecutive rows from the same folder, so Ctrl+Shift+Arrow jumps to the next
  * row that belongs to a different folder.
  */
-function recentNavModel(visible: SessionMeta[]): SidebarNavFolder[] {
+function recentNavModel(visible: SessionMeta[], collapsedMissions: readonly string[] | undefined, keep: readonly (string | null | undefined)[]): SidebarNavFolder[] {
   const runs: SidebarNavFolder[] = [];
-  for (const s of nestMissionRows(sortSessionRows(visible))) {
+  for (const s of foldMissionRows(nestMissionRows(sortSessionRows(visible)), collapsedMissions, keep)) {
     const last = runs[runs.length - 1];
     if (last?.root === s.config.projectRoot) last.sessionIds.push(s.id);
     else runs.push({ root: s.config.projectRoot, sessionIds: [s.id] });
@@ -79,15 +79,18 @@ function recentNavModel(visible: SessionMeta[]): SidebarNavFolder[] {
  * Sidebar display order mirrored as a pure model so keyboard navigation (Ctrl+Arrow) matches what
  * the sidebar renders: folders by saved order with sessions by sortSessionRows, or — in the Recent
  * view — one recency order across folders. Always reflects non-archived sessions, no search filter.
+ * Builders folded under a collapsed mission Lead are skipped unless `keep` names them (the active
+ * session and split panes, which the sidebar still lists under their Lead).
  */
-export function sidebarNavModel(sessions: SessionMeta[], settings: AppSettings | null): SidebarNavFolder[] {
+export function sidebarNavModel(sessions: SessionMeta[], settings: AppSettings | null, keep: readonly (string | null | undefined)[] = []): SidebarNavFolder[] {
   const visible = sessions.filter((s) => !s.archived);
-  if (sidebarViewOf(settings) === 'recent') return recentNavModel(visible);
+  const collapsedMissions = settings?.collapsedMissions;
+  if (sidebarViewOf(settings) === 'recent') return recentNavModel(visible, collapsedMissions, keep);
   return groupSidebarFolders(visible, {
     folders: settings?.folders,
     folderOrder: settings?.folderOrder,
     includeEmptyFolders: true
-  }).map((g) => ({ root: g.root, sessionIds: g.list.map((s) => s.id) }));
+  }).map((g) => ({ root: g.root, sessionIds: foldMissionRows(g.list, collapsedMissions, keep).map((s) => s.id) }));
 }
 
 /** Flat session rows in visual order across all folders. */

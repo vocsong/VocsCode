@@ -450,6 +450,12 @@
   --zen-marker-fill: var(--red);
   --zen-marker-animation: zen-breathe 0.9s ease-in-out infinite;
 }
+/* A folded mission Lead stands in on the rail for a Builder it hides that awaits approval. */
+:root[data-ui='zen'] .session-row[data-fold-alert='awaiting'] .session-pin {
+  --zen-marker-opacity: 1;
+  --zen-marker-fill: var(--red);
+  --zen-marker-animation: zen-breathe 0.9s ease-in-out infinite;
+}
 :root[data-ui='zen'] .session-row:is([data-status='error'], [data-status='archiving']) .session-pin {
   --zen-marker-opacity: 1;
   --zen-marker-fill: transparent;

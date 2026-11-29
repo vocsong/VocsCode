@@ -15,6 +15,7 @@ const { invoke } = vi.hoisted(() => {
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Composer } from '../src/renderer/src/components/Composer';
+import { ContextMenuHost } from '../src/renderer/src/components/ContextMenu';
 import { MissionStrip } from '../src/renderer/src/components/MissionStrip';
 import { NewSessionDialog } from '../src/renderer/src/components/NewSessionDialog';
 import { SessionDefaultsSection } from '../src/renderer/src/components/settings/SessionDefaultsSection';
@@ -22,7 +23,7 @@ import { InstructionsSection } from '../src/renderer/src/components/Instructions
 import { Sidebar, nextSessionTarget, sidebarNavModel } from '../src/renderer/src/components/Sidebar';
 import { Transcript } from '../src/renderer/src/components/Transcript';
 import { ConfirmHost } from '../src/renderer/src/components/ui';
-import { nestMissionRows, sortSessionRows } from '../src/renderer/src/sessionOrder';
+import { foldMissionRows, nestMissionRows, sortSessionRows } from '../src/renderer/src/sessionOrder';
 import { searchSettings } from '../src/renderer/src/settings-catalog';
 import { useStore } from '../src/renderer/src/store';
 import { APP_INSTRUCTION_SCOPES } from '../src/shared/app-instructions';
@@ -356,6 +357,156 @@ describe('sidebar nesting', () => {
     expect(nextSessionTarget(model, 's_lead', true)?.sessionId).toBe('s_b1');
     const recent = sidebarNavModel(sessions, { ...settings, sidebarView: 'recent' });
     expect(recent.flatMap((f) => f.sessionIds)).toEqual(['s_plain', 's_lead', 's_b1', 's_b2']);
+  });
+});
+
+describe('sidebar mission fold', () => {
+  const plain = meta('s_plain', { lastUserMessageAt: 2_500 });
+  const reviewer = meta('s_rev', { title: 'Review', lastUserMessageAt: 900, mission: { missionId: 'm1', role: 'reviewer', leadId: 's_lead', builderState: 'working' } });
+  const sessions = [
+    builder(2, { builderState: 'done' }, { lastUserMessageAt: 3_000 }),
+    plain,
+    builder(1, {}, { lastUserMessageAt: 2_000 }),
+    lead({}, { lastUserMessageAt: 1_000 }),
+    reviewer
+  ];
+  const rowIds = (root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>('[data-testid="session-row"]')].map((r) => r.dataset.sessionId);
+  const leadRow = () => document.querySelector<HTMLElement>('[data-session-id="s_lead"]')!;
+  // settings:update lands in the store the way the main process echoes it back.
+  const echoSettings = () => {
+    handlers['settings:update'] = (patch) => {
+      useStore.setState({ settings: { ...useStore.getState().settings!, ...(patch as Partial<AppSettings>) } });
+      return useStore.getState().settings;
+    };
+  };
+
+  it('folds a Lead’s Builders and Reviewer away from its chevron in the Projects view, without opening the Lead', async () => {
+    echoSettings();
+    useStore.setState({ sessions, activeId: 's_plain' });
+    render(<Sidebar />);
+    expect(rowIds()).toEqual(['s_plain', 's_lead', 's_b1', 's_b2', 's_rev']);
+    // Only the Lead with something under it gets a chevron; expanded, it shows no count.
+    expect(document.querySelectorAll('[data-testid="mission-fold"]')).toHaveLength(1);
+    const fold = within(leadRow()).getByTestId('mission-fold');
+    expect(fold.getAttribute('aria-expanded')).toBe('true');
+    expect(fold.getAttribute('aria-label')).toBe('Collapse mission Builders');
+    expect(within(leadRow()).queryByTestId('mission-child-count')).toBeNull();
+
+    fireEvent.click(fold);
+    expect(calls('settings:update')).toEqual([{ collapsedMissions: ['s_lead'] }]);
+    await waitFor(() => expect(rowIds()).toEqual(['s_plain', 's_lead']));
+    expect(useStore.getState().activeId).toBe('s_plain');
+    expect(leadRow().classList.contains('active')).toBe(false);
+    expect(within(leadRow()).getByTestId('mission-fold').getAttribute('aria-expanded')).toBe('false');
+    expect(within(leadRow()).getByTestId('mission-fold').getAttribute('aria-label')).toBe('Expand mission Builders');
+    expect(within(leadRow()).getByTestId('mission-child-count').textContent).toBe('3');
+    // Nothing under it needs a look: no summary dot.
+    expect(within(leadRow()).queryByTestId('mission-fold-alert')).toBeNull();
+
+    fireEvent.click(within(leadRow()).getByTestId('mission-fold'));
+    expect(calls('settings:update').at(-1)).toEqual({ collapsedMissions: [] });
+    await waitFor(() => expect(rowIds()).toEqual(['s_plain', 's_lead', 's_b1', 's_b2', 's_rev']));
+    expect(useStore.getState().activeId).toBe('s_plain');
+  });
+
+  it('folds in the Recent view too, and offers the toggle in the Lead’s context menu', async () => {
+    echoSettings();
+    useStore.setState({ sessions, activeId: null, settings: { ...settings, sidebarView: 'recent', collapsedMissions: ['s_lead'] } });
+    render(<><Sidebar /><ContextMenuHost /></>);
+    expect(rowIds()).toEqual(['s_plain', 's_lead']);
+    expect(within(leadRow()).getByTestId('mission-child-count').textContent).toBe('3');
+
+    fireEvent.contextMenu(leadRow(), { clientX: 40, clientY: 60 });
+    const item = [...document.querySelectorAll<HTMLElement>('[data-testid="context-menu"] .menu-item')].find((b) => b.textContent?.startsWith('Expand Builders'));
+    expect(item).toBeTruthy();
+    fireEvent.click(item!);
+    expect(calls('settings:update')).toEqual([{ collapsedMissions: [] }]);
+    await waitFor(() => expect(rowIds()).toEqual(['s_plain', 's_lead', 's_b1', 's_b2', 's_rev']));
+
+    fireEvent.contextMenu(leadRow(), { clientX: 40, clientY: 60 });
+    expect([...document.querySelectorAll('[data-testid="context-menu"] .menu-item-label')].map((n) => n.textContent)).toContain('Collapse Builders');
+    // A row with nothing under it offers neither.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.contextMenu(document.querySelector('[data-session-id="s_plain"]')!, { clientX: 40, clientY: 60 });
+    const labels = [...document.querySelectorAll('[data-testid="context-menu"] .menu-item-label')].map((n) => n.textContent);
+    expect(labels).not.toContain('Collapse Builders');
+    expect(labels).not.toContain('Expand Builders');
+  });
+
+  it('folds an archived mission in the Archived list as well', () => {
+    const archived = sessions.map((s) => ({ ...s, archived: true }));
+    useStore.setState({ sessions: archived, activeId: null, settings: { ...settings, collapsedMissions: ['s_lead'] } });
+    render(<Sidebar />);
+    fireEvent.click(screen.getByRole('button', { name: 'Archived' }));
+    expect(rowIds()).toEqual(['s_plain', 's_lead']);
+    expect(within(leadRow()).getByTestId('mission-child-count').textContent).toBe('3');
+  });
+
+  it('sums up what a folded Lead hides that needs a look, most urgent first', () => {
+    const busy = [
+      builder(1, {}, { status: 'awaiting' }),
+      builder(2, {}, { status: 'running' }),
+      { ...reviewer, unseenAt: 5_000 },
+      lead({}, { lastUserMessageAt: 1_000 })
+    ];
+    useStore.setState({ sessions: busy, activeId: null, settings: { ...settings, collapsedMissions: ['s_lead'] } });
+    const { unmount } = render(<Sidebar />);
+    let alert = within(leadRow()).getByTestId('mission-fold-alert');
+    expect(alert.dataset.state).toBe('awaiting');
+    // Zen's rail shows only a marker per row: the Lead's carries the folded approval.
+    expect(leadRow().dataset.foldAlert).toBe('awaiting');
+    expect(alert.getAttribute('title')).toBe('Folded Builders: 1 awaiting approval · 1 running · 1 finished since you last looked');
+    unmount();
+
+    useStore.setState({ sessions: [builder(1, {}, { status: 'idle', unseenAt: 5_000 }), builder(2, {}, { status: 'running' }), lead()] });
+    render(<Sidebar />);
+    alert = within(leadRow()).getByTestId('mission-fold-alert');
+    expect(alert.dataset.state).toBe('running');
+    cleanup();
+
+    // Expanded, the Builders show their own state; the Lead adds nothing.
+    useStore.setState({ settings: { ...settings, collapsedMissions: [] } });
+    render(<Sidebar />);
+    expect(within(leadRow()).queryByTestId('mission-fold-alert')).toBeNull();
+  });
+
+  it('keeps the active Builder listed under its folded Lead, without expanding it, and keyboard order follows the rows', () => {
+    const folded = { ...settings, collapsedMissions: ['s_lead'] };
+    useStore.setState({ sessions, activeId: 's_b2', settings: folded });
+    render(<Sidebar />);
+    expect(rowIds()).toEqual(['s_plain', 's_lead', 's_b2']);
+    expect(document.querySelector('[data-session-id="s_b2"]')!.classList.contains('active')).toBe(true);
+    expect(calls('settings:update')).toEqual([]);
+    // The hidden Builder that is active (or in a pane) is the only one the keyboard still reaches.
+    expect(foldMissionRows(nestMissionRows(sortSessionRows(sessions)), ['s_lead'], ['s_b2']).map((s) => s.id)).toEqual(['s_plain', 's_lead', 's_b2']);
+    const model = sidebarNavModel(sessions, folded, ['s_b2']);
+    expect(model[0].sessionIds).toEqual(['s_plain', 's_lead', 's_b2']);
+    expect(nextSessionTarget(model, 's_b2', true)?.sessionId).toBe('s_plain');
+  });
+
+  it('skips folded Builders in keyboard navigation in both layouts, and leaves orphans alone', () => {
+    const folded = { ...settings, collapsedMissions: ['s_lead'] };
+    const model = sidebarNavModel(sessions, folded);
+    expect(model[0].sessionIds).toEqual(['s_plain', 's_lead']);
+    expect(nextSessionTarget(model, 's_lead', true)?.sessionId).toBe('s_plain');
+    expect(sidebarNavModel(sessions, { ...folded, sidebarView: 'recent' }).flatMap((f) => f.sessionIds)).toEqual(['s_plain', 's_lead']);
+    // Without its Lead in the list, a Builder is nobody's to fold.
+    const orphans = sessions.filter((s) => s.id !== 's_lead');
+    expect(sidebarNavModel(orphans, folded)[0].sessionIds).toEqual(['s_b2', 's_plain', 's_b1', 's_rev']);
+  });
+
+  it('does not start a row drag from the chevron', () => {
+    useStore.setState({ sessions, activeId: null });
+    render(<Sidebar />);
+    const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+    fireEvent.pointerDown(within(leadRow()).getByTestId('mission-fold'));
+    fireEvent.dragStart(leadRow(), { dataTransfer });
+    expect(dataTransfer.setData).not.toHaveBeenCalled();
+    expect(leadRow().classList.contains('dragging')).toBe(false);
+    // The rest of the row still drags.
+    fireEvent.pointerDown(leadRow().querySelector('.session-meta')!);
+    fireEvent.dragStart(leadRow(), { dataTransfer });
+    expect(dataTransfer.setData).toHaveBeenCalled();
   });
 });
 

@@ -149,6 +149,8 @@ export interface AppSettings {
   folderOrder?: string[];
   /** Project roots whose sidebar folder block is collapsed. */
   collapsedFolders?: string[];
+  /** Mission Lead session ids whose Builders and Reviewer are folded away beneath the Lead's sidebar row. */
+  collapsedMissions?: string[];
   /** How the sidebar lists sessions: grouped under their folders, or one list across folders by recency. */
   sidebarView?: SidebarView;
   /** Extra keyboard shortcuts keyed by canonical accelerator (e.g. 'Ctrl+Alt+A'); see shared/shortcuts.ts. */

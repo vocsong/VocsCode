@@ -128,7 +128,9 @@ export function App() {
         // folder below/above — both work no matter where focus is (terminal, composer, sidebar).
         e.preventDefault();
         const down = e.key === 'ArrowDown';
-        const model = sidebarNavModel(st.sessions, st.settings);
+        // Builders folded under a collapsed mission Lead are skipped, except the rows the sidebar
+        // still lists: the active session and any split pane's.
+        const model = sidebarNavModel(st.sessions, st.settings, [st.activeId, ...st.layout.panes.map((p) => p.sessionId)]);
         const target = e.shiftKey ? nextFolderTarget(model, st.activeId, down) : nextSessionTarget(model, st.activeId, down);
         if (target) {
           // A collapsed folder hides the row only in the folder view; the Recent view lists it anyway.

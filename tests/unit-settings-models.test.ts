@@ -457,6 +457,14 @@ describe('model capability overrides', () => {
     expect(normalizeSettings({ theme: 'dark' }).collapsedFolders).toEqual([]);
   });
 
+  it('normalizes folded mission Leads to non-empty session ids, expanded by default', () => {
+    expect(defaultSettings().collapsedMissions).toEqual([]);
+    expect(normalizeSettings({ collapsedMissions: ['s_lead', '', 9, null, 's_other'] } as never).collapsedMissions).toEqual(['s_lead', 's_other']);
+    expect(normalizeSettings({ collapsedMissions: 's_lead' } as never).collapsedMissions).toEqual([]);
+    // Settings written before this feature existed have no such key: every mission starts expanded.
+    expect(normalizeSettings({ theme: 'dark' }).collapsedMissions).toEqual([]);
+  });
+
   it('normalizes folder styles to hex colors and known-shape icon names', () => {
     expect(defaultSettings().folderStyles).toEqual({});
     const s = normalizeSettings({

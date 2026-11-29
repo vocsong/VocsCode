@@ -6,7 +6,7 @@ import { invoke, modKey } from '../api';
 import { basename } from '../format';
 import { removeFolder } from '../sessionActions';
 import { activitySections } from '../activity';
-import { nestMissionRows, sortSessionRows } from '../sessionOrder';
+import { foldMissionRows, missionChildren, nestMissionRows, sortSessionRows } from '../sessionOrder';
 import { useStore, toastError } from '../store';
 import { useMinimalUi } from '../ui-mode';
 import { Resizer } from './Resizer';
@@ -15,7 +15,7 @@ import { FolderBranch } from './FolderBranch';
 import { ActivityMenu } from './ActivityTray';
 import { Badge, Button, Icon } from './ui';
 import { groupSidebarFolders, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';
-import { SessionRow } from './sidebar/SessionRow';
+import { SessionRow, type MissionAlert } from './sidebar/SessionRow';
 import { FolderStyleButton, UpdatePill } from './sidebar/SidebarPickers';
 import { useSidebarDnd } from './sidebar/useSidebarDnd';
 
@@ -27,6 +27,44 @@ const EMPTY_FOLDER_STYLES: Record<string, FolderStyle> = {};
 /** Sessions in a folder whose last turn finished while nobody was looking. */
 const unseenIn = (list: SessionMeta[]): number => list.filter((s) => s.unseenAt !== undefined).length;
 
+/** A mission Lead with Builders nested under it: whether they are folded and what the fold hides. */
+interface MissionFold {
+  collapsed: boolean;
+  count: number;
+  alert?: MissionAlert;
+  alertTitle?: string;
+}
+
+const isRunning = (s: SessionMeta) => s.status === 'running' || s.status === 'starting' || (s.status !== 'awaiting' && hasOngoingWork(s));
+
+/**
+ * One list's rows as the sidebar shows them: Builders under a collapsed Lead folded away (unless
+ * `keep` names them), plus each Lead's fold state. A folded Lead sums up what it hides that needs
+ * a look — awaiting approval first, then running, then finished unseen — so nothing urgent vanishes.
+ */
+function foldMissions(rows: SessionMeta[], collapsedMissions: readonly string[], keep: readonly (string | null | undefined)[]): { rows: SessionMeta[]; folds: Map<string, MissionFold> } {
+  const children = missionChildren(rows);
+  const folds = new Map<string, MissionFold>();
+  if (!children.size) return { rows, folds };
+  const shown = foldMissionRows(rows, collapsedMissions, keep);
+  const shownIds = new Set(shown.map((s) => s.id));
+  for (const [lead, list] of children) {
+    const collapsed = collapsedMissions.includes(lead);
+    const hidden = collapsed ? list.filter((s) => !shownIds.has(s.id)) : [];
+    const awaiting = hidden.filter((s) => s.status === 'awaiting').length;
+    const running = hidden.filter(isRunning).length;
+    const unseen = unseenIn(hidden);
+    const parts = [awaiting && `${awaiting} awaiting approval`, running && `${running} running`, unseen && `${unseen} finished since you last looked`].filter(Boolean);
+    folds.set(lead, {
+      collapsed,
+      count: list.length,
+      alert: awaiting ? 'awaiting' : running ? 'running' : unseen ? 'unseen' : undefined,
+      alertTitle: parts.length ? `Folded Builders: ${parts.join(' · ')}` : undefined
+    });
+  }
+  return { rows: shown, folds };
+}
+
 export function Sidebar() {
   const sessions = useStore((s) => s.sessions);
   const sidebarView: SidebarView = useStore((s) => (s.settings?.sidebarView === 'recent' ? 'recent' : 'folders'));
@@ -34,6 +72,7 @@ export function Sidebar() {
   const folderOrder = useStore((s) => s.settings?.folderOrder) ?? EMPTY_STRINGS;
   const folderStyles = useStore((s) => s.settings?.folderStyles) ?? EMPTY_FOLDER_STYLES;
   const collapsed = useStore((s) => s.settings?.collapsedFolders) ?? EMPTY_STRINGS;
+  const collapsedMissions = useStore((s) => s.settings?.collapsedMissions) ?? EMPTY_STRINGS;
   const customLabels = useStore((s) => s.settings?.customLabels) ?? EMPTY_STRINGS;
   const activeId = useStore((s) => s.activeId);
   // Rows another split pane shows get a quieter marker than the active one.
@@ -56,6 +95,11 @@ export function Sidebar() {
     () => groupSidebarFolders(visible, { folders, folderOrder, includeEmptyFolders: !showArchived }),
     [visible, folders, folderOrder, showArchived]
   );
+  // A collapsed mission Lead folds its Builders away; the active one and any in a split pane stay
+  // listed under it, so opening a folded Builder from elsewhere never leaves it without a row.
+  const keep = useMemo(() => [activeId, ...(paneSessions ?? []).map((p) => p.sessionId)], [activeId, paneSessions]);
+  const recentFolded = useMemo(() => foldMissions(recentRows, collapsedMissions, keep), [recentRows, collapsedMissions, keep]);
+  const groupsFolded = useMemo(() => groups.map((g) => ({ ...g, ...foldMissions(g.list, collapsedMissions, keep) })), [groups, collapsedMissions, keep]);
 
   const {
     folderDrag,
@@ -72,6 +116,15 @@ export function Sidebar() {
   const onSelectSession = useCallback((id: string, pane?: 'right') => {
     void setActive(id, pane).catch(toastError);
   }, [setActive]);
+
+  /** Folds or unfolds a mission Lead's Builders; ids of sessions that no longer exist drop out on the way. */
+  const toggleMission = useCallback((leadId: string) => {
+    const st = useStore.getState();
+    const current = st.settings?.collapsedMissions ?? [];
+    const live = new Set(st.sessions.map((x) => x.id));
+    const rest = current.filter((id) => id !== leadId && live.has(id));
+    void invoke('settings:update', { collapsedMissions: current.includes(leadId) ? rest : [...rest, leadId] }).catch(toastError);
+  }, []);
 
   const toggleCollapsed = (root: string) => {
     const next = collapsed.includes(root) ? collapsed.filter((r) => r !== root) : [...collapsed, root];
@@ -233,11 +286,13 @@ export function Sidebar() {
         {(sidebarView === 'recent' ? recentRows.length === 0 : groups.length === 0) && (
           <div className="sidebar-empty">{showArchived ? 'No archived sessions.' : 'No sessions yet. Create one to start.'}</div>
         )}
-        {sidebarView === 'recent' && recentRows.map((s) => (
+        {sidebarView === 'recent' && recentFolded.rows.map((s) => (
           <SessionRow
             key={s.id}
             session={s}
             folder={{ root: s.config.projectRoot, style: folderStyles[s.config.projectRoot] }}
+            {...missionFoldProps(recentFolded.folds.get(s.id))}
+            onToggleMission={toggleMission}
             active={s.id === activeId && view === 'chat'}
             inPane={!!paneSessions && view === 'chat' && s.id !== activeId && paneSessions.some((p) => p.sessionId === s.id)}
             customLabels={customLabels}
@@ -248,7 +303,7 @@ export function Sidebar() {
             dndHandlers={rowDndHandlers}
           />
         ))}
-        {sidebarView === 'folders' && groups.map((g) => {
+        {sidebarView === 'folders' && groupsFolded.map((g) => {
           const isCollapsed = collapsed.includes(g.root);
           const dropMark = folderDrag && folderDrag.over === g.root && folderDrag.root !== g.root ? (folderDrag.after ? 'drop-after' : 'drop-before') : '';
           return (
@@ -309,10 +364,12 @@ export function Sidebar() {
                   <Icon name="sessionPlus" size={14} />
                 </button>
               </div>
-              {!isCollapsed && g.list.map((s) => (
+              {!isCollapsed && g.rows.map((s) => (
                 <SessionRow
                   key={s.id}
                   session={s}
+                  {...missionFoldProps(g.folds.get(s.id))}
+                  onToggleMission={toggleMission}
                   active={s.id === activeId && view === 'chat'}
                   inPane={!!paneSessions && view === 'chat' && s.id !== activeId && paneSessions.some((p) => p.sessionId === s.id)}
                   customLabels={customLabels}
@@ -336,4 +393,10 @@ export function Sidebar() {
       <Resizer target="sidebar" />
     </aside>
   );
+}
+
+/** A Lead's fold state as SessionRow's primitive props, so the memoized row only re-renders when they change. */
+function missionFoldProps(fold: MissionFold | undefined) {
+  if (!fold) return {};
+  return { missionFold: fold.collapsed ? ('collapsed' as const) : ('expanded' as const), missionChildCount: fold.count, missionAlert: fold.alert, missionAlertTitle: fold.alertTitle };
 }

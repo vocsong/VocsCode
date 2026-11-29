@@ -51,3 +51,37 @@ export function nestMissionRows(sorted: SessionMeta[]): SessionMeta[] {
   }
   return out;
 }
+
+/** The Lead a row is nested under by `nestMissionRows`, when that Lead is in the same list. */
+function nestedLeadOf(s: SessionMeta, leads: ReadonlySet<string>): string | undefined {
+  const lead = s.mission?.role === 'builder' || s.mission?.role === 'reviewer' ? s.mission.leadId : undefined;
+  return lead && lead !== s.id && leads.has(lead) ? lead : undefined;
+}
+
+/**
+ * The Builders and Reviewer nested under each Lead of a `nestMissionRows` list, keyed by Lead id,
+ * in row order. Leads with nothing nested under them are absent; orphan Builders belong to no one.
+ */
+export function missionChildren(rows: SessionMeta[]): Map<string, SessionMeta[]> {
+  const leads = new Set(rows.filter((s) => s.mission?.role === 'lead').map((s) => s.id));
+  const out = new Map<string, SessionMeta[]>();
+  if (!leads.size) return out;
+  for (const s of rows) {
+    const lead = nestedLeadOf(s, leads);
+    if (lead) out.set(lead, [...(out.get(lead) ?? []), s]);
+  }
+  return out;
+}
+
+/**
+ * Drops the rows a collapsed Lead folds away: its nested Builders and Reviewer. `keep` names rows
+ * that stay listed anyway (the active session, split panes), so opening a folded Builder from
+ * elsewhere never leaves it without a row. The sidebar and Ctrl+Arrow navigation both use this, so
+ * what is rendered and what the keyboard walks stay one order.
+ */
+export function foldMissionRows(rows: SessionMeta[], collapsed: readonly string[] | undefined, keep: readonly (string | null | undefined)[] = []): SessionMeta[] {
+  if (!collapsed?.length) return rows;
+  const leads = new Set(rows.filter((s) => s.mission?.role === 'lead' && collapsed.includes(s.id)).map((s) => s.id));
+  if (!leads.size) return rows;
+  return rows.filter((s) => !nestedLeadOf(s, leads) || keep.includes(s.id));
+}

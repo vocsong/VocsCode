@@ -18,6 +18,9 @@ import { askConfirm, Dropdown, Icon, STATUS_LABELS, StatusLabel } from '../ui';
 import { StatusLabelPicker } from './SidebarPickers';
 import type { RowDndHandlers, RowDndState } from './useSidebarDnd';
 
+/** What a collapsed mission Lead hides that needs a look, most urgent first. */
+export type MissionAlert = 'awaiting' | 'running' | 'unseen';
+
 export interface SessionRowProps {
   session: SessionMeta;
   /** Set in the Recent view, where no folder header says which project the row belongs to. */
@@ -32,6 +35,14 @@ export interface SessionRowProps {
   toast: (t: string, k?: 'info' | 'success' | 'error') => void;
   dnd: RowDndState;
   dndHandlers: RowDndHandlers;
+  /** Mission Lead with Builders nested under it: whether they are shown or folded away. */
+  missionFold?: 'expanded' | 'collapsed';
+  /** How many Builders and Reviewer sit under this Lead. */
+  missionChildCount?: number;
+  /** Collapsed Lead only: the most urgent state among the Builders it hides. */
+  missionAlert?: MissionAlert;
+  missionAlertTitle?: string;
+  onToggleMission?: (leadId: string) => void;
 }
 
 export const SessionRow = memo(function SessionRow({
@@ -44,7 +55,12 @@ export const SessionRow = memo(function SessionRow({
   onSelectSession,
   toast,
   dnd,
-  dndHandlers
+  dndHandlers,
+  missionFold,
+  missionChildCount = 0,
+  missionAlert,
+  missionAlertTitle,
+  onToggleMission
 }: SessionRowProps) {
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(s.title);
@@ -75,6 +91,10 @@ export const SessionRow = memo(function SessionRow({
   // Confirmations open at the control that asked; from the right-click menu, whose item is gone by
   // then, they open at the row.
   const rowRef = useRef<HTMLDivElement>(null);
+  // A press on the fold chevron must not turn into a row drag.
+  const foldPress = useRef(false);
+  const foldable = !!missionFold && !!onToggleMission;
+  const folded = missionFold === 'collapsed';
   const deleteRow = async (anchor: HTMLElement | null) => {
     const ok = await askConfirm({
       title: `Delete session "${s.title}"?`,
@@ -109,6 +129,7 @@ export const SessionRow = memo(function SessionRow({
     ...openToSide(),
     { label: 'Rename', icon: 'edit', hint: 'Double-click', onSelect: startRename },
     { label: s.pinned ? 'Unpin' : 'Pin to top', icon: s.pinned ? 'pinOff' : 'pin', onSelect: () => void invoke('sessions:pin', { id: s.id, pinned: !s.pinned }) },
+    ...(foldable ? [{ label: folded ? 'Expand Builders' : 'Collapse Builders', icon: folded ? ('chevronRight' as const) : ('chevron' as const), onSelect: () => onToggleMission!(s.id) }] : []),
     { separator: true },
     s.archived
       ? { label: 'Restore session', icon: 'restore', onSelect: () => void invoke('sessions:archive', { id: s.id, archived: false }) }
@@ -135,9 +156,15 @@ export const SessionRow = memo(function SessionRow({
       data-harness={s.config.harness}
       data-pinned={s.pinned ? '' : undefined}
       data-mission-role={mission?.role}
+      data-fold-alert={folded ? missionAlert : undefined}
       title={minimal && !renaming ? sessionTitleText(s) : undefined}
       draggable={canDrag}
+      onPointerDownCapture={(e) => { foldPress.current = e.target instanceof Element && !!e.target.closest('.mission-fold-btn'); }}
       onDragStart={(e) => {
+        if (foldPress.current) {
+          e.preventDefault();
+          return;
+        }
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', s.id);
         e.dataTransfer.setData(SESSION_DRAG_TYPE, s.id);
@@ -198,6 +225,20 @@ export const SessionRow = memo(function SessionRow({
             />
           ) : (
             <div className="session-title">
+              {foldable && (
+                <button
+                  type="button"
+                  className="mission-fold-btn"
+                  data-testid="mission-fold"
+                  title={folded ? 'Expand mission Builders' : 'Collapse mission Builders'}
+                  aria-label={folded ? 'Expand mission Builders' : 'Collapse mission Builders'}
+                  aria-expanded={!folded}
+                  onClick={(e) => { e.stopPropagation(); onToggleMission!(s.id); }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <Icon name={folded ? 'chevronRight' : 'chevron'} size={12} />
+                </button>
+              )}
               {builderState && (
                 <span className="mission-dot" data-state={builderState} role="img" aria-label={`${builderName}: ${BUILDER_STATE_LABELS[builderState]}`} title={`${builderName} · ${BUILDER_STATE_LABELS[builderState]}`} />
               )}
@@ -236,6 +277,14 @@ export const SessionRow = memo(function SessionRow({
               <Icon name="flag" size={11} />
               <span>Mission</span>
             </span>
+          )}
+          {folded && missionChildCount > 0 && (
+            <span className="mission-child-count" data-testid="mission-child-count" title={`${missionChildCount} mission ${missionChildCount === 1 ? 'session' : 'sessions'} folded under this Lead`}>
+              {missionChildCount}
+            </span>
+          )}
+          {folded && missionAlert && (
+            <span className="mission-fold-alert" data-testid="mission-fold-alert" data-state={missionAlert} role="img" aria-label={missionAlertTitle} title={missionAlertTitle} />
           )}
           {s.activeModel && (
             <span className="session-model" title={modelRefName(s.activeModel)}>
