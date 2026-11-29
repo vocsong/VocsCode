@@ -1,63 +1,86 @@
 # Report format
 
-One HTML file in the OS temp dir; nothing lands in the repo. It loads Tailwind and Mermaid from
-CDNs, so it needs a network connection to render (offline it shows unstyled text). Keep Mermaid's
-default strict security level. Diagrams carry the weight; prose is sparse and uses the vocabulary terms.
+The report looks the same on every run because you never write HTML. Copy the fixed template and
+write only its data:
 
-## Scaffold
+1. Make a folder in the OS temp dir: `architecture-review-<timestamp>/`.
+2. Copy [report/report.html](report/report.html) into it **unchanged**, with a file copy (`cp` /
+   `Copy-Item`), not by reading and rewriting it.
+3. Write `report-data.js` beside it: `window.REPORT = { … };`, in the shape of
+   [report/example-data.js](report/example-data.js). Copy the shape, not the facts.
+4. Open `report.html` and give its absolute path.
 
-```html
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <title>Architecture review — {{repo}} — {{date}}</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script type="module">
-      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
-      mermaid.initialize({ startOnLoad: true, theme: "neutral" });
-    </script>
-    <style>.seam { stroke-dasharray: 4 4; } .leak { stroke: #dc2626; }</style>
-  </head>
-  <body class="bg-stone-50 text-slate-900 font-sans">
-    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
-      <header><!-- repo, date, scope, legend --></header>
-      <section id="candidates" class="space-y-10"><!-- one <article> per candidate --></section>
-      <section id="top-recommendation"></section>
-    </main>
-  </body>
-</html>
+The template is self-contained (no CDN, works offline) and checks the data. A red **Report data
+problems** banner at the top lists every mistake. Fix the data until the banner is gone; never fix
+it by editing the template. Nothing lands in the repo.
+
+The page is a ranked table (one row per candidate) followed by a detail block per candidate, with
+diagrams on the left and facts on the right, then the hotspots and a legend. Array order is rank.
+
+## Data
+
+| Field | Rules |
+| --- | --- |
+| `version` | `1` |
+| `repo`, `date`, `commit` | Repo name, `YYYY-MM-DD`, short SHA of the snapshot reviewed |
+| `scope.method` | `owner` (the owner named an area) or `hotspots` |
+| `scope.text` | One or two sentences: where you looked and what you deliberately skipped |
+| `scope.hotspots[]` | `{ path, lines, commits }` from the size × churn list; omit for `owner` |
+| `recommendation` | `{ id, why }`: `id` names a candidate; `why` is one sentence |
+
+Each `candidates[]` entry:
+
+| Field | Rules |
+| --- | --- |
+| `id` | kebab-case, unique; it becomes the anchor |
+| `title` | Names the deepening: "One owner for channel access policy" |
+| `area` | The product area, in the repo glossary's words |
+| `strength` | `strong`, `worth` (worth exploring) or `speculative` |
+| `dependency` | List from `in-process`, `local-substitutable`, `ports-and-adapters`, `mock` ([DEEPENING.md](DEEPENING.md)) |
+| `files[]` | `{ path, range?, lines, commits }`; `range` like `"500-514"`; `lines` and `commits` are the whole file's (commits in 6 months) |
+| `problem`, `solution` | One sentence each, in the vocabulary terms |
+| `evidence` | `{ lines, commits, copies: { count, label }, blast, tests }`: totals across the files; `copies` like `{ count: 3, label: "finish paths" }`; `blast` is the code-graph `impact` d=1 count; `tests` at the seam is `full`, `partial` or `none` |
+| `notes[]` | Short evidence lines: witnesses, line refs, what the index missed |
+| `enforces` | The invariant that becomes impossible to break |
+| `wins[]` | Six words or fewer each ("Delete 6 copies") |
+| `risk`, `hold` | `risk` is one sentence; `hold: true` when the overlay holds this area for human review |
+| `decision` | Only when the candidate reopens a recorded decision: which, and why the friction justifies it |
+| `deletion` | The deletion test result, one or two sentences |
+| `before`, `after` | Diagrams (below); both required |
+
+Omit an optional field rather than writing a placeholder. Prose stays sparse; the diagrams carry
+the weight.
+
+## Diagrams
+
+Two types. Both render as boxes in the template's own style, so pick the one that shows the
+friction and the cure. If a diagram needs a paragraph to be understood, redraw the diagram.
+
+**`flow`** for calls, dependencies and leaks. Nodes are laid out in rows, top to bottom; edges run
+downwards between rows.
+
+```js
+{ type: "flow",
+  rows: [[{ id: "a", label: "Ordinary tool call" }, { id: "b", label: "Delegated tool volume" }],
+         [{ id: "r", label: "Live tool rollup", sub: "One owner for both projections", kind: "deep" }]],
+  edges: [{ from: "a", to: "r", kind: "seam" }, { from: "b", to: "r", kind: "seam" }] }
 ```
 
-**Header:** repo, date, how the scope was chosen (owner's area or the hotspot list), and a legend:
-solid box = module, dashed line = seam, red arrow = leak, thick dark box = deep module.
+- Node `kind`: `module` (default), `deep` (the deepened module) or `leak` (where knowledge leaks).
+- Edge `kind`: `call` (default), `seam` (the seam the change deepens) or `leak`.
+- Keep it to 2–4 rows and up to 3 nodes a row; `sub` is a few words.
 
-## Candidate card
+**`mass`** for shallow vs deep: one bar per module, interface height over implementation height,
+on one fixed scale so Before and After compare directly.
 
-- **Title** naming the deepening ("One owner for channel access policy").
-- **Badges:** strength (Strong = emerald, Worth exploring = amber, Speculative = slate) and the
-  dependency category.
-- **Files** in monospace.
-- **Before / After** side by side — the centrepiece.
-- **Problem** and **Solution**: one sentence each.
-- **Evidence** strip: lines · commits (6 mo) · copies or lists · blast radius · tests at the seam.
-- **Enforces:** the invariant that becomes impossible to break.
-- **Wins:** bullets of six words or fewer ("Tests hit one interface", "Delete 6 copies").
-- **Risk / hold** callout (amber) when the overlay holds this area for review, and a decision
-  callout when it reopens a recorded decision — only if the friction justifies reopening it.
+```js
+{ type: "mass", modules: [{ label: "prepareContext", iface: 5, impl: 7 }] }
+```
 
-If a diagram needs a paragraph to be understood, redraw the diagram.
-
-## Diagram patterns (mix them)
-
-- **Mermaid flowchart** for call or dependency mess: colour leaking edges red, the deep module dark.
-- **Mermaid sequence** for "before: 6 round-trips, after: 1".
-- **Mass diagram:** two rectangles per module — interface height vs implementation height.
-  Shallow: nearly equal. Deep: short interface, tall implementation.
-- **Cross-section:** stacked bands for the layers a call passes through; after = one thick band.
-- **Scatter of copies:** N small boxes doing the same thing in different places → one box.
+Shallow modules have `iface` close to `impl`; the deepened module has a small `iface` and a large
+`impl`. Use relative units (roughly exported members vs. hundreds of lines); keep totals under ~20.
 
 ## Top recommendation
 
-Which candidate first and why — usually the best evidence-to-effort ratio, or the one that makes
-the next candidates cheaper.
+Which candidate first and why: usually the best evidence-to-effort ratio, or the one that makes
+the next candidates cheaper. It shows as the strip above the table and marks that row.
