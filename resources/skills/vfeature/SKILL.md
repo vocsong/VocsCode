@@ -54,10 +54,11 @@ overlay layer wins (see vcore). The announce line names the builder and where th
 ## Dispatch builders
 
 1. **Preflight.** From the existing checkout, probe the configured harness, model and thinking
-   with a one-line prompt that requests no tools or edits. If it can't start (CLI missing, signed
-   out, model rejected), hold before creating any worktree or starting any builder. Show the error
-   line and ask: fix the configuration (recommended), or use the lead-session default for this
-   run? Never switch silently. If the owner chooses the default, announce it and probe it too.
+   with a one-line prompt that requests no tools or edits. **Gate: builder unavailable.** If it
+   can't start (CLI missing, signed out, model rejected), hold before creating any worktree or
+   starting any builder. Show the error line and ask: fix the configuration (recommended), or use
+   the lead-session default for this run? Never switch silently. If the owner chooses the default,
+   announce it and probe it too.
 2. **Brief and launch.** Give the builder the plan or spec and slice, test seams, files it owns and
    must not touch, shared notes for findings, and the glossary and any newly settled terms. Use
    absolute paths and say "follow vverify §1–3 and stop; the lead runs §4–5" (light proof and
@@ -74,6 +75,11 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    On Claude, rely on native background notifications or scheduled wakeups. On Pi, use the bundled
    wake extension when available. On any other lead harness, tell the owner at dispatch:
    "This harness can't wake me. Builders keep running; ask me for status and I'll check."
+4. **Re-dispatch.** After `NOT VERIFIED`, a blocking review finding or a builder question, start
+   a fresh run with the same configured builder on the same branch and worktree. Resume a harness
+   subagent instead if it supports resuming. In either case, give it the original brief path and
+   the exact findings and failing commands with their output, or the question and its answer, as
+   applicable. The lead still does not edit the feature code.
 
 ## Done means
 
