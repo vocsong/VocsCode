@@ -255,8 +255,10 @@
   var loaded = !!R && typeof R === "object";
   if (!loaded) { problems.push("report-data.js did not load or did not set window.REPORT."); R = {}; }
   var list = function (v) { return Array.isArray(v) ? v.filter(function (x) { return x != null; }) : []; };
-  var C = list(R.candidates).filter(function (c, i) {
-    if (typeof c === "object") return true;
+  // Keep each candidate's original index so messages point at the right entry after a bad one is dropped.
+  var CI = [];
+  var C = (Array.isArray(R.candidates) ? R.candidates : []).filter(function (c, i) {
+    if (c && typeof c === "object" && !Array.isArray(c)) { CI.push(i); return true; }
     problems.push("candidates[" + i + "] is not an object."); return false;
   });
 
@@ -265,10 +267,12 @@
   var isNum = function (v) { return typeof v === "number" && isFinite(v) && v >= 0; };
   if (R.version !== 1 && loaded) problems.push("version must be 1 (got " + JSON.stringify(R.version) + ").");
   ["repo", "date", "commit"].forEach(function (k) { if (loaded && !isStr(R[k])) problems.push(k + " is missing."); });
+  if (isStr(R.date) && !/^\d{4}-\d{2}-\d{2}$/.test(R.date)) problems.push("date must be YYYY-MM-DD.");
+  if (isStr(R.commit) && !/^[0-9a-f]{7,40}$/i.test(R.commit)) problems.push("commit must be a short or full SHA.");
   if (loaded && !C.length) problems.push("candidates is empty.");
   var ids = dict({});
   C.forEach(function (c, i) {
-    var at = "candidates[" + i + "]";
+    var at = "candidates[" + CI[i] + "]";
     try { checkCandidate(c, at); } catch (err) { problems.push(at + " could not be checked: " + (err && err.message)); }
   });
   function checkCandidate(c, at) {
@@ -288,10 +292,16 @@
     if (!Array.isArray(c.wins) || !c.wins.length || !c.wins.every(isStr)) problems.push(at + ".wins must be a list of short phrases.");
     if (c.notes != null && (!Array.isArray(c.notes) || !c.notes.every(isStr))) problems.push(at + ".notes must be a list of strings.");
     ["risk", "decision", "deletion"].forEach(function (k) { if (c[k] != null && !isStr(c[k])) problems.push(at + "." + k + " must be a sentence or omitted."); });
-    if (c.hold && !isStr(c.risk)) problems.push(at + ".hold needs a risk sentence saying why.");
+    if (c.hold != null && typeof c.hold !== "boolean") problems.push(at + ".hold must be true or false.");
+    if (c.hold === true && !isStr(c.risk)) problems.push(at + ".hold needs a risk sentence saying why.");
     ["before", "after"].forEach(function (k) { if (c[k] == null) problems.push(at + "." + k + " diagram is missing."); else checkDiagram(c[k], at + "." + k); });
   }
-  if (loaded && !isStr((R.scope || {}).text)) problems.push("scope.text is missing.");
+  var sc = R.scope && typeof R.scope === "object" ? R.scope : {};
+  if (loaded && !isStr(sc.text)) problems.push("scope.text is missing.");
+  if (loaded && sc.method !== "owner" && sc.method !== "hotspots") problems.push("scope.method must be owner or hotspots.");
+  if (sc.method === "hotspots" && (!Array.isArray(sc.hotspots) || !sc.hotspots.length)) problems.push("scope.hotspots is required when scope.method is hotspots.");
+  if (sc.hotspots != null && (!Array.isArray(sc.hotspots) || sc.hotspots.some(function (h) { return !h || !isStr(h.path) || !isNum(h.lines) || !isNum(h.commits); })))
+    problems.push("scope.hotspots must be a list of { path, lines, commits }.");
   if (R.recommendation && !ids[R.recommendation.id]) problems.push("recommendation.id '" + R.recommendation.id + "' matches no candidate.");
   if (R.recommendation && !isStr(R.recommendation.why)) problems.push("recommendation.why is missing.");
   if (loaded && !R.recommendation) problems.push("recommendation is missing.");
@@ -299,20 +309,21 @@
   function checkDiagram(d, at) {
     if (d.type === "mass") {
       if (!Array.isArray(d.modules) || !d.modules.length) problems.push(at + ".modules is empty.");
-      else list(d.modules).forEach(function (m, j) { if (!isStr(m.label) || !isNum(m.iface) || !isNum(m.impl)) problems.push(at + ".modules[" + j + "] needs label, iface, impl."); });
+      else d.modules.forEach(function (m, j) { if (!m || !isStr(m.label) || !isNum(m.iface) || !isNum(m.impl)) problems.push(at + ".modules[" + j + "] needs label, iface, impl."); });
       return;
     }
     if (d.type !== "flow") { problems.push(at + ".type must be flow or mass."); return; }
     if (!Array.isArray(d.rows) || !d.rows.every(Array.isArray)) { problems.push(at + ".rows must be a list of rows, each a list of nodes."); return; }
     if (d.edges != null && !Array.isArray(d.edges)) problems.push(at + ".edges must be a list.");
-    var nodes = {};
-    d.rows.forEach(function (r) { list(r).forEach(function (n) {
-      if (!isStr(n.id) || !isStr(n.label)) problems.push(at + ": every node needs id and label.");
-      else if (nodes[n.id]) problems.push(at + ": node id '" + n.id + "' is used twice."); else nodes[n.id] = true;
+    var nodes = dict({});
+    d.rows.forEach(function (r) { r.forEach(function (n) {
+      if (!n || !isStr(n.id) || !isStr(n.label)) { problems.push(at + ": every node needs id and label."); return; }
+      if (nodes[n.id]) problems.push(at + ": node id '" + n.id + "' is used twice."); else nodes[n.id] = true;
       if (n.kind != null && NODE_KINDS.indexOf(n.kind) < 0) problems.push(at + ": node '" + n.id + "' kind must be " + NODE_KINDS.join(", ") + ".");
     }); });
     if (!Object.keys(nodes).length) problems.push(at + ".rows is empty.");
-    list(d.edges).forEach(function (e) {
+    (Array.isArray(d.edges) ? d.edges : []).forEach(function (e) {
+      if (!e) { problems.push(at + ": an edge is empty."); return; }
       if (!nodes[e.from] || !nodes[e.to]) problems.push(at + ": edge " + e.from + " → " + e.to + " names an unknown node.");
       if (e.kind != null && EDGE_KINDS.indexOf(e.kind) < 0) problems.push(at + ": edge kind must be " + EDGE_KINDS.join(", ") + ".");
     });
@@ -328,7 +339,7 @@
   var dep = function (c) { return (Array.isArray(c.dependency) ? c.dependency : []).map(function (d) { return DEPENDENCY[d] || d; }).join(" + "); };
   var copies = function (e) { return e.copies && isNum(e.copies.count) ? e.copies.count + " " + (e.copies.label || "") : ""; };
   var anchor = function (c, i) { return "c-" + (isStr(c.id) ? c.id.replace(/[^\w-]/g, "-") : String(i + 1)); };
-  var riskKind = function (c) { return c.hold ? "hold" : has(c.risk) ? "risk" : "none"; };
+  var riskKind = function (c) { return c.hold === true ? "hold" : has(c.risk) ? "risk" : "none"; };
   var recId = R.recommendation && R.recommendation.id;
 
   // ---------- diagrams ----------
@@ -439,7 +450,7 @@
       .filter(function (p) { return p[1] !== ""; }).map(function (p) { return "<span>" + p[0] + " <b>" + p[1] + "</b></span>"; }).join("");
     add("Evidence", ev ? '<div class="ev">' + ev + "</div>" : "");
     add("Notes", list(c.notes).length ? '<ul class="notes">' + list(c.notes).map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul>" : "");
-    add("Risk", has(c.risk) ? '<span class="callout risk"><b>' + (c.hold ? "Hold" : "Risk") + "</b>" + esc(c.risk) + "</span>" : "");
+    add("Risk", has(c.risk) ? '<span class="callout risk"><b>' + (c.hold === true ? "Hold" : "Risk") + "</b>" + esc(c.risk) + "</span>" : "");
     add("Decision", has(c.decision) ? '<span class="callout decision"><b>Reopens</b>' + esc(c.decision) + "</span>" : "");
     add("Deletion", esc(c.deletion || ""));
     var panels = [["before", "Before"], ["after", "After"]].filter(function (p) { return c[p[0]]; });

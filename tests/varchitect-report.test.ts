@@ -125,8 +125,36 @@ describe('varchitect report template', () => {
       'commit is missing.',
       'candidates is empty.',
       'scope.text is missing.',
+      'scope.method must be owner or hotspots.',
       'recommendation is missing.',
     ]);
+  });
+
+  it('never drops or misdraws data without a banner line', () => {
+    const report = exampleReport() as unknown as {
+      date: string;
+      scope: Record<string, unknown>;
+      candidates: Array<Record<string, unknown> | null>;
+      recommendation: { id: string };
+    };
+    report.date = '29 Nov 2026';
+    report.scope.method = 'vibes';
+    report.scope.hotspots = [{ path: 'src/a.ts' }];
+    report.candidates[0]!.hold = 'false';
+    (report.candidates[0]!.after as { edges: unknown[] }).edges.push({ from: 'r', to: 'constructor' });
+    (report.candidates[2]!.before as { modules: unknown[] }).modules = [null];
+    report.candidates.splice(1, 0, null);
+    const doc = render(`window.REPORT = ${JSON.stringify(report)};`);
+    expect(problems(doc)).toEqual([
+      'candidates[1] is not an object.',
+      'date must be YYYY-MM-DD.',
+      'candidates[0].hold must be true or false.',
+      'candidates[0].after: edge r → constructor names an unknown node.',
+      'candidates[3].before.modules[0] needs label, iface, impl.',
+      'scope.method must be owner or hotspots.',
+      'scope.hotspots must be a list of { path, lines, commits }.',
+    ]);
+    expect(doc.querySelector('#c-tool-rollup .flag.hold, #ledger tbody tr:first-child .flag.hold')).toBeNull();
   });
 
   it('does not accept built-in object names as ids or schema values', () => {
