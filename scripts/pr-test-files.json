@@ -63,6 +63,7 @@
   "tests/vocs-account-persistent.test.ts",
   "tests/vocs-hub.test.ts",
   "tests/session-event-seq.test.ts",
+  "tests/session-stop.test.ts",
   "tests/session-resume.test.ts",
   "tests/session-create-goal.test.ts",
   "tests/session-worktree-isolation.test.ts",

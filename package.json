@@ -94,6 +94,7 @@
     "electron": "^44.2.0",
     "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",
+    "fast-check": "^4.11.0",
     "jsdom": "^30.0.1",
     "jsqr": "^1.4.0",
     "mermaid": "^12.3.0",
