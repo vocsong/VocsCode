@@ -37,7 +37,8 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vverify.md` and
   (`git worktree add --detach <tmp> origin/<base>` — detached, because the base
   branch may be checked out elsewhere), copy in just the new test, run it and record that it failed for
   the right reason; then remove the scratch worktree. Never revert source in the PR's own worktree.
-  A test that never failed proves nothing.
+  A test that never failed proves nothing. For a test-only fix (the product was right), prove the
+  old assertion fails under the real condition and the new one fails on a deliberate behaviour break.
 - Mocks only at system boundaries. Expected values come from an independent source, never
   recomputed by the code under test.
 - Bug fixes and behaviour changes always get a new regression test that fails before the change.
