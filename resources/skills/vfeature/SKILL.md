@@ -81,11 +81,13 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    logs under `<state>/logs/`. Only register branches this run created (including repeat attempts
    on the same branch). The launcher returns the absolute status path; see the JSON below.
 3. **Monitor.** Start `node <skills>/vcore/scripts/builders.mjs watch --state <state> --run <run>` in the background
-   and return to the conversation. It exits as soon as a running builder settles or stalls; use
-   the exit notification and re-arm it while builders remain running. At the start of every turn,
+   and return to the conversation. It exits on a builder transition; use the exit notification
+   and re-arm it while builders are running or stalled but still alive. At the start of every turn,
    run `node <skills>/vcore/scripts/builders.mjs status --state <state> --run <run>` to re-read every
    builder's state, elapsed time against estimate, branch and log; use the harness's status tools
-   for isolated subagents. Report each new finish, failure or stall once. On Claude, rely on native
+   for isolated subagents. When the owner asks for status, run `status` and show every builder's
+   state, elapsed time against estimate, branch and log. Report each new finish, failure or stall
+   once. On Claude, rely on native
    background notifications or scheduled wakeups. On Pi, use the bundled wake extension when
    available. On any other lead harness, tell the owner at dispatch:
    "This harness can't wake me. Builders keep running; ask me for status and I'll check."
@@ -94,8 +96,9 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    subagent instead if it supports resuming. In either case, give it the original brief path and
    the exact findings and failing commands with their output, or the question and its answer, as
    applicable. Use a fresh builder id within the same playbook run so earlier attempts stay
-   visible. Stop the prior attempt before reusing its worktree if it is still alive. The lead
-   still does not edit the feature code.
+   visible. If the prior attempt is still alive, stop it with `builders.mjs stop --id <id>`
+   (also pass `--state <state> --run <run>`) before reusing its worktree. The lead still does not
+   edit the feature code.
 5. **Cleanup.** After a slice lands, run `node <skills>/vcore/scripts/builders.mjs cleanup --state <state> --run <run> --slice <slice>`
    (also called by vmerge §6). At the end of every run, whatever the outcome, run the same command
    without `--slice`. Report what was kept and why. Use the harness's cleanup tools for native
@@ -114,8 +117,9 @@ Before exiting, the builder must read the latest JSON and atomically replace it,
 fields, setting `status` to `done` or `failed`, `endedAt` to an ISO timestamp and `summary` to one
 line. The monitor marks a missing process `failed` if no final status was written. It marks a live
 builder `stalled` after 15 minutes without log growth or after more than twice its estimate. A stall
-is not a stop. The default poll interval is a quarter of the shortest running estimate, clamped to
-1–5 minutes; the watcher also caps its wait at twice the largest running estimate at launch.
+is not a stop. The watcher may add `watchReportedStatus`; preserve it as well. The default poll
+interval is a quarter of the shortest pending estimate, clamped to 1–5 minutes. Each watch caps its
+wait at twice the largest pending estimate at launch; a timeout does not mean all builders settled.
 
 ## Done means
 

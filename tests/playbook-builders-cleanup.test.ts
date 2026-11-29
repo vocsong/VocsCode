@@ -17,7 +17,17 @@ function execute(command: string, args: string[], cwd = repo) {
   return result.stdout;
 }
 const git = (...args: string[]) => execute('git', args);
-const cleanup = (action: string, ...args: string[]) => execute(process.execPath, [script, action, '--state', state, '--run', run, ...args]);
+function invoke(action: string, args: string[] = [], ghScript?: string) {
+  return spawnSync(process.execPath, [script, action, '--state', state, '--run', run, ...args], {
+    cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 20_000,
+    env: { ...process.env, VOCS_BUILDERS_GH_SCRIPT: ghScript ?? path.join(root, 'missing-gh.cjs') }
+  });
+}
+function cleanup(action: string, ...args: string[]) {
+  const result = invoke(action, args);
+  expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+  return result.stdout;
+}
 
 function record(id: string, worktree: string, runId = run, date = new Date()) {
   const dir = path.join(state, 'builders', runId);
@@ -101,4 +111,98 @@ it('sweeps older runs only and prunes only expired records and their logs', () =
   expect(cleanup('sweep')).toMatch(/Removed run.*old-run/);
   expect([stale.dir, stale.log, recent.dir, recent.log, active.dir, active.log, newer.dir, newer.log, unrelatedLog].map(existsSync))
     .toEqual([false, false, true, true, true, true, true, true, true]);
+});
+
+it.each(['match', 'later-commit', 'missing', 'failure'])('checks squash merge evidence with gh: %s', (scenario) => {
+  const dir = tree('squash');
+  writeFileSync(path.join(dir, 'feature.txt'), 'feature');
+  execute('git', ['add', 'feature.txt'], dir);
+  execute('git', ['commit', '-m', 'feature branch'], dir);
+  const head = execute('git', ['rev-parse', 'HEAD'], dir).trim();
+  git('merge', '--squash', 'builder/squash');
+  git('commit', '-m', 'squash PR');
+  git('remote', 'add', 'origin', 'https://example.invalid/owner/project.git');
+  if (scenario === 'later-commit') execute('git', ['commit', '--allow-empty', '-m', 'local follow-up'], dir);
+  const fake = path.join(root, 'fake-gh.cjs');
+  const calls = path.join(root, 'calls.jsonl');
+  if (scenario !== 'missing') writeFileSync(fake, `const args = process.argv.slice(2);
+    require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+    if (${scenario === 'failure'}) process.exit(1);
+    if (args.includes('merged')) console.log(JSON.stringify([{ headRefOid: ${JSON.stringify(head)}, mergedAt: '2026-11-30T00:00:00Z' }]));
+    else if (args.includes('open')) console.log('[]');
+    else process.exit(2);`);
+  const result = invoke('cleanup', [], fake);
+  expect(result.status, result.stderr).toBe(0);
+  const removed = scenario === 'match';
+  expect(result.stdout).toMatch(new RegExp(`${removed ? 'Removed' : 'Kept'} worktree.*squash`));
+  expect(result.stdout).toContain(`${removed ? 'Removed' : 'Kept'} branch builder/squash`);
+  expect(existsSync(dir)).toBe(!removed);
+  expect(git('branch', '--list', 'builder/squash').trim() !== '').toBe(!removed);
+  if (scenario === 'missing' || scenario === 'failure') expect(result.stdout).toContain('ancestry only');
+  if (scenario !== 'missing') {
+    const queries = readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(queries).toContainEqual(['pr', 'list', '--head', 'builder/squash', '--state', 'merged', '--json', 'headRefOid,mergedAt']);
+    if (removed) expect(queries).toContainEqual(expect.arrayContaining(['--state', 'open', '--base', 'builder/squash']));
+  }
+});
+
+it.each(['active', 'unknown'])('sweep leaves a live builder in a %s run alone, and cleans it after that run ends', (scenario) => {
+  const dir = tree('running', false);
+  const brief = path.join(root, 'brief.txt');
+  const log = path.join(state, 'logs', 'running.log');
+  writeFileSync(brief, 'test');
+  const runA = 'run-a';
+  const start = { run: runA, ts: old.toISOString(), outcome: 'started' };
+  const logFile = path.join(state, 'runs.jsonl');
+  const currentStart = { run, ts: new Date().toISOString(), outcome: 'started' };
+  const args = ['--state', state, '--run', runA];
+  const file = execute(process.execPath, [script, 'start', ...args, '--id', 'running', '--slice', 'S2',
+    '--base', 'main', '--worktree', dir, '--branch', 'builder/running', '--brief', brief, '--log', log,
+    '--harness', 'fake', '--model', 'm', '--thinking', 'low', '--estimate', '8', '--', process.execPath,
+    '-e', 'setInterval(() => {}, 1000)']).trim();
+  try {
+    // The current run's start is in the future of the unrecorded run's builder start.
+    currentStart.ts = new Date(Date.now() + 1000).toISOString();
+    writeFileSync(logFile, [...(scenario === 'active' ? [start] : []), currentStart].map((row) => JSON.stringify(row)).join('\n') + '\n');
+    const before = readFileSync(file, 'utf8');
+    expect(cleanup('sweep', '--prune-days', '0')).not.toContain('Stopped running');
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(existsSync(dir)).toBe(true);
+    expect(execute(process.execPath, [script, 'status', ...args])).toMatch(/running\s+running/);
+    writeFileSync(logFile, [start, currentStart, { ...start, ts: new Date().toISOString(), outcome: 'done' }]
+      .map((row) => JSON.stringify(row)).join('\n') + '\n');
+    expect(cleanup('sweep')).toContain('Stopped running');
+    expect(existsSync(dir)).toBe(false);
+  } finally {
+    if (existsSync(file)) spawnSync(process.execPath, [script, 'stop', ...args, '--id', 'running'], { windowsHide: true });
+  }
+}, 25_000);
+
+it('preserves expired run records for both a kept worktree and a kept branch', () => {
+  for (const id of ['dirty', 'branch-only']) {
+    const dir = tree(id, false);
+    const { dir: runDir } = record(id, dir, `${id}-run`, old);
+    if (id === 'dirty') writeFileSync(path.join(dir, 'untracked'), 'keep');
+    else git('worktree', 'remove', dir);
+    expect(cleanup('sweep', '--prune-days', '0')).toMatch(/Kept run/);
+    expect(existsSync(path.join(runDir, `${id}.json`))).toBe(true);
+  }
+});
+
+it.each(['cleanup', 'sweep'])('%s exits 1 for a fatal command error', (action) => {
+  mkdirSync(state, { recursive: true });
+  writeFileSync(path.join(state, 'builders'), 'not a directory');
+  const result = invoke(action);
+  expect(result.stderr).toContain('not a real directory');
+  expect(result.status).toBe(1);
+});
+
+it('exits 1 for item errors but still processes other items', () => {
+  const good = tree('good');
+  const bad = record('bad', path.join(root, 'gone'));
+  writeFileSync(path.join(bad.dir, 'bad.json'), '{');
+  const result = invoke('cleanup');
+  expect(result.stdout).toContain('unreadable record');
+  expect(existsSync(good)).toBe(false);
+  expect(result.status).toBe(1);
 });

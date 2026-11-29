@@ -114,6 +114,12 @@ describe('bundled v* playbook skills', () => {
     expect(rule).toContain('The lead still does not edit the feature code');
   });
 
+  it('tells the lead how to answer status requests and stop a prior attempt', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(text).toContain("When the owner asks for status, run `status` and show every builder's state, elapsed time against estimate, branch and log");
+    expect(text.split('**Re-dispatch.**')[1]?.split('**Cleanup.**')[0]).toContain('builders.mjs stop --id <id>');
+  });
+
   it('wires the bundled builder lifecycle into dispatch, monitoring, and cleanup', () => {
     const feature = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
     const merge = readFileSync(path.join(skillsDir, 'vmerge', 'SKILL.md'), 'utf8').split('## 6. After merge')[1];

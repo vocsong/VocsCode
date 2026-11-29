@@ -142,5 +142,83 @@ it('watches the first transition, using the minimum estimate then clamping the p
 it('caps watch at twice the largest estimate even when the poll interval is much longer', () => {
   start('hang', 'setInterval(() => {}, 1000)', '0.03');
   expect(cli('watch', '--interval-min', '5')).toMatch(/hang\s+stalled/);
-  expect(cli('watch')).toBe('all settled');
-}, 12_000);
+  const next = cli('watch');
+  expect(next).toContain('Watch limit reached');
+  expect(next).not.toMatch(/all settled|hang\s+stalled/);
+}, 16_000);
+
+it.each(['done', 'failed'])('reports stalled once and tracks the live builder until %s', async (outcome) => {
+  const trigger = path.join(root, 'finish');
+  start('hang', `const fs = require('node:fs'); const file = process.env.VOCS_BUILDER_STATUS;
+    const poll = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return;
+      clearInterval(poll);
+      if (${outcome === 'done'}) {
+        fs.writeFileSync(file + '.tmp', JSON.stringify({...JSON.parse(fs.readFileSync(file)),status:'done'}));
+        fs.renameSync(file + '.tmp', file);
+      }
+    }, 10);`);
+  amend('hang', { logGrewAt: new Date(Date.now() - 16 * 60_000).toISOString() });
+  expect(cli('watch')).toMatch(/hang\s+stalled/);
+  const watcher = spawn(process.execPath, [script, 'watch', '--state', state, '--run', run, '--interval-min', '0.002']);
+  const exited = new Promise((resolve) => watcher.once('close', resolve));
+  let output = '';
+  watcher.stdout.on('data', (chunk) => {
+    output += chunk;
+    if (output.includes('Polling every') && !existsSync(trigger)) writeFileSync(trigger, '');
+  });
+  try {
+    expect(await exited).toBe(0);
+    expect(output.match(new RegExp(`hang\\s+${outcome}`, 'g'))).toHaveLength(1);
+    expect(output).not.toMatch(/hang\s+stalled|all settled/);
+    expect(cli('watch')).toBe('all settled');
+  } finally { watcher.kill(); }
+}, 16_000);
+
+it('stops a worktree child left behind after the supervisor exits', async () => {
+  const program = path.join(root, 'orphan.cjs');
+  const pidFile = path.join(root, 'orphan.pid');
+  const unrelatedFile = path.join(root, 'unrelated.pid');
+  writeFileSync(program, `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+    setInterval(() => {}, 1000);`);
+  const log = start('dead', `const child = require('node:child_process').spawn(process.execPath, [${JSON.stringify(program)}],
+    {stdio:'ignore', detached: process.platform === 'win32', windowsHide: true});
+    child.on('error', console.error);
+    const fs = require('node:fs');
+    const outside = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+      {stdio:'ignore', cwd: require('node:path').dirname(process.cwd()), detached: process.platform === 'win32', windowsHide: true});
+    outside.unref();
+    fs.writeFileSync(${JSON.stringify(unrelatedFile)}, String(outside.pid));
+    const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(pidFile)})) clearInterval(wait); }, 20);
+    child.unref();`);
+  const children = () => [pidFile, unrelatedFile].map((file) => existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0);
+  const alive = (pid: number) => {
+    try { process.kill(pid, 0); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+      throw error;
+    }
+    if (process.platform === 'win32') return true;
+    const stat = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' });
+    return stat.status === 0 && !stat.stdout.trim().startsWith('Z');
+  };
+  try {
+    await expect.poll(() => children().every((pid) => pid > 1), { timeout: 4000 }).toBe(true);
+    expect(readFileSync(log, 'utf8')).toBe('');
+    const [pid, unrelated] = children();
+    await expect.poll(() => cli('status'), { timeout: 6000 }).toMatch(/dead\s+failed/);
+    expect(alive(pid)).toBe(true);
+    expect(alive(unrelated)).toBe(true);
+    expect(cli('stop', '--id', 'dead')).toContain('stopped');
+    await expect.poll(() => alive(pid), { timeout: 3500 }).toBe(false);
+    expect(alive(unrelated)).toBe(true);
+  } finally {
+    for (const child of children()) if (child > 1 && alive(child)) process.kill(child, 'SIGKILL');
+  }
+}, 18_000);
+
+it.each([['--help'], ['cleanup', '--help']])('prints usage without requiring state or run: %s', (...args) => {
+  const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true });
+  expect(result.stdout).toContain('Usage:');
+  expect(result.stdout).toContain('sweep');
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+});

@@ -11,7 +11,8 @@
  * VOCS_BUILDER_STATUS (absolute path). On completion, read the latest JSON and
  * atomically replace it, preserving other fields, setting status to done or failed,
  * endedAt to an ISO timestamp, and summary to a one-line string. Do this before exiting.
- * PID identifies the detached tree's supervisor, not the harness executable.
+ * PID identifies the detached tree's supervisor (and POSIX process group), not the harness.
+ * The watcher may add watchReportedStatus; preserve that field as well.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -30,6 +31,15 @@ const validId = (id) => typeof id === 'string' && idPattern.test(id) && !id.ends
   !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(id);
 
 class UsageError extends Error {}
+class Keep extends Error {}
+const usage = `Usage: node builders.mjs <command> --state <state folder> --run <run id> [options]
+  start --id <id> --slice <slice> --worktree <abs> --branch <branch> [--base <ref>]
+        --harness <h> --model <m> --thinking <t> --estimate <minutes> --brief <abs> --log <abs> -- <command...>
+  status
+  watch [--interval-min auto|N]
+  stop --id <id>
+  cleanup [--slice <slice>] [--prune-days 14] [--dry-run]
+  sweep [--prune-days 14] [--dry-run]`;
 function parse([action, ...args]) {
   const options = {
     start: 'id slice worktree branch base harness model thinking estimate brief log',
@@ -208,7 +218,7 @@ function supervise() {
 }
 
 function settle(record, status, summary) {
-  return update(record, { status, endedAt: iso(), summary });
+  return update(record, { status, endedAt: status === 'stalled' ? null : iso(), summary });
 }
 
 function refresh(record) {
@@ -237,28 +247,41 @@ function refreshAll(items) {
 function table(items) {
   console.log('ID\tSTATE\tELAPSED/ESTIMATE (min)\tBRANCH\tLOG');
   for (const record of items) {
-    const end = Date.parse(record.endedAt) || Date.now();
+    const end = record.status === 'stalled' ? Date.now() : Date.parse(record.endedAt) || Date.now();
     const elapsed = Math.max(0, end - Date.parse(record.startedAt)) / minute;
     console.log(`${record.id}\t${record.status}\t${elapsed.toFixed(1)}/${record.estimateMinutes}\t${record.branch}\t${record.log}`);
   }
 }
 
+const pendingStatus = ({ status }) => status === 'running' || status === 'stalled';
+
+function reportTransitions(snapshot) {
+  const changed = snapshot.filter((record) => record.status !== 'running' && record.status !== record.watchReportedStatus);
+  if (!changed.length) return false;
+  for (const record of changed) update(record, { watchReportedStatus: record.status });
+  table(changed);
+  return true;
+}
+
 async function watch(input) {
   let snapshot = records(input.dir);
-  let pending = snapshot.filter((record) => record.status === 'running');
-  if (!pending.length) return console.log('all settled');
-  const deadline = Date.now() + 2 * Math.max(...pending.map((record) => record.estimateMinutes)) * minute;
+  let pending = snapshot.filter(pendingStatus);
+  const deadline = Date.now() + 2 * Math.max(0, ...pending.map((record) => record.estimateMinutes)) * minute;
   for (;;) {
-    const runningBefore = new Map(pending.map((record) => [record.id, record]));
     snapshot = refreshAll(snapshot);
-    const changed = snapshot.filter((record) => runningBefore.has(record.id) && record.status !== 'running');
-    const removed = [...runningBefore.keys()].filter((id) => !snapshot.some((record) => record.id === id));
-    if (removed.length) console.log(`Status removed: ${removed.join(', ')}`);
-    if (changed.length) return table(changed);
-    if (removed.length) return;
-    pending = snapshot.filter((record) => record.status === 'running');
+    const removed = pending.filter((record) => !snapshot.some((other) => other.id === record.id));
+    if (removed.length) console.log(`Status removed: ${removed.map((record) => record.id).join(', ')}`);
+    if (reportTransitions(snapshot) || removed.length) return;
+    // refresh turns a stalled record with a dead supervisor into a terminal failure.
+    pending = snapshot.filter(pendingStatus);
+    if (!pending.length) return console.log('all settled');
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return table(pending.map((record) => settle(record, 'stalled', 'Watch limit reached (twice the largest estimate)')));
+    if (remaining <= 0) {
+      const limited = pending.map((record) => record.status === 'running' ?
+        settle(record, 'stalled', 'Watch limit reached (twice the largest estimate)') : record);
+      if (!reportTransitions(limited)) console.log('Watch limit reached; stalled builders still pending');
+      return;
+    }
     const interval = typeof input['interval-min'] === 'number' ? input['interval-min'] :
       Math.max(1, Math.min(5, Math.min(...pending.map((record) => record.estimateMinutes)) / 4));
     console.log(`Polling every ${interval} min`);
@@ -267,9 +290,86 @@ async function watch(input) {
   }
 }
 
-function stopTree(record, dryRun) {
+function commandInTree(command, worktree) {
+  const normalize = (value) => windows ? value.replaceAll('\\', '/').toLowerCase() : value;
+  const needle = normalize(path.resolve(worktree));
+  const text = normalize(command ?? '');
+  if (needle === normalize(path.parse(worktree).root)) return false;
+  for (let index = text.indexOf(needle); index >= 0; index = text.indexOf(needle, index + needle.length)) {
+    const before = text[index - 1];
+    const after = text[index + needle.length];
+    if ((!before || /[\s"'=]/.test(before)) && (!after || /[\s"'/]/.test(after))) return true;
+  }
+  return false;
+}
+
+function cwdInTree(pid, worktree) {
+  let cwd;
+  if (process.platform === 'linux') {
+    try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); }
+    catch (error) {
+      if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      return false;
+    }
+  } else {
+    const result = exec('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
+    cwd = result.status === 0 && result.stdout.split('\n').find((line) => line.startsWith('n'))?.slice(1);
+  }
+  if (!cwd || path.resolve(worktree) === path.parse(worktree).root) return false;
+  const relative = path.relative(worktree, cwd);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function orphanCandidates(record) {
+  if (windows) {
+    const start = /^windows:(\d+)$/.exec(record.processStartTime);
+    if (!start) return [];
+    const result = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CreationDate } | ForEach-Object { [pscustomobject]@{pid=$_.ProcessId; ticks=[string]$_.CreationDate.ToUniversalTime().Ticks; command=$_.CommandLine} | ConvertTo-Json -Compress }`]);
+    if (result.status !== 0) throw new Error('Windows orphan process query failed');
+    // WMI cannot read cwd. Once the parent chain is broken, require a worktree path in
+    // the command line and a creation time later than the recorded supervisor.
+    return result.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
+      .filter(({ pid, ticks, command }) => pid !== process.pid && BigInt(ticks) >= BigInt(start[1]) && commandInTree(command, record.worktree))
+      .map(({ pid, ticks }) => ({ pid, identity: `windows:${ticks}` }));
+  }
+  if (process.platform === 'linux' && !record.processStartTime.startsWith(`linux:${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:`)) return [];
+  if (process.platform !== 'linux' && !record.processStartTime.startsWith('posix:')) return [];
+  try { process.kill(-record.pid, 0); }
+  catch (error) { if (error.code === 'ESRCH') return []; throw error; }
+  const result = exec('ps', ['-e', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=']);
+  if (result.status !== 0) throw new Error('POSIX orphan process query failed');
+  const candidates = [];
+  for (const line of result.stdout.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
+    if (!match || Number(match[2]) !== record.pid || /^[ZX]/.test(match[3])) continue;
+    const pid = Number(match[1]);
+    const identity = processIdentity(pid);
+    if (!identity) continue;
+    const command = cwdInTree(pid, record.worktree) ? null : exec('ps', ['-ww', '-p', String(pid), '-o', 'args=']);
+    if (!command || (command.status === 0 && commandInTree(command.stdout, record.worktree))) {
+      candidates.push({ pid, identity });
+    }
+  }
+  return candidates;
+}
+
+function stopOrphans(record, dryRun, sharedTree) {
+  const candidates = orphanCandidates(record);
+  if (candidates.length && windows && sharedTree) throw new Keep('worktree shared with another builder; cannot safely identify orphans');
+  if (candidates.length && processIdentity(record.pid)) throw new Error('Supervisor PID was reused; orphans were not stopped');
+  let stopped = false;
+  for (const { pid, identity } of candidates) {
+    if (processIdentity(pid) !== identity) continue;
+    try { if (!dryRun) process.kill(pid, 'SIGKILL'); stopped = true; }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+  }
+  return stopped;
+}
+
+function stopTree(record, dryRun, sharedTree = false) {
   const identity = processIdentity(record.pid);
-  if (!identity) return false;
+  if (!identity) return stopOrphans(record, dryRun, sharedTree);
   if (identity !== record.processStartTime) throw new Error('PID start time differs; process was not stopped');
   if (dryRun) return true;
   if (windows) {
@@ -298,7 +398,7 @@ function inspectTree(root) {
     for (const name of fs.readdirSync(dir)) {
       const file = path.join(dir, name);
       if ((windows ? name.toLowerCase() : name) === '.git') {
-        if (dir !== root) throw new Error(`contains nested .git at ${file}`);
+        if (dir !== root) throw new Keep(`contains nested .git at ${file}`);
         continue;
       }
       const stat = fs.lstatSync(file);
@@ -316,44 +416,87 @@ function gitChecked(cwd, ...args) {
 }
 
 function commitAt(cwd, ref) {
-  return gitText(cwd, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`);
+  const result = git(cwd, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`);
+  if (result.status === 1 && !result.stderr.trim()) return '';
+  if (result.status !== 0) throw new Error(result.stderr?.trim() || result.error?.message || `cannot resolve ${ref}`);
+  return result.stdout.trim();
 }
 
-function landed(main, record) {
+function ancestor(main, tip, base) {
+  const result = git(main, 'merge-base', '--is-ancestor', tip, base);
+  if (result.status === 0 || result.status === 1) return result.status === 0;
+  throw new Error(result.stderr?.trim() || result.error?.message || 'git merge-base failed');
+}
+
+function ghList(main, args) {
+  // A JS stand-in is executable through Node on Windows too (no shell or .cmd wrapper).
+  const fake = process.env.VOCS_BUILDERS_GH_SCRIPT;
+  if (fake && !exists(fake)) throw new Keep('gh unavailable');
+  if (!fake && !gitChecked(main, 'remote', '-v').split('\n').some((line) => /\s(?:https?:\/\/|ssh:\/\/|[^\s@]+@[^\s:]+:)/.test(line))) {
+    throw new Keep('no network remote for gh');
+  }
+  const result = fake ? exec(process.execPath, [path.resolve(fake), ...args], main) : exec('gh', args, main);
+  if (result.error?.code === 'ENOENT') throw new Keep('gh unavailable');
+  if (result.status !== 0) throw new Keep('gh query failed');
+  let list;
+  try { list = JSON.parse(result.stdout); }
+  catch (error) { throw new Keep(`gh returned invalid JSON (${error.name})`); }
+  if (!Array.isArray(list)) throw new Keep('gh returned an invalid PR list');
+  return list;
+}
+
+function mergedHeads(main, branch, cache) {
+  if (!cache.has(branch)) {
+    try {
+      const prs = ghList(main, ['pr', 'list', '--head', branch, '--state', 'merged', '--json', 'headRefOid,mergedAt']);
+      if (prs.some((pr) => typeof pr?.headRefOid !== 'string')) {
+        throw new Keep('gh returned invalid merged PR data');
+      }
+      cache.set(branch, new Set(prs.map((pr) => pr.headRefOid)));
+    } catch (error) {
+      if (!(error instanceof Keep)) throw error;
+      console.log(`${branch}: ${error.message}; using ancestry only for merge detection`);
+      cache.set(branch, new Set());
+    }
+  }
+  return cache.get(branch);
+}
+
+function landed(main, record, cache) {
   if (typeof record.branch !== 'string' || typeof record.base !== 'string' ||
       git(main, 'check-ref-format', `refs/heads/${record.branch}`).status !== 0) throw new Error('invalid branch or base');
   const ref = `refs/heads/${record.branch}`;
   const tip = commitAt(main, ref);
   const base = commitAt(main, record.base);
-  if (!tip) throw new Error('local branch not found');
-  if (base === tip || (base && git(main, 'merge-base', '--is-ancestor', tip, base).status === 0)) {
-    if ([ref, record.branch].includes(record.base)) throw new Error('branch is the base');
+  if (!tip) throw new Keep('local branch not found');
+  if ([ref, record.branch].includes(record.base)) throw new Keep('branch is the base');
+  if ((base && ancestor(main, tip, base)) || mergedHeads(main, record.branch, cache).has(tip)) {
     return { tip, merged: true, pushed: false };
   }
-  const upstream = gitText(main, 'for-each-ref', '--format=%(upstream)', ref) || `refs/remotes/origin/${record.branch}`;
+  const upstream = gitChecked(main, 'for-each-ref', '--format=%(upstream)', ref) || `refs/remotes/origin/${record.branch}`;
   const remote = upstream.startsWith('refs/remotes/') && commitAt(main, upstream);
-  const pushed = remote && git(main, 'merge-base', '--is-ancestor', tip, remote).status === 0;
-  return { tip, merged: false, pushed };
+  return { tip, merged: false, pushed: !!remote && ancestor(main, tip, remote) };
 }
 
-function removeTree(main, record, dryRun) {
+function removeTree(main, record, dryRun, cache) {
   const { worktree, branch } = record;
   const stat = exists(worktree);
   if (!stat) return false;
-  if (!stat.isDirectory() || !exists(path.join(worktree, '.git'))?.isFile()) throw new Error('not a linked Git worktree');
+  if (!stat.isDirectory() || !exists(path.join(worktree, '.git'))?.isFile()) throw new Keep('not a linked Git worktree');
   const common = (cwd) => fs.realpathSync(gitChecked(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
   if (!samePath(common(main), common(worktree)) || !samePath(fs.realpathSync(worktree), fs.realpathSync(gitChecked(worktree, 'rev-parse', '--show-toplevel')))) {
-    throw new Error('not a worktree of this repository');
+    throw new Keep('not a worktree of this repository');
   }
   const registered = gitChecked(main, 'worktree', 'list', '--porcelain', '-z').split('\0')
     .some((field) => field.startsWith('worktree ') && samePath(field.slice(9), worktree));
-  if (!registered) throw new Error('not a registered Git worktree');
-  if (gitChecked(worktree, 'symbolic-ref', 'HEAD') !== `refs/heads/${branch}`) throw new Error('checked-out branch differs');
-  if (gitChecked(worktree, 'status', '--porcelain', '--untracked-files=all')) throw new Error('dirty');
+  if (!registered) throw new Keep('not a registered Git worktree');
+  if (gitChecked(worktree, 'rev-parse', '--symbolic-full-name', 'HEAD') !== `refs/heads/${branch}`) throw new Keep('checked-out branch differs');
+  if (gitChecked(worktree, 'status', '--porcelain', '--untracked-files=all')) throw new Keep('dirty');
   const links = inspectTree(worktree);
-  const { merged, pushed } = landed(main, record);
-  if (!merged && !pushed) throw new Error('not merged and has unpushed commits or no remote-tracking ref');
+  const { merged, pushed, tip } = landed(main, record, cache);
+  if (!merged && !pushed) throw new Keep('not merged and has unpushed commits or no remote-tracking ref');
   if (!dryRun) {
+    if (commitAt(main, `refs/heads/${branch}`) !== tip) throw new Error('branch moved during cleanup');
     // Unlink without traversal, including in ignored folders. Git sees the removal of any
     // tracked links as edits; only bypass Git's cleanliness guard for those exact deletions.
     const relative = links.map((link) => path.relative(worktree, link).split(path.sep).join('/'));
@@ -372,21 +515,20 @@ function removeTree(main, record, dryRun) {
   return true;
 }
 
-function removeBranch(main, record, dryRun) {
+function removeBranch(main, record, dryRun, cache, removedTrees) {
   const { branch } = record;
-  if (!commitAt(main, `refs/heads/${branch}`)) return false;
-  const { merged, tip } = landed(main, record);
-  if (!merged) throw new Error('not merged into base');
-  // Only ask GitHub when there is a network remote. Never assume a failed query means no PRs.
-  const remotes = gitChecked(main, 'remote', '-v');
-  if (!remotes.split('\n').some((line) => /\s(?:https?:\/\/|ssh:\/\/|[^\s@]+@[^\s:]+:)/.test(line))) {
-    throw new Error('no network remote for gh to verify open PRs');
-  }
-  const prs = exec('gh', ['pr', 'list', '--state', 'open', '--base', branch, '--limit', '1', '--json', 'number'], main);
-  if (prs.error?.code === 'ENOENT') throw new Error('gh unavailable; cannot check open PRs');
-  if (prs.status !== 0) throw new Error('gh could not check open PRs');
-  const open = JSON.parse(prs.stdout);
-  if (!Array.isArray(open) || open.length) throw new Error('open PR targets branch or gh returned an invalid response');
+  const { merged, tip } = landed(main, record, cache);
+  if (!merged) throw new Keep('not merged');
+  // Never assume a failed query means no PRs.
+  const open = ghList(main, ['pr', 'list', '--state', 'open', '--base', branch, '--limit', '1', '--json', 'number']);
+  if (open.length) throw new Keep('open PR targets branch');
+  const checkouts = gitChecked(main, 'worktree', 'list', '--porcelain', '-z').split('\0\0');
+  const checkedOut = checkouts.some((checkout) => {
+    const [location, ...fields] = checkout.split('\0');
+    return fields.includes(`branch refs/heads/${branch}`) &&
+      !(dryRun && removedTrees.some((tree) => samePath(tree, location.slice('worktree '.length))));
+  });
+  if (checkedOut) throw new Keep('branch is still checked out');
   if (!dryRun) {
     if (commitAt(main, `refs/heads/${branch}`) !== tip) throw new Error('branch moved during cleanup');
     // Git refuses even -D for a checked-out branch. Ancestry was checked against the base above,
@@ -396,20 +538,23 @@ function removeBranch(main, record, dryRun) {
   return true;
 }
 
-function runStarts(state) {
-  const starts = new Map();
+function runHistory(state) {
+  const history = new Map();
   const file = path.join(state, 'runs.jsonl');
-  if (exists(file)?.isFile()) {
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      try {
-        const { run, outcome, ts } = JSON.parse(line);
-        if (outcome === 'started' && Number.isFinite(Date.parse(ts))) starts.set(run, Date.parse(ts));
-      } catch (error) {
-        if (line.trim()) console.error(`Skipping invalid run record: ${error.name}`);
-      }
-    }
+  const stat = exists(file);
+  if (!stat) return history;
+  if (!stat.isFile()) throw new Error('runs.jsonl is not a regular file');
+  const endOutcomes = new Set(['merged', 'held', 'done', 'escalated', 'abandoned']);
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const { run, outcome, ts } = JSON.parse(line);
+      if (!validId(run)) continue;
+      if (outcome === 'started') history.set(run, { start: Date.parse(ts) || undefined, ended: false });
+      else if (endOutcomes.has(outcome) && history.has(run)) history.get(run).ended = true;
+    } catch (error) { console.error(`Skipping invalid run record: ${error.name}`); }
   }
-  return starts;
+  return history;
 }
 
 async function cleanup(input) {
@@ -417,50 +562,78 @@ async function cleanup(input) {
   const cutoff = Date.now() - (input['prune-days'] ?? 14) * 86_400_000;
   const keep = (kind, item, reason) => console.log(`Kept ${kind} ${item}: ${reason}`);
   const remove = (kind, item) => console.log(`${dry ? 'Would remove' : 'Removed'} ${kind} ${item}`);
+  let failed = false;
+  const issue = (kind, item, error) => {
+    if (!(error instanceof Keep)) failed = true;
+    keep(kind, item, error.message);
+  };
   const main = path.resolve(input.state, '..', '..');
-  const starts = runStarts(input.state);
+  const sweep = input.action === 'sweep';
+  const history = sweep ? runHistory(input.state) : new Map();
+  const cache = new Map();
   const runs = [];
   for (const entry of currentDir(input.runs)) {
     if (!entry.isDirectory() || !validId(entry.name)) continue;
     const dir = path.join(input.runs, entry.name);
     try {
-      let invalid = false;
-      const items = records(dir, (message) => { invalid = true; keep('status', message, 'unreadable record'); });
+      const errors = [];
+      const items = records(dir, (message) => errors.push(message));
       const { mtimeMs, birthtimeMs } = fs.statSync(dir);
       const times = items.map((item) => Date.parse(item.startedAt));
-      runs.push({ id: entry.name, dir, items, invalid, start: starts.get(entry.name) ?? (times.length ? Math.min(...times) : birthtimeMs),
+      runs.push({ id: entry.name, dir, items, errors, start: history.get(entry.name)?.start ?? (times.length ? Math.min(...times) : birthtimeMs),
         age: Math.max(mtimeMs, ...times, ...items.map((item) => fs.statSync(item.file).mtimeMs)) });
-    } catch (error) { keep('run', entry.name, error.message); }
+    } catch (error) { issue('run', entry.name, error); }
   }
   const current = runs.find((run) => run.id === input.run);
-  const selected = input.action === 'sweep' ? runs.filter((run) => run !== current && run.start < (current?.start ?? starts.get(input.run) ?? Date.now())) :
-    current ? [current] : [];
+  const selected = sweep ? runs.filter((run) => {
+    if (run === current || run.start >= (current?.start ?? history.get(input.run)?.start ?? Date.now())) return false;
+    const lifecycle = history.get(run.id);
+    if (lifecycle?.ended) return true;
+    try {
+      if (lifecycle || run.items.some((record) => pendingStatus(record) && processIdentity(record.pid) === record.processStartTime)) {
+        keep('run', run.id, 'run has no recorded end and is active or has a live builder');
+        return false;
+      }
+      return true;
+    } catch (error) { issue('run', run.id, error); return false; }
+  }) : current ? [current] : [];
+  for (const run of selected) {
+    for (const message of run.errors) issue('status', message, new Error('unreadable record'));
+  }
   const items = selected.flatMap((run) => run.items).filter((record) => !input.slice || record.slice === input.slice);
   const others = runs.flatMap((run) => run.items).filter((record) => !items.includes(record));
   const blocked = [];
   for (const record of items) {
     try {
-      const killed = stopTree(record, dry);
+      const killed = stopTree(record, dry, others.some((other) => samePath(record.worktree, other.worktree)));
       if (killed && !dry && !windows) {
         for (let i = 0; i < 10 && processIdentity(record.pid) === record.processStartTime; i++) await sleep(20);
         if (processIdentity(record.pid) === record.processStartTime) throw new Error('process did not exit');
       }
       if (killed) console.log(`${dry ? 'Would stop' : 'Stopped'} ${record.id} (PID ${record.pid})`);
       if (!dry && ['running', 'stalled'].includes(record.status)) settle(record, 'stopped', 'Stopped by cleanup');
-    } catch (error) { blocked.push(record); keep('process', record.id, error.message); }
+    } catch (error) { blocked.push(record); issue('process', record.id, error); }
   }
   const retained = [];
+  const removedTrees = [];
   for (const record of items.filter((item, index) => !items.slice(0, index).some((other) => samePath(item.worktree, other.worktree)))) {
     try {
-      if ([...blocked, ...others].some((other) => samePath(record.worktree, other.worktree))) throw new Error('still referenced by another builder or process was not stopped');
-      if (removeTree(main, record, dry)) remove('worktree', record.worktree);
-    } catch (error) { retained.push(record); keep('worktree', record.worktree, error.message); }
+      if (!exists(record.worktree)) continue;
+      if ([...blocked, ...others].some((other) => samePath(record.worktree, other.worktree))) throw new Keep('still referenced by another builder or process was not stopped');
+      if (removeTree(main, record, dry, cache)) {
+        removedTrees.push(record.worktree);
+        remove('worktree', record.worktree);
+      }
+    } catch (error) { retained.push(record); issue('worktree', record.worktree, error); }
   }
+  const keptBranches = new Set();
   for (const record of items.filter((item, index) => !items.slice(0, index).some((other) => item.branch === other.branch))) {
     try {
-      if ([...retained, ...blocked, ...others].some((other) => record.branch === other.branch)) throw new Error('still referenced by a kept worktree or another builder');
-      if (removeBranch(main, record, dry)) remove('branch', record.branch);
-    } catch (error) { keep('branch', record.branch, error.message); }
+      if (typeof record.branch !== 'string') throw new Error('invalid branch');
+      if (!commitAt(main, `refs/heads/${record.branch}`)) continue;
+      if ([...retained, ...blocked, ...others].some((other) => record.branch === other.branch)) throw new Keep('still referenced by a kept worktree or another builder');
+      if (removeBranch(main, record, dry, cache, removedTrees)) remove('branch', record.branch);
+    } catch (error) { keptBranches.add(record.branch); issue('branch', record.branch, error); }
   }
   for (const record of items) {
     try {
@@ -472,21 +645,24 @@ async function cleanup(input) {
         if (!dry) fs.unlinkSync(record.log);
         remove('log', record.log);
       }
-    } catch (error) { keep('log', record.log, error.message); }
+    } catch (error) { issue('log', record.log, error); }
   }
-  if (input.slice) return;
-  for (const run of selected) {
+  if (!input.slice) for (const run of selected) {
     try {
-      if (run.invalid || run.age >= cutoff || run.items.some((record) => blocked.includes(record))) throw new Error('not expired or contains unresolved process/status records');
-      if (currentDir(run.dir).some((entry) => !run.items.some((record) => path.basename(record.file) === entry.name))) throw new Error('contains unrecognized files');
+      if (run.errors.length || run.age >= cutoff || run.items.some((record) => blocked.includes(record))) throw new Keep('not expired or contains unresolved process/status records');
+      if (run.items.some((record) => keptBranches.has(record.branch) || retained.some((other) => samePath(record.worktree, other.worktree)))) {
+        throw new Keep('still has a kept worktree or branch');
+      }
+      if (currentDir(run.dir).some((entry) => !run.items.some((record) => path.basename(record.file) === entry.name))) throw new Keep('contains unrecognized files');
       if (!dry) {
         for (const record of run.items) fs.unlinkSync(record.file);
         fs.rmdirSync(run.dir);
       }
       remove('run', run.dir);
-    } catch (error) { keep('run', run.dir, error.message); }
+    } catch (error) { issue('run', run.dir, error); }
   }
   if (!selected.length) console.log('No builder runs to clean up');
+  if (failed) process.exitCode = 1;
 }
 
 async function main(input) {
@@ -506,10 +682,12 @@ async function main(input) {
 
 if (process.argv[2] === '_supervise' && process.send) supervise();
 else {
-  let input;
-  try { input = parse(process.argv.slice(2)); await main(input); }
-  catch (error) {
+  const args = process.argv.slice(2);
+  try {
+    if (args[0] === '--help' || (args[1] === '--help' && args.length === 2)) console.log(usage);
+    else await main(parse(args));
+  } catch (error) {
     console.error(`builders: ${error.message}`);
-    process.exitCode = error instanceof UsageError ? 2 : ['cleanup', 'sweep'].includes(input?.action) ? 0 : 1;
+    process.exitCode = error instanceof UsageError ? 2 : 1;
   }
 }
