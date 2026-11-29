@@ -15,6 +15,8 @@ import { openSettings } from './SettingsView';
 export interface DictationHandle {
   toggle(): void;
   cancel(): void;
+  /** Stop an active recording, transcribe it, and return the text without calling `onText`. */
+  finishAndTranscribe(): Promise<string | null | undefined>;
 }
 
 export type DictationPhase = 'idle' | 'starting' | 'recording' | 'transcribing';
@@ -62,23 +64,28 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
     onPhaseChangeRef.current?.(next);
   };
 
-  const finish = async () => {
+  const finish = async (deliver: boolean): Promise<string | null | undefined> => {
     const rec = recording.current;
-    if (!rec || phaseRef.current !== 'recording') return;
+    if (!rec || phaseRef.current !== 'recording') return undefined;
     recording.current = null;
     setBoth('transcribing');
     try {
       const wav = await rec.stop();
       if (!wav) {
         toast('Nothing was heard — check the microphone and speak a little longer.', 'info');
-        return;
+        return null;
       }
       const result = await invoke('dictation:transcribe', { audio: bytesToBase64(wav) });
-      if (disabledRef.current) return;
-      if (result.text) onTextRef.current(result.text);
-      else toast('No speech was recognized in that clip.', 'info');
+      if (disabledRef.current) return null;
+      if (result.text) {
+        if (deliver) onTextRef.current(result.text);
+        return result.text;
+      }
+      toast('No speech was recognized in that clip.', 'info');
+      return null;
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), 'error');
+      return null;
     } finally {
       setBoth('idle');
     }
@@ -113,9 +120,13 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   const toggle = () => {
     if (disabledRef.current) return;
     if (phaseRef.current === 'idle') void begin();
-    else if (phaseRef.current === 'recording') void finish();
+    else if (phaseRef.current === 'recording') void finish(true);
   };
-  useImperativeHandle(handle, () => ({ toggle, cancel }));
+  useImperativeHandle(handle, () => ({
+    toggle,
+    cancel,
+    finishAndTranscribe: () => finish(false)
+  }));
 
   // Locking the host field (e.g. submitting a question card) must never leave the microphone open.
   useEffect(() => {
@@ -129,7 +140,7 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
     const tick = setInterval(() => {
       const seconds = Math.floor((Date.now() - started) / 1000);
       setElapsed(seconds);
-      if (seconds >= MAX_DICTATION_SECONDS) void finish();
+      if (seconds >= MAX_DICTATION_SECONDS) void finish(true);
     }, 250);
     let raf = 0;
     const meter = () => {
@@ -213,16 +224,25 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   );
 });
 
-export const DictationControl = forwardRef<DictationHandle, { onText: (text: string) => void; menuItems?: (close: () => void) => React.ReactNode }>(function DictationControl({ onText, menuItems }, handle) {
+export const DictationControl = forwardRef<
+  DictationHandle,
+  { onText: (text: string) => void; onPhaseChange?: (phase: DictationPhase) => void; menuItems?: (close: () => void) => React.ReactNode }
+>(function DictationControl({ onText, onPhaseChange, menuItems }, handle) {
   const dictation = useStore((s) => s.settings?.dictation) ?? DEFAULT_DICTATION;
   const providerName = useStore((s) => s.settings?.providers?.find((p) => p.id === (s.settings?.dictation ?? DEFAULT_DICTATION).cloud.provider)?.name);
   const toast = useStore((s) => s.toast);
   const [phase, setPhase] = useState<DictationPhase>('idle');
   const buttonRef = useRef<DictationHandle>(null);
 
+  const handlePhaseChange = (next: DictationPhase) => {
+    setPhase(next);
+    onPhaseChange?.(next);
+  };
+
   useImperativeHandle(handle, () => ({
     toggle: () => buttonRef.current?.toggle(),
-    cancel: () => buttonRef.current?.cancel()
+    cancel: () => buttonRef.current?.cancel(),
+    finishAndTranscribe: () => buttonRef.current?.finishAndTranscribe() ?? Promise.resolve(undefined)
   }));
 
   const local = dictation.engine === 'local';
@@ -250,7 +270,7 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
     : `Dictating with ${cloudLabel} (cloud). Click to run the model on this computer instead.`;
 
   return (
-    <DictationButton ref={buttonRef} onText={onText} showCancel={false} onPhaseChange={setPhase}>
+    <DictationButton ref={buttonRef} onText={onText} showCancel={false} onPhaseChange={handlePhaseChange}>
       <div className="dictation-options">
         <Dropdown
           align="right"
