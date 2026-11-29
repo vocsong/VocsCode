@@ -32,8 +32,9 @@ const require = createRequire(import.meta.url);
 const desktopEntry = path.join(root, 'out', 'main', 'index.js');
 const reviewShots = process.env.VOCS_CODE_MISSION_REVIEW_SHOTS === '1';
 
-const PROVIDER = 'mission-fixture';
-const MODEL = 'fixture-mission';
+// Short ids: the sidebar caps a row's model name at 110px, and the review shots show it in full.
+const PROVIDER = 'fixture';
+const MODEL = 'mission';
 /** The session title names the branch, so neither a title nor a branch name is asked of a model. */
 const TITLE = 'Hello note';
 const BRANCH = 'mission/hello-note';
@@ -262,21 +263,42 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       }
     };
 
-    /** Review shot of the sidebar alone, in the dark theme, cropped below its last session row. */
+    /**
+     * Review shot of the sidebar alone, in the dark theme, cropped below its last session row: at
+     * twice the pixel density and with the sidebar widened so model, branch and time read in full.
+     * Playwright's viewport pins Electron to 1x, so the shot overrides the device metrics and
+     * captures through its own DevTools session, then hands the metrics back to Playwright.
+     */
+    const SHOT_SIDEBAR_WIDTH = 540;
     const captureSidebar = async (name: string) => {
       const narrow = await win.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       await win.setViewportSize({ width: 1280, height: 800 });
+      const { sidebarWidth } = await win.evaluate(() => window.harness.invoke('settings:get', undefined));
+      await win.evaluate((width) => window.harness.invoke('settings:update', { sidebarWidth: width }), SHOT_SIDEBAR_WIDTH);
+      const cdp = await win.context().newCDPSession(win);
       try {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+        await expect.poll(() => win.evaluate(() => ({ dpr: devicePixelRatio, width: document.querySelector('.sidebar')!.getBoundingClientRect().width })), wait)
+          .toEqual({ dpr: 2, width: SHOT_SIDEBAR_WIDTH });
         await win.mouse.move(1270, 790);
         // Focus left on a clicked control reveals the row's hover-only parts; the shot shows it at rest.
         await win.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        // At rest, too: no pulse or fade caught mid-frame.
+        await win.addStyleTag({ content: '*, *::before, *::after { animation: none !important; transition: none !important; }' });
         const sidebar = await win.locator('.sidebar').boundingBox(wait);
         const last = await win.getByTestId('session-row').last().boundingBox(wait);
         if (!sidebar || !last) throw new Error('Expected rendered boxes for the sidebar and its last row');
         const height = Math.min(sidebar.height, last.y + last.height + 20 - sidebar.y);
-        await win.screenshot({ path: path.join(root, 'tests', 'artifacts', `mission-mode-${name}.png`), animations: 'disabled', clip: { ...sidebar, height } });
+        const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { ...sidebar, height, scale: 1 } });
+        await fs.writeFile(path.join(root, 'tests', 'artifacts', `mission-mode-${name}.png`), Buffer.from(data, 'base64'));
       } finally {
+        await win.evaluate(() => document.querySelectorAll('style').forEach((el) => { if (el.textContent?.startsWith('*, *::before, *::after { animation: none')) el.remove(); }));
+        await win.evaluate((width) => window.harness.invoke('settings:update', { sidebarWidth: width }), sidebarWidth);
+        await cdp.detach();
+        // Two new sizes in a row make Playwright send its own 1x metrics again.
+        await win.setViewportSize({ width: 1280, height: 800 });
         await win.setViewportSize(narrow);
+        await expect.poll(() => win.evaluate(() => devicePixelRatio), wait).toBe(1);
       }
     };
     const setTheme = async (theme: 'dark' | 'light') => {

@@ -74,10 +74,10 @@ describe('activitySections', () => {
 
 const settings = (patch: Record<string, unknown> = {}) => ({ folders: [], sidebarWidth: 280, panelWidth: 420, ...patch }) as never;
 
-function renderSidebar(sessions: SessionMeta[], opts: { activeId?: string | null; collapsed?: string[] } = {}) {
+function renderSidebar(sessions: SessionMeta[], opts: { activeId?: string | null; collapsed?: string[]; collapsedMissions?: string[] } = {}) {
   useStore.setState({
     sessions,
-    settings: settings({ collapsedFolders: opts.collapsed ?? [] }),
+    settings: settings({ collapsedFolders: opts.collapsed ?? [], collapsedMissions: opts.collapsedMissions ?? [] }),
     activeId: opts.activeId ?? null,
     view: 'chat'
   });
@@ -194,6 +194,34 @@ describe('the tray', () => {
     expect(invokeMock).toHaveBeenCalledWith('settings:update', { collapsedFolders: [] });
     expect(useStore.getState().activeId).toBe('d1');
     expect(screen.queryByTestId('activity-tray')).toBeNull();
+  });
+
+  it('opens a Builder folded under its Lead, listing it under the Lead without unfolding the others', async () => {
+    const lead = session('lead', { lastUserMessageAt: 50, mission: { missionId: 'm1', role: 'lead', state: 'running' } });
+    const builder = (n: number, patch: Partial<SessionMeta> = {}) =>
+      session(`b${n}`, { lastUserMessageAt: 10 + n, mission: { missionId: 'm1', role: 'builder', leadId: 'lead', builderIndex: n, builderState: 'working' }, ...patch });
+    const rowIds = () => screen.getAllByTestId('session-row').map((r) => r.getAttribute('data-session-id'));
+    renderSidebar([session('here', { lastUserMessageAt: 100 }), lead, builder(1, { status: 'awaiting' }), builder(2), builder(3)], {
+      activeId: 'here',
+      collapsedMissions: ['lead']
+    });
+    expect(rowIds()).toEqual(['here', 'lead']);
+
+    fireEvent.click(screen.getByTestId('activity-trigger'));
+    const row = screen.getAllByTestId('activity-row').find((r) => r.textContent?.includes('Title b1'));
+    expect(row).toBeTruthy();
+    await act(async () => { fireEvent.click(row!); });
+    expect(useStore.getState().activeId).toBe('b1');
+    expect(screen.queryByTestId('activity-tray')).toBeNull();
+    // The opened Builder gets its row right under the Lead; its folded siblings stay hidden.
+    expect(rowIds()).toEqual(['here', 'lead', 'b1']);
+    expect(document.querySelector('[data-session-id="b1"]')!.classList.contains('active')).toBe(true);
+    const leadRow = document.querySelector<HTMLElement>('[data-session-id="lead"]')!;
+    expect(leadRow.querySelector('[data-testid="mission-fold"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(leadRow.querySelector('[data-testid="mission-child-count"]')?.textContent).toBe('3');
+    // The fold is the user's choice: opening a Builder never writes it.
+    const foldWrites = invokeMock.mock.calls.filter(([channel, patch]) => channel === 'settings:update' && !!patch && typeof patch === 'object' && 'collapsedMissions' in patch);
+    expect(foldWrites).toEqual([]);
   });
 
   it('moves between rows with the arrow keys', () => {

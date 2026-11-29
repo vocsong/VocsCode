@@ -12,6 +12,8 @@
  *   the rail open, and focuses the action so Enter or Space can confirm it;
  * - the side panel is one rail of icons on the right whose drawer slides out on hover or a peek and
  *   shows one view at a time, and either side pins open (the column moves aside) across a restart;
+ * - a folded mission Lead's rail dot turns the awaiting red while a Builder it hides awaits
+ *   approval, and only while it is folded;
  * - every message, thought and step carries its time: always on in Standard, and in Zen only on
  *   the row the pointer is over;
  * - the choice survives a restart;
@@ -28,6 +30,7 @@ import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright-core';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
+import type { PushPayloads } from '../src/shared/ipc';
 import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
@@ -829,6 +832,85 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     await expect.poll(panelWidth).toBe(52);
     await expect.poll(sidebarWidth).toBe(52);
   }, 180_000);
+
+  it('turns a folded mission Lead’s rail dot red while a Builder it hides awaits approval', async ({ onTestFinished }) => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ui-modes-mission-fold-'));
+    onTestFinished(() => fs.rm(tmp, { recursive: true, force: true, maxRetries: 3 }));
+    const { userData, project } = await seed(tmp, 'zen');
+    // A mission Lead with one Builder, folded through settings.collapsedMissions, as the sidebar's
+    // chevron leaves it.
+    const LEAD = 's_modes_lead';
+    const BUILDER = 's_modes_builder';
+    const mission: SessionMeta[] = [
+      { id: LEAD, title: 'Ship the rate limiter', createdAt: T - 3000, updatedAt: T - 3000, lastUserMessageAt: T - 3000, config: { harness: 'native', projectRoot: project, permissionMode: 'plan' }, cwd: project, status: 'idle', harnessRef: {}, usage: usage(), mission: { missionId: 'm_modes', role: 'lead', state: 'stopped' } },
+      { id: BUILDER, title: 'Token bucket', createdAt: T - 2900, updatedAt: T - 2900, lastUserMessageAt: T - 2900, config: { harness: 'native', projectRoot: project, permissionMode: 'auto' }, cwd: project, status: 'idle', harnessRef: {}, usage: usage(), mission: { missionId: 'm_modes', role: 'builder', leadId: LEAD, builderIndex: 1, builderState: 'working' } }
+    ];
+    const sessionsFile = path.join(userData, 'sessions.json');
+    await fs.writeFile(sessionsFile, JSON.stringify([...JSON.parse(await fs.readFile(sessionsFile, 'utf8')) as SessionMeta[], ...mission]));
+    for (const s of mission) {
+      await fs.mkdir(path.join(userData, 'sessions', s.id), { recursive: true });
+      await fs.writeFile(path.join(userData, 'sessions', s.id, 'transcript.jsonl'), JSON.stringify({ id: 'u1', kind: 'user', ts: s.createdAt, text: s.title }) + '\n');
+    }
+    const settingsFile = path.join(userData, 'settings.json');
+    await fs.writeFile(settingsFile, JSON.stringify({ ...JSON.parse(await fs.readFile(settingsFile, 'utf8')), collapsedMissions: [LEAD] }));
+
+    const win = await launch(userData);
+    await expect.poll(() => uiMode(win)).toBe('zen');
+    const row = (id: string) => win.locator(`.sidebar [data-testid="session-row"][data-session-id="${id}"]`);
+    await row(LEAD).waitFor();
+    expect(await row(BUILDER).count()).toBe(0);
+
+    // Startup turns any saved awaiting session idle, so the approval wait is pushed through the real
+    // preload bridge, as main publishes it. A blur keeps the viewing dwell from republishing main's
+    // idle copy over it; main itself stays idle, so no harness or provider starts. Each push starts
+    // from main's current list, and a check that reads it re-pushes, so a late startup publish (git
+    // refresh) cannot leave the Builder idle mid-assertion.
+    await app!.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.emit('blur'); });
+    const pushAwaiting = async () => {
+      const listed = await win.evaluate(() => window.harness.invoke('sessions:list', undefined));
+      const awaiting: PushPayloads['push:sessionsChanged'] = listed.map((s) => (s.id === BUILDER ? { ...s, status: 'awaiting' } : s));
+      await app!.evaluate(({ BrowserWindow }, list) => { BrowserWindow.getAllWindows()[0]!.webContents.send('push:sessionsChanged', list); }, awaiting);
+    };
+    // The theme's red as the marker paints it (a computed rgb()), and its declared value.
+    const red = await win.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.background = 'var(--red)';
+      const color = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { color, token: getComputedStyle(document.documentElement).getPropertyValue('--red').trim() };
+    });
+    expect(red.color).toMatch(/^rgb/);
+    const redMarker = { fill: red.token, opacity: '1', background: red.color, animation: 'zen-breathe' };
+    const marker = async (id: string) => {
+      await pushAwaiting();
+      return row(id).locator('.session-pin').evaluate((el) => {
+        const dot = getComputedStyle(el, '::before');
+        return { fill: getComputedStyle(el).getPropertyValue('--zen-marker-fill').trim(), opacity: dot.opacity, background: dot.backgroundColor, animation: dot.animationName };
+      });
+    };
+
+    // Folded: the Lead's dot stands in for the hidden Builder, in the awaiting red at full strength.
+    await park(win);
+    await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(52);
+    await expect.poll(() => marker(LEAD)).toEqual(redMarker);
+    expect(await row(LEAD).getAttribute('data-fold-alert')).toBe('awaiting');
+    expect(await row(LEAD).getAttribute('data-status')).toBe('idle');
+    expect(await row(BUILDER).count()).toBe(0);
+    await shot(win, 'zen-mission-fold-awaiting');
+
+    // Unfolded: the Builder shows its own red dot, and the Lead's goes back to a plain resting dot.
+    await win.evaluate(() => window.harness.invoke('settings:update', { collapsedMissions: [] }));
+    await row(BUILDER).waitFor();
+    await park(win);
+    await expect.poll(() => marker(BUILDER)).toEqual(redMarker);
+    expect(await row(BUILDER).getAttribute('data-status')).toBe('awaiting');
+    expect(await row(LEAD).getAttribute('data-fold-alert')).toBeNull();
+    const lead = await marker(LEAD);
+    expect(lead.fill).not.toBe(red.token);
+    expect(lead.background).not.toBe(red.color);
+    expect(lead.animation).toBe('none');
+    expect(Number(lead.opacity)).toBeLessThan(1);
+  }, 120_000);
 
   it('reopens in the interface it was closed in', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ui-modes-restart-'));
