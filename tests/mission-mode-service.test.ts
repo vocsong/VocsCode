@@ -750,6 +750,30 @@ describe('Issue→PR', () => {
     expect(manager.list().filter((s) => s.mission?.role === 'lead')).toHaveLength(1);
   });
 
+  it('refuses a chat handoff into a different project before creating a Lead or issue', async () => {
+    const other = path.join(tmp, 'other-project');
+    await git(['clone', '-q', repo, other], tmp);
+    const source = await manager.create({ config: { ...config(), projectRoot: other } });
+    const gh = vi.spyOn(gitExec, 'gh');
+    const req = { idempotencyKey: 'key-chat-project', config: config(), brief: 'Investigate the redirect', variant: 'investigate' as const };
+    await expect(service.createAssignment(req, { sourceSessionId: source.id })).rejects.toThrow(/same project/);
+    expect(manager.list().map((s) => s.id)).toEqual([source.id]);
+    expect(runtimes).toHaveLength(0);
+    expect(gh).not.toHaveBeenCalled();
+    await assignments.idle();
+    expect(assignments.list()).toEqual([]);
+  });
+
+  it('launches a chat handoff from the resolved project rather than its alias', async () => {
+    const alias = path.join(tmp, 'project-alias');
+    await fs.symlink(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const source = await manager.create({ config: config() });
+    const req = { idempotencyKey: 'key-chat-alias', config: { ...config(), projectRoot: alias }, brief: 'Investigate the redirect', variant: 'investigate' as const };
+    const { leadId } = await service.createAssignment(req, { sourceSessionId: source.id });
+    expect(manager.get(leadId)?.config.projectRoot).toBe(repo);
+    expect(manager.get(source.id)?.mission).toBeUndefined();
+  });
+
   it.each([false, true])('recovers a chat handoff without a saved Assignment (Lead role write lost: %s)', async (loseLeadRole) => {
     const source = await manager.create({ config: config() });
     const req = { idempotencyKey: 'key-chat-retry', config: config(), brief: 'Investigate the redirect', variant: 'investigate' as const, issueUrl: 'https://github.com/acme/app/issues/42', criteria: ['Identify the redirect owner'] };
