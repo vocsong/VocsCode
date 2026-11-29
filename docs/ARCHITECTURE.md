@@ -81,8 +81,9 @@ src/web           the browser shell at code.vocs.io/app (plain Vite build into r
 resources/pi      extensions loaded into pi at spawn time: approvals, tools, subagents and the MCP bridge
 
 resources/processes the read-only Windows process-table reader (Toolhelp snapshot) behind the Processes panel
-resources/skills  built-in skills: housekeep (embedded) and the v* playbooks (docs/specs/2026-11-29-vocs-playbooks.md;
-                  not packaged or synced yet). A repo's committed playbook overlay lives in .vocs/playbooks/
+resources/skills  built-in skills: housekeep (embedded) and the v* playbooks (docs/specs/2026-11-29-vocs-playbooks.md),
+                  embedded by main/skill-pack-bundle.ts and synced into harness skill folders by main/skill-pack.ts
+                  (manifest .vocs-code-skills.json; edited copies are never overwritten). Repo overlays: .vocs/playbooks/
 tests             unit + format + review-fixes run offline; smoke and e2e are opt-in
 ```
 

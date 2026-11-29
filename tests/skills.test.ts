@@ -10,6 +10,7 @@ beforeEach(async () => {
   home = await mkdtemp(path.join(tmpdir(), 'vocs-skills-'));
   delete process.env.CLAUDE_CONFIG_DIR;
   delete process.env.PI_CODING_AGENT_DIR;
+  delete process.env.CODEX_HOME;
 });
 
 afterEach(async () => {
@@ -52,6 +53,10 @@ describe('skillRoots', () => {
     const roots = skillRoots(home);
     expect(roots.find((r) => r.harness === 'claude')!.path).toBe(path.join(home, 'claude-home', 'skills'));
     expect(roots.find((r) => r.harness === 'pi')!.path).toBe(path.join(home, 'agent', 'skills'));
+  });
+  it('honors CODEX_HOME, as Codex itself does', () => {
+    process.env.CODEX_HOME = path.join(home, 'codex-home');
+    expect(skillRoot('codex', home)).toBe(path.join(home, 'codex-home', 'skills'));
   });
 });
 

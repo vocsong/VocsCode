@@ -12,6 +12,7 @@ import { enrichModelsFromProviders } from '../models/static-models';
 import { PiConfigStore, runPiCommand } from '../pi-config';
 import { HARNESS_PACKAGES, type ToolName } from '../runtime';
 import { providerSecrets } from '../secret-ids';
+import { SkillPackService } from '../skill-pack';
 import { copySkill, createSkill, deleteSkill, listSkills, locateSkillPath, readSkillDoc } from '../skills';
 import type { HandlerContext } from './context';
 
@@ -175,6 +176,16 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   handle('skills:create', (req) => createSkill(req));
   handle('skills:copy', (req) => copySkill(req));
   handle('skills:delete', ({ path: p }) => deleteSkill(p));
+
+  let skillPackService = deps.skillPack;
+  const skillPack = () => (skillPackService ??= new SkillPackService({ settings, log: deps.log }));
+  // Reconciles before answering, so a harness set up since launch gets the pack when the Skills page opens.
+  handle('skillPack:status', () => skillPack().sync());
+  handle('skillPack:setEnabled', (input) => {
+    const { harness, enabled } = z.strictObject({ harness: z.enum(['claude', 'codex', 'pi']), enabled: z.boolean() }).parse(input);
+    return skillPack().setEnabled(harness, enabled);
+  });
+  handle('skillPack:dismissNotice', () => skillPack().dismissNotice());
 
   // Base-pi global config. Resource toggles and prompt writes are validated inside PiConfigStore
   // (path containment, type/name allowlists), so a tampered renderer cannot touch other files.

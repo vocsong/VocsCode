@@ -2363,3 +2363,25 @@
   background: var(--amber-soft);
   color: var(--amber);
 }
+
+/* Bundled v* playbook skills: the per-harness switch above a harness's skill list. */
+.skill-pack {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+}
+.skill-pack-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.skill-pack-title {
+  font-weight: 600;
+  font-size: 12px;
+}

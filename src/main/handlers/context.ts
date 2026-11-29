@@ -97,6 +97,8 @@ export interface HandlerDeps {
   appInstructions?: AppInstructions;
   /** Owner-only catalog; otherwise constructed lazily from the desktop profile. */
   sharedSkills?: SharedSkillsStore;
+  /** The bundled v* playbook pack synced into harness skill folders; created from settings when absent. */
+  skillPack?: import('../skill-pack').SkillPackService;
   /** In-app auto-update (issue #198); absent in dev and other unpackaged runs. */
   updater?: UpdateService;
   /** Every process the app started (the Processes panel); absent in tests that do not sample. */

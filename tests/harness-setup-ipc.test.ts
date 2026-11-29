@@ -8,7 +8,8 @@ const { listeners, invoke, mainFrame, contents, ownerChannels, ownerDocument } =
     'vocsAccount:get', 'vocsAccount:signIn', 'vocsAccount:cancel', 'vocsAccount:refresh', 'vocsAccount:signOut',
     'vocsAccount:hubConnect', 'vocsAccount:hubCancel', 'vocsAccount:hubDisconnect',
     'housekeep:preview', 'housekeep:assess', 'housekeep:apply', 'housekeep:inventory', 'fs:writeText', 'intelligence:view', 'intelligence:promote', 'desktop:setFocus',
-    'sharedSkills:list', 'sharedSkills:read', 'sharedSkills:create', 'sharedSkills:save', 'sharedSkills:review', 'sharedSkills:invoke'
+    'sharedSkills:list', 'sharedSkills:read', 'sharedSkills:create', 'sharedSkills:save', 'sharedSkills:review', 'sharedSkills:invoke',
+    'skillPack:status', 'skillPack:setEnabled', 'skillPack:dismissNotice'
   ];
   return { listeners: new Map<string, (event: { sender: unknown; senderFrame: unknown }, req: unknown) => unknown>(), invoke: vi.fn(), mainFrame, ownerChannels, ownerDocument,
     contents: { mainFrame, isLoadingMainFrame: vi.fn(() => false) } };

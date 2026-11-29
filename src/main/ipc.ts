@@ -58,6 +58,7 @@ export interface IpcDeps {
   updater?: UpdateService;
   /** Every process the app started (the Processes panel), wired in index.ts. */
   processes?: HandlerDeps['processes'];
+  skillPack?: HandlerDeps['skillPack'];
   /** Mission mode, wired in index.ts (desktop owner only). */
   mission?: HandlerDeps['mission'];
   /** Every mission's Assignment, wired in index.ts (desktop owner only). */
@@ -160,6 +161,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     analyticsSync: deps.analyticsSync,
     updater: deps.updater,
     processes: deps.processes,
+    skillPack: deps.skillPack,
     mission: deps.mission,
     assignments: deps.assignments,
     log: deps.log,
@@ -181,13 +183,14 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
         throw new Error('Shared skills require the local desktop owner in the trusted desktop page.');
       }
     }
-    if (intelligenceOwner || missionOwner || subscriptionOwner || channel.startsWith('control:') || channel.startsWith('vocsAccount:') || channel.startsWith('housekeep:') || channel === 'harness:login' || channel === 'fs:writeText' || channel === 'desktop:setFocus') {
+    if (intelligenceOwner || missionOwner || subscriptionOwner || channel.startsWith('control:') || channel.startsWith('vocsAccount:') || channel.startsWith('housekeep:') || channel.startsWith('skillPack:') || channel === 'harness:login' || channel === 'fs:writeText' || channel === 'desktop:setFocus') {
       const contents = deps.getWindow()?.webContents;
       if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame || subscriptionOwner && (!event.senderFrame || event.senderFrame.detached)) {
         if (intelligenceOwner) throw new Error('Intelligence settings and memory management require the local desktop owner.');
         if (missionOwner) throw new Error('Mission mode requires the local desktop owner.');
         if (channel.startsWith('vocsAccount:')) throw new Error('Vocs account sign-in requires the local desktop owner.');
         if (channel.startsWith('housekeep:')) throw new Error('Housekeep requires the local desktop owner.');
+        if (channel.startsWith('skillPack:')) throw new Error('Playbook skill sync requires the local desktop owner.');
         if (channel === 'harness:login') throw new Error('Harness sign-in requires the local desktop owner.');
         if (subscriptionOwner) throw new Error('Subscription usage requires the local desktop owner.');
         if (channel === 'fs:writeText') throw new Error('Saving workspace text requires the local desktop owner.');

@@ -39,7 +39,9 @@ export function skillRoot(harness: SkillHarness, home = homeDir()): string {
     const envDir = process.env.PI_CODING_AGENT_DIR?.trim();
     return path.join(envDir ? expandTilde(envDir, home) : path.join(home, '.pi', 'agent'), 'skills');
   }
-  return path.join(home, '.codex', 'skills');
+  // Codex reads $CODEX_HOME/skills (default ~/.codex), like the rest of its home.
+  const codexHome = process.env.CODEX_HOME?.trim();
+  return path.join(codexHome ? expandTilde(codexHome, home) : path.join(home, '.codex'), 'skills');
 }
 
 /** The roots of every harness that loads global skills. */

@@ -2,6 +2,8 @@
   "tests/test-inventory.test.ts",
   "tests/ci-workflow.test.ts",
   "tests/v-playbooks.test.ts",
+  "tests/skill-pack.test.ts",
+  "tests/skill-pack-ui.test.tsx",
   "tests/test-changed.test.ts",
   "tests/release-artifacts.test.ts",
   "tests/release-publish.test.ts",

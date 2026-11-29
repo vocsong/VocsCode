@@ -93,6 +93,7 @@ None of these are required to run the app; they exist for headless runs and the 
 | Variable | Read by | Effect |
 | --- | --- | --- |
 | `VOCS_CODE_USER_DATA` | main process | Overrides Electron's userData directory, so a run gets isolated settings, sessions and keychain entries. |
+| `VOCS_CODE_SKILL_SYNC` | main process | `0` stops syncing the bundled v* playbook skills into the Claude, Codex and Pi skill folders. A run with `VOCS_CODE_USER_DATA` (every E2E suite) never syncs unless this is `1`, so tests cannot write to the real harness homes. |
 | `VOCS_CODE_DEBUG` | main process | `1` keeps debug-level lines (harness stderr, MCP resolution, git probes, renderer `console.log`) in a packaged build. Renderer warnings and errors are logged regardless. |
 | `VOCS_CODE_ACCOUNT_REALM` | main process | `staging` points Settings → Vocs account at the staging identity and Hub services (`vocs-login-staging`, `vocs-mcp-staging`). Anything else, or unset, uses production (`auth.vocs.io`, `mcp.vocs.io`). |
 | `VOCS_CODE_WEB` | main process | `1` starts the localhost web client: serves the built renderer (`npm run build` first) at `http://localhost:5177/?token=…` and bridges the same handler registry to a browser tab. See docs/REMOTE-ACCESS.md. |

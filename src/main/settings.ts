@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { AcpAgentPreset, AppSettings, CuaSettings, FolderSessionDefaults, FolderStyle, HarnessId, McpProjectState, McpServerDef, McpTransport, ModelRef, PermissionMode, ProviderConfig } from '../shared/types';
 import { MCP_BUILTIN_IDS, isCuaPermissionMode } from '../shared/types';
 import type { KnowledgeSettings } from '../shared/knowledge';
+import type { SkillHarness } from '../shared/skills-types';
 import { DEFAULT_INTELLIGENCE_SETTINGS, resolveIntelligenceSettings } from '../shared/intelligence';
 import { normalizeBranchPrefix, normalizeCustomBranchPrefixes } from '../shared/branch-prefix';
 import { assertEndpointUrl } from '../shared/endpoint-policy';
@@ -481,6 +482,14 @@ export function normalizeCuaSettings(stored: unknown): CuaSettings {
   return { enabled: raw.enabled !== false, mode, ...(manifest ? { manifestPath: manifest } : {}) };
 }
 
+/** Only real skill harnesses can be switched off; a hand-edited value cannot add anything else. */
+function normalizeSkillPackSettings(raw: unknown): AppSettings['skillPack'] {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as { disabled?: unknown; noticeSeen?: unknown };
+  const disabled = Array.isArray(r.disabled) ? [...new Set(r.disabled.filter((h): h is SkillHarness => h === 'claude' || h === 'codex' || h === 'pi'))] : [];
+  return { ...(disabled.length ? { disabled } : {}), ...(r.noticeSeen === true ? { noticeSeen: true } : {}) };
+}
+
 /** Merge stored settings over defaults, keeping builtin providers/agents present. */
 export function normalizeSettings(stored: Partial<AppSettings> | undefined): AppSettings {
   const d = defaultSettings();
@@ -534,6 +543,7 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
     // Field by field, so a hand-edited file can switch nothing on that the type does not allow.
     intelligence: resolveIntelligenceSettings(stored.intelligence),
     dictation: normalizeDictationSettings(stored.dictation),
+    skillPack: normalizeSkillPackSettings(stored.skillPack),
     providers: [],
     acpAgents: []
   };
