@@ -12,6 +12,8 @@ import { useStore } from '../store';
 import { Badge, Button, Field, Spinner } from './ui';
 import { SettingsGroup, SettingsNote } from './SettingsPrimitives';
 
+const instructionScopes = APP_INSTRUCTION_SCOPES.filter((scope) => !MISSION_INSTRUCTION_SCOPES.includes(scope));
+
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -61,7 +63,7 @@ export function InstructionsSection() {
   return (
     <div className="settings-section">
       <h2>Instructions</h2>
-      <p className="muted">Set shared guidance for every harness, then add any harness-specific instructions and Mission mode add-ons.</p>
+      <p className="muted">Set shared guidance for every harness, then add any harness-specific instructions.</p>
       <SettingsNote>Most harnesses load instructions when starting. The native loop reloads them before each model step.</SettingsNote>
       <details className="settings-details">
         <summary>How instructions are applied</summary>
@@ -70,9 +72,6 @@ export function InstructionsSection() {
         </p>
         <p className="muted small">
           Pi and Claude Agent SDK take this in their system prompt at session start; Codex, Cursor and ACP agents get it on the first message instead, because their engines own the prompt. Start a new session for those harnesses to pick up edits. The native loop reloads this text before every model step, including in a running session.
-        </p>
-        <p className="muted small">
-          The Mission Lead and Mission Builder tabs apply only to Mission mode sessions: each is added to that role&rsquo;s built-in prompt, and the Mission rules still win over anything written here.
         </p>
       </details>
 
@@ -84,7 +83,7 @@ export function InstructionsSection() {
         )}
 
         <div className="pi-tabs" role="group" aria-label="Instruction scope">
-          {APP_INSTRUCTION_SCOPES.map((s) => {
+          {instructionScopes.map((s) => {
             const item = files?.find((f) => f.scope === s);
             return (
               <button key={s} type="button" className={`pi-tab ${scope === s ? 'active' : ''}`} aria-pressed={scope === s} onClick={() => setScope(s)}>
@@ -110,7 +109,7 @@ export function InstructionsSection() {
                 disabled={!files}
                 value={draft}
                 onChange={(e) => setDrafts((d) => ({ ...d, [scope]: e.target.value }))}
-                placeholder={MISSION_INSTRUCTION_SCOPES.includes(scope) ? `The ${APP_INSTRUCTION_LABELS[scope]} add-on is not set` : `${scope} instructions are not set`}
+                placeholder={`${scope} instructions are not set`}
               />
             </Field>
             <div className="row gap8">

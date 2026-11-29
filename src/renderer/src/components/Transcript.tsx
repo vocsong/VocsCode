@@ -269,8 +269,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
 
   // Your message for the stretch being read floats at the top once it scrolls away. Row offsets
   // cover unmounted rows too, so this works the same with windowing on.
-  // Mission rows are written by the app, not by you, so they never become the pinned prompt.
-  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && c.item.origin !== 'mission' ? [i] : [])), [chunks]);
+  // App-written rows never become the pinned prompt.
+  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && !c.item.origin ? [i] : [])), [chunks]);
   const [pinned, setPinned] = useState(-1);
   const rowBase = useRef(0);
   useLayoutEffect(() => {
@@ -344,7 +344,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const onContextMenu = (e: React.MouseEvent) => {
     if (isEditableTarget(e.target) || isTerminalEventTarget(e.target)) return;
     const selection = window.getSelection()?.toString() ?? '';
-    const block = e.target instanceof Element ? e.target.closest<HTMLElement>('.msg, .tool-card, .info-line, .mission-card') : null;
+    const block = e.target instanceof Element ? e.target.closest<HTMLElement>('.msg, .tool-card, .info-line') : null;
     // A message's own body, not its meta row: the timestamp and the action buttons are chrome.
     const body = block?.querySelector<HTMLElement>('.msg-text, .md, .info-text') ?? block;
     const blockText = body ? (body.innerText ?? body.textContent ?? '').trim() : '';

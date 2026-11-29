@@ -84,7 +84,6 @@
   "tests/mission-mode-text.test.ts",
   "tests/mission-mode-service.test.ts",
   "tests/mission-mode-gateway.test.ts",
-  "tests/mission-mode-ui.test.tsx",
   "tests/atomic-persistence.test.ts",
   "tests/paths.test.ts",
   "tests/harness-homes.test.ts",
