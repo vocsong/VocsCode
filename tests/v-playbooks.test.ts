@@ -1,0 +1,106 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseFrontmatter } from '../src/main/skills';
+
+const root = path.resolve(__dirname, '..');
+const skillsDir = path.join(root, 'resources', 'skills');
+const overlayDir = path.join(root, '.vocs', 'playbooks');
+
+const PLAYBOOKS = ['vbugfix', 'vfeature', 'vredesign', 'vrefactor'];
+const BLOCKS = ['vcore', 'vformal', 'vgrill', 'vmerge', 'vretro', 'vreview', 'vsetup', 'vslice', 'vspec', 'vverify'];
+
+const vSkills = readdirSync(skillsDir, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && /^v[a-z]+$/.test(entry.name))
+  .map((entry) => entry.name)
+  .sort();
+
+function markdownFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return markdownFiles(full);
+    return entry.name.endsWith('.md') ? [full] : [];
+  });
+}
+
+/** Relative targets from Markdown links and from backticked `../name/FILE.md` references. */
+function relativeTargets(text: string): string[] {
+  const links = [...text.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]);
+  const ticks = [...text.matchAll(/`(\.\.\/[a-z]+\/[A-Za-z0-9.-]+\.md)`/g)].map((m) => m[1]);
+  return [...links, ...ticks]
+    .filter((target) => !/^[a-z]+:/i.test(target) && !target.startsWith('#'))
+    .map((target) => target.split('#')[0])
+    .filter(Boolean);
+}
+
+describe('bundled v* playbook skills', () => {
+  it('ships exactly the agreed inventory', () => {
+    expect(vSkills).toEqual([...PLAYBOOKS, ...BLOCKS].sort());
+  });
+
+  it.each(vSkills)('%s has frontmatter every harness can load', (name) => {
+    const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
+    const meta = parseFrontmatter(text);
+    expect(meta.name).toBe(name);
+    const description = meta.description ?? '';
+    expect(description.length).toBeGreaterThan(40);
+    // Codex caps skill descriptions at 500 characters; Claude and Pi allow more.
+    expect(description.length).toBeLessThanOrEqual(500);
+    // A plain YAML scalar breaks on ": " or " #"; keep descriptions parseable by strict loaders (Pi).
+    const raw = text.match(/^description: (.*)$/m)?.[1] ?? '';
+    expect(raw).toBe(description);
+    expect(raw).not.toMatch(/: | #/);
+  });
+
+  it.each(PLAYBOOKS)('%s starts from the shared vcore rules', (name) => {
+    const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
+    expect(text).toContain('Read `../vcore/SKILL.md` first');
+  });
+
+  it('every relative reference between skills resolves', () => {
+    const broken: string[] = [];
+    for (const name of vSkills) {
+      for (const file of markdownFiles(path.join(skillsDir, name))) {
+        for (const target of relativeTargets(readFileSync(file, 'utf8'))) {
+          const resolved = path.resolve(path.dirname(file), target);
+          if (!resolved.startsWith(skillsDir + path.sep) || !existsSync(resolved)) {
+            broken.push(`${path.relative(root, file)} -> ${target}`);
+          }
+        }
+      }
+    }
+    expect(broken).toEqual([]);
+  });
+
+  it('carries the upstream MIT credits', () => {
+    const credits = readFileSync(path.join(skillsDir, 'vcore', 'CREDITS.md'), 'utf8');
+    for (const holder of ['Matt Pocock', 'Lauren Tan', 'Garry Tan']) {
+      expect(credits).toContain(`Copyright (c) 2026 ${holder}`);
+    }
+    expect(credits).toContain('The above copyright notice and this permission notice shall be included');
+  });
+});
+
+describe('Vocs Code repo overlay', () => {
+  it('fills the slots the playbooks read', () => {
+    for (const file of ['feature-map.md', 'standards.md', 'merge.md']) {
+      expect(existsSync(path.join(overlayDir, file)), file).toBe(true);
+    }
+  });
+
+  it('points at files that exist', () => {
+    const broken: string[] = [];
+    for (const file of markdownFiles(overlayDir)) {
+      for (const target of relativeTargets(readFileSync(file, 'utf8'))) {
+        if (!existsSync(path.resolve(path.dirname(file), target))) broken.push(`${path.relative(root, file)} -> ${target}`);
+      }
+    }
+    expect(broken).toEqual([]);
+  });
+
+  it('declares a merge policy and the develop base', () => {
+    const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8');
+    expect(merge).toMatch(/^## Policy: (auto|hold)$/m);
+    expect(merge).toContain('**Base branch:** `develop`');
+  });
+});
