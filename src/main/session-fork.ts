@@ -6,7 +6,8 @@ import { tokensPerSecond, turnSpeed } from './analytics';
 import { renderForkContext } from './fork-context';
 import { createForkWorktree, slugify } from './git';
 import { emptyUsage } from './models/static-models';
-import { describeModel, describeResume, FORK_CONTEXT_FILE } from './session-types';
+import { seedSessionPreamble, writePreambleHandoff } from './session-preamble';
+import { describeModel, describeResume } from './session-types';
 import type { SessionStore } from './store';
 import { errorMessage, shortId } from './util/async';
 
@@ -61,8 +62,6 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     // A fork of a mission session is an ordinary session: it carries the conversation, not the role.
     mission: undefined,
     harnessRef: {},
-    pendingForkContext: undefined,
-    pendingKnowledgeDigest: undefined,
     goal: undefined,
     // A fresh fork starts unpinned and active, never in the archive.
     pinned: undefined,
@@ -107,8 +106,7 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
   }
   // The fork keeps the project's digest (same project) but hands it over the way
   // its own harness can: in the system prompt, or on the first message.
-  if (meta.knowledgeDigest && !HARNESS_BY_ID[meta.config.harness].capabilities.systemPrompt) meta.pendingKnowledgeDigest = true;
-  if (!HARNESS_BY_ID[meta.config.harness].capabilities.systemPrompt) meta.pendingAppInstructions = true;
+  seedSessionPreamble(meta, 'fork');
   const keep = items.filter((i) => !(i.kind === 'approval' && !i.decision)).map(carriedItem);
   // When a provider session isn't reused, the fork starts with the copied conversation as text,
   // even if it still uses the same harness. Native disk history and Claude fork-on-resume stay as-is.
@@ -116,8 +114,7 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
   if (cross || lostResume || src.pendingForkContext) {
     // Hand the prior conversation over as plain text: the first message in the fork carries it
     // and then the flag is cleared.
-    await host.store.writeBlob(nid, FORK_CONTEXT_FILE, renderForkContext(keep, src.config.harness, target));
-    meta.pendingForkContext = true;
+    await writePreambleHandoff(host.store, meta, renderForkContext(keep, src.config.harness, target));
     keep.push({
       id: shortId('i_'),
       kind: 'info',
