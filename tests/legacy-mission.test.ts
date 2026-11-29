@@ -102,6 +102,26 @@ describe('retired Mission data', () => {
     expect(await fs.readFile(path.join(unrelated, 'file.txt'), 'utf8')).toBe('base');
   });
 
+  it.each(['directory', 'file'])('keeps a merged worktree with an ignored nested .git %s', async (kind) => {
+    const root = await userData();
+    const repo = await project(root);
+    const cwd = worktree(repo, 'mission/nested');
+    const nested = path.join(cwd, 'out', 'nested');
+    await fs.mkdir(nested, { recursive: true });
+    git(nested, 'init', ...(kind === 'file' ? ['--separate-git-dir', path.join(root, 'nested.git')] : []));
+    git(nested, 'config', 'user.name', 'Test');
+    git(nested, 'config', 'user.email', 'test@example.test');
+    git(nested, 'commit', '--allow-empty', '-m', 'local only');
+    const head = git(nested, 'rev-parse', 'HEAD');
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+
+    const result = await retireLegacyMissionData(root, undefined, [repo]);
+
+    expect(result).toEqual({ removed: [], kept: [`${cwd} (mission/nested): contains a nested Git repository (out/nested/.git)`] });
+    expect(git(nested, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('branch refs/heads/mission/nested');
+  }, 15_000);
+
   it('skips both disk and Git cleanup on the second run after writing its marker', async () => {
     const root = await userData();
     const repo = await project(root);
@@ -251,6 +271,8 @@ describe('retired Mission data', () => {
     git(repo, 'commit', '--allow-empty', '-m', 'not published');
     git(repo, 'branch', 'mission/orphan-local');
     git(repo, 'branch', 'feature/unrelated');
+    git(repo, 'branch', '--track', 'mission/orphan-local-upstream', 'feature/unrelated');
+    expect(git(repo, 'rev-parse', '--symbolic-full-name', 'mission/orphan-local-upstream@{upstream}')).toBe('refs/heads/feature/unrelated');
     git(repo, 'switch', 'main');
     const before = refs(repo);
     const logs: string[] = [];
@@ -258,7 +280,8 @@ describe('retired Mission data', () => {
     const result = await retireLegacyMissionData(root, (_level, msg) => logs.push(msg), [repo]);
 
     expect(result.removed).toEqual([]);
-    expect(result.kept).toEqual([expect.stringContaining('mission/orphan-ahead'), expect.stringContaining('mission/orphan-local')]);
+    expect(result.kept).toEqual(['mission/orphan-ahead', 'mission/orphan-local', 'mission/orphan-local-upstream']
+      .map((branch) => `${branch}: no worktree and unpushed commits; branch kept`));
     expect(logs).toEqual([expect.stringContaining(result.kept.join(', '))]);
     expect(refs(repo)).toEqual(before);
   }, 15_000);
