@@ -79,6 +79,71 @@ describe('varchitect report template', () => {
     expect(doc.querySelector('#rec')!.classList.contains('hide')).toBe(true);
   });
 
+  it('treats every Ledger column and fact as required, so an incomplete report never passes the banner', () => {
+    const report = exampleReport() as unknown as {
+      candidates: Array<Record<string, unknown>>;
+      recommendation: Record<string, unknown>;
+    };
+    delete report.candidates[0].area;
+    delete report.candidates[0].files;
+    delete report.candidates[0].evidence;
+    delete report.recommendation.why;
+    const doc = render(`window.REPORT = ${JSON.stringify(report)};`);
+    expect(problems(doc)).toEqual([
+      'candidates[0].area is missing.',
+      'candidates[0].files must be a list of { path, range?, lines, commits }.',
+      'candidates[0].evidence is missing.',
+      'candidates[0].evidence.lines must be a number.',
+      'candidates[0].evidence.commits must be a number.',
+      'candidates[0].evidence.blast must be a number.',
+      'candidates[0].evidence.copies must be { count, label }.',
+      'candidates[0].evidence.tests must be full, partial or none.',
+      'recommendation.why is missing.',
+    ]);
+  });
+
+  it('reports mistyped data in the banner instead of crashing the page', () => {
+    const report = exampleReport();
+    report.candidates[0].files = 'src/main/analytics.ts';
+    report.candidates[1].wins = 'One owner';
+    (report.candidates[2] as { before: unknown }).before = { type: 'flow', rows: 'not rows' };
+    const doc = render(`window.REPORT = ${JSON.stringify(report)};`);
+    expect(problems(doc)).toEqual([
+      'candidates[0].files must be a list of { path, range?, lines, commits }.',
+      'candidates[1].wins must be a list of short phrases.',
+      'candidates[2].before.rows must be a list of rows, each a list of nodes.',
+    ]);
+    expect(doc.querySelectorAll('#ledger tbody tr')).toHaveLength(3);
+    expect(doc.querySelectorAll('#details .cand')).toHaveLength(3);
+  });
+
+  it('flags an empty report rather than rendering a blank one', () => {
+    expect(problems(render('window.REPORT = {};'))).toEqual([
+      'version must be 1 (got undefined).',
+      'repo is missing.',
+      'date is missing.',
+      'commit is missing.',
+      'candidates is empty.',
+      'scope.text is missing.',
+      'recommendation is missing.',
+    ]);
+  });
+
+  it('does not accept built-in object names as ids or schema values', () => {
+    const report = exampleReport();
+    report.candidates[0].id = 'constructor';
+    report.recommendation.id = 'constructor';
+    report.candidates[1].strength = 'constructor';
+    report.candidates[1].dependency = ['constructor'];
+    (report.candidates[1].evidence as { tests: string }).tests = 'constructor';
+    const list = problems(render(`window.REPORT = ${JSON.stringify(report)};`));
+    expect(list).toEqual([
+      'candidates[1].strength must be strong, worth or speculative.',
+      'candidates[1].dependency must be a list of: in-process, local-substitutable, ports-and-adapters, mock.',
+      'candidates[1].evidence.tests must be full, partial or none.',
+    ]);
+  });
+
   it('is what the skill tells the agent to copy', () => {
     expect(skillDoc).toContain('report/report.html');
     expect(reportDoc).toContain('report/report.html');

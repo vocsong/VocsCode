@@ -243,57 +243,76 @@
 <script>
 (function () {
   "use strict";
-  var STRENGTH = { strong: ["Strong", 0], worth: ["Worth exploring", 1], speculative: ["Speculative", 2] };
-  var DEPENDENCY = { "in-process": "In-process", "local-substitutable": "Local-substitutable", "ports-and-adapters": "Ports & adapters", mock: "Mock" };
-  var TESTS = { full: ["covered", 0], partial: ["partial", 1], none: ["none at seam", 2] };
+  var dict = function (o) { return Object.assign(Object.create(null), o); }; // no prototype: "constructor" is not a schema value
+  var STRENGTH = dict({ strong: ["Strong", 0], worth: ["Worth exploring", 1], speculative: ["Speculative", 2] });
+  var DEPENDENCY = dict({ "in-process": "In-process", "local-substitutable": "Local-substitutable", "ports-and-adapters": "Ports & adapters", mock: "Mock" });
+  var TESTS = dict({ full: ["covered", 0], partial: ["partial", 1], none: ["none at seam", 2] });
   var NODE_KINDS = ["module", "deep", "leak"], EDGE_KINDS = ["call", "seam", "leak"];
   var MASS_UNIT_PX = 7;
 
   var problems = [];
   var R = window.REPORT;
-  if (!R || typeof R !== "object") { problems.push("report-data.js did not load or did not set window.REPORT."); R = {}; }
-  var C = Array.isArray(R.candidates) ? R.candidates : [];
+  var loaded = !!R && typeof R === "object";
+  if (!loaded) { problems.push("report-data.js did not load or did not set window.REPORT."); R = {}; }
+  var list = function (v) { return Array.isArray(v) ? v.filter(function (x) { return x != null; }) : []; };
+  var C = list(R.candidates).filter(function (c, i) {
+    if (typeof c === "object") return true;
+    problems.push("candidates[" + i + "] is not an object."); return false;
+  });
 
   // ---------- validation: report, keep rendering ----------
   var isStr = function (v) { return typeof v === "string" && v.trim() !== ""; };
   var isNum = function (v) { return typeof v === "number" && isFinite(v) && v >= 0; };
-  if (R.version !== 1 && Object.keys(R).length) problems.push("version must be 1 (got " + JSON.stringify(R.version) + ").");
-  ["repo", "date", "commit"].forEach(function (k) { if (Object.keys(R).length && !isStr(R[k])) problems.push(k + " is missing."); });
-  if (Object.keys(R).length && !C.length) problems.push("candidates is empty.");
-  var ids = {};
+  if (R.version !== 1 && loaded) problems.push("version must be 1 (got " + JSON.stringify(R.version) + ").");
+  ["repo", "date", "commit"].forEach(function (k) { if (loaded && !isStr(R[k])) problems.push(k + " is missing."); });
+  if (loaded && !C.length) problems.push("candidates is empty.");
+  var ids = dict({});
   C.forEach(function (c, i) {
     var at = "candidates[" + i + "]";
+    try { checkCandidate(c, at); } catch (err) { problems.push(at + " could not be checked: " + (err && err.message)); }
+  });
+  function checkCandidate(c, at) {
     if (!isStr(c.id) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(c.id)) problems.push(at + ".id must be kebab-case.");
     else if (ids[c.id]) problems.push(at + ".id '" + c.id + "' is used twice."); else ids[c.id] = true;
-    ["title", "problem", "solution", "enforces"].forEach(function (k) { if (!isStr(c[k])) problems.push(at + "." + k + " is missing."); });
+    ["title", "area", "problem", "solution", "enforces"].forEach(function (k) { if (!isStr(c[k])) problems.push(at + "." + k + " is missing."); });
     if (!STRENGTH[c.strength]) problems.push(at + ".strength must be strong, worth or speculative.");
     if (!Array.isArray(c.dependency) || !c.dependency.length || c.dependency.some(function (d) { return !DEPENDENCY[d]; }))
       problems.push(at + ".dependency must be a list of: " + Object.keys(DEPENDENCY).join(", ") + ".");
-    var e = c.evidence || {};
-    ["lines", "commits", "blast"].forEach(function (k) { if (e[k] != null && !isNum(e[k])) problems.push(at + ".evidence." + k + " must be a number."); });
-    if (e.copies != null && !(isNum(e.copies.count) && isStr(e.copies.label))) problems.push(at + ".evidence.copies must be { count, label }.");
-    if (e.tests != null && !TESTS[e.tests]) problems.push(at + ".evidence.tests must be full, partial or none.");
+    if (!Array.isArray(c.files) || !c.files.length || c.files.some(function (f) { return !f || !isStr(f.path) || !isNum(f.lines) || !isNum(f.commits); }))
+      problems.push(at + ".files must be a list of { path, range?, lines, commits }.");
+    var e = c.evidence && typeof c.evidence === "object" ? c.evidence : {};
+    if (!c.evidence) problems.push(at + ".evidence is missing.");
+    ["lines", "commits", "blast"].forEach(function (k) { if (!isNum(e[k])) problems.push(at + ".evidence." + k + " must be a number."); });
+    if (!e.copies || !isNum(e.copies.count) || !isStr(e.copies.label)) problems.push(at + ".evidence.copies must be { count, label }.");
+    if (!TESTS[e.tests]) problems.push(at + ".evidence.tests must be full, partial or none.");
+    if (!Array.isArray(c.wins) || !c.wins.length || !c.wins.every(isStr)) problems.push(at + ".wins must be a list of short phrases.");
+    if (c.notes != null && (!Array.isArray(c.notes) || !c.notes.every(isStr))) problems.push(at + ".notes must be a list of strings.");
+    ["risk", "decision", "deletion"].forEach(function (k) { if (c[k] != null && !isStr(c[k])) problems.push(at + "." + k + " must be a sentence or omitted."); });
     if (c.hold && !isStr(c.risk)) problems.push(at + ".hold needs a risk sentence saying why.");
     ["before", "after"].forEach(function (k) { if (c[k] == null) problems.push(at + "." + k + " diagram is missing."); else checkDiagram(c[k], at + "." + k); });
-  });
+  }
+  if (loaded && !isStr((R.scope || {}).text)) problems.push("scope.text is missing.");
   if (R.recommendation && !ids[R.recommendation.id]) problems.push("recommendation.id '" + R.recommendation.id + "' matches no candidate.");
-  if (Object.keys(R).length && !R.recommendation) problems.push("recommendation is missing.");
+  if (R.recommendation && !isStr(R.recommendation.why)) problems.push("recommendation.why is missing.");
+  if (loaded && !R.recommendation) problems.push("recommendation is missing.");
 
   function checkDiagram(d, at) {
     if (d.type === "mass") {
       if (!Array.isArray(d.modules) || !d.modules.length) problems.push(at + ".modules is empty.");
-      else d.modules.forEach(function (m, j) { if (!isStr(m.label) || !isNum(m.iface) || !isNum(m.impl)) problems.push(at + ".modules[" + j + "] needs label, iface, impl."); });
+      else list(d.modules).forEach(function (m, j) { if (!isStr(m.label) || !isNum(m.iface) || !isNum(m.impl)) problems.push(at + ".modules[" + j + "] needs label, iface, impl."); });
       return;
     }
     if (d.type !== "flow") { problems.push(at + ".type must be flow or mass."); return; }
+    if (!Array.isArray(d.rows) || !d.rows.every(Array.isArray)) { problems.push(at + ".rows must be a list of rows, each a list of nodes."); return; }
+    if (d.edges != null && !Array.isArray(d.edges)) problems.push(at + ".edges must be a list.");
     var nodes = {};
-    (d.rows || []).forEach(function (r) { (r || []).forEach(function (n) {
+    d.rows.forEach(function (r) { list(r).forEach(function (n) {
       if (!isStr(n.id) || !isStr(n.label)) problems.push(at + ": every node needs id and label.");
       else if (nodes[n.id]) problems.push(at + ": node id '" + n.id + "' is used twice."); else nodes[n.id] = true;
       if (n.kind != null && NODE_KINDS.indexOf(n.kind) < 0) problems.push(at + ": node '" + n.id + "' kind must be " + NODE_KINDS.join(", ") + ".");
     }); });
     if (!Object.keys(nodes).length) problems.push(at + ".rows is empty.");
-    (d.edges || []).forEach(function (e) {
+    list(d.edges).forEach(function (e) {
       if (!nodes[e.from] || !nodes[e.to]) problems.push(at + ": edge " + e.from + " → " + e.to + " names an unknown node.");
       if (e.kind != null && EDGE_KINDS.indexOf(e.kind) < 0) problems.push(at + ": edge kind must be " + EDGE_KINDS.join(", ") + ".");
     });
@@ -316,8 +335,8 @@
   var uid = 0;
   function renderFlow(el, d) {
     var my = "dg" + (uid++);
-    el.innerHTML = '<div class="dg"><svg aria-hidden="true"></svg><div class="dg-rows">' + (d.rows || []).map(function (r) {
-      return '<div class="dg-row">' + (r || []).map(function (n) {
+    el.innerHTML = '<div class="dg"><svg aria-hidden="true"></svg><div class="dg-rows">' + list(d.rows).map(function (r) {
+      return '<div class="dg-row">' + list(r).map(function (n) {
         return '<div class="dg-node ' + esc(n.kind || "module") + '" data-id="' + esc(n.id) + '">' + esc(n.label) + (n.sub ? "<small>" + esc(n.sub) + "</small>" : "") + "</div>";
       }).join("") + "</div>";
     }).join("") + "</div></div>";
@@ -328,7 +347,7 @@
       var defs = "<defs>" + ["call", "leak"].map(function (k) {
         return '<marker id="' + my + k + '" class="' + k + '" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker>';
       }).join("") + "</defs>";
-      svg.innerHTML = defs + (d.edges || []).map(function (e) {
+      svg.innerHTML = defs + list(d.edges).map(function (e) {
         var A = nodeEl(e.from), B = nodeEl(e.to);
         if (!A || !B) return "";
         var a = A.getBoundingClientRect(), b = B.getBoundingClientRect();
@@ -342,13 +361,15 @@
     if (window.ResizeObserver) new ResizeObserver(draw).observe(root);
   }
   function renderMass(el, d) {
-    el.innerHTML = '<div class="dg"><div class="dg-mass">' + (d.modules || []).map(function (m) {
+    el.innerHTML = '<div class="dg"><div class="dg-mass">' + list(d.modules).map(function (m) {
       return '<div class="dg-mod"><div class="bars"><div class="if" style="height:' + (+m.iface || 0) * MASS_UNIT_PX + 'px"></div><div class="im" style="height:' + (+m.impl || 0) * MASS_UNIT_PX + 'px"></div></div>' + esc(m.label) + "</div>";
     }).join("") + "</div></div>";
   }
   function renderDiagram(el, d) { if (d && d.type === "mass") renderMass(el, d); else if (d && d.type === "flow") renderFlow(el, d); }
 
   // ---------- masthead, scope, recommendation ----------
+  // Bad data must never blank the page silently: any render error lands in the problems banner.
+  try {
   var scope = R.scope || {};
   $("#mast").innerHTML = '<span class="kind">Architecture review</span>' + (isStr(R.repo) ? "<h1>" + esc(R.repo) + "</h1>" : "") + '<span class="meta">' +
     [isStr(R.date) && "<span>" + esc(R.date) + "</span>", isStr(R.commit) && '<span class="mono">' + esc(R.commit) + "</span>",
@@ -403,20 +424,21 @@
 
   // ---------- detail blocks ----------
   C.forEach(function (c, i) {
+    try {
     var e = c.evidence || {}, isRec = c.id === recId, facts = [];
     var add = function (k, v) { if (v) facts.push("<dt>" + k + "</dt><dd>" + v + "</dd>"); };
-    if (has(c.files)) add("Files", '<table class="files">' + c.files.map(function (f) {
+    if (list(c.files).length) add("Files", '<table class="files">' + list(c.files).map(function (f) {
       return '<tr><td class="p">' + esc(f.path) + (f.range ? "<span>:" + esc(f.range) + "</span>" : "") + '</td><td class="num">' +
         (isNum(f.lines) ? "<b>" + fmt(f.lines) + "</b> ln" : "") + (isNum(f.lines) && isNum(f.commits) ? " · " : "") + (isNum(f.commits) ? "<b>" + fmt(f.commits) + "</b> c" : "") + "</td></tr>";
     }).join("") + "</table>");
     add("Problem", esc(c.problem || ""));
     add("Solution", esc(c.solution || ""));
     add("Enforces", has(c.enforces) ? '<span class="enf">' + esc(c.enforces) + "</span>" : "");
-    add("Wins", has(c.wins) ? '<div class="tags">' + c.wins.map(function (w) { return '<span class="tag">' + esc(w) + "</span>"; }).join("") + "</div>" : "");
+    add("Wins", list(c.wins).length ? '<div class="tags">' + list(c.wins).map(function (w) { return '<span class="tag">' + esc(w) + "</span>"; }).join("") + "</div>" : "");
     var ev = [["lines", fmt(e.lines)], ["commits", fmt(e.commits)], ["copies", esc(copies(e))], ["blast", fmt(e.blast)], ["tests", TESTS[e.tests] ? TESTS[e.tests][0] : ""]]
       .filter(function (p) { return p[1] !== ""; }).map(function (p) { return "<span>" + p[0] + " <b>" + p[1] + "</b></span>"; }).join("");
     add("Evidence", ev ? '<div class="ev">' + ev + "</div>" : "");
-    add("Notes", has(c.notes) ? '<ul class="notes">' + c.notes.map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul>" : "");
+    add("Notes", list(c.notes).length ? '<ul class="notes">' + list(c.notes).map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul>" : "");
     add("Risk", has(c.risk) ? '<span class="callout risk"><b>' + (c.hold ? "Hold" : "Risk") + "</b>" + esc(c.risk) + "</span>" : "");
     add("Decision", has(c.decision) ? '<span class="callout decision"><b>Reopens</b>' + esc(c.decision) + "</span>" : "");
     add("Deletion", esc(c.deletion || ""));
@@ -432,10 +454,11 @@
       }).join("") + '</div><dl class="facts">' + facts.join("") + "</dl></div>";
     $("#details").appendChild(art);
     panels.forEach(function (p) { renderDiagram(art.querySelector('.dg-host[data-k="' + p[0] + '"]'), c[p[0]]); });
+    } catch (err) { problems.push("candidates[" + i + "] could not be rendered: " + (err && err.message)); }
   });
 
   // ---------- hotspots, footer, problems ----------
-  var hs = Array.isArray(scope.hotspots) ? scope.hotspots : [];
+  var hs = list(scope.hotspots);
   if (hs.length) {
     var score = function (h) { return (+h.lines || 0) * (+h.commits || 0); };
     var maxS = Math.max.apply(null, [1].concat(hs.map(score)));
@@ -445,6 +468,7 @@
     }).join("");
   } else $("#hotwrap").classList.add("hide");
   $("#foot").textContent = [R.repo, R.date, R.commit].filter(Boolean).join(" · ") + (scope.method ? " · scope: " + scope.method : "") + " · varchitect report v1";
+  } catch (err) { problems.push("Rendering stopped: " + (err && err.message)); }
   if (problems.length) {
     $("#problems ul").innerHTML = problems.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("");
     $("#problems").classList.remove("hide");

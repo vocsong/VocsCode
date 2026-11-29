@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
  * below to this version: editing a skill without bumping both fails the test.
  */
 export const SKILL_PACK_VERSION = 4;
-export const SKILL_PACK_HASH = 'ee0768b2014c45624f5a53f926a33aea6dd25cdec62f0be4bac1de4b67bd685b';
+export const SKILL_PACK_HASH = 'ddff59c0fb49762db72371da359dbf2e206d81fc8453c8d08a9f975e5d72f625';
 
 /** skill name → relative file path (forward slashes) → LF text. */
 export type SkillPackBundle = ReadonlyMap<string, ReadonlyMap<string, string>>;

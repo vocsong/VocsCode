@@ -48,7 +48,9 @@ Each `candidates[]` entry:
 | `deletion` | The deletion test result, one or two sentences |
 | `before`, `after` | Diagrams (below); both required |
 
-Omit an optional field rather than writing a placeholder. Prose stays sparse; the diagrams carry
+Every field is required except `scope.hotspots`, `files[].range`, `notes`, `risk`, `hold`,
+`decision` and `deletion`; the banner names any required field that is missing or mistyped. Omit an
+optional field rather than writing a placeholder. Prose stays sparse; the diagrams carry
 the weight.
 
 ## Diagrams
