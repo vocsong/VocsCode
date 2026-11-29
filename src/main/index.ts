@@ -223,8 +223,8 @@ async function main(): Promise<void> {
     },
     () => settings.get()
   );
-  // The retired Mission feature's coordination data goes; its worktrees are only reported.
-  void retireLegacyMissionData(userData, log);
+  // Retire Mission and Assignment state, preserving worktrees with unsaved or unpublished work.
+  void retireLegacyMissionData(userData, log, [...settings.get().folders, ...store.list().map((s) => s.config?.projectRoot)]);
 
   // Prefer an installed `gitnexus`; otherwise run it through npx. Both are resolved, because a bare
   // `npx` on Windows is a `.cmd` shim only the resolved path lets `spawnTool` find.
