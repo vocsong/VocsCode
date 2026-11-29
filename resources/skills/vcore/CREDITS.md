@@ -5,8 +5,10 @@ The v* playbooks are original text that adapts ideas from three MIT-licensed ski
 - **Matt Pocock — `skills`** (https://github.com/mattpocock/skills). Copyright (c) 2026 Matt Pocock.
   Grilling where facts are the agent's and decisions are the user's; specs that synthesise without
   re-interviewing; vertical slices with dependency edges; test seams agreed up front; reproduce
-  before hypothesising; two-axis (standards / spec) review; a retrospective aimed at the working
-  environment.
+  before hypothesising, and the ways to build a feedback loop; two-axis (standards / spec) review; a
+  retrospective aimed at the working environment; the architecture review and deep-module
+  vocabulary behind `varchitect` (`improve-codebase-architecture`, `codebase-design`, design it
+  twice); structurally different UI prototypes.
 - **Lauren Tan — `pstack`** (https://github.com/cursor/plugins/tree/main/pstack).
   Copyright (c) 2026 Lauren Tan. Prove it works on the real artifact; a project verification skill with a feature map;
   formal checks that must catch a broken variant; findings that only count with evidence;

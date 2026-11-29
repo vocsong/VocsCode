@@ -419,7 +419,8 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await exists(path.join(skills.codex, 'vfeature'))).toBe(false);
     expect(await win.getByRole('dialog', { name: 'Playbook skills added', exact: true }).count()).toBe(0);
     await again.locator('label.toggle').click();
-    await again.getByText(/14 of 14 installed/).waitFor();
+    const packSize = (await fs.readdir(path.join(root, 'resources', 'skills'))).filter((n) => /^v[a-z]+$/.test(n)).length;
+    await again.getByText(`${packSize} of ${packSize} installed`).waitFor();
     expect(await exists(path.join(skills.codex, 'vfeature', 'SKILL.md'))).toBe(true);
   }, 120_000);
 
