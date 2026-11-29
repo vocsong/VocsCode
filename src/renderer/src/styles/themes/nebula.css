@@ -167,8 +167,12 @@
 :root[data-palette='nebula'] input:focus,
 :root[data-palette='nebula'] select:focus,
 :root[data-palette='nebula'] textarea:focus,
-:root[data-palette='nebula'] .composer-box:focus-within {
+:root[data-palette='nebula'] .composer-box:focus-within,
+:root[data-palette='nebula'] .ns-composer-box:focus-within {
   box-shadow: 0 0 0 2px var(--accent-soft), 0 0 18px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+:root[data-palette='nebula'] .ns-composer-box textarea:focus {
+  box-shadow: none;
 }
 :root[data-palette='nebula'] ::-webkit-scrollbar-thumb {
   background: linear-gradient(180deg, var(--accent), var(--purple));

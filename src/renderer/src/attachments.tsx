@@ -12,6 +12,20 @@ async function encodeFile(file: File): Promise<string> {
   return btoa(binary);
 }
 
+export function isFileDrag(dataTransfer: DataTransfer | null | undefined): boolean {
+  return !!dataTransfer?.types?.includes('Files');
+}
+
+/** Returns regular files from a drop event and reports any dropped folders separately. */
+export function extractDroppedFiles(dataTransfer: DataTransfer, onFolder: (name: string) => void): File[] {
+  const items = [...(dataTransfer.items ?? [])];
+  return [...dataTransfer.files].filter((file, i) => {
+    if (!items[i]?.webkitGetAsEntry?.()?.isDirectory) return true;
+    onFolder(file.name);
+    return false;
+  });
+}
+
 export async function readAttachments(list: Iterable<File>, onError: (message: string) => void): Promise<{ images: ImageAttachment[]; files: FileAttachment[] }> {
   const images: ImageAttachment[] = [];
   const files: FileAttachment[] = [];
