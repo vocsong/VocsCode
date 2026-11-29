@@ -1,9 +1,8 @@
 /**
  * Sessions, transcripts, streaming delta batching, drafts, and composer history slice.
  */
-import { resolveNewSessionDefaults } from '../../../shared/session-defaults';
 import { parseSharedSkillCommand } from '../../../shared/shared-skills';
-import type { SessionConfig, SessionMeta, TranscriptItem } from '../../../shared/types';
+import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { invoke } from '../api';
 import * as panes from '../panes';
 import { affectsActiveWorkspace, dropPendingDeltas, replayBuffered, replacementFor, sameUsageTotals } from './helpers';
@@ -27,7 +26,6 @@ type SessionsSliceKeys =
   | 'loadEarlier'
   | 'applyEvent'
   | 'setSessions'
-  | 'createQuickSession'
   | 'clearTranscriptLocal'
   | 'replaceTranscript'
   | 'setLocalInfo'
@@ -363,37 +361,6 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         }
       }
       if (refilled) void get().loadTranscript(refilled).catch(toastError);
-    },
-
-    async createQuickSession(root, first) {
-      const settings = get().settings;
-      if (!settings) return false;
-      // Same memory as the dialog: the folder's remembered choices, app-wide defaults for the rest.
-      const defaults = resolveNewSessionDefaults(settings, root);
-      const harness = defaults.harness;
-      const config: SessionConfig = {
-        harness,
-        projectRoot: root,
-        model: defaults.model,
-        effort: defaults.effort || undefined,
-        permissionMode: defaults.permissionMode,
-        useWorktree: defaults.useWorktree,
-        branchPrefix: defaults.branchPrefix,
-        acpAgent: harness === 'acp' ? defaults.acpAgent : undefined
-      };
-      try {
-        const meta = await invoke('sessions:create', {
-          config,
-          initialPrompt: first?.prompt?.trim() || undefined,
-          initialImages: first?.images?.length ? first.images : undefined,
-          initialFiles: first?.files?.length ? first.files : undefined
-        });
-        await get().setActive(meta.id);
-        return true;
-      } catch (e) {
-        get().toast(String((e as Error).message ?? e), 'error');
-        return false;
-      }
     },
 
     clearTranscriptLocal(id) {
