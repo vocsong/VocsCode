@@ -744,6 +744,9 @@ describe('handler registry', () => {
       { ...good, preset: 'classic' },
       { ...good, criteria: Array(21).fill('x') }
     ]) await expect(registry.invoke('assignments:create', bad, 'desktop'), JSON.stringify(bad).slice(0, 80)).rejects.toThrow(/Invalid Assignments request/);
+    for (const actor of ['desktop', 'agent'] as const) {
+      await expect(registry.invoke('assignments:create', { ...good, sourceSessionId: 's_test' }, actor)).rejects.toThrow(/Invalid Assignments request/);
+    }
     expect(createAssignment).not.toHaveBeenCalled();
     await expect(registry.invoke('assignments:create', good, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
     expect(createAssignment).toHaveBeenCalledWith(good);

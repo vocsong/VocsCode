@@ -90,7 +90,7 @@ async function planLeadWorktree(source: SessionMeta, projectRoot: string, slug: 
 export async function adoptLeadSession(
   deps: LeadSetupDeps,
   source: SessionMeta,
-  p: { missionId: string; projectRoot: string; git: boolean; slug: string; input: UserInput; uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string }
+  p: { missionId: string; projectRoot: string; git: boolean; slug: string; input: UserInput; uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string }
 ): Promise<{ leadId: string }> {
   const { sessions } = deps;
   const originalCwd = source.cwd;

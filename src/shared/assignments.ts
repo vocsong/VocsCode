@@ -52,7 +52,7 @@ export const ASSIGNMENT_FINAL: ReadonlySet<AssignmentStatus> = new Set<Assignmen
  * `assignments:create` (the New assignment form, later Vox Bot and the issue picker). `backfill`:
  * its mission started before Assignments existed.
  */
-export type AssignmentSource = { kind: 'mission' } | { kind: 'request'; issueUrl?: string } | { kind: 'backfill' };
+export type AssignmentSource = { kind: 'mission' } | { kind: 'request'; issueUrl?: string; sessionId?: string } | { kind: 'backfill' };
 
 /** Built-in presets are versioned; an Assignment keeps the version it started on. */
 export interface AssignmentPresetRef {
