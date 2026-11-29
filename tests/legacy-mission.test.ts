@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { retireLegacyMissionData } from '../src/main/legacy-mission';
 import { normalizeSettings } from '../src/main/settings';
 import type { AppSettings } from '../src/shared/types';
+import { injectDiskFull } from './support/disk-full';
+
+const MARKER = 'legacy-mission-v2.done';
 
 const dirs: string[] = [];
 async function userData(): Promise<string> {
@@ -27,7 +30,7 @@ async function project(root: string): Promise<string> {
   git(repo, 'init', '-b', 'main');
   git(repo, 'config', 'user.name', 'Test');
   git(repo, 'config', 'user.email', 'test@example.test');
-  await fs.writeFile(path.join(repo, '.gitignore'), '/.vocs-code/\n/cache-link\n');
+  await fs.writeFile(path.join(repo, '.gitignore'), '/.vocs-code/\n/out/\n/node_modules/\n');
   await fs.writeFile(path.join(repo, 'file.txt'), 'base');
   git(repo, 'add', '.');
   git(repo, 'commit', '-m', 'base');
@@ -70,7 +73,7 @@ describe('retired Mission data', () => {
     expect(await retireLegacyMissionData(root)).toEqual({ removed: [], kept: [] });
   });
 
-  it('removes clean merged worktrees and branches without following linked folders; a second run is a no-op', async () => {
+  it('removes clean merged worktrees with ignored output without following a link inside node_modules', async () => {
     const root = await userData();
     const repo = await project(root);
     const merged = worktree(repo, 'mission/merged');
@@ -82,7 +85,11 @@ describe('retired Mission data', () => {
     const target = path.join(root, 'linked target');
     await fs.mkdir(target);
     await fs.writeFile(path.join(target, 'keep.txt'), 'outside');
-    await fs.symlink(target, path.join(merged, 'cache-link'), process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.mkdir(path.join(merged, 'out'));
+    await fs.writeFile(path.join(merged, 'out', 'bundle.js'), 'generated');
+    const deps = path.join(merged, 'node_modules', 'nested');
+    await fs.mkdir(deps, { recursive: true });
+    await fs.symlink(target, path.join(deps, 'cache-link'), process.platform === 'win32' ? 'junction' : 'dir');
     expect(git(merged, 'status', '--porcelain')).toBe('');
 
     const result = await retireLegacyMissionData(root, undefined, [repo]);
@@ -93,9 +100,22 @@ describe('retired Mission data', () => {
     expect(refs(repo)).toEqual(['feature/merged', 'main']);
     expect(await fs.readFile(path.join(target, 'keep.txt'), 'utf8')).toBe('outside');
     expect(await fs.readFile(path.join(unrelated, 'file.txt'), 'utf8')).toBe('base');
+  });
+
+  it('skips both disk and Git cleanup on the second run after writing its marker', async () => {
+    const root = await userData();
+    const repo = await project(root);
+    await retireLegacyMissionData(root, undefined, [repo]);
+    const assignments = path.join(root, 'assignments');
+    await fs.mkdir(assignments);
+    const later = worktree(repo, 'mission/later');
     const logs: string[] = [];
+
     expect(await retireLegacyMissionData(root, (_level, msg) => logs.push(msg), [repo])).toEqual({ removed: [], kept: [] });
     expect(logs).toEqual([]);
+    expect((await fs.stat(assignments)).isDirectory()).toBe(true);
+    expect((await fs.stat(later)).isDirectory()).toBe(true);
+    expect(refs(repo)).toContain('mission/later');
   });
 
   it('uses the recorded base and can retire a checkout that was itself a known project folder', async () => {
@@ -137,6 +157,46 @@ describe('retired Mission data', () => {
     expect(warnings).toEqual([expect.stringContaining(record), expect.stringContaining(locked)]);
     expect(await fs.readFile(path.join(locked, 'file.txt'), 'utf8')).toBe('base');
     expect(refs(repo)).toEqual(['main', 'mission/locked']);
+    await expect(fs.stat(path.join(root, MARKER))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    git(repo, 'worktree', 'unlock', locked);
+    expect(await retireLegacyMissionData(root, undefined, [repo])).toEqual({ removed: [locked], kept: [] });
+    expect((await fs.stat(path.join(root, MARKER))).isFile()).toBe(true);
+  });
+
+  it('does not mark completion when Git fails inside a worktree', async () => {
+    const root = await userData();
+    const repo = await project(root);
+    const cwd = worktree(repo, 'mission/bad-index');
+    const index = git(cwd, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+    const original = await fs.readFile(index);
+    await fs.writeFile(index, Buffer.alloc(32));
+    const logs: string[] = [];
+
+    const result = await retireLegacyMissionData(root, (_level, msg) => logs.push(msg), [repo]);
+
+    expect(result.removed).toEqual([]);
+    expect(result.kept).toEqual([expect.stringContaining(cwd)]);
+    expect(logs).toContainEqual(expect.stringMatching(/could not retire Mission data .*index/i));
+    await expect(fs.stat(path.join(root, MARKER))).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.writeFile(index, original);
+    expect(await retireLegacyMissionData(root, undefined, [repo])).toEqual({ removed: [cwd], kept: [] });
+    expect((await fs.stat(path.join(root, MARKER))).isFile()).toBe(true);
+  }, 15_000);
+
+  it('logs a marker write failure and leaves no marker until the retry succeeds', async () => {
+    const root = await userData();
+    const logs: string[] = [];
+    const restore = await injectDiskFull();
+    try {
+      await retireLegacyMissionData(root, (_level, msg) => logs.push(msg));
+    } finally {
+      restore();
+    }
+    expect(logs).toEqual([expect.stringContaining('injected disk full')]);
+    expect(await fs.readdir(root)).toEqual([]);
+    await retireLegacyMissionData(root);
+    expect((await fs.stat(path.join(root, MARKER))).isFile()).toBe(true);
   });
 
   it('reports dirty and unpushed worktrees but removes a fully pushed worktree without deleting its branch', async () => {
@@ -162,14 +222,47 @@ describe('retired Mission data', () => {
     const result = await retireLegacyMissionData(root, (_level, msg) => logs.push(msg), [repo]);
 
     expect(result.removed).toEqual([pushed]);
-    expect(result.kept).toHaveLength(3);
-    expect(result.kept).toEqual(expect.arrayContaining([expect.stringContaining(dirty), expect.stringContaining(ahead), expect.stringContaining(local)]));
-    expect(logs.some((msg) => msg.includes('kept') && [dirty, ahead, local].every((cwd) => msg.includes(cwd)))).toBe(true);
+    const pushedKept = 'mission/pushed: pushed, not merged; branch kept';
+    expect(result.kept).toHaveLength(4);
+    expect(result.kept).toEqual(expect.arrayContaining([
+      expect.stringContaining(dirty), expect.stringContaining(ahead), expect.stringContaining(local), pushedKept,
+    ]));
+    expect(logs.some((msg) => msg.includes('kept') && [dirty, ahead, local, pushedKept].every((label) => msg.includes(label)))).toBe(true);
     expect(await fs.readFile(path.join(dirty, 'note.txt'), 'utf8')).toBe('local-only');
     expect(await fs.readFile(path.join(ahead, 'file.txt'), 'utf8')).toBe('ahead');
+    expect((await fs.stat(local)).isDirectory()).toBe(true);
+    const marker = JSON.parse(await fs.readFile(path.join(root, MARKER), 'utf8'));
+    expect(marker).toEqual({ completedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/), kept: result.kept });
     await expect(fs.stat(pushed)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(refs(repo)).toEqual(['main', 'mission/ahead', 'mission/dirty', 'mission/local', 'mission/pushed']);
   }, 15_000);
+
+  it('lists local-only and ahead Mission branches without worktrees without deleting any refs', async () => {
+    const root = await userData();
+    const repo = await project(root);
+    git(repo, 'branch', 'mission/merged');
+    git(repo, 'switch', '-c', 'mission/orphan-ahead');
+    git(repo, 'commit', '--allow-empty', '-m', 'published');
+    const remote = path.join(root, 'remote.git');
+    git(root, 'init', '--bare', remote);
+    git(repo, 'remote', 'add', 'origin', remote);
+    git(repo, 'push', '-u', 'origin', 'HEAD');
+    git(repo, 'branch', '--track', 'mission/orphan-pushed', 'origin/mission/orphan-ahead');
+    git(repo, 'commit', '--allow-empty', '-m', 'not published');
+    git(repo, 'branch', 'mission/orphan-local');
+    git(repo, 'branch', 'feature/unrelated');
+    git(repo, 'switch', 'main');
+    const before = refs(repo);
+    const logs: string[] = [];
+
+    const result = await retireLegacyMissionData(root, (_level, msg) => logs.push(msg), [repo]);
+
+    expect(result.removed).toEqual([]);
+    expect(result.kept).toEqual([expect.stringContaining('mission/orphan-ahead'), expect.stringContaining('mission/orphan-local')]);
+    expect(logs).toEqual([expect.stringContaining(result.kept.join(', '))]);
+    expect(refs(repo)).toEqual(before);
+  }, 15_000);
+
   it('removes the coordination store and ownership receipts but keeps worktrees and delivery checkouts', async () => {
     const root = await userData();
     await fs.mkdir(path.join(root, 'missions', 'm_1'), { recursive: true });
