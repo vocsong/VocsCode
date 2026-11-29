@@ -77,6 +77,7 @@ const validArgs: Record<MissionTool, Record<string, unknown>> = {
   builder_diff: { builderId: 'b1', stat: true },
   builder_log: { builderId: 'b1' },
   record_check: { builderId: 'b1', passed: false, note: 'Two tests fail.' },
+  run_checks: {},
   accept_builder: { builderId: 'b1' },
   stop_builder: { builderId: 'b1' },
   finish_mission: { task: 'Add a parser', done: ['Parser'], decisions: [], files: ['src/parser.ts'], verification: ['npm test: pass'] },

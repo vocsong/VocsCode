@@ -204,7 +204,7 @@ export function isBuiltinReadOnlyTool(serverId: string, tool: string): boolean {
 export const MISSION_TOOLS: Readonly<Record<string, readonly string[]>> = {
   [MISSION_SERVER]: [
     'start_builder', 'message_builder', 'answer_request', 'list_builders', 'wait_for_builders',
-    'builder_diff', 'builder_log', 'record_check', 'accept_builder', 'stop_builder', 'finish_mission',
+    'builder_diff', 'builder_log', 'record_check', 'run_checks', 'accept_builder', 'stop_builder', 'finish_mission',
     'ask_lead', 'report_done', 'report_blocked', 'land_on_lead'
   ]
 };

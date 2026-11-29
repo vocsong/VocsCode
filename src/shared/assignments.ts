@@ -64,6 +64,35 @@ export interface AssignmentRun {
   leadDeleted?: true;
 }
 
+/** A check's result, in the verification-record vocabulary (docs/VERIFICATION-RECORDS.md). */
+export type CheckStatus = 'PASS' | 'FAIL' | 'BLOCKED' | 'NOT RUN';
+
+export interface CheckResult {
+  /** The check's id in the repository policy. */
+  id: string;
+  required: boolean;
+  status: CheckStatus;
+  durationMs?: number;
+  exitCode?: number | null;
+  /** Why it did not pass or run: a timeout, a dirty tree, a changed worktree. */
+  reason?: string;
+}
+
+/**
+ * One app-run of the repository's checks on one candidate commit. `pass` needs every required
+ * check to PASS on exactly `sha`, with the policy `policyDigest` names.
+ */
+export interface CheckRunSummary {
+  runId: string;
+  sha: string;
+  /** SHA-256 of the policy file the run used. */
+  policyDigest: string;
+  startedAt: number;
+  finishedAt: number;
+  outcome: 'pass' | 'fail' | 'blocked';
+  results: CheckResult[];
+}
+
 export interface AssignmentView {
   id: string;
   /** State version: +1 on every saved change, so a stale view can be told from a current one. */
@@ -80,6 +109,8 @@ export interface AssignmentView {
   /** The current run's branch (`mission/<slug>`). */
   branch?: string;
   pr?: { url: string; outcome?: 'merged' | 'closed' };
+  /** The latest app-run of the repository's checks. */
+  checks?: CheckRunSummary;
   runs: AssignmentRun[];
   createdAt: number;
   updatedAt: number;
@@ -88,8 +119,11 @@ export interface AssignmentView {
 /** Who caused an audited change, as far as the app can tell. `app`: observed from the mission engine. */
 export type AssignmentActor = { kind: 'owner' } | { kind: 'app' } | { kind: 'github' };
 
-/** `run.removed`: the run's Lead session was deleted, taking its mission record with it. */
-export type AssignmentEventType = 'assignment.created' | 'assignment.status' | 'run.started' | 'run.removed' | 'pr.linked';
+/**
+ * `run.removed`: the run's Lead session was deleted, taking its mission record with it.
+ * `checks.recorded`: the app finished a run of the repository's checks (`sha`, `outcome`).
+ */
+export type AssignmentEventType = 'assignment.created' | 'assignment.status' | 'run.started' | 'run.removed' | 'pr.linked' | 'checks.recorded';
 
 /**
  * One line of the append-only audit log. Ids, states and links only: never the brief, prompts,
@@ -108,6 +142,9 @@ export interface AssignmentEvent {
   to?: AssignmentStatus;
   missionId?: string;
   prUrl?: string;
+  /** The candidate commit a check run was bound to. */
+  sha?: string;
+  outcome?: CheckRunSummary['outcome'];
   /** A short code, e.g. `lead_deleted`. */
   reason?: string;
 }

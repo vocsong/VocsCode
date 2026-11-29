@@ -50,7 +50,7 @@ export const MISSION_SERVER_ID = 'vocs-mission';
 /** Tools a Lead token lists and may call. */
 export const LEAD_TOOLS = [
   'start_builder', 'message_builder', 'answer_request', 'list_builders', 'wait_for_builders',
-  'builder_diff', 'builder_log', 'record_check', 'accept_builder', 'stop_builder', 'finish_mission'
+  'builder_diff', 'builder_log', 'record_check', 'run_checks', 'accept_builder', 'stop_builder', 'finish_mission'
 ] as const;
 
 /** Tools a Builder token lists and may call. */
@@ -170,6 +170,7 @@ export interface MissionToolArgs {
   builder_diff: { builderId: string; stat?: boolean };
   builder_log: { builderId: string };
   record_check: { builderId: string; passed: boolean; note?: string };
+  run_checks: Record<string, never>;
   accept_builder: { builderId: string };
   stop_builder: { builderId: string };
   finish_mission: { task: string; done: string[]; decisions: string[]; files: string[]; verification: string[]; notes?: string[] };

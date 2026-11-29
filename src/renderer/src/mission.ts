@@ -131,7 +131,7 @@ export function missionToolSummary(tool: MissionTool, input: unknown): string | 
  * between messages; the read-only checks (list, wait, diff, log) fold into the work like any step.
  */
 const HANDOFF_TOOLS: ReadonlySet<MissionTool> = new Set<MissionTool>([
-  'start_builder', 'message_builder', 'answer_request', 'record_check', 'accept_builder', 'stop_builder', 'finish_mission',
+  'start_builder', 'message_builder', 'answer_request', 'record_check', 'run_checks', 'accept_builder', 'stop_builder', 'finish_mission',
   'ask_lead', 'report_done', 'report_blocked', 'land_on_lead'
 ]);
 
@@ -167,6 +167,7 @@ export function missionToolLabel(tool: MissionTool, input: unknown, builder: str
       const passed = input && typeof input === 'object' ? (input as Record<string, unknown>).passed : undefined;
       return passed === true ? `Check passed for ${who}` : passed === false ? `Check failed for ${who}` : `Recorded a check for ${who}`;
     }
+    case 'run_checks': return 'Ran the repository checks';
     case 'accept_builder': return `Accepted ${who}`;
     case 'stop_builder': return `Stopped ${who}`;
     case 'finish_mission': return 'Finished the mission';

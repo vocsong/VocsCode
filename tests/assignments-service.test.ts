@@ -165,6 +165,25 @@ describe('one Assignment per mission', () => {
     expect(svc.list()[0]).toMatchObject({ status: 'closed', source: { kind: 'backfill' }, pr: { outcome: 'closed' } });
   });
 
+  it('keeps the latest check run and logs one line per run, naming only the commit and outcome', async () => {
+    const svc = service();
+    const run = (runId: string, outcome: 'pass' | 'fail') => ({
+      runId, sha: 'c'.repeat(40), policyDigest: 'd'.repeat(64), startedAt: 1, finishedAt: 2, outcome,
+      results: [{ id: 'unit', required: true, status: outcome === 'pass' ? 'PASS' as const : 'FAIL' as const, exitCode: outcome === 'pass' ? 0 : 1 }]
+    });
+    svc.missionChanged(mission('running'), { title: 'Limiter', brief: 'Add a limiter' });
+    svc.missionChanged(mission('running', { checks: run('cr_1', 'fail') }), { title: 'ignored' });
+    // The same run reported again (another record change) adds nothing.
+    svc.missionChanged(mission('running', { checks: run('cr_1', 'fail') }), { title: 'ignored' });
+    svc.missionChanged(mission('running', { checks: run('cr_2', 'pass') }), { title: 'ignored' });
+    await svc.idle();
+    const [a] = svc.list();
+    expect(a).toMatchObject({ rev: 3, checks: { runId: 'cr_2', outcome: 'pass' } });
+    const lines = (await svc.detail(a.id))!.events.filter((e) => e.type === 'checks.recorded');
+    expect(lines.map((e) => [e.rev, e.sha, e.outcome, e.actor.kind])).toEqual([[2, 'c'.repeat(40), 'fail', 'app'], [3, 'c'.repeat(40), 'pass', 'app']]);
+    expect(await auditText()).not.toContain('unit');
+  });
+
   it('stops the Assignment when its Lead session is deleted, saying so in the log', async () => {
     const svc = service();
     svc.missionChanged(mission('running'), { title: 'Limiter', brief: 'Add a limiter' });

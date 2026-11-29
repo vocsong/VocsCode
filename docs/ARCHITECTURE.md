@@ -24,8 +24,10 @@ src/main
                   (worktrees, ff landing, cleanup, push/PR), prompts and report;
                   resources/mcp/vocs-mission.mjs is its stdio client
   assignments/    Assignments (docs/ASSIGNMENTS.md): service (one record per Assignment, single
-                  serialized writer, rev per saved change, Classic Assignment per mission) and audit
-                  (append-only monthly JSONL segments under <userData>/assignments/audit)
+                  serialized writer, rev per saved change, Classic Assignment per mission), audit
+                  (append-only monthly JSONL segments under <userData>/assignments/audit), policy
+                  (.github/vocs-code-policy.json read at a pinned commit) and checks (the app-run
+                  check runner: scrubbed environment, one commit, verification records)
   legacy-mission.ts   removes the retired Mission feature's coordination data from userData on startup
   process-tracker.ts + process-snapshot.ts + process-context.ts   the Processes panel: every process
                   the app started (sampled tree under main, saved for the next run), who it works for, and ending it;
@@ -473,6 +475,12 @@ harness event, transcript, approval and usage row is the normal one; Mission mod
   `mission.json`. The durable state is single-writer by design: a `rev` per saved change, a stable
   mission id as the dedup key, and an append-only audit log. Leases, fencing and outbox machinery from
   the retired Mission feature stay out until several devices or runners can write.
+- **Repository checks.** When the repository has `.github/vocs-code-policy.json` at the mission's
+  start commit, `finish_mission` publishes only after the app's own run of its required checks passes
+  on the exact candidate commit (`run_checks` runs them on demand). Commands come from that pinned
+  policy only, never from a model; they run with a scrubbed environment, and the run is discarded if
+  the commit or a tracked file changes under it. This is the one place the app executes commands on a
+  Lead's request, which is why the Lead in Plan may trigger it.
 
 ## Security notes
 

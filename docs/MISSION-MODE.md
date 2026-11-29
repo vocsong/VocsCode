@@ -27,8 +27,9 @@ pull request for you to review.
    branch with a fast-forward the app runs one at a time.
 4. The Lead checks each Builder's work and sends unfinished work back. After three failed checks on one task it must
    ask you.
-5. The Lead finishes with a report (Task / Done / Decisions / Files / Verification / PR / Notes). The app pushes the
-   mission branch once and opens a PR into the branch the mission started from, with the report as its description.
+5. The Lead finishes with a report (Task / Done / Decisions / Files / Verification / PR / Notes). If the repository
+   has [checks](#repository-checks), the app runs them first and stops here when a required one fails. The app pushes
+   the mission branch once and opens a PR into the branch the mission started from, with the report as its description.
    Without a remote or a signed-in `gh`, the mission ends on a local branch. The app never force-pushes and never merges.
 
 While the PR is open, a message to the Lead resumes work on the same branch and PR. When the PR is merged or closed the
@@ -50,6 +51,22 @@ mission ends and its worktrees and branches are cleaned up; work that never reac
 The strip at the top of the Lead shows the mission's state, how many Builders are running, the branches and the PR
 link, with **Stop** and **Resume**. If the app closes mid-mission, the mission shows **Interrupted**; nothing resumes
 until you click Resume, which tells the Lead where each Builder stopped.
+
+## Repository checks
+
+A repository can tell the app which checks must pass before a mission's PR opens: commit
+`.github/vocs-code-policy.json` to the base branch, for example:
+
+```json
+{ "version": 1, "checks": [{ "id": "typecheck", "run": "npm run typecheck" }, { "id": "unit", "run": "npm test" }] }
+```
+
+When the mission finishes, the **app itself** (not an agent) runs those checks on the mission branch's
+latest commit and opens the PR only if every required one passes; otherwise the Lead gets the failures
+and sends the work back. The Lead can also run them earlier. The checks see your system and path
+variables but none of the app's API keys or tokens. The policy is read as it was when the mission
+started, so nothing a mission changes can loosen it. Format and rules:
+[ASSIGNMENTS.md](ASSIGNMENTS.md#repository-checks).
 
 ## Assignments
 

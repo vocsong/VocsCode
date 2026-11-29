@@ -507,6 +507,7 @@ async function main(): Promise<void> {
     appInstructions,
     gateway: () => missionGateway,
     assignments,
+    evidenceDir: path.join(userData, 'assignments', 'evidence'),
     log
   });
   const missionRef = missionService;

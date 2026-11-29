@@ -1,6 +1,7 @@
 /** Durable Mission mode record types shared between service orchestration and worktree housekeeping. */
 import type { BuilderState, MissionMessageKind, MissionState } from '../../shared/mission-mode';
 import type { HarnessId } from '../../shared/harness-types';
+import type { CheckRunSummary } from '../../shared/assignments';
 
 /** One undelivered host message for a Lead or a Builder. */
 export interface InboxEntry {
@@ -60,6 +61,8 @@ export interface MissionRecord {
   pr?: { url: string; number?: number; lastPushedSha?: string };
   /** How the PR ended the mission (state `ended`); older records do not say. */
   prOutcome?: 'merged' | 'closed';
+  /** The latest app-run of the repository's checks (docs/ASSIGNMENTS.md). */
+  checks?: CheckRunSummary;
   builders: BuilderRecord[];
   inbox: { lead: InboxEntry[]; builders: Record<string, InboxEntry[]> };
   /** Builders at the failed-check limit: message_builder is refused until the user next writes. */

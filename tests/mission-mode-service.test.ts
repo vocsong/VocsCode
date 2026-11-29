@@ -102,6 +102,7 @@ function boot(sessionStore: SessionStore, deliveryDelayMs = DELAY) {
     appInstructions: { mission: async () => undefined },
     gateway: () => gateway,
     assignments,
+    evidenceDir: path.join(userData, 'assignments', 'evidence'),
     log: vi.fn(),
     deliveryDelayMs,
   });
@@ -595,6 +596,92 @@ describe('Assignments', () => {
     expect((await assignments.detail(a.id))!.events.map((e) => e.type)).toContain('run.removed');
     await restart();
     expect(assignments.forMission(missionId)).toMatchObject({ id: a.id, status: 'stopped' });
+  });
+});
+
+describe('repository checks', () => {
+  const node = (code: string) => `node -e "${code}"`;
+
+  /** Commits `.github/vocs-code-policy.json` on develop, before the mission starts from it. */
+  async function commitPolicy(checks: { id: string; run: string; required?: boolean }[]): Promise<void> {
+    await fs.mkdir(path.join(repo, '.github'), { recursive: true });
+    await fs.writeFile(path.join(repo, '.github', 'vocs-code-policy.json'), JSON.stringify({ version: 1, checks }));
+    await git(['add', '.github/vocs-code-policy.json'], repo);
+    await git(['commit', '-qm', 'check policy'], repo);
+  }
+
+  /** A Builder's commit in the Lead's worktree. */
+  async function commitInLead(leadId: string, file: string, content: string): Promise<void> {
+    const cwd = manager.get(leadId)!.cwd;
+    await fs.mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+    await fs.writeFile(path.join(cwd, file), content);
+    await git(['add', file], cwd);
+    await git(['-c', 'user.email=b@example.com', '-c', 'user.name=Builder', 'commit', '-qm', `builder: ${file}`], cwd);
+  }
+
+  const report = { task: 'Add a limiter', done: ['Limiter'], decisions: [], files: ['src/limit.ts'], verification: ['npm test: pass'] };
+
+  it('has nothing to run without a policy, and finishing is unchanged', async () => {
+    const { leadId, missionId } = await idleLead();
+    const result = await tool(leadId, missionId, 'lead', 'run_checks', {});
+    expect(result).toMatchObject({ isError: true });
+    expect(result.text).toMatch(/no check policy \(\.github\/vocs-code-policy\.json/);
+    expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).text).toMatch(/^Finishing: the app will push/);
+    await vi.waitFor(() => expect(service.get(leadId)!.state).toBe('done_local'));
+    expect((await record(leadId)).checks).toBeUndefined();
+  });
+
+  it('runs the policy on the Lead’s commit, tells the Lead, and records the run on the Assignment', async () => {
+    await commitPolicy([{ id: 'unit', run: node("console.log('all green')") }, { id: 'docs', run: node('process.exit(1)'), required: false }]);
+    const { leadId, missionId } = await idleLead();
+    const head = await git(['rev-parse', 'HEAD'], manager.get(leadId)!.cwd);
+    const started = await tool(leadId, missionId, 'lead', 'run_checks', {});
+    expect(started.isError, started.text).toBeFalsy();
+    expect(started.text).toMatch(/^Running 2 check\(s\) from the repository's policy on [0-9a-f]{9}/);
+    await vi.waitFor(() => expect(sent(leadId)).toHaveLength(2), { timeout: 15_000 });
+    expect(sent(leadId)[1]).toMatch(/The repository checks on [0-9a-f]{9} passed:\n- unit PASS \(\d+s\)\n- docs \(optional\) FAIL/);
+    const saved = (await record(leadId)).checks!;
+    expect(saved).toMatchObject({ sha: head, outcome: 'pass' });
+    expect(existsSync(path.join(userData, 'assignments', 'evidence', missionId, saved.runId, 'record.json'))).toBe(true);
+
+    await assignments.idle();
+    const a = assignments.forMission(missionId)!;
+    expect(a.checks).toMatchObject({ runId: saved.runId, sha: head, outcome: 'pass' });
+    expect((await assignments.detail(a.id))!.events.at(-1)).toMatchObject({ type: 'checks.recorded', sha: head, outcome: 'pass', actor: { kind: 'app' } });
+  });
+
+  it('publishes only when the required checks pass, and the work cannot weaken its own checks', async () => {
+    await commitPolicy([{ id: 'unit', run: node("process.exit(require('fs').existsSync('fixed.txt') ? 0 : 1)") }]);
+    const { leadId, missionId } = await idleLead();
+    // A Builder rewrites the policy on the mission branch to drop the failing check.
+    await commitInLead(leadId, '.github/vocs-code-policy.json', JSON.stringify({ version: 1, checks: [{ id: 'unit', run: node('process.exit(0)') }] }));
+
+    const first = await tool(leadId, missionId, 'lead', 'finish_mission', report);
+    expect(first.text).toMatch(/runs the repository's required checks on your branch, then will push the branch and open the PR only if they pass/);
+    await vi.waitFor(() => expect(sent(leadId)).toHaveLength(2), { timeout: 15_000 });
+    expect(sent(leadId)[1]).toMatch(/^finish_mission did not publish\. The repository checks on [0-9a-f]{9} failed:\n- unit FAIL/);
+    expect(service.get(leadId)!.state).toBe('running');
+    expect((await record(leadId))).toMatchObject({ checks: { outcome: 'fail' } });
+    expect((await record(leadId)).report).toBeUndefined();
+
+    runtimeOf(leadId).finish();
+    await commitInLead(leadId, 'fixed.txt', 'fixed\n');
+    expect((await tool(leadId, missionId, 'lead', 'finish_mission', report)).isError).toBeFalsy();
+    await vi.waitFor(() => expect(service.get(leadId)!.state).toBe('done_local'), { timeout: 15_000 });
+    const saved = await record(leadId);
+    expect(saved.checks).toMatchObject({ outcome: 'pass', sha: await git(['rev-parse', 'HEAD'], manager.get(leadId)!.cwd) });
+    expect(saved.report).toMatch(/## Verification\n- App-run checks on `[0-9a-f]{12}` \(repository policy `\.github\/vocs-code-policy\.json`\):\n  - unit PASS/);
+    expect(saved.report).toContain('- npm test: pass');
+  });
+
+  it('refuses to run on uncommitted work or while a shared Builder works', async () => {
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const { leadId, missionId } = await idleLead();
+    await fs.writeFile(path.join(manager.get(leadId)!.cwd, 'scratch.txt'), 'wip');
+    expect((await tool(leadId, missionId, 'lead', 'run_checks', {})).text).toMatch(/uncommitted changes \(scratch\.txt\)/);
+    await fs.rm(path.join(manager.get(leadId)!.cwd, 'scratch.txt'));
+    await startBuilder(leadId, missionId, 'api');
+    expect((await tool(leadId, missionId, 'lead', 'run_checks', {})).text).toMatch(/Builder 1 \(b1\) still works in your worktree.*Wait for it to report first/);
   });
 });
 
