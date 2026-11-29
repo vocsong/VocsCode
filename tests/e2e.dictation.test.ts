@@ -16,7 +16,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
-import type { SessionMeta } from '../src/shared/types';
+import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
@@ -80,6 +80,28 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
       usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }
     };
     await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    const questionRequest: ApprovalRequest = {
+      id: 'ap_dictation',
+      sessionId: session.id,
+      harness: 'claude',
+      kind: 'question',
+      title: 'Claude has a question',
+      toolName: 'AskUserQuestion',
+      options: [{ id: 'allow', label: 'Answer', kind: 'allow' }, { id: 'deny', label: 'Skip', kind: 'deny' }],
+      questions: [{
+        id: 'env',
+        question: 'Which environment?',
+        allowOther: true,
+        options: [
+          { label: 'staging', description: 'Test safely before shipping to customers.' },
+          { label: 'production', description: 'Ship directly to all customers.' }
+        ]
+      }],
+      createdAt: T + 1
+    };
+    const seededItems: TranscriptItem[] = [{ id: 'ap_dictation', kind: 'approval', ts: T + 1, request: questionRequest }];
+    await fs.mkdir(path.join(userData, 'sessions', session.id), { recursive: true });
+    await fs.writeFile(path.join(userData, 'sessions', session.id, 'transcript.jsonl'), seededItems.map((i) => JSON.stringify(i)).join('\n') + '\n');
 
     const packaged = process.env.HARNESS_E2E_EXE;
     // Chromium's fake capture device and auto-accepted permission prompt: a real getUserMedia, no hardware.
@@ -116,7 +138,7 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     // Opening options leaves capture running; a disabled engine cannot switch or dismiss the menu.
     const mic = win.getByTestId('dictation-mic');
     expect(await mic.getAttribute('data-engine')).toBe('cloud');
-    expect(await win.getByTestId('dictation-mode-label').innerText()).toBe('Cloud');
+    expect(await mic.getByTestId('dictation-mode-label').innerText()).toBe('Cloud');
     expect(await mic.locator('[data-icon="cloud"]').count()).toBe(1);
     const cloudMicColor = await mic.evaluate((el) => getComputedStyle(el).color);
     const shots = path.join(root, 'tests', 'artifacts');
@@ -162,6 +184,32 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     // Dictation fills the draft; nothing reached the agent.
     expect(await win.locator('.transcript .msg').count()).toBe(0);
     expect(await mic.getAttribute('aria-pressed')).toBe('false');
+
+    // Structured harness question cards also offer dictation for custom answers and additional context.
+    const card = win.locator('.approval.pending');
+    const answerMic = card.getByTestId('question-dictation-env');
+    const noteMic = card.getByTestId('question-note-dictation');
+    expect(await answerMic.getAttribute('data-engine')).toBe('cloud');
+    expect(await answerMic.getByTestId('dictation-mode-label').innerText()).toBe('Cloud');
+    expect(await noteMic.getAttribute('data-engine')).toBe('cloud');
+    await card.screenshot({ path: path.join(shots, 'question-card-dictation-cloud.png') });
+
+    await answerMic.click();
+    await expect.poll(() => answerMic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
+    expect(await noteMic.isDisabled()).toBe(true);
+    await win.waitForTimeout(1500);
+    await answerMic.click();
+    const answerInput = card.getByRole('textbox', { name: 'Type an answer' });
+    await expect.poll(() => answerInput.inputValue(), { timeout: 30_000 }).toBe('hello from the fake microphone');
+    expect(await noteMic.isDisabled()).toBe(false);
+
+    await noteMic.click();
+    await expect.poll(() => noteMic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
+    await win.waitForTimeout(1500);
+    await noteMic.click();
+    const noteInput = card.getByRole('textbox', { name: 'Additional context (optional)' });
+    await expect.poll(() => noteInput.inputValue(), { timeout: 30_000 }).toBe('hello from the fake microphone');
+    expect(uploads).toHaveLength(3);
 
     // The menu saves the engine. No local model is downloaded here, so Settings → Voice opens
     // with the download offered instead of a mic that would fail on the next click.
@@ -212,12 +260,15 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     await win.getByRole('button', { name: 'Back to workspace', exact: true }).click();
     await mic.waitFor();
     expect(await mic.getAttribute('data-engine')).toBe('local');
-    expect(await win.getByTestId('dictation-mode-label').innerText()).toBe('Local');
+    expect(await mic.getByTestId('dictation-mode-label').innerText()).toBe('Local');
     expect(await mic.locator('[data-icon="cpu"]').count()).toBe(1);
     expect(await mic.locator('[data-icon="cloud"]').count()).toBe(0);
+    expect(await card.getByTestId('question-dictation-env').getAttribute('data-engine')).toBe('local');
+    expect(await card.getByTestId('question-note-dictation').getByTestId('dictation-mode-label').innerText()).toBe('Local');
     const localMicColor = await mic.evaluate((el) => getComputedStyle(el).color);
     expect(localMicColor).not.toBe(cloudMicColor);
     await win.locator('.composer-box').screenshot({ path: path.join(shots, 'composer-voice-local.png') });
+    await card.screenshot({ path: path.join(shots, 'question-card-dictation-local.png') });
 
     // Switch back to Cloud from Settings → Voice: only Cloud settings show, and saved Local settings stay intact.
     await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();

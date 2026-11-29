@@ -3,20 +3,43 @@
  *  edited input, and degrades honestly when the host refuses the answer (view-only or a browser). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { DEFAULT_DICTATION } from '../src/shared/dictation';
+import type { AppSettings, ApprovalDecision, ApprovalRequest, TranscriptItem } from '../src/shared/types';
+
+const { recording, startRecording } = vi.hoisted(() => {
+  const recording = { stop: vi.fn(async (): Promise<Uint8Array | null> => new Uint8Array([82, 73, 70, 70, 1, 2, 3])), cancel: vi.fn(), level: () => 0.5 };
+  return { recording, startRecording: vi.fn(async () => recording) };
+});
+vi.mock('../src/renderer/src/dictation', async (original) => ({ ...(await original<typeof import('../src/renderer/src/dictation')>()), startRecording }));
+
 import { ApprovalCard } from '../src/renderer/src/components/Transcript';
 import { useStore } from '../src/renderer/src/store';
-import type { ApprovalDecision, ApprovalRequest, TranscriptItem } from '../src/shared/types';
 
-const invoke = vi.fn(async (): Promise<void> => undefined);
+const invoke = vi.fn(async (channel: string, _req?: unknown): Promise<unknown> => {
+  if (channel === 'dictation:transcribe') return { text: 'canary rollout', engine: 'cloud', ms: 10 };
+  return undefined;
+});
 const can = vi.fn((_channel: string) => true);
 
 beforeEach(() => {
   invoke.mockReset();
-  invoke.mockResolvedValue(undefined);
+  invoke.mockImplementation(async (channel: string) => (channel === 'dictation:transcribe' ? { text: 'canary rollout', engine: 'cloud', ms: 10 } : undefined));
   can.mockReset();
   can.mockReturnValue(true);
+  startRecording.mockReset();
+  startRecording.mockResolvedValue(recording);
+  recording.stop.mockReset();
+  recording.stop.mockResolvedValue(new Uint8Array([82, 73, 70, 70, 1, 2, 3]));
+  recording.cancel.mockReset();
   (window as unknown as { harness: unknown }).harness = { platform: 'win32', invoke, on: () => () => undefined, can };
-  useStore.setState({ remoteAccess: { viewOnly: false }, toasts: [] });
+  useStore.setState({
+    remoteAccess: { viewOnly: false },
+    toasts: [],
+    settings: {
+      providers: [{ id: 'openrouter', kind: 'openrouter', name: 'OpenRouter', hasApiKey: true, models: [], enabled: true }],
+      dictation: { ...DEFAULT_DICTATION, engine: 'cloud' }
+    } as unknown as AppSettings
+  });
 });
 
 afterEach(() => {
@@ -438,4 +461,94 @@ it.each(['Allow once', 'Deny'])('keeps permission notes honestly deny-only when 
   expect(invoke).toHaveBeenCalledWith('approvals:respond', expect.objectContaining({
     decision: { optionId: action === 'Deny' ? 'acp-deny' : 'acp-allow-once', note: action === 'Deny' ? 'Do not delete the cache.' : undefined }
   }));
+});
+
+describe('question voice dictation', () => {
+  it('dictates into Type an answer, replaces a clicked single-select option cleanly, and submits without auto-sending', async () => {
+    render(<ApprovalCard item={item(question)} sessionId="s1" />);
+    const staging = screen.getByRole('button', { name: 'staging' });
+    fireEvent.click(staging);
+    expect(staging.getAttribute('aria-pressed')).toBe('true');
+
+    const answerMic = screen.getByTestId('question-dictation-environment') as HTMLButtonElement;
+    const noteMic = screen.getByTestId('question-note-dictation') as HTMLButtonElement;
+    expect(answerMic.getAttribute('data-engine')).toBe('cloud');
+    expect(within(answerMic).getByTestId('dictation-mode-label').textContent).toBe('Cloud');
+
+    fireEvent.click(answerMic);
+    await waitFor(() => expect(answerMic.getAttribute('aria-pressed')).toBe('true'));
+    // Only one field on the card can record at a time.
+    expect(noteMic.disabled).toBe(true);
+
+    fireEvent.click(answerMic);
+    const input = screen.getByRole('textbox', { name: 'Type an answer' }) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('canary rollout'));
+    expect(staging.getAttribute('aria-pressed')).toBe('false');
+    expect(noteMic.disabled).toBe(false);
+    expect(invoke).toHaveBeenCalledWith('dictation:transcribe', { audio: btoa('RIFF\x01\x02\x03') });
+    expect(invoke).not.toHaveBeenCalledWith('approvals:respond', expect.anything());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(invoke).toHaveBeenCalledWith('approvals:respond', {
+      sessionId: 's1',
+      requestId: 'question1',
+      decision: { optionId: 'answer', answers: { environment: 'canary rollout' }, note: undefined }
+    });
+  });
+
+  it('dictates into Additional context via Ctrl+Shift+Space and supports discarding a recording', async () => {
+    useStore.setState({
+      settings: {
+        providers: [],
+        dictation: { ...DEFAULT_DICTATION, engine: 'local' }
+      } as unknown as AppSettings
+    });
+    render(<ApprovalCard item={item(question)} sessionId="s1" />);
+    const context = screen.getByRole('textbox', { name: contextLabel }) as HTMLTextAreaElement;
+    const noteMic = screen.getByTestId('question-note-dictation') as HTMLButtonElement;
+    expect(noteMic.getAttribute('data-engine')).toBe('local');
+    expect(within(noteMic).getByTestId('dictation-mode-label').textContent).toBe('Local');
+
+    fireEvent.change(context, { target: { value: 'Ship with' } });
+    context.setSelectionRange(9, 9);
+
+    // Start via keyboard shortcut, then discard cleanly without transcribing.
+    fireEvent.keyDown(context, { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(noteMic.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(screen.getByTestId('dictation-cancel'));
+    expect(recording.cancel).toHaveBeenCalledTimes(1);
+    expect(noteMic.getAttribute('aria-pressed')).toBe('false');
+    expect(invoke).not.toHaveBeenCalledWith('dictation:transcribe', expect.anything());
+    expect(context.value).toBe('Ship with');
+
+    // Record again and complete transcription into the caret position.
+    fireEvent.keyDown(context, { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(noteMic.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.keyDown(context, { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(context.value).toBe('Ship with canary rollout'));
+  });
+
+  it('cancels an active recording when the card is submitted and hides dictation on secrets or incapable clients', async () => {
+    const secretQuestion: ApprovalRequest = {
+      ...question,
+      questions: [{ id: 'token', question: 'Access token?', secret: true }]
+    };
+    const { rerender } = render(<ApprovalCard item={item(secretQuestion)} sessionId="s1" />);
+    expect(screen.queryByTestId('question-dictation-token')).toBeNull();
+    expect(screen.getByTestId('question-note-dictation')).toBeTruthy();
+
+    // Start recording in Additional context, then Skip — the open mic must cancel immediately.
+    const noteMic = screen.getByTestId('question-note-dictation');
+    fireEvent.click(noteMic);
+    await waitFor(() => expect(noteMic.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(recording.cancel).toHaveBeenCalledTimes(1));
+
+    // When dictation is unavailable (e.g. remote web client), no mic pills appear.
+    cleanup();
+    can.mockImplementation((channel: string) => channel !== 'dictation:transcribe');
+    render(<ApprovalCard item={item(question)} sessionId="s1" />);
+    expect(screen.queryByTestId('question-dictation-environment')).toBeNull();
+    expect(screen.queryByTestId('question-note-dictation')).toBeNull();
+  });
 });
