@@ -60,6 +60,8 @@ export interface IpcDeps {
   processes?: HandlerDeps['processes'];
   /** Mission mode, wired in index.ts (desktop owner only). */
   mission?: HandlerDeps['mission'];
+  /** Every mission's Assignment, wired in index.ts (desktop owner only). */
+  assignments?: HandlerDeps['assignments'];
   /** Extra push sink for non-window clients (the localhost web server today, the relay later). */
   broadcast?: (channel: string, payload: unknown) => void;
   getWindow: () => BrowserWindow | null;
@@ -159,6 +161,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     updater: deps.updater,
     processes: deps.processes,
     mission: deps.mission,
+    assignments: deps.assignments,
     log: deps.log,
     push: (channel, payload) => {
       pushToRenderer(deps.getWindow(), channel, payload);
@@ -168,7 +171,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
   });
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
     const intelligenceOwner = isIntelligenceOwnerRequest(channel, req);
-    const missionOwner = channel.startsWith('mission:') || (channel === 'sessions:create' && !!req && typeof req === 'object' && (req as { mission?: unknown }).mission !== undefined && (req as { mission?: unknown }).mission !== false);
+    const missionOwner = channel.startsWith('mission:') || channel.startsWith('assignments:') || (channel === 'sessions:create' && !!req && typeof req === 'object' && (req as { mission?: unknown }).mission !== undefined && (req as { mission?: unknown }).mission !== false);
     const subscriptionOwner = channel.startsWith('subscriptions:');
     if (channel.startsWith('sharedSkills:')) {
       const contents = deps.getWindow()?.webContents;

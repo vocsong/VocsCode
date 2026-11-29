@@ -23,6 +23,9 @@ src/main
                   tool server, role-bound tokens), approvals (Builder request classifier), git-ops
                   (worktrees, ff landing, cleanup, push/PR), prompts and report;
                   resources/mcp/vocs-mission.mjs is its stdio client
+  assignments/    Assignments (docs/ASSIGNMENTS.md): service (one record per Assignment, single
+                  serialized writer, rev per saved change, Classic Assignment per mission) and audit
+                  (append-only monthly JSONL segments under <userData>/assignments/audit)
   legacy-mission.ts   removes the retired Mission feature's coordination data from userData on startup
   process-tracker.ts + process-snapshot.ts + process-context.ts   the Processes panel: every process
                   the app started (sampled tree under main, saved for the next run), who it works for, and ending it;
@@ -463,6 +466,13 @@ harness event, transcript, approval and usage row is the normal one; Mission mod
   PR with the report as its body; the app never merges.
 - **Restart.** A running mission becomes `interrupted` and nothing is dispatched until the user
   resumes it. A merged or closed PR ends the mission and frees its worktrees.
+- **Assignments.** Every mission has an Assignment ([ASSIGNMENTS.md](ASSIGNMENTS.md)). `MissionService`
+  reports its start and every saved record change through `MissionAssignmentPort` and never waits on
+  it: a failed Assignment write cannot fail a mission, and the mission's next report (every restart
+  reports each mission again) repairs it. The Assignment outlives the Lead session and its
+  `mission.json`. The durable state is single-writer by design: a `rev` per saved change, a stable
+  mission id as the dedup key, and an append-only audit log. Leases, fencing and outbox machinery from
+  the retired Mission feature stay out until several devices or runners can write.
 
 ## Security notes
 

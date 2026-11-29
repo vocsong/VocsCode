@@ -41,7 +41,7 @@ import type { SessionManager } from '../session-manager';
 import { errorMessage, shortId } from '../util/async';
 import { readJson, writeJson } from '../util/fs';
 import { classifyBuilderRequest } from './approvals';
-import type { MissionGatewayPort, MissionSessionIdentity, MissionToolCall, MissionToolHandler, MissionToolResult } from './contracts';
+import type { MissionAssignmentPort, MissionGatewayPort, MissionSessionIdentity, MissionToolCall, MissionToolHandler, MissionToolResult } from './contracts';
 import { MissionDeliveryQueue } from './delivery';
 import {
   approvalPromptText,
@@ -94,6 +94,8 @@ export interface MissionServiceDeps {
   appInstructions?: { mission(role: MissionRole): Promise<string | undefined> };
   /** The loopback gateway; its tokens are revoked when a session leaves the mission. */
   gateway?: () => MissionGatewayPort | undefined;
+  /** Every mission's Assignment (AssignmentService); told after each saved record change. */
+  assignments?: MissionAssignmentPort;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Test seam: the debounce before a host message goes out (default 1.5 s). */
   deliveryDelayMs?: number;
@@ -170,6 +172,9 @@ export class MissionService implements MissionHooks, MissionToolHandler {
         this.records.set(record.id, record);
         this.index(record);
         this.deps.log('info', logMessage);
+        const brief = input.text?.trim();
+        // The request's first line: a queue row has room for more than the sidebar's placeholder.
+        this.reportAssignment(record.id, (port) => port.missionChanged(record, { title: brief?.split('\n', 1)[0].trim() || this.leadTitle(record), ...(brief ? { brief } : {}) }));
         this.sendFirst(record.leadId, input);
       },
       log: this.deps.log
@@ -451,6 +456,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       }
       this.dropMissionApprovals(record.id);
       this.revokeAll(after);
+      this.reportAssignment(after.id, (port) => port.missionRemoved(after));
       await Promise.allSettled(after.builders.map((b) => this.deps.sessions.stop(b.sessionId)));
       for (const b of after.builders) if (b.state === 'stopped') this.deps.sessions.setMission(b.sessionId, { builderState: 'stopped' });
       // The record leaves with the Lead's session folder; clean what landed before it goes.
@@ -936,6 +942,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const now = Date.now();
     const after = await this.mutate(missionId, (d) => {
       d.state = 'ended';
+      d.prOutcome = how;
       for (const b of d.builders) if (isActive(b)) Object.assign(b, { state: 'stopped' as const, endedAt: now });
       d.inbox = { lead: [], builders: {} };
       d.checksBlockedUntilUser = [];
@@ -1037,6 +1044,23 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       if (!prev || prev.state !== b.state) sessions.setMission(b.sessionId, { builderState: b.state });
     }
     this.index(after);
+    const legacyOutcome = after.state === 'ended' && !after.prOutcome ? (this.deps.sessions.get(after.leadId)?.status === 'merged' ? 'merged' : 'closed') : undefined;
+    this.reportAssignment(after.id, (port) => port.missionChanged(after, { title: this.leadTitle(after), ...(legacyOutcome ? { prOutcome: legacyOutcome } : {}) }));
+  }
+
+  private leadTitle(record: MissionRecord): string {
+    return this.deps.sessions.get(record.leadId)?.title?.trim() || 'Mission';
+  }
+
+  /** The Assignment side never fails or delays a mission change; its next report repairs it. */
+  private reportAssignment(missionId: string, fn: (port: MissionAssignmentPort) => void): void {
+    const port = this.deps.assignments;
+    if (!port) return;
+    try {
+      fn(port);
+    } catch (e) {
+      this.deps.log('warn', `mission ${missionId}: could not report to its Assignment: ${errorMessage(e)}`);
+    }
   }
 
   private index(record: MissionRecord): void {

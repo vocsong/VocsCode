@@ -43,6 +43,7 @@ import { SessionManager } from './session-manager';
 import { retireLegacyMissionData } from './legacy-mission';
 import { MissionGateway } from './mission-mode/gateway';
 import { MissionService } from './mission-mode/service';
+import { AssignmentService } from './assignments/service';
 import { createProcessSource } from './process-snapshot';
 import { ProcessTracker } from './process-tracker';
 import { SettingsStore } from './settings';
@@ -491,12 +492,21 @@ async function main(): Promise<void> {
     handler: { call: (call) => missionService ? missionService.call(call) : Promise.resolve({ text: 'Mission mode is not available.', isError: true }) },
     log
   });
+  // Every mission's Assignment (docs/ASSIGNMENTS.md). Loaded before Mission recovery, which reports
+  // each restored mission to it; the push is an invalidation for the desktop window only.
+  const assignments = new AssignmentService({
+    dir: path.join(userData, 'assignments'),
+    log,
+    changed: () => pushToRenderer(currentWindow(), PUSH_CHANNELS.assignmentsChanged, {})
+  });
+  await assignments.load().catch((e) => log('warn', `assignments: load failed: ${errorMessage(e)}`));
   missionService = new MissionService({
     sessions: sessionsRef,
     sessionDir: (id) => store.sessionDir(id),
     settings: () => settings.get(),
     appInstructions,
     gateway: () => missionGateway,
+    assignments,
     log
   });
   const missionRef = missionService;
@@ -653,6 +663,7 @@ async function main(): Promise<void> {
     updater: updater ?? undefined,
     processes,
     mission: missionRef,
+    assignments,
     broadcast: (channel, payload) => {
       webServer?.broadcast(channel, payload);
     },
