@@ -42,6 +42,13 @@ export const retrievalCases: RetrievalCase[] = [
     expectedPaths: ['src/main/harness/claude-subagents.ts'],
   },
   {
+    id: 'mission-service',
+    kind: 'symbol',
+    query: 'MissionService',
+    grepTerms: ['MissionService'],
+    expectedPaths: ['src/main/mission/service.ts'],
+  },
+  {
     id: 'session-panes',
     kind: 'symbol',
     query: 'SessionPanes',
@@ -132,6 +139,13 @@ export const retrievalCases: RetrievalCase[] = [
     query: 'How does the remote transcript stay usable when a tool prints a huge amount of output?',
     grepTerms: ['remote', 'transcript', 'tool', 'output'],
     expectedPaths: ['docs/REMOTE-ACCESS.md', 'src/shared/transcript-page.ts'],
+  },
+  {
+    id: 'mission-skipped-suite',
+    kind: 'question',
+    query: 'Can a Mission finish if the test command succeeds but the whole suite was skipped?',
+    grepTerms: ['Mission', 'test', 'suite', 'skipped'],
+    expectedPaths: ['docs/MISSIONS.md', 'src/main/mission/verification.ts'],
   },
 ];
 

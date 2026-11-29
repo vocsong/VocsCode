@@ -39,9 +39,8 @@ export class KeepAwake {
     if (!this.quitting) {
       const eligible = new Set<string>();
       for (const { id, status, ongoing, archived } of sessions) {
-        if (archived) continue;
-        if (this.optedIn.has(id)) eligible.add(id);
-        else continue;
+        if (archived || !this.optedIn.has(id)) continue;
+        eligible.add(id);
         wanted ||= status === 'starting' || status === 'running' || status === 'awaiting' || hasOngoingWork({ ongoing });
       }
       // Deleting or archiving a session revokes the choice rather than leaving stale opt-ins.

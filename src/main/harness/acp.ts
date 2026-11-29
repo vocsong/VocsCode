@@ -30,8 +30,6 @@ import { isDangerousCommand, type HarnessAdapter, type HarnessContext } from './
 
 export { acpHarnessCommands };
 
-/** ACP's tool kinds (`ToolKind`), minus `other`. */
-
 // The ACP prompt result is the only proof of completion. Recover a quiet Antigravity
 // stream as failed, not completed, and allow an explicit interrupt even without prose.
 export const ANTIGRAVITY_PROMPT_QUIET_MS = 180_000;

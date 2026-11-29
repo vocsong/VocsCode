@@ -20,7 +20,6 @@ export interface SlashCommandContext {
   toast: (message: string, kind?: 'info' | 'success' | 'error') => void;
 }
 
-// The shared catalog still includes the retired command until the engine is removed.
 export const SLASH_COMMANDS = SHARED_SLASH_COMMANDS;
 
 export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: SlashCommandContext): Promise<boolean> {

@@ -349,7 +349,7 @@ async function connectBridge(): Promise<McpBridgeTool[]> {
         ...(guidelines ? { promptGuidelines: [...guidelines] } : {}),
         parameters: tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : { type: 'object', properties: {} },
         // The allowlists decide, keyed by provenance; the server's own readOnly annotation does not.
-        readOnly: !!builtin && (isBuiltinReadOnlyTool(builtin, tool.name)),
+        readOnly: !!builtin && isBuiltinReadOnlyTool(builtin, tool.name),
         async execute(_id, params, signal) {
           let result;
           try { result = await connection.callTool(tool.name, params ?? {}, signal); }

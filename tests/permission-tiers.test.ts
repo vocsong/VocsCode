@@ -191,6 +191,20 @@ describe('session manager permission tiers', () => {
     expect(mocks.contexts.get('s_exec')?.permissionMode()).toBe('plan');
   });
 
+  it.each(['lead', 'builder'])('forks a former %s without copying its retired role metadata', async (role) => {
+    const mission = { role, missionId: 'm_old' };
+    const legacy = { ...persisted('s_old', 'claude', 'ask'), mission };
+    const { manager, store } = await makeManager([legacy]);
+    const fork = await manager.fork('s_old');
+    expect(fork).toMatchObject({ forkedFrom: 's_old' });
+    expect(fork).not.toHaveProperty('mission');
+    const reopened = new SessionStore(path.resolve(store.sessionDir('s_old'), '..', '..'));
+    await reopened.load();
+    expect(reopened.get('s_old')).toHaveProperty('mission', mission);
+    expect(reopened.get(fork?.id ?? '')).toMatchObject({ forkedFrom: 's_old' });
+    expect(reopened.get(fork?.id ?? '')).not.toHaveProperty('mission');
+  });
+
   it('gives a cross-harness fork the closest tier its new harness offers', async () => {
     const { manager } = await makeManager([persisted('s_claude', 'claude', 'accept-edits')]);
     const fork = await manager.fork('s_claude', 'cursor');

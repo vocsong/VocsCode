@@ -93,7 +93,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   });
 
   handle('sessions:create', async (req) => {
-    // A Lead is created without its prompt and adopted before its first runtime starts.
     const session = await sessions.create(req);
     scheduleGitnexus(session, 'session-start');
     return session;
