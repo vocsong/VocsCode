@@ -226,8 +226,15 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
 
 export const DictationControl = forwardRef<
   DictationHandle,
-  { onText: (text: string) => void; onPhaseChange?: (phase: DictationPhase) => void; menuItems?: (close: () => void) => React.ReactNode }
->(function DictationControl({ onText, onPhaseChange, menuItems }, handle) {
+  {
+    onText: (text: string) => void;
+    onPhaseChange?: (phase: DictationPhase) => void;
+    menuItems?: (close: () => void) => React.ReactNode;
+    optionsLabel?: string;
+    onOpenVoiceSettings?: () => void;
+    disabled?: boolean;
+  }
+>(function DictationControl({ onText, onPhaseChange, menuItems, optionsLabel = 'Composer options', onOpenVoiceSettings, disabled = false }, handle) {
   const dictation = useStore((s) => s.settings?.dictation) ?? DEFAULT_DICTATION;
   const providerName = useStore((s) => s.settings?.providers?.find((p) => p.id === (s.settings?.dictation ?? DEFAULT_DICTATION).cloud.provider)?.name);
   const toast = useStore((s) => s.toast);
@@ -256,6 +263,7 @@ export const DictationControl = forwardRef<
       const missing = !status.supported ? status.detail : (status.build && !status.build.installed) || !status.models.includes(dictation.local.model) ? `${model?.label ?? 'The local'} model is not downloaded yet.` : undefined;
       if (missing) {
         toast(`${missing} Opening Settings → Voice.`, 'info');
+        onOpenVoiceSettings?.();
         openSettings('voice');
       }
     } catch (e) {
@@ -270,13 +278,13 @@ export const DictationControl = forwardRef<
     : `Dictating with ${cloudLabel} (cloud). Click to run the model on this computer instead.`;
 
   return (
-    <DictationButton ref={buttonRef} onText={onText} showCancel={false} onPhaseChange={handlePhaseChange}>
+    <DictationButton ref={buttonRef} onText={onText} disabled={disabled} showCancel={false} onPhaseChange={handlePhaseChange}>
       <div className="dictation-options">
         <Dropdown
           align="right"
           width={300}
           trigger={() => (
-            <button type="button" className="icon-btn" title="Composer options" aria-label="Composer options">
+            <button type="button" className="icon-btn" title={optionsLabel} aria-label={optionsLabel} disabled={disabled}>
               <Icon name="more" size={16} />
             </button>
           )}
