@@ -15,7 +15,6 @@ export type ShortcutCommand =
   | 'session.export'
   | 'session.compact'
   | 'app.newSession'
-  | 'app.newSessionQuick'
   | 'app.palette'
   | 'app.toggleSidebar'
   | 'app.togglePanel'
@@ -49,7 +48,6 @@ export const SHORTCUT_COMMANDS: ShortcutCommandInfo[] = [
   { id: 'session.export', label: 'Export transcript', description: 'Export the active session’s transcript as Markdown.', icon: 'download', needsSession: true },
   { id: 'session.compact', label: 'Compact context', description: 'Ask the harness to compact the active session’s context.', icon: 'compact', needsSession: true },
   { id: 'app.newSession', label: 'New session in folder', description: 'Pick a project folder and configure a new session.', icon: 'plus' },
-  { id: 'app.newSessionQuick', label: 'New session (quick picker)', description: 'Quick-pick a known folder and start with defaults.', icon: 'folder' },
   { id: 'app.palette', label: 'Command palette', description: 'Toggle the command palette.', icon: 'search' },
   { id: 'app.toggleSidebar', label: 'Toggle left sidebar', description: 'Show or hide the left sidebar.', icon: 'sidebar' },
   { id: 'app.togglePanel', label: 'Toggle right side panel', description: 'Show or hide the right panel.', icon: 'layout' },
@@ -229,8 +227,7 @@ export const BUILTIN_SHORTCUT_GROUPS: BuiltinShortcutGroup[] = [
   {
     title: 'General',
     rows: [
-      { label: 'New session (quick picker)', keys: ['Ctrl+N'] },
-      { label: 'New session in folder', keys: ['Ctrl+Alt+N'] },
+      { label: 'New session in folder', keys: ['Ctrl+N', 'Ctrl+Alt+N'] },
       { label: 'New session in this folder', keys: ['Ctrl+Shift+N'] },
       { label: 'Command palette', keys: ['Ctrl+K'] },
       { label: 'Search sessions (deep, incl. transcripts)', keys: ['Ctrl+Shift+F'] },
