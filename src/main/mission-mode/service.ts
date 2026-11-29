@@ -16,6 +16,7 @@
  * No Electron imports.
  */
 import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { branchNameFromText } from '../../shared/branch-prefix';
 import { HARNESS_BY_ID } from '../../shared/harness-meta';
@@ -43,6 +44,7 @@ import { gitRoot, type BranchGitState } from '../git';
 import type { SessionManager } from '../session-manager';
 import { errorMessage, shortId } from '../util/async';
 import { readJson, writeJson } from '../util/fs';
+import { samePath } from '../util/paths';
 import { classifyBuilderRequest } from './approvals';
 import type { MissionAssignmentPort, MissionGatewayPort, MissionSessionIdentity, MissionToolCall, MissionToolHandler, MissionToolResult } from './contracts';
 import { MissionDeliveryQueue } from './delivery';
@@ -346,14 +348,23 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   }
 
   private async createAssignmentOnce(req: AssignmentCreateRequest, assignmentKey: string, sourceSessionId?: string): Promise<AssignmentCreated> {
+    let config = req.config;
     if (sourceSessionId !== undefined) {
       const source = this.deps.sessions.get(sourceSessionId);
       if (!source || source.mission || source.archived) throw new Error('A chat handoff needs an active ordinary source session.');
+      const [sourceRoot, requestedRoot] = await Promise.all([
+        realpath(source.config.projectRoot), realpath(req.config.projectRoot)
+      ]).catch(() => []);
+      if (!sourceRoot || !requestedRoot || !samePath(sourceRoot, requestedRoot)) {
+        throw new Error('A chat handoff must start in the same project as its source session.');
+      }
+      // Use the resolved folder for the launch, not a request alias that can be redirected.
+      config = { ...config, projectRoot: sourceRoot };
     }
     const brief = req.brief.trim();
     if (!brief) throw new Error('An Assignment needs a request: say what it should do.');
     const variant = req.variant ?? 'feature';
-    const root = await gitRoot(req.config.projectRoot);
+    const root = await gitRoot(config.projectRoot);
     if (!root) throw new Error('An Issue→PR Assignment needs a git repository.');
     let pinnedBase: { sha: string; branch?: string } | undefined;
     if (variant !== 'investigate') {
@@ -388,7 +399,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const prompt = [brief, ...(issueUrl ? ['', `Issue: ${issueUrl}`] : []), ...(criteria.length ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)] : [])].join('\n');
     try {
       const meta = await this.createLead(
-        { config: req.config, initialPrompt: prompt, ...(req.title?.trim() ? { title: req.title } : {}) },
+        { config, initialPrompt: prompt, ...(req.title?.trim() ? { title: req.title } : {}) },
         { preset, brief: { text: brief, ...(criteria.length ? { criteria } : {}), ...(issueUrl ? { issueUrl } : {}) }, assignmentKey, pinnedBase, ...(sourceSessionId ? { sourceSessionId } : {}) }
       );
       const missionId = meta.mission?.missionId;
