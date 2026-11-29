@@ -1,6 +1,6 @@
 # V Feature → Assignment from chat
 
-Status: approved for implementation · 2026-11-29
+Status: superseded on 2026-11-30 by [V Feature builders replace Mission mode](2026-11-30-vfeature-builders-replace-mission.md) · was approved 2026-11-29
 
 A direct request to work on an issue should start durable work without turning the current Session into the worker or moving the user to another chat. V Feature hands off the request; a Mission Lead coordinates configured Builders and brings decisions, evidence and the draft PR back to the original chat.
 
