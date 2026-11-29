@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # vformal — add an L3 check for one area
 
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vformal.md` and `overrides/vformal.md`).
+
 ## 1. Pick the property
 
 Name one property that must always hold, in a sentence a reviewer can check: "a session never

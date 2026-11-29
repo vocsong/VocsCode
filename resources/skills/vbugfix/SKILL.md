@@ -5,8 +5,8 @@ description: Use when something is broken, wrong, flaky, crashing, slow or regre
 
 # vbugfix — fix a bug
 
-Read `../vcore/SKILL.md` first and follow it. A trivial fix (typo, obvious one-liner) takes the
-light path there.
+Read `../vcore/SKILL.md` first and follow it. Every behaviour fix, even one line, keeps the red loop
+and the regression test; only non-behaviour changes (a typo in a message, docs) take the light path.
 
 ## 1. A red loop — the gate before any theory
 

@@ -44,9 +44,11 @@ When none fits, say so and work normally; note the gap in the run record so `vre
 
 ## Size and the light path
 
-- **trivial** — no behaviour change or a one-line obvious fix (typo, copy, comment, docs, config
-  value). Light path: the change, L0 plus any test that reads the file, a self-review against
-  `standards.md`, then `vmerge`. No independent verifier, no cross-family reviewers.
+- **trivial** — no behaviour change at all: typo, copy, comment, docs, formatting, a config value
+  nothing reads at runtime. Light path: commit, run L0 plus any test that reads the file, self-review
+  against `standards.md`, write a verdict with `"path":"light"` (see `../vverify/SKILL.md` §5), then
+  `vmerge`. No independent verifier, no cross-family reviewers. A one-line *behaviour* fix is not
+  trivial — it is `small` and keeps its regression test.
 - **small** — one PR, few open decisions: the playbook's normal path.
 - **large** — several PRs or decisions only the user can make.
 
@@ -87,17 +89,18 @@ stake if it's wrong, and whether it can be undone later.
 
 Everything the playbooks write lives in `<main checkout>/.vocs-code/playbooks/` (never committed):
 `runs.jsonl`, `evidence/<branch-key>.md`, `verdicts/<branch-key>.json`, `logs/`. The branch key is
-the branch name with `/` and `\` replaced by `--`. Before the first write, make sure
+the branch name with `/` and `\` replaced by `--`, then `-` and the first 8 hex characters of the
+branch name's hash (`git hash-object --stdin` on the name), so `team/x` and `team--x` never collide. Before the first write, make sure
 `$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude` lists
 `.vocs-code/playbooks/` (append it if missing).
 
 ## Run record
 
 Append one JSON line at the start (`"outcome":"started"`) and one at the end of every run, with
-the same `run` id:
+the same `run` id (readers pair them by `run`; a start with no end is an abandoned run):
 
 ```json
-{"run":"<id>","ts":"<ISO>","playbook":"vbugfix","trigger":"command|auto","size":"trivial|small|large","harness":"<name>","model":"<id>","gates":["<gate asked>"],"slices":1,"reviewRounds":1,"verdicts":["VERIFIED"],"escalations":[],"overridesUsed":[],"outcome":"started|merged|held|escalated|abandoned","pr":"<url or null>","note":"<one line, e.g. a gap>"}
+{"run":"<id>","ts":"<ISO>","playbook":"vbugfix","trigger":"command|auto","size":"trivial|small|large","harness":"<name>","model":"<id>","gates":["<question> → <answer>"],"slices":1,"reviewRounds":1,"verdicts":["VERIFIED"],"escalations":[],"overridesUsed":[],"outcome":"started|merged|held|escalated|abandoned","pr":"<url or null>","note":"<one line, e.g. a gap>"}
 ```
 
 ## Report

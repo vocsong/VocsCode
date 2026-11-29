@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # vspec — write the spec
 
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vspec.md` and `overrides/vspec.md`).
+
 Synthesise; do **not** interview. Everything comes from the settled decisions and the conversation.
 A gap that is a real decision goes under **Open** and back to `../vgrill/SKILL.md` before sign-off;
 don't invent an answer.

@@ -12,8 +12,9 @@ don't share its blind spots.
 | Gemini (Antigravity, Pi on Google) | Claude | Codex |
 | Other | Claude | Codex |
 
-Check what is installed (`claude`, `codex`, `pi`, `gemini` on PATH). **None available:** use a fresh
-subagent on your own harness (no shared context), record `"sameFamily": true` and say so.
+Check what is installed (`claude`, `codex`, `pi`, `gemini` on PATH). **No different-family CLI
+available:** use a fresh subagent or CLI run of your own family (no shared context), record
+`"sameFamily": true` and say so.
 
 ## Run it
 
@@ -27,11 +28,14 @@ codex exec -s read-only       -C <worktree> - < brief.md > review.out 2> review.
 # Claude — reviewer (plan mode: reads only) / verifier (may run commands, told not to edit)
 claude -p --permission-mode plan < brief.md > review.out 2> review.err
 claude -p --allowedTools "Bash Read Grep Glob" < brief.md > verify.out 2> verify.err
-# Pi on Gemini
-pi -p --provider google < brief.md > review.out 2> review.err
+# Pi on Gemini — reviewer (read-only tools) / verifier (default tools, told not to edit)
+pi -p --provider google --tools read,grep,find,ls < brief.md > review.out 2> review.err
+pi -p --provider google < brief.md > verify.out 2> verify.err
 ```
 
-PowerShell has no `<` redirection: use `Get-Content brief.md -Raw | codex exec -s read-only -C <worktree> -`.
+PowerShell has no `<` redirection; pipe the brief instead, e.g.
+`Get-Content brief.md -Raw | codex exec -s workspace-write -C <worktree> - > verify.out 2> verify.err`.
+If PowerShell blocks `codex.ps1` (execution policy), call `codex.cmd` (likewise `claude.cmd`, `pi.cmd`).
 
 **When a run fails before working**, read the `.err` log first:
 - *model not supported / not found* — the CLI's configured default isn't available to this account;
@@ -44,6 +48,19 @@ PowerShell has no `<` redirection: use `Get-Content brief.md -Raw | codex exec -
 or the target crashes, including suites the change doesn't touch). That layer is **INCONCLUSIVE**
 for the verifier, not a failure: the builder runs it outside the sandbox and the verdict records it
 as builder-only.
+
+## Builders (write access)
+
+For a builder started by CLI in its own worktree (`vfeature` large path):
+
+```bash
+codex exec -s workspace-write -C <worktree> - < builder-brief.md > build.out 2> build.err
+claude -p --permission-mode acceptEdits --allowedTools "Bash Read Edit Write Grep Glob" < builder-brief.md > build.out 2> build.err
+pi -p < builder-brief.md > build.out 2> build.err
+```
+
+The builder brief names the spec and slice, the files it owns and must not touch, the seams, the
+shared notes file, and "follow `../vverify/SKILL.md` §1–3 and stop; the lead runs §4–5".
 
 ## Verifier brief
 

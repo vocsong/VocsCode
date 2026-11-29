@@ -18,9 +18,15 @@ seam callers do.
 
 Deepening pays off where code keeps changing. Decide where to look before looking:
 - The owner named an area or pain point → start there.
-- Otherwise rank **hotspots = size × churn**:
-  `git log --since=6.months --name-only --format= -- <src dirs> | sort | uniq -c | sort -rn`
-  against file line counts. Widen only if there is no clear hotspot.
+- Otherwise rank **hotspots = size × churn** — commits per file in the last six months against line
+  counts. Widen only if there is no clear hotspot.
+
+  ```bash
+  git log --since=6.months --name-only --format= -- <src dirs> | sort | uniq -c | sort -rn | head -30
+  ```
+  ```powershell
+  git log --since=6.months --name-only --format= -- <src dirs> | Where-Object { $_ } | Group-Object | Sort-Object Count -Descending | Select-Object -First 30 Count, Name
+  ```
 
 Read what was already decided so you don't re-suggest it: the project's wiki or decision records
 (`standards.md` in the overlay says where — e.g. `knowledge_search`), ADRs, and any earlier

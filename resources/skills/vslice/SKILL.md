@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # vslice — split the work for parallel builders
 
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vslice.md` and `overrides/vslice.md`).
+
 ## A good slice
 
 - **Vertical** — cuts through every layer it needs and can be demonstrated on its own.

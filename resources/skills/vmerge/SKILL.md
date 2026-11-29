@@ -6,12 +6,15 @@ disable-model-invocation: true
 
 # vmerge — land it
 
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vmerge.md`).
+
 ## 1. Preconditions
 
 - The verdict file (`verdicts/<branch-key>.json`, see `../vverify/SKILL.md`) says **VERIFIED** and
   its patch-id still matches. **INCONCLUSIVE** → continue, but the PR is held (§4) with the gap
   named. **NOT VERIFIED** → back to the builder.
-- Review passed: no surviving blocker or major finding.
+- Review passed: no surviving blocker or major finding. A light-path verdict (`"path":"light"`)
+  needs only the builder's self-review against `standards.md`.
 - Rebased on the current base. A changed patch-id needs re-verify; a base that changed files this
   patch touches or calls needs L0 and the focused tests re-run on the rebased result.
 
@@ -24,8 +27,10 @@ format, merge method, the conditions that always **hold for a human**, and post-
 
 ## 3. Open the PR
 
-Commit with the repo's conventions and the user's own git identity (no co-author or "generated
-with" trailers unless the repo asks for them). Push, open the PR into the base. Keep the body under
+The work was committed before verification. Check the commits follow the repo's conventions and the
+user's own git identity (no co-author or "generated with" trailers unless the repo asks for them);
+tidying your own branch's commits changes no code, so the patch-id holds. Push, open the PR into the
+base. Keep the body under
 ~40 lines; link logs instead of pasting them:
 - what changed and why, in outcome terms, and whether it's a one-way or two-way door (how hard to
   undo);

@@ -28,4 +28,5 @@ A bug fix is only as good as the loop that shows it failing. Pick the cheapest l
 - It is red on the user's exact symptom.
 - It is deterministic (same result every run).
 - It is fast enough to run after every change.
-- It runs without a human.
+- It runs without a human — or, when a human step is truly unavoidable, a guided script makes every
+  run identical and the evidence says the loop is manual.
