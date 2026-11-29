@@ -405,6 +405,12 @@ export class MissionService implements MissionHooks, MissionToolHandler {
         builders: record.builders.map((b) => ({ id: b.id, index: b.index, title: b.title, state: b.interruptedFrom ?? b.state, ownWorktree: !!b.worktree, branch: b.worktree?.branch, landed: b.landed, accepted: b.accepted })),
         ...(record.pr?.url ? { prUrl: record.pr.url } : {})
       }),
+      // A crash can precede the first transcript entry, so resume from the saved request too.
+      ...(record.sourceSessionId && record.brief ? [
+        'Saved Assignment brief:', record.brief.text,
+        ...(record.brief.issueUrl ? [`Issue: ${record.brief.issueUrl}`] : []),
+        ...(record.brief.criteria?.length ? ['Acceptance criteria:', ...record.brief.criteria.map((c) => `- ${c}`)] : [])
+      ] : []),
       ...(leftovers.length ? ['Messages that arrived before the restart:', ...leftovers.map((e) => e.text)] : [])
     ].join('\n\n');
     if (!this.delivery.isIdle(leadId)) {

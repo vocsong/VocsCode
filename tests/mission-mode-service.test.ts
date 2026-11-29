@@ -749,7 +749,7 @@ describe('Issue→PR', () => {
 
   it.each([false, true])('recovers a chat handoff without a saved Assignment (Lead role write lost: %s)', async (loseLeadRole) => {
     const source = await manager.create({ config: config() });
-    const req = { idempotencyKey: 'key-chat-retry', config: config(), brief: 'Investigate the redirect', variant: 'investigate' as const };
+    const req = { idempotencyKey: 'key-chat-retry', config: config(), brief: 'Investigate the redirect', variant: 'investigate' as const, issueUrl: 'https://github.com/acme/app/issues/42', criteria: ['Identify the redirect owner'] };
     disk.failAssignment = true;
     const handoff = { sourceSessionId: source.id };
     await expect(service.createAssignment(req, handoff)).rejects.toThrow(/Assignment link was not saved/);
@@ -778,10 +778,17 @@ describe('Issue→PR', () => {
     await assignments.idle();
     expect(runtimes).toHaveLength(runtimesBeforeRetry);
     expect(manager.list().filter((s) => s.mission?.role === 'lead')).toHaveLength(1);
-    expect(assignments.list()).toEqual([expect.objectContaining({ source: { kind: 'request', sessionId: source.id }, status: 'interrupted' })]);
+    expect(assignments.list()).toEqual([expect.objectContaining({ source: { kind: 'request', sessionId: source.id, issueUrl: req.issueUrl }, status: 'interrupted' })]);
     const saved = new AssignmentService({ dir: path.join(userData, 'assignments'), log: vi.fn() });
     await saved.load();
-    expect(saved.forMission(created.missionId)).toEqual(expect.objectContaining({ source: { kind: 'request', sessionId: source.id } }));
+    expect(saved.forMission(created.missionId)).toEqual(expect.objectContaining({ source: { kind: 'request', sessionId: source.id, issueUrl: req.issueUrl } }));
+    if (loseLeadRole) {
+      await service.resume(created.leadId);
+      const text = runtimes.at(-1)!.adapter.send.mock.calls[0]?.[0].text;
+      expect(text).toContain('Investigate the redirect');
+      expect(text).toContain(req.issueUrl);
+      expect(text).toContain('Identify the redirect owner');
+    }
   });
 
   it('reviews before it verifies: changes go back to the Lead, a new commit is reviewed again, and approval leads to the checks and the PR', async () => {
