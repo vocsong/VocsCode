@@ -9,6 +9,7 @@ import type { ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AGENT_NAME } from '../../shared/agent';
 import type { ImageAttachment, ModelRef } from '../../shared/types';
 import { deferred, errorMessage, LineSplitter, withTimeout, type Deferred } from '../util/async';
 import { shutdownChild, spawnTool } from '../harness/spawn';
@@ -221,7 +222,8 @@ export class PiAgentRuntime implements VestaRuntime {
       VOCS_CODE_VESTA_PROMPT: promptFile
     };
     this.opts.log('info', `spawning pi for Vesta: ${this.opts.bin} in ${this.opts.cwd}`);
-    const child = withProcessOwner({ label: 'Vesta' }, () => (this.opts.spawn ?? spawnTool)(this.opts.bin, args, { cwd: this.opts.cwd, env }));
+    // The Processes panel names the process after the assistant as the user knows it.
+    const child = withProcessOwner({ label: AGENT_NAME }, () => (this.opts.spawn ?? spawnTool)(this.opts.bin, args, { cwd: this.opts.cwd, env }));
     this.child = child;
     const splitter = new LineSplitter((line) => this.handleLine(line));
     child.stdout?.on('data', (d: Buffer) => splitter.push(d));

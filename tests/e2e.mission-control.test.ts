@@ -185,6 +185,8 @@ describe.runIf(enabled)('electron e2e: Mission Control', () => {
     // New assignment: the host refuses a repository without a check policy, and nothing starts.
     const before = await win.locator('.sidebar .session-row').count();
     await win.getByTestId('mc-new').click();
+    // The issue picker reads issues through a session in the project, which this one has.
+    expect(await win.getByTestId('mc-load-issues').isEnabled()).toBe(true);
     await win.getByTestId('mc-brief').fill('Add a coupon field to the checkout');
     await win.getByTestId('mc-variant').selectOption('feature');
     await win.getByTestId('mc-create').click();

@@ -513,7 +513,7 @@ Rules:
   and any run of `-`, `_` or `.` (`src/shared/mcp-ids.ts`), so `vocs_memory`, `Vocs.Memory` or
   `GitNexus` name a built-in too. Two user servers in one scope may not fold together either, and a
   repo entry shadows a global one with the same folded name. Saving such a definition (the MCP
-  page, the repo tab, import, Vesta's tools) is refused with the reason; one already on disk stays
+  page, the repo tab, import, Vox Bot's tools) is refused with the reason; one already on disk stays
   listed as *not loaded* with the reason, is never selected for a session, and does not block an
   unrelated save.
 - It injects into every harness whose `mcp` support is `inject` or `client`, on by default. The

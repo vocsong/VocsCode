@@ -90,7 +90,7 @@ export function HarnessesSection({ settings, update }: { settings: AppSettings; 
       </SettingsGroup>
       <SettingsGroup title="Pi runtime" icon="puzzle">
         {bin('pi', 'pi path override')}
-        <Field label="Extra pi arguments" hint="Space separated, appended to every pi session launch (e.g. --no-skills). Vesta's own pi run is hermetic and ignores these.">
+        <Field label="Extra pi arguments" hint="Space separated, appended to every pi session launch (e.g. --no-skills). Vox Bot's own pi run is hermetic and ignores these.">
           <input value={settings.pi.extraArgs.join(' ')} onChange={(e) => update({ pi: { extraArgs: e.target.value.split(/\s+/).filter(Boolean) } })} />
         </Field>
       </SettingsGroup>

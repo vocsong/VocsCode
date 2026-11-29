@@ -58,16 +58,16 @@ describe('Vesta panel', () => {
     const { unmount } = setup([], {}, { enabled: true, collapsed: true });
     // Nothing floats over the workspace while minimized; the launcher is the way back in.
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByPlaceholderText('Ask Vesta…')).toBeNull();
+    expect(screen.queryByPlaceholderText('Ask Vox Bot…')).toBeNull();
     unmount();
     const launcher = render(<VestaLauncher />);
-    fireEvent.click(screen.getByLabelText('Open Vesta'));
+    fireEvent.click(screen.getByLabelText('Open Vox Bot'));
     expect(invoke).toHaveBeenCalledWith('settings:update', expect.objectContaining({ agent: expect.objectContaining({ collapsed: false }) }));
     launcher.unmount();
     setup([], {}, { enabled: false, collapsed: false });
     render(<VestaLauncher />);
-    expect(screen.queryByLabelText('Vesta')).toBeNull();
-    expect(screen.queryByLabelText('Open Vesta')).toBeNull();
+    expect(screen.queryByLabelText('Vox Bot')).toBeNull();
+    expect(screen.queryByLabelText('Open Vox Bot')).toBeNull();
   });
 
   it('offers minimize rather than close, since the control only collapses to the title bar', () => {
@@ -116,7 +116,7 @@ describe('Vesta panel', () => {
 
   it('sends the focused session as context so "this project" resolves', async () => {
     setup([]);
-    fireEvent.change(screen.getByPlaceholderText('Ask Vesta…'), { target: { value: 'which branches are stale?' } });
+    fireEvent.change(screen.getByPlaceholderText('Ask Vox Bot…'), { target: { value: 'which branches are stale?' } });
     fireEvent.click(screen.getByLabelText('Send'));
     await act(async () => undefined);
     expect(invoke).toHaveBeenCalledWith('agent:send', { text: 'which branches are stale?', context: { sessionId: 's1', view: 'mcp' } });
@@ -130,7 +130,7 @@ describe('Vesta panel', () => {
   it('accepts a pasted image, shows it in the composer, and sends it with the message', async () => {
     setup([]);
     const file = new File([new Uint8Array([137, 80, 78, 71])], 'pixel.png', { type: 'image/png' });
-    const composer = screen.getByPlaceholderText('Ask Vesta…');
+    const composer = screen.getByPlaceholderText('Ask Vox Bot…');
     await act(async () => {
       fireEvent.paste(composer, { clipboardData: { files: [file] } });
     });
@@ -149,7 +149,7 @@ describe('Vesta panel', () => {
   it('sends a pasted image on its own, and lets it be removed before sending', async () => {
     setup([]);
     const file = new File([new Uint8Array([137, 80, 78, 71])], 'pixel.png', { type: 'image/png' });
-    const composer = screen.getByPlaceholderText('Ask Vesta…');
+    const composer = screen.getByPlaceholderText('Ask Vox Bot…');
     await act(async () => {
       fireEvent.paste(composer, { clipboardData: { files: [file] } });
     });

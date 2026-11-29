@@ -1,10 +1,11 @@
 # Assignments and Mission Control
 
-Status: **Phase 1 in progress.** Built: the Assignment store and its audit log (every mission has a
+Status: **Phase 1 built and merged; the exit-gate run is next.** On `develop`: the Assignment store and its audit log (every mission has a
 Classic Assignment), app-run repository checks that gate finishing, and the Issue→PR preset's engine
 (independent Reviewer, checks on the reviewed commit, draft PR, CI watch, ready for review, merge
-SHA), and Mission Control (the screen and its New assignment form). Not yet: Vox Bot intake and the live
-exit-gate run.
+SHA), Mission Control (the screen, its New assignment form and issue picker), and Vox Bot intake (the
+renamed assistant reads the queue and proposes new Assignments for the owner to approve). Not yet: the
+live exit-gate run.
 
 This is the project's adaptation of the *Vox Bot + Mission Control* spec (28 November 2026): Vox Bot
 turns intent into durable work, Mission carries it out, Mission Control makes it inspectable, and
@@ -16,7 +17,7 @@ GitHub stays the source of truth for PR, CI and merge state.
 | --- | --- |
 | Work Item | **Assignment**. "Work Item" is Azure DevOps's term. |
 | Mission run | A **mission** (Mission mode's Lead and Builders) working on an Assignment: one of its runs. |
-| Vox Bot | The in-app bot, today called Vesta ([VESTA.md](VESTA.md)). The rename is display-only; internal `agent:*` ids and settings keys stay. |
+| Vox Bot | The in-app bot, formerly called Vesta ([VESTA.md](VESTA.md)). The rename is display-only; internal `agent:*` ids, `Vesta` code symbols and settings keys stay. |
 | Your Dot / Bot C | **Voxy**, the owner's Dot (OpenAI dots in ChatGPT): an external client that will reach Vox Bot through MCP later. Not the same thing as Vox Bot. |
 
 ## Decisions of record (owner, 2026-11-28)
@@ -50,12 +51,12 @@ polling or webhooks); audit metadata is kept 180 days.
 
 | Step | What | Lands |
 | --- | --- | --- |
-| 1 | Assignment store, audit log, a Classic Assignment for every mission, owner-only `assignments:list/get` | **Built** |
-| 2 | Check policy file, app-run checks on the candidate commit, verification records, finishing gated on required checks | **Built**; held for review (new execution path, scrubbed environment) |
-| 3a | Issue→PR preset: `assignments:create`, the Reviewer, review rounds, checks on the reviewed commit, draft PR, investigation variant | **Built**; held for review (new Mission role and its permissions) |
-| 3b | CI reading on the PR head, marking the draft ready, the merge SHA | **Built**; held for review |
-| 4 | Mission Control: sidebar entry with the needs-you count (a rail mark in Zen), the queue, the inspector (pipeline, next step, review, checks, PR, timeline), the New assignment form | **Built**; held for the owner's look at the screenshots |
-| 5 | Vox Bot rename and intake (submit, list, status), issue picker | Held for review (assistant allowlist) |
+| 1 | Assignment store, audit log, a Classic Assignment for every mission, owner-only `assignments:list/get` | **Merged** (PR 708) |
+| 2 | Check policy file, app-run checks on the candidate commit, verification records, finishing gated on required checks | **Merged** (PR 709, owner-reviewed) |
+| 3a | Issue→PR preset: `assignments:create`, the Reviewer, review rounds, checks on the reviewed commit, draft PR, investigation variant | **Merged** (PR 710, owner-reviewed) |
+| 3b | CI reading on the PR head, marking the draft ready, the merge SHA | **Merged** (PR 711) |
+| 4 | Mission Control: sidebar entry with the needs-you count (a rail mark in Zen), the queue, the inspector (pipeline, next step, review, checks, PR, timeline), the New assignment form | **Merged** (PR 712, visuals approved by the owner) |
+| 5 | Vox Bot rename and intake (`list_assignments`, `get_assignment`, `create_assignment` through the approval gate), the issue picker in New assignment | **Merged** (PR 714, owner-reviewed) |
 | 6 | Exit gate: issue → checks → draft PR → owner merge on a throwaway repo, restart without duplicates | Live run, by agreement |
 
 Later phases (signed GitHub webhooks, Voxy MCP intake, opt-in auto-merge, cloud control state) are
