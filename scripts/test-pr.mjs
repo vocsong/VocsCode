@@ -1,23 +1,91 @@
 #!/usr/bin/env node
-/** Run the reviewed fast PR suite and require each listed file to execute without skips. */
-import { readFileSync } from 'node:fs';
+/**
+ * The hosted develop PR gate. Runs the reviewed allowlist (two workers, every file must pass with no
+ * skips) plus every other offline test file the diff reaches through the import graph (serially,
+ * like the full suite; skips allowed there, since a platform-gated case skips on Linux). A toolchain
+ * change, an affected set over the cap, or a base that does not resolve runs the full offline suite.
+ *
+ * VOCS_CODE_TEST_BASE (default origin/develop) is the base; VOCS_CODE_PR_AFFECTED_CAP the cap.
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { affectedExtras, changedFiles, fullRunReason, resolveBase } from './test-changed-scope.mjs';
 import { resolveVitestBin } from './vitest-bin.mjs';
 
+const DEFAULT_AFFECTED_CAP = 120;
+const LIVE = 'tests/smoke.remote-live.test.ts';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const files = JSON.parse(readFileSync(path.join(root, 'scripts/pr-test-files.json'), 'utf8'));
+const allowlist = JSON.parse(readFileSync(path.join(root, 'scripts/pr-test-files.json'), 'utf8'));
 const report = process.env.VOCS_CODE_TEST_REPORT ?? path.join(os.tmpdir(), `vocs-pr-tests-${process.pid}.json`);
+const baseRef = process.env.VOCS_CODE_TEST_BASE || 'origin/develop';
+const cap = Number(process.env.VOCS_CODE_PR_AFFECTED_CAP || DEFAULT_AFFECTED_CAP);
 const vitest = resolveVitestBin(import.meta.url);
-// Parallelize only the reviewed PR suite. The broader offline/E2E runs stay serial.
-const run = spawnSync(process.execPath, [
-  vitest, 'run', '--fileParallelism', '--maxWorkers=2', ...files,
-  '--reporter=default', '--reporter=json', `--outputFile=${report}`,
-], { cwd: root, stdio: 'inherit' });
-if (run.error) throw run.error;
-if (run.status !== 0) process.exit(run.status ?? 1);
-const checked = spawnSync(process.execPath, [path.join(root, 'scripts', 'test-report-check.mjs'), report, ...files], { cwd: root, stdio: 'inherit' });
-if (checked.error) throw checked.error;
-process.exit(checked.status ?? 1);
+
+/** @param {string[]} args @param {import('node:child_process').StdioOptions} [stdio] */
+function node(args, stdio = 'inherit') {
+  const run = spawnSync(process.execPath, args, { cwd: root, stdio });
+  if (run.error) throw run.error;
+  return run.status ?? 1;
+}
+
+const reporters = (file) => ['--reporter=default', '--reporter=json', `--outputFile=${file}`];
+const check = (file, files, ...flags) => node([path.join(root, 'scripts', 'test-report-check.mjs'), ...flags, file, ...files]);
+
+/** @returns {{ full: string } | { extras: string[], changed: number }} */
+function scope() {
+  const base = resolveBase(root, baseRef);
+  if (!base) return { full: `${baseRef} does not resolve to a commit` };
+  const changed = changedFiles(root, base);
+  const reason = fullRunReason(changed);
+  if (reason) return { full: `${reason} changed` };
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vocs-pr-affected-'));
+  try {
+    const list = path.join(dir, 'list.json');
+    const status = node([vitest, 'list', '--filesOnly', '--changed', base, '--passWithNoTests', '--exclude', LIVE, `--json=${list}`], ['ignore', 'ignore', 'inherit']);
+    if (status !== 0) return { full: 'listing the affected test files failed' };
+    const affected = JSON.parse(readFileSync(list, 'utf8')).map((entry) => path.relative(root, entry.file).replace(/\\/g, '/'));
+    const extras = affectedExtras(affected, allowlist);
+    if (extras.length > cap) return { full: `${extras.length} affected test files exceed the cap of ${cap}` };
+    return { extras, changed: changed.length };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const selected = scope();
+if ('full' in selected) {
+  console.log(`${selected.full}: running the full offline suite.`);
+  const status = node([vitest, 'run', '--exclude', LIVE, ...reporters(report)]);
+  if (status !== 0) process.exit(status);
+  // The allowlist keeps its no-skip evidence inside the full run.
+  process.exit(check(report, allowlist));
+}
+
+const { extras } = selected;
+console.log(`${selected.changed} file(s) changed against ${baseRef}: the ${allowlist.length}-file allowlist plus ${extras.length} affected file(s).`);
+if (extras.length) console.log(extras.map((file) => `  + ${file}`).join('\n'));
+
+// Parallelize only the reviewed allowlist. Affected files run serially, as in the full suite.
+let status = node([vitest, 'run', '--fileParallelism', '--maxWorkers=2', ...allowlist, ...reporters(report)]);
+if (status === 0) status = check(report, allowlist);
+
+if (extras.length) {
+  const extraReport = report.replace(/(\.json)?$/, '.affected.json');
+  let extraStatus = node([vitest, 'run', ...extras, ...reporters(extraReport)]);
+  if (extraStatus === 0) extraStatus = check(extraReport, extras, '--allow-skips');
+  // One report for the timing summary: fold the affected files into the allowlist's.
+  try {
+    const main = JSON.parse(readFileSync(report, 'utf8'));
+    const more = JSON.parse(readFileSync(extraReport, 'utf8'));
+    main.testResults = [...(main.testResults ?? []), ...(more.testResults ?? [])];
+    writeFileSync(report, JSON.stringify(main));
+  } catch {
+    // A missing report already failed its check above.
+  }
+  if (status === 0) status = extraStatus;
+}
+process.exit(status);

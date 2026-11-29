@@ -78,6 +78,13 @@ describe('e2e guard', () => {
     expect(result.problems).toContain(`skipped: ${path.resolve(root, second)} > test 0`);
   });
 
+  it('with allowSkips accepts skipped cases but still rejects failures and uncollected files', () => {
+    const skippedOnly = report({ name: first, statuses: ['skipped', 'skipped'] }, { name: second, statuses: ['passed', 'pending'] });
+    expect(validateE2eReport(skippedOnly, [first, second], 0, root, { allowSkips: true })).toEqual({ passed: 1, failed: 0, skipped: 3, problems: [] });
+    const failed = validateE2eReport(report({ name: first, statuses: ['skipped', 'failed'] }), [first, second], 0, root, { allowSkips: true });
+    expect(failed.problems).toEqual(['1 test(s) failed', `no tests collected: ${second}`]);
+  });
+
   it('rejects a nonzero child exit even if the report claims every assertion passed', () => {
     const result = validateE2eReport(report({ name: first, statuses: ['passed'] }), [first], 2, root);
     expect(result.problems).toContain('vitest exited with status 2');
