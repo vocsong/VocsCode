@@ -25,13 +25,14 @@ import type { ApprovalDecision, SessionMeta, TranscriptItem, UserInput } from '.
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 // Pass-through, except that the test can make the mission record's write fail.
-const disk = vi.hoisted(() => ({ failMission: false }));
+const disk = vi.hoisted(() => ({ failMission: false, failAssignment: false }));
 vi.mock('../src/main/util/fs', async (original) => {
   const real = await original<typeof import('../src/main/util/fs')>();
   return {
     ...real,
     writeJson: vi.fn((file: string, data: unknown, opts?: { mode?: number }) =>
-      disk.failMission && path.basename(file) === 'mission.json' ? Promise.reject(new Error('disk full')) : real.writeJson(file, data, opts))
+      ((disk.failMission && path.basename(file) === 'mission.json') || (disk.failAssignment && /^a_[a-z0-9]+\.json$/.test(path.basename(file))))
+        ? Promise.reject(new Error('disk full')) : real.writeJson(file, data, opts))
   };
 });
 
@@ -133,6 +134,7 @@ beforeEach(async () => {
   runtimes = [];
   gateway = { attach: vi.fn<MissionGatewayPort['attach']>(() => null), revoke: vi.fn<MissionGatewayPort['revoke']>() };
   disk.failMission = false;
+  disk.failAssignment = false;
   ciPort = { read: vi.fn<CiPort['read']>(async () => ({ ok: false, error: 'offline' })), markReady: vi.fn<CiPort['markReady']>(async () => ({ ok: true })) };
   ({ mgr: manager, svc: service } = boot(store));
   vi.mocked(createAdapter).mockReset().mockImplementation((_id, ctx) => {
@@ -743,6 +745,50 @@ describe('Issue→PR', () => {
     await service.recover();
     await expect(service.createAssignment(req)).resolves.toEqual(a);
     expect(manager.list().filter((s) => s.mission?.role === 'lead')).toHaveLength(1);
+  });
+
+  it.each([false, true])('recovers a chat handoff without a saved Assignment (Lead role write lost: %s)', async (loseLeadRole) => {
+    const source = await manager.create({ config: config() });
+    const req = { idempotencyKey: 'key-chat-retry', config: config(), brief: 'Investigate the redirect', variant: 'investigate' as const, issueUrl: 'https://github.com/acme/app/issues/42', criteria: ['Identify the redirect owner'] };
+    disk.failAssignment = true;
+    const handoff = { sourceSessionId: source.id };
+    await expect(service.createAssignment(req, handoff)).rejects.toThrow(/Assignment link was not saved/);
+    const lead = manager.list().find((s) => s.mission?.role === 'lead')!;
+    const created = { leadId: lead.id, missionId: lead.mission!.missionId };
+    await vi.waitFor(() => expect(sent(created.leadId)).toHaveLength(1));
+    await expect(manager.delete(lead.id)).rejects.toThrow(/Assignment link was not saved/);
+    await assignments.idle();
+    expect(assignments.list()).toEqual([]);
+    expect(manager.get(source.id)?.mission).toBeUndefined();
+
+    service.dispose();
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+    if (loseLeadRole) await store.upsert({ ...lead, mission: undefined });
+    const reloaded = new SessionStore(userData);
+    await reloaded.load();
+    ({ mgr: manager, svc: service } = boot(reloaded));
+    await assignments.load();
+    await service.recover();
+    await assignments.idle();
+    expect(assignments.list()).toEqual([]);
+    disk.failAssignment = false;
+    const runtimesBeforeRetry = runtimes.length;
+    await expect(Promise.all([service.createAssignment(req, handoff), service.createAssignment(req, handoff)])).resolves.toEqual([created, created]);
+    await assignments.idle();
+    expect(runtimes).toHaveLength(runtimesBeforeRetry);
+    expect(manager.list().filter((s) => s.mission?.role === 'lead')).toHaveLength(1);
+    expect(assignments.list()).toEqual([expect.objectContaining({ source: { kind: 'request', sessionId: source.id, issueUrl: req.issueUrl }, status: 'interrupted' })]);
+    const saved = new AssignmentService({ dir: path.join(userData, 'assignments'), log: vi.fn() });
+    await saved.load();
+    expect(saved.forMission(created.missionId)).toEqual(expect.objectContaining({ source: { kind: 'request', sessionId: source.id, issueUrl: req.issueUrl } }));
+    if (loseLeadRole) {
+      await service.resume(created.leadId);
+      const text = runtimes.at(-1)!.adapter.send.mock.calls[0]?.[0].text;
+      expect(text).toContain('Investigate the redirect');
+      expect(text).toContain(req.issueUrl);
+      expect(text).toContain('Identify the redirect owner');
+    }
   });
 
   it('reviews before it verifies: changes go back to the Lead, a new commit is reviewed again, and approval leads to the checks and the PR', async () => {
