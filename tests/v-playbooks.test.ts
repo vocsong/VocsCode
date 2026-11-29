@@ -114,6 +114,20 @@ describe('bundled v* playbook skills', () => {
     expect(rule).toContain('The lead still does not edit the feature code');
   });
 
+  it('wires the bundled builder lifecycle into dispatch, monitoring, and cleanup', () => {
+    const feature = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    const merge = readFileSync(path.join(skillsDir, 'vmerge', 'SKILL.md'), 'utf8').split('## 6. After merge')[1];
+    expect(existsSync(path.join(skillsDir, 'vcore', 'scripts', 'builders.mjs'))).toBe(true);
+    for (const action of ['start', 'status', 'watch', 'cleanup', 'sweep']) {
+      expect(feature).toContain(`node <skills>/vcore/scripts/builders.mjs ${action}`);
+    }
+    expect(feature).toContain('At the start of every turn');
+    expect(feature).toContain('watch --state <state> --run <run>` in the background');
+    expect(feature).toContain('whatever the outcome');
+    expect(feature).toContain('VOCS_BUILDER_STATUS');
+    expect(merge).toContain('builders.mjs cleanup --state <state> --run <run> --slice <slice>');
+  });
+
   it('points all phases at the same glossary as the repo standards', () => {
     const core = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8');
     const vocabulary = core.match(/^## Shared vocabulary\r?\n([\s\S]*?)(?=^## )/m)?.[1];
