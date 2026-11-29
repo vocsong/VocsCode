@@ -6,6 +6,8 @@ agreements stay there.
 ## Language and formatting
 
 - TypeScript strict, ESM, 2-space indent, single quotes, semicolons, trailing commas.
+- Text files are UTF-8 with LF endings and a final newline on every platform: `.gitattributes`
+  (`* text=auto eol=lf`) overrides `core.autocrlf`, and `.editorconfig` carries the editor settings.
 - `@shared/*` (main) and `@renderer/*` (renderer) aliases are configured in `electron.vite.config.ts`
   and the tsconfigs.
 - Comments and file headers are short and explanatory; match the existing terse style rather than
