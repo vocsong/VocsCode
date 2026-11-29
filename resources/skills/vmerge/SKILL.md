@@ -30,7 +30,9 @@ stop; never merge on bundled defaults.
 
 The work was committed before verification. Check the commits follow the repo's conventions and the
 user's own git identity (no co-author or "generated with" trailers unless the repo asks for them);
-tidying your own branch's commits changes no code, so the patch-id holds. Push, open the PR into the
+tidying your own branch's commits changes no code, so the patch-id holds. Pick the Conventional
+Commit type by the effect users see: a change only to tests is `test:`, tooling `chore:`/`ci:` —
+release tooling turns `fix:` and `feat:` into changelog entries and version bumps. Push, open the PR into the
 base. Keep the body under
 ~40 lines; link logs instead of pasting them:
 - what changed and why, in outcome terms, and whether it's a one-way or two-way door (how hard to

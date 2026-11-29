@@ -44,6 +44,15 @@ probe beats scattered logs. Tag any logging `[DEBUG-<4 random chars>]` so cleanu
   regression).
 - If there is no correct place to fix it, that is the finding — say so (and consider `varchitect`).
 
+## When the product is right and the test is wrong
+
+Sometimes the evidence shows the product behaves as specified and the failing test assumed the wrong
+environment (window size, timing, platform paths, locale). Then the fix is the test, and the proof
+changes shape — on the base, the new test would simply pass:
+- show the **old** assertion failing under the real condition (e.g. the CI window size), and
+- show the **new** assertion failing when the behaviour is deliberately broken, then revert the break.
+Commit it as `test:` (no user-visible change), and say plainly in the PR why the product was right.
+
 ## 4. Root cause, then fix
 
 - Write the regression test first and watch it fail for the right reason (`../vverify/SKILL.md` L1).

@@ -92,7 +92,9 @@ Everything the playbooks write lives in `<main checkout>/.vocs-code/playbooks/` 
 the branch name percent-encoded: `%` → `%25`, `/` → `%2F`, `\` → `%5C` (in that order), so
 `team/x` becomes `team%2Fx`. It is the same on every shell and two branches never share a key. Before the first write, make sure
 `$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude` lists
-`.vocs-code/playbooks/` (append it if missing).
+`.vocs-code/playbooks/` (append it if missing). If the main checkout isn't writable from here (a
+sandboxed or worktree-isolated worker), write them under this checkout's `.vocs-code/playbooks/`
+instead and list their paths in your report; the lead moves them into the main checkout.
 
 ## Run record
 
