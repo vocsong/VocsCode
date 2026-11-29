@@ -452,9 +452,9 @@ harness event, transcript, approval and usage row is the normal one; Mission mod
   role. The gateway re-reads the session's identity on every call and lists and accepts only that
   role's tools; tokens end with the session's runtime, the mission or the app. Claude relays it in
   process, Pi on its ephemeral channel, Codex inline, native and ACP over stdio.
-- **Roles per harness** (`missionSupport`): Claude, Codex app-server, Pi and native can lead and
-  build; ACP agents can build; Codex exec, Cursor and Antigravity cannot take part (no MCP calls, no
-  injected MCP or approvals, and direct user prompts only, respectively).
+- **Roles per harness** (`missionSupport`): Claude, Codex app-server, Pi and native can lead, build
+  and review; ACP agents can build; Codex exec, Cursor and Antigravity cannot take part (no MCP calls,
+  no injected MCP or approvals, and direct user prompts only, respectively).
 - **Rules over instructions.** The role prompt (built in, plus `lead.md`/`builder.md`, then a fixed
   recap) is appended after every other layer, so Mission rules win over project instructions. Mission
   sessions lose their harness's own subagent delegation and cannot run a goal loop.
@@ -481,6 +481,10 @@ harness event, transcript, approval and usage row is the normal one; Mission mod
   policy only, never from a model; they run with a scrubbed environment, and the run is discarded if
   the commit or a tracked file changes under it. This is the one place the app executes commands on a
   Lead's request, which is why the Lead in Plan may trigger it.
+- **Reviewer (Issue→PR).** A third role, `reviewer`: started by the app, locked to Plan in
+  `SessionManager` like the Lead, reached through the same gateway with its own two tools. Its inbox
+  is keyed `reviewer` (Builder ids are `b<n>`), and its verdict is the only thing that moves an Issue→PR
+  candidate on to the checks; approval is bound to the reviewed commit.
 
 ## Security notes
 

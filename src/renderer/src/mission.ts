@@ -122,6 +122,7 @@ export function missionToolSummary(tool: MissionTool, input: unknown): string | 
     case 'report_done': return toolArg(input, 'summary');
     case 'report_blocked': return toolArg(input, 'reason');
     case 'finish_mission': return toolArg(input, 'task');
+    case 'submit_review': return toolArg(input, 'summary');
     default: return undefined;
   }
 }
@@ -132,7 +133,7 @@ export function missionToolSummary(tool: MissionTool, input: unknown): string | 
  */
 const HANDOFF_TOOLS: ReadonlySet<MissionTool> = new Set<MissionTool>([
   'start_builder', 'message_builder', 'answer_request', 'record_check', 'run_checks', 'accept_builder', 'stop_builder', 'finish_mission',
-  'ask_lead', 'report_done', 'report_blocked', 'land_on_lead'
+  'ask_lead', 'report_done', 'report_blocked', 'land_on_lead', 'submit_review'
 ]);
 
 export function isHandoffTool(tool: MissionTool | undefined): boolean {
@@ -175,6 +176,11 @@ export function missionToolLabel(tool: MissionTool, input: unknown, builder: str
     case 'report_done': return 'Reported done to the Lead';
     case 'report_blocked': return 'Reported blocked to the Lead';
     case 'land_on_lead': return 'Landed on the Lead branch';
+    case 'review_diff': return 'Read the change under review';
+    case 'submit_review': {
+      const verdict = toolArg(input, 'verdict');
+      return verdict === 'approve' ? 'Approved the change' : verdict === 'changes' ? 'Asked for changes' : 'Submitted a review';
+    }
   }
 }
 

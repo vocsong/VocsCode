@@ -64,4 +64,6 @@ export interface MissionAssignmentPort {
   ): void;
   /** The Lead session was deleted, and the mission record with it. */
   missionRemoved(record: Readonly<import('./record').MissionRecord>): void;
+  /** The Assignment an `assignments:create` idempotency key already created, across restarts. */
+  forKey?(key: string): { leadId: string; missionId: string } | undefined;
 }

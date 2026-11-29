@@ -84,7 +84,9 @@ const validArgs: Record<MissionTool, Record<string, unknown>> = {
   ask_lead: { question: 'Keep the old API?' },
   report_done: { summary: 'Parser done.', verification: ['npm test: pass'] },
   report_blocked: { reason: 'The fixture is missing.' },
-  land_on_lead: {}
+  land_on_lead: {},
+  review_diff: { stat: true },
+  submit_review: { verdict: 'changes', summary: 'The limiter ignores bursts.', findings: [{ severity: 'blocking', issue: 'No test for bursts.', file: 'src/limit.ts' }] }
 };
 
 describe('Mission tool schemas', () => {

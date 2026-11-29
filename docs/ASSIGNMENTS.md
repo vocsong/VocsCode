@@ -1,8 +1,10 @@
 # Assignments and Mission Control
 
 Status: **Phase 1 in progress.** Built: the Assignment store and its audit log (every mission has a
-Classic Assignment), and app-run repository checks that gate finishing. Not yet: Mission Control (the
-screen), the Issue→PR preset, the Reviewer, and Vox Bot intake.
+Classic Assignment), app-run repository checks that gate finishing, and the Issue→PR preset's engine
+(independent Reviewer, checks on the reviewed commit, draft PR). Not yet: reading CI and marking the
+PR ready, Mission Control (the screen, and with it a way to start an Issue→PR Assignment from the
+app), and Vox Bot intake.
 
 This is the project's adaptation of the *Vox Bot + Mission Control* spec (28 November 2026): Vox Bot
 turns intent into durable work, Mission carries it out, Mission Control makes it inspectable, and
@@ -50,7 +52,8 @@ polling or webhooks); audit metadata is kept 180 days.
 | --- | --- | --- |
 | 1 | Assignment store, audit log, a Classic Assignment for every mission, owner-only `assignments:list/get` | **Built** |
 | 2 | Check policy file, app-run checks on the candidate commit, verification records, finishing gated on required checks | **Built**; held for review (new execution path, scrubbed environment) |
-| 3 | Issue→PR preset: Reviewer, draft→ready, CI reading, restart reconciliation by branch | Held for review (permission gating) |
+| 3a | Issue→PR preset: `assignments:create`, the Reviewer, review rounds, checks on the reviewed commit, draft PR, investigation variant | **Built**; held for review (new Mission role and its permissions) |
+| 3b | CI reading on the PR head, marking the draft ready, the merge SHA | Held for review |
 | 4 | Mission Control: queue, inspector, decision panel, setup | Held for before/after screenshots |
 | 5 | Vox Bot rename and intake (submit, list, status), issue picker | Held for review (assistant allowlist) |
 | 6 | Exit gate: issue → checks → draft PR → owner merge on a throwaway repo, restart without duplicates | Live run, by agreement |
@@ -141,5 +144,38 @@ invalid policy cannot finish until the base branch fixes it.
   same commit and policy, and publishes only on `pass`; otherwise the Lead gets each result and the end
   of each failing log. The PR's Verification section lists the app-run results first, apart from what
   the Lead reports. Stopping or ending a mission stops a run in progress.
+
+## Issue→PR preset
+
+`assignments:create` (desktop owner only; the New assignment form in Mission Control will call it)
+starts an Issue→PR Assignment: the request, optional acceptance criteria and issue link, a variant,
+the Lead's harness settings, and an idempotency key. The same key always answers with the first
+Assignment and mission, including concurrent retries and after a restart. The repository must have a
+check policy with at least one required check (an investigation, which never publishes, need not).
+
+- **Variants** set the Lead's plan and the Reviewer's bar: *feature* (acceptance flows tested), *bug*
+  (a test reproduces it and fails without the fix), *ui* (verified in the running app with real
+  assertions; a screenshot alone is not proof), *investigate* (no code changes; it ends with findings,
+  no PR, and finishing is refused while the mission branch has commits).
+- **The Reviewer** is a third Mission role. The app starts it on the first `finish_mission`, on the
+  Lead's harness and model, in **Plan** (locked there, like the Lead), in the Lead's worktree, nested
+  under the Lead in the sidebar. Its tools are `review_diff` (everything the mission changed, from its
+  start commit to the candidate) and `submit_review` (a verdict, a summary, findings marked blocking or
+  suggestion). `approve` is refused while a finding blocks, `changes` without one. It gets the request
+  and criteria with each review request, and its earlier findings when the work comes back. The
+  user's instruction add-ons do not apply to it.
+- **The loop.** `finish_mission` asks for a review of the current commit and keeps the report.
+  `changes` sends the findings to the Lead; it reworks and finishes again, which asks for a new review
+  of the new commit. After three rounds asking for changes the mission waits on the user, and finishing
+  is refused until they reply. A Reviewer that ends without a verdict is reminded once; a second time,
+  or an error or the user deleting it, abandons the request (no round counted).
+- **Approval is bound to a commit.** On `approve` the app runs the required checks on exactly that
+  commit and opens a **draft** PR only if they pass; a commit added after the approval needs a new
+  review. Checks that fail return the mission to work, with the results to the Lead.
+- **Stages** (`MissionRecord.stage`, shown on the Assignment): working → reviewing → verifying →
+  publishing → published. A restart turns a review, check run or publish that was cut short back into
+  `working`; nothing restarts by itself, and the next finish asks again (publishing finds an existing PR
+  by its branch). The audit log gets `review.requested` and `review.returned` (commit and verdict only,
+  never the findings' text).
 
 Tests: see [TESTING.md](TESTING.md) (Assignments row).
