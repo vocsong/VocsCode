@@ -70,6 +70,7 @@ import {
   who,
   type DeliveryTarget
 } from './format';
+import { ciVerdict, githubCi, type CiPort, type PrCiStatus } from './ci';
 import { cleanMissionBuilders, inspectBuilderGitView, landBuilderOnLead, publishMission, type MissionGitActionsDeps } from './git-actions';
 import { builderDiff, builderLog, createBuilderWorktree, currentHead, isLanded, MISSION_BRANCH_PREFIX, statusPorcelain } from './git-ops';
 import type { MissionHooks } from './hooks';
@@ -83,6 +84,18 @@ import { POLICY_PATH, readCheckPolicy, type PolicyRead } from '../assignments/po
 import { cleanBuilderWorktree, cleanLeadWorktree, orphanMissionWorktrees } from './sweep';
 
 export type { BuilderRecord, InboxEntry, MissionRecord };
+
+/** Issue→PR CI watch: how often it reads, how long a PR with no checks at all is waited for, when it gives up. */
+const CI_POLL_MS = 60_000;
+const CI_NO_CHECKS_GRACE_MS = 5 * 60_000;
+const CI_TIMEOUT_MS = 3 * 60 * 60_000;
+/** Consecutive unreadable answers before the Lead is told (the watch keeps trying). */
+const CI_ERROR_LIMIT = 5;
+
+function formatWait(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  return minutes < 120 ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`;
+}
 
 /** What the service needs of the session manager. */
 export type MissionSessions = Pick<
@@ -104,6 +117,10 @@ export interface MissionServiceDeps {
   assignments?: MissionAssignmentPort;
   /** `<userData>/assignments/evidence`: where app-run check logs and records go. Without it the app runs no checks. */
   evidenceDir?: string;
+  /** Issue→PR's GitHub CI reader (default: `gh`). */
+  ci?: CiPort;
+  /** Test seams for the CI watch: poll interval (60 s), grace for a PR with no checks (5 min), give-up (3 h). */
+  ciTiming?: { pollMs?: number; noChecksGraceMs?: number; timeoutMs?: number };
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Test seam: the debounce before a host message goes out (default 1.5 s). */
   deliveryDelayMs?: number;
@@ -141,6 +158,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   private readonly finishing = new Set<string>();
   /** Missions whose repository checks are running, with the way to stop them. */
   private readonly checking = new Map<string, AbortController>();
+  /** Issue→PR missions whose draft PR's CI is being watched. */
+  private readonly ciTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** `assignments:create` idempotency: requests still starting, and what each key created this run. */
   private readonly creating = new Map<string, Promise<AssignmentCreated>>();
   private readonly createdByKey = new Map<string, AssignmentCreated>();
@@ -163,6 +182,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     this.unsubscribe();
     this.delivery.dispose();
     for (const controller of this.checking.values()) controller.abort();
+    for (const timer of this.ciTimers.values()) clearTimeout(timer);
+    this.ciTimers.clear();
   }
 
   private gitActionDeps(): MissionGitActionsDeps {
@@ -426,6 +447,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     }
     this.records.set(next.id, next);
     this.sync(undefined, next);
+    // A draft PR's CI wait outlives the app: pick it up where it was.
+    if (next.stage === 'ci' && next.pr && next.ci && !next.ci.timedOut && !OVER.has(next.state)) this.watchCi(next.id);
   }
 
   /**
@@ -902,7 +925,104 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     await this.setStage(missionId, 'publishing');
     // A successful publish marks the stage itself, in the same write as the state.
     await publishMission(this.gitActionDeps(), missionId, args, checks, opts.draft === true);
-    if (this.records.get(missionId)?.stage === 'publishing') await this.setStage(missionId, 'working');
+    const stage = this.records.get(missionId)?.stage;
+    if (stage === 'publishing') await this.setStage(missionId, 'working');
+    else if (stage === 'ci') this.watchCi(missionId);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Issue→PR: watching the draft PR's CI, then marking it ready
+
+  private watchCi(missionId: string, delayMs = this.deps.ciTiming?.pollMs ?? CI_POLL_MS): void {
+    this.stopCi(missionId);
+    if (this.disposed) return;
+    const timer = setTimeout(() => void this.pollCi(missionId).catch((e) => this.deps.log('warn', `mission ${missionId}: CI watch failed: ${errorMessage(e)}`)), delayMs);
+    timer.unref?.();
+    this.ciTimers.set(missionId, timer);
+  }
+
+  private stopCi(missionId: string): void {
+    const timer = this.ciTimers.get(missionId);
+    if (timer) clearTimeout(timer);
+    this.ciTimers.delete(missionId);
+  }
+
+  /** One reading of the PR's CI: keep waiting, mark the draft ready, or hand the failure back to the Lead. */
+  private async pollCi(missionId: string): Promise<void> {
+    this.ciTimers.delete(missionId);
+    const record = this.records.get(missionId);
+    if (this.disposed || !record || record.stage !== 'ci' || !record.pr || !record.ci || record.ci.timedOut || OVER.has(record.state)) return;
+    const port = this.deps.ci ?? githubCi;
+    const url = record.pr.url;
+    const status = await port.read(record.leadWorktree, url).catch((e: unknown): PrCiStatus => ({ ok: false, error: errorMessage(e) }));
+    const current = this.records.get(missionId);
+    // The mission moved on (a new finish, a stop) while GitHub answered.
+    if (this.disposed || !current || current.stage !== 'ci' || !current.ci || current.ci.sha !== record.ci.sha) return;
+    if (!status.ok) {
+      const errors = (current.ci.errors ?? 0) + 1;
+      await this.mutate(missionId, (d) => {
+        if (d.ci) d.ci.errors = errors;
+      }).catch(() => undefined);
+      if (errors === CI_ERROR_LIMIT) await this.tellLead(missionId, `The app cannot read the CI of ${url} (${status.error}); it keeps trying. Tell the user if this persists.`);
+      return this.watchCi(missionId);
+    }
+    const waited = Date.now() - current.ci.since;
+    const verdict = ciVerdict(status, current.ci.sha, waited, this.deps.ciTiming?.noChecksGraceMs ?? CI_NO_CHECKS_GRACE_MS);
+    const sha = current.ci.sha.slice(0, 9);
+    switch (verdict.kind) {
+      case 'closed':
+        // Merged or closed: the PR poll ends the mission.
+        return;
+      case 'pending': {
+        if (waited >= (this.deps.ciTiming?.timeoutMs ?? CI_TIMEOUT_MS)) {
+          await this.mutate(missionId, (d) => {
+            if (d.ci) d.ci.timedOut = true;
+          });
+          return void this.tellLead(missionId, `CI on ${url} has not finished ${formatWait(waited)} after the push, so the app stopped watching; the PR stays a draft. Tell the user.`);
+        }
+        if (current.ci.errors) await this.mutate(missionId, (d) => {
+          if (d.ci) delete d.ci.errors;
+        }).catch(() => undefined);
+        return this.watchCi(missionId);
+      }
+      case 'moved':
+        await this.mutate(missionId, (d) => {
+          d.stage = 'working';
+          delete d.ci;
+        });
+        return void this.tellLead(missionId, `The PR's branch now has a commit the mission did not push (${verdict.head.slice(0, 9)}), so its CI no longer speaks for this mission's reviewed commit ${sha}. Ask the user how to proceed.`);
+      case 'fail':
+        await this.mutate(missionId, (d) => {
+          d.stage = 'working';
+          delete d.ci;
+        });
+        return void this.tellLead(missionId, [
+          `CI failed on ${sha} (${url}):`,
+          ...verdict.failed.map((c) => `- ${c.name}: ${c.bucket === 'cancel' ? 'cancelled' : 'failed'}${c.link ? ` (${c.link})` : ''}`),
+          '',
+          'Send the fix to a Builder, then call finish_mission again: the new commit is reviewed and checked, then pushed to the same PR.'
+        ].join('\n'));
+      case 'pass': {
+        if (status.draft) {
+          const ready = await port.markReady(record.leadWorktree, url);
+          if (!ready.ok) {
+            const errors = (current.ci.errors ?? 0) + 1;
+            await this.mutate(missionId, (d) => {
+              if (d.ci) d.ci.errors = errors;
+            }).catch(() => undefined);
+            if (errors === CI_ERROR_LIMIT) await this.tellLead(missionId, `CI passed on ${sha}, but the app cannot mark ${url} ready (${ready.error}); it keeps trying. Tell the user if this persists.`);
+            return this.watchCi(missionId);
+          }
+        }
+        await this.mutate(missionId, (d) => {
+          d.stage = 'ready';
+          delete d.ci;
+          if (d.pr) d.pr.draft = false;
+        });
+        const what = verdict.noChecks ? 'GitHub runs no CI checks on it' : `CI passed on ${sha} (${verdict.gate.map((c) => c.name).join(', ')})`;
+        return void this.tellLead(missionId, `${what}, so the PR is marked ready for the user to review and merge: ${url}. Tell the user, briefly.`);
+      }
+    }
   }
 
   /** Issue→PR only; Classic missions have no stage. */
@@ -1176,8 +1296,10 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     await this.delivery.enqueue(missionId, 'lead', { kind: 'note', text }).catch((e) => this.deps.log('warn', `mission ${missionId}: could not queue a message for the Lead: ${errorMessage(e)}`));
   }
 
+  /** Stops the mission's background verification: a check run in progress and the CI watch. */
   private abortChecks(missionId: string): void {
     this.checking.get(missionId)?.abort();
+    this.stopCi(missionId);
   }
 
   /** The Reviewer's session id, as a list to stop alongside the Builders. */
@@ -1287,7 +1409,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
         delete d.review.blockedUntilUser;
         d.review.changesRounds = 0;
       }
-      if (d.stage === 'published' && (d.state === 'pr_open' || d.state === 'done_local')) d.stage = 'working';
+      if ((d.stage === 'published' || d.stage === 'ready') && (d.state === 'pr_open' || d.state === 'done_local')) d.stage = 'working';
       if (d.state === 'waiting_user' || d.state === 'pr_open' || d.state === 'done_local' || d.state === 'interrupted') d.state = 'running';
     }).catch((e) => this.deps.log('warn', `mission ${missionId}: could not record the user's message: ${errorMessage(e)}`));
   }
@@ -1370,13 +1492,22 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   // -------------------------------------------------------------------------------------------
   // Ending
 
+  private async mergeShaOf(record: MissionRecord): Promise<string | undefined> {
+    if (!record.pr) return undefined;
+    const status = await (this.deps.ci ?? githubCi).read(record.leadWorktree, record.pr.url).catch(() => undefined);
+    return status?.ok ? status.mergeSha : undefined;
+  }
+
   private async end(missionId: string, how: 'merged' | 'closed'): Promise<void> {
     const record = this.records.get(missionId);
     if (!record || record.state === 'ended') return;
+    // What actually landed, as GitHub reports it; best effort, the ending does not wait on it twice.
+    const mergeSha = how === 'merged' && record.pr ? await this.mergeShaOf(record) : undefined;
     const now = Date.now();
     const after = await this.mutate(missionId, (d) => {
       d.state = 'ended';
       d.prOutcome = how;
+      if (mergeSha && d.pr) d.pr.mergeSha = mergeSha;
       for (const b of d.builders) if (isActive(b)) Object.assign(b, { state: 'stopped' as const, endedAt: now });
       d.inbox = { lead: [], builders: {} };
       d.checksBlockedUntilUser = [];

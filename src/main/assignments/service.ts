@@ -73,6 +73,7 @@ interface MissionFacts {
   baseBranch?: string;
   leadBranch?: string;
   prUrl?: string;
+  prMergeSha?: string;
   checks?: CheckRunSummary;
   preset?: AssignmentPresetRef;
   stage?: MissionStage;
@@ -240,7 +241,7 @@ export class AssignmentService implements MissionAssignmentPort {
     next.projectRoot = facts.projectRoot;
     setOptional(next, 'baseBranch', facts.baseBranch ?? current.baseBranch);
     setOptional(next, 'branch', facts.leadBranch ?? current.branch);
-    if (facts.prUrl) next.pr = { url: facts.prUrl, ...(status === 'merged' || status === 'closed' ? { outcome: status } : {}) };
+    if (facts.prUrl) next.pr = prOf(facts, status);
     let run = next.runs.find((r) => r.missionId === facts.missionId);
     if (!run) {
       run = { missionId: facts.missionId, leadId: facts.leadId, startedAt: facts.createdAt };
@@ -283,7 +284,7 @@ export class AssignmentService implements MissionAssignmentPort {
       projectRoot: facts.projectRoot,
       ...(facts.baseBranch ? { baseBranch: facts.baseBranch } : {}),
       ...(facts.leadBranch ? { branch: facts.leadBranch } : {}),
-      ...(facts.prUrl ? { pr: { url: facts.prUrl, ...(status === 'merged' || status === 'closed' ? { outcome: status } : {}) } } : {}),
+      ...(facts.prUrl ? { pr: prOf(facts, status) } : {}),
       ...(facts.checks ? { checks: facts.checks } : {}),
       runs: [{ missionId: facts.missionId, leadId: facts.leadId, startedAt: facts.createdAt, ...(ASSIGNMENT_FINAL.has(status) ? { endedAt: now } : {}) }],
       createdAt: now,
@@ -389,6 +390,7 @@ function factsOf(record: Readonly<MissionRecord>, legacyOutcome?: 'merged' | 'cl
     ...(record.baseBranch ? { baseBranch: record.baseBranch } : {}),
     ...(record.leadBranch ? { leadBranch: record.leadBranch } : {}),
     ...(record.pr?.url ? { prUrl: record.pr.url } : {}),
+    ...(record.pr?.mergeSha ? { prMergeSha: record.pr.mergeSha } : {}),
     ...(record.checks ? { checks: structuredClone(record.checks) } : {}),
     ...(record.preset ? { preset: { ...record.preset } } : {}),
     ...(record.stage ? { stage: record.stage } : {}),
@@ -411,13 +413,17 @@ function factsOf(record: Readonly<MissionRecord>, legacyOutcome?: 'merged' | 'cl
   };
 }
 
+function prOf(facts: MissionFacts, status: AssignmentStatus): NonNullable<AssignmentRecord['pr']> {
+  return { url: facts.prUrl!, ...(status === 'merged' || status === 'closed' ? { outcome: status } : {}), ...(facts.prMergeSha ? { mergeSha: facts.prMergeSha } : {}) };
+}
+
 function firstLine(text: string): string {
   return text.trim().split('\n', 1)[0]?.trim() ?? '';
 }
 
 function toView(record: AssignmentRecord): AssignmentView {
   const { v: _v, idempotencyKey: _key, ...rest } = record;
-  return structuredClone({ ...rest, queue: assignmentQueue(record.status) });
+  return structuredClone({ ...rest, queue: assignmentQueue(record.status, record.stage) });
 }
 
 function setOptional<K extends 'baseBranch' | 'branch'>(target: AssignmentRecord, key: K, value: string | undefined): void {

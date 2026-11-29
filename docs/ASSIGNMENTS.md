@@ -2,9 +2,9 @@
 
 Status: **Phase 1 in progress.** Built: the Assignment store and its audit log (every mission has a
 Classic Assignment), app-run repository checks that gate finishing, and the Issue→PR preset's engine
-(independent Reviewer, checks on the reviewed commit, draft PR). Not yet: reading CI and marking the
-PR ready, Mission Control (the screen, and with it a way to start an Issue→PR Assignment from the
-app), and Vox Bot intake.
+(independent Reviewer, checks on the reviewed commit, draft PR, CI watch, ready for review, merge
+SHA). Not yet: Mission Control (the screen, and with it a way to start an Issue→PR Assignment from the
+app), Vox Bot intake, and the live exit-gate run.
 
 This is the project's adaptation of the *Vox Bot + Mission Control* spec (28 November 2026): Vox Bot
 turns intent into durable work, Mission carries it out, Mission Control makes it inspectable, and
@@ -53,7 +53,7 @@ polling or webhooks); audit metadata is kept 180 days.
 | 1 | Assignment store, audit log, a Classic Assignment for every mission, owner-only `assignments:list/get` | **Built** |
 | 2 | Check policy file, app-run checks on the candidate commit, verification records, finishing gated on required checks | **Built**; held for review (new execution path, scrubbed environment) |
 | 3a | Issue→PR preset: `assignments:create`, the Reviewer, review rounds, checks on the reviewed commit, draft PR, investigation variant | **Built**; held for review (new Mission role and its permissions) |
-| 3b | CI reading on the PR head, marking the draft ready, the merge SHA | Held for review |
+| 3b | CI reading on the PR head, marking the draft ready, the merge SHA | **Built**; held for review |
 | 4 | Mission Control: queue, inspector, decision panel, setup | Held for before/after screenshots |
 | 5 | Vox Bot rename and intake (submit, list, status), issue picker | Held for review (assistant allowlist) |
 | 6 | Exit gate: issue → checks → draft PR → owner merge on a throwaway repo, restart without duplicates | Live run, by agreement |
@@ -172,10 +172,22 @@ check policy with at least one required check (an investigation, which never pub
 - **Approval is bound to a commit.** On `approve` the app runs the required checks on exactly that
   commit and opens a **draft** PR only if they pass; a commit added after the approval needs a new
   review. Checks that fail return the mission to work, with the results to the Lead.
+- **CI and ready** (`src/main/mission-mode/ci.ts`). Once the draft is open the mission waits on GitHub
+  (stage `ci`; the Assignment counts as Running, not Needs you). Every minute the app reads the PR's
+  head, draft state and checks with `gh`. Only the checks the base branch requires gate (all of them
+  when it requires none); a PR with no checks at all passes after five minutes. When the gate passes
+  the app runs `gh pr ready` and the stage becomes `ready`: the owner reviews and merges. A failed
+  check returns the mission to work with each failure and its link for the Lead. A PR head the
+  mission did not push stops the watch (its CI no longer speaks for the reviewed commit). The watch
+  survives a restart (`MissionRecord.ci`), tells the Lead after five unreadable answers in a row, and
+  gives up after three hours with the draft left as it is.
+- **Merge receipt.** When the PR merges (the existing PR poll), the app reads the merge commit from
+  GitHub and keeps it on the mission record and the Assignment (`pr.mergeSha`), for Classic missions
+  too. The app still never merges.
 - **Stages** (`MissionRecord.stage`, shown on the Assignment): working → reviewing → verifying →
-  publishing → published. A restart turns a review, check run or publish that was cut short back into
-  `working`; nothing restarts by itself, and the next finish asks again (publishing finds an existing PR
-  by its branch). The audit log gets `review.requested` and `review.returned` (commit and verdict only,
-  never the findings' text).
+  publishing → ci → ready (or published, for a local finish or an investigation). A restart turns a
+  review, check run or publish that was cut short back into `working`; nothing restarts by itself, and
+  the next finish asks again (publishing finds an existing PR by its branch). The audit log gets
+  `review.requested` and `review.returned` (commit and verdict only, never the findings' text).
 
 Tests: see [TESTING.md](TESTING.md) (Assignments row).

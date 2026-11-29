@@ -58,8 +58,10 @@ export interface MissionRecord {
   leadWorktreeCleaned?: boolean;
   startSha?: string;
   uncommittedAtStart?: boolean;
-  /** `draft`: opened as a draft (Issue→PR) and not yet marked ready. */
-  pr?: { url: string; number?: number; lastPushedSha?: string; draft?: boolean };
+  /** `draft`: opened as a draft (Issue→PR) and not yet marked ready. `mergeSha`: as GitHub reported it. */
+  pr?: { url: string; number?: number; lastPushedSha?: string; draft?: boolean; mergeSha?: string };
+  /** Issue→PR: the CI wait on the draft PR (stage `ci`). */
+  ci?: { since: number; sha: string; errors?: number; timedOut?: boolean };
   /** How the PR ended the mission (state `ended`); older records do not say. */
   prOutcome?: 'merged' | 'closed';
   /** The latest app-run of the repository's checks (docs/ASSIGNMENTS.md). */

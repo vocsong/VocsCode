@@ -29,13 +29,15 @@ export type AssignmentStatus =
 /** Mission Control's groups: what needs the owner, what is moving, and what is finished. */
 export type AssignmentQueue = 'needs_you' | 'running' | 'done';
 
-export function assignmentQueue(status: AssignmentStatus): AssignmentQueue {
+/** An open PR needs the owner, unless its draft still waits on CI (Issue→PR stage `ci`). */
+export function assignmentQueue(status: AssignmentStatus, stage?: MissionStage): AssignmentQueue {
   switch (status) {
     case 'running':
       return 'running';
+    case 'pr_open':
+      return stage === 'ci' ? 'running' : 'needs_you';
     case 'needs_you':
     case 'interrupted':
-    case 'pr_open':
       return 'needs_you';
     default:
       return 'done';
@@ -126,7 +128,8 @@ export interface AssignmentView {
   baseBranch?: string;
   /** The current run's branch (`mission/<slug>`). */
   branch?: string;
-  pr?: { url: string; outcome?: 'merged' | 'closed' };
+  /** `mergeSha`: the merge commit GitHub reported. */
+  pr?: { url: string; outcome?: 'merged' | 'closed'; mergeSha?: string };
   /** The latest app-run of the repository's checks. */
   checks?: CheckRunSummary;
   /** Issue→PR: the acceptance criteria the Reviewer judges against. */
