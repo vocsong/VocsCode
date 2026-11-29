@@ -185,6 +185,20 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     expect(await win.locator('.transcript .msg').count()).toBe(0);
     expect(await mic.getAttribute('aria-pressed')).toBe('false');
 
+    // Pressing Send while recording (even on an empty draft) stops, transcribes and sends in one step.
+    await box.fill('');
+    const sendBtn = win.getByRole('button', { name: 'Send', exact: true });
+    expect(await sendBtn.isDisabled()).toBe(true);
+    await mic.click();
+    await expect.poll(() => mic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
+    expect(await sendBtn.isDisabled()).toBe(false);
+    expect(await sendBtn.getAttribute('title')).toBe('Stop dictating and send (Enter)');
+    await win.waitForTimeout(1500);
+    await sendBtn.click();
+    await expect.poll(() => win.locator('.transcript .msg-user').first().innerText(), { timeout: 30_000 }).toContain('hello from the fake microphone');
+    expect(await box.inputValue()).toBe('');
+    expect(uploads).toHaveLength(2);
+
     // Structured harness question cards also offer dictation for custom answers and additional context.
     const card = win.locator('.approval.pending');
     const answerMic = card.getByTestId('question-dictation-env');
@@ -209,7 +223,7 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     await noteMic.click();
     const noteInput = card.getByRole('textbox', { name: 'Additional context (optional)' });
     await expect.poll(() => noteInput.inputValue(), { timeout: 30_000 }).toBe('hello from the fake microphone');
-    expect(uploads).toHaveLength(3);
+    expect(uploads).toHaveLength(4);
 
     // The menu saves the engine. No local model is downloaded here, so Settings → Voice opens
     // with the download offered instead of a mic that would fail on the next click.
