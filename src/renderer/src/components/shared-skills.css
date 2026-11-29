@@ -1,3 +1,6 @@
+/* Shared Skills page (SharedSkillsView.tsx). Layered like its peers so themes and Zen can restyle it. */
+@layer tokens, reset, base, components, features, themes, modes;
+@layer features {
 .skills-library-panel:not([hidden]) {
   display: flex;
   flex: 1;
@@ -45,4 +48,5 @@
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
+}
 }
