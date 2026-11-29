@@ -1654,6 +1654,16 @@
   font-size: 12px;
   color: var(--fg-muted);
 }
+.approval-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.approval-field-head > label {
+  cursor: pointer;
+}
 .approval-field input,
 .approval-field textarea {
   color: var(--fg);
@@ -2134,6 +2144,33 @@
 }
 .dictation-mode-label {
   letter-spacing: 0.01em;
+}
+.dictation-compact .dictation-mic {
+  height: 24px;
+  padding: 0 8px 0 6px;
+  gap: 4px;
+  font-size: 11px;
+}
+.dictation-compact .dictation-mic-icon {
+  width: 15px;
+  height: 15px;
+}
+.dictation-compact .dictation-engine-badge {
+  width: 10px;
+  height: 10px;
+}
+.dictation .dictation-cancel {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+  align-items: center;
+  border-radius: 999px;
+  color: var(--fg-muted);
+}
+.dictation .dictation-cancel:hover:not(:disabled) {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
 }
 /* Recording: the mic turns red and a ring grows with the input level, so a dead microphone shows. */
 .dictation .dictation-mic.is-recording,
