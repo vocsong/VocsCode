@@ -54,31 +54,28 @@ describe('typography defaults', () => {
     expect(root).toContain('--content-leading: 1.65;');
     expect(root).toContain('--code-size: 12.5px;');
     const normal = TRANSCRIPT_WIDTHS.find((w) => w.id === 'normal')!;
-    expect(root).toContain(`--reading: ${normal.reading}px;`);
     expect(styles).toContain(`--conversation-width: ${normal.conversation}px;`);
   });
 
   it('writes the narrow and wide widths into the stylesheets with the same numbers', () => {
     const styles = readCssBundle();
-    const zen = read('src/renderer/src/ui-zen.css');
     for (const w of TRANSCRIPT_WIDTHS.filter((x) => x.id !== 'normal')) {
-      const reading = styles.split(`:root[data-width='${w.id}'] {`)[1]?.split('}')[0] ?? '';
-      expect(reading, w.id).toContain(`--reading: ${w.reading}px;`);
       const column = styles.split(`:root[data-width='${w.id}'] .pane {`)[1]?.split('}')[0] ?? '';
       expect(column, w.id).toContain(`--conversation-width: ${w.conversation}px;`);
-      const zenBlock = zen.split(`:root[data-ui='zen'][data-width='${w.id}'][data-palette][data-scheme] {`)[1]?.split('}')[0] ?? '';
-      expect(zenBlock, `zen ${w.id}`).toContain(`--reading: ${w.zenReading}px;`);
     }
-    expect(zen).toContain(`--reading: ${TRANSCRIPT_WIDTHS.find((w) => w.id === 'normal')!.zenReading}px;`);
+  });
+
+  it('wraps transcript prose at the composer width, with no narrower measure in any interface', () => {
+    // A second, shorter cap on prose made answers stop wrapping halfway across the column.
+    const styles = `${readCssBundle()}\n${read('src/renderer/src/ui-zen.css')}`;
+    expect(styles).not.toMatch(/--reading\b/);
+    expect(styles).not.toMatch(/\.msg-assistant\b[^{,]*\.md\b[^{]*\{[^}]*max-(?:inline-size|width)\s*:\s*(?!100%|none)/);
   });
 
   it('orders widths and spacings from tightest to loosest', () => {
     expect(TRANSCRIPT_WIDTHS.map((w) => w.id)).toEqual(['narrow', 'normal', 'wide']);
     const [narrow, normal, wide] = TRANSCRIPT_WIDTHS;
     expect(narrow.conversation < normal.conversation && normal.conversation < wide.conversation).toBe(true);
-    expect(narrow.reading < normal.reading && normal.reading < wide.reading).toBe(true);
-    // Prose never runs wider than the column that holds it.
-    for (const w of TRANSCRIPT_WIDTHS) expect(w.reading, w.id).toBeLessThan(w.conversation);
     expect(LINE_SPACINGS.map((l) => l.leading)).toEqual([...LINE_SPACINGS.map((l) => l.leading)].sort());
   });
 

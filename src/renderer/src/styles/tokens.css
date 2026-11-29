@@ -63,8 +63,6 @@
   --panel: 420px;
   /** Must match TITLEBAR_HEIGHT in src/main/index.ts. */
   --titlebar: 36px;
-  /* Cap prose separately: the rest of the desktop conversation can use more of the pane. */
-  --reading: 780px;
   --conversation-gutter: clamp(12px, 2.5%, 24px);
   --radius-lg: 14px;
   /* Neutral elevation that reads on light and dark palettes alike (a theme's --shadow is for overlays). */
