@@ -277,7 +277,8 @@ on its own with `node scripts/<name>.mjs`.
   - When a count falls, `node scripts/static-budget.mjs --update` lowers the ceiling, and it never
     raises one. Raising a ceiling is a hand edit with a reason in the PR.
 - **Import graph**: `scripts/check-imports.mjs`, run by `tests/import-graph.test.ts`.
-  - It resolves every import through the TypeScript resolver and the owning tsconfig.
+  - It resolves imports through the TypeScript resolver and the owning tsconfig. An unresolved
+    specifier that matches a `paths` alias is reported as a missing import, not treated as a package.
   - It fails on a runtime import cycle. `import type` does not count; `import { type X }` does,
     because `verbatimModuleSyntax` keeps it.
   - It enforces the layers:
