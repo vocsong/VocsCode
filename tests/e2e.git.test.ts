@@ -24,7 +24,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { UiModeId } from '../src/shared/ui-modes';
-import { expectQuietWindow, seedSettings } from './e2e-ui';
+import { expectQuietWindow, RUNNER_WINDOW, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const isWin = process.platform === 'win32';
@@ -181,13 +181,8 @@ async function seedAndLaunch(
   return { app, win };
 }
 
-/** Lands on the PR view of a seeded repo. */
-/**
- * The window GitHub's Windows runners can show: their 1024x768 screen. Beside the sidebar and an
- * open Git panel the session pane is then about 320px wide, which squeezes the header title.
- */
-const RUNNER_WINDOW = { x: 0, y: 0, width: 1024, height: 728 };
-
+/** Lands on the PR view of a seeded repo. Beside the sidebar and an open Git panel, the runner's
+ * window leaves the session pane about 320px wide, which squeezes the header title. */
 async function launchGitPanel(panelWidth: number, windowBounds?: typeof RUNNER_WINDOW): Promise<{ app: ElectronApplication; win: Page }> {
   const { app, win } = await seedAndLaunch({ tag: `pr-${panelWidth}`, panelWidth, windowBounds });
   await fs.mkdir(shots, { recursive: true });

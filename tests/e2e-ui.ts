@@ -16,6 +16,13 @@ export function seedSettings(project: string, extra: Record<string, unknown> = {
 }
 
 /**
+ * The window GitHub's Windows runners can show: their 1024x768 screen. A larger seeded window is
+ * clamped to it there, so a suite that measures layout pins this size to see the same page on every
+ * machine.
+ */
+export const RUNNER_WINDOW = { x: 0, y: 0, width: 1024, height: 728 };
+
+/**
  * Environment for a launched Electron: the user's environment minus provider keys and Claude Code
  * markers, pointed at a throwaway userData directory. `extra` overrides individual variables (for
  * example PI_CODING_AGENT_DIR, so a suite never touches the real ~/.pi/agent).
