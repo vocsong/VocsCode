@@ -1,4 +1,5 @@
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,25 @@ import type { PermissionMode, SessionEvent, SessionMeta } from '../src/shared/ty
 import { defaultSettings } from '../src/main/settings';
 import { emptyUsage } from '../src/main/models/static-models';
 import { which } from '../src/main/runtime';
+
+/**
+ * The real-engine search regression needs ripgrep on PATH, as the native grep tool finds it. CI
+ * installs it; elsewhere fall back to the copy @cursor/sdk ships for this platform, so the test runs
+ * without a PATH change. The app itself still resolves `rg` from PATH only.
+ */
+function ensureRipgrepOnPath(): void {
+  const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  const onPath = (process.env.PATH ?? '').split(path.delimiter).some((dir) => dir && existsSync(path.join(dir, exe)));
+  if (onPath) return;
+  try {
+    const manifest = createRequire(import.meta.url).resolve(`@cursor/sdk-${process.platform}-${process.arch}/package.json`);
+    const bin = path.join(path.dirname(manifest), 'bin');
+    if (existsSync(path.join(bin, exe))) process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ''}`;
+  } catch {
+    // No bundled copy for this platform: the assertion below names what is missing.
+  }
+}
+ensureRipgrepOnPath();
 
 const mocks = vi.hoisted(() => ({ fallback: false, failWorker: false, shell: 'default' as 'default' | 'powershell' | 'cmd', workerTerminated: vi.fn(), step: vi.fn<(p: StepParams) => Promise<StepResult>>() }));
 const shellModes: Array<typeof mocks.shell> = process.platform === 'win32' ? ['default', 'powershell', 'cmd'] : ['default'];

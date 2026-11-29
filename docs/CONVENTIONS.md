@@ -57,6 +57,8 @@ whatever issue or PR 3 happens to be.
 
 ## Development environment
 
-- `NODE_ENV=production` is set in some environments, so a plain `npm install` omits every
-  devDependency. If `typecheck`/`test`/`build` report missing modules (`typescript`, `vitest`,
-  `@types/node`, `electron-vite`), run `npm install --include=dev`.
+- `NODE_ENV=production` is set in some environments, which would make a plain `npm install` omit
+  every devDependency. The repo's `.npmrc` sets `include=dev`, so a plain `npm install` or `npm ci`
+  in the checkout keeps them; electron-builder still packages production modules only. If
+  `typecheck`/`test`/`build` report missing modules (`typescript`, `vitest`, `@types/node`,
+  `electron-vite`) anyway, run `npm install --include=dev`.
