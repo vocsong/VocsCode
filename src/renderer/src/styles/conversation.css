@@ -348,7 +348,7 @@
   gap: var(--transcript-gap);
 }
 .transcript > * {
-  max-width: var(--conversation-width, var(--reading));
+  max-width: var(--conversation-width);
   width: 100%;
   margin: 0 auto;
   /* The transcript is a scrolling flex column: without this, items whose min-height resolves to 0
@@ -560,7 +560,7 @@
   left: 50%;
   transform: translateX(-50%);
   width: calc(100% - 48px);
-  max-width: var(--reading);
+  max-width: var(--conversation-width);
   display: flex;
   align-items: flex-start;
   gap: 12px;
@@ -947,9 +947,6 @@
   font-size: var(--content-size);
   line-height: var(--content-leading);
   overflow-wrap: anywhere;
-}
-.msg-assistant > .md > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
-  max-inline-size: var(--reading);
 }
 .md > :first-child {
   margin-top: 0;

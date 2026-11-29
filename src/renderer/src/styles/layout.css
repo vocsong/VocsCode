@@ -52,16 +52,10 @@
   display: flex;
   flex-direction: column;
 }
-/* Transcript width (Settings → Appearance → Text & fonts): moves the column and the prose line length
-   together. Normal is the defaults above; the numbers mirror TRANSCRIPT_WIDTHS in shared/typography.ts. */
-:root[data-width='narrow'] {
-  --reading: 640px;
-}
+/* Transcript width (Settings → Appearance → Text & fonts): one column for the transcript, its prose and
+   the composer. Normal is the default above; the numbers mirror TRANSCRIPT_WIDTHS in shared/typography.ts. */
 :root[data-width='narrow'] .pane {
   --conversation-width: 820px;
-}
-:root[data-width='wide'] {
-  --reading: 980px;
 }
 :root[data-width='wide'] .pane {
   --conversation-width: 1480px;

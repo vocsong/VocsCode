@@ -429,13 +429,20 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
       expect(box.width, `roomy ${label} uses more than the old reading column`).toBeGreaterThan(1000);
       expect(box.width, `roomy ${label} still caps its width`).toBeLessThan(1180);
     }
-    const proseLines = await prose.evaluate((el) => {
+    const proseLines = () => prose.evaluate((el) => {
       const range = document.createRange();
       range.selectNodeContents(el);
       return Array.from(range.getClientRects(), (line) => line.width);
     });
-    expect(proseLines.length, 'the long paragraph still wraps').toBeGreaterThan(1);
-    expect(Math.max(...proseLines), 'prose has a shorter measure than its row').toBeLessThan(roomy.row.width - 150);
+    // Prose wraps at the composer's width in every transcript width, not at a narrower measure.
+    for (const width of ['narrow', 'wide', 'normal']) {
+      await win.evaluate((w) => document.documentElement.setAttribute('data-width', w), width);
+      const box = await readLayout(1600);
+      expect(Math.abs(box.row.width - box.composer.width), `${width}: the transcript row matches the composer`).toBeLessThanOrEqual(2);
+      const lines = await proseLines();
+      expect(lines.length, `${width}: the long paragraph still wraps`).toBeGreaterThan(1);
+      expect(Math.max(...lines), `${width}: prose fills the composer's width`).toBeGreaterThan(box.composer.width - 120);
+    }
 
     await wide.waitFor();
     const roomyTable = await horizontalBox(wide);
