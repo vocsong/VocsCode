@@ -435,6 +435,7 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
   const [brief, setBrief] = useState('');
   const [criteria, setCriteria] = useState('');
   const [issueUrl, setIssueUrl] = useState('');
+  const [createIssue, setCreateIssue] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   // One key per form: a double submit or a retry after an error never starts a second mission.
@@ -471,7 +472,9 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
     if (issue.labels?.some((l) => /bug/i.test(l.name))) setVariant('bug');
   };
 
-  const issueOk = !issueUrl.trim() || /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d{1,9}$/.test(issueUrl.trim());
+  const existingIssueUrl = issueUrl.trim();
+  const issueOk = !existingIssueUrl || /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d{1,9}$/.test(existingIssueUrl);
+  const canCreateIssue = !existingIssueUrl && variant !== 'investigate';
   const canSend = !!projectRoot && !!brief.trim() && issueOk && !sending;
 
   const send = async () => {
@@ -486,7 +489,8 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
         brief: brief.trim(),
         variant,
         ...(lines.length ? { criteria: lines } : {}),
-        ...(issueUrl.trim() ? { issueUrl: issueUrl.trim() } : {})
+        ...(existingIssueUrl ? { issueUrl: existingIssueUrl } : {}),
+        ...(canCreateIssue && createIssue ? { createIssue: true } : {})
       });
       useStore.getState().toast('Assignment started: the Lead is planning it.', 'success');
       onCreated(created.missionId);
@@ -514,7 +518,7 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
     >
       <div className="mc-form">
         <p className="muted small">
-          An Issue→PR assignment: the Lead plans and Builders build; an independent Reviewer then reviews the change, the repository's required checks run on the approved commit, and a draft PR opens and is marked ready once CI passes. You merge it. The repository needs a check policy (.github/vocs-code-policy.json).
+          Features, bug fixes, and UI changes require a committed .github/vocs-code-policy.json with at least one required check, even without a GitHub issue. After independent review and required checks, a draft PR opens and is marked ready once CI passes. You merge it. Investigations stay local and don’t require this policy.
         </p>
         <Field label="Project">
           <select value={projectRoot} onChange={(e) => setProjectRoot(e.target.value)} data-testid="mc-project">
@@ -522,7 +526,7 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
             {folders.map((f) => <option key={f} value={f}>{folderName(f)} — {f}</option>)}
           </select>
         </Field>
-        <Field label="From a GitHub issue" hint={issueSession ? (issuesError ?? undefined) : 'Open a session in this project to list its issues.'}>
+        <Field label="Pick an existing GitHub issue (optional)" hint={issueSession ? (issuesError ?? undefined) : 'Open a session in this project to list its issues.'}>
           <div className="mc-issue-pick">
             {issues ? (
               <select value="" onChange={(e) => pickIssue(e.target.value)} data-testid="mc-issue">
@@ -554,9 +558,20 @@ function NewAssignmentDialog({ onClose, onCreated }: { onClose: () => void; onCr
         <Field label="Acceptance criteria" hint="One per line. The Reviewer judges the change against them.">
           <textarea rows={3} value={criteria} onChange={(e) => setCriteria(e.target.value)} placeholder={'Signed-in users land on /home\nSigned-out users still see /login'} />
         </Field>
-        <Field label="GitHub issue (optional)" hint={issueOk ? undefined : 'A link like https://github.com/owner/repo/issues/42'}>
+        <Field label="Existing GitHub issue URL (optional)" hint={!issueOk ? 'A link like https://github.com/owner/repo/issues/42' : existingIssueUrl ? 'No new issue will be created.' : undefined}>
           <input value={issueUrl} onChange={(e) => setIssueUrl(e.target.value)} placeholder="https://github.com/owner/repo/issues/42" />
         </Field>
+        {canCreateIssue && (
+          <div className="field">
+            <label className="field-label">
+              <input type="checkbox" style={{ width: 'auto' }} checked={createIssue} onChange={(e) => setCreateIssue(e.target.checked)} disabled={sending} aria-describedby="mc-create-issue-hint" />{' '}
+              Create a GitHub issue on Start
+            </label>
+            <span id="mc-create-issue-hint" className="field-hint">
+              When checked, Start sends the brief and acceptance criteria to GitHub to create an issue in the project’s origin repository. Uncheck to start without an issue.
+            </span>
+          </div>
+        )}
       </div>
     </Modal>
   );

@@ -19,6 +19,7 @@ import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { MissionService, type MissionRecord } from '../src/main/mission-mode/service';
 import { AssignmentService } from '../src/main/assignments/service';
 import type { CiPort } from '../src/main/mission-mode/ci';
+import * as gitExec from '../src/main/git/exec';
 import type { MissionGatewayPort } from '../src/main/mission-mode/contracts';
 import type { MissionTool, MissionToolArgs } from '../src/shared/mission-mode';
 import type { ApprovalDecision, SessionMeta, TranscriptItem, UserInput } from '../src/shared/types';
@@ -720,8 +721,10 @@ describe('Issue→PR', () => {
 
     await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
     const req = { idempotencyKey: 'key-once-only', config: config(), brief: 'Fix the login redirect', criteria: ['Logged-in users land on /home'], variant: 'bug' as const, issueUrl: 'https://github.com/acme/app/issues/42' };
-    const [a, b] = await Promise.all([service.createAssignment(req), service.createAssignment(req)]);
+    const gh = vi.spyOn(gitExec, 'gh');
+    const [a, b] = await Promise.all([service.createAssignment({ ...req, createIssue: true }), service.createAssignment(req)]);
     expect(b).toEqual(a);
+    expect(gh).not.toHaveBeenCalled();
     expect(manager.list().filter((s) => s.mission?.role === 'lead')).toHaveLength(1);
     await vi.waitFor(() => expect(sent(a.leadId)).toHaveLength(1));
     expect(sent(a.leadId)[0]).toBe('Fix the login redirect\n\nIssue: https://github.com/acme/app/issues/42\n\nAcceptance criteria:\n- Logged-in users land on /home');
@@ -789,6 +792,66 @@ describe('Issue→PR', () => {
       expect(text).toContain(req.issueUrl);
       expect(text).toContain('Identify the redirect owner');
     }
+  });
+
+  it('creates one issue after policy validation and links it on retry when Lead setup fails', async () => {
+    await git(['remote', 'add', 'origin', 'git@github.com:acme/app.git'], repo);
+    const url = 'https://github.com/acme/renamed-app/issues/73';
+    const gh = vi.spyOn(gitExec, 'gh').mockResolvedValue({ code: 0, stdout: `${url}\n`, stderr: '' });
+    const req = { idempotencyKey: 'key-create-issue', config: config(), brief: 'Fix checkout\n\nUse the new redirect.', criteria: ['Returns to /home'], createIssue: true };
+    await expect(service.createAssignment(req)).rejects.toThrow(/needs the repository's check policy/);
+    expect(gh).not.toHaveBeenCalled();
+    expect(manager.list()).toHaveLength(0);
+
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    disk.failMission = true;
+    await expect(service.createAssignment(req)).rejects.toThrow(url);
+    expect(manager.list()).toHaveLength(0);
+    expect(gh.mock.calls).toEqual([[repo, ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/acme/app/issues', '--input', '-', '--jq', '.html_url'], 30_000, JSON.stringify({ title: 'Fix checkout', body: 'Fix checkout\n\nUse the new redirect.\n\n## Acceptance criteria\n\n- [ ] Returns to /home' })]]);
+
+    disk.failMission = false;
+    await expect(service.createAssignment({ ...req, brief: 'A different request' })).rejects.toThrow(/original request/);
+    const [a, b] = await Promise.all([service.createAssignment(req), service.createAssignment(req)]);
+    expect(b).toEqual(a);
+    expect(gh).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(sent(a.leadId)[0]).toContain(`Issue: ${url}`));
+    await assignments.idle();
+    expect(assignments.forMission(a.missionId)?.source).toEqual({ kind: 'request', issueUrl: url });
+  });
+
+  it('starts no Lead if issue creation fails, and can start without an issue instead', async () => {
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const req = { idempotencyKey: 'key-issue-fail', config: config(), brief: 'Fix it', createIssue: true };
+    const gh = vi.spyOn(gitExec, 'gh').mockResolvedValue({ code: null, timedOut: true, stdout: '', stderr: 'timed out' });
+    await expect(service.createAssignment(req)).rejects.toThrow(/GitHub origin remote/);
+    expect(gh).not.toHaveBeenCalled();
+    await git(['remote', 'add', 'origin', 'https://github.com/acme/app.git'], repo);
+    await expect(service.createAssignment(req)).rejects.toThrow(/Could not confirm.*GitHub issue/);
+    await expect(service.createAssignment(req)).rejects.toThrow(/Could not confirm.*GitHub issue/);
+    expect(gh).toHaveBeenCalledTimes(1);
+    expect(manager.list()).toHaveLength(0);
+    const a = await service.createAssignment({ ...req, createIssue: false });
+    await assignments.idle();
+    expect(assignments.forMission(a.missionId)?.source).toEqual({ kind: 'request' });
+    expect(gh).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['develop', 'detached'] as const)('pins the validated commit and %s base while GitHub creates the issue', async (base) => {
+    await git(['branch', 'no-policy'], repo);
+    await commitPolicy([{ id: 'unit', run: node('process.exit(0)') }]);
+    const sha = await git(['rev-parse', 'HEAD'], repo);
+    if (base === 'detached') await git(['checkout', '--detach'], repo);
+    await git(['remote', 'add', 'origin', 'https://github.com/acme/app.git'], repo);
+    vi.spyOn(gitExec, 'gh').mockImplementation(async () => {
+      await git(['checkout', 'no-policy'], repo);
+      return { code: 0, stdout: 'https://github.com/acme/app/issues/73', stderr: '' };
+    });
+    const a = await service.createAssignment({ idempotencyKey: 'key-issue-pinned-head', config: config(), brief: 'Fix it', createIssue: true });
+    const saved = await record(a.leadId);
+    expect(saved.startSha).toBe(sha);
+    if (base === 'detached') expect(saved).not.toHaveProperty('baseBranch');
+    else expect(saved.baseBranch).toBe(base);
+    expect(await git(['rev-parse', 'HEAD'], manager.get(a.leadId)!.cwd)).toBe(sha);
   });
 
   it('reviews before it verifies: changes go back to the Lead, a new commit is reviewed again, and approval leads to the checks and the PR', async () => {
