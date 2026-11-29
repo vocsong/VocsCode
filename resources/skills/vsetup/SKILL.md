@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # vsetup — build or refresh a repo's overlay
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vsetup.md` and
 `overrides/vsetup.md`); it also describes the overlay layout. `../vgrill/SKILL.md` says how to ask.
 
@@ -52,7 +54,9 @@ L2 where the real thing is off limits, live and opt-in checks and when they appl
 candidates** (areas only; `../vformal/SKILL.md` builds them later).
 
 **`standards.md`** — the rules files the Standards reviewer reads, high-risk paths and their required
-test shapes, where decisions are recorded, and the spec location if not the default.
+test shapes, where decisions are recorded, and the spec location if not the default. Link
+`docs/GLOSSARY.md` when it exists, or seed it with a few agreed terms if the repo wants one. Don't
+duplicate definitions in the overlay.
 
 **`merge.md`** — base branch, branch naming, commit and PR title rules, PR body or report format,
 merge method, merge policy (`## Policy: auto` or `## Policy: hold`), the always-hold conditions, and

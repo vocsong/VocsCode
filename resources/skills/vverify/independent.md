@@ -66,7 +66,8 @@ pi -p < builder-brief.md > build.out 2> build.err
 
 The builder brief names the spec and slice, the files it owns and must not touch, the seams, the
 shared notes file, the state folder's absolute path, and "follow `<absolute path to the v* skills>/vverify/SKILL.md`
-§1–3 and stop; the lead runs §4–5". Give absolute paths: a builder running in another worktree can't
+§1–3 and stop; the lead runs §4–5". Include the glossary path in the builder's checkout if present
+and any newly settled terms. Give absolute paths: a builder running in another worktree can't
 resolve `../` paths relative to your skill files.
 
 ## Verifier brief
@@ -74,6 +75,7 @@ resolve `../` paths relative to your skill files.
 ```
 You are an independent verifier. Do not edit any source file.
 Worktree: <path>. Base: <base> (<sha>). Head: <sha>.
+Read the glossary in this checkout if present: <glossary path>. Newly settled terms: <terms>.
 Evidence from the builder: <path> — do not trust it; re-run it.
 Required layers and commands (from the feature map): <list>.
 Safety rules from the repo (never break these): <the overlay's always-hold / never-run list>.
