@@ -14,29 +14,52 @@ import { openSettings } from './SettingsView';
 
 export interface DictationHandle {
   toggle(): void;
+  cancel(): void;
 }
 
-type Phase = 'idle' | 'starting' | 'recording' | 'transcribing';
+export type DictationPhase = 'idle' | 'starting' | 'recording' | 'transcribing';
 
 function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export const DictationControl = forwardRef<DictationHandle, { onText: (text: string) => void; menuItems?: (close: () => void) => React.ReactNode }>(function DictationControl({ onText, menuItems }, handle) {
+export interface DictationButtonProps {
+  onText: (text: string) => void;
+  disabled?: boolean;
+  compact?: boolean;
+  showCancel?: boolean;
+  testId?: string;
+  onPhaseChange?: (phase: DictationPhase) => void;
+  children?: React.ReactNode;
+}
+
+/**
+ * Reusable microphone pill with Cloud/Local visual state, level ring and recording timer.
+ * Shared by the composer (`DictationControl`) and structured harness question inputs (`ApprovalCard`).
+ */
+export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>(function DictationButton(
+  { onText, disabled = false, compact = false, showCancel = true, testId = 'dictation-mic', onPhaseChange, children },
+  handle
+) {
   const dictation = useStore((s) => s.settings?.dictation) ?? DEFAULT_DICTATION;
   const providerName = useStore((s) => s.settings?.providers?.find((p) => p.id === (s.settings?.dictation ?? DEFAULT_DICTATION).cloud.provider)?.name);
   const toast = useStore((s) => s.toast);
-  const [phase, setPhase] = useState<Phase>('idle');
+  const [phase, setPhase] = useState<DictationPhase>('idle');
   const [elapsed, setElapsed] = useState(0);
   const [level, setLevel] = useState(0);
   const recording = useRef<Recording | null>(null);
   const mounted = useRef(true);
-  const phaseRef = useRef<Phase>('idle');
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const phaseRef = useRef<DictationPhase>('idle');
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
-  const setBoth = (next: Phase) => {
+  const onPhaseChangeRef = useRef(onPhaseChange);
+  onPhaseChangeRef.current = onPhaseChange;
+  const setBoth = (next: DictationPhase) => {
     phaseRef.current = next;
     setPhase(next);
+    onPhaseChangeRef.current?.(next);
   };
 
   const finish = async () => {
@@ -51,6 +74,7 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
         return;
       }
       const result = await invoke('dictation:transcribe', { audio: bytesToBase64(wav) });
+      if (disabledRef.current) return;
       if (result.text) onTextRef.current(result.text);
       else toast('No speech was recognized in that clip.', 'info');
     } catch (e) {
@@ -61,12 +85,14 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
   };
 
   const begin = async () => {
+    if (disabledRef.current) return;
     setBoth('starting');
     try {
       const rec = await startRecording();
-      // Switched sessions while the microphone was opening (a permission prompt can take a while).
-      if (!mounted.current) {
+      // Switched sessions or the target field locked while the microphone was opening.
+      if (!mounted.current || disabledRef.current) {
         rec.cancel();
+        if (mounted.current) setBoth('idle');
         return;
       }
       recording.current = rec;
@@ -78,17 +104,23 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
     }
   };
 
-  const toggle = () => {
-    if (phaseRef.current === 'idle') void begin();
-    else if (phaseRef.current === 'recording') void finish();
-  };
-  useImperativeHandle(handle, () => ({ toggle }));
-
   const cancel = () => {
     recording.current?.cancel();
     recording.current = null;
-    setBoth('idle');
+    if (phaseRef.current !== 'idle') setBoth('idle');
   };
+
+  const toggle = () => {
+    if (disabledRef.current) return;
+    if (phaseRef.current === 'idle') void begin();
+    else if (phaseRef.current === 'recording') void finish();
+  };
+  useImperativeHandle(handle, () => ({ toggle, cancel }));
+
+  // Locking the host field (e.g. submitting a question card) must never leave the microphone open.
+  useEffect(() => {
+    if (disabled && recording.current) cancel();
+  }, [disabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The timer, the level meter and the length cap only run while the microphone is open.
   useEffect(() => {
@@ -122,6 +154,78 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
   }, []);
 
   const local = dictation.engine === 'local';
+  const cloudLabel = providerName ?? dictation.cloud.provider;
+  const localLabel = localModel(dictation.local.model)?.label ?? dictation.local.model;
+  const modeLabel = local ? 'Local' : 'Cloud';
+  const micTitle =
+    phase === 'recording'
+      ? `Stop and transcribe (${modeLabel} · ${local ? localLabel : cloudLabel}) · Ctrl+Shift+Space`
+      : phase === 'transcribing'
+        ? `Transcribing with ${local ? `${localLabel} on this computer` : `${cloudLabel} (Cloud)`}…`
+        : `Dictate with ${local ? `${localLabel} (Local)` : `${cloudLabel} (Cloud)`} · Ctrl+Shift+Space`;
+  const micAriaLabel =
+    phase === 'recording'
+      ? `Stop dictation (${modeLabel})`
+      : phase === 'transcribing'
+        ? `Transcribing dictation (${modeLabel})`
+        : `Start dictation (${modeLabel})`;
+  const busy = phase === 'starting' || phase === 'transcribing';
+
+  return (
+    <div className={`dictation ${phase}${compact ? ' dictation-compact' : ''}`} data-engine={dictation.engine} style={{ '--dictation-level': level } as React.CSSProperties}>
+      <button
+        type="button"
+        className={`icon-btn dictation-mic${phase === 'recording' ? ' is-recording' : ''}`}
+        data-testid={testId}
+        data-engine={dictation.engine}
+        onClick={toggle}
+        disabled={disabled || busy}
+        aria-pressed={phase === 'recording'}
+        title={micTitle}
+        aria-label={micAriaLabel}
+      >
+        {phase === 'recording' && <span className="dictation-clock mono small" data-testid="dictation-clock" aria-hidden>{clock(elapsed)}</span>}
+        <span className="dictation-mic-icon" aria-hidden>
+          {busy ? <Spinner size={compact ? 12 : 14} /> : <Icon name="mic" size={compact ? 13 : 15} />}
+          <span className="dictation-engine-badge">
+            <Icon name={local ? 'cpu' : 'cloud'} size={compact ? 7 : 8} />
+          </span>
+        </span>
+        <span className="dictation-mode-label" data-testid="dictation-mode-label">
+          {modeLabel}
+        </span>
+      </button>
+      {showCancel && phase === 'recording' && (
+        <button
+          type="button"
+          className="icon-btn dictation-cancel"
+          data-testid="dictation-cancel"
+          disabled={disabled}
+          onClick={cancel}
+          title="Discard recording"
+          aria-label="Discard recording"
+        >
+          <Icon name="x" size={13} />
+        </button>
+      )}
+      {children}
+    </div>
+  );
+});
+
+export const DictationControl = forwardRef<DictationHandle, { onText: (text: string) => void; menuItems?: (close: () => void) => React.ReactNode }>(function DictationControl({ onText, menuItems }, handle) {
+  const dictation = useStore((s) => s.settings?.dictation) ?? DEFAULT_DICTATION;
+  const providerName = useStore((s) => s.settings?.providers?.find((p) => p.id === (s.settings?.dictation ?? DEFAULT_DICTATION).cloud.provider)?.name);
+  const toast = useStore((s) => s.toast);
+  const [phase, setPhase] = useState<DictationPhase>('idle');
+  const buttonRef = useRef<DictationHandle>(null);
+
+  useImperativeHandle(handle, () => ({
+    toggle: () => buttonRef.current?.toggle(),
+    cancel: () => buttonRef.current?.cancel()
+  }));
+
+  const local = dictation.engine === 'local';
   const flipEngine = async () => {
     const engine = local ? 'cloud' : 'local';
     try {
@@ -141,48 +245,12 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
 
   const cloudLabel = providerName ?? dictation.cloud.provider;
   const localLabel = localModel(dictation.local.model)?.label ?? dictation.local.model;
-  const modeLabel = local ? 'Local' : 'Cloud';
   const engineTitle = local
     ? `Dictating on this computer (whisper.cpp, ${localLabel}). Click to use ${providerName ?? 'the cloud provider'} instead.`
     : `Dictating with ${cloudLabel} (cloud). Click to run the model on this computer instead.`;
-  const micTitle =
-    phase === 'recording'
-      ? `Stop and transcribe (${modeLabel} · ${local ? localLabel : cloudLabel}) · Ctrl+Shift+Space`
-      : phase === 'transcribing'
-        ? `Transcribing with ${local ? `${localLabel} on this computer` : `${cloudLabel} (Cloud)`}…`
-        : `Dictate with ${local ? `${localLabel} (Local)` : `${cloudLabel} (Cloud)`} · Ctrl+Shift+Space`;
-  const micAriaLabel =
-    phase === 'recording'
-      ? `Stop dictation (${modeLabel})`
-      : phase === 'transcribing'
-        ? `Transcribing dictation (${modeLabel})`
-        : `Start dictation (${modeLabel})`;
-  const busy = phase === 'starting' || phase === 'transcribing';
 
   return (
-    <div className={`dictation ${phase}`} data-engine={dictation.engine} style={{ '--dictation-level': level } as React.CSSProperties}>
-      <button
-        type="button"
-        className={`icon-btn dictation-mic${phase === 'recording' ? ' is-recording' : ''}`}
-        data-testid="dictation-mic"
-        data-engine={dictation.engine}
-        onClick={toggle}
-        disabled={busy}
-        aria-pressed={phase === 'recording'}
-        title={micTitle}
-        aria-label={micAriaLabel}
-      >
-        {phase === 'recording' && <span className="dictation-clock mono small" data-testid="dictation-clock" aria-hidden>{clock(elapsed)}</span>}
-        <span className="dictation-mic-icon" aria-hidden>
-          {busy ? <Spinner size={14} /> : <Icon name="mic" size={15} />}
-          <span className="dictation-engine-badge">
-            <Icon name={local ? 'cpu' : 'cloud'} size={8} />
-          </span>
-        </span>
-        <span className="dictation-mode-label" data-testid="dictation-mode-label">
-          {modeLabel}
-        </span>
-      </button>
+    <DictationButton ref={buttonRef} onText={onText} showCancel={false} onPhaseChange={setPhase}>
       <div className="dictation-options">
         <Dropdown
           align="right"
@@ -211,7 +279,7 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
                 </span>
               </button>
               {phase === 'recording' && (
-                <MenuItem onClick={() => { close(); cancel(); }}>
+                <MenuItem onClick={() => { close(); buttonRef.current?.cancel(); }}>
                   <Icon name="x" size={14} />
                   Discard recording
                 </MenuItem>
@@ -221,6 +289,6 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
           )}
         </Dropdown>
       </div>
-    </div>
+    </DictationButton>
   );
 });

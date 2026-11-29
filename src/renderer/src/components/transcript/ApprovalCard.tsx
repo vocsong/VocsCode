@@ -1,5 +1,6 @@
 /** Interactive permission approval and structured question cards rendered inside transcripts. */
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { insertTranscript } from '../../../../shared/dictation';
 import { validateQuestionResponse } from '../../../../shared/question-response';
 import type { ApprovalDecision, ApprovalRequest, FileChange, TranscriptItem } from '../../../../shared/types';
 import { invoke } from '../../api';
@@ -7,6 +8,7 @@ import { useCanInvoke } from '../../capabilities';
 import { fmtStampFull } from '../../format';
 import { builderIndexOf } from '../../mission';
 import { useStore } from '../../store';
+import { DictationButton, type DictationHandle, type DictationPhase } from '../DictationControl';
 import { DiffView } from '../DiffView';
 import { HarnessPill } from '../SessionTitle';
 import { Badge, Button, Icon } from '../ui';
@@ -16,6 +18,7 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
   const req = item.request;
   // A view-only or browser client cannot answer: it says where the decision has to be made.
   const canRespond = useCanInvoke('approvals:respond');
+  const canDictate = useCanInvoke('dictation:transcribe') && canRespond;
   const toast = useStore((s) => s.toast);
   const [note, setNote] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -23,11 +26,48 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
   const [editedCommand, setEditedCommand] = useState<string | null>(null);
   const [responseState, setResponseState] = useState<'idle' | 'sending' | 'sent'>('idle');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [activeMic, setActiveMic] = useState<string | null>(null);
   useEffect(() => setValidationError(null), [answers, multiAnswers, note]);
   const responding = useRef(false);
+  const micHandles = useRef<Record<string, DictationHandle | null>>({});
+  const answerInputs = useRef<Record<string, HTMLInputElement | null>>({});
+  const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const fieldId = useId();
   const decided = !!item.decision;
   const locked = decided || !canRespond || responseState !== 'idle';
+  const onMicPhase = (key: string, phase: DictationPhase) => {
+    setActiveMic((current) => (phase !== 'idle' ? key : current === key ? null : current));
+  };
+  const handleDictationShortcut = (key: string) => (e: React.KeyboardEvent) => {
+    if (canDictate && !locked && (e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Space') {
+      e.preventDefault();
+      micHandles.current[key]?.toggle();
+    }
+  };
+  const insertAnswerTranscript = (qId: string, fallbackValue: string, said: string) => {
+    const el = answerInputs.current[qId];
+    const current = el?.value ?? fallbackValue;
+    const { text: next, caret } = insertTranscript(current, el?.selectionStart ?? current.length, el?.selectionEnd ?? current.length, said);
+    setAnswers((prev) => ({ ...prev, [qId]: next }));
+    requestAnimationFrame(() => {
+      const box = answerInputs.current[qId];
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(caret, caret);
+    });
+  };
+  const insertNoteTranscript = (said: string) => {
+    const el = noteRef.current;
+    const current = el?.value ?? note;
+    const { text: next, caret } = insertTranscript(current, el?.selectionStart ?? current.length, el?.selectionEnd ?? current.length, said);
+    setNote(next);
+    requestAnimationFrame(() => {
+      const box = noteRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(caret, caret);
+    });
+  };
   const questionComment = req.kind === 'question' && req.supportsQuestionComment !== false;
   const hasMultiAnswer = Object.values(multiAnswers).some((selected) => selected.length > 0);
   const emptyQuestion = questionComment && !Object.values(answers).some((answer) => answer.trim()) && !hasMultiAnswer && !note.trim();
@@ -175,19 +215,40 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
                     })}
                   </div>
                 ) : null}
-                {(q.allowOther || !q.options?.length) && (
-                  <label className="approval-field">
-                    <span>Type an answer</span>
-                    <input
-                      type={q.secret ? 'password' : 'text'}
-                      placeholder="Type an answer"
-                      aria-describedby={questionId}
-                      disabled={locked}
-                      value={q.multiSelect ? (answers[q.id] ?? '') : (answers[q.id] && !q.options?.some((o) => o.label === answers[q.id]) ? answers[q.id] : '')}
-                      onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
-                    />
-                  </label>
-                )}
+                {(q.allowOther || !q.options?.length) && (() => {
+                  const inputId = `${questionId}-other`;
+                  const micKey = `q:${q.id}`;
+                  const customValue = q.multiSelect ? (answers[q.id] ?? '') : (answers[q.id] && !q.options?.some((o) => o.label === answers[q.id]) ? answers[q.id] : '');
+                  return (
+                    <div className="approval-field">
+                      <div className="approval-field-head">
+                        <label htmlFor={inputId}>Type an answer</label>
+                        {canDictate && !q.secret && (
+                          <DictationButton
+                            ref={(h) => { micHandles.current[micKey] = h; }}
+                            onText={(said) => insertAnswerTranscript(q.id, customValue, said)}
+                            disabled={locked || (activeMic !== null && activeMic !== micKey)}
+                            compact
+                            showCancel
+                            testId={`question-dictation-${q.id}`}
+                            onPhaseChange={(phase) => onMicPhase(micKey, phase)}
+                          />
+                        )}
+                      </div>
+                      <input
+                        ref={(el) => { answerInputs.current[q.id] = el; }}
+                        id={inputId}
+                        type={q.secret ? 'password' : 'text'}
+                        placeholder="Type an answer"
+                        aria-describedby={questionId}
+                        disabled={locked}
+                        value={customValue}
+                        onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
+                        onKeyDown={!q.secret ? handleDictationShortcut(micKey) : undefined}
+                      />
+                    </div>
+                  );
+                })()}
               </>
             )}
           </div>
@@ -199,12 +260,38 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
           <div>{item.decision.note}</div>
         </div>
       )}
-      {!decided && (req.kind !== 'question' || questionComment) && (
-        <label className="approval-field">
-          <span>{noteLabel}</span>
-          <textarea className="approval-note" rows={2} disabled={locked} value={note} onChange={(e) => setNote(e.target.value)} />
-        </label>
-      )}
+      {!decided && (req.kind !== 'question' || questionComment) && (() => {
+        const noteId = `${fieldId}-note`;
+        const showNoteDictation = canDictate && req.kind === 'question' && questionComment;
+        return (
+          <div className="approval-field">
+            <div className="approval-field-head">
+              <label htmlFor={noteId}>{noteLabel}</label>
+              {showNoteDictation && (
+                <DictationButton
+                  ref={(h) => { micHandles.current['note'] = h; }}
+                  onText={insertNoteTranscript}
+                  disabled={locked || (activeMic !== null && activeMic !== 'note')}
+                  compact
+                  showCancel
+                  testId="question-note-dictation"
+                  onPhaseChange={(phase) => onMicPhase('note', phase)}
+                />
+              )}
+            </div>
+            <textarea
+              ref={noteRef}
+              id={noteId}
+              className="approval-note"
+              rows={2}
+              disabled={locked}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              onKeyDown={showNoteDictation ? handleDictationShortcut('note') : undefined}
+            />
+          </div>
+        );
+      })()}
       {!decided && validationError && <div className="callout warn small" role="alert">{validationError}</div>}
       {!decided && emptyQuestion && <div className="muted small" id={`${fieldId}-response-hint`}>Choose an option, type an answer, or add context to continue.</div>}
       {!decided && canRespond && (
