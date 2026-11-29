@@ -1,0 +1,5 @@
+interface:
+  display_name: "vformal"
+  short_description: "Add an L3 formal check for one area"
+policy:
+  allow_implicit_invocation: false

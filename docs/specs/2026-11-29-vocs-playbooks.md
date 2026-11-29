@@ -14,7 +14,7 @@ A bundled set of task-type playbooks and shared skills that make agent work in a
 6. Bundled with Vocs Code as generic defaults for every user, plus an onboarding grill that builds a repo's own overlay.
 7. Hybrid delivery, kept in sync: Vocs Code is the source of truth and syncs the skills into the Claude, Codex and Pi skill folders. Cursor, ACP and native sessions get a short playbook index in the app instructions that points at the skill files.
 8. Sync never clobbers edits. Untouched copies update automatically; a copy edited outside the app is flagged "modified locally" with a diff and three choices: keep mine, reset to default, save mine as a personal override.
-9. Slots plus replace. Playbooks have named slots that repo or personal overlays fill; replacing a whole skill is an escape hatch. Precedence: repo > personal > bundled.
+9. Slots plus replace. Overlays layer bundled → personal → repo, each adding to the one before (later wins on conflict). The slots are the overlay files (`feature-map.md`, `standards.md`, `merge.md`, `formal/`) plus `notes/<skill>.md`, extra rules applied on top of one skill; `overrides/<skill>.md` replaces a whole skill as the escape hatch. (Pack v2: whole-file precedence replaced by layering, and `notes/` added.)
 10. Human gates: decisions (grill and spec sign-off, visual go/no-go) and anything irreversible or outward-facing. Everything else runs to done.
 11. Feature is size-gated. The agent states its call: small gets a short plan (assumptions, seams), large gets grill → spec → slices. The user can force either path.
 12. Specs are Markdown in the repo, one file per feature (`docs/specs/<date>-<slug>.md`): settled decisions, behaviour, test seams, out of scope, slice checklist.
@@ -101,6 +101,7 @@ One JSON line per run in `.vocs-code/playbooks/runs.jsonl`: `ts`, `playbook`, `t
 2. **Sync.** Bundled → Claude, Codex and Pi skill folders with a hash manifest (never clobber), the first-run notice, and per-harness switches.
 3. **Skills page and index.** "Modified locally" status with diff and keep/reset/save-as-override; the playbook index for Cursor, ACP and native sessions.
 4. **Retro nudge.** Read run records; nudge after a batch of runs.
+5. **Pack v2** (from dogfooding PR 2 and a review against Pocock and pstack): `varchitect`; a light path for trivial changes; review convergence (round 2+ blocks only on reproduced blockers/majors); INCONCLUSIVE opens a held PR instead of looping; state files in the main checkout keyed by a slash-safe branch key; layered overlays and `notes/`; working verifier invocations and sandbox limits; deeper bugfix, refactor, review, merge, redesign and formal-check rules; building blocks user-invoked on Claude, Pi and Codex.
 
 ## Out of scope (v1)
 

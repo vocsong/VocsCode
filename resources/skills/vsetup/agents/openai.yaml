@@ -1,0 +1,5 @@
+interface:
+  display_name: "vsetup"
+  short_description: "Set up or refresh a repo's playbook overlay"
+policy:
+  allow_implicit_invocation: false

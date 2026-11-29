@@ -1,46 +1,63 @@
 ---
 name: vbugfix
-description: Vocs Code bug-fix playbook. Use when something is broken, wrong, flaky, crashing or regressed. Reproduces first, tests hypotheses, fixes the root cause behind a failing regression test, then verifies, reviews and merges. Escalates with evidence if the bug won't reproduce.
+description: Use when something is broken, wrong, flaky, crashing, slow or regressed. Builds a red feedback loop on the exact symptom before any theory, tests falsifiable hypotheses, fixes the root cause and every instance of the pattern behind a regression test, then verifies, reviews and merges. Escalates with evidence if it won't reproduce.
 ---
 
 # vbugfix — fix a bug
 
-Read `../vcore/SKILL.md` first and follow it.
+Read `../vcore/SKILL.md` first and follow it. A trivial fix (typo, obvious one-liner) takes the
+light path there.
 
-## 1. Reproduce — the gate before any theory
+## 1. A red loop — the gate before any theory
 
-Run one command (a test, a script, a scripted app run) and show it failing **on this symptom**.
-Do not form hypotheses before you have seen it fail. Check session history and recent commits
-for the same symptom first; it may already be explained.
+Build one command that shows the failure **on this exact symptom**: a test, a script, a replayed
+trace, a scripted app run. Ways to build it and how to tighten it: [feedback-loop.md](feedback-loop.md).
+It must be red-capable, deterministic, fast and runnable without a human. No hypotheses before you
+have seen it fail. Check session history and recent commits for the same symptom first.
+
+**Flaky?** Raise the hit rate until it's debuggable (loop the trigger, add load, pin seeds and
+time) — a 1-in-50 failure can't confirm a fix.
 
 **Won't reproduce?** After a bounded attempt (tests, running app, logs, history), stop and bring
-the user: what you tried, ranked hypotheses, and exactly what information would unblock it. You
-may propose a diagnostics-only PR (extra logging or assertions) for approval. No fix ships for a
-bug nobody has seen fail.
+the user: what you tried, ranked hypotheses, and exactly what information would unblock it. You may
+propose a diagnostics-only PR (logging or assertions) for approval. No fix ships for a bug nobody
+has seen fail.
 
 ## 2. Minimise
 
-Shrink the reproduction until every remaining step matters. Keep the command; it becomes the
-regression test or its seed.
+Shrink the reproduction until every remaining step matters. Keep the original, un-minimised repro
+too — you re-run it at the end.
 
 ## 3. Hypotheses
 
-Write 3–5 falsifiable hypotheses, each with the observation that would kill it. Test the cheapest
-first. Instrument with tagged logs — `[DEBUG-<4 random chars>]` — so cleanup is one search.
+Write 3–5 falsifiable hypotheses, each with the observation that would kill it; share them with the
+user without waiting. Test the cheapest first, one variable at a time; a debugger or a targeted
+probe beats scattered logs. Tag any logging `[DEBUG-<4 random chars>]` so cleanup is one search.
 
-After **2 failed fixes**, stop patching: write down the premise those fixes shared and test the
-premise itself.
+- When evidence refutes a hypothesis, **revert the changes it motivated** — "might help" changes
+  don't ship.
+- After **2 failed fixes**, stop patching: write down the premise those fixes shared and test the
+  premise itself.
+- If you forced the failure by mutating code, diff against a pristine copy before going on.
+- Performance bugs: measure a baseline first, then bisect (`git bisect run <loop>` when it's a
+  regression).
+- If there is no correct place to fix it, that is the finding — say so (and consider `varchitect`).
 
 ## 4. Root cause, then fix
 
-- Write the regression test first and watch it fail for the right reason (L1, `../vverify/SKILL.md`).
-- Fix the cause. A guard counts as a fix only when the state it handles is legitimate; otherwise
-  find out why the state exists.
-- Remove every `[DEBUG-…]` line.
+- Write the regression test first and watch it fail for the right reason (`../vverify/SKILL.md` L1).
+  A unit test shows a branch behaves; it doesn't by itself prove the user's bug is gone.
+- Fix the cause. A guard is a fix only when the state it handles is legitimate; otherwise find out
+  why the state exists.
+- **Fix the pattern, not the instance:** search for every place with the same fault and fix or list
+  them.
+- Remove every `[DEBUG-…]` line. Re-run the original repro from step 2 — it must pass now.
+- Propose the cheap, always-on signal (a log line, an assertion, a metric) that would have shown
+  this cause at first look.
 
 ## 5. Finish
 
 `../vverify/SKILL.md` → `../vreview/SKILL.md` → `../vmerge/SKILL.md`.
 
 The PR says: the symptom, the root cause in one or two sentences, why the fix addresses the cause,
-and the regression test that now passes.
+other instances fixed, and the regression test that now passes (and failed before).
