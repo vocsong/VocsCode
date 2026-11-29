@@ -187,6 +187,17 @@ describe('Claude Code chat import', () => {
     await jsonl('custom-claude/credentials.jsonl', [claude('user', 'credentials', { sessionId: 'credentials' })]);
     expect((await discoverChatImports('claude')).sessions.map((session) => session.candidate.title)).toEqual(['Imported from custom home']);
   });
+
+  it('expands a leading tilde in CLAUDE_CONFIG_DIR and CODEX_HOME, as the skills page does', async () => {
+    vi.stubEnv('USERPROFILE', fixture);
+    vi.stubEnv('HOME', fixture);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', ' ~/custom-claude ');
+    vi.stubEnv('CODEX_HOME', '~/custom-codex');
+    await jsonl('custom-claude/projects/encoded/session.jsonl', [claude('user', 'Imported from a tilde home')]);
+    await jsonl('custom-codex/sessions/2026/06/01/rollout-session.jsonl', [meta(), codex('user', 'Codex from a tilde home'), codex('assistant', 'Done')]);
+    expect((await discoverChatImports('claude')).sessions.map((session) => session.candidate.title)).toEqual(['Imported from a tilde home']);
+    expect((await discoverChatImports('codex')).sessions.map((session) => session.candidate.title)).toEqual(['Codex from a tilde home']);
+  });
 });
 
 describe('Codex chat import', () => {

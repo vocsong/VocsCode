@@ -14,8 +14,8 @@
  * lost. Nothing is written on page load.
  */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { userHome } from './harness-homes';
 import type {
   PiCommandResult,
   PiPreferencesPatch,
@@ -103,9 +103,7 @@ export function piPaths(env: NodeJS.ProcessEnv = process.env, home?: string): Pi
   return { agentDir, settingsPath: path.join(agentDir, 'settings.json') };
 }
 
-function homeDirFor(env: NodeJS.ProcessEnv): string {
-  return env.USERPROFILE ?? env.HOME ?? os.homedir();
-}
+const homeDirFor = (env: NodeJS.ProcessEnv): string => userHome(env);
 
 export type PiRunner = (args: string[]) => Promise<PiCommandResult>;
 

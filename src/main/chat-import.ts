@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, opendir } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import type { ChatImportCandidate, ChatImportSkipCounts, ChatImportSkipReason, ChatImportSource } from '../shared/chat-import';
 import type { TranscriptItem } from '../shared/types';
+import { claudeConfigDir, codexHome } from './harness-homes';
 
 export interface ParsedChatImport {
   candidate: ChatImportCandidate;
@@ -52,8 +52,8 @@ export async function discoverChatImports(source: ChatImportSource, options: Cha
     return [key, typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(value, fallback) : fallback];
   })) as typeof DEFAULT_LIMITS;
   const root = source === 'claude'
-    ? options.claudeDir ?? (process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(homedir(), '.claude'))
-    : options.codexDir ?? (process.env.CODEX_HOME?.trim() || path.join(homedir(), '.codex'));
+    ? options.claudeDir ?? claudeConfigDir()
+    : options.codexDir ?? codexHome();
   const result: ChatImportDiscovery = { sessions: [], skippedFiles: 0, skippedReasons: {}, scanErrors: 0, malformedLines: 0, truncated: false };
   const skip = (reason: ChatImportSkipReason, count = 1): void => {
     result.skippedFiles += count;
