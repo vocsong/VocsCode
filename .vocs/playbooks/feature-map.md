@@ -31,6 +31,11 @@ Permission-gating changes must keep `tests/review-fixes.test.ts` passing.
 - Manual acceptance (only when a suite isn't sensible): launch the built app with
   `--remote-debugging-port` and drive it with Playwright `connectOverCDP`; label it manual.
 - Native folder dialogs (Ctrl+N, Ctrl+Alt+N) hang an E2E; use Ctrl+Shift+N or the per-folder +.
+- Isolation: every suite launches its own app with `VOCS_CODE_USER_DATA` and temp harness homes
+  (`isolatedEnv`). Never drive the owner's running dev or installed app, and never run
+  `npm install`/`npm ci` while one is running (it locks `node_modules` binaries).
+- Independent verifiers in a sandbox (e.g. Codex `workspace-write`) can't launch Electron: their L2
+  is INCONCLUSIVE and the builder's run outside the sandbox is recorded as builder-only.
 
 ## Live and opt-in checks
 

@@ -1,6 +1,7 @@
 ---
 name: vslice
-description: Vocs Code slicer. Use when a spec or large change must be split into PRs, especially for parallel builders in separate worktrees. Produces independent vertical slices with a dependency graph, file ownership and a checklist.
+description: Splits a spec or large change into independent vertical slices for parallel builders in separate worktrees - prefactor first, dependency graph, file ownership and a checklist. Called by vfeature, vrefactor and varchitect.
+disable-model-invocation: true
 ---
 
 # vslice — split the work for parallel builders
@@ -19,13 +20,17 @@ slices move callers in batches (by blast radius), a final slice deletes the old 
 ## Method
 
 1. List the behaviours from the spec.
-2. Find shared foundations (types, schemas, a new module's skeleton). Make them the first slice(s)
+2. **Prefactor first:** if a small structural change would make the feature easy, make that its own
+   first slice ("make the change easy, then make the easy change").
+   Find shared foundations (types, schemas, a new module's skeleton). Make them the first slice(s)
    so later slices can run in parallel on top.
 3. Group the rest into vertical slices; assign each the files it owns.
 4. Draw dependencies only where a slice truly needs another's code. Maximise the number of slices
    that are ready at the same time.
 5. Check for file collisions between slices with no dependency between them; fix by merging,
    reordering or extracting.
+6. At the spec sign-off gate, show the slice graph and ask about granularity (too coarse, too fine)
+   and any dependency edge you're unsure of.
 
 ## Output (goes into the spec)
 

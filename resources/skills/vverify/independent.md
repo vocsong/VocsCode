@@ -12,37 +12,50 @@ don't share its blind spots.
 | Gemini (Antigravity, Pi on Google) | Claude | Codex |
 | Other | Claude | Codex |
 
-Check what is installed (`claude`, `codex`, `pi`, `gemini` on PATH). Inside Vocs Code the same CLIs
-are usually available; an app-level route may replace this later.
-
-**None available:** use a fresh subagent on your own harness (no shared context), and record
-`"sameFamily": true` in the verdict and say so in the report.
+Check what is installed (`claude`, `codex`, `pi`, `gemini` on PATH). **None available:** use a fresh
+subagent on your own harness (no shared context), record `"sameFamily": true` and say so.
 
 ## Run it
 
-Write the brief to a temp file and pipe it in (avoids shell-quoting limits). Run from the slice's
-worktree.
+Write the brief to a file in the state folder, run from the slice's worktree, and keep stdout and
+stderr in log files — a reviewer that fails silently looks like a reviewer that found nothing.
 
 ```bash
-# Codex, as verifier (needs to run tests, so workspace-write; it must not edit source)
-codex exec -s workspace-write -C <worktree> - < brief.md
-# Codex, as reviewer (read-only)
-codex exec -s read-only -C <worktree> - < brief.md
-# Claude (plan mode = no edits)
-claude -p --permission-mode plan < brief.md
+# Codex — verifier (runs commands; must not edit source) / reviewer (read-only)
+codex exec -s workspace-write -C <worktree> - < brief.md > verify.out 2> verify.err
+codex exec -s read-only       -C <worktree> - < brief.md > review.out 2> review.err
+# Claude — reviewer (plan mode: reads only) / verifier (may run commands, told not to edit)
+claude -p --permission-mode plan < brief.md > review.out 2> review.err
+claude -p --allowedTools "Bash Read Grep Glob" < brief.md > verify.out 2> verify.err
 # Pi on Gemini
-pi -p --provider google < brief.md
+pi -p --provider google < brief.md > review.out 2> review.err
 ```
+
+PowerShell has no `<` redirection: use `Get-Content brief.md -Raw | codex exec -s read-only -C <worktree> -`.
+
+**When a run fails before working**, read the `.err` log first:
+- *model not supported / not found* — the CLI's configured default isn't available to this account;
+  pass a model it accepts (`codex exec -m <model>`), probing with a one-line prompt if unsure. Don't
+  edit the user's CLI config.
+- *not inside a trusted directory* — add `--skip-git-repo-check`, or run from the worktree with `-C`.
+- MCP or plugin auth noise in stderr is usually harmless; look for the final error line.
+
+**Sandboxes:** a sandboxed verifier often can't launch GUI or Electron apps (every launch times out
+or the target crashes, including suites the change doesn't touch). That layer is **INCONCLUSIVE**
+for the verifier, not a failure: the builder runs it outside the sandbox and the verdict records it
+as builder-only.
 
 ## Verifier brief
 
 ```
 You are an independent verifier. Do not edit any source file.
-Repo worktree: <path>. Base: <base>. Branch: <branch>.
-Evidence file from the builder: <path to evidence md> — do not trust it; re-run it.
+Worktree: <path>. Base: <base> (<sha>). Head: <sha>.
+Evidence from the builder: <path> — do not trust it; re-run it.
 Required layers and commands (from the feature map): <list>.
-For each command: run it, report exit status and the decisive output lines.
-Also check: any required layer missing from the evidence; any skipped/filtered tests.
+Safety rules from the repo (never break these): <the overlay's always-hold / never-run list>.
+For each command: run it, report exit status and the decisive output lines (counts, skips).
+Also check: any required layer missing from the evidence; skipped or uncollected tests.
+If a command can't run in your environment, say why and mark it INCONCLUSIVE, not failed.
 End with exactly one line: VERDICT: VERIFIED | NOT VERIFIED | INCONCLUSIVE — <reason>.
 ```
 
