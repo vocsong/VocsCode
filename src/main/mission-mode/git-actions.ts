@@ -9,11 +9,21 @@ import { cleanBuilderWorktree } from './sweep';
 
 const LAND_WAIT_MS = 20_000;
 
-/** Issue→PR: the publish and its stage land in the same record write; the finish report is spent. */
+/**
+ * Issue→PR: the publish and its stage land in the same record write, and the finish report is spent.
+ * An open PR waits on its CI (stage `ci`, watched by MissionService); anything else is published.
+ * Call it after `d.pr` is set.
+ */
 function markPublished(d: MissionRecord): void {
   if (d.preset?.id !== 'issue_pr') return;
-  d.stage = 'published';
   delete d.pendingReport;
+  if (d.state === 'pr_open' && d.pr?.lastPushedSha) {
+    d.stage = 'ci';
+    d.ci = { since: Date.now(), sha: d.pr.lastPushedSha };
+  } else {
+    d.stage = 'published';
+    delete d.ci;
+  }
 }
 
 export interface MissionGitActionsDeps {
@@ -92,9 +102,9 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
       const edited = await editPrBody(record.leadWorktree, record.pr.url, body);
       await deps.mutate(missionId, (d) => {
         d.state = 'pr_open';
-        markPublished(d);
         d.report = body;
         if (d.pr && sha) d.pr.lastPushedSha = sha;
+        markPublished(d);
       });
       deps.refreshGitState(record.leadId);
       return await tell(`Pushed the new commits to ${record.pr.url}.${edited.ok ? ' The PR description now carries the new report.' : ` The PR description could not be updated: ${edited.error}`} Tell the user, briefly.`);
@@ -110,13 +120,14 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
     const number = Number(/\/pull\/(\d+)/.exec(url)?.[1]) || undefined;
     await deps.mutate(missionId, (d) => {
       d.state = 'pr_open';
-      markPublished(d);
       d.report = body;
       if (url) d.pr = { url, ...(number ? { number } : {}), ...(sha ? { lastPushedSha: sha } : {}), ...(draft && !opened.existing ? { draft: true } : {}) };
+      markPublished(d);
     });
     deps.refreshGitState(record.leadId);
     const what = opened.existing ? 'A PR for this branch was already open' : draft ? 'The draft PR is open' : 'The PR is open';
-    await tell(`${what}: ${url || '(gh printed no link)'} (${head} into ${base}), for the user to review; it is never merged automatically. Tell the user, briefly.`);
+    const ci = draft ? ' The app now waits for its CI and marks it ready for review when the required checks pass.' : '';
+    await tell(`${what}: ${url || '(gh printed no link)'} (${head} into ${base}), for the user to review; it is never merged automatically.${ci} Tell the user, briefly.`);
   } catch (e) {
     deps.log('warn', `mission ${missionId}: finishing failed: ${errorMessage(e)}`);
     await tell(`finish_mission failed: ${errorMessage(e)}. Call it again once the problem is fixed.`);

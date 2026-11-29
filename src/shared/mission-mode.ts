@@ -32,9 +32,11 @@ export const ISSUE_PR_VERSION = 1;
 
 /**
  * Where an Issue→PR mission's current candidate is. `working`: the Lead and Builders are on it
- * (planning or building); the rest follow finish_mission. Classic missions have no stage.
+ * (planning or building); the rest follow finish_mission. `ci`: the draft PR waits on GitHub CI;
+ * `ready`: CI passed and the PR is ready for the owner to merge; `published`: finished without a
+ * draft to watch (a local branch, an investigation). Classic missions have no stage.
  */
-export type MissionStage = 'working' | 'reviewing' | 'verifying' | 'publishing' | 'published';
+export type MissionStage = 'working' | 'reviewing' | 'verifying' | 'publishing' | 'ci' | 'ready' | 'published';
 
 /** One Reviewer finding. Only `blocking` ones send the work back. */
 export interface ReviewFinding {

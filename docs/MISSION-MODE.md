@@ -73,8 +73,10 @@ started, so nothing a mission changes can loosen it. Format and rules:
 An Issue→PR Assignment (started from Mission Control's New assignment form, once that ships) runs the
 same Lead and Builders with three differences: finishing first asks an independent **Reviewer** (a
 read-only session nested under the Lead) to review the change against the request; the repository's
-required checks then run on exactly the approved commit; and the PR opens as a **draft**. If the
-Reviewer asks for changes, the Lead reworks and finishes again; after three such rounds it asks you.
+required checks then run on exactly the approved commit; and the PR opens as a **draft**, which the
+app marks ready for your review once GitHub's required CI checks pass (a CI failure goes back to the
+Lead). If the Reviewer asks for changes, the Lead reworks and finishes again; after three such rounds
+it asks you.
 An investigation variant changes no code and ends with findings instead of a PR. See
 [ASSIGNMENTS.md](ASSIGNMENTS.md#issuepr-preset).
 
