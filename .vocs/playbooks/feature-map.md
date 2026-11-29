@@ -34,8 +34,9 @@ Permission-gating changes must keep `tests/review-fixes.test.ts` passing.
 - Isolation: every suite launches its own app with `VOCS_CODE_USER_DATA` and temp harness homes
   (`isolatedEnv`). Never drive the owner's running dev or installed app, and never run
   `npm install`/`npm ci` while one is running (it locks `node_modules` binaries).
-- Independent verifiers in a sandbox (e.g. Codex `workspace-write`) can't launch Electron: their L2
-  is INCONCLUSIVE and the builder's run outside the sandbox is recorded as builder-only.
+- Independent verifiers in a sandbox (e.g. Codex `workspace-write`) can't launch Electron, so they
+  can't re-run L2; the builder's logged run outside the sandbox is recorded as `builder-only` (see
+  vverify §5). If nobody ran it, L2 is INCONCLUSIVE.
 
 ## Live and opt-in checks
 

@@ -20,11 +20,11 @@ A bundled set of task-type playbooks and shared skills that make agent work in a
 12. Specs are Markdown in the repo, one file per feature (`docs/specs/<date>-<slug>.md`): settled decisions, behaviour, test seams, out of scope, slice checklist.
 13. Large features build in parallel worktrees. Slicing near the end of the grill/spec breaks the work into independent slices with a dependency graph, designed so parallel builders don't collide.
 14. One PR per slice, landed in dependency order once verified and reviewed. The lead session orchestrates and ticks the spec checklist.
-15. Verify is an independent re-run: the builder proves the change, then a fresh verifier re-runs the proof without trusting the self-report. Unverified items are named.
+15. Verify is an independent re-run: the builder proves the change, then a fresh verifier re-runs the proof without trusting the self-report. Unverified items are named. (Pack v2: the one exception is a layer the verifier's environment can't run, such as a sandbox that can't launch the app; the builder's logged run then counts as `builder-only` and the verdict line says so.)
 16. Verification ladder, layers chosen by the repo's feature map (see below). The agent may add layers, never skip mapped ones.
 17. L3 formal verification is opt-in per area, built on demand when the onboarding grill or a retrospective flags an area; required for that area afterwards.
 18. L3 tooling per property: model-based property tests in the repo's language by default (fast-check for TypeScript); TLA+ only for protocols across processes or machines.
-19. L1 test-first where meaningful: seams named up front, red first, mocks only at system boundaries, no tests that restate the code. Bug fixes and behaviour changes always get a failing-first regression test. No meaningful test → skip L1 and say so.
+19. L1 test-first where meaningful: seams named up front, red first, mocks only at system boundaries, no tests that restate the code. Bug fixes and behaviour changes always get a failing-first regression test. (Pack v2: if one truly can't be written, L1 is INCONCLUSIVE and the PR is held — never skipped.)
 20. L2 runtime proof is scripted first, evidence in the PR. A new user-visible flow gets a new suite. Manual driving (CDP, Cua, browser tools) counts only when a suite isn't sensible, labelled manual.
 21. Verdicts (VERIFIED / NOT VERIFIED / INCONCLUSIVE) are keyed to `git patch-id`. A clean rebase keeps the verdict; any change to the slice's code voids it. Only VERIFIED lands. The base branch's CI still runs after each landing.
 22. Review has two axes, evidence-gated: Standards (repo rules) and Spec (does exactly what the spec or plan says), each a fresh reviewer. A finding needs a failing run or a cited rule or spec line. Weakened tests, raised timeouts and suppressed checks are flagged to the user by name. Risky diffs get a blast-radius pass.
@@ -87,13 +87,14 @@ Building blocks (called by the playbooks by relative path, `../<name>/SKILL.md`,
 | `standards.md` | Where the Standards reviewer reads repo rules (e.g. AGENTS.md, docs/CONVENTIONS.md, docs/TESTING.md coverage rules). |
 | `merge.md` | Base branch, PR conventions, merge policy and the paths that always hold for a human. |
 | `formal/` | One file per L3 area: property, tool, recheck command. |
+| `notes/<skill>.md` | Extra rules or steps applied on top of one bundled skill (pack v2). |
 | `overrides/<skill>.md` | Full replacement for one bundled skill (escape hatch). |
 
 A personal overlay uses the same layout in `~/.vocs/playbooks/`, a fixed path that also works when the harness CLIs run outside Vocs Code.
 
 ## Run record
 
-Two JSON lines per run — a start line and an end line sharing a `run` id — in `<main checkout>/.vocs-code/playbooks/runs.jsonl` (pack v2; readers pair them, and a start with no end is an abandoned run): `ts`, `playbook`, `trigger` (command/auto), `size` (small/large), `harness`, `gates` (asked, answered), `slices`, `reviewRounds`, `verdicts`, `escalations`, `overridesUsed`, `outcome` (merged / held / escalated / abandoned), `pr`.
+Two JSON lines per run — a start line and an end line sharing a `run` id — in `<main checkout>/.vocs-code/playbooks/runs.jsonl` (pack v2; readers pair them, and a start with no end is an abandoned run): `ts`, `playbook`, `trigger` (command/auto), `size` (trivial/small/large), `harness`, `gates` (asked, answered), `slices`, `reviewRounds`, `verdicts`, `escalations`, `overridesUsed`, `outcome` (started / merged / held / escalated / abandoned), `pr`.
 
 ## PR plan
 

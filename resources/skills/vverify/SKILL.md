@@ -5,7 +5,8 @@ description: Use before review or merge, or when asked to prove a change works. 
 
 # vverify — prove it works
 
-Read `../vcore/SKILL.md` for state-file locations and evidence rules.
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vverify.md` and
+`overrides/vverify.md`), and its state-file locations and evidence rules.
 
 ## 1. Which layers
 
@@ -38,8 +39,9 @@ Read `../vcore/SKILL.md` for state-file locations and evidence rules.
   A test that never failed proves nothing.
 - Mocks only at system boundaries. Expected values come from an independent source, never
   recomputed by the code under test.
-- Bug fixes and behaviour changes always get a new regression test. If no meaningful new test is
-  possible, say why — the map's L1 commands still run; that requirement never drops.
+- Bug fixes and behaviour changes always get a new regression test that fails before the change.
+  If one truly can't be written, L1 is **INCONCLUSIVE** with the reason (the PR is held) — it is never
+  silently skipped. The map's L1 commands always run.
 - A skipped, filtered-out or uncollected test is not a pass; neither is an empty selection.
 
 ## 3. Builder proof
@@ -59,7 +61,8 @@ it, and what it can and can't run (sandboxes often can't launch GUI apps).
 
 - **VERIFIED** — every required layer is green, each either re-run by the verifier (`verified`) or,
   only where the verifier's environment can't run it (a sandbox that can't launch the app), run by the
-  builder with logged evidence (`builder-only`). The verdict line names builder-only layers.
+  builder with logged evidence (`builder-only`). This is the one exception to the independent re-run;
+  the verdict line names builder-only layers so the reader sees it.
 - **NOT VERIFIED** — a check failed on the change; back to the builder with the failing command and
   output.
 - **INCONCLUSIVE** — a required layer was run by nobody, or couldn't be proven (missing runtime,

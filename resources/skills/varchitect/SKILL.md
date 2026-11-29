@@ -18,8 +18,9 @@ seam callers do.
 
 Deepening pays off where code keeps changing. Decide where to look before looking:
 - The owner named an area or pain point → start there.
-- Otherwise rank **hotspots = size × churn** — commits per file in the last six months against line
-  counts. Widen only if there is no clear hotspot.
+- Otherwise rank **hotspots = size × churn**: list commits per file in the last six months (below),
+  then multiply each count by the file's line count (`wc -l` / `(Get-Content <file>).Count`). Widen
+  only if there is no clear hotspot.
 
   ```bash
   git log --since=6.months --name-only --format= -- <src dirs> | sort | uniq -c | sort -rn | head -30
@@ -52,7 +53,7 @@ concentrate (it earned its keep) or reappear across N callers (it was a pass-thr
 
 ## 3. Report
 
-Write one self-contained HTML file to the OS temp dir (`$TMPDIR`, `/tmp`, or `%TEMP%`) named
+Write one HTML file to the OS temp dir (`$TMPDIR`, `/tmp`, or `%TEMP%`) named
 `architecture-review-<timestamp>.html`, open it (`start` / `open` / `xdg-open`), and give the
 absolute path. Format: [REPORT.md](REPORT.md). Each candidate card carries **evidence**:
 

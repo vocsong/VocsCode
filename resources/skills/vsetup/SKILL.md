@@ -6,7 +6,8 @@ disable-model-invocation: true
 
 # vsetup — build or refresh a repo's overlay
 
-Read `../vcore/SKILL.md` for the overlay layout, and `../vgrill/SKILL.md` for how to ask.
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vsetup.md` and
+`overrides/vsetup.md`); it also describes the overlay layout. `../vgrill/SKILL.md` says how to ask.
 
 ## 0. Healthy checkout first
 
@@ -62,8 +63,10 @@ the owner's repos belong in the personal overlay (`~/.vocs/playbooks/`), not cop
 
 ## 4. Prove the map
 
-Run every area's commands end to end once. A map that has never been run is a guess. Fix what
-fails, then open the overlay as a PR through `../vmerge/SKILL.md`.
+Run every area's commands end to end once, saving the logs. A map that has never been run is a
+guess. Fix what fails. The overlay changes agent instructions, not the product, so it takes the light
+path: commit, write a light-path verdict whose evidence is this map run (`../vverify/SKILL.md` §5),
+self-review, then open it as a PR through `../vmerge/SKILL.md`.
 
 ## Refresh mode
 
