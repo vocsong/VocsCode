@@ -14,6 +14,7 @@ const invokeMock = vi.fn(async (channel: string, _req?: unknown): Promise<unknow
     return { text: 'login bug', engine: 'cloud', ms: 12 };
   }
   if (channel === 'dictation:status') return status;
+  if (channel === 'dictation:cloudModels') return { models: [] };
   if (channel === 'settings:update') return {};
   return { ok: true };
 });
@@ -29,9 +30,10 @@ const { recording, startRecording } = vi.hoisted(() => {
 });
 vi.mock('../src/renderer/src/dictation', async (original) => ({ ...(await original<typeof import('../src/renderer/src/dictation')>()), startRecording }));
 
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { Composer } from '../src/renderer/src/components/Composer';
 import { DictationControl } from '../src/renderer/src/components/DictationControl';
+import { VoiceSection } from '../src/renderer/src/components/VoiceSettings';
 import { MenuItem } from '../src/renderer/src/components/ui';
 import { useStore } from '../src/renderer/src/store';
 import { DEFAULT_DICTATION } from '../src/shared/dictation';
@@ -232,6 +234,39 @@ describe('composer dictation', () => {
     expect((getByRole('menuitem', { name: 'Voice: Cloud' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('shows distinct Cloud and Local indicators on the composer mic across idle, recording and transcribing', async () => {
+    let release: () => void = () => undefined;
+    transcribeGate = new Promise((r) => (release = r));
+
+    const cloud = mount('cloud');
+    expect(cloud.mic.getAttribute('data-engine')).toBe('cloud');
+    expect(cloud.mic.getAttribute('aria-label')).toBe('Start dictation (Cloud)');
+    expect(cloud.mic.getAttribute('title')).toContain('OpenRouter (Cloud)');
+    expect(cloud.getByTestId('dictation-mode-label').textContent).toBe('Cloud');
+    expect(cloud.mic.querySelector('[data-icon="cloud"]')).toBeTruthy();
+    expect(cloud.mic.querySelector('[data-icon="cpu"]')).toBeNull();
+    cleanup();
+
+    const local = mount('local');
+    expect(local.mic.getAttribute('data-engine')).toBe('local');
+    expect(local.mic.getAttribute('aria-label')).toBe('Start dictation (Local)');
+    expect(local.mic.getAttribute('title')).toContain('Large v3 Turbo, quantized (Local)');
+    expect(local.getByTestId('dictation-mode-label').textContent).toBe('Local');
+    expect(local.mic.querySelector('[data-icon="cpu"]')).toBeTruthy();
+    expect(local.mic.querySelector('[data-icon="cloud"]')).toBeNull();
+
+    fireEvent.click(local.mic);
+    await waitFor(() => expect(local.mic.getAttribute('aria-pressed')).toBe('true'));
+    expect(local.mic.getAttribute('aria-label')).toBe('Stop dictation (Local)');
+    expect(local.getByTestId('dictation-mode-label').textContent).toBe('Local');
+
+    fireEvent.click(local.mic);
+    await waitFor(() => expect(local.mic.getAttribute('aria-label')).toBe('Transcribing dictation (Local)'));
+    expect(local.getByTestId('dictation-mode-label').textContent).toBe('Local');
+    await act(async () => release());
+    await waitFor(() => expect(local.mic.getAttribute('aria-label')).toBe('Start dictation (Local)'));
+  });
+
   it('renders injected composer actions after the voice items with keyboard navigation', () => {
     useStore.setState({ settings: settings('cloud') });
     const attach = vi.fn();
@@ -243,5 +278,50 @@ describe('composer dictation', () => {
     expect(document.activeElement).toBe(items[1]);
     fireEvent.click(items[1]);
     expect(attach).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('VoiceSection settings', () => {
+  it('shows only cloud settings and highlights Cloud as active when engine is cloud', async () => {
+    const view = render(<VoiceSection settings={settings('cloud')} />);
+    expect(view.getByTestId('voice-settings').getAttribute('data-engine')).toBe('cloud');
+
+    const cloudCard = view.getByTestId('voice-engine-cloud');
+    const localCard = view.getByTestId('voice-engine-local');
+    expect(cloudCard.getAttribute('aria-pressed')).toBe('true');
+    expect(localCard.getAttribute('aria-pressed')).toBe('false');
+    expect(within(cloudCard).getByText('Active')).toBeTruthy();
+    expect(within(localCard).queryByText('Active')).toBeNull();
+
+    expect(view.getByRole('region', { name: 'Cloud transcription' })).toBeTruthy();
+    expect(view.queryByRole('region', { name: 'Local transcription' })).toBeNull();
+    expect(view.getByLabelText(/^Provider/)).toBeTruthy();
+    expect(view.queryByLabelText(/^Stop the server after/)).toBeNull();
+
+    fireEvent.click(localCard);
+    expect(invokeMock).toHaveBeenCalledWith('settings:update', { dictation: { ...DEFAULT_DICTATION, engine: 'local' } });
+    await act(async () => {});
+  });
+
+  it('shows only local settings and highlights Local as active when engine is local', async () => {
+    const view = render(<VoiceSection settings={settings('local')} />);
+    expect(view.getByTestId('voice-settings').getAttribute('data-engine')).toBe('local');
+
+    const cloudCard = view.getByTestId('voice-engine-cloud');
+    const localCard = view.getByTestId('voice-engine-local');
+    expect(cloudCard.getAttribute('aria-pressed')).toBe('false');
+    expect(localCard.getAttribute('aria-pressed')).toBe('true');
+    expect(within(cloudCard).queryByText('Active')).toBeNull();
+    expect(within(localCard).getByText('Active')).toBeTruthy();
+
+    expect(view.queryByRole('region', { name: 'Cloud transcription' })).toBeNull();
+    expect(view.getByRole('region', { name: 'Local transcription' })).toBeTruthy();
+    expect(view.queryByLabelText(/^Provider/)).toBeNull();
+    expect(view.getByLabelText(/^Stop the server after/)).toBeTruthy();
+
+    await waitFor(() => expect(view.getByTestId('dictation-local-status')).toBeTruthy());
+
+    fireEvent.click(cloudCard);
+    expect(invokeMock).toHaveBeenCalledWith('settings:update', { dictation: { ...DEFAULT_DICTATION, engine: 'cloud' } });
   });
 });

@@ -115,6 +115,13 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
 
     // Opening options leaves capture running; a disabled engine cannot switch or dismiss the menu.
     const mic = win.getByTestId('dictation-mic');
+    expect(await mic.getAttribute('data-engine')).toBe('cloud');
+    expect(await win.getByTestId('dictation-mode-label').innerText()).toBe('Cloud');
+    expect(await mic.locator('[data-icon="cloud"]').count()).toBe(1);
+    const cloudMicColor = await mic.evaluate((el) => getComputedStyle(el).color);
+    const shots = path.join(root, 'tests', 'artifacts');
+    await fs.mkdir(shots, { recursive: true });
+    await win.locator('.composer-box').screenshot({ path: path.join(shots, 'composer-voice-cloud.png') });
     await mic.click();
     await expect.poll(() => mic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
     await options.click();
@@ -173,38 +180,60 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
       expect(await win.getByTestId('dictation-local-status').count()).toBe(0);
     }
 
-    // Both engines remain configurable, independently of which one the mic currently uses.
+    // Only the active engine's settings panel is shown, and the active card is clearly marked.
     const dictation = win.getByRole('region', { name: 'Dictation', exact: true });
     const cloud = win.getByRole('region', { name: 'Cloud transcription', exact: true });
     const local = win.getByRole('region', { name: 'Local transcription', exact: true });
     expect(await dictation.getAttribute('id')).toBe('voice-engine');
-    expect(await cloud.getAttribute('id')).toBe('voice-cloud');
+    expect(await local.count()).toBe(1);
     expect(await local.getAttribute('id')).toBe('voice-local');
-    // The segmented container clips overflow, so both keyboard focus rings must stay inset.
+    expect(await cloud.count()).toBe(0);
+
     const engines = dictation.getByRole('group', { name: 'Dictation engine' });
-    const cloudEngine = engines.getByRole('button', { name: 'Cloud provider', exact: true });
-    const localEngine = engines.getByRole('button', { name: 'This computer', exact: true });
-    const shots = path.join(root, 'tests', 'artifacts');
-    await fs.mkdir(shots, { recursive: true });
-    await localEngine.focus();
+    const cloudCard = engines.getByTestId('voice-engine-cloud');
+    const localCard = engines.getByTestId('voice-engine-local');
+    expect(await localCard.getAttribute('aria-pressed')).toBe('true');
+    expect(await cloudCard.getAttribute('aria-pressed')).toBe('false');
+    expect(await localCard.innerText()).toContain('Active');
+    expect(await cloudCard.innerText()).not.toContain('Active');
+
+    await localCard.focus();
     await win.keyboard.press('Shift+Tab');
-    expect(await cloudEngine.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
-    await engines.screenshot({ path: path.join(shots, 'settings-review-voice-cloud-focus.png') });
-    expect(await cloudEngine.evaluate((element) => getComputedStyle(element).outlineOffset)).toBe('-2px');
+    expect(await cloudCard.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
     await win.keyboard.press('Tab');
-    expect(await localEngine.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
-    await engines.screenshot({ path: path.join(shots, 'settings-review-voice-local-focus.png') });
-    expect(await localEngine.evaluate((element) => getComputedStyle(element).outlineOffset)).toBe('-2px');
-    expect(await cloud.getByLabel(/^Provider/).inputValue()).toBe('stt-fake');
+    expect(await localCard.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+    await win.locator('.settings').screenshot({ path: path.join(shots, 'settings-review-voice-local.png') });
+
     expect(await local.getByLabel(/^Model/).inputValue()).toBe('base.en');
     await local.getByLabel(/^Stop the server after/).selectOption('15');
     await expect.poll(async () => (await saved()).local.idleMinutes).toBe(15);
 
-    // And back to the cloud from the settings page, without hiding the local controls.
-    await dictation.getByRole('group', { name: 'Dictation engine' }).getByRole('button', { name: 'Cloud provider', exact: true }).click();
+    // Return to the composer while Local is active: the mic visibly reflects Local with a distinct color and icon.
+    await win.getByRole('button', { name: 'Back to workspace', exact: true }).click();
+    await mic.waitFor();
+    expect(await mic.getAttribute('data-engine')).toBe('local');
+    expect(await win.getByTestId('dictation-mode-label').innerText()).toBe('Local');
+    expect(await mic.locator('[data-icon="cpu"]').count()).toBe(1);
+    expect(await mic.locator('[data-icon="cloud"]').count()).toBe(0);
+    const localMicColor = await mic.evaluate((el) => getComputedStyle(el).color);
+    expect(localMicColor).not.toBe(cloudMicColor);
+    await win.locator('.composer-box').screenshot({ path: path.join(shots, 'composer-voice-local.png') });
+
+    // Switch back to Cloud from Settings → Voice: only Cloud settings show, and saved Local settings stay intact.
+    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
+    await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Voice', exact: true }).click();
+    await win.getByTestId('voice-settings').waitFor({ timeout: 15_000 });
+    await cloudCard.click();
     await expect.poll(async () => (await saved()).engine).toBe('cloud');
-    expect(await cloud.getByLabel(/^Provider/).isVisible()).toBe(true);
-    expect(await local.getByLabel(/^Model/).isVisible()).toBe(true);
+    expect(await cloudCard.getAttribute('aria-pressed')).toBe('true');
+    expect(await localCard.getAttribute('aria-pressed')).toBe('false');
+    expect(await cloudCard.innerText()).toContain('Active');
+    expect(await localCard.innerText()).not.toContain('Active');
+    expect(await cloud.count()).toBe(1);
+    expect(await cloud.getAttribute('id')).toBe('voice-cloud');
+    expect(await local.count()).toBe(0);
+    expect(await cloud.getByLabel(/^Provider/).inputValue()).toBe('stt-fake');
+    await win.locator('.settings').screenshot({ path: path.join(shots, 'settings-review-voice-cloud.png') });
     expect(await saved()).toMatchObject({ cloud: { provider: 'stt-fake', model: 'fake-whisper' }, local: { model: 'base.en', compute: 'cpu', idleMinutes: 15 }, language: 'en' });
   }, 240_000);
 });
