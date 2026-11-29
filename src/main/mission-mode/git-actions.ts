@@ -4,7 +4,7 @@ import type { MissionToolResult } from './contracts';
 import { findBuilder, makeInboxEntry, ok, refuse, who, type DeliveryTarget } from './format';
 import { builderDiff, builderLog, currentHead, editPrBody, landOnLead, mergeBase, openPr, pushBranch } from './git-ops';
 import type { BuilderRecord, InboxEntry, MissionRecord } from './record';
-import { renderReport, reportTitle, type FinalReport } from './report';
+import { renderReport, reportTitle, type FinalReport, type ReportChecks } from './report';
 import { cleanBuilderWorktree } from './sweep';
 
 const LAND_WAIT_MS = 20_000;
@@ -55,14 +55,14 @@ export async function inspectBuilderGitView(
 }
 
 /** The background half of finish_mission: one plain push, then the PR (or the local ending). */
-export async function publishMission(deps: MissionGitActionsDeps, missionId: string, report: FinalReport): Promise<void> {
+export async function publishMission(deps: MissionGitActionsDeps, missionId: string, report: FinalReport, checks?: ReportChecks): Promise<void> {
   const record = deps.getRecord(missionId);
   if (!record?.leadBranch) return;
   const head = record.leadBranch;
   const base = record.baseBranch;
   const tell = (text: string) => deps.enqueue(missionId, 'lead', { kind: 'note', text }).catch((e) => deps.log('warn', `mission ${missionId}: could not queue the finish result: ${errorMessage(e)}`));
   const local = async (reason: string) => {
-    const body = renderReport(report, { kind: 'local', reason, branch: head });
+    const body = renderReport(report, { kind: 'local', reason, branch: head }, checks);
     await deps.mutate(missionId, (d) => {
       d.state = 'done_local';
       d.report = body;
@@ -79,7 +79,7 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
         if ('unavailable' in pushed && pushed.unavailable) return await local(pushed.error);
         return await tell(`finish_mission could not push ${head}: ${pushed.error} Fix that (a Builder can), then call finish_mission again.`);
       }
-      const body = renderReport(report, { kind: 'pr', head, base, url: record.pr.url });
+      const body = renderReport(report, { kind: 'pr', head, base, url: record.pr.url }, checks);
       const edited = await editPrBody(record.leadWorktree, record.pr.url, body);
       await deps.mutate(missionId, (d) => {
         d.state = 'pr_open';
@@ -89,7 +89,7 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
       deps.refreshGitState(record.leadId);
       return await tell(`Pushed the new commits to ${record.pr.url}.${edited.ok ? ' The PR description now carries the new report.' : ` The PR description could not be updated: ${edited.error}`} Tell the user, briefly.`);
     }
-    const body = renderReport(report, { kind: 'pr', head, base });
+    const body = renderReport(report, { kind: 'pr', head, base }, checks);
     const pr = await openPr(record.leadWorktree, { base, head, title: reportTitle(report), body });
     if (!pr.ok) {
       if ('unavailable' in pr && pr.unavailable) return await local(pr.error);

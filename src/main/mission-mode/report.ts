@@ -50,15 +50,28 @@ function prSection(pr: ReportPr): string {
   return ['## PR', pr.url ? `- ${pr.url} (${target})` : `- ${target}`, '- Opened by Mission mode for review; it is never merged automatically.'].join('\n');
 }
 
-/** The report as markdown, every section bulleted. */
-export function renderReport(report: FinalReport, pr: ReportPr): string {
+/** What the app itself ran: one line per check, stated apart from what the Lead reports. */
+export interface ReportChecks {
+  sha: string;
+  lines: string[];
+}
+
+function verificationSection(report: FinalReport, checks: ReportChecks | undefined): string {
+  if (!checks) return section('Verification', report.verification);
+  const appRun = [`- App-run checks on \`${checks.sha.slice(0, 12)}\` (repository policy \`.github/vocs-code-policy.json\`):`, ...checks.lines.map((l) => `  - ${neutralizeIssueRefs(l)}`)];
+  const reported = (report.verification ?? []).map(bullet).filter((b): b is string => !!b);
+  return ['## Verification', ...appRun, ...reported].join('\n');
+}
+
+/** The report as markdown, every section bulleted. `checks`: the app's own run, listed first under Verification. */
+export function renderReport(report: FinalReport, pr: ReportPr, checks?: ReportChecks): string {
   const notes = (report.notes ?? []).filter((n) => n.trim());
   const body = [
     section('Task', [report.task]),
     section('Done', report.done),
     section('Decisions', report.decisions),
     section('Files', report.files),
-    section('Verification', report.verification),
+    verificationSection(report, checks),
     prSection(pr),
     ...(notes.length ? [section('Notes', notes)] : [])
   ].join('\n\n');

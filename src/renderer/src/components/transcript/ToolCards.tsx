@@ -21,7 +21,7 @@ const HINT_ICON: Record<string, string> = { execute: 'terminal', edit: 'edit', r
 
 const MISSION_TOOL_ICON: Record<MissionTool, string> = {
   start_builder: 'play', message_builder: 'send', answer_request: 'shield', list_builders: 'list', wait_for_builders: 'clock',
-  builder_diff: 'diff', builder_log: 'branch', record_check: 'check', accept_builder: 'check', stop_builder: 'stop',
+  builder_diff: 'diff', builder_log: 'branch', record_check: 'check', run_checks: 'check', accept_builder: 'check', stop_builder: 'stop',
   finish_mission: 'flag', ask_lead: 'info', report_done: 'check', report_blocked: 'alert', land_on_lead: 'branch'
 };
 

@@ -121,6 +121,26 @@ export async function currentHead(cwd: string): Promise<GitResult<{ sha: string;
   return { ok: true, sha, ...(branch ? { branch } : {}) };
 }
 
+/**
+ * One file's bytes as committed at `commit` (a full commit id), never the working tree's copy, so
+ * nothing written into the worktree since can change what is read. `missing` when the commit has
+ * no such file.
+ */
+export async function readFileAtCommit(cwd: string, commit: string, relPath: string, maxBytes: number): Promise<GitResult<{ text: string } | { missing: true }>> {
+  if (!/^[0-9a-f]{40,64}$/i.test(commit)) return fail('Invalid commit.');
+  if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(relPath) || relPath.split('/').some((part) => part === '..')) return fail('Invalid path.');
+  const object = await git(cwd, ['rev-parse', '--verify', '--quiet', `${commit}:${relPath}`]);
+  if (object.code === 1 || (object.code === 0 && !object.stdout.trim())) return { ok: true, missing: true };
+  if (!ok(object)) return fail(`git could not read ${relPath} at ${commit.slice(0, 9)}: ${firstLine(object, 'unknown error')}`);
+  const sha = object.stdout.trim();
+  const size = await git(cwd, ['cat-file', '-s', sha]);
+  if (!ok(size)) return fail(`git could not size ${relPath}: ${firstLine(size, 'unknown error')}`);
+  if (Number(size.stdout.trim()) > maxBytes) return fail(`${relPath} is larger than ${maxBytes} bytes.`);
+  const blob = await git(cwd, ['cat-file', 'blob', sha]);
+  if (!ok(blob)) return fail(`git could not read ${relPath}: ${firstLine(blob, 'unknown error')}`);
+  return { ok: true, text: blob.stdout };
+}
+
 /** The best common ancestor of two revisions: where a Builder's own changes start. */
 export async function mergeBase(cwd: string, a: string, b: string): Promise<GitResult<{ sha: string }>> {
   if (!validRev(a) || !validRev(b)) return fail('Invalid revision.');
