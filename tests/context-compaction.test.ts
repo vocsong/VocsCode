@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AUTO_COMPACTION_PRESETS,
   autoCompactionTokenThreshold,
+  contextWindowUsage,
   hasReachedAutoCompactionThreshold,
+  sanitizePersistedContextUsage,
 } from '../src/shared/compaction';
 import type { AppSettings, ProviderConfig, SessionEvent, SessionMeta, UsageTotals } from '../src/shared/types';
 import { defaultSettings, normalizeSettings } from '../src/main/settings';
@@ -55,6 +57,44 @@ describe('automatic compaction thresholds', () => {
     expect(hasReachedAutoCompactionThreshold('75%', usage(150_000, 200_000))).toBe(true);
     expect(hasReachedAutoCompactionThreshold('50%', usage(900_000))).toBe(false);
     expect(hasReachedAutoCompactionThreshold('500k', usage(500_000))).toBe(true);
+  });
+
+  it('computes shared context window usage with clamping and rejects invalid readings', () => {
+    expect(contextWindowUsage(usage(64_000, 200_000))).toEqual({
+      used: 64_000,
+      limit: 200_000,
+      ratio: 0.32,
+      clampedRatio: 0.32,
+      percent: 32,
+    });
+    expect(contextWindowUsage(usage(5_580_000, 1_000_000))).toEqual({
+      used: 5_580_000,
+      limit: 1_000_000,
+      ratio: 5.58,
+      clampedRatio: 1,
+      percent: 100,
+    });
+    expect(contextWindowUsage(usage(0, 200_000))).toBeNull();
+    expect(contextWindowUsage(usage(10_000, 0))).toBeNull();
+    expect(contextWindowUsage(usage(10_000))).toBeNull();
+    expect(contextWindowUsage(undefined)).toBeNull();
+  });
+
+  it('sanitizes impossible persisted Claude contextTokens > contextWindow while leaving valid and other-harness usage untouched', () => {
+    const corrupted = { ...usage(5_580_000, 1_000_000), inputTokens: 80_000, cacheReadTokens: 5_500_000 };
+    expect(sanitizePersistedContextUsage('claude', corrupted)).toBe(true);
+    expect(corrupted.contextTokens).toBeUndefined();
+    expect(corrupted.contextWindow).toBe(1_000_000);
+    expect(corrupted.inputTokens).toBe(80_000);
+    expect(corrupted.cacheReadTokens).toBe(5_500_000);
+
+    const validClaude = usage(420_000, 1_000_000);
+    expect(sanitizePersistedContextUsage('claude', validClaude)).toBe(false);
+    expect(validClaude.contextTokens).toBe(420_000);
+
+    const otherHarness = usage(300_000, 272_000);
+    expect(sanitizePersistedContextUsage('codex', otherHarness)).toBe(false);
+    expect(otherHarness.contextTokens).toBe(300_000);
   });
 
   it('requests compaction once per crossing and re-arms below the threshold', async () => {

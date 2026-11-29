@@ -50,3 +50,54 @@ export function hasReachedAutoCompactionThreshold(
 export function autoCompactionThresholdLabel(threshold: AutoCompactionThreshold): string {
   return AUTO_COMPACTION_PRESETS.find((p) => p.value === threshold)?.label ?? threshold;
 }
+
+export interface ContextWindowUsage {
+  /** Tokens currently occupying the context window. */
+  used: number;
+  /** Maximum token capacity of the active model's context window. */
+  limit: number;
+  /** Raw fill ratio (`used / limit`), which may exceed 1 if reported over limit. */
+  ratio: number;
+  /** Ratio clamped to [0, 1] for progress bars and meters. */
+  clampedRatio: number;
+  /** Rounded integer percentage clamped to [0, 100] for compact indicators. */
+  percent: number;
+}
+
+/**
+ * Normalizes a session's reported context occupancy against its context window so every UI surface
+ * (right panel, composer ring, composer menu, analytics) agrees on visibility, clamping and rounding.
+ */
+export function contextWindowUsage(
+  usage: Pick<UsageTotals, 'contextTokens' | 'contextWindow'> | undefined
+): ContextWindowUsage | null {
+  const used = usage?.contextTokens;
+  const limit = usage?.contextWindow;
+  if (typeof used !== 'number' || !Number.isFinite(used) || used <= 0) return null;
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return null;
+  const ratio = used / limit;
+  const clampedRatio = Math.min(1, ratio);
+  return { used, limit, ratio, clampedRatio, percent: Math.min(100, Math.round(clampedRatio * 100)) };
+}
+
+/**
+ * Drops a persisted Claude `contextTokens` value that is provably impossible for a single request
+ * (`contextTokens > contextWindow`), left on disk by earlier builds that stored Claude's multi-call
+ * turn sum (`result.usage`) as the context window size. Returns true when modified.
+ */
+export function sanitizePersistedContextUsage(harness: string | undefined, usage: UsageTotals | undefined): boolean {
+  if (harness !== 'claude' || !usage) return false;
+  const { contextTokens, contextWindow } = usage;
+  if (
+    typeof contextTokens === 'number' &&
+    typeof contextWindow === 'number' &&
+    Number.isFinite(contextTokens) &&
+    Number.isFinite(contextWindow) &&
+    contextWindow > 0 &&
+    contextTokens > contextWindow
+  ) {
+    delete usage.contextTokens;
+    return true;
+  }
+  return false;
+}

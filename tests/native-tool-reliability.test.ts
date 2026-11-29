@@ -495,3 +495,78 @@ describe('native search honesty', () => {
     expect((await globTool(cwd, { pattern: '*.txt' })).output).toContain('Results truncated: more than 2000');
   }, 20_000);
 });
+
+describe('native context window tracking', () => {
+  it('keeps existing contextTokens when a step omits usage and refreshes contextWindow on setModel', async () => {
+    const settings = defaultSettings();
+    settings.providers = [{
+      id: 'local',
+      name: 'Local',
+      kind: 'ollama',
+      enabled: true,
+      hasApiKey: false,
+      models: [
+        { id: 'big', displayName: 'Big', provider: 'local', contextWindow: 128_000 },
+        { id: 'small', displayName: 'Small', provider: 'local', contextWindow: 32_000 }
+      ]
+    }];
+    const meta: SessionMeta = {
+      id: 'native-ctx',
+      title: 'Native context',
+      createdAt: 0,
+      updatedAt: 0,
+      cwd,
+      status: 'idle',
+      config: { harness: 'native', projectRoot: cwd, permissionMode: 'full-auto', model: { provider: 'local', model: 'big' } },
+      harnessRef: {},
+      usage: emptyUsage()
+    };
+    const events: SessionEvent[] = [];
+    const adapter = new NativeAdapter({
+      sessionId: meta.id,
+      session: () => meta,
+      settings: () => settings,
+      sessionDir: cwd,
+      permissionMode: () => 'full-auto',
+      effort: () => undefined,
+      getApiKey: async () => undefined,
+      emit: (e: SessionEvent) => events.push(e),
+      requestApproval: async () => ({ optionId: 'allow' }),
+      updateRef: (p: object) => Object.assign(meta.harnessRef, p),
+      updateMeta: (p: object) => Object.assign(meta, p),
+      readJson: async () => null,
+      writeJson: async () => undefined,
+      log: vi.fn(),
+      mcpServers: async () => [],
+      ownedMcpIds: () => [],
+      runtime: {}
+    } as unknown as HarnessContext);
+
+    await adapter.start();
+    // Turn 1 reports real prompt usage; turn 2 omits usage (all zeros).
+    mocks.step.mockImplementationOnce(async () => ({
+      text: 'First', reasoning: '', toolCalls: [],
+      usage: { inputTokens: 12_000, outputTokens: 500, cacheReadTokens: 8_000, cacheWriteTokens: 0, reasoningTokens: 0 },
+      stopReason: 'stop'
+    }));
+    await adapter.send({ text: 'one' });
+    await vi.waitFor(() => expect(events.filter((e) => e.type === 'item.upsert' && e.item.kind === 'turn')).toHaveLength(1));
+    const lastTotals = () => events.filter((e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage').at(-1)?.totals;
+    expect(lastTotals()).toMatchObject({ contextTokens: 20_500, contextWindow: 128_000 });
+
+    mocks.step.mockImplementationOnce(async () => ({
+      text: 'Second', reasoning: '', toolCalls: [],
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 },
+      stopReason: 'stop'
+    }));
+    await adapter.send({ text: 'two' });
+    await vi.waitFor(() => expect(events.filter((e) => e.type === 'item.upsert' && e.item.kind === 'turn')).toHaveLength(2));
+    // Omitted usage on step 2 must not wipe contextTokens back to 0.
+    expect(lastTotals()).toMatchObject({ contextTokens: 20_500, contextWindow: 128_000 });
+
+    // Switching models updates contextWindow immediately.
+    await adapter.setModel({ provider: 'local', model: 'small' });
+    expect(lastTotals()).toMatchObject({ contextTokens: 20_500, contextWindow: 32_000 });
+    await adapter.dispose();
+  });
+});

@@ -237,6 +237,25 @@ describe('AnalyticsStore', () => {
     expect(s.sessionCount).toBe(1);
   });
 
+  it('sanitizes impossible persisted Claude contextTokens on load while keeping valid context readings', async () => {
+    const dir = tmpDir();
+    const t0 = Date.UTC(2025, 5, 9, 12);
+    const bad = meta('s_bad', 'claude', usage({ inputTokens: 80_000, cacheReadTokens: 5_500_000, costUsd: 2, turns: 1, contextTokens: 5_580_000, contextWindow: 1_000_000 }), { updatedAt: t0 });
+    const good = meta('s_good', 'claude', usage({ inputTokens: 10_000, cacheReadTokens: 190_000, costUsd: 0.5, turns: 1, contextTokens: 200_000, contextWindow: 1_000_000 }), { updatedAt: t0 });
+    const store = new AnalyticsStore(dir, { log });
+    await store.load([bad, good]);
+    await store.flush();
+
+    const reloaded = new AnalyticsStore(dir, { log });
+    await reloaded.load([]);
+    const summary = reloaded.summary(0, t0);
+    const badRow = summary.sessions.find((s) => s.id === 's_bad')!;
+    const goodRow = summary.sessions.find((s) => s.id === 's_good')!;
+    expect(badRow.usage.contextTokens).toBeUndefined();
+    expect(badRow.usage.contextWindow).toBe(1_000_000);
+    expect(goodRow.usage).toMatchObject({ contextTokens: 200_000, contextWindow: 1_000_000 });
+  });
+
   it('backfills existing sessions once, attributing their totals to their last active day', async () => {
     const dir = tmpDir();
     const t0 = Date.UTC(2025, 5, 8, 12);

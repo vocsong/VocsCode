@@ -458,10 +458,12 @@ export class AcpAdapter implements HarnessAdapter {
         return;
       }
       case 'usage_update': {
-        const p = u as unknown as { used: number; size: number; cost?: { amount?: number; total?: number; value?: number } | null };
+        const p = u as unknown as { used?: unknown; size?: unknown; cost?: { amount?: number; total?: number; value?: number } | null };
         const cost = p.cost?.amount ?? p.cost?.total ?? p.cost?.value;
         if (typeof cost === 'number') this.agentReportsCost = true;
-        this.usage.setCumulative({ contextTokens: p.used, contextWindow: p.size, costUsd: typeof cost === 'number' ? cost : undefined });
+        const contextTokens = typeof p.used === 'number' && Number.isFinite(p.used) && p.used >= 0 ? p.used : undefined;
+        const contextWindow = typeof p.size === 'number' && Number.isFinite(p.size) && p.size > 0 ? p.size : undefined;
+        this.usage.setCumulative({ contextTokens, contextWindow, costUsd: typeof cost === 'number' ? cost : undefined });
         this.ctx.emit({ type: 'usage', totals: this.usage.snapshot() });
         return;
       }

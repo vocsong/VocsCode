@@ -113,7 +113,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       emit: (event) => this.ctx.emit(event),
       providerId: () => this.providerId,
       activeModel: () => this.ctx.session().activeModel?.model,
-      providers: () => this.ctx.settings().providers
+      providers: () => this.ctx.settings()?.providers ?? []
     });
     this.subagents = new ClaudeSubagentRuns({
       // Recording is a side feature: a context without a session directory turns it off rather
@@ -459,6 +459,7 @@ export class ClaudeAdapter implements HarnessAdapter {
         // The child's own transcript lives in its run, never in the parent's: this message is one
         // the subagent produced, so every block belongs to the delegation, not to the answer.
         if (msg.parent_tool_use_id) this.subagents.onNestedAssistant(msg.parent_tool_use_id, msg as unknown as NestedAssistantLike);
+        else this.usage.reportAssistantContext(msg.message);
         for (const block of content) {
           if (block.type === 'text' && !msg.parent_tool_use_id) {
             if (!block.text && !this.currentAssistant) continue;
@@ -526,6 +527,7 @@ export class ClaudeAdapter implements HarnessAdapter {
         const { usage, turnCost } = this.usage.settleResult(msg as {
           modelUsage?: Record<string, ModelUsage>;
           total_cost_usd?: number;
+          num_turns?: number;
           usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
         });
         const turnMsg = msg as { is_error?: boolean; terminal_reason?: string };
@@ -589,6 +591,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       this.reportCommands(msg.commands);
     } else if (msg.subtype === 'compact_boundary') {
       const { trigger, pre_tokens, post_tokens } = msg.compact_metadata;
+      this.usage.reportCompaction(post_tokens);
       // A manual boundary answers the request this app is waiting on and is reported by the
       // completion message. The CLI's own boundary has no app-side caller, so without a note
       // the context would shrink with nothing in the transcript to explain it.
@@ -739,6 +742,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     this.fastModeModel = model;
     if (this.fastMode && support.supported) await this.q?.applyFlagSettings({ fastMode: true });
     this.ctx.updateMeta({ activeModel: model, fastModeStatus: !this.fastMode ? { state: 'off' } : support.supported ? { state: 'requested' } : { state: 'unavailable', detail: support.reason } });
+    this.usage.reportModelSwitch(model.model);
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {
