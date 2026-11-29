@@ -29,7 +29,7 @@ function clampTitle(line: string, words: number): string {
 
 /** Placeholder title from the first prompt line, shown until the title model names the session. */
 export function titleFromPrompt(text: string): string {
-  const line = text.trim().split('\n')[0].trim();
+  const line = (text.trim().split('\n')[0] ?? '').trim();
   return clampTitle(line, PLACEHOLDER_WORDS);
 }
 
@@ -42,9 +42,7 @@ const CONTROL_TOKEN_RE = /<\||\uFF5C/;
  * empty reply and leaked control-token markup, so a glitched reply leaves the placeholder in place.
  */
 export function sanitizeLlmTitle(raw: string): string | null {
-  const line = raw
-    .trim()
-    .split('\n')[0]
+  const line = (raw.trim().split('\n')[0] ?? '')
     .replace(/^(session|chat)?\s*(title|name)\s*:\s*/i, '')
     .replace(/^[\s"'`#*]+|[\s"'`*.,!]+$/g, '')
     .trim();

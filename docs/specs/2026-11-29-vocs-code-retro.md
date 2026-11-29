@@ -38,10 +38,10 @@ green at every merge since the develop ruleset; skip guards and the E2E inventor
 | T2.2 | 2 | PR job runs the allowlist plus the diff's affected tests (`vitest --changed origin/develop`), capped, full-run fallback | automated check | |
 | T2.3 | 2 | `test-inventory` bans tests registered inside an `if`; the windows-offline list is derived from platform gates | test | |
 | T2.4 | 2 | ripgrep test resolves the bundled `rg`; `.npmrc include=dev`; `e2e-guard` refuses a stale `out/` | structure | |
-| T3.1 | 3 | tsconfig: `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noImplicitOverride`, `verbatimModuleSyntax` everywhere; `noFallthroughCasesInSwitch` in relay; relay `include` glob | automated check | after T1 |
-| T3.2 | 3 | `.gitattributes` (`* text=auto eol=lf`) and `.editorconfig`; renormalise | structure | after T1 |
-| T3.3 | 3 | `scripts/static-budget.mjs` (escape-hatch ceilings that only go down) and `scripts/check-imports.mjs` (no cycles, layer rules) in the CI gate | automated check | after T1 |
-| T3.4 | 3 | `noUncheckedIndexedAccess` ratchet: baseline file, only new errors fail | automated check | after T1 |
+| T3.1 | 3 | tsconfig: `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noImplicitOverride`, `verbatimModuleSyntax` everywhere; `noFallthroughCasesInSwitch` in relay; relay `include` glob | automated check | done (PR 731) |
+| T3.2 | 3 | `.gitattributes` (`* text=auto eol=lf`) and `.editorconfig`; renormalise | structure | done (PR 733) |
+| T3.3 | 3 | `scripts/static-budget.mjs` (escape-hatch ceilings that only go down) and `scripts/check-imports.mjs` (no cycles, layer rules) in the CI gate | automated check | done (PR 734) |
+| T3.4 | 3 | `noUncheckedIndexedAccess` ratchet: baseline file, only new errors fail | automated check | done (PR 736) |
 | T4 | 4 | Type-aware ESLint, knip, a formatter, coverage — new dev dependencies: ask the owner first | automated check | ask |
 | T5 | 5 | Channel-policy table, adapter conformance suite, `SessionManager` split, shared frontmatter parser — via `varchitect` and an owner grill | structure | varchitect |
 | P | — | PR-text lint (title, stray `#N`, co-author trailers); release sync into develop automated; UI taste approved from screenshots before merge | automated check | later |

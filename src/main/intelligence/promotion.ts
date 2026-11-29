@@ -45,7 +45,7 @@ function promotionTitle(title: string): string {
 }
 
 function promotionText(text: string): string {
-  return clip(redactSecrets(text).replace(/\u0000/g, '').trim().split(/\r?\n\s*\r?\n/, 1)[0], 600);
+  return clip(redactSecrets(text).replace(/\u0000/g, '').trim().split(/\r?\n\s*\r?\n/, 1)[0] ?? '', 600);
 }
 
 function promotionDigest({ title, text, type, kind, ref }: PromotionSnapshot): string {
@@ -61,7 +61,8 @@ async function collectionFor(
   const wanted = (idOrName ?? '').trim();
   const collections = (await deps.registry.collections()).filter((c) => c.members.some((m) => m.projectId === project.id));
   if (!wanted) {
-    if (collections.length === 1) return collections[0];
+    const [only] = collections;
+    if (collections.length === 1 && only) return only;
     throw new Error(collections.length ? 'This project is in several collections: name the one to promote into.' : 'This project is not in any collection.');
   }
   const found = collections.find((c) => c.id === wanted) ?? collections.find((c) => c.name.toLowerCase() === wanted.toLowerCase());

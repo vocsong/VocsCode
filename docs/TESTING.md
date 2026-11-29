@@ -8,7 +8,7 @@ commands, the suite map and the mechanics behind them.
 
 ```bash
 npm run dev                    # electron-vite dev server with HMR
-npm run typecheck              # desktop, web, relay, and tests, all strict
+npm run typecheck              # desktop, web, relay, and tests, all strict, then the noUncheckedIndexedAccess ratchet
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
 npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
@@ -16,6 +16,17 @@ npm test                       # full offline suite — release gate
 npm run build                  # desktop out/ and web relay/public/app/
 npm run dist:win               # NSIS installer + dist/win-unpacked/
 ```
+
+`noUncheckedIndexedAccess` is not switched on yet, so `npm run typecheck` ends with a ratchet
+(`scripts/strict-index-ratchet.mjs`, about 7 s).
+- It runs `tsc --noUncheckedIndexedAccess` for the node, web and relay projects and compares the
+  errors with `scripts/strict-index-baseline.json`.
+- An error's fingerprint is its file, its TS code and the trimmed text of its line, so moving code
+  doesn't churn the baseline.
+- Only a new error fails. Editing a line that already has one counts as new, so guard that access
+  while you are there; a real check, not `!`.
+- `--update` drops fixed errors from the baseline. `--accept` records a deliberate exception: say why
+  in the PR.
 
 An unpackaged run (`npm run dev`, `npm run preview`) keeps its settings, sessions, logs and
 keychain entries in a `Vocs Code (Dev)` userData directory, under a `dev.vocs.vocscode.dev`
