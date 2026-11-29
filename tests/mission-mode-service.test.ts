@@ -17,6 +17,7 @@ import type { RuntimeResolver } from '../src/main/runtime';
 import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { MissionService, type MissionRecord } from '../src/main/mission-mode/service';
+import { AssignmentService } from '../src/main/assignments/service';
 import type { MissionGatewayPort } from '../src/main/mission-mode/contracts';
 import type { MissionTool, MissionToolArgs } from '../src/shared/mission-mode';
 import type { ApprovalDecision, SessionMeta, TranscriptItem, UserInput } from '../src/shared/types';
@@ -42,6 +43,7 @@ let repo: string;
 let store: SessionStore;
 let manager: SessionManager;
 let service: MissionService;
+let assignments: AssignmentService;
 let settings: ReturnType<typeof defaultSettings>;
 let runtimes: ReturnType<typeof scripted>[];
 let deps: ReturnType<typeof dependencies>;
@@ -89,6 +91,8 @@ function dependencies(sessionStore: SessionStore) {
 
 function boot(sessionStore: SessionStore, deliveryDelayMs = DELAY) {
   deps = dependencies(sessionStore);
+  // A fresh store over the same folder, as after an app restart.
+  assignments = new AssignmentService({ dir: path.join(userData, 'assignments'), log: vi.fn() });
   let svc: MissionService | undefined;
   const mgr = new SessionManager({ ...deps, mission: () => svc });
   svc = new MissionService({
@@ -97,6 +101,7 @@ function boot(sessionStore: SessionStore, deliveryDelayMs = DELAY) {
     settings: () => settings,
     appInstructions: { mission: async () => undefined },
     gateway: () => gateway,
+    assignments,
     log: vi.fn(),
     deliveryDelayMs,
   });
@@ -472,6 +477,124 @@ describe('restart and persistence', () => {
     expect((await tool(leadId, missionId, 'lead', 'record_check', { builderId: 'b1', passed: false })).isError).toBeFalsy();
     expect(service.get(leadId)!.builders[0].failedChecks).toBe(1);
     expect((await record(leadId)).builders[0].failedChecks).toBe(1);
+  });
+});
+
+describe('Assignments', () => {
+  /** Quit and start again over the same folders: sessions, mission records and Assignments reload. */
+  async function restart(): Promise<void> {
+    service.dispose();
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+    await assignments.idle();
+    const reloaded = new SessionStore(userData);
+    await reloaded.load();
+    runtimes = [];
+    ({ mgr: manager, svc: service } = boot(reloaded));
+    store = reloaded;
+    await assignments.load();
+    await service.recover();
+    await assignments.idle();
+  }
+
+  it('gives a mission exactly one Classic Assignment with the request, and keeps it through restart and Resume', async () => {
+    const { leadId, missionId } = await idleLead('Add a rate limiter to the API');
+    await assignments.idle();
+    expect(assignments.list()).toHaveLength(1);
+    const a = assignments.forMission(missionId)!;
+    expect(a).toMatchObject({
+      rev: 1,
+      title: 'Add a rate limiter to the API',
+      brief: 'Add a rate limiter to the API',
+      source: { kind: 'mission' },
+      preset: { id: 'classic', version: 1 },
+      status: 'running',
+      projectRoot: repo,
+      baseBranch: 'develop',
+      branch: manager.get(leadId)!.worktreeBranch,
+      runs: [{ missionId, leadId }]
+    });
+
+    await restart();
+    expect(assignments.list()).toHaveLength(1);
+    expect(assignments.forMission(missionId)).toMatchObject({ id: a.id, rev: 2, status: 'interrupted', queue: 'needs_you' });
+    await service.resume(leadId);
+    await assignments.idle();
+    expect(assignments.get(a.id)).toMatchObject({ rev: 3, status: 'running' });
+
+    await restart();
+    expect(assignments.list().map((x) => x.id)).toEqual([a.id]);
+    const { events } = (await assignments.detail(a.id))!;
+    expect(events.map((e) => [e.type, e.rev, e.from, e.to])).toEqual([
+      ['assignment.created', 1, undefined, 'running'],
+      ['run.started', 1, undefined, undefined],
+      ['assignment.status', 2, 'running', 'interrupted'],
+      ['assignment.status', 3, 'interrupted', 'running'],
+      ['assignment.status', 4, 'running', 'interrupted']
+    ]);
+  });
+
+  it('backfills an Assignment for a mission that predates them, once', async () => {
+    const { leadId, missionId } = await idleLead('Write the release notes');
+    await assignments.idle();
+    // As if the app that started this mission had no Assignments yet.
+    await fs.rm(path.join(userData, 'assignments'), { recursive: true, force: true });
+    await restart();
+    const a = assignments.forMission(missionId)!;
+    expect(a).toMatchObject({ source: { kind: 'backfill' }, status: 'interrupted', title: manager.get(leadId)!.title });
+    expect(a.brief).toBeUndefined();
+    await restart();
+    expect(assignments.list().map((x) => x.id)).toEqual([a.id]);
+  });
+
+  it('marks the Assignment merged, as GitHub reported, when the open PR merges', async () => {
+    const { leadId, missionId } = await idleLead('Add pagination');
+    // A PR opened before the app restarted (publishing needs a remote and gh, which this repo has not).
+    service.dispose();
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+    const saved = await record(leadId);
+    await fs.writeFile(path.join(store.sessionDir(leadId), 'mission.json'), JSON.stringify({ ...saved, state: 'pr_open', pr: { url: 'https://github.com/o/r/pull/7', number: 7 } }));
+    await restart();
+    expect(assignments.forMission(missionId)).toMatchObject({ status: 'pr_open', queue: 'needs_you', pr: { url: 'https://github.com/o/r/pull/7' } });
+
+    service.gitState(manager.get(leadId)!, { pr: true, merged: true });
+    await vi.waitFor(() => expect(service.get(leadId)?.state ?? 'ended').toBe('ended'));
+    await vi.waitFor(async () => {
+      await assignments.idle();
+      expect(assignments.forMission(missionId)).toMatchObject({ status: 'merged', queue: 'done', pr: { outcome: 'merged' } });
+    });
+    expect((await record(leadId)).prOutcome).toBe('merged');
+    const a = assignments.forMission(missionId)!;
+    expect(a.runs[0].endedAt).toEqual(expect.any(Number));
+    expect((await assignments.detail(a.id))!.events.at(-1)).toMatchObject({ type: 'assignment.status', from: 'pr_open', to: 'merged', actor: { kind: 'github' } });
+  });
+
+  it('never lets an Assignment failure fail or change a mission', async () => {
+    vi.spyOn(assignments, 'missionChanged').mockImplementation(() => { throw new Error('injected Assignment failure'); });
+    const { leadId, missionId } = await idleLead('Add caching');
+    expect(sent(leadId)).toEqual(['Add caching']);
+    expect(service.get(leadId)).toMatchObject({ id: missionId, state: 'running' });
+    expect((await stopAndRead(leadId)).state).toBe('stopped');
+  });
+
+  async function stopAndRead(leadId: string) {
+    await service.stop(leadId);
+    return record(leadId);
+  }
+
+  it('stops the Assignment, and keeps it, when the Lead session is deleted', async () => {
+    const { leadId, missionId } = await idleLead('Refactor the parser');
+    await assignments.idle();
+    await manager.delete(leadId);
+    await vi.waitFor(async () => {
+      await assignments.idle();
+      expect(assignments.forMission(missionId)).toMatchObject({ status: 'stopped', queue: 'done' });
+    });
+    const a = assignments.forMission(missionId)!;
+    expect((await assignments.detail(a.id))!.events.map((e) => e.type)).toContain('run.removed');
+    await restart();
+    expect(assignments.forMission(missionId)).toMatchObject({ id: a.id, status: 'stopped' });
   });
 });
 

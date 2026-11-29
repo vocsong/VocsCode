@@ -682,6 +682,29 @@ describe('handler registry', () => {
     expect(registry.channels()).toEqual(expect.arrayContaining(['mission:start', 'mission:get', 'mission:stop', 'mission:resume']));
   });
 
+  it('serves Assignments to the desktop owner only, and validates the id before the store sees it', async () => {
+    const view = { id: 'a_abc123', title: 'Add a limiter' };
+    const assignments = { list: vi.fn(() => [view] as never), detail: vi.fn(async () => ({ assignment: view, events: [] }) as never) };
+    const { registry } = stubDeps({ assignments });
+    for (const actor of ['user', 'agent'] as const) {
+      await expect(registry.invoke('assignments:list', undefined, actor), `list as ${actor}`).rejects.toThrow(/Assignments require the local desktop owner/);
+      await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, actor), `get as ${actor}`).rejects.toThrow(/Assignments require the local desktop owner/);
+    }
+    for (const req of [{ id: '../a_abc123' }, { id: 'A_ABC' }, { id: 'a_abc123', rev: 2 }, { id: 7 }, null]) {
+      await expect(registry.invoke('assignments:get', req, 'desktop'), JSON.stringify(req)).rejects.toThrow(/Invalid Assignments request/);
+    }
+    await expect(registry.invoke('assignments:list', { all: true }, 'desktop')).rejects.toThrow(/Invalid Assignments request/);
+    expect(assignments.list).not.toHaveBeenCalled();
+    expect(assignments.detail).not.toHaveBeenCalled();
+
+    await expect(registry.invoke('assignments:list', undefined, 'desktop')).resolves.toEqual([view]);
+    await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, 'desktop')).resolves.toEqual({ assignment: view, events: [] });
+    expect(assignments.detail).toHaveBeenCalledWith('a_abc123');
+    // A host without Mission mode says so instead of failing obscurely.
+    const { registry: bare } = stubDeps();
+    await expect(bare.invoke('assignments:list', undefined, 'desktop')).rejects.toThrow(/Assignments are not available/);
+  });
+
   it('serves the Processes panel to the desktop only, and hands the tracker only well-formed targets', async () => {
     const end = vi.fn(async () => ({ ended: 1, failed: [] }));
     const list = vi.fn(async () => ({ sampledAt: 1, processes: [] }));

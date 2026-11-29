@@ -58,6 +58,8 @@ export interface MissionRecord {
   startSha?: string;
   uncommittedAtStart?: boolean;
   pr?: { url: string; number?: number; lastPushedSha?: string };
+  /** How the PR ended the mission (state `ended`); older records do not say. */
+  prOutcome?: 'merged' | 'closed';
   builders: BuilderRecord[];
   inbox: { lead: InboxEntry[]; builders: Record<string, InboxEntry[]> };
   /** Builders at the failed-check limit: message_builder is refused until the user next writes. */
