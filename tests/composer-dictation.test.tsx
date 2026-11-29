@@ -92,6 +92,83 @@ describe('composer dictation', () => {
     expect(mic.getAttribute('aria-pressed')).toBe('false');
   });
 
+  it('enables Send while recording an empty draft, then stops, transcribes and sends on click', async () => {
+    let release: () => void = () => undefined;
+    transcribeGate = new Promise((r) => (release = r));
+    const { ta, mic, getByRole } = mount();
+    const sendBtn = getByRole('button', { name: 'Send' }) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+
+    fireEvent.click(mic);
+    await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+    expect(sendBtn.disabled).toBe(false);
+    expect(sendBtn.getAttribute('title')).toBe('Stop dictating and send (Enter)');
+
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(sendBtn.disabled).toBe(true));
+    expect(invokeMock).toHaveBeenCalledWith('dictation:transcribe', { audio: btoa('RIFF\x01\x02\x03') });
+    expect(invokeMock).not.toHaveBeenCalledWith('sessions:send', expect.anything());
+
+    await act(async () => release());
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('sessions:send', {
+      id: 's1',
+      input: { text: 'login bug', images: undefined, files: undefined, mode: 'now' }
+    }));
+    expect(ta.value).toBe('');
+    expect(mic.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('stops recording, merges at the caret and sends when pressing Enter in the composer', async () => {
+    const { ta, mic } = mount();
+    fireEvent.change(ta, { target: { value: 'fix the' } });
+    ta.setSelectionRange(7, 7);
+
+    fireEvent.click(mic);
+    await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+
+    fireEvent.keyDown(ta, { key: 'Enter' });
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('sessions:send', {
+      id: 's1',
+      input: { text: 'fix the login bug', images: undefined, files: undefined, mode: 'now' }
+    }));
+    expect(ta.value).toBe('');
+  });
+
+  it('does not send and keeps the draft when Send-while-recording hears silence or fails transcription', async () => {
+    recording.stop.mockResolvedValueOnce(null);
+    const { ta, mic, getByRole } = mount();
+    fireEvent.change(ta, { target: { value: 'keep draft' } });
+    fireEvent.click(mic);
+    await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(useStore.getState().toasts.map((t) => t.text)).toContain('Nothing was heard — check the microphone and speak a little longer.'));
+    expect(invokeMock).not.toHaveBeenCalledWith('sessions:send', expect.anything());
+    expect(ta.value).toBe('keep draft');
+
+    transcribeFailure = 'Transcription failed';
+    fireEvent.click(mic);
+    await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(useStore.getState().toasts.some((t) => t.kind === 'error' && t.text === 'Transcription failed')).toBe(true));
+    expect(invokeMock).not.toHaveBeenCalledWith('sessions:send', expect.anything());
+    expect(ta.value).toBe('keep draft');
+  });
+
+  it('saves into the draft without sending if the composer unmounts while transcribing after Send', async () => {
+    let release: () => void = () => undefined;
+    transcribeGate = new Promise((r) => (release = r));
+    const { ta, mic, getByRole, unmount } = mount();
+    fireEvent.change(ta, { target: { value: 'fix the' } });
+    fireEvent.click(mic);
+    await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('dictation:transcribe', expect.anything()));
+    unmount();
+    await act(async () => release());
+    await waitFor(() => expect(useStore.getState().drafts['s1']).toBe('fix the login bug'));
+    expect(invokeMock).not.toHaveBeenCalledWith('sessions:send', expect.anything());
+  });
+
   it('toggles from the keyboard with Ctrl+Shift+Space in the composer', async () => {
     const { ta, mic } = mount();
     fireEvent.keyDown(ta, { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true });
