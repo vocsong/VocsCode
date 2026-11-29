@@ -5,6 +5,8 @@ description: Vocs Code review. Use after verification, or when asked to review a
 
 # vreview — judge the diff
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Verification proved it works; review judges whether it should land as written.
 
 ## Reviewers
@@ -25,6 +27,9 @@ behaviour, extra behaviour (scope creep), wrong behaviour.
 ```
 Review only; do not edit files. Worktree: <path>. Diff: git diff <base>...HEAD.
 <Standards: rules files to read> | <Spec: spec path and slice id, or the plan text>.
+Read the glossary in this checkout if present: <glossary path>. Newly settled terms: <terms>.
+Flag terminology drift that changes the outcome or missing glossary updates for settled terms.
+Leave glossary edits to the task owner.
 Report findings as: severity (blocker/major/minor) · file:line · what is wrong · evidence.
 Evidence is required: a command you ran that fails, or a quoted rule/spec line it breaks.
 A finding without evidence is dropped. Style preferences with no rule behind them are dropped.

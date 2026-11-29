@@ -5,9 +5,12 @@ description: Vocs Code spec writer. Use after a grill, or when the user asks to 
 
 # vspec — write the spec
 
-Synthesise; do **not** interview. Everything comes from the settled decisions and the
-conversation. If you find a gap that is a real decision, list it under **Open** and tell the
-calling playbook; don't invent an answer.
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
+Synthesise; do **not** interview. Use the settled decisions and the conversation, and reuse
+preferred glossary terms. If you find a gap that is a real decision, including a term whose
+unsettled meaning changes behaviour, list it under **Open** and tell the calling playbook;
+don't invent an answer.
 
 ## Where
 

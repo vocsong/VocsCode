@@ -5,15 +5,19 @@ description: Vocs Code interview. Use when a plan, feature or design has open de
 
 # vgrill — settle the decisions
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Goal: shared understanding with no open decisions, written as a numbered list.
 
 ## Facts vs decisions
 
 - **Facts** (what the code does, what exists, what a dependency supports, what history says) are
   yours. Look them up — code graph, wiki, session history, docs, the code itself. Use a fresh
-  subagent for a wide search so it doesn't block the conversation.
+  subagent for a wide search so it doesn't block the conversation. Include the glossary path if
+  present and any newly settled terms relevant to the search.
 - **Decisions** (what should happen, trade-offs, scope, naming the user cares about) are the
-  user's. Only these become questions.
+  user's. Only these become questions. Clarify a term with the user only if its meaning changes
+  behaviour and the repo doesn't settle it.
 
 ## The design tree
 
@@ -44,7 +48,8 @@ so the user can object.
 ## Ending
 
 Stop when the tree is empty. Output:
-1. **Settled decisions** — numbered, one line each, outcome terms.
+1. **Settled decisions** — numbered, one line each, outcome terms. Include agreed terms and what
+   they mean so the task owner can record durable definitions in the same change.
 2. **Defaults** — what you assumed without asking.
 3. **Out of scope** — what was explicitly excluded.
 

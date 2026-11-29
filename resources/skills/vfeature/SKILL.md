@@ -35,7 +35,8 @@ large.
    - Use the harness's subagent tool with worktree isolation when it has one; otherwise
      `git worktree add <path> -b <branch> <base>` and start the builder there.
    - Brief each builder with: the spec path, its slice section, the seams, the files it owns and
-     must not touch, and "follow `../vverify/SKILL.md` before reporting done".
+     must not touch, and "follow `../vverify/SKILL.md` before reporting done". Include the
+     glossary path in the builder's checkout and any newly settled terms before building.
    - You are the lead: you own the design and the verdicts; builders write the code.
 5. **Per slice**, when a builder reports done: `../vverify/SKILL.md` (independent re-run) →
    `../vreview/SKILL.md` → fix loop (builder fixes; max 3 rounds, then escalate) →

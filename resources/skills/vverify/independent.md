@@ -39,6 +39,7 @@ pi -p --provider google < brief.md
 ```
 You are an independent verifier. Do not edit any source file.
 Repo worktree: <path>. Base: <base>. Branch: <branch>.
+Read the glossary in this checkout if present: <glossary path>. Newly settled terms: <terms>.
 Evidence file from the builder: <path to evidence md> — do not trust it; re-run it.
 Required layers and commands (from the feature map): <list>.
 For each command: run it, report exit status and the decisive output lines.
