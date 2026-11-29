@@ -77,6 +77,15 @@ function loadOptions(root, configRel) {
   return ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(file)).options;
 }
 
+// An unresolved `paths` match is a missing local import, not an untyped package.
+function matchesAlias(spec, paths) {
+  return Object.keys(paths ?? {}).some((pattern) => {
+    const star = pattern.indexOf('*');
+    if (star === -1) return spec === pattern;
+    return spec.length >= pattern.length - 1 && spec.startsWith(pattern.slice(0, star)) && spec.endsWith(pattern.slice(star + 1));
+  });
+}
+
 /** Every module reference in a file, with whether it can load the module at runtime. */
 export function importsOf(fileName, text) {
   const kind = fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
@@ -123,7 +132,8 @@ export function buildGraph(root = REPO_ROOT, files = listFiles(root)) {
           // Not TypeScript: a stylesheet, image or JSON asset next to the importer.
           const asset = path.resolve(path.dirname(abs), spec);
           target = existsSync(asset) && statSync(asset).isFile() ? { to: toPosix(path.relative(root, asset)) } : { unresolved: true };
-        } else target = { external: true };
+        } else if (matchesAlias(spec, compilerOptions.paths)) target = { unresolved: true };
+        else target = { external: true };
         cache.set(key, target);
       }
       Object.assign(edge, target);

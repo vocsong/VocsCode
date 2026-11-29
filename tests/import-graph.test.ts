@@ -77,6 +77,32 @@ describe('import rules on a throwaway tree', () => {
     ]);
   });
 
+  it('checks tsconfig aliases without confusing missing targets with packages', () => {
+    const root = tree({
+      'tsconfig.web.json': JSON.stringify({ compilerOptions: {
+        moduleResolution: 'Bundler', baseUrl: '.', paths: {
+          '@shared/*': ['src/shared/*'], '@owner/*/entry': ['src/main/*'], '@generated': ['src/shared/generated'],
+        },
+      } }),
+      'src/shared/value.ts': 'export const value = 1;',
+      'src/main/service.ts': 'export const owner = 1;',
+      'src/web/page.ts': [
+        "import '@shared/value';",
+        "import '@owner/service/entry';",
+        "import '@shared/missing';",
+        "import '@generated';",
+        "import '@owner/other/config';",
+        "import '@vendor/package';",
+      ].join('\n'),
+    });
+    const result = checkImports(root);
+    expect(result.violations).toEqual([
+      { from: 'src/web/page.ts', line: 2, spec: '@owner/service/entry', to: 'src/main/service.ts', rule: 'src/web never imports src/main or src/preload' },
+      { from: 'src/web/page.ts', line: 3, spec: '@shared/missing', to: undefined, rule: 'import does not resolve' },
+      { from: 'src/web/page.ts', line: 4, spec: '@generated', to: undefined, rule: 'import does not resolve' },
+    ]);
+  });
+
   it('finds runtime cycles but not type-only ones', () => {
     const root = tree({
       'src/main/a.ts': "import { b } from './b';\nexport const a = () => b;\n",
