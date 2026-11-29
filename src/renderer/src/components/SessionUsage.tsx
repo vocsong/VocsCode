@@ -21,6 +21,7 @@ import {
 } from '../session-usage';
 import { BarList, Meter, Segmented, Sparkline, StackedBar, type BarRow, type Segment } from './analytics/charts';
 import { fmtPct } from './analytics/model';
+import { contextWindowUsage } from '../../../shared/compaction';
 import { totalTokens } from '../../../shared/usage-rollup';
 import { SubscriptionUsage, SubscriptionUsageLinks } from './SubscriptionUsage';
 import { Icon } from './ui';
@@ -77,7 +78,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
   const avgTurnMs = stats.turns.timed > 0 ? stats.turns.totalMs / stats.turns.timed : 0;
   const avgTurnCost = turnCount > 0 ? u.costUsd / turnCount : 0;
   const cache = cacheHitRate(u);
-  const ctxPct = u.contextWindow && u.contextTokens ? Math.min(1, u.contextTokens / u.contextWindow) : null;
+  const ctx = contextWindowUsage(u);
   const budget = session.config.maxBudgetUsd;
   const failures = failureCount(stats);
   const costSpark = useMemo(() => stats.series.slice(-24).map((p) => p.costUsd), [stats.series]);
@@ -120,14 +121,14 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
         <Kpi label="Messages" value={String(stats.messages.user)} sub={`${stats.messages.assistant} ${stats.messages.assistant === 1 ? 'reply' : 'replies'}`} title="Prompts you sent, and replies the agent produced." />
       </div>
 
-      {(ctxPct !== null || budget || stats.tools.total > 0) && (
+      {(ctx !== null || budget || stats.tools.total > 0) && (
         <div className="usage-meters">
-          {ctxPct !== null && (
+          {ctx !== null && (
             <Meter
-              value={ctxPct}
+              value={ctx.clampedRatio}
               label="Context window"
-              tone={ctxPct > 0.85 ? 'red' : ctxPct > 0.6 ? 'amber' : 'accent'}
-              sub={`${fmtTokens(u.contextTokens)} of ${fmtTokens(u.contextWindow)}`}
+              tone={ctx.clampedRatio > 0.85 ? 'red' : ctx.clampedRatio > 0.6 ? 'amber' : 'accent'}
+              sub={`${fmtTokens(ctx.used)} of ${fmtTokens(ctx.limit)}`}
               title="How full the model's context is right now, as last reported by the harness."
             />
           )}

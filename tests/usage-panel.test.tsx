@@ -241,6 +241,15 @@ describe('Usage panel', () => {
     expect(screen.getByText('180k of 200k')).toBeTruthy();
   });
 
+  it('hides the context window meter when contextWindow is unknown or zero', () => {
+    const noWindow = session({ usage: { ...session().usage, contextTokens: 50_000, contextWindow: undefined } });
+    const { rerender } = render(<SessionUsage session={noWindow} items={items} />);
+    expect(screen.queryByRole('meter', { name: 'Context window' })).toBeNull();
+
+    rerender(<SessionUsage session={session({ usage: { ...session().usage, contextTokens: 50_000, contextWindow: 0 } })} items={items} />);
+    expect(screen.queryByRole('meter', { name: 'Context window' })).toBeNull();
+  });
+
   it('meters a budget cap only when the session has one', () => {
     const { rerender } = render(<SessionUsage session={session()} items={items} />);
     expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();

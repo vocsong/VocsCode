@@ -260,10 +260,16 @@ export class NativeAdapter implements HarnessAdapter {
         const stepCost = estimateCostUsd(stepPricing, { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, cacheReadTokens: result.usage.cacheReadTokens, cacheWriteTokens: result.usage.cacheWriteTokens });
         turnCost += stepCost;
         this.usage.addUsage({ ...result.usage, costUsd: stepCost });
-        this.usage.setCumulative({ contextTokens: result.usage.inputTokens + result.usage.cacheReadTokens + result.usage.cacheWriteTokens + result.usage.outputTokens });
+        const stepContextTokens = result.usage.inputTokens + result.usage.cacheReadTokens + result.usage.cacheWriteTokens + result.usage.outputTokens;
         const info = provider.models.find((m) => m.id === model.model) ?? (STATIC_MODELS_BY_PROVIDER[provider.id] ?? []).find((m) => m.id === model.model);
-        const contextWindow = info?.contextWindow ?? findContextWindow(provider.id, model.model, provider.models);
-        if (contextWindow) this.usage.setCumulative({ contextWindow });
+        const contextWindow = (typeof info?.contextWindow === 'number' && Number.isFinite(info.contextWindow) && info.contextWindow > 0 ? info.contextWindow : undefined)
+          ?? findContextWindow(provider.id, model.model, provider.models);
+        if (stepContextTokens > 0 || contextWindow) {
+          this.usage.setCumulative({
+            ...(stepContextTokens > 0 ? { contextTokens: stepContextTokens } : {}),
+            ...(contextWindow ? { contextWindow } : {})
+          });
+        }
         this.ctx.emit({ type: 'usage', totals: this.usage.snapshot() });
 
         this.history.push({
@@ -502,6 +508,15 @@ export class NativeAdapter implements HarnessAdapter {
     this.model = model;
     this.ctx.updateMeta({ activeModel: model });
     this.reportFastMode();
+    const current = this.usage.snapshot();
+    if (current.contextTokens && current.contextTokens > 0) {
+      const provider = this.ctx.settings().providers.find((x) => x.id === model.provider);
+      const contextWindow = findContextWindow(model.provider, model.model, provider?.models);
+      if (contextWindow && contextWindow !== current.contextWindow) {
+        this.usage.setCumulative({ contextWindow });
+        this.ctx.emit({ type: 'usage', totals: this.usage.snapshot() });
+      }
+    }
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

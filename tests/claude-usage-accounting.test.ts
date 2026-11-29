@@ -233,6 +233,171 @@ describe('Claude session spend accounting', () => {
   });
 });
 
+describe('Claude context window accounting', () => {
+  async function startedAdapter(providers: ProviderConfig[], model: ModelRef | undefined, events: SessionEvent[], overrides: Partial<SessionMeta> = {}): Promise<ClaudeAdapter> {
+    queryMock.mockReturnValue({ [Symbol.asyncIterator]: async function* () {}, setModel: vi.fn(), close: vi.fn(), interrupt: vi.fn() });
+    const adapter = new ClaudeAdapter(stubCtx(settings(providers), model, events, overrides));
+    await adapter.start();
+    return adapter;
+  }
+
+  it('keeps the latest single-request context on multi-tool turns instead of overwriting with cumulative result.usage, and ignores subagent contextWindow', async () => {
+    const events: SessionEvent[] = [];
+    const adapter = await startedAdapter(
+      [ANTHROPIC],
+      { provider: 'anthropic', model: 'claude-opus-5' },
+      events,
+      { activeModel: { provider: 'anthropic', model: 'claude-opus-5' } }
+    );
+    try {
+      // Request 1 of a multi-tool turn: 120k prompt tokens.
+      feed(adapter, {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { model: 'claude-opus-5', usage: { input_tokens: 1_000, cache_read_input_tokens: 110_000, cache_creation_input_tokens: 9_000, output_tokens: 0 } } }
+      });
+      // Request 2 of the same turn after tool results: 185k prompt tokens.
+      feed(adapter, {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { model: 'claude-opus-5', usage: { input_tokens: 2_000, cache_read_input_tokens: 178_000, cache_creation_input_tokens: 5_000, output_tokens: 0 } } }
+      });
+      // Result sums ALL 25 API calls in the main loop (5.58M) and also includes a 200k Haiku subagent in modelUsage.
+      feed(adapter, {
+        type: 'result',
+        subtype: 'success',
+        duration_ms: 45_000,
+        num_turns: 25,
+        total_cost_usd: 1.2,
+        usage: { input_tokens: 80_000, cache_read_input_tokens: 5_300_000, cache_creation_input_tokens: 200_000 },
+        modelUsage: {
+          'claude-opus-5': { inputTokens: 80_000, outputTokens: 12_000, cacheReadInputTokens: 5_300_000, cacheCreationInputTokens: 200_000, costUSD: 1.15, contextWindow: 1_000_000 },
+          'claude-haiku-4-5': { inputTokens: 10_000, outputTokens: 2_000, cacheReadInputTokens: 40_000, cacheCreationInputTokens: 0, costUSD: 0.05, contextWindow: 200_000 }
+        }
+      });
+
+      const final = lastUsage(events)!.totals;
+      expect(final.contextTokens).toBe(185_000);
+      expect(final.contextWindow).toBe(1_000_000);
+      // Cumulative spend and token totals still account for the whole turn across both models.
+      expect(final.inputTokens).toBe(90_000);
+      expect(final.cacheReadTokens).toBe(5_340_000);
+      expect(final.cacheWriteTokens).toBe(200_000);
+      expect(final.outputTokens).toBe(14_000);
+      expect(final.costUsd).toBeCloseTo(1.2, 6);
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it('resolves gateway model contextWindow on message_delta fallback when message_start omits input counters', async () => {
+    const events: SessionEvent[] = [];
+    const adapter = await startedAdapter([ANTHROPIC, OPENROUTER], GLM, events, { activeModel: GLM });
+    try {
+      feed(adapter, { type: 'stream_event', event: { type: 'message_start', message: { model: GLM.model, usage: {} } } });
+      feed(adapter, {
+        type: 'stream_event',
+        event: { type: 'message_delta', usage: { input_tokens: 5_000, cache_read_input_tokens: 45_000, output_tokens: 200 } }
+      });
+      const live = lastUsage(events)!.totals;
+      expect(live.contextTokens).toBe(50_000);
+      expect(live.contextWindow).toBe(1_000_000);
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it('uses main-loop assistant messages as a single-request context fallback while ignoring subagents and synthetic messages', async () => {
+    const events: SessionEvent[] = [];
+    const adapter = await startedAdapter(
+      [ANTHROPIC],
+      { provider: 'anthropic', model: 'claude-sonnet-5' },
+      events,
+      { activeModel: { provider: 'anthropic', model: 'claude-sonnet-5' } }
+    );
+    try {
+      feed(adapter, {
+        type: 'assistant',
+        message: { role: 'assistant', model: 'claude-sonnet-5', content: [{ type: 'text', text: 'working' }], usage: { input_tokens: 4_000, cache_read_input_tokens: 96_000, cache_creation_input_tokens: 0 } }
+      });
+      // Nested subagent message must not overwrite main-loop context.
+      feed(adapter, {
+        type: 'assistant',
+        parent_tool_use_id: 'tool_sub_1',
+        message: { role: 'assistant', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'sub' }], usage: { input_tokens: 500, cache_read_input_tokens: 1_000 } }
+      });
+      // Synthetic error placeholder must not touch context either.
+      feed(adapter, {
+        type: 'assistant',
+        message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'err' }], usage: { input_tokens: 1 } }
+      });
+      expect(lastUsage(events)!.totals).toMatchObject({ contextTokens: 100_000, contextWindow: 1_000_000 });
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it('drops contextTokens on compact_boundary and updates contextWindow on setModel', async () => {
+    const events: SessionEvent[] = [];
+    const setModelSdk = vi.fn().mockResolvedValue(undefined);
+    queryMock.mockReturnValue({ [Symbol.asyncIterator]: async function* () {}, setModel: setModelSdk, close: vi.fn(), interrupt: vi.fn() });
+    const adapter = new ClaudeAdapter(stubCtx(settings([ANTHROPIC]), { provider: 'anthropic', model: 'claude-opus-5' }, events, { activeModel: { provider: 'anthropic', model: 'claude-opus-5' } }));
+    await adapter.start();
+    try {
+      feed(adapter, {
+        type: 'stream_event',
+        event: { type: 'message_start', message: { model: 'claude-opus-5', usage: { input_tokens: 2_000, cache_read_input_tokens: 798_000 } } }
+      });
+      expect(lastUsage(events)!.totals).toMatchObject({ contextTokens: 800_000, contextWindow: 1_000_000 });
+
+      feed(adapter, {
+        type: 'system',
+        subtype: 'compact_boundary',
+        compact_metadata: { trigger: 'manual', pre_tokens: 800_000, post_tokens: 42_000 }
+      });
+      expect(lastUsage(events)!.totals).toMatchObject({ contextTokens: 42_000, contextWindow: 1_000_000 });
+
+      await adapter.setModel({ provider: 'anthropic', model: 'claude-haiku-4-5' });
+      expect(lastUsage(events)!.totals).toMatchObject({ contextTokens: 42_000, contextWindow: 200_000 });
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it('falls back to result.usage only for single-call turns (num_turns === 1), never multi-call sums', async () => {
+    const singleEvents: SessionEvent[] = [];
+    const single = await startedAdapter([ANTHROPIC], { provider: 'anthropic', model: 'claude-opus-5' }, singleEvents);
+    try {
+      feed(single, {
+        type: 'result',
+        subtype: 'success',
+        duration_ms: 1_000,
+        num_turns: 1,
+        usage: { input_tokens: 1_000, cache_read_input_tokens: 49_000, cache_creation_input_tokens: 0 },
+        modelUsage: { 'claude-opus-5': { inputTokens: 1_000, outputTokens: 100, cacheReadInputTokens: 49_000, cacheCreationInputTokens: 0, costUSD: 0.05, contextWindow: 1_000_000 } }
+      });
+      expect(lastUsage(singleEvents)!.totals).toMatchObject({ contextTokens: 50_000, contextWindow: 1_000_000 });
+    } finally {
+      await single.dispose();
+    }
+
+    const multiEvents: SessionEvent[] = [];
+    const multi = await startedAdapter([ANTHROPIC], { provider: 'anthropic', model: 'claude-opus-5' }, multiEvents);
+    try {
+      feed(multi, {
+        type: 'result',
+        subtype: 'success',
+        duration_ms: 5_000,
+        num_turns: 4,
+        usage: { input_tokens: 10_000, cache_read_input_tokens: 2_400_000, cache_creation_input_tokens: 0 },
+        modelUsage: { 'claude-opus-5': { inputTokens: 10_000, outputTokens: 500, cacheReadInputTokens: 2_400_000, cacheCreationInputTokens: 0, costUSD: 0.5, contextWindow: 1_000_000 } }
+      });
+      expect(lastUsage(multiEvents)!.totals.contextTokens).toBeUndefined();
+      expect(lastUsage(multiEvents)!.totals.contextWindow).toBe(1_000_000);
+    } finally {
+      await multi.dispose();
+    }
+  });
+});
+
 describe('Claude turn duration accounting', () => {
   it('reports the wall clock the app watched, not the CLI agent loop that stops before its subagents', () => {
     vi.useFakeTimers();

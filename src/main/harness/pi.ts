@@ -6,6 +6,7 @@ import { isEffortLevel } from '../../shared/harness-meta';
 import { questionResponse } from '../../shared/question-response';
 import type { EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { mergePiCatalog } from '../models/pi-catalog';
+import { findContextWindow, modelsForProvider } from '../models/static-models';
 import { LineSplitter, deferred, errorMessage, shortId, truncate, withTimeout, type Deferred } from '../util/async';
 import { reportHarnessCommands } from './commands';
 import { OPTIONS_ALLOW_DENY } from './permissions';
@@ -43,6 +44,8 @@ export class PiAdapter implements HarnessAdapter {
   private lastStopReason: string | null = null;
   private lastErrorMessage: string | null = null;
   private models: ModelInfo[] = [];
+  /** Context window reported by Pi's `get_state` for the active model, before `listModels()` resolves. */
+  private activeModelContextWindow: number | undefined;
   private nextId = 1;
   private exited = false;
   private transportError: Error | null = null;
@@ -73,7 +76,8 @@ export class PiAdapter implements HarnessAdapter {
     this.usage = new PiUsageAndFastMode(ctx.session().usage, {
       emit: (event) => this.ctx.emit(event),
       updateMeta: (patch) => this.ctx.updateMeta(patch),
-      info: (text, level) => this.info(text, level)
+      info: (text, level) => this.info(text, level),
+      contextWindowFor: (provider, model) => this.resolveContextWindow(provider, model)
     });
     this.subagents = new PiSubagentTracker({
       emit: (event) => this.ctx.emit(event),
@@ -154,7 +158,10 @@ export class PiAdapter implements HarnessAdapter {
       // session_start notifications are emitted before get_state is handled in RPC mode.
       this.assertExtensionsReady();
       if (state.sessionFile) this.ctx.updateRef({ piSessionFile: state.sessionFile });
-      if (state.model) this.ctx.updateMeta({ activeModel: { provider: state.model.provider, model: state.model.id }, activeEffort: isEffortLevel(state.thinkingLevel) ? state.thinkingLevel : undefined });
+      if (state.model) {
+        this.activeModelContextWindow = typeof state.model.contextWindow === 'number' && Number.isFinite(state.model.contextWindow) && state.model.contextWindow > 0 ? state.model.contextWindow : undefined;
+        this.ctx.updateMeta({ activeModel: { provider: state.model.provider, model: state.model.id }, activeEffort: isEffortLevel(state.thinkingLevel) ? state.thinkingLevel : undefined });
+      }
       // A resumed session can report a different model than the one on the session config; keep the
       // effort file pointed at whatever pi actually loaded.
       await writePiEffortConfig(this.ctx, this.effortFile, launch.intendedEffort, state.model ? { provider: state.model.provider, model: state.model.id } : meta.config.model);
@@ -383,7 +390,10 @@ export class PiAdapter implements HarnessAdapter {
         const e = ev as { aborted?: boolean; errorMessage?: string; result?: { tokensBefore?: number; estimatedTokensAfter?: number } };
         if (e.aborted) this.info('Compaction aborted.');
         else if (e.errorMessage) this.info(e.errorMessage, 'error');
-        else this.info(`Context compacted${e.result ? ` (${e.result.tokensBefore} → ~${e.result.estimatedTokensAfter} tokens)` : ''}.`);
+        else {
+          this.usage.reportCompaction(e.result?.estimatedTokensAfter);
+          this.info(`Context compacted${e.result ? ` (${e.result.tokensBefore} → ~${e.result.estimatedTokensAfter} tokens)` : ''}.`);
+        }
         return;
       }
       case 'auto_retry_start': {
@@ -762,9 +772,28 @@ export class PiAdapter implements HarnessAdapter {
     await this.request('abort').catch((e) => this.ctx.log('warn', `abort failed: ${errorMessage(e)}`));
   }
 
+  private resolveContextWindow(provider?: string, model?: string): number | undefined {
+    const active = this.ctx.session().activeModel ?? this.ctx.session().config.model;
+    const p = provider ?? active?.provider;
+    const m = model ?? active?.model;
+    if (m) {
+      const fromCatalog = (p ? this.models.find((entry) => entry.provider === p && entry.id === m) : undefined) ?? this.models.find((entry) => entry.id === m);
+      if (fromCatalog?.contextWindow && Number.isFinite(fromCatalog.contextWindow) && fromCatalog.contextWindow > 0) return fromCatalog.contextWindow;
+      if (p) {
+        const providers = this.ctx.settings().providers ?? [];
+        const resolved = findContextWindow(p, m, modelsForProvider(providers, p));
+        if (resolved) return resolved;
+      }
+    }
+    if (!model || !active || active.model === model) return this.activeModelContextWindow;
+    return undefined;
+  }
+
   async setModel(model: ModelRef): Promise<void> {
     await this.request('set_model', { provider: model.provider, modelId: model.model });
     this.ctx.updateMeta({ activeModel: model });
+    this.activeModelContextWindow = this.resolveContextWindow(model.provider, model.model);
+    this.usage.reportModelSwitch(model.provider, model.model);
     await writePiEffortConfig(this.ctx, this.effortFile, this.ctx.effort(), model);
   }
 

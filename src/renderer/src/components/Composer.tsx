@@ -1,6 +1,7 @@
 /** Prompt input: slash commands, @file mentions, and steer-vs-queue while a turn is running. */
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FileAttachment, ImageAttachment, ProviderConfig, SessionMeta } from '../../../shared/types';
+import { contextWindowUsage } from '../../../shared/compaction';
 import { HARNESS_BY_ID, SLASH_COMMANDS } from '../../../shared/harness-meta';
 import { harnessRoutedText, slashEntries, type HarnessCommand, type SlashEntry } from '../../../shared/harness-commands';
 import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
@@ -614,9 +615,10 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     void addFiles(pasted);
   };
 
+  const ctx = contextWindowUsage(session.usage);
   const secondaryItems = (close: () => void) => <>
     <MenuItem onClick={() => { close(); fileInput.current?.click(); }}>Attach files</MenuItem>
-    <MenuItem hint={`${fmtCost(session.usage.costUsd)}${session.usage.contextWindow && session.usage.contextTokens ? ` · ${Math.round(100 * session.usage.contextTokens / session.usage.contextWindow)}% context` : ''}`} onClick={() => { close(); useStore.getState().setPanelTab('usage'); }}>Session usage</MenuItem>
+    <MenuItem hint={`${fmtCost(session.usage.costUsd)}${ctx ? ` · ${ctx.percent}% context` : ''}`} onClick={() => { close(); useStore.getState().setPanelTab('usage'); }}>Session usage</MenuItem>
     {(session.queued ?? 0) > 0 && <div className="run-more-note" role="status">{session.queued} messages waiting for the current turn</div>}
   </>;
 

@@ -671,6 +671,22 @@ describe('acp adapter', () => {
     expect(usage.at(-1)?.totals).toMatchObject({ inputTokens: 0, outputTokens: 0, turns: 1 });
   });
 
+  it('ignores non-positive contextWindow or negative contextTokens in usage_update', async () => {
+    const h = makeHarness();
+    scriptBasics(h);
+    h.agent.on('session/prompt', ({ sessionId }) => {
+      h.agent.notify('session/update', { sessionId, update: { sessionUpdate: 'usage_update', used: 25_000, size: 200_000 } });
+      h.agent.notify('session/update', { sessionId, update: { sessionUpdate: 'usage_update', used: -5, size: 0 } });
+      return { stopReason: 'end_turn' };
+    });
+    await h.adapter.start();
+    await h.adapter.send({ text: 'check usage' });
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+
+    const usage = h.events.filter((e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage');
+    expect(usage.at(-1)?.totals).toMatchObject({ contextTokens: 25_000, contextWindow: 200_000 });
+  });
+
   it('publishes the agent’s advertised commands and sends a picked one as /name prompt text', async () => {
     const h = makeHarness();
     scriptBasics(h);

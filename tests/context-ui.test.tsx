@@ -12,10 +12,12 @@ const invokeMock = vi.fn().mockResolvedValue([]);
 vi.mock('../src/renderer/src/terminal/host', () => ({ createTerminal: vi.fn().mockResolvedValue(null) }));
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Composer } from '../src/renderer/src/components/Composer';
 import { ModelPicker } from '../src/renderer/src/components/ModelPicker';
+import { SessionMeter } from '../src/renderer/src/components/SessionControls';
 import { SettingsView } from '../src/renderer/src/components/SettingsView';
 import { useStore } from '../src/renderer/src/store';
-import type { AppSettings, ModelInfo } from '../src/shared/types';
+import type { AppSettings, ModelInfo, SessionMeta } from '../src/shared/types';
 
 const settings = {
   theme: 'system',
@@ -122,5 +124,42 @@ describe('context window UI', () => {
 
     fireEvent.change(select, { target: { value: '750k' } });
     expect(invokeMock).toHaveBeenCalledWith('settings:update', { autoCompactionThreshold: '750k' });
+  });
+
+  it('shows accurate clamped context percentages in the composer ring, tooltip, and options menu', () => {
+    const makeSession = (contextTokens?: number, contextWindow?: number): SessionMeta => ({
+      id: 's-ctx',
+      title: 'Context session',
+      createdAt: 0,
+      updatedAt: 0,
+      cwd: 'G:/proj',
+      status: 'idle',
+      harnessRef: {},
+      config: { harness: 'claude', projectRoot: 'G:/proj', permissionMode: 'ask' },
+      usage: { inputTokens: 10_000, outputTokens: 2_000, cacheReadTokens: 50_000, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.42, turns: 1, contextTokens, contextWindow }
+    });
+
+    const { rerender } = render(<SessionMeter session={makeSession(64_000, 200_000)} />);
+    const meter = screen.getByRole('button', { name: 'Session usage' });
+    expect(meter.textContent).toContain('32%');
+    expect(meter.title).toContain('Context 32% (64k of 200k)');
+
+    // Values over 100% clamp to 100% rather than overflowing to 558%.
+    rerender(<SessionMeter session={makeSession(5_580_000, 1_000_000)} />);
+    expect(meter.textContent).toContain('100%');
+    expect(meter.title).toContain('Context 100% (5.58M of 1.00M)');
+
+    // Unknown contextWindow hides the percentage ring cleanly.
+    rerender(<SessionMeter session={makeSession(64_000, undefined)} />);
+    expect(meter.textContent).toBe('');
+    expect(meter.title).not.toContain('Context ');
+
+    cleanup();
+    // Composer options menu uses the same clamped helper (never "558% context").
+    render(<Composer session={makeSession(5_580_000, 1_000_000)} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Composer options' }));
+    const usageItem = screen.getByRole('menuitem', { name: /Session usage/ });
+    expect(usageItem.textContent).toContain('100% context');
+    expect(usageItem.textContent).not.toContain('558%');
   });
 });

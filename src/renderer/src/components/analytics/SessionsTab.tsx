@@ -1,6 +1,7 @@
 /** Sessions: every session active in the range as a searchable, sortable table; click one to open it. */
 import React, { useMemo, useState } from 'react';
 import type { AnalyticsSummary, UsageSessionRecord } from '../../../../shared/types';
+import { contextWindowUsage } from '../../../../shared/compaction';
 import { modelName } from '../../../../shared/model-names';
 import { speedTps } from '../../../../shared/usage-rollup';
 import { fmtCost, fmtTokens, harnessShort, relTime } from '../../format';
@@ -74,12 +75,14 @@ export function SessionList({ sessions, compact }: { sessions: UsageSessionRecor
           <span className="num">Tools</span>
           <span className="num">Time</span>
           <span className="num">Speed</span>
+          <span className="num">Context</span>
         </div>
       )}
       {sessions.map((s) => {
         const open = liveById.get(s.id);
         const isLive = !!open;
         const computer = env.computerOf?.(s);
+        const ctx = contextWindowUsage((open ?? s).usage);
         return (
           <div key={s.id} className={`slist-row ${isLive ? 'live' : env.liveSessions ? 'gone' : ''}`} role="row" tabIndex={isLive ? 0 : -1} onClick={() => isLive && void setActive(s.id)} onKeyDown={(e) => e.key === 'Enter' && isLive && void setActive(s.id)} title={isLive ? 'Open session' : env.liveSessions ? 'Session was deleted; its usage is kept' : undefined}>
             <span className="slist-main">
@@ -103,6 +106,9 @@ export function SessionList({ sessions, compact }: { sessions: UsageSessionRecor
                   {fmtMs(s.durationMs ?? 0)}
                 </span>
                 <span className="num">{fmtTps(speedTps(s.speed))}</span>
+                <span className="num" title={ctx ? `${fmtTokens(ctx.used)} of ${fmtTokens(ctx.limit)} context window` : 'Context window not reported for this session'}>
+                  {ctx ? `${ctx.percent}%` : '—'}
+                </span>
               </>
             )}
           </div>

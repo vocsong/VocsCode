@@ -141,6 +141,14 @@ describe('TurnUsageTracker', () => {
     expect(second.totals).toMatchObject({ inputTokens: 30, outputTokens: 5, turns: 2 });
     expect(second.totals.costUsd).toBeCloseTo(0.3);
   });
+
+  it('ignores non-positive contextWindow and negative contextTokens values', () => {
+    const tracker = new TurnUsageTracker({ ...emptyUsage(), contextTokens: 40_000, contextWindow: 200_000 });
+    tracker.setCumulative({ contextTokens: -10, contextWindow: 0 });
+    expect(tracker.snapshot()).toMatchObject({ contextTokens: 40_000, contextWindow: 200_000 });
+    tracker.setCumulative({ contextTokens: Number.NaN, contextWindow: -5 });
+    expect(tracker.snapshot()).toMatchObject({ contextTokens: 40_000, contextWindow: 200_000 });
+  });
 });
 
 describe('UsageReporter', () => {

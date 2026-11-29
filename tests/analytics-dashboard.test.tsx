@@ -198,6 +198,45 @@ describe('analytics dashboard', () => {
     await waitFor(() => expect(useStore.getState().activeId).toBe('s1'));
   });
 
+  it('shows each session context window percentage in the sessions table, preferring live session usage and clamping at 100%', async () => {
+    reset();
+    const withCtx: AnalyticsSummary = {
+      ...summary,
+      sessions: [
+        { ...rec('s1', 'claude', 'opus', 5, 6), usage: { ...rec('s1', 'claude', 'opus', 5, 6).usage, contextTokens: 100_000, contextWindow: 1_000_000 } },
+        { ...rec('s2', 'pi', 'glm', 1, 2), usage: { ...rec('s2', 'pi', 'glm', 1, 2).usage, contextTokens: 250_000, contextWindow: 200_000 } },
+        rec('s3', 'pi', 'glm', 0.5, 1)
+      ]
+    };
+    useStore.setState({
+      sessions: [
+        { ...liveSession('s1'), usage: { ...liveSession('s1').usage, contextTokens: 320_000, contextWindow: 1_000_000 } },
+        { ...liveSession('s2'), usage: { ...liveSession('s2').usage, contextTokens: 250_000, contextWindow: 200_000 } }
+      ]
+    });
+    invokeMock.mockImplementation((channel: string) => Promise.resolve(channel === 'analytics:summary' ? withCtx : []));
+    const view = render(<AnalyticsDashboard />);
+    try {
+      await waitFor(() => expect(view.container.querySelector('.kpi-value')).toBeTruthy());
+      fireEvent.click(view.container.querySelector("[data-tab='sessions']") as HTMLButtonElement);
+      const headers = Array.from(view.container.querySelectorAll('.slist-head > span')).map((s) => s.textContent);
+      expect(headers).toContain('Context');
+      const rows = Array.from(view.container.querySelectorAll('.slist-row:not(.slist-head)'));
+      const contextCells = rows.map((row) => {
+        const cell = row.querySelectorAll(':scope > span')[7];
+        return { text: cell?.textContent, title: cell?.getAttribute('title') };
+      });
+      expect(contextCells).toEqual([
+        { text: '32%', title: '320k of 1.00M context window' },
+        { text: '100%', title: '250k of 200k context window' },
+        { text: '—', title: 'Context window not reported for this session' }
+      ]);
+    } finally {
+      view.unmount();
+      invokeMock.mockImplementation((channel: string) => Promise.resolve(channel === 'analytics:summary' ? summary : []));
+    }
+  });
+
   it("shows each model's per-tool error rates on the tools tab", async () => {
     reset();
     summary.modelTools = [

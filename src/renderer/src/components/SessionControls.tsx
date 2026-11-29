@@ -5,6 +5,7 @@
  */
 import React from 'react';
 import type { KeepAwakeBridge } from '../../../shared/keep-awake';
+import { contextWindowUsage } from '../../../shared/compaction';
 import type { ModelInfo, SessionMeta } from '../../../shared/types';
 import { HARNESS_BY_ID, PERMISSION_MODE_LABELS } from '../../../shared/harness-meta';
 import { modelName, modelRefName, parseTypedModel } from '../../../shared/model-names';
@@ -204,14 +205,15 @@ export function SessionMeter({ session }: { session: SessionMeta }) {
   const minimal = useMinimalUi();
   // Zen's panel is a rail whose drawer shows one view: Usage is open when the drawer is out on it.
   const usageOpen = useStore((s) => s.panelOpen && s.panelTab === 'usage' && (!minimal || (s.panelFocus === 'top' && (s.panelPeek || s.pins.right))));
-  const ctxPct = session.usage.contextWindow && session.usage.contextTokens ? Math.min(100, Math.round((session.usage.contextTokens / session.usage.contextWindow) * 100)) : null;
+  const ctx = contextWindowUsage(session.usage);
+  const ctxPct = ctx?.percent ?? null;
   const r = 6;
   const c = 2 * Math.PI * r;
   return (
     <button
       type="button"
       className={`session-meter ${ctxPct !== null && ctxPct >= 80 ? 'session-meter-high' : ''}`}
-      title={`${fmtCost(session.usage.costUsd)} · Input ${fmtTokens(session.usage.inputTokens)} · Output ${fmtTokens(session.usage.outputTokens)} · Cache read ${fmtTokens(session.usage.cacheReadTokens)}${ctxPct !== null ? ` · Context ${ctxPct}%` : ''} — ${usageOpen ? 'close' : 'open'} Usage`}
+      title={`${fmtCost(session.usage.costUsd)} · Input ${fmtTokens(session.usage.inputTokens)} · Output ${fmtTokens(session.usage.outputTokens)} · Cache read ${fmtTokens(session.usage.cacheReadTokens)}${ctx ? ` · Context ${ctx.percent}% (${fmtTokens(ctx.used)} of ${fmtTokens(ctx.limit)})` : ''} — ${usageOpen ? 'close' : 'open'} Usage`}
       aria-label="Session usage"
       aria-expanded={usageOpen}
       // A press here does not count as one outside the panel's peek: this button opens and closes it.
