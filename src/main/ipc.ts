@@ -93,7 +93,7 @@ function desktopBridge(deps: IpcDeps): DesktopBridge {
     notify: async (title, body) => {
       if (!deps.settings.get().notifications) return;
       const { Notification } = await import('electron');
-      if (Notification.isSupported()) new Notification({ title: title.slice(0, 200), body: body.slice(0, 200), silent: !deps.settings.get().soundOnApproval }).show();
+      if (Notification.isSupported()) new Notification({ title: title.slice(0, 200), body: body.slice(0, 200), silent: true }).show();
     },
     toggleFullScreen: () => {
       const win = deps.getWindow();

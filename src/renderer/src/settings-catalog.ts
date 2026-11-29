@@ -1,4 +1,6 @@
 /** Settings information architecture and local search index. No settings values or secrets are indexed. */
+import { isWeb } from './api';
+
 export const SETTINGS_GROUPS = ['Workspace', 'Agent behavior', 'Connections', 'System'] as const;
 type SettingsCategory = (typeof SETTINGS_GROUPS)[number];
 
@@ -7,6 +9,7 @@ export interface SettingsTopic {
   description: string;
   keywords?: string;
   anchor?: string;
+  desktopOnly?: boolean;
 }
 interface SettingsPage {
   id: string;
@@ -21,7 +24,8 @@ const AUTO = 'Preferences save automatically';
 
 export const SETTINGS_PAGES = [
   { id: 'general', label: 'General', icon: 'settings', group: 'Workspace', description: 'Your everyday preferences. Make this workspace work for you.', saveHint: AUTO, topics: [
-    { label: 'Notifications', description: 'Desktop alerts when a turn finishes or needs your approval.', keywords: 'notification unfocused background', anchor: 'general-notifications' },
+    { label: 'Notifications', description: 'Notification banners when a turn finishes or needs your approval.', keywords: 'notification alert desktop unfocused background', anchor: 'general-notifications' },
+    { label: 'Notification sounds', description: 'Choose and preview desktop sounds for finished turns, failed turns, questions and approvals.', keywords: 'audio cue mute chime bell pop pulse turn finished turn failed question asked approval needed', anchor: 'general-notifications', desktopOnly: true },
     { label: 'External editor', description: 'Choose the command used by Open in editor.', keywords: 'vscode code editor command', anchor: 'general-editor' },
   ] },
   { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'Workspace', description: 'Find your focus with a layout and a theme that feel right.', saveHint: 'Interface and theme changes apply immediately', topics: [
@@ -99,6 +103,7 @@ export function searchSettings(query: string): SettingsSearchResult[] {
   if (!terms.length) return [];
   return SETTINGS_PAGES.flatMap((page) => page.topics
     .filter((topic: SettingsTopic) => {
+      if (topic.desktopOnly && isWeb) return false;
       const text = `${page.label} ${topic.label} ${topic.description} ${topic.keywords ?? ''}`.toLocaleLowerCase();
       return terms.every((term) => text.includes(term));
     })
