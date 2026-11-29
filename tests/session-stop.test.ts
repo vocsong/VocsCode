@@ -163,6 +163,10 @@ describe('session stop and disposal', () => {
           published.push(event.item.id);
         }
       });
+      const expectDurableCompletions = async () => {
+        const durable = (await store.readTranscript(id)).filter((item) => item.kind === 'turn');
+        expect(durable.map((item) => item.id)).toEqual(completed);
+      };
       try {
         for (const [index, action] of steps.entries()) {
           if (action === 'send' && !running) {
@@ -185,17 +189,24 @@ describe('session stop and disposal', () => {
           }
           expect(published, `after step ${index}: ${action}`).toEqual(completed);
         }
-        const durable = (await store.readTranscript(id)).filter((item) => item.kind === 'turn');
-        expect(durable.map((item) => item.id)).toEqual(completed);
+        await expectDurableCompletions();
       } finally {
-        unsubscribe();
-        await manager.stop(id);
-        await manager.flushPendingPersists();
+        try {
+          await manager.stop(id);
+          await manager.flushPendingPersists();
+        } finally {
+          unsubscribe();
+        }
       }
+      expect(published).toEqual(completed);
+      await expectDurableCompletions();
     }), {
       numRuns: 64,
       seed: process.env.CI ? 20261129 : undefined,
-      examples: [[['send', 'complete newest', 'stop', 'send', 'complete previous', 'complete newest', 'stop', 'complete oldest']]],
+      examples: [[[
+        'send', 'complete newest', 'stop', 'send', 'complete previous', 'complete newest', 'stop',
+        'send', 'complete previous', 'complete oldest', 'complete newest',
+      ]]],
     });
   }, 15_000);
 
