@@ -79,6 +79,41 @@ describe('bundled v* playbook skills', () => {
     },
   );
 
+  it('routes the small and large vfeature paths through builder dispatch', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    for (const size of ['Small', 'Large']) {
+      const section = text.split(new RegExp(`^## .*${size} path`, 'm'))[1]?.split(/^## /m)[0];
+      expect(section).toContain('[Dispatch a builder](#dispatch-builders)');
+    }
+  });
+
+  it('spells out vfeature builder precedence, the preflight hold and dispatch notice', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(text).toContain('`Builder: <harness> · <model> · <thinking>`');
+    expect(text).toContain('the later overlay layer wins');
+    expect(text).toContain('hold before creating any worktree or starting any builder');
+    expect(text).toContain("This harness can't wake me. Builders keep running; ask me for status and I'll check.");
+  });
+
+  it('marks an unavailable builder as a gate in vfeature dispatch', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const dispatch = text.split(/^## Dispatch builders\r?$/m)[1]?.split(/^## /m)[0];
+    expect(dispatch).toContain('**Gate: builder unavailable.**');
+  });
+
+  it('routes vfeature follow-ups to a builder in the existing worktree', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const dispatch = text.split(/^## Dispatch builders\r?$/m)[1]?.split(/^## /m)[0];
+    const rule = dispatch?.match(/^\d+\. \*\*Re-dispatch\.\*\*[^\r\n]*(?:\r?\n {3}[^\r\n]*)*/m)?.[0].replace(/\s+/g, ' ') ?? '';
+    expect(rule).toContain('NOT VERIFIED');
+    expect(rule).toContain('a blocking review finding or a builder question');
+    expect(rule).toContain('a fresh run with the same configured builder on the same branch and worktree');
+    expect(rule).toContain('the original brief path');
+    expect(rule).toContain('the exact findings and failing commands');
+    expect(rule).toContain('Resume a harness subagent instead if it supports resuming');
+    expect(rule).toContain('The lead still does not edit the feature code');
+  });
+
   it('points all phases at the same glossary as the repo standards', () => {
     const core = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8');
     const vocabulary = core.match(/^## Shared vocabulary\r?\n([\s\S]*?)(?=^## )/m)?.[1];

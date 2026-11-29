@@ -56,13 +56,16 @@ as builder-only.
 
 ## Builders (write access)
 
-For a builder started by CLI in its own worktree (`vfeature` large path):
+For a `vfeature` builder started by CLI, run in its worktree with the chosen model and thinking:
 
 ```bash
-codex exec -s workspace-write -C <worktree> --add-dir <state folder> - < builder-brief.md > build.out 2> build.err
-claude -p --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < builder-brief.md > build.out 2> build.err
-pi -p < builder-brief.md > build.out 2> build.err
+codex exec -m <model> -c model_reasoning_effort=<level> -s workspace-write -C <worktree> --add-dir <state folder> - < builder-brief.md > build.out 2> build.err
+claude -p --model <model> --effort <level> --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < builder-brief.md > build.out 2> build.err
+pi -p --model <model> --thinking <level> < builder-brief.md > build.out 2> build.err
 ```
+
+Use the harness's own effort levels. If it rejects the configured model or effort, follow
+`vfeature`'s preflight hold; don't drop the flag or substitute a level silently.
 
 The builder brief names the spec and slice, the files it owns and must not touch, the seams, the
 shared notes file, the state folder's absolute path, and "follow `<absolute path to the v* skills>/vverify/SKILL.md`
