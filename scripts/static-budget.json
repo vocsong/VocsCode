@@ -1,0 +1,16 @@
+{
+  "$comment": "Escape-hatch ceilings for production TypeScript, checked by scripts/static-budget.mjs and tests/static-budget.test.ts. Lower them with `node scripts/static-budget.mjs --update`; raising one is a reviewed hand edit with a reason in the PR.",
+  "scope": ["src", "relay/src"],
+  "loggerFiles": ["src/main/log.ts", "src/main/index.ts"],
+  "ceilings": {
+    "asUnknownAs": 45,
+    "nonNull": 325,
+    "swallowedCatch": 192,
+    "commentOnlyCatch": 98,
+    "emptyCatch": 0,
+    "any": 0,
+    "tsIgnore": 0,
+    "tsExpectError": 0,
+    "consoleLog": 0
+  }
+}

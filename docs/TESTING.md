@@ -207,6 +207,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Relay browser client used by the pairing suites (`relay/src/web-client.ts`) | `tests/web-client.test.ts`, `tests/browser-socket.test.ts`, `tests/remote-workerd.test.ts`, `e2e.remote` |
 | Relay Durable Object and frame routing (`relay/src/{worker,hub}.ts`, socket lifecycle/tags/queues) | `test:relay-do`, `tests/remote-workerd.test.ts` + `test:remote-live` against the deployed origin after deploy |
 | CI workflows and test runners (`.github/workflows/`, `scripts/test-*.mjs`, `scripts/e2e-guard*.mjs`, `scripts/pr-test-files.json`) | `tests/ci-workflow.test.ts` and the affected runner tests: `tests/test-changed.test.ts`, `tests/e2e-guard.test.ts`, `tests/test-metrics.test.ts`, `tests/test-inventory.test.ts`. `vitest.relay.config.ts` or relay test config changes also need `npm run test:relay-do`. |
+| Static checks (`scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`) or a new layer, import or escape hatch in production code | `tests/static-budget.test.ts`, `tests/import-graph.test.ts` (see [Static checks](#static-checks)) |
 | Split view — panes, the active pane, the divider, drag-to-split, layout restore (`panes.ts`, `components/SessionPanes.tsx`, the `layout`/`activeId` pair in `store.ts`) | `tests/session-panes.test.ts`, `tests/split-view.test.tsx` + `e2e.split`; `e2e.files` checks the editor drawer does not resize the split |
 | Transcript rendering — message rows, work/command collapse groups, tool cards, shell panels (`components/Transcript.tsx`, `transcript-window.ts`) | `tests/tool-group.test.tsx`, `tests/transcript-window.test.ts`, `tests/transcript-virtual.test.tsx` + `e2e.transcript` |
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
@@ -239,6 +240,32 @@ runner temp because failure messages could contain sensitive data. The Windows E
 `VOCS_CODE_E2E_WEB_PREBUILT=1` only after `npm run build`, so `e2e.web-dashboard` consumes the
 validated prebuilt web bundle instead of building it again. Standalone runs still build it.
 Paid/live tiers remain manual.
+
+### Static checks
+
+Two zero-dependency checks run as allowlisted tests, so every develop PR runs them. Each also runs
+on its own with `node scripts/<name>.mjs`.
+
+- **Escape-hatch budget**: `scripts/static-budget.mjs`, run by `tests/static-budget.test.ts`.
+  - It counts escape hatches in production code (`src/`, `relay/src`, no tests) with the
+    TypeScript AST:
+    - `as unknown as` casts, non-null assertions, swallowing `.catch(() => undefined | null | …)`
+      and comment-only catch blocks;
+    - `any`, `@ts-ignore`, `@ts-expect-error`, empty catch blocks and `console.log` outside the
+      logger.
+  - The ceilings live in `scripts/static-budget.json`. The last five are held at zero.
+  - A count above its ceiling fails. The message names the files that added it since the merge base.
+  - When a count falls, `node scripts/static-budget.mjs --update` lowers the ceiling, and it never
+    raises one. Raising a ceiling is a hand edit with a reason in the PR.
+- **Import graph**: `scripts/check-imports.mjs`, run by `tests/import-graph.test.ts`.
+  - It resolves every import through the TypeScript resolver and the owning tsconfig.
+  - It fails on a runtime import cycle. `import type` does not count; `import { type X }` does,
+    because `verbatimModuleSyntax` keeps it.
+  - It enforces the layers:
+    - `src/shared` imports only `src/shared`, and never `node:*`, built-ins or `electron` at runtime;
+    - `src/renderer` and `src/web` never import `src/main` or `src/preload`;
+    - `src/main/harness` never imports `electron`;
+    - `src/web` takes from `src/renderer` only what `WEB_RENDERER_ALLOWLIST` lists.
 
 ### Platform-gated tests
 

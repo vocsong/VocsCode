@@ -86,5 +86,7 @@
   "tests/mission-mode-ui.test.tsx",
   "tests/atomic-persistence.test.ts",
   "tests/paths.test.ts",
-  "tests/harness-homes.test.ts"
+  "tests/harness-homes.test.ts",
+  "tests/static-budget.test.ts",
+  "tests/import-graph.test.ts"
 ]
