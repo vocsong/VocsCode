@@ -3,7 +3,8 @@
  * harness or provider involved) appear grouped by who acts next; the sidebar entry carries the
  * needs-you count (on Zen's closed rail too); the inspector shows the pipeline, the next step, the
  * review, the app-run checks and the audit timeline of the selected one; and the New assignment
- * form reports the host's refusal (a repository without a check policy) without starting anything.
+ * form reports the host's policy refusal without starting anything. Issue creation choices are
+ * checked at the IPC boundary without calling GitHub.
  * Review screenshots land in tests/artifacts/mission-control-*.png.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
@@ -182,17 +183,79 @@ describe.runIf(enabled)('electron e2e: Mission Control', () => {
     await win.locator('[data-assignment-id="a_interrupted"]').click();
     await expect.poll(() => inspector.getByTestId('mc-decision').textContent()).toContain('Resume it when you are ready');
 
-    // New assignment: the host refuses a repository without a check policy, and nothing starts.
+    // Even with issue creation requested, a repo with no policy or origin fails on policy first.
     const before = await win.locator('.sidebar .session-row').count();
     await win.getByTestId('mc-new').click();
     // The issue picker reads issues through a session in the project, which this one has.
     expect(await win.getByTestId('mc-load-issues').isEnabled()).toBe(true);
+    expect(await win.getByRole('checkbox', { name: 'Create a GitHub issue on Start' }).isChecked()).toBe(true);
     await win.getByTestId('mc-brief').fill('Add a coupon field to the checkout');
-    await win.getByTestId('mc-variant').selectOption('feature');
     await win.getByTestId('mc-create').click();
-    await expect.poll(() => win.locator('.mc-form-error').textContent()).toContain("needs the repository's check policy");
+    await expect.poll(() => win.locator('.mc-form-error').textContent()).toMatch(/needs the repository's check policy.*A GitHub issue is not required/);
     await shot(win, 'new-blueprint');
     expect(await win.locator('.sidebar .session-row').count()).toBe(before);
+  });
+
+  it('explains publishing and sends issue creation only when checked and eligible', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-mc-issue-'));
+    const { userData } = await seed(tmp, BLUEPRINT);
+    const win = await launch(userData);
+    const electronApp = app!;
+    await electronApp.evaluate(({ ipcMain }) => {
+      const requests: unknown[] = [];
+      Object.assign(globalThis, { assignmentCreateRequests: requests });
+      ipcMain.removeHandler('assignments:create');
+      ipcMain.handle('assignments:create', (_event, request: unknown) => {
+        requests.push(request);
+        throw new Error('Offline fixture: request captured');
+      });
+    });
+    const requests = () => electronApp.evaluate(() => (globalThis as typeof globalThis & { assignmentCreateRequests: unknown[] }).assignmentCreateRequests);
+
+    await win.getByTestId('sidebar-missions').click();
+    await win.getByTestId('mc-new').click();
+    const form = win.locator('.mc-form');
+    expect(await form.textContent()).toContain('committed .github/vocs-code-policy.json with at least one required check');
+    expect(await form.textContent()).toContain('Investigations stay local and don’t require this policy');
+    const issue = win.getByRole('textbox', { name: 'Existing GitHub issue URL (optional)' });
+    const createIssue = win.getByRole('checkbox', { name: 'Create a GitHub issue on Start' });
+    const start = win.getByTestId('mc-create');
+    expect(await createIssue.isChecked()).toBe(true);
+    expect(await form.textContent()).toContain('sends the brief and acceptance criteria to GitHub');
+    expect(await form.textContent()).toContain('the project’s origin repository');
+    await win.getByTestId('mc-brief').fill('Add CSV export');
+    await win.getByRole('textbox', { name: /Acceptance criteria/ }).fill('- Export includes headers');
+
+    const submit = async (count: number) => {
+      await start.click();
+      await expect.poll(async () => (await requests()).length).toBe(count);
+      await expect.poll(() => start.isEnabled()).toBe(true);
+      return (await requests())[count - 1];
+    };
+    const checked = await submit(1);
+    expect(checked).toMatchObject({ variant: 'feature', brief: 'Add CSV export', criteria: ['Export includes headers'], createIssue: true });
+    expect(checked).not.toHaveProperty('issueUrl');
+
+    const url = 'https://github.com/acme/webshop/issues/42';
+    await issue.fill(url);
+    expect(await createIssue.count()).toBe(0);
+    const linked = await submit(2);
+    expect(linked).toMatchObject({ issueUrl: url });
+    expect(linked).not.toHaveProperty('createIssue');
+
+    await issue.clear();
+    expect(await createIssue.isChecked()).toBe(true);
+    await win.getByTestId('mc-variant').selectOption('investigate');
+    expect(await createIssue.count()).toBe(0);
+    const investigation = await submit(3);
+    expect(investigation).toMatchObject({ variant: 'investigate' });
+    expect(investigation).not.toHaveProperty('createIssue');
+
+    await win.getByTestId('mc-variant').selectOption('feature');
+    await createIssue.uncheck();
+    const noIssue = await submit(4);
+    expect(noIssue).not.toHaveProperty('createIssue');
+    expect(noIssue).not.toHaveProperty('issueUrl');
   });
 
   it('looks right in Dark', async () => {

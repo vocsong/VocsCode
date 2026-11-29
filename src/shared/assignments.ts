@@ -198,6 +198,8 @@ export interface AssignmentCreateRequest {
   criteria?: string[];
   variant?: IssuePrVariant;
   issueUrl?: string;
+  /** Desktop opt-in to publish the brief as an issue when no existing URL is supplied. */
+  createIssue?: boolean;
 }
 
 export interface AssignmentCreated {

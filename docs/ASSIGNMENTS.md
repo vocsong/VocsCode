@@ -148,11 +148,22 @@ invalid policy cannot finish until the base branch fixes it.
 
 ## Issue→PR preset
 
-`assignments:create` (desktop owner only; the New assignment form in Mission Control will call it)
-starts an Issue→PR Assignment: the request, optional acceptance criteria and issue link, a variant,
-the Lead's harness settings, and an idempotency key. The same key always answers with the first
-Assignment and mission, including concurrent retries and after a restart. The repository must have a
-check policy with at least one required check (an investigation, which never publishes, need not).
+`assignments:create` starts an Issue→PR Assignment: the request, optional acceptance criteria and
+issue link, a variant, the Lead's harness settings, and an idempotency key. A successful start is
+reused for the same key, including concurrent retries and after a restart. A PR-bound assignment
+needs a committed `.github/vocs-code-policy.json` with at least one required check; an investigation
+needs neither a policy nor an issue.
+
+- **GitHub issues are optional.** In Mission Control, pick an existing issue or paste its URL to
+  link it. With no URL, the desktop form defaults to creating an issue for PR-bound work on Start.
+  Uncheck the option to start without one. Investigations never create an issue. Only the desktop
+  owner can request creation; Vox Bot can still submit assignments without creating issues.
+- **Creating an issue** sends the brief and criteria to the project's GitHub `origin` via the signed-in
+  GitHub CLI, after validating the check policy and before starting the Lead on that commit. The
+  URL appears on the Assignment and in the Lead's brief. If the issue is created but the Lead
+  doesn't start, retrying the same request in the same form reuses the URL. If GitHub's result is
+  uncertain, that form won't create another issue: check the repository and paste the issue URL if
+  it exists, or turn off issue creation.
 
 - **Variants** set the Lead's plan and the Reviewer's bar: *feature* (acceptance flows tested), *bug*
   (a test reproduces it and fails without the fix), *ui* (verified in the running app with real

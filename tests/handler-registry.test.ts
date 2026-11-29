@@ -752,6 +752,13 @@ describe('handler registry', () => {
     expect(createAssignment).toHaveBeenCalledWith(good);
     // Vox Bot submits one only through its approval gate (tests/vesta.test.ts); the registry admits it.
     await expect(registry.invoke('assignments:create', good, 'agent')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
+    const autoIssue = { ...good, issueUrl: undefined, createIssue: true };
+    createAssignment.mockClear();
+    await expect(registry.invoke('assignments:create', autoIssue, 'agent')).rejects.toThrow(/Creating a GitHub issue.*requires the local desktop owner/);
+    await expect(registry.invoke('assignments:create', autoIssue, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
+    expect(createAssignment).not.toHaveBeenCalled();
+    await expect(registry.invoke('assignments:create', autoIssue, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
+    expect(createAssignment).toHaveBeenCalledWith(autoIssue);
     // Mission mode itself stays the desktop owner's.
     await expect(registry.invoke('mission:stop', { leadId: 's_test' }, 'agent')).rejects.toThrow(/Mission mode requires the local desktop owner/);
   });

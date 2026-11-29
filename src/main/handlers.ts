@@ -128,6 +128,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
       if (config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
       if (isMissionCreate(channel, req)) throw new Error('Mission mode requires the local desktop owner.');
     }
+    if (channel === 'assignments:create' && req.createIssue) throw new Error('Creating a GitHub issue from an assignment requires the local desktop owner.');
     if (channel.startsWith('mission:')) throw new Error('Mission mode requires the local desktop owner.');
     if (channel.startsWith('assignments:') && !VOX_BOT_ASSIGNMENT_CHANNELS.has(channel)) throw new Error('Assignments require the local desktop owner.');
   }
