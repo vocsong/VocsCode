@@ -44,6 +44,7 @@ import {
   type KnowledgeStatus
 } from '../../shared/knowledge';
 import { ensureDir, exists, readJson } from '../util/fs';
+import { isWithin } from '../util/paths';
 import { excludeVocsCodeDir } from '../git';
 
 export type { KnowledgeScope } from '../../shared/knowledge';
@@ -105,10 +106,8 @@ function matchesRejection(rejected: RejectedEntry, claim: string): boolean {
   return sameRejectedKnowledgeClaim(rejected.claim, claim) || sameKnowledgeClaim(rejected.claim, claim);
 }
 
-function isInside(parent: string, child: string): boolean {
-  const rel = path.relative(path.resolve(parent), path.resolve(child));
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
+/** Strictly below `parent`: the directory itself is never a page or wiki path. */
+const isInside = (parent: string, child: string): boolean => isWithin(parent, child, { allowRoot: false });
 
 /** A desktop-selected root may be an alias, but no repo-controlled wiki path may follow a link. */
 async function unlinkedWikiPath(scope: KnowledgeScope, target: string): Promise<boolean> {

@@ -4,7 +4,11 @@ import path from 'node:path';
 import { DEFAULT_BRANCH_PREFIX, branchSlug, normalizeBranchPrefix } from '../../shared/branch-prefix';
 import type { GitWorktreeInfo } from '../../shared/types';
 import { exists } from '../util/fs';
-import { failure, git, gitRoot, logGit, pathKey, within } from './exec';
+import { isWithin, pathKey } from '../util/paths';
+import { failure, git, gitRoot, logGit } from './exec';
+
+/** The root itself counts: a worktree folder may be the project folder. */
+const within = (root: string, target: string): boolean => isWithin(root, target, { allowRoot: true });
 
 export const slugify = branchSlug;
 

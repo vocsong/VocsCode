@@ -10,6 +10,7 @@ import { inspectHousekeepWorktree, removeHousekeepWorktree, type HousekeepWorktr
 import { createKnowledgeCompleter } from './knowledge/llm';
 import type { SessionManager } from './session-manager';
 import { errorMessage } from './util/async';
+import { isWithin, pathKey } from './util/paths';
 
 const PLAN_MS = 30 * 60_000;
 const REVIEW_BATCH = 8;
@@ -111,11 +112,8 @@ export function housekeepEvidence(items: TranscriptItem[], session?: Pick<Sessio
   };
 }
 
-const pathKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
-const inside = (root: string, target: string): boolean => {
-  const relative = path.relative(root, target);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-};
+/** The checkout root itself counts as inside. */
+const inside = (root: string, target: string): boolean => isWithin(root, target, { allowRoot: true });
 
 /** Resolve through the nearest live ancestor, even after our own temporary worktree move. */
 async function canonicalCheckout(cwd: string): Promise<string> {
