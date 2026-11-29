@@ -8,7 +8,10 @@ const skillsDir = path.join(root, 'resources', 'skills');
 const overlayDir = path.join(root, '.vocs', 'playbooks');
 
 const PLAYBOOKS = ['vbugfix', 'vfeature', 'vredesign', 'vrefactor'];
-const BLOCKS = ['vcore', 'vformal', 'vgrill', 'vmerge', 'vretro', 'vreview', 'vsetup', 'vslice', 'vspec', 'vverify'];
+const FULL_CORE_READERS = [...PLAYBOOKS, 'varchitect'];
+const BLOCKS = ['varchitect', 'vcore', 'vformal', 'vgrill', 'vmerge', 'vretro', 'vreview', 'vsetup', 'vslice', 'vspec', 'vverify'];
+/** Only the user (or another v* skill, by path) starts these; the rest may auto-trigger. */
+const USER_INVOKED = ['varchitect', 'vcore', 'vformal', 'vmerge', 'vretro', 'vsetup', 'vslice', 'vspec'];
 
 const vSkills = readdirSync(skillsDir, { withFileTypes: true })
   .filter((entry) => entry.isDirectory() && /^v[a-z]+$/.test(entry.name))
@@ -52,12 +55,23 @@ describe('bundled v* playbook skills', () => {
     expect(raw).not.toMatch(/: | #/);
   });
 
-  it.each(PLAYBOOKS)('%s starts from the shared vcore rules', (name) => {
+  it.each(vSkills)('%s declares how it may be invoked, the same way on Claude, Pi and Codex', (name) => {
+    const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
+    const userOnly = /^disable-model-invocation: true\r?$/m.test(text);
+    expect(userOnly).toBe(USER_INVOKED.includes(name));
+    const codex = path.join(skillsDir, name, 'agents', 'openai.yaml');
+    if (userOnly) expect(readFileSync(codex, 'utf8')).toMatch(/^policy:\r?\n {2}allow_implicit_invocation: false\r?$/m);
+    else expect(existsSync(codex)).toBe(false);
+    // A description should open with what triggers it, not with the product name.
+    expect(parseFrontmatter(text).description).not.toMatch(/^Vocs Code/);
+  });
+
+  it.each(FULL_CORE_READERS)('%s starts from the shared vcore rules', (name) => {
     const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
     expect(text).toContain('Read `../vcore/SKILL.md` first');
   });
 
-  it.each(vSkills.filter((name) => name !== 'vcore' && !PLAYBOOKS.includes(name)))(
+  it.each(vSkills.filter((name) => name !== 'vcore' && !FULL_CORE_READERS.includes(name)))(
     '%s loads the shared vocabulary when invoked standalone',
     (name) => {
       const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');

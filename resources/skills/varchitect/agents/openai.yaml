@@ -1,0 +1,5 @@
+interface:
+  display_name: "varchitect"
+  short_description: "Find and grill architecture deepening opportunities"
+policy:
+  allow_implicit_invocation: false

@@ -14,17 +14,17 @@ A bundled set of task-type playbooks and shared skills that make agent work in a
 6. Bundled with Vocs Code as generic defaults for every user, plus an onboarding grill that builds a repo's own overlay.
 7. Hybrid delivery, kept in sync: Vocs Code is the source of truth and syncs the skills into the Claude, Codex and Pi skill folders. Cursor, ACP and native sessions get a short playbook index in the app instructions that points at the skill files.
 8. Sync never clobbers edits. Untouched copies update automatically; a copy edited outside the app is flagged "modified locally" with a diff and three choices: keep mine, reset to default, save mine as a personal override.
-9. Slots plus replace. Playbooks have named slots that repo or personal overlays fill; replacing a whole skill is an escape hatch. Precedence: repo > personal > bundled.
+9. Slots plus replace. Overlays layer bundled → personal → repo, each adding to the one before (later wins on conflict). The slots are the overlay files (`feature-map.md`, `standards.md`, `merge.md`, `formal/`) plus `notes/<skill>.md`, extra rules applied on top of one skill; `overrides/<skill>.md` replaces a whole skill as the escape hatch. (Pack v2: whole-file precedence replaced by layering, and `notes/` added.)
 10. Human gates: decisions (grill and spec sign-off, visual go/no-go) and anything irreversible or outward-facing. Everything else runs to done.
 11. Feature is size-gated. The agent states its call: small gets a short plan (assumptions, seams), large gets grill → spec → slices. The user can force either path.
 12. Specs are Markdown in the repo, one file per feature (`docs/specs/<date>-<slug>.md`): settled decisions, behaviour, test seams, out of scope, slice checklist.
 13. Large features build in parallel worktrees. Slicing near the end of the grill/spec breaks the work into independent slices with a dependency graph, designed so parallel builders don't collide.
 14. One PR per slice, landed in dependency order once verified and reviewed. The lead session orchestrates and ticks the spec checklist.
-15. Verify is an independent re-run: the builder proves the change, then a fresh verifier re-runs the proof without trusting the self-report. Unverified items are named.
+15. Verify is an independent re-run: the builder proves the change, then a fresh verifier re-runs the proof without trusting the self-report. Unverified items are named. (Pack v2: the one exception is a layer the verifier's environment can't run, such as a sandbox that can't launch the app; the builder's logged run then counts as `builder-only` and the verdict line says so. The light path for `trivial` changes — no behaviour change at all — is the other exception: the builder's own L0 run and self-review, recorded as `"path":"light"`.)
 16. Verification ladder, layers chosen by the repo's feature map (see below). The agent may add layers, never skip mapped ones.
 17. L3 formal verification is opt-in per area, built on demand when the onboarding grill or a retrospective flags an area; required for that area afterwards.
 18. L3 tooling per property: model-based property tests in the repo's language by default (fast-check for TypeScript); TLA+ only for protocols across processes or machines.
-19. L1 test-first where meaningful: seams named up front, red first, mocks only at system boundaries, no tests that restate the code. Bug fixes and behaviour changes always get a failing-first regression test. No meaningful test → skip L1 and say so.
+19. L1 test-first where meaningful: seams named up front, red first, mocks only at system boundaries, no tests that restate the code. Bug fixes and behaviour changes always get a failing-first regression test. (Pack v2: if one truly can't be written, L1 is INCONCLUSIVE and the PR is held — never skipped.)
 20. L2 runtime proof is scripted first, evidence in the PR. A new user-visible flow gets a new suite. Manual driving (CDP, Cua, browser tools) counts only when a suite isn't sensible, labelled manual.
 21. Verdicts (VERIFIED / NOT VERIFIED / INCONCLUSIVE) are keyed to `git patch-id`. A clean rebase keeps the verdict; any change to the slice's code voids it. Only VERIFIED lands. The base branch's CI still runs after each landing.
 22. Review has two axes, evidence-gated: Standards (repo rules) and Spec (does exactly what the spec or plan says), each a fresh reviewer. A finding needs a failing run or a cited rule or spec line. Weakened tests, raised timeouts and suppressed checks are flagged to the user by name. Risky diffs get a blast-radius pass.
@@ -87,13 +87,14 @@ Building blocks (called by the playbooks by relative path, `../<name>/SKILL.md`,
 | `standards.md` | Where the Standards reviewer reads repo rules (e.g. AGENTS.md, docs/CONVENTIONS.md, docs/TESTING.md coverage rules). |
 | `merge.md` | Base branch, PR conventions, merge policy and the paths that always hold for a human. |
 | `formal/` | One file per L3 area: property, tool, recheck command. |
+| `notes/<skill>.md` | Extra rules or steps applied on top of one bundled skill (pack v2). |
 | `overrides/<skill>.md` | Full replacement for one bundled skill (escape hatch). |
 
 A personal overlay uses the same layout in `~/.vocs/playbooks/`, a fixed path that also works when the harness CLIs run outside Vocs Code.
 
 ## Run record
 
-One JSON line per run in `.vocs-code/playbooks/runs.jsonl`: `ts`, `playbook`, `trigger` (command/auto), `size` (small/large), `harness`, `gates` (asked, answered), `slices`, `reviewRounds`, `verdicts`, `escalations`, `overridesUsed`, `outcome` (merged / held / escalated / abandoned), `pr`.
+Two JSON lines per run — a start line and an end line sharing a `run` id — in `<main checkout>/.vocs-code/playbooks/runs.jsonl` (pack v2; readers pair them, and a start with no end is an abandoned run): `ts`, `playbook`, `trigger` (command/auto), `size` (trivial/small/large), `harness`, `gates` (asked, answered), `slices`, `reviewRounds`, `verdicts`, `escalations`, `overridesUsed`, `outcome` (started / merged / held / escalated / abandoned), `pr`.
 
 ## PR plan
 
@@ -101,6 +102,7 @@ One JSON line per run in `.vocs-code/playbooks/runs.jsonl`: `ts`, `playbook`, `t
 2. **Sync.** Bundled → Claude, Codex and Pi skill folders with a hash manifest (never clobber), the first-run notice, and per-harness switches.
 3. **Skills page and index.** "Modified locally" status with diff and keep/reset/save-as-override; the playbook index for Cursor, ACP and native sessions.
 4. **Retro nudge.** Read run records; nudge after a batch of runs.
+5. **Pack v2** (from dogfooding PR 2 and a review against Pocock and pstack): `varchitect`; a light path for trivial changes; review convergence (round 2+ blocks only on evidenced blockers/majors: a reproduction, a precise failing path, or a quoted rule or spec line); INCONCLUSIVE opens a held PR instead of looping; state files in the main checkout keyed by a slash-safe branch key; layered overlays and `notes/`; working verifier invocations and sandbox limits; deeper bugfix, refactor, review, merge, redesign and formal-check rules; building blocks user-invoked on Claude, Pi and Codex.
 
 ## Out of scope (v1)
 

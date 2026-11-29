@@ -1,0 +1,5 @@
+interface:
+  display_name: "vmerge"
+  short_description: "Ship a verified, reviewed change"
+policy:
+  allow_implicit_invocation: false
