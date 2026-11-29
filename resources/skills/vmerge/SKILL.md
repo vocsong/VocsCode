@@ -23,7 +23,8 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vmerge.md`).
 Read the overlay's `merge.md`: base branch, branch naming, commit and PR title rules, PR body
 format, merge method, the conditions that always **hold for a human**, and post-merge steps.
 
-**No `merge.md` → hold:** open the PR and stop; never merge on bundled defaults.
+**No `merge.md` → hold:** open the PR, write the run record's end line (`"outcome":"held"`) and
+stop; never merge on bundled defaults.
 
 ## 3. Open the PR
 
@@ -34,8 +35,8 @@ base. Keep the body under
 ~40 lines; link logs instead of pasting them:
 - what changed and why, in outcome terms, and whether it's a one-way or two-way door (how hard to
   undo);
-- the verdict line: `Verdict: VERIFIED · patch-id <id> · L0 L1 L2 · verifier <family>` (mark
-  builder-only and inconclusive layers);
+- the verdict line: `Verdict: <VERIFIED|INCONCLUSIVE> · patch-id <id> · L0 L1 L2 · verifier <family>`
+  (the verdict from the file; mark builder-only and inconclusive layers);
 - the evidence (commands and results; screenshots for UI);
 - gate-integrity flags and the blast-radius rung, if any;
 - what was not verified and why; review notes left for later.
@@ -50,7 +51,8 @@ Wait for required CI. If it fails, work in this order — conflicts, then review
 
 Then:
 - policy says merge and no hold condition applies → merge with the repo's method;
-- otherwise leave the PR open and say why in the report.
+- otherwise leave the PR open, say why in the report, and write the run record's end line with
+  `"outcome":"held"`.
 
 **Resuming after a hold:** when the user says go, re-check §1 (verdict, patch-id, base) before
 merging; don't merge a stale verdict.

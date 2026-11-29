@@ -89,8 +89,8 @@ stake if it's wrong, and whether it can be undone later.
 
 Everything the playbooks write lives in `<main checkout>/.vocs-code/playbooks/` (never committed):
 `runs.jsonl`, `evidence/<branch-key>.md`, `verdicts/<branch-key>.json`, `logs/`. The branch key is
-the branch name with `/` and `\` replaced by `--`, then `-` and the first 8 hex characters of the
-branch name's hash (`git hash-object --stdin` on the name), so `team/x` and `team--x` never collide. Before the first write, make sure
+the branch name percent-encoded: `%` → `%25`, `/` → `%2F`, `\` → `%5C` (in that order), so
+`team/x` becomes `team%2Fx`. It is the same on every shell and two branches never share a key. Before the first write, make sure
 `$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude` lists
 `.vocs-code/playbooks/` (append it if missing).
 

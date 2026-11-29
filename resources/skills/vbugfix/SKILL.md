@@ -12,7 +12,8 @@ and the regression test; only non-behaviour changes (a typo in a message, docs) 
 
 Build one command that shows the failure **on this exact symptom**: a test, a script, a replayed
 trace, a scripted app run. Ways to build it and how to tighten it: [feedback-loop.md](feedback-loop.md).
-It must be red-capable, deterministic, fast and runnable without a human. No hypotheses before you
+It must be red-capable, deterministic, fast and runnable without a human (a guided script only when a
+human step is truly unavoidable — see the reference). No hypotheses before you
 have seen it fail. Check session history and recent commits for the same symptom first.
 
 **Flaky?** Raise the hit rate until it's debuggable (loop the trigger, add load, pin seeds and

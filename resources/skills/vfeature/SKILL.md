@@ -35,7 +35,8 @@ One slice of an already signed-off spec is `small`.
      `../vverify/independent.md` for invocations — builders get write access, not read-only).
    - Brief each builder with: the spec path, its slice section, the seams, the files it owns and
      must not touch, a shared notes file for exploration findings (so builders don't each
-     re-explore), and "follow `../vverify/SKILL.md` before reporting done".
+     re-explore), absolute paths, and "follow vverify §1–3 before reporting done" (the lead runs the
+     independent re-run and the verdict).
    - You are the lead: you own the design and the verdicts; builders write the code.
 5. **Per slice**, when a builder reports done: `../vverify/SKILL.md` (independent re-run) →
    `../vreview/SKILL.md` (fix loop and convergence rules there) → `../vmerge/SKILL.md`. Land in

@@ -12,9 +12,12 @@ don't share its blind spots.
 | Gemini (Antigravity, Pi on Google) | Claude | Codex |
 | Other | Claude | Codex |
 
-Check what is installed (`claude`, `codex`, `pi`, `gemini` on PATH). **No different-family CLI
-available:** use a fresh subagent or CLI run of your own family (no shared context), record
-`"sameFamily": true` and say so.
+Options are an installed CLI (`claude`, `codex`, `pi`, `gemini` on PATH) or, inside Vocs Code, a session
+on another harness. **No different-family option:** use a fresh agent on your own harness (no shared
+context), record `"sameFamily": true` and say so.
+
+Give every reviewer the diff as a file (`git diff <base>...HEAD > <state>/logs/<branch-key>.diff`) and
+point the brief at it — read-only reviewers may have no shell to run git.
 
 ## Run it
 
@@ -23,11 +26,11 @@ stderr in log files — a reviewer that fails silently looks like a reviewer tha
 
 ```bash
 # Codex — verifier (runs commands; must not edit source) / reviewer (read-only)
-codex exec -s workspace-write -C <worktree> - < brief.md > verify.out 2> verify.err
+codex exec -s workspace-write -C <worktree> --add-dir <state folder> - < brief.md > verify.out 2> verify.err
 codex exec -s read-only       -C <worktree> - < brief.md > review.out 2> review.err
 # Claude — reviewer (plan mode: reads only) / verifier (may run commands, told not to edit)
 claude -p --permission-mode plan < brief.md > review.out 2> review.err
-claude -p --allowedTools "Bash Read Grep Glob" < brief.md > verify.out 2> verify.err
+claude -p --allowedTools "Bash,Read,Grep,Glob" < brief.md > verify.out 2> verify.err
 # Pi on Gemini — reviewer (read-only tools) / verifier (default tools, told not to edit)
 pi -p --provider google --tools read,grep,find,ls < brief.md > review.out 2> review.err
 pi -p --provider google < brief.md > verify.out 2> verify.err
@@ -54,13 +57,15 @@ as builder-only.
 For a builder started by CLI in its own worktree (`vfeature` large path):
 
 ```bash
-codex exec -s workspace-write -C <worktree> - < builder-brief.md > build.out 2> build.err
-claude -p --permission-mode acceptEdits --allowedTools "Bash Read Edit Write Grep Glob" < builder-brief.md > build.out 2> build.err
+codex exec -s workspace-write -C <worktree> --add-dir <state folder> - < builder-brief.md > build.out 2> build.err
+claude -p --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < builder-brief.md > build.out 2> build.err
 pi -p < builder-brief.md > build.out 2> build.err
 ```
 
 The builder brief names the spec and slice, the files it owns and must not touch, the seams, the
-shared notes file, and "follow `../vverify/SKILL.md` §1–3 and stop; the lead runs §4–5".
+shared notes file, the state folder's absolute path, and "follow `<absolute path to the v* skills>/vverify/SKILL.md`
+§1–3 and stop; the lead runs §4–5". Give absolute paths: a builder running in another worktree can't
+resolve `../` paths relative to your skill files.
 
 ## Verifier brief
 
