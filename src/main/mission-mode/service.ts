@@ -19,9 +19,11 @@ import path from 'node:path';
 import { branchNameFromText } from '../../shared/branch-prefix';
 import { HARNESS_BY_ID } from '../../shared/harness-meta';
 import {
+  ISSUE_PR_VERSION,
   MISSION_LIMITS,
   missionSupport,
   type ApprovalMissionRoute,
+  type MissionPreset,
   type MissionRole,
   type MissionToolArgs,
   type MissionView
@@ -64,17 +66,18 @@ import {
   refuse,
   Refusal,
   resolveBuilderSpec,
+  REVIEWER_TARGET,
   who,
   type DeliveryTarget
 } from './format';
 import { cleanMissionBuilders, inspectBuilderGitView, landBuilderOnLead, publishMission, type MissionGitActionsDeps } from './git-actions';
-import { createBuilderWorktree, currentHead, isLanded, MISSION_BRANCH_PREFIX, statusPorcelain } from './git-ops';
+import { builderDiff, builderLog, createBuilderWorktree, currentHead, isLanded, MISSION_BRANCH_PREFIX, statusPorcelain } from './git-ops';
 import type { MissionHooks } from './hooks';
 import { adoptLeadSession, forkLeadSession, removeMissionWorktree, type LeadSetupDeps } from './lead-setup';
-import { composeMissionInstructions, kickoffMessage, resumeMessage, type MissionPromptContext } from './prompts';
+import { composeMissionInstructions, kickoffMessage, resumeMessage, reviewRequestMessage, type MissionPromptContext } from './prompts';
 import type { BuilderRecord, InboxEntry, MissionRecord } from './record';
 import { renderReport, type ReportChecks } from './report';
-import type { CheckRunSummary } from '../../shared/assignments';
+import type { AssignmentCreated, AssignmentCreateRequest, CheckRunSummary } from '../../shared/assignments';
 import { checksMessage, describeResults, runPolicyChecks } from '../assignments/checks';
 import { POLICY_PATH, readCheckPolicy, type PolicyRead } from '../assignments/policy';
 import { cleanBuilderWorktree, cleanLeadWorktree, orphanMissionWorktrees } from './sweep';
@@ -94,7 +97,7 @@ export interface MissionServiceDeps {
   sessionDir: (sessionId: string) => string;
   settings: () => AppSettings;
   /** The user's `lead.md` / `builder.md` add-on (AppInstructions.mission). */
-  appInstructions?: { mission(role: MissionRole): Promise<string | undefined> };
+  appInstructions?: { mission(role: 'lead' | 'builder'): Promise<string | undefined> };
   /** The loopback gateway; its tokens are revoked when a session leaves the mission. */
   gateway?: () => MissionGatewayPort | undefined;
   /** Every mission's Assignment (AssignmentService); told after each saved record change. */
@@ -138,6 +141,9 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   private readonly finishing = new Set<string>();
   /** Missions whose repository checks are running, with the way to stop them. */
   private readonly checking = new Map<string, AbortController>();
+  /** `assignments:create` idempotency: requests still starting, and what each key created this run. */
+  private readonly creating = new Map<string, Promise<AssignmentCreated>>();
+  private readonly createdByKey = new Map<string, AssignmentCreated>();
   private readonly unsubscribe: () => void;
   private disposed = false;
 
@@ -193,7 +199,10 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   // Public API (IPC)
 
   /** `mission:start`: the session becomes the Lead (empty) or hands its conversation to a new Lead. */
-  async start(req: { sessionId: string; input: UserInput }, opts: { uncommittedAtStart?: boolean; baseBranch?: string } = {}): Promise<{ leadId: string }> {
+  async start(
+    req: { sessionId: string; input: UserInput },
+    opts: { uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string } = {}
+  ): Promise<{ leadId: string }> {
     const { sessions } = this.deps;
     const source = sessions.get(req.sessionId);
     if (!source) throw new Error('Session not found');
@@ -222,7 +231,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
    * without its prompt, so no runtime starts before it is a Lead; the normal path makes its
    * `mission/<slug>` worktree, which the Lead then owns. The prompt goes out once it leads.
    */
-  async createLead(req: CreateSessionRequest): Promise<SessionMeta> {
+  async createLead(req: CreateSessionRequest, extra: { preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string } = {}): Promise<SessionMeta> {
     const prompt = req.initialPrompt?.trim() ?? '';
     if (!prompt) throw new Error('Mission mode needs a task: write what the mission should do.');
     if (!HARNESS_BY_ID[req.config?.harness]) throw new Error('Unknown harness');
@@ -240,13 +249,64 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     try {
       await this.start(
         { sessionId: meta.id, input: { text: prompt, ...(req.initialImages?.length ? { images: req.initialImages } : {}), ...(req.initialFiles?.length ? { files: req.initialFiles } : {}) } },
-        { uncommittedAtStart: status?.ok ? !status.clean : false, ...(req.worktreeBase ? { baseBranch: req.worktreeBase } : {}) }
+        { uncommittedAtStart: status?.ok ? !status.clean : false, ...(req.worktreeBase ? { baseBranch: req.worktreeBase } : {}), ...extra }
       );
     } catch (e) {
       await this.deps.sessions.delete(meta.id, !!meta.worktreeBranch).catch(() => undefined);
       throw e;
     }
     return this.deps.sessions.get(meta.id) ?? meta;
+  }
+
+  /**
+   * `assignments:create`: an Issue→PR Assignment and the mission that carries it out. The same
+   * idempotency key always answers with the first Assignment it created, so a retried request never
+   * starts a second mission. The repository must have a check policy with a required check
+   * (an investigation, which never publishes, need not).
+   */
+  async createAssignment(req: AssignmentCreateRequest): Promise<AssignmentCreated> {
+    const known = this.createdByKey.get(req.idempotencyKey) ?? this.deps.assignments?.forKey?.(req.idempotencyKey);
+    if (known) return known;
+    const inFlight = this.creating.get(req.idempotencyKey);
+    if (inFlight) return inFlight;
+    const run = this.createAssignmentOnce(req).then((created) => {
+      this.createdByKey.set(req.idempotencyKey, created);
+      return created;
+    });
+    this.creating.set(req.idempotencyKey, run);
+    try {
+      return await run;
+    } finally {
+      this.creating.delete(req.idempotencyKey);
+    }
+  }
+
+  private async createAssignmentOnce(req: AssignmentCreateRequest): Promise<AssignmentCreated> {
+    const brief = req.brief.trim();
+    if (!brief) throw new Error('An Assignment needs a request: say what it should do.');
+    const variant = req.variant ?? 'feature';
+    const root = await gitRoot(req.config.projectRoot);
+    if (!root) throw new Error('An Issue→PR Assignment needs a git repository.');
+    if (variant !== 'investigate') {
+      // The mission starts from this commit, so this is the policy it will be held to.
+      const head = await currentHead(root);
+      if (!head.ok) throw new Error(head.error);
+      const policy = await readCheckPolicy(root, (head as Extract<typeof head, { ok: true }>).sha);
+      if (policy.kind === 'none') throw new Error(`An Issue→PR Assignment needs the repository's check policy (${POLICY_PATH}) with at least one required check.`);
+      if (policy.kind === 'invalid') throw new Error(`The repository's check policy cannot be used: ${policy.error}`);
+      if (!policy.policy.checks.some((c) => c.required)) throw new Error(`The repository's check policy (${POLICY_PATH}) has no required check.`);
+      if (!this.deps.evidenceDir) throw new Error('This app cannot run repository checks.');
+    }
+    const criteria = (req.criteria ?? []).map((c) => c.trim()).filter(Boolean);
+    const preset: MissionPreset = { id: 'issue_pr', version: ISSUE_PR_VERSION, variant };
+    const prompt = [brief, ...(req.issueUrl ? ['', `Issue: ${req.issueUrl}`] : []), ...(criteria.length ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)] : [])].join('\n');
+    const meta = await this.createLead(
+      { config: req.config, initialPrompt: prompt, ...(req.title?.trim() ? { title: req.title } : {}) },
+      { preset, brief: { text: brief, ...(criteria.length ? { criteria } : {}), ...(req.issueUrl ? { issueUrl: req.issueUrl } : {}) }, assignmentKey: req.idempotencyKey }
+    );
+    const missionId = meta.mission?.missionId;
+    if (!missionId) throw new Error('The mission did not start.');
+    return { leadId: meta.id, missionId };
   }
 
   /** `mission:get`: the mission a Lead or Builder session belongs to. */
@@ -266,12 +326,13 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       for (const b of d.builders) if (isActive(b)) Object.assign(b, { state: 'stopped' as const, endedAt: now });
       d.inbox = { lead: [], builders: {} };
       d.checksBlockedUntilUser = [];
+      if (d.review?.status === 'requested') d.review.status = 'abandoned';
       return structuredClone(d);
     });
     this.dropMissionApprovals(record.id);
     this.revokeAll(after);
     this.abortChecks(record.id);
-    await Promise.allSettled([after.leadId, ...after.builders.filter((b) => !b.cleaned).map((b) => b.sessionId)].map((id) => this.deps.sessions.stop(id)));
+    await Promise.allSettled([after.leadId, ...after.builders.filter((b) => !b.cleaned).map((b) => b.sessionId), ...this.reviewerSession(after)].map((id) => this.deps.sessions.stop(id)));
     this.deps.sessions.note(after.leadId, 'Mission stopped. No Builder runs; unmerged work stays on its branch.');
     void cleanMissionBuilders(this.gitActionDeps(), after.id, (b) => !!b.worktree && (!!b.landed || !!b.accepted));
     return missionView(this.records.get(record.id) ?? after);
@@ -349,6 +410,10 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     next.inbox.builders = {};
     // Permission requests died with their runtimes.
     next.inbox.lead = next.inbox.lead.filter((e) => e.kind !== 'approval');
+    // Issue→PR: a review, check run or publish cut short by the restart is redone by the next
+    // finish_mission (publishing finds an existing PR by its branch). Nothing restarts by itself.
+    if (next.review?.status === 'requested') next.review.status = 'abandoned';
+    if (next.stage === 'reviewing' || next.stage === 'verifying' || next.stage === 'publishing') next.stage = 'working';
     if (JSON.stringify(next) !== JSON.stringify(record)) {
       next.updatedAt = Date.now();
       try {
@@ -389,6 +454,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const record = this.records.get(m.missionId);
     if (!record || OVER.has(record.state)) return null;
     if (m.role === 'lead') return record.leadId === sessionId ? { missionId: record.id, role: 'lead' } : null;
+    if (m.role === 'reviewer') return record.review?.sessionId === sessionId ? { missionId: record.id, role: 'reviewer' } : null;
     const b = record.builders.find((x) => x.sessionId === sessionId);
     return b && b.state !== 'stopped' && !b.accepted ? { missionId: record.id, role: 'builder' } : null;
   }
@@ -406,13 +472,16 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     if (!m || !record) return undefined;
     const builder = m.role === 'builder' ? record.builders.find((b) => b.sessionId === meta.id) : undefined;
     if (m.role === 'builder' && !builder) return undefined;
-    const addOn = await this.deps.appInstructions?.mission(m.role).catch(() => undefined);
+    if (m.role === 'reviewer' && record.review?.sessionId !== meta.id) return undefined;
+    // The user's add-ons are for the Lead and Builders; the Reviewer judges by the built-in prompt.
+    const addOn = m.role === 'reviewer' ? undefined : await this.deps.appInstructions?.mission(m.role).catch(() => undefined);
     const ctx: MissionPromptContext = {
       missionId: record.id,
       git: record.git,
       leadWorktree: record.leadWorktree,
       ...(record.leadBranch ? { leadBranch: record.leadBranch } : {}),
       ...(record.baseBranch ? { baseBranch: record.baseBranch } : {}),
+      ...(record.preset ? { preset: record.preset } : {}),
       limits: { builders: MISSION_LIMITS.builders, failedChecks: MISSION_LIMITS.failedChecks },
       ...(builder ? { builder: { index: builder.index, title: builder.title, ownWorktree: !!builder.worktree, worktree: builder.worktree?.path, branch: builder.worktree?.branch } } : {})
     };
@@ -467,7 +536,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       this.revokeAll(after);
       this.abortChecks(record.id);
       this.reportAssignment(after.id, (port) => port.missionRemoved(after));
-      await Promise.allSettled(after.builders.map((b) => this.deps.sessions.stop(b.sessionId)));
+      await Promise.allSettled([...after.builders.map((b) => b.sessionId), ...this.reviewerSession(after)].map((id) => this.deps.sessions.stop(id)));
       for (const b of after.builders) if (b.state === 'stopped') this.deps.sessions.setMission(b.sessionId, { builderState: 'stopped' });
       // The record leaves with the Lead's session folder; clean what landed before it goes.
       const snapshot = structuredClone(after);
@@ -479,6 +548,22 @@ export class MissionService implements MissionHooks, MissionToolHandler {
           if (outcome.note) this.deps.log('info', `mission ${snapshot.id}: ${outcome.note}`);
         }
       })();
+      return;
+    }
+    if (ref.role === 'reviewer') {
+      // A review asked of it has no one to answer it now; the next finish starts a new Reviewer.
+      const asked = record.review?.status === 'requested';
+      await this.mutate(record.id, (d) => {
+        if (d.review?.sessionId !== meta.id) return;
+        delete d.review.sessionId;
+        delete d.inbox.builders[REVIEWER_TARGET];
+        if (d.review.status === 'requested') {
+          d.review.status = 'abandoned';
+          d.stage = 'working';
+        }
+      }).catch((e) => this.deps.log('warn', `mission ${record.id}: could not save the removal of the Reviewer: ${errorMessage(e)}`));
+      this.bySession.delete(meta.id);
+      if (asked && DELIVERING.has(record.state)) await this.tellLead(record.id, 'The Reviewer was removed by the user before it gave a verdict. Call finish_mission to ask a new Reviewer, or tell the user.');
       return;
     }
     const builder = record.builders.find((b) => b.id === ref.builderId);
@@ -516,6 +601,10 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       if (call.role === 'lead') {
         if (record.leadId !== call.sessionId) return { text: 'This session does not lead this mission.', isError: true };
         return await this.leadTool(record.id, call);
+      }
+      if (call.role === 'reviewer') {
+        if (record.review?.sessionId !== call.sessionId) return { text: 'This session is not this mission’s Reviewer.', isError: true };
+        return await this.reviewerTool(record.id, call);
       }
       const builder = record.builders.find((b) => b.sessionId === call.sessionId);
       if (!builder) return { text: 'This session is not one of this mission’s Builders.', isError: true };
@@ -765,6 +854,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const s = status as Extract<typeof status, { ok: true }>;
     if (!s.clean) refuse(`Your worktree has uncommitted changes (${s.entries.slice(0, 20).map((e) => e.path).join(', ')}). Have a Builder commit or discard them, then finish again.`);
     if (this.checking.has(missionId)) refuse('The repository checks are still running; wait for their results, then finish.');
+    if (record.preset?.id === 'issue_pr') return this.finishIssuePr(missionId, args);
     const policy = await this.policyFor(record);
     if (policy.kind === 'invalid') refuse(`The repository's check policy cannot be used, so the mission cannot be verified: ${policy.error}. Tell the user; it is fixed on the base branch, not in this mission.`);
     if (policy.kind === 'ok' && !this.deps.evidenceDir) refuse('This repository has a check policy, but this app cannot run checks, so the mission cannot finish here.');
@@ -776,28 +866,245 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       : `Finishing: the app will ${publish}. End your turn; the app messages you when it is done.`);
   }
 
-  /** finish_mission's background half: the policy's required checks (when it has one), then publishing. */
-  private async verifyThenPublish(missionId: string, args: MissionToolArgs['finish_mission'], policy: PolicyRead): Promise<void> {
+  /**
+   * finish_mission's background half: the policy's required checks (when it has one), then
+   * publishing. `opts.sha`: the commit the checks must run on (Issue→PR: the reviewed one); the run
+   * is refused when the worktree is anywhere else.
+   */
+  private async verifyThenPublish(missionId: string, args: MissionToolArgs['finish_mission'], policy: PolicyRead, opts: { sha?: string; draft?: boolean } = {}): Promise<void> {
     let checks: ReportChecks | undefined;
     if (policy.kind === 'ok') {
       const record = this.records.get(missionId);
       if (!record) return;
-      const head = await currentHead(record.leadWorktree);
-      if (!head.ok) return void this.tellLead(missionId, `finish_mission did not publish: ${head.error}`);
-      const sha = (head as Extract<typeof head, { ok: true }>).sha;
+      await this.setStage(missionId, 'verifying');
+      let sha = opts.sha;
+      if (!sha) {
+        const head = await currentHead(record.leadWorktree);
+        if (!head.ok) return void this.tellLead(missionId, `finish_mission did not publish: ${head.error}`);
+        sha = (head as Extract<typeof head, { ok: true }>).sha;
+      }
       const prior = record.checks;
       // A passing run on this exact commit under this exact policy needs no second run.
       const summary = prior && prior.sha === sha && prior.policyDigest === policy.digest && prior.outcome === 'pass'
         ? prior
         : await this.executeChecks(missionId, policy, sha);
-      if (!summary) return void this.tellLead(missionId, 'finish_mission did not publish: the repository checks could not run. Tell the user.');
+      if (!summary) {
+        await this.setStage(missionId, 'working');
+        return void this.tellLead(missionId, 'finish_mission did not publish: the repository checks could not run. Tell the user.');
+      }
       if (summary.outcome !== 'pass') {
+        await this.setStage(missionId, 'working');
         const results = await checksMessage(summary, this.evidenceRunDir(missionId, summary.runId));
         return void this.tellLead(missionId, `finish_mission did not publish. ${results}\n\nFix what failed (send it back to a Builder), then call finish_mission again.`);
       }
       checks = { sha: summary.sha, lines: describeResults(summary) };
     }
-    await publishMission(this.gitActionDeps(), missionId, args, checks);
+    await this.setStage(missionId, 'publishing');
+    // A successful publish marks the stage itself, in the same write as the state.
+    await publishMission(this.gitActionDeps(), missionId, args, checks, opts.draft === true);
+    if (this.records.get(missionId)?.stage === 'publishing') await this.setStage(missionId, 'working');
+  }
+
+  /** Issue→PR only; Classic missions have no stage. */
+  private async setStage(missionId: string, stage: NonNullable<MissionRecord['stage']>): Promise<void> {
+    await this.mutate(missionId, (d) => {
+      if (d.preset?.id === 'issue_pr') d.stage = stage;
+    }).catch((e) => this.deps.log('warn', `mission ${missionId}: could not record stage ${stage}: ${errorMessage(e)}`));
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Issue→PR: review, then the checks, then a draft PR
+
+  private async finishIssuePr(missionId: string, args: MissionToolArgs['finish_mission']): Promise<MissionToolResult> {
+    const record = this.records.get(missionId)!;
+    if (record.preset?.variant === 'investigate') return this.finishInvestigation(missionId, args);
+    const policy = await this.policyFor(record);
+    if (policy.kind !== 'ok') refuse(policy.kind === 'none'
+      ? `This Issue→PR mission needs the repository's check policy (${POLICY_PATH}), which the commit it started from does not have. Tell the user.`
+      : `The repository's check policy cannot be used: ${policy.error}. Tell the user; it is fixed on the base branch, not in this mission.`);
+    if (!this.deps.evidenceDir) refuse('This app cannot run repository checks, so this mission cannot finish here.');
+    if (record.review?.blockedUntilUser) refuse(`The Reviewer asked for changes ${MISSION_LIMITS.reviewRounds} times. Ask the user how to proceed; you can finish again after they reply.`);
+    const head = await currentHead(record.leadWorktree);
+    if (!head.ok) refuse(head.error);
+    const sha = (head as Extract<typeof head, { ok: true }>).sha;
+    if (record.review?.status === 'requested' && record.review.sha === sha) refuse('A review of this commit is already under way. End your turn; the app messages you with the verdict.');
+    await this.mutate(missionId, (d) => {
+      d.pendingReport = args;
+    });
+    if (record.review?.status === 'approved' && record.review.sha === sha) {
+      this.finishing.add(missionId);
+      void this.verifyThenPublish(missionId, args, policy, { sha, draft: true }).finally(() => this.finishing.delete(missionId));
+      return ok(`The Reviewer already approved ${sha.slice(0, 9)}. The app runs the repository's required checks on it, then opens a draft PR only if they pass. End your turn; the app messages you with the outcome.`);
+    }
+    await this.requestReview(missionId, sha);
+    return ok(`Review requested for ${sha.slice(0, 9)}: an independent Reviewer checks the change against the request. End your turn; the app messages you with its verdict.`);
+  }
+
+  /** An investigation ends with its findings; it publishes nothing and must not have changed code. */
+  private async finishInvestigation(missionId: string, args: MissionToolArgs['finish_mission']): Promise<MissionToolResult> {
+    const record = this.records.get(missionId)!;
+    if (record.startSha) {
+      const log = await builderLog(record.leadWorktree, { from: record.startSha, to: 'HEAD' });
+      if (!log.ok) refuse(log.error);
+      const count = (log as Extract<typeof log, { ok: true }>).count;
+      if (count > 0) refuse(`An investigation changes no code, but the mission branch has ${count} commit(s) since it started. Have a Builder reset the branch to ${record.startSha.slice(0, 9)}, or ask the user.`);
+    }
+    const body = renderReport(args, { kind: 'local', reason: 'an investigation ends with its findings; there is no PR' });
+    await this.mutate(missionId, (d) => {
+      d.state = 'done_local';
+      d.stage = 'published';
+      d.report = body;
+    });
+    return ok(`The investigation is finished. Tell the user the findings and your recommendation, briefly.\n\n${body}`);
+  }
+
+  /** Asks the Reviewer (started on first use, on the Lead's harness and model, in Plan) to review `sha`. */
+  private async requestReview(missionId: string, sha: string): Promise<void> {
+    const record = this.records.get(missionId)!;
+    let sessionId = record.review?.sessionId;
+    if (!sessionId || !this.deps.sessions.get(sessionId)) {
+      const lead = this.deps.sessions.get(record.leadId);
+      if (!lead) refuse('The Lead session is gone.');
+      const l = lead!;
+      if (!missionSupport(l.config.harness).reviewer) refuse(`${HARNESS_BY_ID[l.config.harness]?.name ?? l.config.harness} cannot run the Reviewer.`);
+      const model = l.activeModel ?? l.config.model;
+      const effort = l.activeEffort ?? l.config.effort;
+      try {
+        const meta = await this.deps.sessions.createMissionSession({
+          config: {
+            harness: l.config.harness,
+            projectRoot: record.projectRoot,
+            ...(model ? { model } : {}),
+            ...(effort !== undefined ? { effort } : {}),
+            ...(l.config.codexModelProvider ? { codexModelProvider: l.config.codexModelProvider } : {}),
+            ...(l.config.acpAgent ? { acpAgent: l.config.acpAgent } : {}),
+            permissionMode: 'plan',
+            useWorktree: false
+          },
+          title: 'Reviewer',
+          cwd: record.leadWorktree,
+          mission: { missionId, role: 'reviewer', leadId: record.leadId, builderState: 'working' }
+        });
+        sessionId = meta.id;
+      } catch (e) {
+        return refuse(`The Reviewer could not be started: ${errorMessage(e)}`);
+      }
+    }
+    const reviewer = sessionId;
+    const previous = record.review?.status === 'changes' ? record.review : undefined;
+    const round = (record.review?.changesRounds ?? 0) + 1;
+    const text = reviewRequestMessage({ sha, round, brief: record.brief ?? { text: '(The request was not recorded; review against the Lead’s report.)' }, ...(previous ? { previous } : {}) });
+    await this.mutate(missionId, (d) => {
+      d.review = { changesRounds: d.review?.changesRounds ?? 0, sessionId: reviewer, sha, status: 'requested', requestedAt: Date.now() };
+      d.stage = 'reviewing';
+      (d.inbox.builders[REVIEWER_TARGET] ??= []).push(makeInboxEntry(previous ? 'note' : 'kickoff', text));
+    });
+    this.delivery.schedule(missionId, REVIEWER_TARGET);
+  }
+
+  private async reviewerTool(missionId: string, call: MissionToolCall): Promise<MissionToolResult> {
+    const record = this.records.get(missionId)!;
+    const review = record.review;
+    switch (call.tool) {
+      case 'review_diff': {
+        if (!review?.sha || !record.startSha) refuse('There is nothing to review yet.');
+        const args = call.args as MissionToolArgs['review_diff'];
+        const r = await builderDiff(record.leadWorktree, { from: record.startSha!, to: review!.sha!, stat: args.stat === true });
+        if (!r.ok) refuse(r.error);
+        return ok(`Changes from where the mission started (${record.startSha!.slice(0, 9)}) to the candidate ${review!.sha!.slice(0, 9)}:\n\n${(r as Extract<typeof r, { ok: true }>).text}`);
+      }
+      case 'submit_review': return this.serialOp(missionId, () => this.submitReview(missionId, call.args as MissionToolArgs['submit_review']));
+      default: return { text: 'Unknown Mission tool for a Reviewer.', isError: true };
+    }
+  }
+
+  private async submitReview(missionId: string, args: MissionToolArgs['submit_review']): Promise<MissionToolResult> {
+    const record = this.records.get(missionId)!;
+    const review = record.review;
+    if (!review || review.status !== 'requested' || !review.sha) refuse('No review is asked of you right now. End your turn.');
+    const blocking = args.findings.filter((f) => f.severity === 'blocking');
+    if (args.verdict === 'approve' && blocking.length) refuse(`You listed ${blocking.length} blocking finding(s): approve only when nothing blocks. Submit verdict "changes", or mark them as suggestions if they truly do not block.`);
+    if (args.verdict === 'changes' && !blocking.length) refuse('verdict "changes" needs at least one blocking finding. With only suggestions, approve.');
+    const sha = review!.sha!;
+    const head = await currentHead(record.leadWorktree);
+    const moved = !head.ok || (head as Extract<typeof head, { ok: true }>).sha !== sha;
+    const after = await this.mutate(missionId, (d) => {
+      const r = d.review!;
+      r.status = args.verdict === 'approve' ? 'approved' : 'changes';
+      r.summary = args.summary;
+      r.findings = args.findings;
+      r.submittedAt = Date.now();
+      delete r.nudged;
+      if (r.status === 'changes') {
+        r.changesRounds += 1;
+        if (r.changesRounds >= MISSION_LIMITS.reviewRounds) {
+          r.blockedUntilUser = true;
+          if (d.state === 'running') d.state = 'waiting_user';
+        }
+      }
+      d.stage = r.status === 'approved' && !moved ? 'verifying' : 'working';
+      return structuredClone(d);
+    });
+    const r = after.review!;
+    if (r.status === 'changes') {
+      const lines = [
+        `The Reviewer asked for changes on ${sha.slice(0, 9)} (round ${r.changesRounds} of ${MISSION_LIMITS.reviewRounds}):`,
+        '',
+        args.summary,
+        '',
+        'Blocking:',
+        ...blocking.map((f) => `- ${f.issue}${f.file ? ` (${f.file})` : ''}${f.evidence ? `\n  Evidence: ${clip(f.evidence, 800)}` : ''}`),
+        ...(args.findings.length > blocking.length ? ['', 'Suggestions:', ...args.findings.filter((f) => f.severity !== 'blocking').map((f) => `- ${f.issue}${f.file ? ` (${f.file})` : ''}`)] : []),
+        '',
+        r.blockedUntilUser
+          ? `That is the ${MISSION_LIMITS.reviewRounds}th round asking for changes: ask the user how to proceed (one question). finish_mission is refused until they reply.`
+          : 'Send the work back to a Builder with exactly what to fix, then call finish_mission again for a new review.'
+      ];
+      await this.tellLead(missionId, lines.join('\n'));
+      return ok('Your review went to the Lead. End your turn; the app asks you again if the work comes back.');
+    }
+    if (moved) {
+      await this.tellLead(missionId, `The Reviewer approved ${sha.slice(0, 9)}, but the branch has moved since; call finish_mission to have the new commit reviewed.`);
+      return ok('Your approval was recorded. End your turn.');
+    }
+    const report = after.pendingReport;
+    const policy = await this.policyFor(after);
+    if (!report || policy.kind !== 'ok') {
+      await this.setStage(missionId, 'working');
+      await this.tellLead(missionId, `The Reviewer approved ${sha.slice(0, 9)}. Call finish_mission again to run the checks and open the PR.`);
+      return ok('Your approval was recorded. End your turn.');
+    }
+    await this.tellLead(missionId, `The Reviewer approved ${sha.slice(0, 9)}${args.findings.length ? ` with ${args.findings.length} suggestion(s): ${args.findings.map((f) => f.issue).join('; ')}` : ''}. The app now runs the repository's required checks on it and opens a draft PR if they pass.`);
+    this.finishing.add(missionId);
+    void this.verifyThenPublish(missionId, report, policy, { sha, draft: true }).finally(() => this.finishing.delete(missionId));
+    return ok('Your approval was recorded. End your turn.');
+  }
+
+  /** The Reviewer ended a turn with a review still asked of it: one reminder, then the request is dropped. */
+  private async onReviewerTurnEnd(missionId: string): Promise<void> {
+    const record = this.records.get(missionId);
+    if (!record?.review || record.review.status !== 'requested' || inboxOf(record, REVIEWER_TARGET).length) return;
+    if (!record.review.nudged) {
+      await this.mutate(missionId, (d) => {
+        d.review!.nudged = true;
+        (d.inbox.builders[REVIEWER_TARGET] ??= []).push(makeInboxEntry('note', 'You ended your turn without a verdict. Call submit_review({ verdict, summary, findings }) now, then end your turn.'));
+      }).catch(() => undefined);
+      this.delivery.schedule(missionId, REVIEWER_TARGET);
+      return;
+    }
+    await this.abandonReview(missionId, 'ended its turn twice without submit_review');
+  }
+
+  private async abandonReview(missionId: string, why: string): Promise<void> {
+    const record = this.records.get(missionId);
+    if (!record?.review || record.review.status !== 'requested') return;
+    await this.mutate(missionId, (d) => {
+      d.review!.status = 'abandoned';
+      delete d.review!.nudged;
+      delete d.inbox.builders[REVIEWER_TARGET];
+      d.stage = 'working';
+    }).catch(() => undefined);
+    await this.tellLead(missionId, `The Reviewer ${why}, so there is no verdict. Call finish_mission to ask for the review again, or tell the user.`);
   }
 
   private async runChecksTool(missionId: string): Promise<MissionToolResult> {
@@ -871,6 +1178,11 @@ export class MissionService implements MissionHooks, MissionToolHandler {
 
   private abortChecks(missionId: string): void {
     this.checking.get(missionId)?.abort();
+  }
+
+  /** The Reviewer's session id, as a list to stop alongside the Builders. */
+  private reviewerSession(record: MissionRecord): string[] {
+    return record.review?.sessionId ? [record.review.sessionId] : [];
   }
 
   private async askLead(missionId: string, builderId: string, question: string): Promise<MissionToolResult> {
@@ -951,6 +1263,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       else if (item.kind === 'user' && !item.origin && ref.role === 'lead') void this.onLeadUserMessage(ref.missionId);
       else if (item.kind === 'turn') {
         if (ref.role === 'builder') void this.onBuilderTurnEnd(ref.missionId, ref.builderId!, item);
+        // After the kick, so a reminder already queued for it is seen.
+        if (ref.role === 'reviewer') void this.onReviewerTurnEnd(ref.missionId);
         this.kick(ref);
       }
     } else if (ev.type === 'status') {
@@ -960,13 +1274,20 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       this.kick(ref);
     } else if (ev.type === 'error' && ev.fatal && ref.role === 'builder') {
       void this.onBuilderFailed(ref.missionId, ref.builderId!, ev.message);
+    } else if (ev.type === 'error' && ev.fatal && ref.role === 'reviewer') {
+      void this.abandonReview(ref.missionId, `stopped with an error: ${clip(ev.message, 400)}`);
     }
   }
 
-  /** The user wrote to the Lead: failed-check blocks lift and finished or waiting work resumes. */
+  /** The user wrote to the Lead: failed-check and review blocks lift and finished or waiting work resumes. */
   private async onLeadUserMessage(missionId: string): Promise<void> {
     await this.mutate(missionId, (d) => {
       if (d.checksBlockedUntilUser?.length) d.checksBlockedUntilUser = [];
+      if (d.review?.blockedUntilUser) {
+        delete d.review.blockedUntilUser;
+        d.review.changesRounds = 0;
+      }
+      if (d.stage === 'published' && (d.state === 'pr_open' || d.state === 'done_local')) d.stage = 'working';
       if (d.state === 'waiting_user' || d.state === 'pr_open' || d.state === 'done_local' || d.state === 'interrupted') d.state = 'running';
     }).catch((e) => this.deps.log('warn', `mission ${missionId}: could not record the user's message: ${errorMessage(e)}`));
   }
@@ -1037,7 +1358,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   private kick(ref: SessionRef): void {
     const record = this.records.get(ref.missionId);
     if (!record) return;
-    const target: DeliveryTarget = ref.role === 'lead' ? 'lead' : ref.builderId!;
+    const target: DeliveryTarget = ref.role === 'lead' ? 'lead' : ref.role === 'reviewer' ? REVIEWER_TARGET : ref.builderId!;
     if (inboxOf(record, target).length) this.delivery.schedule(ref.missionId, target);
   }
 
@@ -1064,7 +1385,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     this.dropMissionApprovals(missionId);
     this.revokeAll(after);
     this.abortChecks(missionId);
-    await Promise.allSettled(after.builders.filter((b) => !b.cleaned).map((b) => this.deps.sessions.stop(b.sessionId)));
+    await Promise.allSettled([...after.builders.filter((b) => !b.cleaned).map((b) => b.sessionId), ...this.reviewerSession(after)].map((id) => this.deps.sessions.stop(id)));
     const notes: string[] = [];
     await cleanMissionBuilders(this.gitActionDeps(), missionId, (b) => !!b.worktree && !b.cleaned, notes);
     if (after.leadWorktreeOwned && !after.leadWorktreeCleaned) {
@@ -1082,6 +1403,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     if (!gateway) return;
     gateway.revoke(record.leadId);
     for (const b of record.builders) gateway.revoke(b.sessionId);
+    if (record.review?.sessionId) gateway.revoke(record.review.sessionId);
   }
 
   private dropMissionApprovals(missionId: string): void {
@@ -1157,6 +1479,12 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       const prev = before?.builders.find((x) => x.id === b.id);
       if (!prev || prev.state !== b.state) sessions.setMission(b.sessionId, { builderState: b.state });
     }
+    // The Reviewer's row shows working while a review is asked of it.
+    const reviewer = after.review?.sessionId;
+    if (reviewer && (!before || before.review?.status !== after.review?.status || before.review?.sessionId !== reviewer) && sessions.get(reviewer)) {
+      const status = after.review!.status;
+      sessions.setMission(reviewer, { builderState: status === 'requested' ? 'working' : status === 'abandoned' ? 'failed' : 'done' });
+    }
     this.index(after);
     const legacyOutcome = after.state === 'ended' && !after.prOutcome ? (this.deps.sessions.get(after.leadId)?.status === 'merged' ? 'merged' : 'closed') : undefined;
     this.reportAssignment(after.id, (port) => port.missionChanged(after, { title: this.leadTitle(after), ...(legacyOutcome ? { prOutcome: legacyOutcome } : {}) }));
@@ -1180,6 +1508,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   private index(record: MissionRecord): void {
     this.bySession.set(record.leadId, { missionId: record.id, role: 'lead' });
     for (const b of record.builders) this.bySession.set(b.sessionId, { missionId: record.id, role: 'builder', builderId: b.id });
+    if (record.review?.sessionId) this.bySession.set(record.review.sessionId, { missionId: record.id, role: 'reviewer' });
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1192,6 +1521,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const record = m ? this.records.get(m.missionId) : undefined;
     if (!m || !record) return undefined;
     if (m.role === 'lead') return record.leadId === sessionId ? { missionId: record.id, role: 'lead' } : undefined;
+    if (m.role === 'reviewer') return record.review?.sessionId === sessionId ? { missionId: record.id, role: 'reviewer' } : undefined;
     const b = record.builders.find((x) => x.sessionId === sessionId);
     return b ? { missionId: record.id, role: 'builder', builderId: b.id } : undefined;
   }

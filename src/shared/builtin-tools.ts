@@ -1,4 +1,4 @@
-import { BUILDER_TOOLS, LEAD_TOOLS, MISSION_SERVER_ID } from './mission-mode';
+import { BUILDER_TOOLS, LEAD_TOOLS, MISSION_SERVER_ID, REVIEWER_TOOLS } from './mission-mode';
 
 /**
  * Tools that Vocs Code's own MCP servers expose read-only. Every permission tier, Plan included,
@@ -35,7 +35,7 @@ export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>
  * server at all. Mirrors MISSION_TOOLS in resources/pi/vocs-code-mcp.ts.
  */
 export const BUILTIN_MISSION_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  [MISSION_SERVER_ID]: [...LEAD_TOOLS, ...BUILDER_TOOLS]
+  [MISSION_SERVER_ID]: [...LEAD_TOOLS, ...BUILDER_TOOLS, ...REVIEWER_TOOLS]
 };
 
 /** True when `tool` is a Mission coordination tool of the built-in server `serverId`. */

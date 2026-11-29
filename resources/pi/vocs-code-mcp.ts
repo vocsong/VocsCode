@@ -197,7 +197,7 @@ export function isBuiltinReadOnlyTool(serverId: string, tool: string): boolean {
 
 /**
  * Mission mode coordination tools, mirroring `BUILTIN_MISSION_TOOLS` in src/shared/builtin-tools.ts
- * (LEAD_TOOLS then BUILDER_TOOLS of src/shared/mission-mode.ts). They never touch the workspace, so
+ * (LEAD_TOOLS, BUILDER_TOOLS then REVIEWER_TOOLS of src/shared/mission-mode.ts). They never touch the workspace, so
  * the gate runs them in every tier, Plan included; the app's gateway lists and accepts only the
  * session's own role's tools. tests/pi-mcp-builtin-trust.test.ts pins this copy to the host's.
  */
@@ -205,7 +205,8 @@ export const MISSION_TOOLS: Readonly<Record<string, readonly string[]>> = {
   [MISSION_SERVER]: [
     'start_builder', 'message_builder', 'answer_request', 'list_builders', 'wait_for_builders',
     'builder_diff', 'builder_log', 'record_check', 'run_checks', 'accept_builder', 'stop_builder', 'finish_mission',
-    'ask_lead', 'report_done', 'report_blocked', 'land_on_lead'
+    'ask_lead', 'report_done', 'report_blocked', 'land_on_lead',
+    'review_diff', 'submit_review'
   ]
 };
 

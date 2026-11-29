@@ -6,6 +6,8 @@
  *
  * Shared by main and renderer. Keep this file free of Node/Electron/DOM imports.
  */
+import type { IssuePrVariant, MissionStage } from './mission-mode';
+import type { SessionConfig } from './types';
 
 /** Where an Assignment stands. Classic follows its mission's state one to one. */
 export type AssignmentStatus =
@@ -43,13 +45,29 @@ export function assignmentQueue(status: AssignmentStatus): AssignmentQueue {
 /** Statuses no run continues from: the Assignment's current run has ended for good. */
 export const ASSIGNMENT_FINAL: ReadonlySet<AssignmentStatus> = new Set<AssignmentStatus>(['merged', 'closed', 'stopped']);
 
-/** How the Assignment came to exist. `backfill`: its mission started before Assignments existed. */
-export type AssignmentSource = { kind: 'mission' } | { kind: 'backfill' };
+/**
+ * How the Assignment came to exist. `mission`: the Mission switch or `/mission`. `request`:
+ * `assignments:create` (the New assignment form, later Vox Bot and the issue picker). `backfill`:
+ * its mission started before Assignments existed.
+ */
+export type AssignmentSource = { kind: 'mission' } | { kind: 'request'; issueUrl?: string } | { kind: 'backfill' };
 
 /** Built-in presets are versioned; an Assignment keeps the version it started on. */
 export interface AssignmentPresetRef {
-  id: 'classic';
+  id: 'classic' | 'issue_pr';
   version: number;
+  variant?: IssuePrVariant;
+}
+
+/** Issue→PR: the latest review, without its text. */
+export interface AssignmentReview {
+  status: 'requested' | 'approved' | 'changes' | 'abandoned';
+  sha?: string;
+  changesRounds: number;
+  blocking: number;
+  suggestions: number;
+  requestedAt?: number;
+  submittedAt?: number;
 }
 
 export const CLASSIC_PRESET: AssignmentPresetRef = { id: 'classic', version: 1 };
@@ -111,6 +129,11 @@ export interface AssignmentView {
   pr?: { url: string; outcome?: 'merged' | 'closed' };
   /** The latest app-run of the repository's checks. */
   checks?: CheckRunSummary;
+  /** Issue→PR: the acceptance criteria the Reviewer judges against. */
+  criteria?: string[];
+  /** Issue→PR: where the current candidate is. */
+  stage?: MissionStage;
+  review?: AssignmentReview;
   runs: AssignmentRun[];
   createdAt: number;
   updatedAt: number;
@@ -122,8 +145,17 @@ export type AssignmentActor = { kind: 'owner' } | { kind: 'app' } | { kind: 'git
 /**
  * `run.removed`: the run's Lead session was deleted, taking its mission record with it.
  * `checks.recorded`: the app finished a run of the repository's checks (`sha`, `outcome`).
+ * `review.requested` / `review.returned`: the Reviewer was asked about `sha` / gave its `verdict`.
  */
-export type AssignmentEventType = 'assignment.created' | 'assignment.status' | 'run.started' | 'run.removed' | 'pr.linked' | 'checks.recorded';
+export type AssignmentEventType =
+  | 'assignment.created'
+  | 'assignment.status'
+  | 'run.started'
+  | 'run.removed'
+  | 'pr.linked'
+  | 'checks.recorded'
+  | 'review.requested'
+  | 'review.returned';
 
 /**
  * One line of the append-only audit log. Ids, states and links only: never the brief, prompts,
@@ -145,8 +177,29 @@ export interface AssignmentEvent {
   /** The candidate commit a check run was bound to. */
   sha?: string;
   outcome?: CheckRunSummary['outcome'];
+  verdict?: 'approve' | 'changes';
   /** A short code, e.g. `lead_deleted`. */
   reason?: string;
+}
+
+/**
+ * `assignments:create`: an Issue→PR Assignment and its mission. `idempotencyKey` makes a retry
+ * answer with the first Assignment instead of starting a second mission.
+ */
+export interface AssignmentCreateRequest {
+  idempotencyKey: string;
+  /** The Lead's session settings, as New Session takes them (harness, project, model, effort). */
+  config: SessionConfig;
+  brief: string;
+  title?: string;
+  criteria?: string[];
+  variant?: IssuePrVariant;
+  issueUrl?: string;
+}
+
+export interface AssignmentCreated {
+  leadId: string;
+  missionId: string;
 }
 
 /** `assignments:get`: the Assignment and its audit trail, oldest first. */

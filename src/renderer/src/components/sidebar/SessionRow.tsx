@@ -122,8 +122,8 @@ export const SessionRow = memo(function SessionRow({
   const indicator = dnd.overId === s.id && dnd.dragId && dnd.dragId !== s.id ? (dnd.pos === 'before' ? ' drag-above' : ' drag-below') : '';
   // Mission mode: a Builder sits indented under its Lead with a status dot; the Lead carries a marker.
   const mission = s.mission;
-  const builderState = mission?.role === 'builder' ? mission.builderState ?? 'working' : undefined;
-  const builderName = mission?.builderIndex ? `Builder ${mission.builderIndex}` : 'Builder';
+  const builderState = mission?.role === 'builder' || mission?.role === 'reviewer' ? mission.builderState ?? 'working' : undefined;
+  const builderName = mission?.role === 'reviewer' ? 'Reviewer' : mission?.builderIndex ? `Builder ${mission.builderIndex}` : 'Builder';
   return (
     <div
       ref={rowRef}

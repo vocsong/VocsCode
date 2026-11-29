@@ -5,7 +5,7 @@
  * loopback caller cannot hand the service identity fields or unbounded data. No Electron imports.
  */
 import { z } from 'zod';
-import { BUILDER_TOOLS, LEAD_TOOLS, type MissionRole, type MissionTool, type MissionToolArgs } from '../../shared/mission-mode';
+import { BUILDER_TOOLS, LEAD_TOOLS, REVIEWER_TOOLS, type MissionRole, type MissionTool, type MissionToolArgs } from '../../shared/mission-mode';
 
 const nonBlank = /\S/;
 const text = (max: number, description: string) => z.string().min(1).max(max).regex(nonBlank).describe(description);
@@ -64,7 +64,20 @@ const SCHEMAS: { [T in MissionTool]: z.ZodType<MissionToolArgs[T]> } = {
   report_blocked: z.strictObject({
     reason: text(8_000, 'What blocks you and what you need to continue.')
   }),
-  land_on_lead: z.strictObject({})
+  land_on_lead: z.strictObject({}),
+  review_diff: z.strictObject({
+    stat: z.boolean().optional().describe('Only the per-file summary, not the full diff.')
+  }),
+  submit_review: z.strictObject({
+    verdict: z.enum(['approve', 'changes']).describe('approve only when there is no blocking finding.'),
+    summary: text(8_000, 'What you reviewed and your overall judgement against the request and its acceptance criteria.'),
+    findings: z.array(z.strictObject({
+      severity: z.enum(['blocking', 'suggestion']).describe('blocking: must be fixed before the PR; suggestion: worth doing, does not block.'),
+      issue: text(4_000, 'What is wrong or missing, and why it matters.'),
+      file: optionalText(500, 'The file (and line) it concerns.'),
+      evidence: optionalText(4_000, 'What shows it: the code, a failing case, a missing test.')
+    })).max(50).describe('Every finding, blocking ones first. Empty when there is nothing to report.')
+  })
 };
 
 const DESCRIPTIONS: Record<MissionTool, string> = {
@@ -83,10 +96,12 @@ const DESCRIPTIONS: Record<MissionTool, string> = {
   ask_lead: 'Ask your Lead a question instead of guessing. Returns at once: end your turn, and the answer arrives as a message.',
   report_done: 'Report your task done to the Lead, with what you verified. Test and verify first. In a shared worktree, commit before reporting; in your own worktree, land_on_lead first.',
   report_blocked: 'Tell the Lead you cannot continue, and why.',
-  land_on_lead: 'Own worktree only: fast-forward the Lead’s branch to yours. Merge the Lead’s branch into yours and resolve conflicts first; refused when either tree is dirty or the Lead’s branch moved.'
+  land_on_lead: 'Own worktree only: fast-forward the Lead’s branch to yours. Merge the Lead’s branch into yours and resolve conflicts first; refused when either tree is dirty or the Lead’s branch moved.',
+  review_diff: 'Show the change under review: everything the mission changed, from where it started to the candidate commit (stat: true for the per-file summary only).',
+  submit_review: 'Submit your review of the candidate commit. verdict "changes" sends the work back to the Lead with your findings; "approve" lets the app run the repository checks and open the PR. approve is refused while a finding is blocking.'
 };
 
-const ROLE_TOOLS: Readonly<Record<MissionRole, readonly MissionTool[]>> = { lead: LEAD_TOOLS, builder: BUILDER_TOOLS };
+const ROLE_TOOLS: Readonly<Record<MissionRole, readonly MissionTool[]>> = { lead: LEAD_TOOLS, builder: BUILDER_TOOLS, reviewer: REVIEWER_TOOLS };
 
 /** The tools a role's token lists and may call. */
 export function missionToolsFor(role: MissionRole): readonly MissionTool[] {
@@ -112,7 +127,7 @@ function inputSchemaFor(tool: MissionTool): Record<string, unknown> {
 }
 
 const LISTINGS = new Map<MissionTool, MissionToolSchema>(
-  [...LEAD_TOOLS, ...BUILDER_TOOLS].map((tool) => [tool, {
+  [...LEAD_TOOLS, ...BUILDER_TOOLS, ...REVIEWER_TOOLS].map((tool) => [tool, {
     name: tool,
     description: DESCRIPTIONS[tool],
     inputSchema: inputSchemaFor(tool),

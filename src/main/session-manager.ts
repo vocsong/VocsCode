@@ -1945,6 +1945,8 @@ export class SessionManager {
     if (!meta) throw new Error('Session not found');
     // The Lead coordinates and never edits: Plan is what makes that true on every harness.
     if (meta.mission?.role === 'lead' && mode !== 'plan') throw new Error('A Mission Lead always runs in Plan.');
+    // The Reviewer judges the work; Plan keeps it from changing what it judges.
+    if (meta.mission?.role === 'reviewer' && mode !== 'plan') throw new Error('A Mission Reviewer always runs in Plan.');
     assertPermissionModeOffered(meta.config.harness, mode);
     const antigravity = meta.config.harness === 'antigravity';
     const active = this.active.get(id);

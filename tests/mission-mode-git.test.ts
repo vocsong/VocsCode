@@ -253,6 +253,12 @@ describe('push and PR', () => {
     const opened = await openPr(lead.path, { base: 'develop', head: lead.branch, title: 'Ship the widget', body });
     expect(opened).toMatchObject({ ok: true, url: PR_URL });
     expect(await ghCalls()).toEqual([{ args: ['pr', 'create', '--base', 'develop', '--head', lead.branch, '--title', 'Ship the widget', '--body-file', '-'], stdin: body }]);
+    // Issue→PR opens it as a draft.
+    await fs.writeFile(ghLog, '');
+    expect(await openPr(lead.path, { base: 'develop', head: lead.branch, title: 'Ship the widget', body, draft: true })).toMatchObject({ ok: true, url: PR_URL });
+    expect((await ghCalls())[0].args).toEqual(['pr', 'create', '--base', 'develop', '--head', lead.branch, '--title', 'Ship the widget', '--body-file', '-', '--draft']);
+    await fs.writeFile(ghLog, '');
+    await fs.appendFile(ghLog, JSON.stringify({ args: ['pr', 'create', '--base', 'develop', '--head', lead.branch, '--title', 'Ship the widget', '--body-file', '-'], stdin: body }) + '\n');
     expect(await run(['rev-parse', `refs/heads/${lead.branch}`], origin!)).toBe(tip);
 
     const tip2 = await commitFile(lead.path, 'feature.txt', 'v2\n', 'follow-up');

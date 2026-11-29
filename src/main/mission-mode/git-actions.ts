@@ -9,6 +9,13 @@ import { cleanBuilderWorktree } from './sweep';
 
 const LAND_WAIT_MS = 20_000;
 
+/** Issue→PR: the publish and its stage land in the same record write; the finish report is spent. */
+function markPublished(d: MissionRecord): void {
+  if (d.preset?.id !== 'issue_pr') return;
+  d.stage = 'published';
+  delete d.pendingReport;
+}
+
 export interface MissionGitActionsDeps {
   getRecord: (missionId: string) => MissionRecord | undefined;
   mutate: <T>(missionId: string, fn: (draft: MissionRecord) => T) => Promise<T>;
@@ -55,7 +62,8 @@ export async function inspectBuilderGitView(
 }
 
 /** The background half of finish_mission: one plain push, then the PR (or the local ending). */
-export async function publishMission(deps: MissionGitActionsDeps, missionId: string, report: FinalReport, checks?: ReportChecks): Promise<void> {
+/** `draft`: open the PR as a draft (Issue→PR); an existing PR keeps its draft state. */
+export async function publishMission(deps: MissionGitActionsDeps, missionId: string, report: FinalReport, checks?: ReportChecks, draft = false): Promise<void> {
   const record = deps.getRecord(missionId);
   if (!record?.leadBranch) return;
   const head = record.leadBranch;
@@ -65,6 +73,7 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
     const body = renderReport(report, { kind: 'local', reason, branch: head }, checks);
     await deps.mutate(missionId, (d) => {
       d.state = 'done_local';
+      markPublished(d);
       d.report = body;
     });
     await tell(`No PR was opened: ${reason} The work is on the local branch ${head}. Tell the user, with the report, briefly.`);
@@ -83,6 +92,7 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
       const edited = await editPrBody(record.leadWorktree, record.pr.url, body);
       await deps.mutate(missionId, (d) => {
         d.state = 'pr_open';
+        markPublished(d);
         d.report = body;
         if (d.pr && sha) d.pr.lastPushedSha = sha;
       });
@@ -90,7 +100,7 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
       return await tell(`Pushed the new commits to ${record.pr.url}.${edited.ok ? ' The PR description now carries the new report.' : ` The PR description could not be updated: ${edited.error}`} Tell the user, briefly.`);
     }
     const body = renderReport(report, { kind: 'pr', head, base }, checks);
-    const pr = await openPr(record.leadWorktree, { base, head, title: reportTitle(report), body });
+    const pr = await openPr(record.leadWorktree, { base, head, title: reportTitle(report), body, ...(draft ? { draft } : {}) });
     if (!pr.ok) {
       if ('unavailable' in pr && pr.unavailable) return await local(pr.error);
       return await tell(`finish_mission could not open the PR: ${pr.error} Fix that, then call finish_mission again.`);
@@ -100,11 +110,13 @@ export async function publishMission(deps: MissionGitActionsDeps, missionId: str
     const number = Number(/\/pull\/(\d+)/.exec(url)?.[1]) || undefined;
     await deps.mutate(missionId, (d) => {
       d.state = 'pr_open';
+      markPublished(d);
       d.report = body;
-      if (url) d.pr = { url, ...(number ? { number } : {}), ...(sha ? { lastPushedSha: sha } : {}) };
+      if (url) d.pr = { url, ...(number ? { number } : {}), ...(sha ? { lastPushedSha: sha } : {}), ...(draft && !opened.existing ? { draft: true } : {}) };
     });
     deps.refreshGitState(record.leadId);
-    await tell(`${opened.existing ? 'A PR for this branch was already open' : 'The PR is open'}: ${url || '(gh printed no link)'} (${head} into ${base}), for the user to review; it is never merged automatically. Tell the user, briefly.`);
+    const what = opened.existing ? 'A PR for this branch was already open' : draft ? 'The draft PR is open' : 'The PR is open';
+    await tell(`${what}: ${url || '(gh printed no link)'} (${head} into ${base}), for the user to review; it is never merged automatically. Tell the user, briefly.`);
   } catch (e) {
     deps.log('warn', `mission ${missionId}: finishing failed: ${errorMessage(e)}`);
     await tell(`finish_mission failed: ${errorMessage(e)}. Call it again once the problem is fixed.`);

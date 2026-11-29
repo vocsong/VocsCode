@@ -12,7 +12,7 @@ import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import type { HarnessId, PermissionMode, SessionMeta, UserInput } from '../src/shared/types';
 import { HARNESSES, PERMISSION_MODE_LABELS, PERMISSION_TIER_ORDER, assertPermissionModeOffered, closestPermissionMode, permissionModeHint } from '../src/shared/harness-meta';
 import { BUILTIN_MISSION_TOOLS, BUILTIN_READ_ONLY_TOOLS, isBuiltinMissionMcpName, isBuiltinReadOnlyMcpName, isBuiltinReadOnlyTool, isBuiltinTrustedMcpName, isBuiltinTrustedTool } from '../src/shared/builtin-tools';
-import { BUILDER_TOOLS, LEAD_TOOLS } from '../src/shared/mission-mode';
+import { BUILDER_TOOLS, LEAD_TOOLS, REVIEWER_TOOLS } from '../src/shared/mission-mode';
 import { gateAction } from '../src/main/harness/permissions';
 import { MCP_BUILTIN_IDS } from '../src/shared/types';
 import { permissionOptions } from '../src/renderer/src/session-controls';
@@ -196,7 +196,10 @@ describe('Vocs Code built-in read-only tools', () => {
   });
 
   it('trusts the Mission coordination tools of the Mission server only, apart from the read-only list', () => {
-    expect(BUILTIN_MISSION_TOOLS).toEqual({ 'vocs-mission': [...LEAD_TOOLS, ...BUILDER_TOOLS] });
+    expect(BUILTIN_MISSION_TOOLS).toEqual({ 'vocs-mission': [...LEAD_TOOLS, ...BUILDER_TOOLS, ...REVIEWER_TOOLS] });
+    // The Reviewer runs in Plan, so its two tools must be trusted like the Lead's.
+    expect(isBuiltinTrustedTool('vocs-mission', 'submit_review')).toBe(true);
+    expect(isBuiltinTrustedTool('vocs-mission', 'review_diff')).toBe(true);
     expect(MCP_BUILTIN_IDS).toContain('vocs-mission');
     expect(BUILTIN_READ_ONLY_TOOLS).not.toHaveProperty('vocs-mission');
     expect(isBuiltinTrustedTool('vocs-mission', 'start_builder')).toBe(true);

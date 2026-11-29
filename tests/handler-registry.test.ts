@@ -642,7 +642,8 @@ describe('handler registry', () => {
       createLead: vi.fn(async () => created),
       get: vi.fn(() => null),
       stop: vi.fn(async () => ({}) as never),
-      resume: vi.fn(async () => ({}) as never)
+      resume: vi.fn(async () => ({}) as never),
+      createAssignment: vi.fn(async () => ({ leadId: 's_test', missionId: 'm_test' }))
     };
     const { registry, deps } = stubDeps({ mission });
     const created = deps.sessions.get('s_test')!;
@@ -703,6 +704,28 @@ describe('handler registry', () => {
     // A host without Mission mode says so instead of failing obscurely.
     const { registry: bare } = stubDeps();
     await expect(bare.invoke('assignments:list', undefined, 'desktop')).rejects.toThrow(/Assignments are not available/);
+  });
+
+  it('starts an Issue→PR Assignment for the desktop owner only, from a strictly checked request', async () => {
+    const createAssignment = vi.fn(async () => ({ leadId: 's_lead', missionId: 'm_1' }));
+    const mission = { start: vi.fn(), createLead: vi.fn(), get: vi.fn(() => null), stop: vi.fn(), resume: vi.fn(), createAssignment } as never;
+    const { registry } = stubDeps({ mission });
+    const good = { idempotencyKey: 'key-12345678', config: { harness: 'claude', projectRoot: ws, permissionMode: 'plan' }, brief: 'Fix the login redirect', variant: 'bug', criteria: ['Redirects to /home'], issueUrl: 'https://github.com/acme/app/issues/42' };
+    for (const actor of ['user', 'agent'] as const) {
+      await expect(registry.invoke('assignments:create', good, actor), actor).rejects.toThrow(/Assignments require the local desktop owner/);
+    }
+    for (const bad of [
+      { ...good, idempotencyKey: 'short' },
+      { ...good, brief: '   ' },
+      { ...good, variant: 'hotfix' },
+      { ...good, issueUrl: 'https://evil.example/acme/app/issues/1' },
+      { ...good, config: { ...good.config, projectRoot: '\\\\server\\share' } },
+      { ...good, preset: 'classic' },
+      { ...good, criteria: Array(21).fill('x') }
+    ]) await expect(registry.invoke('assignments:create', bad, 'desktop'), JSON.stringify(bad).slice(0, 80)).rejects.toThrow(/Invalid Assignments request/);
+    expect(createAssignment).not.toHaveBeenCalled();
+    await expect(registry.invoke('assignments:create', good, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
+    expect(createAssignment).toHaveBeenCalledWith(good);
   });
 
   it('serves the Processes panel to the desktop only, and hands the tracker only well-formed targets', async () => {

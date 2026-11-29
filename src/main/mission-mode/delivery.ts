@@ -11,6 +11,7 @@ import {
   makeInboxEntry,
   needsRoleReminder,
   RecordWriteError,
+  REVIEWER_TARGET,
   who,
   type DeliveryTarget
 } from './format';
@@ -99,9 +100,11 @@ export class MissionDeliveryQueue {
     if (this.delivering.has(key) || this.disposed) return;
     const record = this.deps.getRecord(missionId);
     if (!record || !DELIVERING.has(record.state)) return;
-    const builder = target === 'lead' ? undefined : record.builders.find((b) => b.id === target);
-    if (target !== 'lead' && (!builder || builder.state === 'stopped' || builder.accepted)) return;
-    const sessionId = builder ? builder.sessionId : record.leadId;
+    const reviewer = target === REVIEWER_TARGET ? record.review?.sessionId : undefined;
+    if (target === REVIEWER_TARGET && !reviewer) return;
+    const builder = target === 'lead' || target === REVIEWER_TARGET ? undefined : record.builders.find((b) => b.id === target);
+    if (target !== 'lead' && target !== REVIEWER_TARGET && (!builder || builder.state === 'stopped' || builder.accepted)) return;
+    const sessionId = builder ? builder.sessionId : reviewer ?? record.leadId;
     if (!inboxOf(record, target).length) return;
     if (!this.isIdle(sessionId)) {
       // The next status or turn event brings this forward; the poll covers a runtime still disposing.
@@ -161,6 +164,10 @@ export class MissionDeliveryQueue {
       return;
     }
     void this.deps.mutate(missionId, (d) => {
+      if (target === REVIEWER_TARGET) {
+        d.inbox.lead.push(makeInboxEntry('failed', `The Reviewer could not be reached: ${clip(error, 400)}. The review request is kept and retried; tell the user if this persists.`));
+        return;
+      }
       const b = d.builders.find((x) => x.id === target);
       if (!b || !isActive(b)) return;
       b.state = 'failed';

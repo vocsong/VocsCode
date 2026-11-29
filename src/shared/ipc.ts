@@ -80,7 +80,7 @@ import type { DictationLocalStatus, DictationResult, LocalModelId } from './dict
 import type { RemoteTerminalFrame, RemoteTerminalSnapshot } from './remote-terminal';
 import type { WorkspaceImage } from './image-files';
 import type { MissionView } from './mission-mode';
-import type { AssignmentDetail, AssignmentView } from './assignments';
+import type { AssignmentCreated, AssignmentCreateRequest, AssignmentDetail, AssignmentView } from './assignments';
 import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } from './processes';
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
@@ -315,6 +315,8 @@ export interface IpcContract {
   'assignments:list': [void, AssignmentView[]];
   /** One Assignment with its brief and audit trail, or null. Desktop owner only. */
   'assignments:get': [{ id: string }, AssignmentDetail | null];
+  /** An Issue→PR Assignment and its mission; the same idempotency key answers with the first. Desktop owner only. */
+  'assignments:create': [AssignmentCreateRequest, AssignmentCreated];
   'sessions:transcript': [{ id: string }, TranscriptItem[]];
   /** Tail-first window of a transcript for remote clients: items [start, end), newest by default.
    *  `seq` is the event floor the window reflects; absent on desktops that predate sequencing. */

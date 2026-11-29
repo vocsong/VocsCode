@@ -24,10 +24,12 @@ import {
   type AssignmentEvent,
   type AssignmentEventType,
   type AssignmentStatus,
+  type AssignmentPresetRef,
+  type AssignmentReview,
   type AssignmentView,
   type CheckRunSummary
 } from '../../shared/assignments';
-import type { MissionState } from '../../shared/mission-mode';
+import type { MissionStage, MissionState } from '../../shared/mission-mode';
 import type { Logger } from '../log';
 import type { MissionAssignmentPort } from '../mission-mode/contracts';
 import type { MissionRecord } from '../mission-mode/record';
@@ -43,9 +45,10 @@ const MAX_BRIEF = 16_000;
 const RECORD_NAME = /^(a_[a-z0-9]+)\.json$/;
 const STATUSES: ReadonlySet<string> = new Set<AssignmentStatus>(['running', 'needs_you', 'interrupted', 'pr_open', 'done_local', 'merged', 'closed', 'stopped']);
 
-/** What is kept on disk: the view without its derived queue. */
+/** What is kept on disk: the view without its derived queue, plus the request's idempotency key. */
 export interface AssignmentRecord extends Omit<AssignmentView, 'queue'> {
   v: 1;
+  idempotencyKey?: string;
 }
 
 export interface AssignmentServiceDeps {
@@ -71,6 +74,11 @@ interface MissionFacts {
   leadBranch?: string;
   prUrl?: string;
   checks?: CheckRunSummary;
+  preset?: AssignmentPresetRef;
+  stage?: MissionStage;
+  review?: AssignmentReview & { requestedAt?: number; submittedAt?: number; verdict?: 'approve' | 'changes' };
+  brief?: { text: string; criteria?: string[]; issueUrl?: string };
+  assignmentKey?: string;
 }
 
 /** Classic follows its mission one to one. */
@@ -96,6 +104,8 @@ export function statusOfMission(state: MissionState, prOutcome?: 'merged' | 'clo
 export class AssignmentService implements MissionAssignmentPort {
   private readonly records = new Map<string, AssignmentRecord>();
   private readonly byMission = new Map<string, string>();
+  /** `assignments:create` idempotency keys, to the Assignment each created. */
+  private readonly byKey = new Map<string, string>();
   /** The owner's request for a mission whose Assignment could not be created yet. */
   private readonly pendingStart = new Map<string, { title: string; brief?: string }>();
   private readonly audit: AssignmentAuditLog;
@@ -138,6 +148,7 @@ export class AssignmentService implements MissionAssignmentPort {
       }
       this.records.set(record.id, record);
       for (const run of record.runs) this.byMission.set(run.missionId, record.id);
+      if (record.idempotencyKey) this.byKey.set(record.idempotencyKey, record.id);
     }
     try {
       const expired = await this.audit.prune(this.deps.retentionDays ?? AUDIT_RETENTION_DAYS, this.now());
@@ -166,6 +177,13 @@ export class AssignmentService implements MissionAssignmentPort {
   forMission(missionId: string): AssignmentView | null {
     const id = this.byMission.get(missionId);
     return id ? this.get(id) : null;
+  }
+
+  /** The mission an `assignments:create` key started, across restarts. */
+  forKey(key: string): { leadId: string; missionId: string } | undefined {
+    const id = this.byKey.get(key);
+    const run = id ? this.records.get(id)?.runs[0] : undefined;
+    return run ? { leadId: run.leadId, missionId: run.missionId } : undefined;
   }
 
   async detail(id: string): Promise<AssignmentDetail | null> {
@@ -231,25 +249,36 @@ export class AssignmentService implements MissionAssignmentPort {
     if (ASSIGNMENT_FINAL.has(status)) run.endedAt ??= this.now();
     else delete run.endedAt;
     if (facts.checks) next.checks = facts.checks;
+    if (facts.stage) next.stage = facts.stage;
+    if (facts.review) next.review = reviewOf(facts.review);
 
     const events: PendingEvent[] = [];
     if (status !== current.status) events.push({ type: 'assignment.status', actor: actorFor(status), missionId: facts.missionId, from: current.status, to: status });
     if (facts.prUrl && facts.prUrl !== current.pr?.url) events.push({ type: 'pr.linked', actor: { kind: 'app' }, missionId: facts.missionId, prUrl: facts.prUrl });
     if (facts.checks && facts.checks.runId !== current.checks?.runId) events.push(checksEvent(facts.missionId, facts.checks));
+    events.push(...reviewEvents(facts, current.review));
     await this.commit(current, next, events);
   }
 
   private async createForMission(facts: MissionFacts, status: AssignmentStatus, fallbackTitle: string): Promise<void> {
     const start = this.pendingStart.get(facts.missionId);
     const now = this.now();
+    // An Issue→PR request carries its own brief on the mission record, so even a late creation keeps it.
+    const requested = !!facts.assignmentKey;
+    const briefText = facts.brief?.text ?? start?.brief;
+    const owner = requested || !!start;
     const record: AssignmentRecord = {
       v: 1,
       id: shortId('a_'),
       rev: 1,
-      title: clip((start?.title ?? fallbackTitle).trim() || 'Mission', MAX_TITLE),
-      ...(start?.brief ? { brief: clip(start.brief, MAX_BRIEF) } : {}),
-      source: start ? { kind: 'mission' } : { kind: 'backfill' },
-      preset: { ...CLASSIC_PRESET },
+      title: clip((start?.title ?? (facts.brief ? firstLine(facts.brief.text) : '') ?? '').trim() || fallbackTitle.trim() || 'Mission', MAX_TITLE),
+      ...(briefText ? { brief: clip(briefText, MAX_BRIEF) } : {}),
+      source: requested ? { kind: 'request', ...(facts.brief?.issueUrl ? { issueUrl: facts.brief.issueUrl } : {}) } : start ? { kind: 'mission' } : { kind: 'backfill' },
+      preset: facts.preset ? { ...facts.preset } : { ...CLASSIC_PRESET },
+      ...(facts.brief?.criteria?.length ? { criteria: facts.brief.criteria } : {}),
+      ...(facts.stage ? { stage: facts.stage } : {}),
+      ...(facts.review ? { review: reviewOf(facts.review) } : {}),
+      ...(facts.assignmentKey ? { idempotencyKey: facts.assignmentKey } : {}),
       status,
       projectRoot: facts.projectRoot,
       ...(facts.baseBranch ? { baseBranch: facts.baseBranch } : {}),
@@ -261,13 +290,15 @@ export class AssignmentService implements MissionAssignmentPort {
       updatedAt: now
     };
     const events: PendingEvent[] = [
-      { type: 'assignment.created', actor: start ? { kind: 'owner' } : { kind: 'app' }, to: status, ...(start ? {} : { reason: 'backfill' }) },
-      { type: 'run.started', actor: start ? { kind: 'owner' } : { kind: 'app' }, missionId: facts.missionId }
+      { type: 'assignment.created', actor: owner ? { kind: 'owner' } : { kind: 'app' }, to: status, ...(owner ? {} : { reason: 'backfill' }) },
+      { type: 'run.started', actor: owner ? { kind: 'owner' } : { kind: 'app' }, missionId: facts.missionId }
     ];
     if (facts.prUrl) events.push({ type: 'pr.linked', actor: { kind: 'app' }, missionId: facts.missionId, prUrl: facts.prUrl });
     if (facts.checks) events.push(checksEvent(facts.missionId, facts.checks));
+    events.push(...reviewEvents(facts, undefined));
     await this.commit(undefined, record, events);
     this.byMission.set(facts.missionId, record.id);
+    if (facts.assignmentKey) this.byKey.set(facts.assignmentKey, record.id);
     this.pendingStart.delete(facts.missionId);
   }
 
@@ -309,7 +340,32 @@ export class AssignmentService implements MissionAssignmentPort {
   }
 }
 
-type PendingEvent = { type: AssignmentEventType; actor: AssignmentActor } & Partial<Pick<AssignmentEvent, 'from' | 'to' | 'missionId' | 'prUrl' | 'sha' | 'outcome' | 'reason'>>;
+type PendingEvent = { type: AssignmentEventType; actor: AssignmentActor } & Partial<Pick<AssignmentEvent, 'from' | 'to' | 'missionId' | 'prUrl' | 'sha' | 'outcome' | 'verdict' | 'reason'>>;
+
+/** The review as the Assignment keeps it: status, counts and when it was asked and answered; never its text. */
+function reviewOf(r: NonNullable<MissionFacts['review']>): AssignmentReview {
+  return {
+    status: r.status,
+    ...(r.sha ? { sha: r.sha } : {}),
+    changesRounds: r.changesRounds,
+    blocking: r.blocking,
+    suggestions: r.suggestions,
+    ...(r.requestedAt ? { requestedAt: r.requestedAt } : {}),
+    ...(r.submittedAt ? { submittedAt: r.submittedAt } : {})
+  };
+}
+
+/** What the review did since the saved copy: asked about a commit, and/or answered. Compared with what is on disk, so a restart repeats nothing. */
+function reviewEvents(facts: MissionFacts, saved: AssignmentReview | undefined): PendingEvent[] {
+  const r = facts.review;
+  if (!r) return [];
+  const out: PendingEvent[] = [];
+  if (r.requestedAt && r.requestedAt !== saved?.requestedAt) out.push({ type: 'review.requested', actor: { kind: 'app' }, missionId: facts.missionId, ...(r.sha ? { sha: r.sha } : {}) });
+  if (r.submittedAt && r.submittedAt !== saved?.submittedAt && r.verdict) {
+    out.push({ type: 'review.returned', actor: { kind: 'app' }, missionId: facts.missionId, ...(r.sha ? { sha: r.sha } : {}), verdict: r.verdict });
+  }
+  return out;
+}
 
 /** The app ran the checks itself, so the app is the actor; the line names the commit and the outcome only. */
 function checksEvent(missionId: string, checks: CheckRunSummary): PendingEvent {
@@ -333,12 +389,34 @@ function factsOf(record: Readonly<MissionRecord>, legacyOutcome?: 'merged' | 'cl
     ...(record.baseBranch ? { baseBranch: record.baseBranch } : {}),
     ...(record.leadBranch ? { leadBranch: record.leadBranch } : {}),
     ...(record.pr?.url ? { prUrl: record.pr.url } : {}),
-    ...(record.checks ? { checks: structuredClone(record.checks) } : {})
+    ...(record.checks ? { checks: structuredClone(record.checks) } : {}),
+    ...(record.preset ? { preset: { ...record.preset } } : {}),
+    ...(record.stage ? { stage: record.stage } : {}),
+    ...(record.review
+      ? {
+          review: {
+            status: record.review.status,
+            ...(record.review.sha ? { sha: record.review.sha } : {}),
+            changesRounds: record.review.changesRounds,
+            blocking: (record.review.findings ?? []).filter((f) => f.severity === 'blocking').length,
+            suggestions: (record.review.findings ?? []).filter((f) => f.severity !== 'blocking').length,
+            ...(record.review.requestedAt ? { requestedAt: record.review.requestedAt } : {}),
+            ...(record.review.submittedAt ? { submittedAt: record.review.submittedAt } : {}),
+            ...(record.review.status === 'approved' ? { verdict: 'approve' as const } : record.review.status === 'changes' ? { verdict: 'changes' as const } : {})
+          }
+        }
+      : {}),
+    ...(record.brief ? { brief: structuredClone(record.brief) } : {}),
+    ...(record.assignmentKey ? { assignmentKey: record.assignmentKey } : {})
   };
 }
 
+function firstLine(text: string): string {
+  return text.trim().split('\n', 1)[0]?.trim() ?? '';
+}
+
 function toView(record: AssignmentRecord): AssignmentView {
-  const { v: _v, ...rest } = record;
+  const { v: _v, idempotencyKey: _key, ...rest } = record;
   return structuredClone({ ...rest, queue: assignmentQueue(record.status) });
 }
 
@@ -359,8 +437,8 @@ export function parseAssignmentRecord(raw: unknown): AssignmentRecord | null {
   if (typeof r.rev !== 'number' || !Number.isInteger(r.rev) || r.rev < 1) return null;
   if (typeof r.title !== 'string' || typeof r.projectRoot !== 'string' || typeof r.status !== 'string' || !STATUSES.has(r.status)) return null;
   if (typeof r.createdAt !== 'number' || typeof r.updatedAt !== 'number') return null;
-  if (!r.preset || r.preset.id !== 'classic' || typeof r.preset.version !== 'number') return null;
-  if (!r.source || (r.source.kind !== 'mission' && r.source.kind !== 'backfill')) return null;
+  if (!r.preset || (r.preset.id !== 'classic' && r.preset.id !== 'issue_pr') || typeof r.preset.version !== 'number') return null;
+  if (!r.source || (r.source.kind !== 'mission' && r.source.kind !== 'request' && r.source.kind !== 'backfill')) return null;
   if (!Array.isArray(r.runs)) return null;
   const runs = r.runs.filter((run) => !!run && typeof run.missionId === 'string' && typeof run.leadId === 'string' && typeof run.startedAt === 'number');
   if (runs.length !== r.runs.length) return null;

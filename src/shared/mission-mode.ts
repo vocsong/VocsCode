@@ -9,7 +9,40 @@
  */
 import type { EffortLevel, HarnessId, ModelRef, PermissionMode } from './harness-types';
 
-export type MissionRole = 'lead' | 'builder';
+/**
+ * `reviewer`: the Issue→PR preset's independent reviewer. It runs in Plan, reads the mission's
+ * changes and submits findings; it never edits, and only its verdict moves the mission on.
+ */
+export type MissionRole = 'lead' | 'builder' | 'reviewer';
+
+/**
+ * How a mission is carried out (docs/ASSIGNMENTS.md). `classic`: Mission mode as the switch starts
+ * it. `issue_pr`: an independent review, the repository's required checks, then a draft PR.
+ */
+export type MissionPresetId = 'classic' | 'issue_pr';
+export type IssuePrVariant = 'feature' | 'bug' | 'ui' | 'investigate';
+
+export interface MissionPreset {
+  id: MissionPresetId;
+  version: number;
+  variant?: IssuePrVariant;
+}
+
+export const ISSUE_PR_VERSION = 1;
+
+/**
+ * Where an Issue→PR mission's current candidate is. `working`: the Lead and Builders are on it
+ * (planning or building); the rest follow finish_mission. Classic missions have no stage.
+ */
+export type MissionStage = 'working' | 'reviewing' | 'verifying' | 'publishing' | 'published';
+
+/** One Reviewer finding. Only `blocking` ones send the work back. */
+export interface ReviewFinding {
+  severity: 'blocking' | 'suggestion';
+  issue: string;
+  file?: string;
+  evidence?: string;
+}
 
 /** The mission as a whole, as the Lead's status strip shows it. */
 export type MissionState =
@@ -32,13 +65,13 @@ export type BuilderState = 'working' | 'waiting_lead' | 'done' | 'failed' | 'sto
 export interface SessionMission {
   missionId: string;
   role: MissionRole;
-  /** A Builder's Lead session. */
+  /** A Builder's or Reviewer's Lead session. */
   leadId?: string;
   /** 1-based Builder number, as in its branch `mission/<slug>-b<n>`. */
   builderIndex?: number;
   /** Lead: the mission's state. */
   state?: MissionState;
-  /** Builder: its own state. */
+  /** Builder or Reviewer: its own state (a Reviewer is `working` while a review is asked of it). */
   builderState?: BuilderState;
   /** Lead: the open PR. */
   prUrl?: string;
@@ -56,35 +89,42 @@ export const LEAD_TOOLS = [
 /** Tools a Builder token lists and may call. */
 export const BUILDER_TOOLS = ['ask_lead', 'report_done', 'report_blocked', 'land_on_lead'] as const;
 
+/** Tools a Reviewer token lists and may call. */
+export const REVIEWER_TOOLS = ['review_diff', 'submit_review'] as const;
+
 export type LeadTool = (typeof LEAD_TOOLS)[number];
 export type BuilderTool = (typeof BUILDER_TOOLS)[number];
-export type MissionTool = LeadTool | BuilderTool;
+export type ReviewerTool = (typeof REVIEWER_TOOLS)[number];
+export type MissionTool = LeadTool | BuilderTool | ReviewerTool;
 
 export const MISSION_LIMITS = {
   /** Builders running at once. */
   builders: 3,
   /** Failed Lead checks on one Builder's task before the Lead must ask the user. */
-  failedChecks: 3
+  failedChecks: 3,
+  /** Review rounds that ask for changes before the Lead must ask the user. */
+  reviewRounds: 3
 } as const;
 
 /** Which roles a harness can take. Codex exec declines MCP calls; Cursor takes no injected MCP and
  * raises no approvals; ACP permission requests do not name the tool, so Plan cannot recognise the
  * Mission tools there. Antigravity is driven by direct user prompts only. */
-export function missionSupport(harness: HarnessId): { lead: boolean; builder: boolean } {
+export function missionSupport(harness: HarnessId): { lead: boolean; builder: boolean; reviewer: boolean } {
   switch (harness) {
     case 'claude':
     case 'codex':
     case 'pi':
     case 'native':
-      return { lead: true, builder: true };
+      // A Reviewer, like the Lead, must run its Mission tools in Plan.
+      return { lead: true, builder: true, reviewer: true };
     case 'acp':
-      return { lead: false, builder: true };
+      return { lead: false, builder: true, reviewer: false };
     default:
-      return { lead: false, builder: false };
+      return { lead: false, builder: false, reviewer: false };
   }
 }
 
-const MISSION_TOOL_SET: ReadonlySet<string> = new Set<string>([...LEAD_TOOLS, ...BUILDER_TOOLS]);
+const MISSION_TOOL_SET: ReadonlySet<string> = new Set<string>([...LEAD_TOOLS, ...BUILDER_TOOLS, ...REVIEWER_TOOLS]);
 
 /**
  * The Mission tool a harness-level tool name refers to, or undefined. Harnesses spell MCP tools
@@ -139,6 +179,11 @@ export interface MissionView {
   builders: MissionBuilderView[];
   /** Builders at the failed-check limit, waiting for the user. */
   blockedOnUser: string[];
+  /** Absent: Classic. */
+  preset?: MissionPreset;
+  stage?: MissionStage;
+  /** Issue→PR: the latest review, as the strip shows it. */
+  review?: { status: 'requested' | 'approved' | 'changes' | 'abandoned'; sessionId?: string; sha?: string; changesRounds: number; blocking: number };
 }
 
 /** Where a Builder's permission request goes, recorded on its approval card. */
@@ -178,4 +223,6 @@ export interface MissionToolArgs {
   report_done: { summary: string; verification: string[]; files?: string[] };
   report_blocked: { reason: string };
   land_on_lead: Record<string, never>;
+  review_diff: { stat?: boolean };
+  submit_review: { verdict: 'approve' | 'changes'; summary: string; findings: ReviewFinding[] };
 }
