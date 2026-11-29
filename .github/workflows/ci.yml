@@ -1,5 +1,7 @@
-# Develop PRs run a compact reviewed test gate. Full offline and no-provider E2E coverage is run
-# before release to master (and on manual dispatch); paid/live tiers remain manual.
+# Develop PRs run a compact reviewed test gate. Every other run (pushes to develop or master, PRs
+# into master, manual dispatch) runs the release tier: full offline suite, no-provider E2E, Windows
+# recovery and packaged smoke. Nothing waits on it after a develop push; the develop release-tier
+# signal workflow tracks a red develop in one issue. Paid/live tiers remain manual.
 name: CI
 
 on:
@@ -11,7 +13,9 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A develop push lets the in-flight release tier finish so it always reports; GitHub still drops a
+  # superseded queued run, so a burst of merges costs one run in flight plus the newest. Elsewhere, cancel.
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/develop') }}
 
 jobs:
   # Fast gate, and the one place the POSIX branches of the path-handling suites get exercised.
@@ -32,26 +36,20 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: npm run typecheck
       - run: node --test scripts/graphify-runtime.test.mjs
-      # The develop gate uses a reviewed small set; the broad offline suite runs before release.
+      # Develop PRs use a reviewed small set; every other run takes the broad offline suite.
       - name: Focused develop regression suite
-        if: >-
-          github.event_name != 'workflow_dispatch' &&
-          !(github.event_name == 'push' && github.ref == 'refs/heads/master') &&
-          !(github.event_name == 'pull_request' && github.base_ref == 'master')
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
         run: npm run test:pr
         env:
           VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/pr-report.json
       - name: Full offline suite
-        if: >-
-          github.event_name == 'workflow_dispatch' ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-          (github.event_name == 'pull_request' && github.base_ref == 'master')
+        if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
         run: npm test -- --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/full-report.json"
       - name: Summarize focused test timings
-        if: always() && github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/master' && github.base_ref != 'master'
+        if: always() && github.event_name == 'pull_request' && github.base_ref == 'develop'
         run: node scripts/test-metrics.mjs "$RUNNER_TEMP/pr-report.json" develop-pr tests/artifacts/pr-metrics.json
       - name: Summarize full test timings
-        if: always() && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/master' || github.base_ref == 'master')
+        if: always() && !(github.event_name == 'pull_request' && github.base_ref == 'develop')
         run: node scripts/test-metrics.mjs "$RUNNER_TEMP/full-report.json" full-offline tests/artifacts/offline-metrics.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -64,14 +62,11 @@ jobs:
       - run: npm run test:relay-do
       - run: npm run build
 
-  # Full no-provider Electron coverage runs on Windows as part of release-to-master validation.
+  # Full no-provider Electron coverage runs on Windows in the release tier.
   e2e:
     name: e2e, no provider credit (windows)
-    # The full browser suite is part of release-to-master/manual validation, not each develop PR.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-      (github.event_name == 'pull_request' && github.base_ref == 'master')
+    # Every release-tier run (develop pushes included) runs the full browser suite; develop PRs don't.
+    if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -101,14 +96,11 @@ jobs:
           retention-days: 7
 
   # Package-only regressions need the real asar layout, not Electron launched against out/.
-  # Keep this behind the full E2E gate; ordinary develop PRs do not build installers.
+  # Keep this behind the full E2E gate; develop PRs do not build installers.
   packaged-smoke:
     name: Windows packaged-app smoke (offline)
     needs: [gate, e2e]
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-      (github.event_name == 'pull_request' && github.base_ref == 'master')
+    if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -142,12 +134,9 @@ jobs:
   # Prove those offline boundaries without needing a provider or installed Pi.
   windows-offline:
     name: Windows ownership and recovery (offline)
-    # Keep the Windows-only suites on release-to-master and manual runs; the develop PR gate stays
-    # fast while the platform suites remain enforced before release.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-      (github.event_name == 'pull_request' && github.base_ref == 'master')
+    # Keep the Windows-only suites in the release tier: the develop PR gate stays fast, develop
+    # pushes still run them, and they are enforced before release.
+    if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

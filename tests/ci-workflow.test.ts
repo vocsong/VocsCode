@@ -6,8 +6,6 @@ import { fullRunReason } from '../scripts/test-changed-scope.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const workflow = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
 const prFiles = JSON.parse(readFileSync(path.join(root, 'scripts/pr-test-files.json'), 'utf8')) as string[];
-const releaseCondition = /github\.event_name == 'workflow_dispatch' \|\|\s*\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/master'\) \|\|\s*\(github\.event_name == 'pull_request' && github\.base_ref == 'master'\)/;
-
 function job(name: string) {
   const start = workflow.indexOf(`  ${name}:\n`);
   expect(start, `CI job ${name} exists`).toBeGreaterThanOrEqual(0);
@@ -16,7 +14,70 @@ function job(name: string) {
   return body.slice(0, next < 0 ? undefined : next);
 }
 
+/** The CI runs the workflow can see, as the `github` context fields its conditions read. */
+const runs = {
+  'a PR into develop': { event_name: 'pull_request', ref: 'refs/pull/1/merge', base_ref: 'develop' },
+  'a push to develop': { event_name: 'push', ref: 'refs/heads/develop', base_ref: '' },
+  'a PR into master': { event_name: 'pull_request', ref: 'refs/pull/2/merge', base_ref: 'master' },
+  'a push to master': { event_name: 'push', ref: 'refs/heads/master', base_ref: '' },
+  'a manual dispatch': { event_name: 'workflow_dispatch', ref: 'refs/heads/develop', base_ref: '' }
+} as const;
+type Run = keyof typeof runs;
+const releaseTierRuns: Run[] = ['a push to develop', 'a PR into master', 'a push to master', 'a manual dispatch'];
+
+/** Evaluate a one-line Actions condition over `github.event_name/ref/base_ref` and `always()`. */
+function evaluate(condition: string, run: Run): boolean {
+  const expr = condition.trim().replace(/^\$\{\{\s*([^]*?)\s*\}\}$/, '$1').replace(/^"([^]*)"$/, '$1');
+  const ctx = runs[run];
+  const js = expr
+    .replace(/github\.(event_name|base_ref|ref)\b/g, (_, field: keyof typeof ctx) => JSON.stringify(ctx[field]))
+    .replace(/always\(\)/g, 'true')
+    .replace(/([!=])=/g, '$1==');
+  expect(js, `only github.* comparisons in: ${condition}`).toMatch(/^[\s"'\w/.!&|()=-]*$/);
+  return Boolean(new Function(`return (${js});`)());
+}
+
+/** The `if:` of a job (indent 4) or a named step (indent 8), joining a folded `>-` block. */
+function conditionOf(body: string, step?: string): string | undefined {
+  const scope = step ? body.slice(body.indexOf(`- name: ${step}\n`)) : body;
+  if (step) expect(body, `step ${step} exists`).toContain(`- name: ${step}\n`);
+  const indent = step ? ' {8}' : ' {4}';
+  const match = new RegExp(`^${indent}if: *(>-\\n((?:${indent} {2}.*\\n)+)|.*)`, 'm').exec(scope);
+  if (!match) return undefined;
+  return match[2] ? match[2].split('\n').map((line) => line.trim()).join(' ') : match[1];
+}
+
 describe('CI tier boundaries', () => {
+  it.each(Object.keys(runs) as Run[])('%s takes exactly one test tier in the gate job', (run) => {
+    const gate = job('gate');
+    const focused = evaluate(conditionOf(gate, 'Focused develop regression suite')!, run);
+    const full = evaluate(conditionOf(gate, 'Full offline suite')!, run);
+    expect(full).toBe(releaseTierRuns.includes(run));
+    expect(focused).toBe(!full);
+    expect(evaluate(conditionOf(gate, 'Summarize focused test timings')!, run)).toBe(focused);
+    expect(evaluate(conditionOf(gate, 'Summarize full test timings')!, run)).toBe(full);
+  });
+
+  it.each(['e2e', 'windows-offline', 'packaged-smoke'])('runs release-tier job %s on develop pushes, master and dispatch, never on a develop PR', (name) => {
+    const condition = conditionOf(job(name))!;
+    for (const run of Object.keys(runs) as Run[]) expect(evaluate(condition, run), `${name} on ${run}`).toBe(releaseTierRuns.includes(run));
+  });
+
+  it('skips no CI job on master pushes or dispatch, which the release tag gate requires', () => {
+    for (const [name, body] of jobsOf('ci.yml')) {
+      const condition = conditionOf(body);
+      if (!condition) continue;
+      expect(evaluate(condition, 'a push to master'), name).toBe(true);
+      expect(evaluate(condition, 'a manual dispatch'), name).toBe(true);
+    }
+  });
+
+  it('lets an in-flight develop release tier finish but cancels superseded runs elsewhere', () => {
+    const condition = /^ {2}cancel-in-progress: *(.+)$/m.exec(workflow)![1];
+    for (const run of Object.keys(runs) as Run[]) expect(evaluate(condition, run), run).toBe(run !== 'a push to develop');
+    expect(workflow).toContain('group: ci-${{ github.ref }}');
+  });
+
   it('keeps the develop gate on typecheck, build, and a bounded allowlist with no-skip evidence', () => {
     const gate = job('gate');
     expect(gate).toContain('npm run typecheck');
@@ -31,15 +92,10 @@ describe('CI tier boundaries', () => {
       'tests/review-fixes.test.ts', 'tests/mcp-oauth.test.ts', 'tests/mcp-oauth-transport-race.test.ts', 'tests/vocs-account.test.ts', 'tests/vocs-account-settings.test.tsx', 'tests/session-resume.test.ts',
       'tests/relay-core.test.ts', 'tests/qr.test.ts', 'tests/web-dashboard.test.tsx', 'tests/workspace-files.test.ts'
     ]));
-    expect(gate).toMatch(releaseCondition);
     expect(gate).toContain('name: Full offline suite');
   });
 
-  it.each(['e2e', 'windows-offline'])('runs full-tier job %s only for release-to-master or manual validation', (name) => {
-    expect(job(name)).toMatch(releaseCondition);
-  });
-
-  it('keeps the full offline and no-provider E2E suites in their release-only jobs', () => {
+  it('keeps the full offline and no-provider E2E suites in their release-tier jobs', () => {
     expect(job('gate')).toContain('npm test --');
     expect(job('e2e')).toContain('npm run test:e2e:ci');
     expect(job('windows-offline')).toContain('tests/local-control-windows.test.ts');
@@ -240,5 +296,34 @@ describe('develop-tier local test scope', () => {
   ])('runs the whole offline suite when %s changes, which no test imports', (file) => {
     expect(fullRunReason(['src/shared/qr.ts', file])).toBe(file);
     expect(fullRunReason([file.replace(/\//g, '\\')])).toBe(file);
+  });
+});
+
+describe('develop release-tier signal', () => {
+  const signal = readWorkflow('develop-release-signal.yml');
+  const report = jobsOf('develop-release-signal.yml').get('report')!;
+
+  it('reacts to completed CI runs on develop, outside CI itself', () => {
+    expect(signal).toMatch(/^on:\n {2}workflow_run:\n {4}workflows: \[CI\]\n {4}types: \[completed\]\n {4}branches: \[develop\]\n/m);
+    expect(signal).not.toMatch(/^ {2}(push|pull_request|pull_request_target):/m);
+    expect([...jobsOf('ci.yml').keys()]).toEqual(['gate', 'e2e', 'packaged-smoke', 'windows-offline']);
+  });
+
+  it('reports only develop pushes that finished, never PR or cancelled runs', () => {
+    expect(report).toContain("github.event.workflow_run.event == 'push'");
+    expect(report).toContain("github.event.workflow_run.head_branch == 'develop'");
+    expect(report).toContain("github.event.workflow_run.conclusion != 'cancelled'");
+  });
+
+  it('holds issue-write only in its one job, and runs no code from the CI run', () => {
+    expect(signal).toMatch(/^permissions: \{\}$/m);
+    expect(report).toMatch(/ {4}permissions:\n {6}actions: read\n {6}contents: read\n {6}issues: write\n {4}steps:/);
+    expect(readWorkflow('ci.yml')).not.toMatch(/issues: write/);
+    expect(report).toContain('persist-credentials: false');
+    expect(report).not.toMatch(/ref:|actions\/download-artifact/);
+    expect(report).toContain('run: node scripts/develop-release-signal.mjs');
+    expect(report).toContain('GH_TOKEN: ${{ github.token }}');
+    // Run metadata reaches the script through env only, never interpolated into a shell line.
+    expect(report).not.toMatch(/run: .*\$\{\{/);
   });
 });

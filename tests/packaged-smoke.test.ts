@@ -17,7 +17,8 @@ describe('packaged-app release gate', () => {
   it('builds and checks an unpublished Windows package after the release-tier E2E gate', () => {
     const job = packagedJob();
     expect(job).toContain('needs: [gate, e2e]');
-    expect(job).toMatch(/github\.event_name == 'workflow_dispatch' \|\|\s*\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/master'\) \|\|\s*\(github\.event_name == 'pull_request' && github\.base_ref == 'master'\)/);
+    // Release tier: every run except a PR into develop (tests/ci-workflow.test.ts evaluates it).
+    expect(job).toContain(`if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"`);
     expect(job).toContain('runs-on: windows-latest');
     expect(job).toContain('timeout-minutes:');
     expect(job).toContain('npm ci --include=dev');

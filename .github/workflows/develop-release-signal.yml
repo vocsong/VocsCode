@@ -1,0 +1,45 @@
+# CI runs the release tier on every push to develop, but nothing waits on it. This keeps the result
+# visible: a red develop run opens (or comments on) one tracking issue, a later green run closes it.
+# A separate workflow so CI itself has no job that is skipped on master pushes; the release tag gate
+# refuses a master run with any non-successful job.
+name: Develop release-tier signal
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [develop]
+
+permissions: {}
+
+concurrency:
+  group: develop-release-signal
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: track the develop release tier
+    # Only develop pushes; a superseded (cancelled) run says nothing about develop's health.
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'develop' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: node scripts/develop-release-signal.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
