@@ -46,11 +46,11 @@ import { SessionCompactionController } from './session-compaction';
 import { carriedItem, exportSessionMarkdown, forkSession } from './session-fork';
 import { SessionGitStateController } from './session-git-state';
 import { SessionGoalController, type GoalAction, type GoalActionOpts } from './session-goal';
+import { seedSessionPreamble, SessionPreamble, writePreambleHandoff } from './session-preamble';
 import { SessionStreamController } from './session-stream';
 import {
   describeModel,
   describeResume,
-  FORK_CONTEXT_FILE,
   isPlaceholderTitle,
   measureUserInput,
   missionLive,
@@ -128,7 +128,10 @@ export class SessionManager {
   private readonly goals: SessionGoalController;
   private readonly stream: SessionStreamController;
 
+  private readonly preamble: SessionPreamble;
+
   constructor(private readonly deps: SessionManagerDeps) {
+    this.preamble = new SessionPreamble(deps);
     this.gitState = new SessionGitStateController({
       listSessions: () => this.deps.store.list(),
       getSession: (id) => this.get(id),
@@ -313,10 +316,9 @@ export class SessionManager {
             queued: 0,
             harnessRef: {},
             usage: emptyUsage(),
-            activeModel: model,
-            pendingForkContext: true,
-            ...(!HARNESS_BY_ID[harness].capabilities.systemPrompt ? { pendingAppInstructions: true } : {})
+            activeModel: model
           };
+          seedSessionPreamble(meta, 'import');
           await this.deps.store.importSession(meta, items, renderForkContext(items, harness, harness));
           imported.push(meta);
           roots.add(meta.config.projectRoot);
@@ -465,24 +467,8 @@ export class SessionManager {
       fastModeStatus: { state: cfg.fastMode ? 'requested' : 'off' },
       queued: 0
     };
-    // Without an append-system-prompt API, app and session instructions share the first-message
-    // preamble. The flag is cleared only once the harness accepted it, like the digest below.
-    if (!HARNESS_BY_ID[cfg.harness].capabilities.systemPrompt) meta.pendingAppInstructions = true;
-    // Layer 2: prime the session with the project's curated knowledge digest. The digest names
-    // pages rather than pasting them, and never outranks the project's own instruction files.
-    if (this.deps.knowledgeDigest && this.settings().knowledge?.prime !== false) {
-      try {
-        const digest = (await this.deps.knowledgeDigest({ projectRoot: cfg.projectRoot, cwd, branch: worktreeBranch }))?.trim();
-        if (digest) {
-          meta.knowledgeDigest = digest;
-          // A harness with no system prompt of its own is primed through its first message instead,
-          // the same way a cross-harness fork hands over a transcript.
-          if (!HARNESS_BY_ID[cfg.harness].capabilities.systemPrompt) meta.pendingKnowledgeDigest = true;
-        }
-      } catch (e) {
-        this.deps.log('debug', `[${id}] knowledge digest unavailable: ${errorMessage(e)}`);
-      }
-    }
+    seedSessionPreamble(meta);
+    if (this.deps.knowledgeDigest && this.settings().knowledge?.prime !== false) await this.preamble.primeKnowledge(meta);
     if (nativeGoal) {
       meta.nativeGoal = nativeGoal;
     } else if (objective) {
@@ -1208,7 +1194,7 @@ export class SessionManager {
       assertCurrent();
       if (active.adapter.busy || active.turnPending || active.approvals.size || meta.queued || this.get(id)?.goal?.status === 'active' ||
           [...active.nativeChildren.values()].some((child) => child.running) || active.adapter.workspaceWriterState?.() === 'unknown') throw new Error('Controlled runtime is not idle');
-      const prepared = await this.withSessionPreamble(id, { text: input.text, transcriptItemId: control.inputId });
+      const prepared = await this.preamble.prepare(id, { text: input.text, transcriptItemId: control.inputId });
       assertCurrent();
       this.emit(id, { type: 'item.upsert', item: { id: control.inputId, kind: 'user', ts: Date.now(), text: input.text } });
       await this.controlledBarrier(id, lease);
@@ -1239,7 +1225,7 @@ export class SessionManager {
       // Some adapters save provider history after emitting their terminal event. Do not fence those
       // writes on the normal completion path; an explicit Stop still need not await a hung send.
       if (lease.turnId && !lease.canceled) await accepted;
-      await this.clearSessionPreamble(id);
+      await this.preamble.consume(id);
       const state = this.activity(id);
       // Missing writer tracking cannot certify the absence of child work. This is evidence about
       // an ordinary turn, not adapter certification or proof of tests mentioned in assistant prose.
@@ -1408,26 +1394,15 @@ export class SessionManager {
       fastModeStatus: { state: 'off' },
       queued: 0
     };
-    if (!HARNESS_BY_ID[cfg.harness].capabilities.systemPrompt) meta.pendingAppInstructions = true;
-    if (this.deps.knowledgeDigest && s.knowledge?.prime !== false) {
-      try {
-        const digest = (await this.deps.knowledgeDigest({ projectRoot: cfg.projectRoot, cwd: spec.cwd, branch: spec.worktreeBranch }))?.trim();
-        if (digest) {
-          meta.knowledgeDigest = digest;
-          if (!HARNESS_BY_ID[cfg.harness].capabilities.systemPrompt) meta.pendingKnowledgeDigest = true;
-        }
-      } catch (e) {
-        this.deps.log('debug', `[${id}] knowledge digest unavailable: ${errorMessage(e)}`);
-      }
-    }
+    seedSessionPreamble(meta);
+    if (this.deps.knowledgeDigest && s.knowledge?.prime !== false) await this.preamble.primeKnowledge(meta);
     let carried: TranscriptItem[] = [];
     if (spec.forkContextFrom) {
       const src = this.get(spec.forkContextFrom);
       if (!src) throw new Error('Session not found');
       carried = (await this.transcript(src.id)).filter((i) => !(i.kind === 'approval' && !i.decision)).map(carriedItem);
       if (carried.length) {
-        await this.deps.store.writeBlob(id, FORK_CONTEXT_FILE, renderForkContext(carried, src.config.harness, cfg.harness));
-        meta.pendingForkContext = true;
+        await writePreambleHandoff(this.deps.store, meta, renderForkContext(carried, src.config.harness, cfg.harness));
         meta.forkedFrom = src.id;
         carried.push({ id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'info', text: `Mission Lead started from “${src.title}”; that conversation is carried over as context.` });
       }
@@ -1577,7 +1552,7 @@ export class SessionManager {
       if (this.active.get(id) !== active || active.tearingDown || active.uncertain) throw new Error('Session stopped before the message could be sent.');
     };
     assertCurrent();
-    const prepared = await this.withSessionPreamble(id, input);
+    const prepared = await this.preamble.prepare(id, input);
     if (shared) {
       await shared.beforeSend();
       shared.assertCurrent();
@@ -1607,54 +1582,7 @@ export class SessionManager {
       }
       throw e;
     }
-    if (shared) {
-      // An index write after acceptance cannot turn an already-sent action into a refused send.
-      await this.clearSessionPreamble(id).catch(() => this.deps.log('warn', `[${id}] session preamble state could not be saved after Shared skill dispatch`));
-    } else await this.clearSessionPreamble(id);
-  }
-
-  /**
-   * Prefixes the first message of a session with the context its harness could not be given up
-   * front: app and session instructions, then knowledge and fork context. Engines without an
-   * append-system-prompt API keep their own system prompt; these are first-message instructions.
-   * Prefixing the user's message keeps the transcript showing only what the user typed.
-   */
-  private async withSessionPreamble(id: string, input: UserInput): Promise<UserInput> {
-    const meta = this.get(id);
-    if (!meta) return input;
-    const parts: string[] = [];
-    if (meta.pendingAppInstructions) {
-      const text = await this.deps.appInstructions?.(meta.config.harness);
-      if (text) parts.push(text);
-      const sessionInstructions = meta.config.appendSystemPrompt?.trim();
-      if (sessionInstructions) parts.push(sessionInstructions);
-      // Mission rules come last so they win; Codex app-server takes them as developer instructions.
-      if (meta.mission && meta.config.harness !== 'codex') {
-        const missionText = await this.deps.mission?.()?.instructions(meta);
-        if (missionText) parts.push(missionText);
-      }
-    }
-
-    if (meta.pendingKnowledgeDigest && meta.knowledgeDigest) parts.push(meta.knowledgeDigest);
-    if (meta.pendingForkContext) {
-      try {
-        const context = await this.deps.store.readBlob(id, FORK_CONTEXT_FILE);
-        if (context) parts.push(context);
-      } catch {
-        // The blob is written before the flag is set; a read failure only means we have no context.
-      }
-    }
-    return parts.length ? { ...input, text: `${parts.join('\n\n')}\n\n${input.text}` } : input;
-  }
-
-  /** Cleared only after the harness accepted the seeded message, so a failed start retries with it. */
-  private async clearSessionPreamble(id: string): Promise<void> {
-    const meta = this.get(id);
-    if (!meta?.pendingForkContext && !meta?.pendingKnowledgeDigest && !meta?.pendingAppInstructions) return;
-    meta.pendingForkContext = undefined;
-    meta.pendingKnowledgeDigest = undefined;
-    meta.pendingAppInstructions = undefined;
-    await this.deps.store.upsert(meta);
+    await this.preamble.consume(id, shared ? 'shared-skill' : undefined);
   }
 
   /** Opening-prompt naming is best-effort. Turn-end refreshes use only the configured utility model. */

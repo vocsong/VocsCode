@@ -187,6 +187,24 @@ describe('Shared turn admission and dispatch', () => {
     expect(f.meta.lastError).toBe('The harness reported an error during the Shared skill turn.');
   });
 
+  it('does not refuse or retry an accepted Shared skill when saving consumed context fails', async () => {
+    const f = await fixture();
+    const upsert = vi.spyOn(f.store, 'upsert');
+    send = async (ctx) => {
+      finish(ctx);
+      upsert.mockRejectedValueOnce(new Error('Cannot save session index'));
+    };
+
+    try {
+      await expect(f.invoke()).resolves.toBeUndefined();
+      expect(sent[0]).toHaveBeenCalledTimes(1);
+      expect(f.log).toHaveBeenCalledWith('warn', `[${f.meta.id}] session preamble state could not be saved after Shared skill dispatch`);
+      expect((await f.store.readTranscript(f.meta.id)).map((item) => item.kind)).toEqual(['user', 'turn']);
+    } finally {
+      upsert.mockRestore();
+    }
+  });
+
   it('does not retry an ambiguous transport failure or replay it from durable history after restart', async () => {
     send = async () => { throw new Error(CANARY); };
     const f = await fixture();
