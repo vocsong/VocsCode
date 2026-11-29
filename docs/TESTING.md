@@ -272,6 +272,10 @@ Beyond the ordinary regression test, these areas carry a required test shape:
 - **IPC changes** — exercise the registered handler with mocked privileged dependencies so invalid
   ids/paths cannot reach them.
 - **Persistence changes** — include failure injection and recovery after a failed write.
+  `tests/support/disk-full.ts` injects a realistic disk-full (a raw `fs.writeFile` truncates its
+  target first). Whole-file rewrites of user data go through `writeText`/`writeJson`
+  (`src/main/util/fs.ts`); `tests/atomic-persistence.test.ts` fails on any new raw
+  `writeFile`/`writeFileSync` in `src/main` that is not on its reviewed allowlist.
 - **Adapter changes** — cover normalized events, completion/error, cancellation, and resume or
   stale-session recovery.
 

@@ -279,10 +279,8 @@ export class SessionStore {
   async rewriteTranscript(id: string, items: TranscriptItem[]): Promise<void> {
     const file = path.join(this.sessionDir(id), 'transcript.jsonl');
     // Behind the append chain: a pending append flushing after the rewrite would resurrect a cleared item.
-    await this.queueTranscriptWrite(id, async () => {
-      await ensureDir(path.dirname(file));
-      await fs.writeFile(file, items.map((i) => JSON.stringify(i)).join('\n') + (items.length ? '\n' : ''), 'utf8');
-    });
+    // Atomic (temp file, fsync, rename): a crash or failed write mid-rewrite keeps the old transcript.
+    await this.queueTranscriptWrite(id, () => writeText(file, items.map((i) => JSON.stringify(i)).join('\n') + (items.length ? '\n' : '')));
     this.hooks.onRewrite?.(id, items);
   }
 
@@ -351,8 +349,7 @@ export class SessionStore {
 
   async writeBlob(id: string, name: string, content: string): Promise<string> {
     const file = path.join(this.sessionDir(id), name);
-    await ensureDir(path.dirname(file));
-    await fs.writeFile(file, content, 'utf8');
+    await writeText(file, content);
     return file;
   }
 }

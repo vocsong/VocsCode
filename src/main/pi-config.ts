@@ -29,7 +29,7 @@ import type {
 import { piAgentDir } from './pi-agents';
 import { spawnTool, killTree } from './harness/spawn';
 import { errorMessage } from './util/async';
-import { isSubPath, writeJson } from './util/fs';
+import { isSubPath, writeJson, writeText } from './util/fs';
 import type { Logger } from './log';
 import {
   configuredResources,
@@ -299,8 +299,7 @@ export class PiConfigStore {
         await fs.rm(file, { force: true });
         this.log('info', `pi prompt file removed: ${name}`);
       } else {
-        await fs.mkdir(agentDir, { recursive: true });
-        await fs.writeFile(file, content, 'utf8');
+        await writeText(file, content);
         this.log('info', `pi prompt file saved: ${name}`);
       }
       return this.readSnapshot();

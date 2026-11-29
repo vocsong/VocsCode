@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { McpServerDef, McpStoreInfo, McpTransport } from '../../shared/types';
 import { errorMessage } from '../util/async';
+import { writeText } from '../util/fs';
 
 /** The repo-level file, in the shape Claude Code, Cursor and VS Code all understand. */
 export const PROJECT_MCP_FILE = '.mcp.json';
@@ -360,8 +361,8 @@ export async function writeProjectMcp(cwd: string, servers: McpServerDef[]): Pro
   const key = 'mcpServers' in doc || !('servers' in doc) ? 'mcpServers' : 'servers';
   doc[key] = toMcpJsonTable(servers);
   try {
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+    // Atomic: a torn .mcp.json would fail to parse, and later saves refuse to overwrite it.
+    await writeText(file, JSON.stringify(doc, null, 2) + '\n');
     return { ok: true, file };
   } catch (e) {
     return { ok: false, file, error: errorMessage(e) };
