@@ -93,7 +93,7 @@ A personal overlay uses the same layout in `~/.vocs/playbooks/`, a fixed path th
 
 ## Run record
 
-One JSON line per run in `.vocs-code/playbooks/runs.jsonl`: `ts`, `playbook`, `trigger` (command/auto), `size` (small/large), `harness`, `gates` (asked, answered), `slices`, `reviewRounds`, `verdicts`, `escalations`, `overridesUsed`, `outcome` (merged / held / escalated / abandoned), `pr`.
+Two JSON lines per run — a start line and an end line sharing a `run` id — in `<main checkout>/.vocs-code/playbooks/runs.jsonl` (pack v2; readers pair them, and a start with no end is an abandoned run): `ts`, `playbook`, `trigger` (command/auto), `size` (small/large), `harness`, `gates` (asked, answered), `slices`, `reviewRounds`, `verdicts`, `escalations`, `overridesUsed`, `outcome` (merged / held / escalated / abandoned), `pr`.
 
 ## PR plan
 
@@ -101,7 +101,7 @@ One JSON line per run in `.vocs-code/playbooks/runs.jsonl`: `ts`, `playbook`, `t
 2. **Sync.** Bundled → Claude, Codex and Pi skill folders with a hash manifest (never clobber), the first-run notice, and per-harness switches.
 3. **Skills page and index.** "Modified locally" status with diff and keep/reset/save-as-override; the playbook index for Cursor, ACP and native sessions.
 4. **Retro nudge.** Read run records; nudge after a batch of runs.
-5. **Pack v2** (from dogfooding PR 2 and a review against Pocock and pstack): `varchitect`; a light path for trivial changes; review convergence (round 2+ blocks only on reproduced blockers/majors); INCONCLUSIVE opens a held PR instead of looping; state files in the main checkout keyed by a slash-safe branch key; layered overlays and `notes/`; working verifier invocations and sandbox limits; deeper bugfix, refactor, review, merge, redesign and formal-check rules; building blocks user-invoked on Claude, Pi and Codex.
+5. **Pack v2** (from dogfooding PR 2 and a review against Pocock and pstack): `varchitect`; a light path for trivial changes; review convergence (round 2+ blocks only on evidenced blockers/majors: a reproduction, a precise failing path, or a quoted rule or spec line); INCONCLUSIVE opens a held PR instead of looping; state files in the main checkout keyed by a slash-safe branch key; layered overlays and `notes/`; working verifier invocations and sandbox limits; deeper bugfix, refactor, review, merge, redesign and formal-check rules; building blocks user-invoked on Claude, Pi and Codex.
 
 ## Out of scope (v1)
 

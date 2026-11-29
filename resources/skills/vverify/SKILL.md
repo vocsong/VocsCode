@@ -9,12 +9,12 @@ Read `../vcore/SKILL.md` for state-file locations and evidence rules.
 
 ## 1. Which layers
 
-1. Require a clean tree: `git status --porcelain` empty. The patch-id only covers committed
-   changes, so uncommitted edits would go unverified.
+1. **Commit first** (repo conventions, the user's identity), then require a clean tree:
+   `git status --porcelain` empty. The patch-id only covers committed changes.
 2. Get the diff against the base: `git diff --name-only $(git merge-base origin/<base> HEAD)`.
 3. Match the paths against the overlay's `feature-map.md`. Every matched area lists required layers
-   and the exact commands that clear them. **Clear every required layer; you may add layers, never
-   drop one.** The map may name a stand-in as the L2 proof (a simulator, a browser suite) where the
+   and the exact commands that clear them. **Run every required layer's commands; you may add
+   layers, never drop one.** The map may name a stand-in as the L2 proof (a simulator, a browser suite) where the
    real thing must not be driven — that stand-in is the proof.
 4. No feature map: L0 always; L1 for any behaviour change; L2 for anything user-visible; say in the
    report that the layers were inferred.
@@ -32,13 +32,14 @@ Read `../vcore/SKILL.md` for state-file locations and evidence rules.
 **L1 rules**
 - Red first where a meaningful seam exists: one test, then the code that makes it pass, then the
   next — never all the tests first.
-- **Prove the regression test bites:** run it against the code before the fix (e.g.
-  `git show origin/<base>:<file> > <file>`, run, restore) and record that it failed for the right
-  reason. A test that never failed proves nothing.
+- **Prove the regression test bites** (builder only): in a scratch checkout of the base
+  (`git worktree add <tmp> <base>`), copy in just the new test, run it and record that it failed for
+  the right reason; then remove the scratch worktree. Never revert source in the PR's own worktree.
+  A test that never failed proves nothing.
 - Mocks only at system boundaries. Expected values come from an independent source, never
   recomputed by the code under test.
-- Bug fixes and behaviour changes always get a regression test. If no meaningful test is possible,
-  skip L1 and say why; the other mapped layers still apply.
+- Bug fixes and behaviour changes always get a new regression test. If no meaningful new test is
+  possible, say why — the map's L1 commands still run; that requirement never drops.
 - A skipped, filtered-out or uncollected test is not a pass; neither is an empty selection.
 
 ## 3. Builder proof
@@ -56,23 +57,29 @@ it, and what it can and can't run (sandboxes often can't launch GUI apps).
 
 ## 5. Verdict
 
-- **VERIFIED** — every required layer re-ran green.
+- **VERIFIED** — every required layer is green, each either re-run by the verifier (`verified`) or,
+  only where the verifier's environment can't run it (a sandbox that can't launch the app), run by the
+  builder with logged evidence (`builder-only`). The verdict line names builder-only layers.
 - **NOT VERIFIED** — a check failed on the change; back to the builder with the failing command and
   output.
-- **INCONCLUSIVE** — a layer could not be run or proven (missing runtime, credentials, platform, or
-  a sandbox that can't launch the app). Name exactly what is missing. Don't loop on it: `vmerge`
-  opens the PR and holds it with the gap named. If the builder ran that layer outside the sandbox,
-  record it as builder-only.
+- **INCONCLUSIVE** — a required layer was run by nobody, or couldn't be proven (missing runtime,
+  credentials, platform). Name exactly what is missing. Don't loop on it: `vmerge` opens the PR and
+  holds it with the gap named.
+- **Light path** (`trivial`, see `../vcore/SKILL.md`): the builder's own L0 run and self-review;
+  record `"path":"light"`, `"verifier":"self"`, `"sameFamily":true`.
 
 Record it, keyed to the patch:
 
 ```bash
-base=$(git merge-base origin/<base> HEAD)
-git diff "$base" HEAD | git patch-id --stable
+base=$(git merge-base origin/<base> HEAD); git diff "$base" HEAD | git patch-id --stable   # bash
+$base = git merge-base origin/<base> HEAD; git diff $base HEAD | git patch-id --stable    # PowerShell
 ```
 
+The first field of the output is the patch-id; an empty output means the commands failed.
+
 Write `verdicts/<branch-key>.json`:
-`{"verdict":"VERIFIED","patchId":"…","head":"<sha>","base":"<sha>","layers":{"L0":"verified","L1":"verified","L2":"builder-only"},"verifier":"<harness>/<model>","sameFamily":false,"evidence":"<path>","ts":"…"}`.
+`{"verdict":"VERIFIED","path":"full","patchId":"…","head":"<sha>","base":"<sha>","layers":{"L0":"verified","L1":"verified","L2":"builder-only"},"verifier":"<harness>/<model>","sameFamily":false,"evidence":"<path>","ts":"…"}`
+(here L2 couldn't run in the verifier's sandbox and the builder's logged run stands in).
 
 **Staleness:** before merge, recompute the patch-id. Same → the verdict stands (a clean rebase keeps
 it). Different → the slice's code changed; re-verify. If the base moved and changed files this

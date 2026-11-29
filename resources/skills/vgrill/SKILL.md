@@ -5,6 +5,8 @@ description: Use when a plan, feature, design or goal has open decisions, or the
 
 # vgrill — settle the decisions
 
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vgrill.md` and `overrides/vgrill.md`).
+
 Goal: shared understanding with no open decisions, written as a numbered list.
 
 ## Facts vs decisions

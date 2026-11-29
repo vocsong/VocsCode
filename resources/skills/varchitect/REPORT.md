@@ -1,7 +1,8 @@
 # Report format
 
-One self-contained HTML file in the OS temp dir. Tailwind and Mermaid come from CDNs; nothing
-lands in the repo. Diagrams carry the weight; prose is sparse and uses the vocabulary terms.
+One HTML file in the OS temp dir; nothing lands in the repo. It loads Tailwind and Mermaid from
+CDNs, so it needs a network connection to render (offline it shows unstyled text). Keep Mermaid's
+default strict security level. Diagrams carry the weight; prose is sparse and uses the vocabulary terms.
 
 ## Scaffold
 

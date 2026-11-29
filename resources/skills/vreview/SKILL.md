@@ -5,7 +5,8 @@ description: Use after verification, or when asked to review a diff, branch or P
 
 # vreview — judge the diff
 
-Verification proved it works; review judges whether it should land as written.
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vreview.md`). Verification proved
+it works; review judges whether it should land as written.
 
 ## 0. Precheck
 
@@ -40,7 +41,7 @@ Review only; do not edit files. Worktree: <path>. Diff: git diff <base>...HEAD.
 Report findings as: severity (blocker/major/minor) · file:line · what is wrong · evidence.
 Evidence is required: a command you ran that fails, a quoted rule or spec line it breaks, or a
 precise step-by-step code path showing the failure. If you can't run a repro in read-only mode,
-give the exact repro steps; the verifier will run them.
+give the exact repro steps.
 A problem the base branch already has doesn't count unless this diff copies it or newly reaches it.
 Findings without evidence, and style preferences with no rule behind them, are dropped.
 ```
@@ -72,7 +73,10 @@ impact analysis helps here when the repo has one. Report the rung reached.
 
 - Pass when no blocker or major finding survives → `../vmerge/SKILL.md`.
 - Otherwise the builder fixes; re-verify (the patch changed); re-review only the axis that flagged.
-- **From round 2 on, only blockers and majors with a reproduction or a precise failing code path
-  block.** Minors and speculative edge cases go into the PR's Notes for later.
+- Repro steps a reviewer couldn't run: the lead runs them before accepting the finding; a repro
+  that doesn't reproduce drops the finding.
+- **From round 2 on, only evidenced blockers and majors block** — a reproduction, a precise failing
+  code path, or a quoted rule or spec line the diff breaks. Minors and speculative edge cases go into
+  the PR's Notes for later.
 - **After 3 rounds on the same slice, stop and escalate** to the user: the remaining findings, the
   fixes made so far, and your recommendation (merge with notes, or another round).
