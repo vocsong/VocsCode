@@ -43,7 +43,7 @@ const session = (id: string, patch: Partial<SessionMeta> = {}): SessionMeta => (
 beforeEach(() => {
   invokeMock.mockReset();
   invokeMock.mockResolvedValue({});
-  useStore.setState({ settings, sessions: [], activeId: null, view: 'chat', paletteOpen: false, quickSessionOpen: false });
+  useStore.setState({ settings, sessions: [], activeId: null, view: 'chat', paletteOpen: false });
 });
 
 afterEach(async () => {
@@ -96,7 +96,7 @@ describe('sidebar navigation', () => {
     await act(async () => {
       fireEvent.click(button);
     });
-    expect(useStore.getState()).toMatchObject({ newSessionOpen: true, newSessionRoot: 'G:/proj/a', quickSessionOpen: false });
+    expect(useStore.getState()).toMatchObject({ newSessionOpen: true, newSessionRoot: 'G:/proj/a' });
     expect(invokeMock).not.toHaveBeenCalledWith('app:pickFolder', expect.anything());
   });
 
@@ -108,7 +108,7 @@ describe('sidebar navigation', () => {
       fireEvent.click(container.querySelector('.sidebar-new') as HTMLElement);
     });
     expect(invokeMock).toHaveBeenCalledWith('app:pickFolder', expect.anything());
-    expect(useStore.getState()).toMatchObject({ newSessionOpen: true, newSessionRoot: 'G:/proj/b', quickSessionOpen: false });
+    expect(useStore.getState()).toMatchObject({ newSessionOpen: true, newSessionRoot: 'G:/proj/b' });
   });
 
   it('keeps the views at the top, the Archived toggle beside the list layout switch and Settings at the foot', () => {

@@ -53,7 +53,8 @@ const session = (id: string, projectRoot: string): SessionMeta => ({
   usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }
 });
 
-const pressNewSessionHere = () => fireEvent.keyDown(window, { key: 'N', code: 'KeyN', ctrlKey: true, shiftKey: true });
+const pressNewSession = (modifiers: KeyboardEventInit = {}) =>
+  fireEvent(window, new window.KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, cancelable: true, ...modifiers }));
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -82,7 +83,6 @@ beforeEach(() => {
     panelOpen: false,
     newSessionOpen: false,
     newSessionRoot: null,
-    quickSessionOpen: false,
     paletteOpen: false
   } as never);
 });
@@ -92,23 +92,36 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Ctrl+Shift+N', () => {
+describe('New Session shortcuts', () => {
+  it.each([false, true])('picks a folder, then opens the standard dialog (Alt=%s)', async (altKey) => {
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'app:pickFolder') return { path: 'G:/proj/b' };
+      if (channel === 'harness:models') return { models: [] };
+      return {};
+    });
+    useStore.setState({ sessions: [session('s1', 'G:/proj/a')], activeId: 's1' });
+    render(<App />);
+
+    pressNewSession({ altKey });
+
+    await waitFor(() => expect(document.querySelector('.ns-root')?.textContent).toBe('G:/proj/b'));
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'app:pickFolder')).toHaveLength(1);
+    expect(invoke.mock.calls.some(([channel]) => channel === 'sessions:create')).toBe(false);
+  });
   it('opens the new-session dialog on the active session\u2019s folder without the folder picker', async () => {
     useStore.setState({ sessions: [session('s1', 'G:/proj/a')], activeId: 's1' });
     render(<App />);
 
-    pressNewSessionHere();
+    pressNewSession({ shiftKey: true });
 
     await waitFor(() => expect(document.querySelector('.ns-root')?.textContent).toBe('G:/proj/a'));
     expect(invoke).not.toHaveBeenCalledWith('app:pickFolder', expect.anything());
-    // The quick picker is Ctrl+N; Ctrl+Shift+N must not fall through to it.
-    expect(useStore.getState().quickSessionOpen).toBe(false);
   });
 
   it('falls back to the folder picker when there is no session to take a folder from', async () => {
     render(<App />);
 
-    pressNewSessionHere();
+    pressNewSession({ shiftKey: true });
 
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('app:pickFolder', expect.anything()));
     expect(document.querySelector('.ns-root')).toBeNull();
