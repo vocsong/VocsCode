@@ -131,7 +131,14 @@ export async function commitAnalyticsManifest(store: RelayStore, input: { accoun
       delete parts[ref];
     }
     // Sizes come from what the relay stored, not from what the manifest claims.
-    const manifest = { ...input.manifest, parts: input.manifest.parts.map((p) => ({ ...p, bytes: parts[refOf(p.id, p.hash)].bytes })) };
+    const manifest = {
+      ...input.manifest,
+      parts: input.manifest.parts.map((p) => {
+        const stored = parts[refOf(p.id, p.hash)];
+        if (!stored) throw new AnalyticsError('missing-part', [p.id]);
+        return { ...p, bytes: stored.bytes };
+      })
+    };
     await tx.put(catalogueKey(input.accountId, input.hostId), parts);
     await tx.put<ManifestRecord>(manifestKey(input.accountId, input.hostId), { manifest, receivedAt: now });
   });

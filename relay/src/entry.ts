@@ -18,7 +18,7 @@ export class ControlDiscovery extends WorkerEntrypoint<Env> {
       if (request.method !== 'POST' || url.pathname !== '/vocs-code' || url.search || request.headers.has('upgrade')) {
         return controlJson({ error: 'invalid_request' }, 400);
       }
-      const type = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+      const type = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
       const encoding = request.headers.get('content-encoding')?.trim().toLowerCase();
       if (type !== 'application/json' || (encoding !== undefined && encoding !== 'identity')) {
         return controlJson({ error: 'unsupported_media_type' }, 415);
