@@ -31,7 +31,7 @@ and carries the full weight.
 | Tier | When | Local, before the commit | CI |
 | --- | --- | --- | --- |
 | Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr`, `test:relay-do`, build (Ubuntu) |
-| Release | PRs into `master`, pushes to `master`, manual dispatch | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
+| Release | PRs into `master`, pushes to `master`, manual dispatch; also every push to `develop`, where nothing waits on it | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
 | Live | by hand, as the sections below require | provider-credit and logged-in-runtime suites | never |
 
 ### Before opening a develop PR
@@ -218,7 +218,12 @@ skipped tests still fail the check. This worker override does not apply to the f
 Electron runs. Full offline Vitest, no-provider Electron E2E, Windows ownership/recovery and
 packaged-app smoke run on pull requests to `master`, pushes to `master`, and manual runs.
 This release gate preserves broad coverage while keeping routine develop PRs
-shorter. CI prints slow files/cases and uploads sanitized timing reports; raw Vitest JSON stays in
+shorter. The same release tier also runs on every push to `develop` (after each merge), as a
+signal rather than a gate: no PR waits on it. A develop push lets its in-flight run finish instead
+of cancelling it, and a newer push only replaces the queued one. `develop-release-signal.yml` reads
+each finished develop run: a red one opens, or comments on, the single open issue titled
+`develop release-tier failing` with the run link, failing jobs and commit; the next green run closes
+it. Fix what it reports on `develop` with a normal PR before the next ship. CI prints slow files/cases and uploads sanitized timing reports; raw Vitest JSON stays in
 runner temp because failure messages could contain sensitive data. The Windows E2E job sets
 `VOCS_CODE_E2E_WEB_PREBUILT=1` only after `npm run build`, so `e2e.web-dashboard` consumes the
 validated prebuilt web bundle instead of building it again. Standalone runs still build it.
@@ -311,7 +316,7 @@ npm run dist:dir && HARNESS_E2E=1 HARNESS_E2E_EXE="$PWD/dist/win-unpacked/Vocs C
 ```
 
 The Windows `packaged-smoke` CI job runs after the full offline and no-provider E2E gates on PRs
-to `master`, pushes to `master`, and manual CI dispatches — not routine develop PRs. It builds an
+to `master`, pushes to `master` or `develop`, and manual CI dispatches — not routine develop PRs. It builds an
 unpublished unpacked app and runs `e2e.packaged` through the no-skip guard. The suite uses a fresh
 user-data directory, disables the live updater, and checks the packaged identity, renderer paint,
 preload/core IPC (`app:info`, `sessions:list`), and a clean process exit, with bounded timeouts.
