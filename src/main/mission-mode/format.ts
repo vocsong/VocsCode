@@ -94,10 +94,11 @@ export function createMissionRecord(
   projectRoot: string,
   git: boolean,
   plan: LeadPlan,
-  overrides: { uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string }
+  overrides: { uncommittedAtStart?: boolean; baseBranch?: string | null; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string }
 ): MissionRecord {
   const now = Date.now();
-  const baseBranch = overrides.baseBranch ?? plan.baseBranch;
+  // null is an explicitly pinned detached checkout, not a request to infer a branch.
+  const baseBranch = overrides.baseBranch === undefined ? plan.baseBranch : overrides.baseBranch;
   const issuePr = overrides.preset?.id === 'issue_pr';
   return {
     ...(issuePr ? { preset: overrides.preset, stage: 'working' as const } : {}),

@@ -82,6 +82,7 @@ import { renderReport, type ReportChecks } from './report';
 import type { AssignmentCreated, AssignmentCreateRequest, CheckRunSummary } from '../../shared/assignments';
 import { checksMessage, describeResults, runPolicyChecks } from '../assignments/checks';
 import { POLICY_PATH, readCheckPolicy, type PolicyRead } from '../assignments/policy';
+import { createAssignmentIssue, UnconfirmedIssueError } from '../assignments/github-issue';
 import { cleanBuilderWorktree, cleanLeadWorktree, orphanMissionWorktrees } from './sweep';
 
 export type { BuilderRecord, InboxEntry, MissionRecord };
@@ -164,6 +165,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   /** `assignments:create` idempotency: requests still starting, and what each key created this run. */
   private readonly creating = new Map<string, Promise<AssignmentCreated>>();
   private readonly createdByKey = new Map<string, AssignmentCreated>();
+  /** A remote issue can outlive a failed local Lead setup. Reuse the URL on a form retry. */
+  private readonly pendingIssueByKey = new Map<string, { payload: string; url: string } | UnconfirmedIssueError>();
   private readonly unsubscribe: () => void;
   private disposed = false;
 
@@ -223,7 +226,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   /** `mission:start`: the session becomes the Lead (empty) or hands its conversation to a new Lead. */
   async start(
     req: { sessionId: string; input: UserInput },
-    opts: { uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string } = {}
+    opts: { uncommittedAtStart?: boolean; baseBranch?: string | null; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string } = {}
   ): Promise<{ leadId: string }> {
     const { sessions } = this.deps;
     const source = sessions.get(req.sessionId);
@@ -253,7 +256,10 @@ export class MissionService implements MissionHooks, MissionToolHandler {
    * without its prompt, so no runtime starts before it is a Lead; the normal path makes its
    * `mission/<slug>` worktree, which the Lead then owns. The prompt goes out once it leads.
    */
-  async createLead(req: CreateSessionRequest, extra: { preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string } = {}): Promise<SessionMeta> {
+  async createLead(req: CreateSessionRequest, extra: { preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string; pinnedBase?: { sha: string; branch?: string } } = {}): Promise<SessionMeta> {
+    const { pinnedBase, ...mission } = extra;
+    const startPoint = pinnedBase?.sha ?? req.worktreeBase;
+    const baseBranch = pinnedBase ? pinnedBase.branch ?? null : req.worktreeBase;
     const prompt = req.initialPrompt?.trim() ?? '';
     if (!prompt) throw new Error('Mission mode needs a task: write what the mission should do.');
     if (!HARNESS_BY_ID[req.config?.harness]) throw new Error('Unknown harness');
@@ -266,12 +272,12 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       config: { ...req.config, permissionMode: 'plan', fastMode: false, useWorktree: !!root, ...(root ? { branchPrefix: MISSION_BRANCH_PREFIX } : {}) },
       ...(req.title?.trim() ? { title: req.title } : {}),
       ...(root ? { worktreeName: req.worktreeName?.trim() || branchNameFromText(prompt) || undefined } : {}),
-      ...(root && req.worktreeBase ? { worktreeBase: req.worktreeBase } : {})
+      ...(root && startPoint ? { worktreeBase: startPoint } : {})
     });
     try {
       await this.start(
         { sessionId: meta.id, input: { text: prompt, ...(req.initialImages?.length ? { images: req.initialImages } : {}), ...(req.initialFiles?.length ? { files: req.initialFiles } : {}) } },
-        { uncommittedAtStart: status?.ok ? !status.clean : false, ...(req.worktreeBase ? { baseBranch: req.worktreeBase } : {}), ...extra }
+        { uncommittedAtStart: status?.ok ? !status.clean : false, ...(baseBranch !== undefined ? { baseBranch } : {}), ...mission }
       );
     } catch (e) {
       await this.deps.sessions.delete(meta.id, !!meta.worktreeBranch).catch(() => undefined);
@@ -317,6 +323,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
         await this.requireHandoffLink(record);
       }
       this.createdByKey.set(key, created);
+      this.pendingIssueByKey.delete(key);
       return created;
     });
     this.creating.set(key, run);
@@ -348,26 +355,50 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const variant = req.variant ?? 'feature';
     const root = await gitRoot(req.config.projectRoot);
     if (!root) throw new Error('An Issue→PR Assignment needs a git repository.');
+    let pinnedBase: { sha: string; branch?: string } | undefined;
     if (variant !== 'investigate') {
-      // The mission starts from this commit, so this is the policy it will be held to.
+      // Keep the worktree on this commit even if HEAD moves while GitHub is creating an issue.
       const head = await currentHead(root);
       if (!head.ok) throw new Error(head.error);
-      const policy = await readCheckPolicy(root, (head as Extract<typeof head, { ok: true }>).sha);
-      if (policy.kind === 'none') throw new Error(`An Issue→PR Assignment needs the repository's check policy (${POLICY_PATH}) with at least one required check.`);
+      pinnedBase = head;
+      const policy = await readCheckPolicy(root, head.sha);
+      if (policy.kind === 'none') throw new Error(`This assignment needs the repository's check policy (${POLICY_PATH}) committed with at least one required check. A GitHub issue is not required.`);
       if (policy.kind === 'invalid') throw new Error(`The repository's check policy cannot be used: ${policy.error}`);
       if (!policy.policy.checks.some((c) => c.required)) throw new Error(`The repository's check policy (${POLICY_PATH}) has no required check.`);
       if (!this.deps.evidenceDir) throw new Error('This app cannot run repository checks.');
     }
     const criteria = (req.criteria ?? []).map((c) => c.trim()).filter(Boolean);
+    let issueUrl = req.issueUrl;
+    if (!sourceSessionId && !issueUrl && req.createIssue && variant !== 'investigate') {
+      if (!missionSupport(req.config.harness).lead) throw new Error('Select a harness that can lead an assignment.');
+      const title = (req.title?.trim() || brief.split('\n', 1)[0]?.trim() || brief).slice(0, 120);
+      const payload = JSON.stringify([root, title, brief, criteria]);
+      const pending = this.pendingIssueByKey.get(assignmentKey);
+      if (pending instanceof UnconfirmedIssueError) throw pending;
+      if (pending && pending.payload !== payload) throw new Error(`This form already created ${pending.url} for the original request. Paste that URL to link it explicitly or turn off issue creation.`);
+      try {
+        issueUrl = pending?.url ?? await createAssignmentIssue(root, title, brief, criteria);
+        this.pendingIssueByKey.set(assignmentKey, { payload, url: issueUrl });
+      } catch (e) {
+        if (e instanceof UnconfirmedIssueError) this.pendingIssueByKey.set(assignmentKey, e);
+        throw e;
+      }
+    }
     const preset: MissionPreset = { id: 'issue_pr', version: ISSUE_PR_VERSION, variant };
-    const prompt = [brief, ...(req.issueUrl ? ['', `Issue: ${req.issueUrl}`] : []), ...(criteria.length ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)] : [])].join('\n');
-    const meta = await this.createLead(
-      { config: req.config, initialPrompt: prompt, ...(req.title?.trim() ? { title: req.title } : {}) },
-      { preset, brief: { text: brief, ...(criteria.length ? { criteria } : {}), ...(req.issueUrl ? { issueUrl: req.issueUrl } : {}) }, assignmentKey, ...(sourceSessionId ? { sourceSessionId } : {}) }
-    );
-    const missionId = meta.mission?.missionId;
-    if (!missionId) throw new Error('The mission did not start.');
-    return { leadId: meta.id, missionId };
+    const prompt = [brief, ...(issueUrl ? ['', `Issue: ${issueUrl}`] : []), ...(criteria.length ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)] : [])].join('\n');
+    try {
+      const meta = await this.createLead(
+        { config: req.config, initialPrompt: prompt, ...(req.title?.trim() ? { title: req.title } : {}) },
+        { preset, brief: { text: brief, ...(criteria.length ? { criteria } : {}), ...(issueUrl ? { issueUrl } : {}) }, assignmentKey, pinnedBase, ...(sourceSessionId ? { sourceSessionId } : {}) }
+      );
+      const missionId = meta.mission?.missionId;
+      if (!missionId) throw new Error('The mission did not start.');
+      return { leadId: meta.id, missionId };
+    } catch (e) {
+      const createdIssue = this.pendingIssueByKey.get(assignmentKey);
+      if (createdIssue && !(createdIssue instanceof UnconfirmedIssueError)) throw new Error(`Created ${createdIssue.url}, but the assignment did not start. Retrying the same request in this form reuses the issue. ${errorMessage(e)}`, { cause: e });
+      throw e;
+    }
   }
 
   /** `mission:get`: the mission a Lead or Builder session belongs to. */
