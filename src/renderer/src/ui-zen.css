@@ -710,7 +710,8 @@
 :root[data-ui='zen'] .composer-box:hover .composer-actions,
 :root[data-ui='zen'] .composer-actions:focus-within,
 :root[data-ui='zen'] .composer-actions:has(.open),
-:root[data-ui='zen'] .composer-actions:has(.is-recording) {
+:root[data-ui='zen'] .composer-actions:has(.is-recording),
+:root[data-ui='zen'] .composer-actions:has(.dictation.transcribing) {
   --zen-reveal: 1;
 }
 /* .run-controls is display: contents (it has no box to fade), so its children fade instead. */

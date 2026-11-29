@@ -46,6 +46,8 @@
 .settings-group { scroll-margin-top: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); margin: 0 0 20px; overflow-wrap: anywhere; min-width: 0; }
 .settings-group:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
 .settings-group-heading { display: flex; align-items: flex-start; gap: 12px; padding: 20px 22px 16px; border-bottom: 1px solid var(--border); }
+.settings-group-heading-copy { flex: 1; min-width: 0; }
+.settings-group-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .settings-group-heading h3 { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.6; letter-spacing: -0.2px; }
 .settings-group-heading p { margin: 3px 0 0; color: var(--fg-muted); font-size: 12px; line-height: 1.65; }
 .settings-group-icon { flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--accent); background: var(--accent-soft); width: 34px; height: 34px; border-radius: 9px; }
@@ -286,4 +288,29 @@
 .ui-mini-column { flex: 0 0 54%; margin: 0 auto; padding-top: 14px; }
 .ui-mini-column b { height: 4px; margin-bottom: 7px; }
 .ui-mini-pill { position: absolute; left: 50%; bottom: 9px; width: 50%; height: 13px; transform: translateX(-50%); border-radius: 999px; background: var(--bg-elev); box-shadow: 0 0 0 1px var(--border), 0 4px 12px -4px rgb(0 0 0 / 0.4); }
+
+/* Voice engine picker (Settings -> Voice): unmistakable Cloud vs Local mode cards. */
+.voice-engine-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 2px; }
+.voice-engine-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 14px 15px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg); color: var(--fg); font: inherit; text-align: left; cursor: pointer; transition: border-color 0.12s, background-color 0.12s, box-shadow 0.12s; }
+.voice-engine-card:hover { border-color: var(--border-strong); background: var(--bg-elev); }
+.voice-engine-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.voice-engine-card.active[data-engine='cloud'] { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 7%, var(--bg-elev)); box-shadow: 0 0 0 3px var(--blue-soft); }
+.voice-engine-card.active[data-engine='local'] { border-color: var(--green); background: color-mix(in srgb, var(--green) 7%, var(--bg-elev)); box-shadow: 0 0 0 3px var(--green-soft); }
+.voice-engine-head { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.voice-engine-head strong { font-size: 13.5px; font-weight: 650; line-height: 1.2; }
+.voice-engine-head .badge { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; }
+.voice-engine-icon { flex-shrink: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--bg-sunken); color: var(--fg-muted); }
+.voice-engine-card.active[data-engine='cloud'] .voice-engine-icon { color: var(--blue); background: var(--blue-soft); }
+.voice-engine-card.active[data-engine='local'] .voice-engine-icon { color: var(--green); background: var(--green-soft); }
+.voice-engine-desc { font-size: 12px; line-height: 1.5; color: var(--fg-muted); }
+.voice-engine-meta { margin-top: auto; padding-top: 2px; font-size: 11px; color: var(--fg-faint); overflow-wrap: anywhere; }
+.voice-engine-card.active[data-engine='cloud'] .voice-engine-meta { color: var(--blue); font-weight: 550; }
+.voice-engine-card.active[data-engine='local'] .voice-engine-meta { color: var(--green); font-weight: 550; }
+.settings-group.voice-mode-cloud { border-color: color-mix(in srgb, var(--blue) 36%, var(--border)); }
+.settings-group.voice-mode-cloud .settings-group-icon { color: var(--blue); background: var(--blue-soft); }
+.settings-group.voice-mode-local { border-color: color-mix(in srgb, var(--green) 36%, var(--border)); }
+.settings-group.voice-mode-local .settings-group-icon { color: var(--green); background: var(--green-soft); }
+@container settings (max-width: 560px) {
+  .voice-engine-picker { grid-template-columns: 1fr; }
+}
 }
