@@ -2,20 +2,25 @@
 import React, { useId } from 'react';
 import { Icon } from './ui';
 
-export function SettingsGroup({ id, title, description, icon, children }: {
+export function SettingsGroup({ id, title, description, icon, badge, className, children }: {
   id?: string;
   title: string;
   description?: React.ReactNode;
   icon?: string;
+  badge?: React.ReactNode;
+  className?: string;
   children: React.ReactNode;
 }) {
   const titleId = useId();
   return (
-    <section id={id} className="settings-group" aria-labelledby={titleId}>
+    <section id={id} className={`settings-group${className ? ` ${className}` : ''}`} aria-labelledby={titleId}>
       <div className="settings-group-heading">
         {icon && <span className="settings-group-icon"><Icon name={icon} size={18} /></span>}
-        <div>
-          <h3 id={titleId}>{title}</h3>
+        <div className="settings-group-heading-copy">
+          <div className="settings-group-title-row">
+            <h3 id={titleId}>{title}</h3>
+            {badge}
+          </div>
           {description && <p>{description}</p>}
         </div>
       </div>
