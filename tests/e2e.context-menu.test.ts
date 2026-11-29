@@ -107,7 +107,7 @@ describe.runIf(enabled)('electron e2e: right-click menus', () => {
     await dialog.getByRole('button', { name: 'Remove folder' }).click();
 
     // The folder, its session and its settings go; the other folder stays untouched.
-    await expect.poll(async () => await headers.count(), { timeout: 20_000 }).toBe(1);
+    await expect.poll(() => headers.count(), { timeout: 20_000 }).toBe(1);
     expect(await win.locator('.project-header').innerText()).toContain(path.basename(keeper));
     expect(await win.locator('.session-row').count()).toBe(0);
     await win.screenshot({ path: path.join(shots, 'context-menu-03-removed.png') });

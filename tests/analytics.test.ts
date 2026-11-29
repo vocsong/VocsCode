@@ -1,8 +1,7 @@
 /** Unit tests for the analytics usage store: deltas, day buckets, backfill and summary rollups. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { addDay, AnalyticsStore, apportion, dayKey, emptyDay, summarize, tokensPerSecond, toolCallFromItem, turnSpeed, usageDelta } from '../src/main/analytics';
 import { dimensionSeries, emptyDimensions, rollupDays } from '../src/shared/usage-rollup';
@@ -650,7 +649,7 @@ describe('per-dimension day slices', () => {
     expect(by?.harnessModelTool['pi|openrouter/glm']?.bash).toEqual({ calls: 1, errors: 0, declined: 0, durationMs: 10 });
     expect(by?.harnessModelTool['claude|anthropic/sonnet']?.edit).toEqual({ calls: 1, errors: 1, declined: 0, durationMs: 5 });
     // The all-time per-model tool map survives the reload, keyed like the model slices.
-    expect(s.modelTools.map((x) => [x.key, x.name, x.calls]).sort()).toEqual([
+    expect(s.modelTools.map((x): [string, string, number] => [x.key, x.name, x.calls]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))).toEqual([
       ['anthropic/opus', 'bash', 1],
       ['anthropic/sonnet', 'edit', 1],
       ['openrouter/glm', 'bash', 1]

@@ -1,16 +1,631 @@
 {
   "$comment": "Escape-hatch ceilings for production TypeScript, checked by scripts/static-budget.mjs and tests/static-budget.test.ts. Lower them with `node scripts/static-budget.mjs --update`; raising one is a reviewed hand edit with a reason in the PR.",
-  "scope": ["src", "relay/src"],
-  "loggerFiles": ["src/main/log.ts", "src/main/index.ts"],
+  "scope": [
+    "src",
+    "relay/src"
+  ],
+  "loggerFiles": [
+    "src/main/log.ts",
+    "src/main/index.ts"
+  ],
   "ceilings": {
-    "asUnknownAs": 45,
-    "nonNull": 325,
-    "swallowedCatch": 192,
-    "commentOnlyCatch": 98,
+    "asUnknownAs": 44,
+    "nonNull": 259,
+    "swallowedCatch": 165,
+    "commentOnlyCatch": 93,
     "emptyCatch": 0,
     "any": 0,
     "tsIgnore": 0,
     "tsExpectError": 0,
-    "consoleLog": 0
+    "tsNocheck": 0,
+    "consoleLog": 0,
+    "consoleOther": 0,
+    "deadDisable": 0
+  },
+  "fileCeilings": {
+    "relay/src/account.ts": {
+      "nonNull": 2
+    },
+    "relay/src/control-auth.ts": {
+      "swallowedCatch": 3
+    },
+    "relay/src/devices.ts": {
+      "commentOnlyCatch": 1
+    },
+    "relay/src/edge.ts": {
+      "swallowedCatch": 3
+    },
+    "relay/src/hub.ts": {
+      "commentOnlyCatch": 1
+    },
+    "relay/src/pairing.ts": {
+      "nonNull": 4
+    },
+    "relay/src/routes.ts": {
+      "commentOnlyCatch": 2
+    },
+    "relay/src/web-client.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 5,
+      "commentOnlyCatch": 1
+    },
+    "relay/src/worker.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 1
+    },
+    "src/main/agent-files.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/agents/index.ts": {
+      "asUnknownAs": 1,
+      "nonNull": 3,
+      "swallowedCatch": 3
+    },
+    "src/main/agents/pi-runtime.ts": {
+      "asUnknownAs": 1,
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 3
+    },
+    "src/main/analytics-migrations.ts": {
+      "nonNull": 2
+    },
+    "src/main/analytics.ts": {
+      "swallowedCatch": 2
+    },
+    "src/main/chat-import.ts": {
+      "nonNull": 4
+    },
+    "src/main/control/journal.ts": {
+      "nonNull": 1
+    },
+    "src/main/control/local.ts": {
+      "commentOnlyCatch": 2
+    },
+    "src/main/control/service.ts": {
+      "nonNull": 6,
+      "commentOnlyCatch": 5
+    },
+    "src/main/control/windows-pipe.ts": {
+      "nonNull": 2
+    },
+    "src/main/dictation/cloud.ts": {
+      "swallowedCatch": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/dictation/local.ts": {
+      "asUnknownAs": 1,
+      "swallowedCatch": 6,
+      "commentOnlyCatch": 1
+    },
+    "src/main/git/branches.ts": {
+      "nonNull": 2
+    },
+    "src/main/git/github.ts": {
+      "nonNull": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/git/worktrees.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 3,
+      "commentOnlyCatch": 1
+    },
+    "src/main/handlers/git-fs.ts": {
+      "nonNull": 1
+    },
+    "src/main/handlers/sessions.ts": {
+      "nonNull": 1
+    },
+    "src/main/harness-setup.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/harness/acp-launch.ts": {
+      "asUnknownAs": 1
+    },
+    "src/main/harness/acp.ts": {
+      "asUnknownAs": 10,
+      "swallowedCatch": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/harness/antigravity.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/harness/claude-gateway-mcp.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/harness/claude-provider.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/harness/claude-subscription.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/harness/claude.ts": {
+      "asUnknownAs": 8,
+      "nonNull": 2,
+      "swallowedCatch": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/harness/codex-app-server.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 2
+    },
+    "src/main/harness/codex-exec.ts": {
+      "nonNull": 3
+    },
+    "src/main/harness/codex-quota.ts": {
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 1
+    },
+    "src/main/harness/cursor.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 2
+    },
+    "src/main/harness/jsonrpc.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/harness/native/drivers.ts": {
+      "asUnknownAs": 4
+    },
+    "src/main/harness/native/index.ts": {
+      "nonNull": 2,
+      "commentOnlyCatch": 1
+    },
+    "src/main/harness/native/mcp-tools.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/harness/native/tools.ts": {
+      "nonNull": 3,
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 2
+    },
+    "src/main/harness/pi-models.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/harness/pi-usage.ts": {
+      "nonNull": 3
+    },
+    "src/main/harness/pi.ts": {
+      "swallowedCatch": 1,
+      "commentOnlyCatch": 2
+    },
+    "src/main/harness/spawn.ts": {
+      "commentOnlyCatch": 2
+    },
+    "src/main/housekeep-inventory.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/housekeep-worktrees.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 2
+    },
+    "src/main/housekeep.ts": {
+      "nonNull": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/index.ts": {
+      "nonNull": 4,
+      "swallowedCatch": 1
+    },
+    "src/main/intelligence/draft-evidence.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/intelligence/graph-snapshot.ts": {
+      "nonNull": 3
+    },
+    "src/main/intelligence/graphify.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/intelligence/memory-store.ts": {
+      "asUnknownAs": 5,
+      "commentOnlyCatch": 1
+    },
+    "src/main/intelligence/passive-learning.ts": {
+      "nonNull": 1
+    },
+    "src/main/intelligence/promotion.ts": {
+      "nonNull": 1
+    },
+    "src/main/intelligence/recording.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/intelligence/reflection.ts": {
+      "swallowedCatch": 2
+    },
+    "src/main/intelligence/registry.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/intelligence/retrieval.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/intelligence/service.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/intelligence/usage.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 2
+    },
+    "src/main/ipc.ts": {
+      "asUnknownAs": 4
+    },
+    "src/main/knowledge/anchors.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 1
+    },
+    "src/main/knowledge/llm.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/knowledge/service.ts": {
+      "commentOnlyCatch": 3
+    },
+    "src/main/knowledge/store.ts": {
+      "nonNull": 4,
+      "swallowedCatch": 5,
+      "commentOnlyCatch": 2
+    },
+    "src/main/mcp/client.ts": {
+      "swallowedCatch": 6
+    },
+    "src/main/mcp/cua-preview.ts": {
+      "swallowedCatch": 2
+    },
+    "src/main/mcp/oauth.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 2
+    },
+    "src/main/mcp/shared-server.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/model-catalog-cache.ts": {
+      "nonNull": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/models/providers.ts": {
+      "nonNull": 1
+    },
+    "src/main/pi-agents.ts": {
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 1
+    },
+    "src/main/pi/discovery.ts": {
+      "nonNull": 1,
+      "commentOnlyCatch": 4
+    },
+    "src/main/pi/patterns.ts": {
+      "nonNull": 3
+    },
+    "src/main/process-snapshot.ts": {
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 1
+    },
+    "src/main/process-tracker.ts": {
+      "nonNull": 6,
+      "swallowedCatch": 3,
+      "commentOnlyCatch": 2
+    },
+    "src/main/remote/audit.ts": {
+      "swallowedCatch": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/remote/host-control.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/remote/host-pairing.ts": {
+      "nonNull": 1
+    },
+    "src/main/remote/host.ts": {
+      "nonNull": 1
+    },
+    "src/main/remote/project.ts": {
+      "asUnknownAs": 2
+    },
+    "src/main/remote/relay-client.ts": {
+      "nonNull": 2
+    },
+    "src/main/remote/terminal-streams.ts": {
+      "nonNull": 1
+    },
+    "src/main/runtime.ts": {
+      "asUnknownAs": 1,
+      "commentOnlyCatch": 10
+    },
+    "src/main/search.ts": {
+      "nonNull": 1,
+      "commentOnlyCatch": 2
+    },
+    "src/main/session-fork.ts": {
+      "nonNull": 1
+    },
+    "src/main/session-git-state.ts": {
+      "nonNull": 3,
+      "swallowedCatch": 2
+    },
+    "src/main/session-goal.ts": {
+      "nonNull": 2
+    },
+    "src/main/session-manager.ts": {
+      "nonNull": 8,
+      "swallowedCatch": 5
+    },
+    "src/main/session-preamble.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/settings.ts": {
+      "swallowedCatch": 1
+    },
+    "src/main/shared-skills.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 3,
+      "commentOnlyCatch": 1
+    },
+    "src/main/skill-pack-bundle.ts": {
+      "nonNull": 1
+    },
+    "src/main/skill-pack.ts": {
+      "nonNull": 4,
+      "swallowedCatch": 9
+    },
+    "src/main/skills.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/store.ts": {
+      "swallowedCatch": 5
+    },
+    "src/main/subagent-runs.ts": {
+      "swallowedCatch": 3
+    },
+    "src/main/terminal.ts": {
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 3
+    },
+    "src/main/util/async.ts": {
+      "asUnknownAs": 3
+    },
+    "src/main/util/fs.ts": {
+      "swallowedCatch": 2
+    },
+    "src/main/vocs-account.ts": {
+      "nonNull": 4,
+      "swallowedCatch": 7
+    },
+    "src/main/vocs-hub.ts": {
+      "nonNull": 7,
+      "swallowedCatch": 7,
+      "commentOnlyCatch": 1
+    },
+    "src/main/web-server.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/main/window.ts": {
+      "asUnknownAs": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/main/windows-shell-identity.ts": {
+      "commentOnlyCatch": 3
+    },
+    "src/main/workspace-files.ts": {
+      "nonNull": 3,
+      "commentOnlyCatch": 1
+    },
+    "src/renderer/src/activity.ts": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/ActivityTray.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/ChatImport.tsx": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/CommandPalette.tsx": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/Composer.tsx": {
+      "nonNull": 1,
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/FileSourceEditor.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/GitSetup.tsx": {
+      "nonNull": 1,
+      "swallowedCatch": 1,
+      "commentOnlyCatch": 1
+    },
+    "src/renderer/src/components/HarnessSetup.tsx": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/Header.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/LocalControlSettings.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/ModelPicker.tsx": {
+      "nonNull": 3
+    },
+    "src/renderer/src/components/NewSessionDialog.tsx": {
+      "nonNull": 6,
+      "swallowedCatch": 3
+    },
+    "src/renderer/src/components/OnboardingWizard.tsx": {
+      "nonNull": 3,
+      "swallowedCatch": 2
+    },
+    "src/renderer/src/components/OngoingActivityStrip.tsx": {
+      "nonNull": 33
+    },
+    "src/renderer/src/components/PiSettings.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/SessionPanes.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/SettingsView.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/SkillPackControls.tsx": {
+      "swallowedCatch": 3
+    },
+    "src/renderer/src/components/SkillsView.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/TerminalPanel.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/Transcript.tsx": {
+      "nonNull": 5
+    },
+    "src/renderer/src/components/TranscriptFind.tsx": {
+      "asUnknownAs": 1,
+      "nonNull": 1
+    },
+    "src/renderer/src/components/Vesta.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/VocsAccountSettings.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/VoiceSettings.tsx": {
+      "swallowedCatch": 2
+    },
+    "src/renderer/src/components/analytics/ToolsTab.tsx": {
+      "nonNull": 3
+    },
+    "src/renderer/src/components/git/BranchList.tsx": {
+      "nonNull": 4
+    },
+    "src/renderer/src/components/knowledge/MemoryView.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/knowledge/SourcesView.tsx": {
+      "commentOnlyCatch": 1
+    },
+    "src/renderer/src/components/knowledge/UsageView.tsx": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/settings/GeneralSection.tsx": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/settings/HarnessLoginsCard.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/settings/HarnessesSection.tsx": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/settings/ProvidersSection.tsx": {
+      "commentOnlyCatch": 1
+    },
+    "src/renderer/src/components/settings/RemoteSection.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/settings/SessionDefaultsSection.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/settings/TerminalSection.tsx": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/components/sidebar/SessionRow.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/sidebar/useSidebarDnd.ts": {
+      "nonNull": 1
+    },
+    "src/renderer/src/components/transcript/ApprovalCard.tsx": {
+      "nonNull": 2
+    },
+    "src/renderer/src/components/transcript/Groups.tsx": {
+      "nonNull": 3
+    },
+    "src/renderer/src/components/transcript/ToolCards.tsx": {
+      "nonNull": 4
+    },
+    "src/renderer/src/components/transcript/grouping.ts": {
+      "nonNull": 7
+    },
+    "src/renderer/src/desktop-focus.ts": {
+      "swallowedCatch": 3
+    },
+    "src/renderer/src/diag.ts": {
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 2
+    },
+    "src/renderer/src/file-refs.ts": {
+      "nonNull": 2
+    },
+    "src/renderer/src/gitReads.ts": {
+      "nonNull": 1
+    },
+    "src/renderer/src/mermaid-diagrams.ts": {
+      "nonNull": 1
+    },
+    "src/renderer/src/panes.ts": {
+      "nonNull": 6,
+      "commentOnlyCatch": 1
+    },
+    "src/renderer/src/pins.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/renderer/src/sessionActions.ts": {
+      "swallowedCatch": 1
+    },
+    "src/renderer/src/shortcuts.ts": {
+      "nonNull": 8
+    },
+    "src/renderer/src/store/host-slice.ts": {
+      "swallowedCatch": 4,
+      "commentOnlyCatch": 1
+    },
+    "src/renderer/src/store/sessions-slice.ts": {
+      "nonNull": 2
+    },
+    "src/renderer/src/terminal/host.ts": {
+      "nonNull": 1,
+      "swallowedCatch": 2,
+      "commentOnlyCatch": 2
+    },
+    "src/renderer/src/transcript-window.ts": {
+      "nonNull": 1
+    },
+    "src/shared/analytics/command.ts": {
+      "nonNull": 1
+    },
+    "src/shared/analytics/snapshot-codec.ts": {
+      "nonNull": 1
+    },
+    "src/shared/builtin-tools.ts": {
+      "nonNull": 1
+    },
+    "src/shared/crypto.ts": {
+      "asUnknownAs": 1
+    },
+    "src/shared/knowledge.ts": {
+      "commentOnlyCatch": 1
+    },
+    "src/shared/ongoing.ts": {
+      "nonNull": 3
+    },
+    "src/shared/processes.ts": {
+      "nonNull": 8
+    },
+    "src/shared/qr.ts": {
+      "nonNull": 2
+    },
+    "src/shared/shortcuts.ts": {
+      "nonNull": 1
+    },
+    "src/web/dashboard/Dashboard.tsx": {
+      "nonNull": 1
+    },
+    "src/web/main.tsx": {
+      "nonNull": 1
+    },
+    "src/web/owner-api.ts": {
+      "swallowedCatch": 1
+    },
+    "src/web/shell/account.ts": {
+      "nonNull": 1
+    }
   }
 }

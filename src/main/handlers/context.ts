@@ -86,7 +86,7 @@ export interface HandlerDeps {
   /** Which session the desktop window is on, mirrored to paired browsers; absent in tests. */
   desktopFocus?: DesktopFocusTracker;
   /** P4 offline mirror: synced/cleared when the desktop's mirror policy changes. */
-  remoteMirror?: { sync(): void; disable(): void };
+  remoteMirror?: { sync(): void; disable(): Promise<void> | void };
   /** The code.vocs.io dashboard's analytics uploader (src/main/remote/analytics-sync.ts). */
   analyticsSync?: { sharingChanged(): Promise<unknown> };
   /** Base-pi global config (Settings → Pi); a default store is created when absent. */

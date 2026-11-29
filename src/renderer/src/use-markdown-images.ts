@@ -1,5 +1,5 @@
 /** Desktop-only hydration of inert transcript image placeholders; never changes cached HTML. */
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { imageMimeType, type WorkspaceImage } from '../../shared/image-files';
 import { invoke, isWeb } from './api';
 import { workspaceRelativePath } from './file-refs';
@@ -27,21 +27,35 @@ function dataSource(image: WorkspaceImage | null, path: string): string | null {
   return `data:${image.mimeType};base64,${image.data}`;
 }
 
+type ImageScope = {
+  cache: Map<string, Promise<string | null>>;
+  chars: number;
+  active: boolean;
+  generation: number;
+  queue: Promise<void>;
+};
+
+function createScope(): ImageScope {
+  return { cache: new Map(), chars: 0, active: true, generation: 0, queue: Promise.resolve() };
+}
+
 export function useMarkdownImages(html: string, sessionId: string, cwd: string | undefined, onImageExpand: (images: LightboxImage[], index: number) => void) {
   const root = useRef<HTMLDivElement>(null);
-  const scope = useMemo(() => ({ cache: new Map<string, Promise<string | null>>(), chars: 0, active: true, generation: 0, queue: Promise.resolve() }), [sessionId, cwd]);
+  const scopeRef = useRef<ImageScope | null>(null);
   useLayoutEffect(() => {
-    scope.active = true;
+    const scope = createScope();
+    scopeRef.current = scope;
     return () => {
       scope.active = false;
       scope.generation++;
       scope.chars = 0;
       scope.cache.clear();
     };
-  }, [scope]);
+  }, [sessionId, cwd]);
   useLayoutEffect(() => {
     const body = root.current;
-    if (!body || isWeb || !cwd) return;
+    const scope = scopeRef.current;
+    if (!body || isWeb || !cwd || !scope) return;
     let live = true;
     for (const placeholder of body.querySelectorAll<HTMLElement>('[data-local-image]')) {
       const alt = placeholder.getAttribute('data-image-alt') || 'Image';
@@ -107,6 +121,6 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
       });
     }
     return () => { live = false; };
-  }, [html, scope, sessionId, cwd, onImageExpand]);
+  }, [html, sessionId, cwd, onImageExpand]);
   return root;
 }

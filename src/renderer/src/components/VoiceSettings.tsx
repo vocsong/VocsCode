@@ -71,7 +71,7 @@ export function VoiceSection({ settings }: { settings: AppSettings }) {
     return () => {
       live = false;
     };
-  }, [provider?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [provider?.id]);
 
   const model = localModel(d.local.model);
   const modelReady = !!status?.models.includes(d.local.model);

@@ -169,7 +169,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
     if (handled.current === target) return;
     handled.current = target;
     lookup();
-  }, [target]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [target]);
 
   const cancel = () => {
     readSeq.current++;
@@ -237,7 +237,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
         } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
           event.preventDefault();
           event.stopPropagation();
-          void save();
+          save();
         }
       }}
     >

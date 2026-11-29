@@ -36,7 +36,7 @@ export function invokeErrorMessage(error: unknown): string {
 /** Serves the desktop affordances a browser must handle itself.
  *  Returns `undefined` to pass the invoke through to the host, `null` when handled
  *  with no result, or the shimmed result object. Exported for tests. */
-export async function webShim(channel: IpcChannel, request: unknown): Promise<unknown | undefined> {
+export async function webShim(channel: IpcChannel, request: unknown): Promise<unknown> {
   switch (channel) {
     case 'app:openExternal': {
       const url = (request as { url?: string }).url ?? '';

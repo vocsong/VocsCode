@@ -78,7 +78,7 @@ function openRequest(config: Attachment, opts: { method?: string; path?: string;
       res.on('error', reject);
       res.on('end', () => {
         try { resolve({ status: res.statusCode!, headers: res.headers, text, json: JSON.parse(text) }); }
-        catch (e) { reject(e); }
+        catch (e) { reject(e instanceof Error ? e : new Error(String(e))); }
       });
     });
     req.on('error', reject);

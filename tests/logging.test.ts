@@ -5,8 +5,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { IPty } from '@lydell/node-pty';
 import { createLogger, redactSecrets } from '../src/main/log';

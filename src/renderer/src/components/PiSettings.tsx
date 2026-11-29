@@ -308,7 +308,7 @@ export function PiSection() {
                     if (proxyDraft === null) return;
                     const v = proxyDraft.trim();
                     setProxyDraft(null);
-                    if (v !== (setup.preferences.httpProxy ?? '')) savePref('httpProxy', v || null);
+                    if (v !== (setup.preferences.httpProxy ?? '')) void savePref('httpProxy', v || null);
                   }}
                 />
               </Field>
@@ -522,7 +522,7 @@ export function PiSection() {
                   onBlur={(e) => {
                     const v = e.target.value.trim();
                     if (v === (setup.subagents.fallbackSubagent ?? '')) return;
-                    saveSubagent('fallbackSubagent', v || null);
+                    void saveSubagent('fallbackSubagent', v || null);
                   }}
                 />
               </Field>

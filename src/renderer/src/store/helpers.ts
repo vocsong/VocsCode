@@ -95,5 +95,5 @@ export async function applyLayout(rt: StoreRuntime, set: Setter, get: Getter, la
   const activeId = panes.activePane(layout).sessionId;
   set({ layout, activeId, view: 'chat' });
   pushHistory(rt, set, get, { view: 'chat', sessionId: activeId });
-  await Promise.all(layout.panes.map((p) => (p.sessionId ? get().loadTranscript(p.sessionId) : undefined)));
+  await Promise.all(layout.panes.flatMap((p) => (p.sessionId ? [get().loadTranscript(p.sessionId)] : [])));
 }

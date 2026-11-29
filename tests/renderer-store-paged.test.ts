@@ -166,7 +166,7 @@ describe('resync and reset', () => {
     await useStore.getState().boot();
     // The refused set above is what must never be invoked, so boot's call list is exactly the
     // channels it can serve.
-    expect(invoke.mock.calls.map(([channel]) => channel).sort()).toEqual(['sessions:list', 'settings:get']);
+    expect(invoke.mock.calls.map(([channel]) => channel).sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0))).toEqual(['sessions:list', 'settings:get']);
     expect(useStore.getState().terminals).toEqual([]);
   });
 });

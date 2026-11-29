@@ -403,7 +403,6 @@ export class ExecutionLog {
 
 function stripKind<T extends object>(line: T & { k?: string }): T {
   const { k, ...rest } = line;
-  void k;
   return rest as T;
 }
 

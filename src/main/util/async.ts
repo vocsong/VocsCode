@@ -66,9 +66,9 @@ export function withTimeout<T>(p: Promise<T>, ms: number, label = 'operation'): 
         clearTimeout(t);
         resolve(v);
       },
-      (e) => {
+      (e: unknown) => {
         clearTimeout(t);
-        reject(e);
+        reject(e instanceof Error ? e : new Error(String(e)));
       }
     );
   });

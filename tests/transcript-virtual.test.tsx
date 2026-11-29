@@ -159,14 +159,14 @@ describe('windowed transcript', () => {
     HTMLElement.prototype.scrollIntoView = vi.fn();
     useStore.setState({ transcripts: { s1: messages(20) }, loaded: { s1: true }, searchJump: { sessionId: 's1', itemId: 'a2', n: 1 } });
     const { container } = render(<Transcript session={session} />);
-    act(() => vi.advanceTimersByTime(2000));
+    act(() => { vi.advanceTimersByTime(2000); });
     const newer = { sessionId: 's1', itemId: 'a5', n: 2 };
     act(() => useStore.setState({ searchJump: newer }));
     expect(container.querySelector('[data-item-id="a2"].search-jump-hl')).toBeNull();
-    act(() => vi.advanceTimersByTime(400));
+    act(() => { vi.advanceTimersByTime(400); });
     expect(useStore.getState().searchJump).toBe(newer);
     expect(container.querySelector('[data-item-id="a5"].search-jump-hl')).toBeTruthy();
-    act(() => vi.advanceTimersByTime(2000));
+    act(() => { vi.advanceTimersByTime(2000); });
     expect(useStore.getState().searchJump).toBeNull();
     expect(container.querySelector('.search-jump-hl')).toBeNull();
   });

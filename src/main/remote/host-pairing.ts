@@ -169,7 +169,7 @@ export class HostPairingController {
     };
     // An enrolled desktop pairs as itself. If the relay rejects its credential on the way, the
     // desktop is no longer enrolled and falls back to the enrollment secret.
-    let res = this.deps.enrolled() ? await this.deps.relayFetch('/v1/pair/start', init).catch((e: unknown) => (this.deps.enrolled() ? Promise.reject(e) : null)) : null;
+    let res = this.deps.enrolled() ? await this.deps.relayFetch('/v1/pair/start', init).catch((e: unknown) => (this.deps.enrolled() ? Promise.reject(e instanceof Error ? e : new Error(String(e))) : null)) : null;
     res ??= await relayRequest(`${relayBaseUrl(creds.relayUrl)}/v1/pair/start`, { ...init, headers: { ...init.headers, authorization: `Bearer ${creds.enrollToken ?? ''}` } });
     if (!res.ok) throw new Error(`pair/start failed: ${res.status}`);
     const body = (await res.json()) as { code: string; expiresAt: number };
