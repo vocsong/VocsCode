@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import { isolatedEnv, seedSettings } from './e2e-ui';
-import { DEFAULT_TYPOGRAPHY, TRANSCRIPT_WIDTHS } from '../src/shared/typography';
+import { DEFAULT_TYPOGRAPHY } from '../src/shared/typography';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -86,11 +86,9 @@ describe.runIf(enabled)('text & fonts (e2e)', () => {
     await expect.poll(() => style(sampleCode, 'fontFamily')).toMatch(/^"?Courier New"?, /);
     await expect.poll(() => rootVar(win, '--mono')).toMatch(/^'Courier New'/);
 
-    // Width moves both the prose line length and the conversation column.
-    const wide = TRANSCRIPT_WIDTHS.find((w) => w.id === 'wide')!;
+    // Width moves the one conversation column that prose and the composer share.
     await win.getByRole('group', { name: 'Transcript width' }).getByRole('button', { name: /^Wide/ }).click();
     await win.waitForSelector("html[data-width='wide']", { timeout: 10_000 });
-    expect(await rootVar(win, '--reading')).toBe(`${wide.reading}px`);
 
     if (process.env.VOCS_CODE_E2E_CAPTURE_THEMES === '1') {
       await fs.mkdir(shots, { recursive: true });

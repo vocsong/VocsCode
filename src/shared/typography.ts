@@ -108,13 +108,13 @@ export const LINE_SPACINGS: { id: LineSpacing; name: string; leading: number }[]
 ];
 
 /**
- * Transcript widths. `conversation` caps the column the transcript and composer share; `reading`
- * caps the line length of prose inside it (Zen draws one narrower column of its own).
+ * Transcript widths. `conversation` caps the one column the transcript, its prose and the composer
+ * share, in every interface: prose wraps at the composer's width, never at a narrower measure.
  */
-export const TRANSCRIPT_WIDTHS: { id: TranscriptWidth; name: string; description: string; conversation: number; reading: number; zenReading: number }[] = [
-  { id: 'narrow', name: 'Narrow', description: 'Short lines, focused reading', conversation: 820, reading: 640, zenReading: 600 },
-  { id: 'normal', name: 'Normal', description: 'Balanced for prose and code', conversation: 1120, reading: 780, zenReading: 700 },
-  { id: 'wide', name: 'Wide', description: 'More code and tables per line', conversation: 1480, reading: 980, zenReading: 860 }
+export const TRANSCRIPT_WIDTHS: { id: TranscriptWidth; name: string; description: string; conversation: number }[] = [
+  { id: 'narrow', name: 'Narrow', description: 'Short lines, focused reading', conversation: 820 },
+  { id: 'normal', name: 'Normal', description: 'Balanced for prose and code', conversation: 1120 },
+  { id: 'wide', name: 'Wide', description: 'More code and tables per line', conversation: 1480 }
 ];
 
 export const DEFAULT_TYPOGRAPHY: TypographySettings = {
