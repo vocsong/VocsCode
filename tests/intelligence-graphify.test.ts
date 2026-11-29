@@ -152,7 +152,7 @@ describe('GraphifyProvider health and indexing', () => {
   });
 
   // Optional real upstream CLI contract. The packaged path uses the isolated launcher instead.
-  if (process.env.VOCS_CODE_GRAPHIFY_TEST_EXE) it('builds and queries the pinned CLI cache, then detects a changed revision', async () => {
+  it.runIf(process.env.VOCS_CODE_GRAPHIFY_TEST_EXE)('builds and queries the pinned CLI cache, then detects a changed revision', async () => {
     const scope = project('Graphify pilot & fixture');
     const cacheRoot = path.join(tempDir(), 'profile', 'graphs');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: scope.cwd, encoding: 'utf8' }).trim();
@@ -706,8 +706,8 @@ describe('defaultGraphifyRun', () => {
     expect(status.error).toBeUndefined();
   });
 
-  // A .cmd shim cannot execute on POSIX; collect this case only on a Windows host.
-  if (process.platform === 'win32') it('launches a .cmd shim with the same argument fidelity, and fails closed on what cmd.exe cannot carry', async () => {
+  // A .cmd shim cannot execute on POSIX; this case runs on a Windows host (the Windows offline job).
+  it.runIf(process.platform === 'win32')('launches a .cmd shim with the same argument fidelity, and fails closed on what cmd.exe cannot carry', async () => {
     const echo = script('echo-args.mjs', 'process.stdout.write(JSON.stringify(process.argv.slice(2)));');
     const shimDir = path.join(scripts, 'shim dir');
     fs.mkdirSync(shimDir, { recursive: true });

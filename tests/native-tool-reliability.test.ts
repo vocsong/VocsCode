@@ -151,7 +151,7 @@ describe('native real shell quoting', () => {
     expect(executions).toEqual([{ script, cwd: project, args: [argument, String(exitCode)] }]);
   });
 
-  if (process.platform === 'win32') it.each([0, 7])('preserves cmd shell syntax around a quoted executable and redirected paths (exit %s)', async (exitCode) => {
+  it.runIf(process.platform === 'win32').each([0, 7])('preserves cmd shell syntax around a quoted executable and redirected paths (exit %s)', async (exitCode) => {
     mocks.shell = 'cmd';
     expect(detectShell().name).toBe('cmd.exe');
     const { project, script } = await fixture();

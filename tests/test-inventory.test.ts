@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { WINDOWS_ALSO, scanTestSource, testFiles, windowsOfflineFiles } from '../scripts/test-platform-gates.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 
@@ -23,5 +24,37 @@ describe('E2E suite inventory', () => {
     expect(ci.every((name) => !Object.hasOwn(excluded, name)), 'a no-key suite must not also be classified as opt-in').toBe(true);
     expect(Object.values(excluded).every(Boolean), 'opt-in suites need a reason').toBe(true);
     expect([...ci, ...Object.keys(excluded)].sort()).toEqual(files.sort());
+  });
+});
+
+describe('test registration inventory', () => {
+  const sources = testFiles(root).map((file) => ({ file, scan: scanTestSource(readFileSync(path.join(root, file), 'utf8'), file) }));
+
+  it('finds the test files', () => {
+    expect(sources.length).toBeGreaterThan(300);
+  });
+
+  it('registers no test inside an if, && or ?: at collection time (gate with it.runIf / it.skipIf)', () => {
+    const offenders = sources.flatMap(({ file, scan }) => scan.conditional.map((hit) => `${file}:${hit.line} ${hit.text}`));
+    expect(offenders, 'use it.runIf/it.skipIf so the case is reported as skipped elsewhere, or mark a deliberate exception with `// conditional-registration: <reason>`').toEqual([]);
+  });
+
+  it('writes every platform gate in a form the Windows job and the skip check understand', () => {
+    const unclassified = sources.flatMap(({ file, scan }) => scan.gates.filter((gate) => gate.kind === 'unclassified').map((gate) => `${file}:${gate.line} ${gate.condition}`));
+    expect(unclassified, "gate on process.platform === 'win32' / !== 'win32' (or an isWin alias defined from it)").toEqual([]);
+  });
+
+  it('sends every offline file with a Windows-only case to the Windows offline job', () => {
+    const windows = windowsOfflineFiles(root);
+    expect(windows).toEqual(expect.arrayContaining([
+      'tests/claude-endpoint.test.ts', 'tests/format.test.ts', 'tests/intelligence-graphify.test.ts', 'tests/local-control-windows.test.ts',
+      'tests/mcp-client.test.ts', 'tests/mcp-shared-server.test.ts', 'tests/native-tool-reliability.test.ts', 'tests/new-session-dialog.test.tsx',
+      'tests/pi-startup-compatibility.test.ts', 'tests/process-snapshot.test.ts', 'tests/runtime.test.ts'
+    ]));
+    for (const { file, scan } of sources) {
+      const windowsOnly = scan.gates.some((gate) => gate.kind === 'windows');
+      const optIn = /^tests\/(?:e2e\.|smoke\.)|\.integration\.test\.tsx?$/.test(file);
+      expect(windows.includes(file), file).toBe((windowsOnly && !optIn) || Object.hasOwn(WINDOWS_ALSO, file));
+    }
   });
 });
