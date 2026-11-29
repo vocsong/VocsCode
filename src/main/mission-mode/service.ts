@@ -311,7 +311,11 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const known = this.createdByKey.get(key);
     if (known) return known;
     const run = this.createAssignmentOnce(req, key, handoff?.sourceSessionId).then(async (created) => {
-      if (handoff) await this.requireHandoffLink(this.records.get(created.missionId)!);
+      if (handoff) {
+        const record = this.records.get(created.missionId);
+        if (!record) throw new Error('The Assignment Lead is no longer available.');
+        await this.requireHandoffLink(record);
+      }
       this.createdByKey.set(key, created);
       return created;
     });
@@ -326,7 +330,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   /** Do not acknowledge a chat handoff (or remove its Lead) until the link survives on its own. */
   private async requireHandoffLink(record: MissionRecord): Promise<void> {
     const port = this.deps.assignments;
-    const key = record.assignmentKey!;
+    const key = record.assignmentKey;
+    if (!key) throw new Error('The chat handoff is missing its saved retry key.');
     if (port?.forKey?.(key)?.missionId === record.id) return;
     port?.missionChanged(record, { title: this.leadTitle(record) });
     await port?.idle?.();
