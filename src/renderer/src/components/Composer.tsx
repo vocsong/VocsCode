@@ -22,7 +22,7 @@ import { NO_COMPOSER_HISTORY, useStore } from '../store';
 import * as host from '../terminal/host';
 import { useUiMode } from '../ui-mode';
 import { Dropdown, Icon, MenuItem } from './ui';
-import { DictationControl, type DictationHandle } from './DictationControl';
+import { DictationControl, type DictationHandle, type DictationPhase } from './DictationControl';
 import { SessionControls, SessionMeter } from './SessionControls';
 import { FastModeElectric } from './FastModeElectric';
 import { canUseSharedSkills, sharedSkillSessionBlocker } from './SharedSkillsView';
@@ -84,6 +84,17 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const [histIdx, setHistIdx] = useState(-1);
   const ref = useRef<HTMLTextAreaElement>(null);
   const dictation = useRef<DictationHandle>(null);
+  const [dictationPhase, setDictationPhase] = useState<DictationPhase>('idle');
+  const dictationPhaseRef = useRef<DictationPhase>('idle');
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const onDictationPhaseChange = (next: DictationPhase) => {
+    dictationPhaseRef.current = next;
+    setDictationPhase(next);
+  };
   const fileInput = useRef<HTMLInputElement>(null);
   const toast = useStore((s) => s.toast);
   const providers = useStore((s) => s.settings?.providers) ?? NO_PROVIDERS;
@@ -259,8 +270,29 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   };
 
   const send = async (mode: 'now' | 'steer' | 'queue' = 'now') => {
+    if (ended) return;
+    if (dictationPhaseRef.current === 'starting' || dictationPhaseRef.current === 'transcribing') return;
+    let original = useStore.getState().drafts[session.id] ?? '';
+    if (dictationPhaseRef.current === 'recording' && dictation.current) {
+      const el = ref.current;
+      const beforeDraft = el?.value ?? original;
+      const selStart = el?.selectionStart ?? beforeDraft.length;
+      const selEnd = el?.selectionEnd ?? beforeDraft.length;
+      const said = await dictation.current.finishAndTranscribe();
+      if (!said) return;
+      const latestEl = ref.current;
+      const base = latestEl?.value ?? (useStore.getState().drafts[session.id] ?? '');
+      const start = base === beforeDraft ? selStart : (latestEl?.selectionStart ?? base.length);
+      const end = base === beforeDraft ? selEnd : (latestEl?.selectionEnd ?? base.length);
+      original = insertTranscript(base, start, end, said).text;
+      // If the user switched sessions while transcription was still finishing, keep the combined
+      // transcript in this session's draft instead of silently sending in the background.
+      if (!mounted.current) {
+        useStore.getState().setDraft(session.id, original);
+        return;
+      }
+    }
     const st = useStore.getState();
-    const original = st.drafts[session.id] ?? '';
     const t = original.trim();
     if (!t && !images.length && !files.length) return;
     if (pendingSharedSends.has(session.id)) {
@@ -682,7 +714,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
           <span className="spacer" />
           {(session.queued ?? 0) > 0 && <span className="queued-hint" title="Messages waiting for the current turn">{session.queued}<span className="queued-label"> queued</span></span>}
           <SessionMeter session={session} />
-          {canInvoke('dictation:transcribe') ? <DictationControl ref={dictation} onText={insertDictation} menuItems={secondaryItems} /> : (
+          {canInvoke('dictation:transcribe') ? <DictationControl ref={dictation} onText={insertDictation} onPhaseChange={onDictationPhaseChange} menuItems={secondaryItems} /> : (
             <Dropdown align="right" width={260} trigger={() => <button type="button" className="icon-btn" title="Composer options" aria-label="Composer options"><Icon name="more" size={16} /></button>}>
               {secondaryItems}
             </Dropdown>
@@ -695,6 +727,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
             caps={caps}
             text={text}
             hasAttachments={images.length > 0 || files.length > 0}
+            dictationPhase={dictationPhase}
             onSend={(mode) => void send(mode)}
           />
         </div>

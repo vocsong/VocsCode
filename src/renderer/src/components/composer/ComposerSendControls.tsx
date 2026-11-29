@@ -3,6 +3,7 @@ import React from 'react';
 import type { HarnessCapabilities, SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { useStore } from '../../store';
+import type { DictationPhase } from '../DictationControl';
 import { ForkIntoDropdown } from '../ForkInto';
 import { Button, Dropdown, MenuItem } from '../ui';
 
@@ -14,6 +15,7 @@ export function ComposerSendControls({
   caps,
   text,
   hasAttachments,
+  dictationPhase = 'idle',
   onSend
 }: {
   session: SessionMeta;
@@ -23,8 +25,11 @@ export function ComposerSendControls({
   caps: HarnessCapabilities;
   text: string;
   hasAttachments: boolean;
+  dictationPhase?: DictationPhase;
   onSend: (mode?: 'now' | 'steer' | 'queue') => void;
 }) {
+  const recording = dictationPhase === 'recording';
+  const dictationBusy = dictationPhase === 'starting' || dictationPhase === 'transcribing';
   if (ended) {
     return (
       <ForkIntoDropdown
@@ -36,7 +41,7 @@ export function ComposerSendControls({
   }
   if (shellDraft) {
     return (
-      <Button size="sm" variant="primary" icon="terminal" onClick={() => onSend()} disabled={!text.trim().slice(1).trim()} title="Run in this session's terminal without sending anything to the agent">
+      <Button size="sm" variant="primary" icon="terminal" onClick={() => onSend()} disabled={(!text.trim().slice(1).trim() && !recording) || dictationBusy} title="Run in this session's terminal without sending anything to the agent">
         Run
       </Button>
     );
@@ -45,10 +50,18 @@ export function ComposerSendControls({
     return (
       <>
         <div className="composer-send-group">
-          <Button size="sm" variant="primary" icon={caps.steer ? 'arrowUp' : 'clock'} onClick={() => onSend(caps.steer ? 'steer' : 'queue')} title={caps.steer ? 'Steer now (Enter)' : 'Queue (Enter)'} aria-label={caps.steer ? 'Steer' : 'Queue'}>
+          <Button
+            size="sm"
+            variant="primary"
+            icon={caps.steer ? 'arrowUp' : 'clock'}
+            disabled={dictationBusy}
+            onClick={() => onSend(caps.steer ? 'steer' : 'queue')}
+            title={recording ? (caps.steer ? 'Stop dictating and steer now (Enter)' : 'Stop dictating and queue (Enter)') : caps.steer ? 'Steer now (Enter)' : 'Queue (Enter)'}
+            aria-label={caps.steer ? 'Steer' : 'Queue'}
+          >
             <span className="composer-send-label">{caps.steer ? 'Steer' : 'Queue'}</span>
           </Button>
-          {caps.steer && caps.queue && <Dropdown align="right" width={240} trigger={() => <Button size="sm" variant="primary" className="composer-send-options" icon="chevron" title="Send options" aria-label="Send options" />}>
+          {caps.steer && caps.queue && <Dropdown align="right" width={240} trigger={() => <Button size="sm" variant="primary" className="composer-send-options" icon="chevron" disabled={dictationBusy} title="Send options" aria-label="Send options" />}>
             {(close) => <MenuItem hint="After the current turn" onClick={() => { close(); onSend('queue'); }}>Queue</MenuItem>}
           </Dropdown>}
         </div>
@@ -57,6 +70,15 @@ export function ComposerSendControls({
     );
   }
   return (
-    <Button size="sm" variant="primary" icon="arrowUp" className="send-btn" onClick={() => onSend()} disabled={!text.trim() && !hasAttachments} title="Send (Enter) · Shift+Enter for a new line" aria-label="Send" />
+    <Button
+      size="sm"
+      variant="primary"
+      icon="arrowUp"
+      className="send-btn"
+      onClick={() => onSend()}
+      disabled={(!text.trim() && !hasAttachments && !recording) || dictationBusy}
+      title={recording ? 'Stop dictating and send (Enter)' : 'Send (Enter) · Shift+Enter for a new line'}
+      aria-label="Send"
+    />
   );
 }
