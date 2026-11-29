@@ -30,10 +30,10 @@ green at every merge since the develop ruleset; skip guards and the E2E inventor
 
 | Id | Tier | Change | Level | Status |
 | --- | --- | --- | --- | --- |
-| T1.1 | 1 | Atomic `rewriteTranscript` (and `writeBlob`, app instructions, audit log, `.mcp.json`) via `util/fs` helpers; a test that bans raw `fs.writeFile` in store modules (allowlist) | structure + test | |
-| T1.2 | 1 | One `util/paths.ts` (`isWithin` with explicit root semantics, `pathKey`, `samePath`) replacing the copies; fixes the `..foo` bug; Windows + POSIX table tests | structure | |
-| T1.3 | 1 | CSS layer test globs every renderer `.css`; `shared-skills.css` (and any other unlayered sheet) wrapped in a layer | test + fix | |
-| T1.4 | 1 | One harness-home resolver (env, trim, tilde) for Claude, Codex, Pi; fixes `CODEX_HOME` in `mcp/file.ts`, untrimmed `CLAUDE_CONFIG_DIR` in `runtime.ts`, no tilde in `chat-import.ts` | structure | |
+| T1.1 | 1 | Atomic `rewriteTranscript` (and `writeBlob`, app instructions, audit log, `.mcp.json`) via `util/fs` helpers; a test that bans raw `fs.writeFile` in store modules (allowlist) | structure + test | done (PR 723) |
+| T1.2 | 1 | One `util/paths.ts` (`isWithin` with explicit root semantics, `pathKey`, `samePath`) replacing the copies; fixes the `..foo` bug; Windows + POSIX table tests | structure | done (PR 725) |
+| T1.3 | 1 | CSS layer test globs every renderer `.css`; `shared-skills.css` (and any other unlayered sheet) wrapped in a layer | test + fix | done (PR 726) |
+| T1.4 | 1 | One harness-home resolver (env, trim, tilde) for Claude, Codex, Pi; fixes `CODEX_HOME` in `mcp/file.ts`, untrimmed `CLAUDE_CONFIG_DIR` in `runtime.ts`, no tilde in `chat-import.ts` | structure | done (PR 729) |
 | T2.1 | 2 | Release-tier offline suite and Windows E2E run on every push to develop (non-blocking); a failure opens or updates one tracking issue | automated check | |
 | T2.2 | 2 | PR job runs the allowlist plus the diff's affected tests (`vitest --changed origin/develop`), capped, full-run fallback | automated check | |
 | T2.3 | 2 | `test-inventory` bans tests registered inside an `if`; the windows-offline list is derived from platform gates | test | |
