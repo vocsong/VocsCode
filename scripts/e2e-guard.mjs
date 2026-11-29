@@ -12,13 +12,21 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { resolveVitestBin } from './vitest-bin.mjs';
 import { validateE2eReport } from './e2e-guard-report.mjs';
+import { staleBuildReason } from './e2e-guard-freshness.mjs';
 
 const files = process.argv.slice(2);
 if (files.length === 0) {
   console.error('usage: node scripts/e2e-guard.mjs <test file> [...]');
   process.exit(2);
+}
+
+const stale = staleBuildReason({ root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), files });
+if (stale) {
+  console.error(`e2e guard: ${stale}`);
+  process.exit(1);
 }
 
 const dir = mkdtempSync(path.join(tmpdir(), 'vocs-e2e-guard-'));

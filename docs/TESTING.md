@@ -121,7 +121,10 @@ VOCS_CODE_E2E_WEB_PREBUILT=1 node scripts/e2e-guard.mjs tests/e2e.web-dashboard.
 npm run build && VOCS_CODE_E2E_WEB_PREBUILT=1 npm run test:e2e:ci
 ```
 
-The guard sets the UI and terminal gates and rejects skipped or uncollected tests. Run the
+The guard sets the UI and terminal gates and rejects skipped or uncollected tests. It also refuses
+to start when `out/` is missing or older than any source file under `src/` or `resources/` (Git-ignored
+files aside): run `npm run build` first. A packaged run (`HARNESS_E2E_EXE`) and a web-dashboard-only
+run skip that check; `VOCS_CODE_E2E_ALLOW_STALE_BUILD=1` overrides it. Run the
 remaining opt-in suites only when required:
 
 ```bash
@@ -373,4 +376,4 @@ E2E upkeep is part of the change that would break it, not a follow-up — see **
 
 - `@lydell/node-pty` and its N-API/ConPTY binaries must stay unpacked from the asar (`electron-builder.yml`); never bundle them.
 - `npm run dist:dir` + `HARNESS_E2E_EXE="dist/win-unpacked/Vocs Code.exe"` is how packaged-app regressions (asar, native modules) are caught.
-- `NODE_ENV=production` may be set in some environments, so a plain `npm install` omits every devDependency. If `typecheck`/`test`/`build` report missing modules, run `npm install --include=dev`.
+- `NODE_ENV=production` may be set in some environments, which would make a plain `npm install` omit every devDependency; the repo's `.npmrc` (`include=dev`) keeps them. electron-builder lists the packaged tree with `--include prod --omit dev` on its command line, so packages stay production-only (`tests/npmrc.test.ts`). If `typecheck`/`test`/`build` still report missing modules, run `npm install --include=dev`.
