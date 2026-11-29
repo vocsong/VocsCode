@@ -81,13 +81,6 @@ export async function gitFolderBranch(cwd: string): Promise<{ branch?: string; d
   return head.code === 0 ? { branch: head.stdout.trim(), detached: true } : {};
 }
 
-export const pathKey = (value: string): string => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
-
-export const within = (root: string, target: string): boolean => {
-  const relative = path.relative(pathKey(root), pathKey(target));
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-};
-
 /** A directory's real long path for comparison: links resolved, 8.3 short names expanded, case folded on Windows. */
 export async function canonicalDir(dir: string): Promise<string> {
   const resolved = path.resolve(dir);

@@ -1,5 +1,4 @@
 /** Pure Mission mode formatting, state predicates, record validation, and Builder config resolution. */
-import path from 'node:path';
 import { HARNESS_BY_ID, closestPermissionMode } from '../../shared/harness-meta';
 import {
   DEFAULT_MISSION_DEFAULTS,
@@ -23,6 +22,7 @@ import type {
   SessionMeta
 } from '../../shared/types';
 import { shortId } from '../util/async';
+import { samePath as sameLocation } from '../util/paths';
 import type { MissionToolResult } from './contracts';
 import { roleReminder } from './prompts';
 import type { BuilderRecord, InboxEntry, MissionRecord } from './record';
@@ -72,10 +72,7 @@ export const who = (b: Pick<BuilderRecord, 'index' | 'id'>): string => `Builder 
 export const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}…` : s);
 export const isActive = (b: BuilderRecord): boolean => !b.accepted && (b.state === 'working' || b.state === 'waiting_lead');
 
-export const samePath = (a: string, b: string): boolean => {
-  const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  return norm(a) === norm(b);
-};
+export const samePath = (a: string, b: string): boolean => sameLocation(a, b);
 
 export function findBuilder(record: MissionRecord, builderId: string): BuilderRecord {
   const b = record.builders.find((x) => x.id === builderId || x.sessionId === builderId);

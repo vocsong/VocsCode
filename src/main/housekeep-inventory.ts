@@ -4,6 +4,7 @@ import { DEFAULT_BRANCH_PREFIX } from '../shared/branch-prefix';
 import type { HousekeepInventory, HousekeepInventoryRow } from '../shared/housekeep';
 import type { SessionMeta } from '../shared/types';
 import { runCapture, which } from './runtime';
+import { isWithin } from './util/paths';
 
 const MAX_PROJECTS = 64;
 const MAX_SESSIONS = 4096;
@@ -30,10 +31,8 @@ const key = (absolute: string): string => {
 };
 const absolute = (value: string): boolean => path.isAbsolute(value) && !value.includes('\0') && !value.includes('\uFFFD');
 const isMissing = (cause: unknown): boolean => (cause as NodeJS.ErrnoException).code === 'ENOENT';
-const inDirectory = (base: string, target: string): boolean => {
-  const relative = path.relative(key(base), key(target));
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-};
+/** The base itself counts (a checkout is in its own directory). */
+const inDirectory = (base: string, target: string): boolean => isWithin(base, target, { allowRoot: true });
 
 function readGit(cwd: string, args: string[]) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
