@@ -8,7 +8,8 @@ disable-model-invocation: true
 
 Read `../vcore/SKILL.md` first (overlay, gates, asking, run record). Use the vocabulary in
 [VOCABULARY.md](VOCABULARY.md) exactly — **module, interface, depth, seam, adapter, leverage,
-locality** — in every card and question. Use the project's own domain names for things.
+locality** — in every card and question. Use the repo glossary from `vcore` for the project's
+own domain names; the architecture vocabulary describes the design, not the product.
 
 The goal is **deep modules**: a lot of behaviour behind a small interface at a clean seam, so a
 change lands in one place (locality), callers learn less (leverage), and tests cross the same
@@ -36,7 +37,8 @@ architecture reviews.
 ## 2. Explore
 
 Gather facts yourself; spawn a fresh-context subagent for the walk so its file reading stays out
-of the conversation. Use a code graph when the repo has one (e.g. GitNexus `query` → `context` →
+of the conversation. Include the glossary path if present and relevant newly settled terms.
+Use a code graph when the repo has one (e.g. GitNexus `query` → `context` →
 `impact`): callers, blast radius and execution flows beat grep. Look for friction:
 
 - one concept that needs a tour of many small modules to understand;
@@ -84,7 +86,7 @@ Record as you go:
 - a candidate the owner **rejects for a reason a future review would need** → offer to record it
   where the project keeps decisions (e.g. a wiki draft via `knowledge_record` with `draft: true`),
   so the next review doesn't suggest it again; skip "not now" reasons;
-- a new or sharpened domain term → note it for the project's vocabulary.
+- a settled, durable domain term → update the repo glossary as described in `vcore`.
 
 ## 5. Hand off
 

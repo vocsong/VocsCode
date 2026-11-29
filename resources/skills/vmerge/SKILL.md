@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # vmerge — land it
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vmerge.md`).
 
 ## 1. Preconditions

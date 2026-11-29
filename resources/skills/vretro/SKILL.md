@@ -8,6 +8,8 @@ disable-model-invocation: true
 
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vretro.md` and `overrides/vretro.md`).
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 ## 1. Gather
 
 - Run records: `<main checkout>/.vocs-code/playbooks/runs.jsonl` (all repos the user names). Pair
@@ -31,6 +33,7 @@ Look for repeats:
 - size calls the user overrode; tasks where no playbook fit (the `note` field);
 - a skill that should have triggered and didn't (its description needs work);
 - the same mistake corrected in different sessions;
+- recurring ambiguity about the same term that caused different outcomes or rework;
 - tool and context waste: long hunts for the same information, re-diagnosing a known failure,
   instructions that changed nothing (no-op rules to prune).
 

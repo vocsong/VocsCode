@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # vformal — add an L3 check for one area
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vformal.md` and `overrides/vformal.md`).
 
 ## 1. Pick the property

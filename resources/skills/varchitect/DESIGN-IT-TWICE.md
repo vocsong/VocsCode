@@ -14,7 +14,8 @@ while the designers work.
 
 Start 3–4 designers at once, each with a fresh context and a technical brief (files, coupling,
 dependency category, what sits behind the seam, the vocabulary in [VOCABULARY.md](VOCABULARY.md)
-and the project's domain names). Give each a different constraint:
+and the repo glossary path if present, with any newly settled terms). Give each a different
+constraint:
 
 1. Minimise the interface: 1–3 entry points, maximum leverage each.
 2. Maximise flexibility: many use cases and extension.

@@ -12,6 +12,9 @@ The Standards reviewer reads, in this order of authority:
 5. The project wiki (`knowledge_search` / `knowledge_read`) for decisions and invariants the docs
    don't spell out; a human-reviewed page outranks an accepted one.
 
+Use the [Vocs Code glossary](../../docs/GLOSSARY.md) to align terminology across phases. It defines
+terms, not behavior; the task owner updates it when work settles a durable distinction.
+
 Specs live in `docs/specs/<YYYY-MM-DD>-<slug>.md`.
 
 Repo-specific review flags (always report by name):

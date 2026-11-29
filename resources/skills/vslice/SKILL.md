@@ -6,6 +6,8 @@ disable-model-invocation: true
 
 # vslice — split the work for parallel builders
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vslice.md` and `overrides/vslice.md`).
 
 ## A good slice
@@ -35,6 +37,8 @@ slices move callers in batches (by blast radius), a final slice deletes the old 
    and any dependency edge you're unsure of.
 
 ## Output (goes into the spec)
+
+Use preferred glossary terms in slice handoffs and link to the repo glossary if present.
 
 ```markdown
 ## Slices

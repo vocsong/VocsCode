@@ -5,6 +5,8 @@ description: Use before review or merge, or when asked to prove a change works. 
 
 # vverify — prove it works
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vverify.md` and
 `overrides/vverify.md`), and its state-file locations and evidence rules.
 

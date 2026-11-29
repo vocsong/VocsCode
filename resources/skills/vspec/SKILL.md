@@ -6,11 +6,14 @@ disable-model-invocation: true
 
 # vspec — write the spec
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vspec.md` and `overrides/vspec.md`).
 
-Synthesise; do **not** interview. Everything comes from the settled decisions and the conversation.
-A gap that is a real decision goes under **Open** and back to `../vgrill/SKILL.md` before sign-off;
-don't invent an answer.
+Synthesise; do **not** interview. Use the settled decisions and the conversation, and reuse
+preferred glossary terms. A gap that is a real decision, including a term whose unsettled meaning
+changes behaviour, goes under **Open** and back to `../vgrill/SKILL.md` before sign-off. Tell the
+calling playbook; don't invent an answer.
 
 ## Where
 

@@ -5,6 +5,8 @@ description: Use when a plan, feature, design or goal has open decisions, or the
 
 # vgrill — settle the decisions
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vgrill.md` and `overrides/vgrill.md`).
 
 Goal: shared understanding with no open decisions, written as a numbered list.
@@ -14,8 +16,10 @@ Goal: shared understanding with no open decisions, written as a numbered list.
 - **Facts** (what the code does, what exists, what a dependency supports, what history says) are
   yours. Look them up — code graph, wiki, session history, docs, the code itself. Use a fresh
   subagent for a wide search; a pending lookup only blocks the questions that depend on it.
+  Include the glossary path if present and any newly settled terms relevant to the search.
 - **Decisions** (what should happen, trade-offs, scope, naming the user cares about) are the
-  user's. Only these become questions.
+  user's. Only these become questions. Clarify a term with the user only if its meaning changes
+  behaviour and the repo doesn't settle it.
 - A fork that a quick experiment can settle gets the experiment (or a prototype), not a question.
 
 ## The design tree
@@ -43,7 +47,8 @@ answer opens new branches, add them.
   disagrees, say so with the file:line before building on it.
 - **Invent edge cases** that stress a decision ("what happens when two of these arrive at once?",
   "…after a restart?") and ask about the ones that change the design.
-- **Challenge overloaded words.** If one term is used for two things, ask which, and settle a name.
+- **Challenge overloaded words.** If one term is used for two things, check the repo first; when
+  the distinction changes behaviour and remains unresolved, ask which meaning applies and settle a name.
 
 After each answer, say `Settled N: <decision>` in one line, then ask the next question. Do not re-ask
 settled points.
@@ -56,7 +61,8 @@ the user can object.
 ## Ending
 
 Stop when the tree is empty. Output:
-1. **Settled decisions** — numbered, one line each, outcome terms.
+1. **Settled decisions** — numbered, one line each, outcome terms. Include agreed terms and what
+   they mean so the task owner can record durable definitions in the same change.
 2. **Defaults** — what you assumed without asking.
 3. **Out of scope** — what was explicitly excluded.
 4. **Worth recording** — decisions that are hard to reverse, surprising, and a real trade-off;

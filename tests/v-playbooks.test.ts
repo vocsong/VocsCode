@@ -8,6 +8,7 @@ const skillsDir = path.join(root, 'resources', 'skills');
 const overlayDir = path.join(root, '.vocs', 'playbooks');
 
 const PLAYBOOKS = ['vbugfix', 'vfeature', 'vredesign', 'vrefactor'];
+const FULL_CORE_READERS = [...PLAYBOOKS, 'varchitect'];
 const BLOCKS = ['varchitect', 'vcore', 'vformal', 'vgrill', 'vmerge', 'vretro', 'vreview', 'vsetup', 'vslice', 'vspec', 'vverify'];
 /** Only the user (or another v* skill, by path) starts these; the rest may auto-trigger. */
 const USER_INVOKED = ['varchitect', 'vcore', 'vformal', 'vmerge', 'vretro', 'vsetup', 'vslice', 'vspec'];
@@ -65,9 +66,28 @@ describe('bundled v* playbook skills', () => {
     expect(parseFrontmatter(text).description).not.toMatch(/^Vocs Code/);
   });
 
-  it.each(PLAYBOOKS)('%s starts from the shared vcore rules', (name) => {
+  it.each(FULL_CORE_READERS)('%s starts from the shared vcore rules', (name) => {
     const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
     expect(text).toContain('Read `../vcore/SKILL.md` first');
+  });
+
+  it.each(vSkills.filter((name) => name !== 'vcore' && !FULL_CORE_READERS.includes(name)))(
+    '%s loads the shared vocabulary when invoked standalone',
+    (name) => {
+      const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
+      expect(text).toContain('Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting');
+    },
+  );
+
+  it('points all phases at the same glossary as the repo standards', () => {
+    const core = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8');
+    const vocabulary = core.match(/^## Shared vocabulary\r?\n([\s\S]*?)(?=^## )/m)?.[1];
+    const glossary = vocabulary?.match(/`(docs\/GLOSSARY\.md)`/)?.[1];
+    expect(glossary).toBeDefined();
+    const standards = readFileSync(path.join(overlayDir, 'standards.md'), 'utf8');
+    const targets = relativeTargets(standards).map((target) => path.resolve(overlayDir, target));
+    expect(targets).toContain(path.join(root, glossary!));
+    expect(existsSync(path.join(root, glossary!))).toBe(true);
   });
 
   it('every relative reference between skills resolves', () => {
