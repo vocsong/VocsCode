@@ -77,13 +77,22 @@ function loadOptions(root, configRel) {
   return ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(file)).options;
 }
 
-// An unresolved `paths` match is a missing local import, not an untyped package.
-function matchesAlias(spec, paths) {
-  return Object.keys(paths ?? {}).some((pattern) => {
+// Match an exact alias first, then the wildcard with the longest matching prefix, like tsc.
+function aliasTargets(spec, paths = {}) {
+  if (Object.hasOwn(paths, spec)) return paths[spec];
+  let best;
+  let prefixLength = -1;
+  let capture;
+  for (const pattern of Object.keys(paths)) {
     const star = pattern.indexOf('*');
-    if (star === -1) return spec === pattern;
-    return spec.length >= pattern.length - 1 && spec.startsWith(pattern.slice(0, star)) && spec.endsWith(pattern.slice(star + 1));
-  });
+    if (star <= prefixLength || star !== pattern.lastIndexOf('*') || spec.length < pattern.length - 1) continue;
+    const suffix = pattern.slice(star + 1);
+    if (!spec.startsWith(pattern.slice(0, star)) || !spec.endsWith(suffix)) continue;
+    best = pattern;
+    prefixLength = star;
+    capture = spec.slice(star, spec.length - suffix.length);
+  }
+  return best === undefined ? undefined : paths[best].map((target) => target.replace('*', () => capture));
 }
 
 /** Every module reference in a file, with whether it can load the module at runtime. */
@@ -128,12 +137,15 @@ export function buildGraph(root = REPO_ROOT, files = listFiles(root)) {
         const resolved = ts.resolveModuleName(spec, abs, compilerOptions, ts.sys).resolvedModule;
         if (resolved && !resolved.isExternalLibraryImport) target = { to: toPosix(path.relative(root, resolved.resolvedFileName)) };
         else if (resolved) target = { external: true };
-        else if (spec.startsWith('.') || spec.startsWith('/')) {
-          // Not TypeScript: a stylesheet, image or JSON asset next to the importer.
-          const asset = path.resolve(path.dirname(abs), spec);
-          target = existsSync(asset) && statSync(asset).isFile() ? { to: toPosix(path.relative(root, asset)) } : { unresolved: true };
-        } else if (matchesAlias(spec, compilerOptions.paths)) target = { unresolved: true };
-        else target = { external: true };
+        else {
+          // Vite accepts assets the TypeScript resolver doesn't see, including aliased imports.
+          const aliasBase = compilerOptions.baseUrl ?? compilerOptions.pathsBasePath ?? path.dirname(path.join(root, configRel));
+          const candidates = spec.startsWith('.') || spec.startsWith('/')
+            ? [path.resolve(path.dirname(abs), spec)]
+            : aliasTargets(spec, compilerOptions.paths)?.map((target) => path.resolve(aliasBase, target));
+          const asset = candidates?.find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+          target = asset ? { to: toPosix(path.relative(root, asset)) } : candidates ? { unresolved: true } : { external: true };
+        }
         cache.set(key, target);
       }
       Object.assign(edge, target);

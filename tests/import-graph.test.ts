@@ -85,6 +85,7 @@ describe('import rules on a throwaway tree', () => {
         },
       } }),
       'src/shared/value.ts': 'export const value = 1;',
+      'src/shared/notes.md': '# Notes',
       'src/main/service.ts': 'export const owner = 1;',
       'src/web/page.ts': [
         "import '@shared/value';",
@@ -93,6 +94,7 @@ describe('import rules on a throwaway tree', () => {
         "import '@generated';",
         "import '@owner/other/config';",
         "import '@vendor/package';",
+        "import '@shared/notes.md?raw';",
       ].join('\n'),
     });
     const result = checkImports(root);
