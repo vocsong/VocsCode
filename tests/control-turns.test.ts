@@ -111,6 +111,23 @@ const dispatched = async () => { await vi.waitFor(() => expect(runtimes.at(-1)?.
 
 // These exercise the production manager/store boundary, not a second completion implementation.
 describe('exclusive controlled turns', () => {
+  it.each(['succeeded', 'unknown'] as const)('consumes first-message context after a %s controlled dispatch', async (outcome) => {
+    const { manager, meta, store, restart } = await fixture();
+    meta.knowledgeDigest = 'Project knowledge.';
+    meta.pendingKnowledgeDigest = true;
+    await store.upsert(meta);
+    if (outcome === 'unknown') script = async () => { throw new Error('No acknowledgement'); };
+
+    expect(await run(manager)).toMatchObject({ outcome });
+    expect(runtimes[0].adapter.send).toHaveBeenCalledExactlyOnceWith({
+      text: 'Project knowledge.\n\nDo the task', transcriptItemId: 'input_operation'
+    });
+    const restored = await restart();
+    expect(restored.store.get(meta.id)?.pendingKnowledgeDigest).toBeUndefined();
+    const items = await restored.manager.transcript(meta.id);
+    expect(items.find((item) => item.kind === 'user')).toMatchObject({ text: 'Do the task' });
+    expect(items.some((item) => item.kind === 'turn')).toBe(outcome === 'succeeded');
+  });
   it('binds synchronous completion to one stable input and persists the exact reply before returning', async () => {
     const { manager, restart, deps } = await fixture();
     const result = await run(manager);
