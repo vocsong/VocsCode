@@ -68,7 +68,7 @@ export function claudeSdkCatalog(models: ClaudeSdkModelInfo[]): ModelInfo[] {
   // false`. A row without them has no effort, but only from a runtime that reports them on some
   // row: one that never does (an older install) leaves every model's effort unknown.
   const reportsEffort = models.some((m) => m.supportsEffort === true);
-  const rows = models.map((m) => claudeModelToInfo(m, reportsEffort)).filter((m, i) => m.id !== 'default' && models[i].value !== 'opusplan');
+  const rows = models.filter((m) => m.value !== 'opusplan').map((m) => claudeModelToInfo(m, reportsEffort)).filter((m) => m.id !== 'default');
   return dedupeClaudeModels([...rows.filter((m) => m.isDefault), ...rows.filter((m) => !m.isDefault)]);
 }
 
@@ -107,7 +107,7 @@ function claudeRowName(m: ClaudeSdkModelInfo, recommended: boolean): string | un
   const currently = recommended ? /\(currently ([^)]+)\)/.exec(description)?.[1]?.trim() : undefined;
   if (currently) return currently;
   const [lead, ...tagline] = description.split(' · ');
-  if (tagline.length) return lead.trim() || undefined;
+  if (tagline.length) return lead?.trim() || undefined;
   const display = m.displayName?.trim();
   if (recommended) return description || undefined;
   const bareAlias = !display || display.toLowerCase() === m.value.toLowerCase();

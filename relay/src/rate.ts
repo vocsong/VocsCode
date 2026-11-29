@@ -45,8 +45,9 @@ export function callerKey(ip: string | null): string {
   if (!value.includes(':')) return value;
   const groups = ipv6Groups(value);
   if (!groups) return value;
-  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
-    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join('.');
+  const [, , , , , mapped, hi, lo] = groups;
+  if (groups.slice(0, 5).every((g) => g === 0) && mapped === 0xffff && hi !== undefined && lo !== undefined) {
+    return [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join('.');
   }
   return `${groups.slice(0, 4).map((g) => g.toString(16)).join(':')}::/64`;
 }
@@ -56,9 +57,9 @@ function ipv6Groups(value: string): number[] | null {
   let text = value;
   const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
   if (v4) {
-    const b = v4.slice(1).map(Number);
-    if (b.some((n) => n > 255)) return null;
-    text = `${text.slice(0, v4.index)}${((b[0] << 8) | b[1]).toString(16)}:${((b[2] << 8) | b[3]).toString(16)}`;
+    const [b0, b1, b2, b3] = v4.slice(1).map(Number);
+    if (b0 === undefined || b1 === undefined || b2 === undefined || b3 === undefined || [b0, b1, b2, b3].some((n) => n > 255)) return null;
+    text = `${text.slice(0, v4.index)}${((b0 << 8) | b1).toString(16)}:${((b2 << 8) | b3).toString(16)}`;
   }
   const halves = text.split('::');
   if (halves.length > 2) return null;

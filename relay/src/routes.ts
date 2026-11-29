@@ -208,8 +208,8 @@ function matchRoute(method: string, pathname: string): Match {
   const byPath = ROUTES.filter((r) => (r.prefix ? pathname.startsWith(r.path) : pathname === r.path));
   if (byPath.length === 0) return { kind: 'none' };
   const candidates = byPath.filter((r) => r.method === method).sort((a, b) => b.path.length - a.path.length);
-  if (candidates.length === 0) return { kind: 'method', methods: [...new Set(byPath.map((r) => r.method))] };
-  const route = candidates[0];
+  const [route] = candidates;
+  if (!route) return { kind: 'method', methods: [...new Set(byPath.map((r) => r.method))] };
   return { kind: 'route', route, rest: route.prefix ? decodeURIComponent(pathname.slice(route.path.length)) : '' };
 }
 

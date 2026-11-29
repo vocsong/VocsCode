@@ -236,6 +236,10 @@ export function capItems(items: TranscriptItem[]): { items: TranscriptItem[]; tr
   const sizes = tail.map((item) => utf8.encode(JSON.stringify(item)).byteLength + 1);
   let total = sizes.reduce((sum, size) => sum + size, 1);
   let start = 0;
-  while (start < tail.length && total > MAX_SNAPSHOT_BYTES) total -= sizes[start++];
+  for (const size of sizes) {
+    if (total <= MAX_SNAPSHOT_BYTES) break;
+    total -= size;
+    start++;
+  }
   return { items: tail.slice(start), truncated: start > 0 || tail.length < items.length };
 }

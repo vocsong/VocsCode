@@ -209,7 +209,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
         this.deps.log('info', logMessage);
         const brief = input.text?.trim();
         // The request's first line: a queue row has room for more than the sidebar's placeholder.
-        this.reportAssignment(record.id, (port) => port.missionChanged(record, { title: brief?.split('\n', 1)[0].trim() || this.leadTitle(record), ...(brief ? { brief } : {}) }));
+        this.reportAssignment(record.id, (port) => port.missionChanged(record, { title: brief?.split('\n', 1)[0]?.trim() || this.leadTitle(record), ...(brief ? { brief } : {}) }));
         this.sendFirst(record.leadId, input);
       },
       log: this.deps.log
