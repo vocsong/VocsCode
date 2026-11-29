@@ -288,7 +288,7 @@ export function placeBeside(anchor: Box, size: { width: number; height: number }
  *  anchor on screen: Zen's rail stays open and a row keeps its hover actions. */
 const DIALOG_ANCHOR_ATTR = 'data-dialog-anchor';
 
-export function Modal({ title, onClose, children, width = 720, footer, anchor }: {
+export function Modal({ title, onClose, children, width = 720, footer, anchor, dialogProps, overlay }: {
   title: React.ReactNode;
   onClose: () => void;
   children: React.ReactNode;
@@ -297,6 +297,10 @@ export function Modal({ title, onClose, children, width = 720, footer, anchor }:
   /** Opens the dialog as a popover at this element instead of centred over a dimmed window. An
    *  element that has already left the page falls back to the centred dialog. */
   anchor?: HTMLElement | null;
+  /** Optional props forwarded onto the dialog element (e.g. file drag-and-drop handlers). */
+  dialogProps?: React.HTMLAttributes<HTMLDivElement>;
+  /** Optional overlay rendered inside the dialog frame (e.g. drop target indicator). */
+  overlay?: React.ReactNode;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -372,15 +376,26 @@ export function Modal({ title, onClose, children, width = 720, footer, anchor }:
   }, [onClose]);
   // Keep the dialog transparent until placed, but let its children receive autoFocus on mount.
   const position: React.CSSProperties = anchored ? (placed ? { top: placed.top, left: placed.left } : { opacity: 0 }) : {};
+  const { className: dialogClassName, style: dialogStyle, ...restDialogProps } = dialogProps ?? {};
   return (
     <div className={`modal-backdrop${anchored ? ' is-anchored' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={dialogRef} className={`modal${anchored ? ' is-anchored' : ''}`} style={{ width, maxWidth: '96vw', ...position }} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+      <div
+        ref={dialogRef}
+        {...restDialogProps}
+        className={`modal${anchored ? ' is-anchored' : ''}${dialogClassName ? ` ${dialogClassName}` : ''}`}
+        style={{ width, maxWidth: '96vw', ...position, ...dialogStyle }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+      >
         <div className="modal-header">
           <div className="modal-title" id={titleId}>{title}</div>
           <Button variant="ghost" size="sm" icon="x" onClick={onClose} aria-label="Close" />
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}
+        {overlay}
       </div>
     </div>
   );

@@ -783,6 +783,14 @@
 :root[data-ui='zen'] .composer-send-group .composer-send-options {
   border-radius: 999px;
 }
+:root[data-ui='zen'] .ns-composer-box {
+  border-radius: 18px;
+  box-shadow: 0 0 0 1px var(--border), var(--shadow-sm);
+}
+:root[data-ui='zen'] .ns-composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), 0 0 0 4px var(--accent-soft);
+}
 
 /* ---------- Side panel: a rail of icons on the right whose drawer slides out ---------- */
 /* The left rail's mirror. Closed, the panel is its rail: one series of icons — the workspace views,
