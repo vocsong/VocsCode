@@ -139,25 +139,49 @@ export const DictationControl = forwardRef<DictationHandle, { onText: (text: str
     }
   };
 
+  const cloudLabel = providerName ?? dictation.cloud.provider;
+  const localLabel = localModel(dictation.local.model)?.label ?? dictation.local.model;
+  const modeLabel = local ? 'Local' : 'Cloud';
   const engineTitle = local
-    ? `Dictating on this computer (whisper.cpp, ${localModel(dictation.local.model)?.label ?? dictation.local.model}). Click to use ${providerName ?? 'the cloud provider'} instead.`
-    : `Dictating with ${providerName ?? dictation.cloud.provider} (cloud). Click to run the model on this computer instead.`;
+    ? `Dictating on this computer (whisper.cpp, ${localLabel}). Click to use ${providerName ?? 'the cloud provider'} instead.`
+    : `Dictating with ${cloudLabel} (cloud). Click to run the model on this computer instead.`;
+  const micTitle =
+    phase === 'recording'
+      ? `Stop and transcribe (${modeLabel} · ${local ? localLabel : cloudLabel}) · Ctrl+Shift+Space`
+      : phase === 'transcribing'
+        ? `Transcribing with ${local ? `${localLabel} on this computer` : `${cloudLabel} (Cloud)`}…`
+        : `Dictate with ${local ? `${localLabel} (Local)` : `${cloudLabel} (Cloud)`} · Ctrl+Shift+Space`;
+  const micAriaLabel =
+    phase === 'recording'
+      ? `Stop dictation (${modeLabel})`
+      : phase === 'transcribing'
+        ? `Transcribing dictation (${modeLabel})`
+        : `Start dictation (${modeLabel})`;
   const busy = phase === 'starting' || phase === 'transcribing';
 
   return (
-    <div className={`dictation ${phase}`} style={{ '--dictation-level': level } as React.CSSProperties}>
+    <div className={`dictation ${phase}`} data-engine={dictation.engine} style={{ '--dictation-level': level } as React.CSSProperties}>
       <button
         type="button"
         className={`icon-btn dictation-mic${phase === 'recording' ? ' is-recording' : ''}`}
         data-testid="dictation-mic"
+        data-engine={dictation.engine}
         onClick={toggle}
         disabled={busy}
         aria-pressed={phase === 'recording'}
-        title={phase === 'recording' ? 'Stop and transcribe (Ctrl+Shift+Space)' : phase === 'transcribing' ? 'Transcribing…' : 'Dictate (Ctrl+Shift+Space)'}
-        aria-label={phase === 'recording' ? 'Stop dictation' : 'Start dictation'}
+        title={micTitle}
+        aria-label={micAriaLabel}
       >
         {phase === 'recording' && <span className="dictation-clock mono small" data-testid="dictation-clock" aria-hidden>{clock(elapsed)}</span>}
-        {busy ? <Spinner size={14} /> : <Icon name="mic" size={16} />}
+        <span className="dictation-mic-icon" aria-hidden>
+          {busy ? <Spinner size={14} /> : <Icon name="mic" size={15} />}
+          <span className="dictation-engine-badge">
+            <Icon name={local ? 'cpu' : 'cloud'} size={8} />
+          </span>
+        </span>
+        <span className="dictation-mode-label" data-testid="dictation-mode-label">
+          {modeLabel}
+        </span>
       </button>
       <div className="dictation-options">
         <Dropdown

@@ -1964,6 +1964,8 @@
 @container (max-width: 520px) {
   .composer-actions .queued-label { display: none; }
   .composer-actions .run-controls .pill { padding-inline: 5px; }
+  .composer-actions .dictation-mode-label { display: none; }
+  .composer-actions .dictation .dictation-mic { padding: 0 5px; }
 }
 @container (max-width: 440px) {
   /* Keep the meter visible if opening Usage was what narrowed the composer. */
@@ -1974,6 +1976,7 @@
 }
 @container (max-width: 340px) {
   .composer-send-label { display: none; }
+  .composer-actions .dictation .dictation-mic { padding: 0 4px; }
   .composer-actions .pill-model > .icon:last-child,
   .composer-actions .pill-model .pill-effort,
   .composer-actions:has(.run-keep-awake) .run-permission > .icon:last-child { display: none; }
@@ -2068,19 +2071,89 @@
 .dictation .icon-btn:hover:not(:disabled) {
   background: var(--bg-hover);
 }
-.dictation-mic {
+.dictation .dictation-mic {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, box-shadow 80ms linear;
 }
-.dictation-mic:disabled {
+.dictation .dictation-mic[data-engine='cloud'] {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  border-color: color-mix(in srgb, var(--blue) 28%, transparent);
+}
+.dictation .dictation-mic[data-engine='cloud']:hover:not(:disabled) {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+  border-color: color-mix(in srgb, var(--blue) 45%, transparent);
+}
+.dictation .dictation-mic[data-engine='local'] {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 11%, transparent);
+  border-color: color-mix(in srgb, var(--green) 30%, transparent);
+}
+.dictation .dictation-mic[data-engine='local']:hover:not(:disabled) {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 19%, transparent);
+  border-color: color-mix(in srgb, var(--green) 48%, transparent);
+}
+.dictation .dictation-mic:disabled {
   cursor: default;
+  opacity: 0.78;
+}
+.dictation-mic-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.dictation-engine-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: currentColor;
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 32%, transparent);
+}
+.dictation-mode-label {
+  letter-spacing: 0.01em;
 }
 /* Recording: the mic turns red and a ring grows with the input level, so a dead microphone shows. */
-.dictation-mic.is-recording,
-.dictation-mic.is-recording:hover:not(:disabled) {
+.dictation .dictation-mic.is-recording,
+.dictation .dictation-mic.is-recording:hover:not(:disabled) {
   color: var(--red);
   background: color-mix(in srgb, var(--red) 14%, transparent);
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
   box-shadow: 0 0 0 calc(1px + var(--dictation-level, 0) * 5px) color-mix(in srgb, var(--red) 35%, transparent);
-  transition: box-shadow 80ms linear;
+}
+.dictation .dictation-mic.is-recording[data-engine='cloud'] .dictation-engine-badge {
+  color: var(--blue);
+}
+.dictation .dictation-mic.is-recording[data-engine='local'] .dictation-engine-badge {
+  color: var(--green);
+}
+.dictation-options .menu-item[data-engine='cloud'] .icon {
+  color: var(--blue);
+}
+.dictation-options .menu-item[data-engine='local'] .icon {
+  color: var(--green);
 }
 .dictation-clock {
   position: absolute;
