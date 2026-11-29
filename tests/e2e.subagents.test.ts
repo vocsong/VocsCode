@@ -402,6 +402,7 @@ describe.runIf(enabled)('electron e2e: subagents panel', () => {
   }, 180_000);
 
   // The real-Pi tier has its own opt-in gate; do not register a skipped test in the no-key CI tier.
+  // conditional-registration: the E2E guard fails any skipped case; real Pi is opt-in.
   if (piEnabled) it('shows the run a real pi session actually recorded', async () => {
     piIntegrationPaths();
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-subagents-live-'));

@@ -3,7 +3,8 @@
  * allowlist plus the diff's affected files, the opt-in exclusions, the cap and the full-run fallbacks.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -29,7 +30,7 @@ if (args[0] === 'list') {
   // No file filters is the full suite, which here is the one allowlisted file plus an unrelated one.
   const named = filters.length ? filters : ['tests/allowed.test.ts', 'tests/other.test.ts'];
   const skip = (process.env.FAKE_SKIP || '').split(',');
-  const testResults = named.map((file) => ({ name: path.resolve(file), assertionResults: [{ status: skip.includes(file) ? 'skipped' : 'passed', fullName: 'case' }] }));
+  const testResults = named.map((file) => ({ name: path.resolve(file), assertionResults: [{ status: skip.includes(file) ? 'skipped' : 'passed', title: 'case', fullName: 'case', ancestorTitles: [] }] }));
   mkdirSync(path.dirname(value('--outputFile=')), { recursive: true });
   writeFileSync(value('--outputFile='), JSON.stringify({ testResults }));
 }
@@ -55,11 +56,18 @@ function gate(env: Record<string, string> = {}) {
 beforeEach(() => {
   cwd = mkdtempSync(path.join(tmpdir(), 'vocs-test-pr-'));
   mkdirSync(file('scripts'));
-  for (const script of ['test-pr.mjs', 'test-changed-scope.mjs', 'vitest-bin.mjs', 'test-report-check.mjs', 'e2e-guard-report.mjs']) {
+  for (const script of ['test-pr.mjs', 'test-changed-scope.mjs', 'vitest-bin.mjs', 'test-report-check.mjs', 'e2e-guard-report.mjs', 'test-platform-gates.mjs']) {
     copyFileSync(path.join(scripts, script), file('scripts', script));
   }
   writeFileSync(file('scripts', 'pr-test-files.json'), JSON.stringify(['tests/allowed.test.ts']));
+  // Sources the skip check reads: only extra.test.ts declares a gate for its case.
+  mkdirSync(file('tests'));
+  writeFileSync(file('tests/allowed.test.ts'), "it('case', () => {});\n");
+  writeFileSync(file('tests/extra.test.ts'), "it.runIf(process.env.VOCS_OPT_IN === '1')('case', () => {});\n");
+  writeFileSync(file('tests/plain.test.ts'), "it('case', () => {});\n");
   mkdirSync(file('node_modules/vitest'), { recursive: true });
+  // The real TypeScript parser, which the skip check loads from the scratch repo's node_modules.
+  symlinkSync(path.dirname(createRequire(import.meta.url).resolve('typescript/package.json')), file('node_modules/typescript'), 'junction');
   writeFileSync(file('node_modules/vitest/package.json'), JSON.stringify({ name: 'vitest', bin: { vitest: 'vitest.mjs' } }));
   writeFileSync(file('node_modules/vitest/vitest.mjs'), FAKE_VITEST);
   writeFileSync(file('.gitignore'), 'node_modules/\nvitest.log\nout/\n');
@@ -72,7 +80,11 @@ beforeEach(() => {
   git('commit', '-am', 'Change the source');
 });
 
-afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+afterEach(() => {
+  // Drop the link itself first so the cleanup can never reach the real TypeScript install.
+  unlinkSync(file('node_modules/typescript'));
+  rmSync(cwd, { recursive: true, force: true });
+});
 
 describe('develop PR gate', () => {
   it('runs the allowlist in parallel, then only the affected offline files the allowlist lacks, serially', () => {
@@ -90,13 +102,18 @@ describe('develop PR gate', () => {
     expect(merged.testResults.map((result) => path.basename(result.name))).toEqual(['allowed.test.ts', 'extra.test.ts']);
   });
 
-  it('keeps the no-skip guard on the allowlist but accepts platform skips in affected files', () => {
-    expect(gate({ FAKE_AFFECTED: 'tests/extra.test.ts', FAKE_SKIP: 'tests/extra.test.ts' }).status).toBe(0);
-    const strict = gate({ FAKE_AFFECTED: 'tests/extra.test.ts', FAKE_SKIP: 'tests/allowed.test.ts' });
-    expect(strict.status).toBe(1);
-    expect(strict.output).toContain('skipped:');
+  it('holds allowlist and affected files to the no-skip check, accepting only skips a file declares', () => {
+    const declared = gate({ FAKE_AFFECTED: 'tests/extra.test.ts', FAKE_SKIP: 'tests/extra.test.ts' });
+    expect(declared.status, declared.output).toBe(0);
+    expect(declared.output).toContain('1 skipped by a declared platform or opt-in gate');
+    const allowlisted = gate({ FAKE_AFFECTED: 'tests/extra.test.ts', FAKE_SKIP: 'tests/allowed.test.ts' });
+    expect(allowlisted.status).toBe(1);
+    expect(allowlisted.output).toContain('skipped:');
     // The affected files still ran, so one CI run shows every failure.
-    expect(strict.runs).toHaveLength(2);
+    expect(allowlisted.runs).toHaveLength(2);
+    const affected = gate({ FAKE_AFFECTED: 'tests/plain.test.ts', FAKE_SKIP: 'tests/plain.test.ts' });
+    expect(affected.status).toBe(1);
+    expect(affected.output).toContain(`skipped: ${path.resolve(cwd, 'tests/plain.test.ts')} > case`);
   });
 
   it('runs only the allowlist when the diff reaches nothing else', () => {

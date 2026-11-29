@@ -211,21 +211,22 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Transcript rendering — message rows, work/command collapse groups, tool cards, shell panels (`components/Transcript.tsx`, `transcript-window.ts`) | `tests/tool-group.test.tsx`, `tests/transcript-window.test.ts`, `tests/transcript-virtual.test.tsx` + `e2e.transcript` |
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
 | Session view chrome — the one-row header and its changes chip, the run controls under the composer (`SessionControls.tsx`), the title bar's search and Vox Bot launcher, the sidebar's views, the sidebar's top row (Projects / Recent switch, Archived filter, New session icon) and the list it shapes (`settings.sidebarView`), the welcome screen (`Header.tsx`, `Composer.tsx`, `TitleBar.tsx`, `Sidebar.tsx`, `Welcome.tsx`) | `tests/header-actions.test.tsx`, `tests/fast-mode-ui.test.tsx`, `tests/session-view-chrome.test.tsx`, `tests/sidebar-recent-view.test.tsx`, `tests/sidebar-nav.test.tsx`, `tests/sidebar-view-settings.test.ts` + `e2e.session-view` (review screenshots in `tests/artifacts/session-view-*.png`), `e2e.models` |
-| Processes panel — process tracking, attribution and ending (`process-tracker.ts`, `process-snapshot.ts`, `process-context.ts`, `resources/processes/**`, `shared/processes.ts`, `ProcessesTab.tsx`) | `tests/process-tracker.test.ts`, `tests/process-snapshot.test.ts` (its real-reader case runs on the platform it belongs to, so ubuntu CI never runs the Windows one), `tests/process-context.test.ts`, `tests/session-process-owner.test.ts`, `tests/processes-shared.test.ts`, `tests/processes-tab.test.tsx` + `e2e.processes` |
+| Processes panel — process tracking, attribution and ending (`process-tracker.ts`, `process-snapshot.ts`, `process-context.ts`, `resources/processes/**`, `shared/processes.ts`, `ProcessesTab.tsx`) | `tests/process-tracker.test.ts`, `tests/process-snapshot.test.ts` (its real-reader cases are gated to their platform: Ubuntu CI runs the POSIX one, the Windows offline job the Windows one), `tests/process-context.test.ts`, `tests/session-process-owner.test.ts`, `tests/processes-shared.test.ts`, `tests/processes-tab.test.tsx` + `e2e.processes` |
 | Composer dictation and Settings → Voice (`src/main/dictation/**`, `src/shared/dictation.ts`, `renderer/src/dictation.ts`, `DictationControl.tsx`, `VoiceSettings.tsx`) | `tests/dictation-cloud.test.ts`, `tests/dictation-local.test.ts`, `tests/dictation-service.test.ts`, `tests/composer-dictation.test.tsx` + `e2e.dictation`; a change to downloads, the pinned whisper.cpp release or the server launch also runs `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts` (real download and transcription; add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build) |
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
 `.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable
 Object suite, and a production build. `test:pr` runs a reviewed fast Vitest allowlist
-(`scripts/pr-test-files.json`) with two isolated Vitest workers; missing, uncollected, or skipped
-allowlist tests fail the check. It then runs, serially, every other offline test file the PR reaches
-through the import graph (`vitest --changed` against the merge base with `origin/develop`, the same
-selection as `test:changed`; the gate checks out full history for it). E2E, `*.integration` and live
-files are left out. Those affected files must be collected and fail nothing, but may skip cases: a
-Windows-gated test skips on Ubuntu. A toolchain change (as for `test:changed`), more than 120
-affected files outside the allowlist (`VOCS_CODE_PR_AFFECTED_CAP`), or an unresolvable base runs the
-full offline suite instead, still holding the allowlist to no skips. The two-worker override does
-not apply to the affected, full offline or Electron runs. Full offline Vitest, no-provider Electron E2E, Windows ownership/recovery and
+(`scripts/pr-test-files.json`) with two isolated Vitest workers. It then runs, serially, every other
+offline test file the PR reaches through the import graph (`vitest --changed` against the merge base
+with `origin/develop`, the same selection as `test:changed`; the gate checks out full history for
+it). E2E, `*.integration` and live files are left out. Missing, uncollected, failed or skipped tests
+fail the check, except a case its own file gates with `it.runIf`/`it.skipIf` (or `describe.*`) to
+the other platform or to an opt-in variable (see [Platform-gated tests](#platform-gated-tests)). A
+toolchain change (as for `test:changed`), more than 120 affected files outside the allowlist
+(`VOCS_CODE_PR_AFFECTED_CAP`), or an unresolvable base runs the full offline suite instead, still
+checking the allowlist the same way. The two-worker override does not apply to the affected, full
+offline or Electron runs. Full offline Vitest, no-provider Electron E2E, Windows ownership/recovery and
 packaged-app smoke run on pull requests to `master`, pushes to `master`, and manual runs.
 This release gate preserves broad coverage while keeping routine develop PRs
 shorter. The same release tier also runs on every push to `develop` (after each merge), as a
@@ -238,6 +239,22 @@ runner temp because failure messages could contain sensitive data. The Windows E
 `VOCS_CODE_E2E_WEB_PREBUILT=1` only after `npm run build`, so `e2e.web-dashboard` consumes the
 validated prebuilt web bundle instead of building it again. Standalone runs still build it.
 Paid/live tiers remain manual.
+
+### Platform-gated tests
+
+Gate a case that only makes sense on one platform with `it.runIf` / `it.skipIf` (or `describe.*`),
+written as `process.platform === 'win32'` / `!== 'win32'` or an `isWin` alias defined from it. Never
+register it inside an `if`, `&&` or `?:`: a case that is never registered never shows up as skipped,
+so the skip checks can't see it and nothing proves it runs anywhere. `tests/test-inventory.test.ts`
+fails on such a registration, and on a platform gate in any other form. A deliberate exception needs a
+`// conditional-registration: <reason>` comment on the line above; the E2E suites use it because the
+E2E guard fails any skipped case and release E2E runs on Windows.
+
+The offline checks (`test:pr`, the Windows offline job) accept only declared skips: a case gated to
+the other platform, or gated on an opt-in variable. Any other skipped case fails. The Windows
+ownership and recovery job runs every offline file with a Windows-only case, found from those gates
+(`node scripts/test-platform-gates.mjs --windows` prints the list), plus `new-session-dialog`.
+Adding a Windows-gated case adds its file to that job.
 
 ## Bundled Graphify
 

@@ -103,13 +103,23 @@ describe('CI tier boundaries', () => {
     expect(script).toContain("process.env.VOCS_CODE_TEST_BASE || 'origin/develop'");
     expect(script).toMatch(/const DEFAULT_AFFECTED_CAP = \d+;/);
     expect(script).toContain('fullRunReason(changed)');
-    expect(script).toContain("'--allow-skips'");
+    expect(script).toContain('check(extraReport, extras)');
   });
 
   it('keeps the full offline and no-provider E2E suites in their release-tier jobs', () => {
     expect(job('gate')).toContain('npm test --');
     expect(job('e2e')).toContain('npm run test:e2e:ci');
-    expect(job('windows-offline')).toContain('tests/local-control-windows.test.ts');
+  });
+
+  it('runs every offline file with a Windows-only case in the Windows offline job, found from the gates', () => {
+    const windows = job('windows-offline');
+    expect(windows).toContain('run: node scripts/test-windows-offline.mjs');
+    expect(windows).toContain('VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/windows-offline-report.json');
+    // No hand-kept list that drifts from the gates.
+    expect(windows).not.toMatch(/tests\/[\w.-]+\.test\.tsx?/);
+    const runner = readFileSync(path.join(root, 'scripts/test-windows-offline.mjs'), 'utf8');
+    expect(runner).toContain('windowsOfflineFiles(root)');
+    expect(runner).toContain("'test-report-check.mjs'");
   });
 });
 
