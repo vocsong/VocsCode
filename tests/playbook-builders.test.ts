@@ -134,6 +134,7 @@ it('watches the first transition, using the minimum estimate then clamping the p
       expect(quickOutput).toMatch(/done\s+done/);
       expect(quickOutput).not.toMatch(/next\s+running/);
       expect(read('next').status).toBe('running');
+      expect(read('next').children).toEqual(expect.arrayContaining([{ pid: expect.any(Number), startTime: expect.any(String) }]));
     } finally { quick.kill(); }
     expect(errors).toBe('');
   } finally { watcher.kill(); }
@@ -174,23 +175,26 @@ it.each(['done', 'failed'])('reports stalled once and tracks the live builder un
   } finally { watcher.kill(); }
 }, 16_000);
 
-it('stops a worktree child left behind after the supervisor exits', async () => {
-  const program = path.join(root, 'orphan.cjs');
-  const pidFile = path.join(root, 'orphan.pid');
-  const unrelatedFile = path.join(root, 'unrelated.pid');
-  writeFileSync(program, `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-    setInterval(() => {}, 1000);`);
-  const log = start('dead', `const child = require('node:child_process').spawn(process.execPath, [${JSON.stringify(program)}],
-    {stdio:'ignore', detached: process.platform === 'win32', windowsHide: true});
-    child.on('error', console.error);
+it.each(['stop', 'cleanup'])('%s stops only recorded children with matching start times after the supervisor exits', async (action) => {
+  const trigger = path.join(root, 'finish');
+  const pidFile = path.join(root, 'children.json');
+  start('dead', `const { spawn } = require('node:child_process');
     const fs = require('node:fs');
-    const outside = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
-      {stdio:'ignore', cwd: require('node:path').dirname(process.cwd()), detached: process.platform === 'win32', windowsHide: true});
-    outside.unref();
-    fs.writeFileSync(${JSON.stringify(unrelatedFile)}, String(outside.pid));
-    const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(pidFile)})) clearInterval(wait); }, 20);
-    child.unref();`);
-  const children = () => [pidFile, unrelatedFile].map((file) => existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0);
+    const children = [0, 1].map(() => {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+        {stdio:'ignore', detached:true, windowsHide:true});
+      child.unref();
+      return child.pid;
+    });
+    fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify(children));
+    const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(trigger)})) clearInterval(wait); }, 20);`);
+  // No actual worktree to remove: this test exercises only the process records.
+  if (action === 'cleanup') {
+    const init = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8', windowsHide: true });
+    expect(init.status, init.stderr).toBe(0);
+  }
+  amend('dead', { worktree: path.join(root, 'no-worktree') });
+  let children: number[] = [];
   const alive = (pid: number) => {
     try { process.kill(pid, 0); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
@@ -201,19 +205,29 @@ it('stops a worktree child left behind after the supervisor exits', async () => 
     return stat.status === 0 && !stat.stdout.trim().startsWith('Z');
   };
   try {
-    await expect.poll(() => children().every((pid) => pid > 1), { timeout: 4000 }).toBe(true);
-    expect(readFileSync(log, 'utf8')).toBe('');
-    const [pid, unrelated] = children();
-    await expect.poll(() => cli('status'), { timeout: 6000 }).toMatch(/dead\s+failed/);
-    expect(alive(pid)).toBe(true);
-    expect(alive(unrelated)).toBe(true);
-    expect(cli('stop', '--id', 'dead')).toContain('stopped');
-    await expect.poll(() => alive(pid), { timeout: 3500 }).toBe(false);
-    expect(alive(unrelated)).toBe(true);
+    await expect.poll(() => existsSync(pidFile), { timeout: 4000 }).toBe(true);
+    children = JSON.parse(readFileSync(pidFile, 'utf8'));
+    const [matching, reused] = children;
+    expect(matching).toBeGreaterThan(1);
+    expect(reused).toBeGreaterThan(1);
+    expect(cli('status')).toMatch(/dead\s+running/);
+    expect(read('dead').children).toEqual(expect.arrayContaining(children.map((pid) => ({ pid, startTime: expect.any(String) }))));
+    writeFileSync(trigger, '');
+    await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/dead\s+failed/);
+    amend('dead', { children: read('dead').children.map((child: { pid: number; startTime: string }) =>
+      child.pid === reused ? { ...child, startTime: `${child.startTime}-old` } : child) });
+    expect(alive(matching)).toBe(true);
+    expect(alive(reused)).toBe(true);
+    const result = action === 'stop' ? invoke(action, '--id', 'dead') : invoke(action);
+    expect(result.status, result.error?.message ?? (result.stderr || result.stdout)).toBe(0);
+    expect(result.stdout).toMatch(/Stopped dead|dead: stopped/);
+    await expect.poll(() => alive(matching), { timeout: 3500 }).toBe(false);
+    expect(alive(reused)).toBe(true);
   } finally {
-    for (const child of children()) if (child > 1 && alive(child)) process.kill(child, 'SIGKILL');
+    writeFileSync(trigger, '');
+    for (const child of children) if (child > 1 && alive(child)) process.kill(child, 'SIGKILL');
   }
-}, 18_000);
+}, 30_000);
 
 it.each([['--help'], ['cleanup', '--help']])('prints usage without requiring state or run: %s', (...args) => {
   const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true });

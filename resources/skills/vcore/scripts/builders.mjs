@@ -6,13 +6,13 @@
  *  "worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop",
  *  "pid":123,"processStartTime":"opaque OS token","startedAt":"ISO timestamp",
  *  "estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"",
- *  "logBytes":0,"logGrewAt":"ISO timestamp"}
+ *  "logBytes":0,"logGrewAt":"ISO timestamp","children":[{"pid":456,"startTime":"opaque OS token"}]}
  * Status is running | done | failed | stalled | stopped. The command receives
  * VOCS_BUILDER_STATUS (absolute path). On completion, read the latest JSON and
  * atomically replace it, preserving other fields, setting status to done or failed,
  * endedAt to an ISO timestamp, and summary to a one-line string. Do this before exiting.
- * PID identifies the detached tree's supervisor (and POSIX process group), not the harness.
- * The watcher may add watchReportedStatus; preserve that field as well.
+ * PID identifies the detached tree's supervisor, not the harness. Polling saves
+ * descendant identities in children; preserve them and watchReportedStatus.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -78,33 +78,85 @@ function exec(command, args, cwd) {
     env: { ...process.env, LC_ALL: 'C', GH_PROMPT_DISABLED: '1', GIT_OPTIONAL_LOCKS: '0' } });
 }
 
-function processIdentity(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('invalid PID');
+const validPid = (pid) => Number.isSafeInteger(pid) && pid > 1;
+const bootId = () => fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+
+function linuxProcess(pid, boot) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (!/^[ZX]/.test(fields[0])) return {
+      pid, parent: Number(fields[1]), started: BigInt(fields[19]), startTime: `linux:${boot}:${fields[19]}`,
+    };
+  } catch (error) {
+    if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error;
+  }
+  return null;
+}
+
+function processSnapshot(pid) {
   if (windows) {
+    const filter = pid === undefined ? '' : ` -Filter 'ProcessId=${pid}'`;
     const result = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `$ErrorActionPreference='Stop'; $p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if($p){$p.CreationDate.ToUniversalTime().Ticks}`]);
+      `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process${filter} | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks } }`]);
     if (result.status !== 0) throw new Error('Windows process query failed');
-    const ticks = result.stdout.trim();
-    return ticks ? `windows:${ticks}` : null;
+    return result.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => {
+      const [pid, parent, ticks] = line.trim().split(/\s+/);
+      return { pid: Number(pid), parent: Number(parent), started: BigInt(ticks), startTime: `windows:${ticks}` };
+    });
   }
   if (process.platform === 'linux') {
-    try {
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (['Z', 'X'].includes(fields[0])) return null;
-      const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      return `linux:${boot}:${fields[19]}`;
-    } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ESRCH') return null;
-      throw error;
+    const boot = bootId();
+    const pids = pid === undefined ? fs.readdirSync('/proc').filter((name) => /^\d+$/.test(name)).map(Number) : [pid];
+    return pids.filter(validPid).map((id) => linuxProcess(id, boot)).filter(Boolean);
+  }
+  const result = exec('ps', [...(pid === undefined ? ['-e'] : ['-p', String(pid)]),
+    '-o', 'pid=', '-o', 'ppid=', '-o', 'stat=', '-o', 'lstart=']);
+  if (pid !== undefined && result.status === 1 && !result.stderr.trim()) return [];
+  if (result.status !== 0) throw new Error('ps process query failed');
+  return result.stdout.split('\n').filter((line) => line.trim()).flatMap((line) => {
+    const match = /^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line.trim());
+    if (!match) throw new Error('invalid ps response');
+    const [, pid, parent, stat, start] = match;
+    return /^[ZX]/.test(stat) ? [] : [{ pid: Number(pid), parent: Number(parent), started: Date.parse(start), startTime: `posix:${start}` }];
+  });
+}
+
+function processIdentity(pid) {
+  if (!validPid(pid)) throw new Error('invalid PID');
+  return processSnapshot(pid)[0]?.startTime ?? null;
+}
+
+function descendants(snapshot, supervisor) {
+  const byParent = new Map();
+  for (const child of snapshot) {
+    if (!validPid(child.pid)) continue;
+    if (!byParent.has(child.parent)) byParent.set(child.parent, []);
+    byParent.get(child.parent).push(child);
+  }
+  const seen = new Set([supervisor.pid]);
+  const pending = [supervisor];
+  const children = [];
+  while (pending.length) {
+    const parent = pending.pop();
+    for (const child of byParent.get(parent.pid) ?? []) {
+      // Windows keeps the old parent PID even after it exits and the PID is reused.
+      if (seen.has(child.pid) || !(child.started >= parent.started)) continue;
+      seen.add(child.pid);
+      pending.push(child);
+      children.push({ pid: child.pid, startTime: child.startTime });
     }
   }
-  const result = exec('ps', ['-p', String(pid), '-o', 'stat=', '-o', 'lstart=']);
-  if (result.status === 1 && !result.stderr.trim()) return null;
-  if (result.status !== 0) throw new Error('ps process query failed');
-  const match = result.stdout.trim().match(/^(\S+)\s+(.+)$/);
-  if (!match) throw new Error('invalid ps response');
-  return match[1].startsWith('Z') ? null : `posix:${match[2]}`;
+  return children;
+}
+
+const recordedChildren = (record) => Array.isArray(record.children) ? record.children.filter((child) =>
+  validPid(child?.pid) && typeof child.startTime === 'string' && child.startTime.length) : [];
+
+function mergeChildren(record, observed) {
+  const children = new Map(recordedChildren(record).map((child) => [child.pid, child]));
+  for (const child of observed) children.set(child.pid, child);
+  return [...children.values()];
 }
 
 function atomicWrite(file, record) {
@@ -153,6 +205,7 @@ function update(record, fields) {
   const { file: _, ...latest } = readRecord(file);
   if (latest.status !== record.status || latest.pid !== record.pid || latest.processStartTime !== record.processStartTime) return { ...latest, file };
   const next = { ...latest, ...fields };
+  if (fields.children) next.children = mergeChildren(latest, fields.children);
   atomicWrite(file, next);
   return { ...next, file };
 }
@@ -191,7 +244,7 @@ async function start(input) {
     if (!processStartTime) throw new Error('Builder supervisor exited before launch.');
     atomicWrite(file, { id, slice, harness, model, thinking, worktree, branch, base, pid: child.pid,
       processStartTime, startedAt, estimateMinutes: estimate, status: 'running', log, endedAt: null,
-      summary: '', logBytes: fs.fstatSync(output).size, logGrewAt: startedAt });
+      summary: '', logBytes: fs.fstatSync(output).size, logGrewAt: startedAt, children: [] });
     await new Promise((resolve, reject) => child.send(command, (error) => error ? reject(error) : resolve()));
     child.disconnect();
     child.unref();
@@ -221,9 +274,16 @@ function settle(record, status, summary) {
   return update(record, { status, endedAt: status === 'stalled' ? null : iso(), summary });
 }
 
-function refresh(record) {
-  if (!['running', 'stalled'].includes(record.status)) return record;
-  if (processIdentity(record.pid) !== record.processStartTime) return settle(record, 'failed', 'Process exited without a final status');
+function refresh(record, snapshot) {
+  const supervisor = snapshot.find(({ pid }) => pid === record.pid);
+  if (supervisor?.startTime !== record.processStartTime) return settle(record, 'failed', 'Process exited without a final status');
+  const known = new Map(recordedChildren(record).map(({ pid, startTime }) => [pid, startTime]));
+  const children = descendants(snapshot, supervisor).filter(({ pid, startTime }) => known.get(pid) !== startTime);
+  if (children.length) {
+    const scanned = record;
+    record = update(record, { children });
+    if (record.status !== scanned.status || record.pid !== scanned.pid || record.processStartTime !== scanned.processStartTime) return record;
+  }
   if (record.status === 'stalled') return readRecord(record.file);
   const now = Date.now();
   const started = Date.parse(record.startedAt);
@@ -238,8 +298,10 @@ function refresh(record) {
 }
 
 function refreshAll(items) {
+  let snapshot;
   return items.map((record) => {
-    try { return refresh(record); }
+    if (!pendingStatus(record)) return record;
+    try { return refresh(record, snapshot ??= processSnapshot()); }
     catch (error) { console.error(`${record.id}: cannot refresh: ${error.message}`); return record; }
   });
 }
@@ -290,96 +352,28 @@ async function watch(input) {
   }
 }
 
-function commandInTree(command, worktree) {
-  const normalize = (value) => windows ? value.replaceAll('\\', '/').toLowerCase() : value;
-  const needle = normalize(path.resolve(worktree));
-  const text = normalize(command ?? '');
-  if (needle === normalize(path.parse(worktree).root)) return false;
-  for (let index = text.indexOf(needle); index >= 0; index = text.indexOf(needle, index + needle.length)) {
-    const before = text[index - 1];
-    const after = text[index + needle.length];
-    if ((!before || /[\s"'=]/.test(before)) && (!after || /[\s"'/]/.test(after))) return true;
-  }
-  return false;
-}
-
-function cwdInTree(pid, worktree) {
-  let cwd;
-  if (process.platform === 'linux') {
-    try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); }
-    catch (error) {
-      if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
-      return false;
-    }
-  } else {
-    const result = exec('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
-    cwd = result.status === 0 && result.stdout.split('\n').find((line) => line.startsWith('n'))?.slice(1);
-  }
-  if (!cwd || path.resolve(worktree) === path.parse(worktree).root) return false;
-  const relative = path.relative(worktree, cwd);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
-function orphanCandidates(record) {
-  if (windows) {
-    const start = /^windows:(\d+)$/.exec(record.processStartTime);
-    if (!start) return [];
-    const result = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CreationDate } | ForEach-Object { [pscustomobject]@{pid=$_.ProcessId; ticks=[string]$_.CreationDate.ToUniversalTime().Ticks; command=$_.CommandLine} | ConvertTo-Json -Compress }`]);
-    if (result.status !== 0) throw new Error('Windows orphan process query failed');
-    // WMI cannot read cwd. Once the parent chain is broken, require a worktree path in
-    // the command line and a creation time later than the recorded supervisor.
-    return result.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
-      .filter(({ pid, ticks, command }) => pid !== process.pid && BigInt(ticks) >= BigInt(start[1]) && commandInTree(command, record.worktree))
-      .map(({ pid, ticks }) => ({ pid, identity: `windows:${ticks}` }));
-  }
-  if (process.platform === 'linux' && !record.processStartTime.startsWith(`linux:${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:`)) return [];
-  if (process.platform !== 'linux' && !record.processStartTime.startsWith('posix:')) return [];
-  try { process.kill(-record.pid, 0); }
-  catch (error) { if (error.code === 'ESRCH') return []; throw error; }
-  const result = exec('ps', ['-e', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=']);
-  if (result.status !== 0) throw new Error('POSIX orphan process query failed');
-  const candidates = [];
-  for (const line of result.stdout.split('\n')) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
-    if (!match || Number(match[2]) !== record.pid || /^[ZX]/.test(match[3])) continue;
-    const pid = Number(match[1]);
-    const identity = processIdentity(pid);
-    if (!identity) continue;
-    const command = cwdInTree(pid, record.worktree) ? null : exec('ps', ['-ww', '-p', String(pid), '-o', 'args=']);
-    if (!command || (command.status === 0 && commandInTree(command.stdout, record.worktree))) {
-      candidates.push({ pid, identity });
-    }
-  }
-  return candidates;
-}
-
-function stopOrphans(record, dryRun, sharedTree) {
-  const candidates = orphanCandidates(record);
-  if (candidates.length && windows && sharedTree) throw new Keep('worktree shared with another builder; cannot safely identify orphans');
-  if (candidates.length && processIdentity(record.pid)) throw new Error('Supervisor PID was reused; orphans were not stopped');
-  let stopped = false;
-  for (const { pid, identity } of candidates) {
-    if (processIdentity(pid) !== identity) continue;
-    try { if (!dryRun) process.kill(pid, 'SIGKILL'); stopped = true; }
-    catch (error) { if (error.code !== 'ESRCH') throw error; }
-  }
-  return stopped;
-}
-
-function stopTree(record, dryRun, sharedTree = false) {
+async function stopRecorded(record, dryRun) {
   const identity = processIdentity(record.pid);
-  if (!identity) return stopOrphans(record, dryRun, sharedTree);
-  if (identity !== record.processStartTime) throw new Error('PID start time differs; process was not stopped');
-  if (dryRun) return true;
-  if (windows) {
-    const result = exec('taskkill.exe', ['/PID', String(record.pid), '/T', '/F']);
-    if (result.status !== 0 && processIdentity(record.pid) === identity) throw new Error('taskkill failed');
-  } else {
-    try { process.kill(-record.pid, 'SIGKILL'); }
-    catch (error) { if (error.code !== 'ESRCH' || processIdentity(record.pid) === identity) throw error; }
+  if (identity && identity !== record.processStartTime) throw new Error('PID start time differs; process was not stopped');
+  const stopped = [];
+  const entries = [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record)];
+  for (const { pid, startTime } of entries) {
+    const current = pid === record.pid ? identity : processIdentity(pid);
+    if (current !== startTime) continue;
+    try {
+      if (!dryRun) process.kill(pid, 'SIGKILL');
+      stopped.push({ pid, startTime });
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
   }
-  return true;
+  if (!dryRun && !windows) {
+    for (const { pid, startTime } of stopped) {
+      for (let i = 0; i < 10 && processIdentity(pid) === startTime; i++) await sleep(20);
+      if (processIdentity(pid) === startTime) throw new Error(`PID ${pid} did not exit`);
+    }
+  }
+  return stopped.length > 0;
 }
 
 function exists(file) {
@@ -445,21 +439,26 @@ function ghList(main, args) {
   return list;
 }
 
-function mergedHeads(main, branch, cache) {
-  if (!cache.has(branch)) {
+function mergedHeads(main, { branch, base }, cache) {
+  const key = JSON.stringify([branch, base]);
+  if (!cache.has(key)) {
     try {
-      const prs = ghList(main, ['pr', 'list', '--head', branch, '--state', 'merged', '--json', 'headRefOid,mergedAt']);
+      const fullBase = gitText(main, 'rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', base) || base;
+      const baseName = fullBase.replace(/^refs\/(?:heads\/|remotes\/[^/]+\/)/, '');
+      const prs = ghList(main, ['pr', 'list', '--head', branch, '--state', 'merged', '--json',
+        'headRefOid,mergedAt,baseRefName,headRepositoryOwner,isCrossRepository']);
       if (prs.some((pr) => typeof pr?.headRefOid !== 'string')) {
         throw new Keep('gh returned invalid merged PR data');
       }
-      cache.set(branch, new Set(prs.map((pr) => pr.headRefOid)));
+      cache.set(key, new Set(prs.filter((pr) => pr.baseRefName === baseName && pr.isCrossRepository === false &&
+        typeof pr.headRepositoryOwner?.login === 'string' && pr.headRepositoryOwner.login).map((pr) => pr.headRefOid)));
     } catch (error) {
       if (!(error instanceof Keep)) throw error;
       console.log(`${branch}: ${error.message}; using ancestry only for merge detection`);
-      cache.set(branch, new Set());
+      cache.set(key, new Set());
     }
   }
-  return cache.get(branch);
+  return cache.get(key);
 }
 
 function landed(main, record, cache) {
@@ -470,7 +469,7 @@ function landed(main, record, cache) {
   const base = commitAt(main, record.base);
   if (!tip) throw new Keep('local branch not found');
   if ([ref, record.branch].includes(record.base)) throw new Keep('branch is the base');
-  if ((base && ancestor(main, tip, base)) || mergedHeads(main, record.branch, cache).has(tip)) {
+  if ((base && ancestor(main, tip, base)) || mergedHeads(main, record, cache).has(tip)) {
     return { tip, merged: true, pushed: false };
   }
   const upstream = gitChecked(main, 'for-each-ref', '--format=%(upstream)', ref) || `refs/remotes/origin/${record.branch}`;
@@ -510,7 +509,14 @@ function removeTree(main, record, dryRun, cache) {
         throw new Error('worktree changed while unlinking');
       }
     }
-    gitChecked(main, 'worktree', 'remove', ...(expected.size ? ['--force'] : []), '--', worktree);
+    try {
+      gitChecked(main, 'worktree', 'remove', ...(expected.size ? ['--force'] : []), '--', worktree);
+    } catch (error) {
+      if (/failed to delete|permission denied|resource busy|sharing violation/i.test(error.message)) {
+        throw new Keep(`files in use; not removed (${error.message})`);
+      }
+      throw error;
+    }
   }
   return true;
 }
@@ -605,11 +611,7 @@ async function cleanup(input) {
   const blocked = [];
   for (const record of items) {
     try {
-      const killed = stopTree(record, dry, others.some((other) => samePath(record.worktree, other.worktree)));
-      if (killed && !dry && !windows) {
-        for (let i = 0; i < 10 && processIdentity(record.pid) === record.processStartTime; i++) await sleep(20);
-        if (processIdentity(record.pid) === record.processStartTime) throw new Error('process did not exit');
-      }
+      const killed = await stopRecorded(record, dry);
       if (killed) console.log(`${dry ? 'Would stop' : 'Stopped'} ${record.id} (PID ${record.pid})`);
       if (!dry && ['running', 'stalled'].includes(record.status)) settle(record, 'stopped', 'Stopped by cleanup');
     } catch (error) { blocked.push(record); issue('process', record.id, error); }
@@ -673,7 +675,7 @@ async function main(input) {
   if (input.action === 'stop') {
     currentDir(input.dir);
     const record = readRecord(path.join(input.dir, `${input.id}.json`));
-    stopTree(record, false);
+    await stopRecorded(record, false);
     if (!['done', 'failed', 'stopped'].includes(record.status)) settle(record, 'stopped', 'Stopped by lead');
     return console.log(`${record.id}: stopped (or already exited)`);
   }

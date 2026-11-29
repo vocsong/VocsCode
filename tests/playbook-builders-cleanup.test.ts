@@ -1,10 +1,11 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
 const script = path.resolve(__dirname, '../resources/skills/vcore/scripts/builders.mjs');
+const isWin = process.platform === 'win32';
 let root: string;
 let repo: string;
 let state: string;
@@ -98,6 +99,55 @@ it('removes only safe run worktrees, without following ignored links or removing
   expect(readFileSync(path.join(target, 'keep'), 'utf8')).toBe('keep');
 });
 
+it.each(['stop', 'cleanup'])('%s leaves an unrelated process that mentions the worktree alone', async (action) => {
+  const dir = tree('unrelated-process');
+  const { dir: runDir } = record('unrelated-process', dir);
+  const file = path.join(runDir, 'unrelated-process.json');
+  if (process.platform === 'win32') {
+    // A missing supervisor with a genuine creation token older than the unrelated process.
+    const ticks = execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter 'ProcessId=${process.pid}').CreationDate.ToUniversalTime().Ticks`]).trim();
+    expect(ticks).toMatch(/^\d+$/);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), processStartTime: `windows:${ticks}` }));
+  }
+  const child = spawn(process.execPath, ['-e', 'console.log("ready"); setInterval(() => {}, 1000)', dir], { cwd: repo, windowsHide: true });
+  const exited = new Promise((resolve) => child.once('close', resolve));
+  try {
+    await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
+    const result = invoke(action, action === 'stop' ? ['--id', 'unrelated-process'] : []);
+    expect(result.status, result.stderr).toBe(0);
+    expect(() => process.kill(child.pid ?? 0, 0)).not.toThrow();
+    expect(existsSync(dir)).toBe(action === 'stop');
+  } finally {
+    child.kill();
+    await exited;
+  }
+}, 20_000);
+
+it.runIf(isWin)('cleanup keeps and reports a worktree with a file locked by an unrecorded process', async () => {
+  const dir = tree('locked');
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `$ErrorActionPreference='Stop'; $f=[IO.File]::Open($env:BUILDER_TEST_LOCK, 'Open', 'Read', 'Read');
+     Write-Output ready; Start-Sleep -Seconds 30; $f.Dispose()`], {
+    cwd: repo, windowsHide: true, env: { ...process.env, BUILDER_TEST_LOCK: path.join(dir, '.gitignore') },
+  });
+  const exited = new Promise((resolve) => child.once('close', resolve));
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.once('data', resolve);
+      child.once('error', reject);
+      child.once('exit', (code) => reject(new Error(`Lock holder exited: ${code}`)));
+    });
+    expect(cleanup('cleanup')).toMatch(/Kept worktree.*locked.*files in use; not removed/);
+    expect(() => process.kill(child.pid ?? 0, 0)).not.toThrow();
+    expect(existsSync(path.join(dir, '.gitignore'))).toBe(true);
+    expect(git('branch', '--list', 'builder/locked')).toContain('builder/locked');
+  } finally {
+    child.kill();
+    await exited;
+  }
+}, 25_000);
+
 it('sweeps older runs only and prunes only expired records and their logs', () => {
   const stale = record('stale', path.join(root, 'gone'), 'old-run', old);
   const recent = record('recent', path.join(root, 'gone'), 'recent-run', new Date(Date.now() - 1000));
@@ -113,7 +163,7 @@ it('sweeps older runs only and prunes only expired records and their logs', () =
     .toEqual([false, false, true, true, true, true, true, true, true]);
 });
 
-it.each(['match', 'later-commit', 'missing', 'failure'])('checks squash merge evidence with gh: %s', (scenario) => {
+it.each(['match', 'wrong-base', 'fork', 'later-commit', 'missing', 'failure'])('checks squash merge evidence with gh: %s', (scenario) => {
   const dir = tree('squash');
   writeFileSync(path.join(dir, 'feature.txt'), 'feature');
   execute('git', ['add', 'feature.txt'], dir);
@@ -128,7 +178,9 @@ it.each(['match', 'later-commit', 'missing', 'failure'])('checks squash merge ev
   if (scenario !== 'missing') writeFileSync(fake, `const args = process.argv.slice(2);
     require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
     if (${scenario === 'failure'}) process.exit(1);
-    if (args.includes('merged')) console.log(JSON.stringify([{ headRefOid: ${JSON.stringify(head)}, mergedAt: '2026-11-30T00:00:00Z' }]));
+    if (args.includes('merged')) console.log(JSON.stringify([{ headRefOid: ${JSON.stringify(head)}, mergedAt: '2026-11-30T00:00:00Z',
+      baseRefName: ${JSON.stringify(scenario === 'wrong-base' ? 'release' : 'main')}, headRepositoryOwner: { login: 'owner' },
+      isCrossRepository: ${scenario === 'fork'} }]));
     else if (args.includes('open')) console.log('[]');
     else process.exit(2);`);
   const result = invoke('cleanup', [], fake);
@@ -141,7 +193,8 @@ it.each(['match', 'later-commit', 'missing', 'failure'])('checks squash merge ev
   if (scenario === 'missing' || scenario === 'failure') expect(result.stdout).toContain('ancestry only');
   if (scenario !== 'missing') {
     const queries = readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-    expect(queries).toContainEqual(['pr', 'list', '--head', 'builder/squash', '--state', 'merged', '--json', 'headRefOid,mergedAt']);
+    expect(queries).toContainEqual(['pr', 'list', '--head', 'builder/squash', '--state', 'merged', '--json',
+      'headRefOid,mergedAt,baseRefName,headRepositoryOwner,isCrossRepository']);
     if (removed) expect(queries).toContainEqual(expect.arrayContaining(['--state', 'open', '--base', 'builder/squash']));
   }
 });
