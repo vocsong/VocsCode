@@ -214,11 +214,15 @@ async function missionRefs(cwd: string, pattern: string) {
   });
 }
 
+async function isPushed(cwd: string, head: string, upstream: string | undefined): Promise<boolean> {
+  return upstream?.startsWith('refs/remotes/') === true && await isAncestor(cwd, head, upstream);
+}
+
 async function reportBranchesWithoutWorktrees(project: string, worktrees: Worktree[], base: string | undefined, result: LegacyMissionCleanup): Promise<void> {
   const checkedOut = new Set(worktrees.map((wt) => wt.ref));
   for (const { ref, head, upstream } of await missionRefs(project, MISSION_REF)) {
     if (checkedOut.has(ref) || (base && await isAncestor(project, head, base))) continue;
-    if (!upstream || !await isAncestor(project, head, upstream)) {
+    if (!await isPushed(project, head, upstream)) {
       result.kept.push(`${ref.slice(LOCAL_REF.length)}: no worktree and unpushed commits; branch kept`);
     }
   }
@@ -250,7 +254,7 @@ async function retireWorktree(project: string, common: string, wt: Worktree & { 
   const merged = await mergedInto(project, head, ref, bases);
   if (!merged) {
     const upstream = (await missionRefs(cwd, ref)).find((entry) => entry.ref === ref)?.upstream;
-    if (!upstream?.startsWith('refs/remotes/') || !await isAncestor(project, head, upstream)) {
+    if (!await isPushed(project, head, upstream)) {
       return 'branch not merged and has no verified push of all its commits';
     }
   }
@@ -292,6 +296,7 @@ async function safeLinks(cwd: string): Promise<string[] | string> {
     for (const entry of await fs.readdir(path.join(cwd, dir), { withFileTypes: true })) {
       if (!dir && entry.name === '.git' && entry.isFile()) continue;
       const name = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.name.toLowerCase() === '.git') return `contains a nested Git repository (${name})`;
       if (entry.isDirectory()) pending.push(name);
       else if (entry.isSymbolicLink()) {
         // Unlinking a tracked link would dirty the worktree and prevent unforced removal.
