@@ -1,8 +1,8 @@
 /** Harness skill discovery and management. A skill is a folder with a SKILL.md (name/description frontmatter). No Electron imports. */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { SkillHarness, SkillInfo, SkillRootInfo } from '../shared/types';
+import { claudeConfigDir, codexHome, piAgentDir, userHome } from './harness-homes';
 import { errorMessage } from './util/async';
 import { ensureDir, exists, rmrf } from './util/fs';
 
@@ -19,29 +19,14 @@ export interface SkillRootSpec {
   path: string;
 }
 
-function homeDir(): string {
-  return process.env.USERPROFILE ?? process.env.HOME ?? os.homedir();
-}
-
-function expandTilde(p: string, home: string): string {
-  if (p === '~') return home;
-  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(home, p.slice(2));
-  return p;
-}
+const homeDir = (): string => userHome();
 
 /** A harness's global skills directory, mirroring where each harness looks at startup. */
 export function skillRoot(harness: SkillHarness, home = homeDir()): string {
-  if (harness === 'claude') {
-    const configDir = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude');
-    return path.join(expandTilde(configDir, home), 'skills');
-  }
-  if (harness === 'pi') {
-    const envDir = process.env.PI_CODING_AGENT_DIR?.trim();
-    return path.join(envDir ? expandTilde(envDir, home) : path.join(home, '.pi', 'agent'), 'skills');
-  }
+  if (harness === 'claude') return path.join(claudeConfigDir({ home }), 'skills');
+  if (harness === 'pi') return path.join(piAgentDir({ home }), 'skills');
   // Codex reads $CODEX_HOME/skills (default ~/.codex), like the rest of its home.
-  const codexHome = process.env.CODEX_HOME?.trim();
-  return path.join(codexHome ? expandTilde(codexHome, home) : path.join(home, '.codex'), 'skills');
+  return path.join(codexHome({ home }), 'skills');
 }
 
 /** The roots of every harness that loads global skills. */

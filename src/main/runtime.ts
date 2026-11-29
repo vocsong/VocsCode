@@ -7,6 +7,7 @@ import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
 import { killTree, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
+import { claudeConfigDir, piAgentDir, userHome } from './harness-homes';
 
 /**
  * Discovers external harness binaries (claude, codex, pi, dsh, npx) on PATH, in the
@@ -699,34 +700,22 @@ export async function checkHarnessUpdates(
 
 /** Cursor SDK stores a browser login's minted API key in ~/.cursor/sdk/auth.json. */
 export async function cursorHasStoredLogin(): Promise<boolean> {
-  const home = process.env.USERPROFILE ?? process.env.HOME ?? '';
-  return exists(path.join(home, '.cursor', 'sdk', 'auth.json'));
+  return exists(path.join(userHome(), '.cursor', 'sdk', 'auth.json'));
 }
 
 export async function claudeHasCredentials(): Promise<boolean> {
   if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return true;
-  const home = process.env.USERPROFILE ?? process.env.HOME ?? '';
-  const configDir = process.env.CLAUDE_CONFIG_DIR ?? path.join(home, '.claude');
-  return exists(path.join(configDir, '.credentials.json'));
+  return exists(path.join(claudeConfigDir(), '.credentials.json'));
 }
 
 /** pi keeps provider logins in <agent dir>/auth.json; PI_CODING_AGENT_DIR overrides ~/.pi/agent. */
 export async function piHasCredentials(): Promise<boolean> {
   if (process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY) return true;
-  const home = process.env.USERPROFILE ?? process.env.HOME ?? '';
-  const envDir = process.env.PI_CODING_AGENT_DIR?.trim();
-  const agentDir = envDir ? expandTilde(envDir, home) : path.join(home, '.pi', 'agent');
   try {
-    const raw = await fs.readFile(path.join(agentDir, 'auth.json'), 'utf8');
+    const raw = await fs.readFile(path.join(piAgentDir(), 'auth.json'), 'utf8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return Object.values(parsed).some((v) => v != null && (typeof v !== 'object' || Object.keys(v as object).length > 0));
   } catch {
     return false;
   }
-}
-
-function expandTilde(p: string, home: string): string {
-  if (p === '~') return home;
-  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(home, p.slice(2));
-  return p;
 }
