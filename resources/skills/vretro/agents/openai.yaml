@@ -1,0 +1,5 @@
+interface:
+  display_name: "vretro"
+  short_description: "Retro on how the work went"
+policy:
+  allow_implicit_invocation: false
