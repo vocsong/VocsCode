@@ -34,6 +34,7 @@ export function reflectionBlock(
   const mode = getIntelligenceSettings(deps).reflection;
   if (mode === 'off') return { ok: false, captured: 0, candidates: 0, error: 'Session reflection is switched off in Settings.' };
   if (trigger === 'auto' && mode !== 'auto') return { ok: true, captured: 0, candidates: 0, detail: 'automatic reflection is not enabled' };
+  return undefined;
 }
 
 export async function runReflection(

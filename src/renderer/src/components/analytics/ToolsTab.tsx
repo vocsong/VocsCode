@@ -1,5 +1,5 @@
 /** Tools & files: call volume and reliability per tool, and the files the agents touched most. */
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { AnalyticsSummary, HarnessModelToolRow, HarnessToolRow, ModelToolRow } from '../../../../shared/types';
 import { harnessShort } from '../../format';
 import { Button } from '../ui';

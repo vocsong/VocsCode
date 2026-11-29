@@ -14,8 +14,12 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
     "noFallthroughCasesInSwitch": true,
-    "noUnusedLocals": false,
     "baseUrl": ".",
     "paths": {
       "@web/*": ["src/web/*"],

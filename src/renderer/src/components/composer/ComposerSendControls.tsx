@@ -1,5 +1,4 @@
 /** Composer primary action controls: Send, Run (!shell), Steer/Queue + Interrupt, or Fork to continue. */
-import React from 'react';
 import type { HarnessCapabilities, SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { useStore } from '../../store';

@@ -1,5 +1,5 @@
 /** Message-level transcript views: pinned prompt, user bubbles, mission cards, and assistant prose/reasoning. */
-import React, { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
 import type { MissionMessageKind } from '../../../../shared/mission-mode';
 import type { TranscriptItem } from '../../../../shared/types';

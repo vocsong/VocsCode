@@ -1,5 +1,5 @@
 /** GitHub PR and issue detail dialogs with on-demand conversation comments. */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GitComment, GitIssue, GitPullRequest } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { relTime } from '../../format';

@@ -1,5 +1,5 @@
 /** Transcript row dispatchers and collapsible work/command groups. */
-import React, { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { missionToolOf } from '../../../../shared/mission-mode';
 import type { TranscriptItem } from '../../../../shared/types';
 import { fmtCost, fmtDuration, fmtRate, fmtTokens } from '../../format';

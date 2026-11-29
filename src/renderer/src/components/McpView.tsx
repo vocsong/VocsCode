@@ -2,7 +2,7 @@
  * MCP page: the global server list this app injects, plus a read-only look at each harness's own
  * store so a definition can be copied across. Per-repo servers live on the right-panel MCP tab.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { McpServerDef, McpStoreInfo } from '../../../shared/types';
 import { MCP_BUILTIN_IDS } from '../../../shared/types';
 import { mcpIdIssues } from '../../../shared/mcp-ids';

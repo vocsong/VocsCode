@@ -1,5 +1,5 @@
 /** Deep search modal (Ctrl+Shift+F): titles, goals and full transcript content via main's FTS5 index. */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SearchCategory, SearchResponse, SearchResult } from '../../../shared/types';
 import { invoke } from '../api';
 import { relTime } from '../format';

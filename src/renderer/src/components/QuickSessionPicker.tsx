@@ -65,7 +65,6 @@ export function QuickSessionPicker() {
   const sendRef = useRef(send);
   sendRef.current = send;
   const [idx, setIdx] = useState(0);
-  const total = roots.length + 1;
   // The capture listener is intentionally installed once. These refs keep it current without
   // interrupting keyboard handling while the prompt or attachments change.
   const pickedRef = useRef<string | null>(null);

@@ -1,5 +1,5 @@
 /** The right-panel file drawer. Opening a file never takes space from the conversation layout. */
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { diffLines } from 'diff';
 import { imageMimeType, type WorkspaceImage } from '../../../shared/image-files';
 import { FILE_PREVIEW_MAX_BYTES } from '../../../shared/ipc';

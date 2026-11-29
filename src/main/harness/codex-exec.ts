@@ -164,7 +164,7 @@ export class CodexExecAdapter implements HarnessAdapter {
     void (async () => {
       try {
         try {
-          await this.streamTurn(thread, parts, startedAt);
+          await this.streamTurn(thread, parts);
         } catch (e) {
           if (this.abort?.signal.aborted || thread !== this.thread || !this.ctx.session().harnessRef.codexThreadId) throw e;
           // A refused/stale resume must not leave the broken thread cached: drop it (and the
@@ -173,7 +173,7 @@ export class CodexExecAdapter implements HarnessAdapter {
           this.ctx.updateRef({ codexThreadId: undefined });
           this.ctx.log('warn', `codex resume failed (${errorMessage(e)}); retrying with a new thread.`);
           thread = this.ensureThread();
-          await this.streamTurn(thread, parts, startedAt);
+          await this.streamTurn(thread, parts);
         }
       } catch (e) {
         const aborted = this.abort?.signal.aborted;
@@ -200,7 +200,7 @@ export class CodexExecAdapter implements HarnessAdapter {
     return findPricing(this.modelProvider ?? 'openai', this.model ?? '', models);
   }
 
-  private async streamTurn(thread: Thread, parts: CodexInput[], startedAt: number): Promise<void> {
+  private async streamTurn(thread: Thread, parts: CodexInput[]): Promise<void> {
     const { events } = await thread.runStreamed(parts, { signal: this.abort!.signal });
     for await (const ev of events) this.handle(ev);
     if (thread.id) this.ctx.updateRef({ codexThreadId: thread.id });

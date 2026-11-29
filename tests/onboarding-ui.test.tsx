@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HARNESS_BY_ID } from '../src/shared/harness-meta';

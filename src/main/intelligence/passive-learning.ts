@@ -61,6 +61,7 @@ function takeaway(answer: string, hasWork: boolean): Pick<PassiveObservation, 'k
     if (hasWork && !outcome && text.length >= 64) outcome = text;
   }
   if (outcome) return { kind: 'episode', text: outcome };
+  return undefined;
 }
 
 /** Observes committed upserts only, not renderer events or transcript imports. No knowledge is trusted or sent automatically. */

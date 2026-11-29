@@ -1,5 +1,5 @@
 /** Settings → Session defaults & Vesta/utility background models. */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BUILTIN_BRANCH_PREFIXES, branchPrefixOptions, normalizeBranchPrefix } from '../../../../shared/branch-prefix';
 import { AUTO_COMPACTION_PRESETS } from '../../../../shared/compaction';
 import { EFFORT_LEVELS, HARNESS_BY_ID, HARNESSES, PERMISSION_MODE_LABELS, PERMISSION_TIER_ORDER, closestPermissionMode, effortOptionsFor } from '../../../../shared/harness-meta';

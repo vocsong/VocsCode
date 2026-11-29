@@ -1,7 +1,7 @@
 /**
  * Settings → About: app metadata, auto-update controls (issue #198), and doctor report.
  */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { HARNESSES } from '../../../../shared/harness-meta';
 import { harnessStatus } from '../../../../shared/harness-setup';
 import type { DoctorReport, HarnessId, UpdateState } from '../../../../shared/types';

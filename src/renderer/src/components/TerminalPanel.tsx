@@ -1,5 +1,5 @@
 /** The Terminal tab: a strip of PTY-backed shells per session, a find bar, and the xterm mount. */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionMeta } from '../../../shared/types';
 import { baseName, type ShellOption, type TerminalInfo } from '../../../shared/terminal';
 import { invoke, isMac } from '../api';

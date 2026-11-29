@@ -133,7 +133,7 @@ describe('LLM session titles', () => {
 
   it('uses max_completion_tokens with low effort for reasoning models', async () => {
     const seen: { body?: Record<string, unknown> } = {};
-    const server = await listenOnce((req, res, body) => {
+    const server = await listenOnce((_req, res, body) => {
       seen.body = JSON.parse(body ?? '{}') as Record<string, unknown>;
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { content: 'Migrate auth to OAuth' }, finish_reason: 'stop' }] }));

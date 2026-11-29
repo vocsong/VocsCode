@@ -53,6 +53,7 @@ describe('Shared skill library', () => {
         case 'sharedSkills:create': return created;
         case 'sharedSkills:save': return edited;
         case 'sharedSkills:review': return { ...info(edited), reviewed: input.enabled };
+        default: return undefined;
       }
     });
 
@@ -93,6 +94,7 @@ describe('Shared skill library', () => {
     invoke.mockImplementation(async (channel: string, input: { name: string }) => {
       if (channel === 'sharedSkills:list') return [info(example), info(other)];
       if (channel === 'sharedSkills:read') return input.name === example.name ? first.promise : other;
+      return undefined;
     });
     useStore.setState({ view: 'skills', drafts: { [session.id]: '!git status', s_other: 'Other draft stays intact' } });
     render(<SkillsView />);

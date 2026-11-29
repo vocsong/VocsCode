@@ -11,7 +11,7 @@ import type { ResolvedServer } from '../src/main/mcp/effective';
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
 // Include the shipped resource in normal strict typechecking without requiring Pi as a desktop dependency.
 import type vocsCodeTools from '../resources/pi/vocs-code-tools';
-type ShippedToolsFactory = typeof vocsCodeTools;
+export type ShippedToolsFactory = typeof vocsCodeTools;
 
 const spawn = vi.hoisted(() => ({
   spawnTool: vi.fn(),

@@ -1,4 +1,3 @@
-import React from 'react';
 import type { FileAttachment, ImageAttachment } from '../../shared/types';
 import { Icon } from './components/ui';
 

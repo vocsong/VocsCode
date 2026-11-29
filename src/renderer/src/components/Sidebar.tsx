@@ -1,5 +1,5 @@
 /** Session list grouped by project, with live status badges per harness. */
-import React, { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { FolderStyle, SessionMeta, SidebarView } from '../../../shared/types';
 import { hasOngoingWork } from '../../../shared/ongoing';
 import { invoke, modKey } from '../api';

@@ -146,6 +146,7 @@ export class ControlService {
     const current = state.projects.find(({ id }) => id === project.id);
     if (current && grant.projectIds.includes(current.id) && current.root === project.root &&
       current.canonicalRoot === project.canonicalRoot && current.identity === project.identity) return current;
+    return undefined;
   }
 
   private async projectDirectory(project: EnrolledProject): Promise<string> {

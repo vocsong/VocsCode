@@ -1,5 +1,5 @@
 /** Activity: turns, agent time and output speed over the range, plus a calendar of busy days. */
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { AnalyticsSummary } from '../../../../shared/types';
 import { speedTps } from '../../../../shared/usage-rollup';
 import { harnessShort } from '../../format';

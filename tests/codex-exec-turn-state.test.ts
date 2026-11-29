@@ -256,7 +256,7 @@ describe('codex-exec adapter', () => {
   });
 
   it('clears a stale thread id, warns, and retries once with a fresh thread', async () => {
-    const { ctx, meta, events, items, logs } = makeCtx();
+    const { ctx, meta, items, logs } = makeCtx();
     meta.harnessRef.codexThreadId = 'stale-thread';
     scriptThreads([
       { id: 'stale-thread', error: new Error('thread not found') },

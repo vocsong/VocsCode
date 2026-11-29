@@ -2,12 +2,11 @@
  *  relay implementing the hub protocol with the real relay core, driven by a fake web
  *  client. Full loop: enable → pair/start → claim → desktop approve → handshake →
  *  filtered invoke over e2e → push fan-out → disallowed channel refused. */
-import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { WebSocket, WebSocketServer, type WebSocket as WsLike } from 'ws';
+import { WebSocket, type WebSocket as WsLike } from 'ws';
 import { REMOTE_CHANNELS, REMOTE_PUSH_CHANNELS, REMOTE_READ_CHANNELS, REMOTE_WRITE_CHANNELS, RemoteHost } from '../src/main/remote/host';
 import { pollPairing } from '../relay/src/core';
-import { clientFinish, createHello, generateIdentity, openFrame, openSealedToKey, pairingTokenContext, publicOf, sealFrame, type PublicIdentity } from '../src/shared/crypto';
+import { clientFinish, createHello, generateIdentity, openFrame, openSealedToKey, pairingTokenContext, publicOf, sealFrame } from '../src/shared/crypto';
 import type { HandlerRegistry } from '../src/main/handlers';
 import type { TerminalWatcher } from '../src/main/terminal';
 import type { RemoteAuditAction } from '../src/shared/types';

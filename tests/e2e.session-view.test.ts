@@ -566,7 +566,7 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     const server = createServer((req, res) => {
       req.resume();
       req.on('end', () => {
-        if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return res.writeHead(404).end();
+        if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return; }
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         res.write('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Working"},"finish_reason":null}]}\n\n');
         requests.push(res);

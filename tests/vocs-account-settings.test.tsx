@@ -245,7 +245,7 @@ describe('staging Vocs account settings', () => {
     expect(screen.getByText('vocs-openrouter')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Connect OpenRouter' })).toBeNull();
     // Disconnect.
-    api.invoke.mockImplementation((c) => Promise.resolve({ ...connected(5), hub: hub('disconnected') }));
+    api.invoke.mockImplementation(() => Promise.resolve({ ...connected(5), hub: hub('disconnected') }));
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect OpenRouter' }));
     await screen.findByRole('button', { name: 'Connect OpenRouter' });
     expect(api.invoke.mock.calls.filter(([c]) => c === 'vocsAccount:hubDisconnect')).toEqual([['vocsAccount:hubDisconnect', { connectionId: 'openrouter' }]]);

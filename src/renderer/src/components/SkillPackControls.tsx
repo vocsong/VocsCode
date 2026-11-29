@@ -1,5 +1,5 @@
 /** The bundled v* playbook skills: the per-harness switch on the Skills page and the one-time notice. */
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { SkillPackHarnessStatus, SkillPackStatus } from '../../../shared/skill-pack';
 import type { SkillHarness } from '../../../shared/types';
 import { invoke } from '../api';

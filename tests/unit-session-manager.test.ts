@@ -490,7 +490,7 @@ describe('SessionManager PR state refresh', () => {
 
       // Without git evidence the stopped status is kept, never downgraded to idle.
       session.status = 'stopped';
-      (manager as unknown as { gitStateChecked: Set<string> }).gitStateChecked.delete(session.id);
+      (manager as unknown as { gitState: { checked: Set<string> } }).gitState.checked.delete(session.id);
       vi.mocked(branchGitState).mockResolvedValue({ pr: false, merged: false });
       manager.list();
       await vi.advanceTimersByTimeAsync(5_000);

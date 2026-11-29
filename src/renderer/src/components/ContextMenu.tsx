@@ -3,7 +3,7 @@
  * anchored at the cursor — the same imperative shape as askConfirm, so any row or panel can offer a
  * menu without threading state through its parents.
  */
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from './ui';
 
 export type ContextMenuItem =

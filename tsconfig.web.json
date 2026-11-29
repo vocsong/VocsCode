@@ -14,6 +14,11 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": { "@renderer/*": ["src/renderer/src/*"], "@web/*": ["src/web/*"], "@shared/*": ["src/shared/*"] }

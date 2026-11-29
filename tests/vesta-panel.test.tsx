@@ -4,7 +4,6 @@
  * the confirm dialog rather than straight to the main process.
  * @vitest-environment jsdom
  */
-import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Vesta, VestaLauncher } from '../src/renderer/src/components/Vesta';

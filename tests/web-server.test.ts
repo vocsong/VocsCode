@@ -45,13 +45,6 @@ function httpGet(port: number, reqPath: string, headers: Record<string, string> 
   });
 }
 
-function open(ws: WsClient): Promise<void> {
-  return new Promise((resolve, reject) => {
-    ws.once('open', () => resolve());
-    ws.once('error', reject);
-  });
-}
-
 function nextFrame(ws: WsClient): Promise<Record<string, unknown>> {
   return new Promise((resolve) => ws.once('message', (data) => resolve(JSON.parse(String(data)))));
 }
@@ -65,7 +58,6 @@ function connectWs(port: number, token: string): Promise<WsClient> {
 }
 
 describe('web server', () => {
-  let server: WebServer;
   let port = 0;
   let token = '';
 

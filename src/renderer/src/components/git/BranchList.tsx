@@ -1,5 +1,5 @@
 /** Git panel Branches view: search/filter toolbar and per-branch row actions. */
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import type { GitBranchOverview, GitBranchOverviewItem } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { basename, relTime } from '../../format';

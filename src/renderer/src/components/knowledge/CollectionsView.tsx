@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { CollectionMember, CollectionShare, ProjectCollection, ProjectIdentity } from '../../../../shared/intelligence';
 import { invoke } from '../../api';
 import { Button } from '../ui';

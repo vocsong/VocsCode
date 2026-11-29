@@ -9,7 +9,6 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import type { HarnessId, SessionMeta, UserInput } from '../src/shared/types';
-import { emptyUsage } from '../src/main/models/static-models';
 import { defaultSettings } from '../src/main/settings';
 import { SessionStore } from '../src/main/store';
 import type { SessionManagerDeps } from '../src/main/session-manager';

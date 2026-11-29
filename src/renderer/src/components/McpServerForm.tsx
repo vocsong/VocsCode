@@ -1,5 +1,5 @@
 /** The MCP server editor, shared by the global MCP page and the per-repo right-panel tab. */
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { HarnessId, McpInspectResult, McpServerDef, McpTransport } from '../../../shared/types';
 import { HARNESSES } from '../../../shared/harness-meta';
 import { mcpIdProblem } from '../../../shared/mcp-ids';

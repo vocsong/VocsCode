@@ -1,5 +1,5 @@
 /** Sessions: every session active in the range as a searchable, sortable table; click one to open it. */
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { AnalyticsSummary, UsageSessionRecord } from '../../../../shared/types';
 import { contextWindowUsage } from '../../../../shared/compaction';
 import { modelName } from '../../../../shared/model-names';

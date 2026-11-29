@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type { IntelligenceView } from '../../../../shared/intelligence';
 import { Button, Spinner } from '../ui';
 

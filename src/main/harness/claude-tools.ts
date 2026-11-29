@@ -58,7 +58,7 @@ export function toSdkMode(mode: PermissionMode): SdkPermissionMode {
   }
 }
 
-export function summarizeInput(toolName: string, input: Record<string, unknown>): string {
+export function summarizeInput(input: Record<string, unknown>): string {
   const i = input as Record<string, unknown>;
   if (typeof i.command === 'string') return i.command;
   if (typeof i.file_path === 'string') return i.file_path as string;

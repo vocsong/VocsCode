@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { abortAllDurableObjects, evictDurableObject, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hashToken, PairError, resolvePairing, type RelayStorage, type RelayStore } from '../src/core';
-import { ACCOUNT_ASSERTION_HEADER, createAccountAssertion, INTERNAL_ACCOUNT_ID_HEADER } from '../src/account';
+import { ACCOUNT_ASSERTION_HEADER, createAccountAssertion } from '../src/account';
 import { MAX_BODY_BYTES, SMALL_BODY_BYTES } from '../src/edge';
 import { randomToken } from '../src/core';
 import { generateIdentity, openSealedToKey, pairingDecisionPayload, pairingTokenContext, publicOf, sign, tokenProofPayload, type Identity, type SealedToKey } from '../../src/shared/crypto';

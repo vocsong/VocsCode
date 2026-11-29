@@ -1,5 +1,5 @@
 /** Searchable model picker with star favorites: shared by the header dropdown and the new-session dialog. */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelInfo, ModelRef } from '../../../shared/types';
 import { modelName } from '../../../shared/model-names';
 import { invoke } from '../api';
@@ -51,7 +51,6 @@ export function ModelPicker({
   const typed = query.trim();
   // Offer the typed id only when it is not already a listed model, so an exact match stays a click.
   const showCustom = !!onSelectCustom && typed.length > 0 && !models.some((m) => m.id.toLowerCase() === typed.toLowerCase() || modelName(m.provider, m.id).toLowerCase() === typed.toLowerCase());
-  const favSet = useMemo(() => new Set(favorites.map(favKey)), [favorites]);
 
   const toggleFavorite = (m: ModelInfo) => {
     const key = infoKey(m);

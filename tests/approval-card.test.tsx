@@ -533,7 +533,7 @@ describe('question voice dictation', () => {
       ...question,
       questions: [{ id: 'token', question: 'Access token?', secret: true }]
     };
-    const { rerender } = render(<ApprovalCard item={item(secretQuestion)} sessionId="s1" />);
+    render(<ApprovalCard item={item(secretQuestion)} sessionId="s1" />);
     expect(screen.queryByTestId('question-dictation-token')).toBeNull();
     expect(screen.getByTestId('question-note-dictation')).toBeTruthy();
 

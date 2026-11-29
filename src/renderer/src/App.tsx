@@ -1,5 +1,5 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { invoke } from './api';
 import { useActiveSession, useStore, toastError } from './store';
 import { Vesta } from './components/Vesta';

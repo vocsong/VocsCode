@@ -13,7 +13,7 @@
  * runs on. That file takes the built-in's own instructions with it; the editor says so plainly,
  * because the app cannot read them back to keep them.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ModelInfo, SessionMeta } from '../../../shared/types';
 import type { ClaudeAgentTypesInfo } from '../../../shared/ipc';
 import { isClaudeBuiltinAgentType } from '../../../shared/claude-agent-files';

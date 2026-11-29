@@ -1,5 +1,5 @@
 /** Command palette for slash commands and quick navigation. */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { sessionTitleText } from '../../../shared/session-title';
 import type { SessionMeta } from '../../../shared/types';
 import { invoke } from '../api';

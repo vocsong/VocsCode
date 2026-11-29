@@ -1,5 +1,5 @@
 /** Settings → Terminal configuration. */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ShellKind, ShellOption, TerminalSettings } from '../../../../shared/terminal';
 import type { AppSettings } from '../../../../shared/types';
 import { invoke, isMac, platform } from '../../api';

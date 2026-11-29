@@ -488,7 +488,7 @@ describe('background runs and lifecycle', () => {
   });
 
   it('steers a running run and refuses a finished one', async () => {
-    const h = harness({ childDriver: async (child) => new Promise<void>((resolve) => setTimeout(resolve, 30)) });
+    const h = harness({ childDriver: async () => new Promise<void>((resolve) => setTimeout(resolve, 30)) });
     await createVocsCodeSubagents(h.pi as never, h.deps);
     const started = (await h.tools.get('subagent')!.execute('call_1', { ...subagentCall, background: true }, undefined, undefined, h.parentCtx)) as { details: Record<string, unknown> };
     await vi.waitFor(() => expect(h.children).toHaveLength(1));

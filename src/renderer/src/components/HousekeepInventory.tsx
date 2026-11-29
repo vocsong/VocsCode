@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type { HousekeepInventory as Inventory, HousekeepInventoryRow } from '../../../shared/housekeep';
 import { invoke, invokeErrorMessage } from '../api';
 import { Badge, Button } from './ui';

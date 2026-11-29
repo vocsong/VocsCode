@@ -246,11 +246,6 @@ export class SessionManager {
     this.persistTimers.delete(id);
   }
 
-  /** Sessions whose restored git state was re-checked once after boot. */
-  private get gitStateChecked(): Set<string> {
-    return this.gitState.checked;
-  }
-
   /** Re-runs the PR/merge state check after a local /pr or /merge completes outside a turn. */
   refreshGitState(id: string): void {
     this.gitState.refresh(id);

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   KNOWLEDGE_USAGE_LATENCY_MS, KNOWLEDGE_USAGE_SOURCES, KNOWLEDGE_USAGE_WINDOWS,
   type KnowledgeUsageDays, type KnowledgeUsageLatency, type KnowledgeUsageLookup, type KnowledgeUsageOutcome,

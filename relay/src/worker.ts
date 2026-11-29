@@ -245,7 +245,7 @@ interface EnrollmentBinding {
 export class EnrollmentDirectory {
   private readonly store: RelayStore;
 
-  constructor(private readonly state: DurableObjectState, private readonly env: Env) {
+  constructor(state: DurableObjectState, private readonly env: Env) {
     this.store = relayStore(state);
   }
 
