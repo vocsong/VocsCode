@@ -166,7 +166,7 @@ describe('complete release bundles', () => {
     await expect(stageBundle({ sourceDir, bundleDir: path.join(root, 'bad'), platform: 'windows', ...identity })).rejects.toThrow(/regular/);
   });
 
-  if (process.platform !== 'win32') it('rejects file symlinks on POSIX (Windows uses the junction coverage above)', async () => {
+  it.skipIf(process.platform === 'win32')('rejects file symlinks on POSIX (Windows uses the junction coverage above)', async () => {
     const { sourceDir, root } = await fixture();
     const name = expectedAssets(identity.version, 'windows')[0];
     const outside = path.join(root, 'outside');

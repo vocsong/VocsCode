@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * The hosted develop PR gate. Runs the reviewed allowlist (two workers, every file must pass with no
- * skips) plus every other offline test file the diff reaches through the import graph (serially,
- * like the full suite; skips allowed there, since a platform-gated case skips on Linux). A toolchain
- * change, an affected set over the cap, or a base that does not resolve runs the full offline suite.
+ * The hosted develop PR gate. Runs the reviewed allowlist (two workers) plus every other offline test
+ * file the diff reaches through the import graph (serially, like the full suite). Every file must
+ * pass, and nothing may skip except a case its file gates to the other platform or an opt-in
+ * variable (test-report-check.mjs). A toolchain change, an affected set over the cap, or a base that
+ * does not resolve runs the full offline suite.
  *
  * VOCS_CODE_TEST_BASE (default origin/develop) is the base; VOCS_CODE_PR_AFFECTED_CAP the cap.
  */
@@ -76,7 +77,7 @@ if (status === 0) status = check(report, allowlist);
 if (extras.length) {
   const extraReport = report.replace(/(\.json)?$/, '.affected.json');
   let extraStatus = node([vitest, 'run', ...extras, ...reporters(extraReport)]);
-  if (extraStatus === 0) extraStatus = check(extraReport, extras, '--allow-skips');
+  if (extraStatus === 0) extraStatus = check(extraReport, extras);
   // One report for the timing summary: fold the affected files into the allowlist's.
   try {
     const main = JSON.parse(readFileSync(report, 'utf8'));

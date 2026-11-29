@@ -1,4 +1,4 @@
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, promises as fs, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,7 +59,9 @@ vi.mock('../src/main/runtime', async (original) => {
 });
 let cwd: string;
 const signal = () => new AbortController().signal;
-beforeEach(async () => { cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'native-tools-')); mocks.fallback = false; mocks.failWorker = false; mocks.shell = 'default'; mocks.workerTerminated.mockClear(); mocks.step.mockReset(); });
+// Long-form path: a Windows runner's TEMP is an 8.3 short path (RUNNER~1), which PowerShell expands
+// in the child's working directory, so the recorded cwd would never match a short-form fixture.
+beforeEach(async () => { cwd = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'native-tools-'))); mocks.fallback = false; mocks.failWorker = false; mocks.shell = 'default'; mocks.workerTerminated.mockClear(); mocks.step.mockReset(); });
 afterEach(async () => { await fs.rm(cwd, { recursive: true, force: true }); });
 const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
 type Call = { id: string; name: string; args: Record<string, unknown> };
@@ -151,7 +153,7 @@ describe('native real shell quoting', () => {
     expect(executions).toEqual([{ script, cwd: project, args: [argument, String(exitCode)] }]);
   });
 
-  if (process.platform === 'win32') it.each([0, 7])('preserves cmd shell syntax around a quoted executable and redirected paths (exit %s)', async (exitCode) => {
+  it.runIf(process.platform === 'win32').each([0, 7])('preserves cmd shell syntax around a quoted executable and redirected paths (exit %s)', async (exitCode) => {
     mocks.shell = 'cmd';
     expect(detectShell().name).toBe('cmd.exe');
     const { project, script } = await fixture();

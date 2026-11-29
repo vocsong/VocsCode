@@ -278,6 +278,7 @@ describe.runIf(enabled)('remote access settings', () => {
     }
   }, 180_000);
 
+  // conditional-registration: the E2E guard fails any skipped case, and release E2E runs on Windows.
   if (process.platform === 'win32') it('scopes and revokes native local CLI and stdio discovery for two projects', async () => {
     await prepareWindowsLocalPipeOnCi();
     // Windows CI can expose TEMP through an 8.3 alias. Local discovery intentionally

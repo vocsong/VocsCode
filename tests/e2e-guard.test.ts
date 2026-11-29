@@ -37,7 +37,7 @@ describe('e2e guard', () => {
 
   it('accepts passed assertions in every requested file', () => {
     const result = validateE2eReport(report({ name: first, statuses: ['passed'] }, { name: second, statuses: ['passed', 'passed'] }), [first, second], 0, root);
-    expect(result).toEqual({ passed: 3, failed: 0, skipped: 0, problems: [] });
+    expect(result).toEqual({ passed: 3, failed: 0, skipped: 0, expectedSkips: 0, problems: [] });
   });
 
   it('rejects a failed assertion even if another assertion passed', () => {
@@ -80,11 +80,16 @@ describe('e2e guard', () => {
     expect(result.problems).toContain(`skipped: ${path.resolve(root, second)} > test 0`);
   });
 
-  it('with allowSkips accepts skipped cases but still rejects failures and uncollected files', () => {
-    const skippedOnly = report({ name: first, statuses: ['skipped', 'skipped'] }, { name: second, statuses: ['passed', 'pending'] });
-    expect(validateE2eReport(skippedOnly, [first, second], 0, root, { allowSkips: true })).toEqual({ passed: 1, failed: 0, skipped: 3, problems: [] });
-    const failed = validateE2eReport(report({ name: first, statuses: ['skipped', 'failed'] }), [first, second], 0, root, { allowSkips: true });
-    expect(failed.problems).toEqual(['1 test(s) failed', `no tests collected: ${second}`]);
+  it('accepts only the skips expectedSkip vouches for, and a file whose every case is one', () => {
+    const declared = (test: { fullName?: string }) => test.fullName === 'test 0';
+    // first: everything skipped, all declared. second: one pass plus a declared skip.
+    const ok = report({ name: first, statuses: ['skipped'] }, { name: second, statuses: ['pending', 'passed'] });
+    expect(validateE2eReport(ok, [first, second], 0, root, { expectedSkip: declared })).toEqual({ passed: 1, failed: 0, skipped: 2, expectedSkips: 2, problems: [] });
+    // An undeclared skip still fails, and a file with no pass that is not all declared skips fails.
+    const bad = validateE2eReport(report({ name: first, statuses: ['skipped', 'skipped'] }), [first], 0, root, { expectedSkip: declared });
+    expect(bad.problems).toEqual([`skipped: ${path.resolve(root, first)} > test 1`, `no passed tests: ${first}`]);
+    const failed = validateE2eReport(report({ name: first, statuses: ['skipped', 'failed'] }), [first, second], 0, root, { expectedSkip: declared });
+    expect(failed.problems).toEqual(['1 test(s) failed', `no passed tests: ${first}`, `no tests collected: ${second}`, `no passed tests: ${second}`]);
   });
 
   it('rejects a nonzero child exit even if the report claims every assertion passed', () => {

@@ -11,7 +11,8 @@ agreements stay there.
 - Comments and file headers are short and explanatory; match the existing terse style rather than
   narrating every line.
 - Keep platform-specific behavior tested on Windows and POSIX paths; the test suites branch on
-  `process.platform` deliberately.
+  `process.platform` deliberately, gating cases with `it.runIf` / `it.skipIf` rather than an `if`
+  (see [Platform-gated tests](TESTING.md#platform-gated-tests)).
 
 ## Commit messages
 

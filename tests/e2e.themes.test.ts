@@ -56,6 +56,7 @@ const SAME = 0.005;
 const nameOf = (id: PaletteId): string => findPalette(id)!.name;
 
 describe.runIf(enabled)('color themes (e2e)', () => {
+  // conditional-registration: the E2E guard fails any skipped case, and release E2E runs on Windows.
   if (process.platform === 'win32') it('blends the native caption buttons into Zen at launch and after an appearance change', async () => {
     const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-caption-theme-'));
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(userData, {
