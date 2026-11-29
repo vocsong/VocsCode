@@ -34,10 +34,10 @@ green at every merge since the develop ruleset; skip guards and the E2E inventor
 | T1.2 | 1 | One `util/paths.ts` (`isWithin` with explicit root semantics, `pathKey`, `samePath`) replacing the copies; fixes the `..foo` bug; Windows + POSIX table tests | structure | done (PR 725) |
 | T1.3 | 1 | CSS layer test globs every renderer `.css`; `shared-skills.css` (and any other unlayered sheet) wrapped in a layer | test + fix | done (PR 726) |
 | T1.4 | 1 | One harness-home resolver (env, trim, tilde) for Claude, Codex, Pi; fixes `CODEX_HOME` in `mcp/file.ts`, untrimmed `CLAUDE_CONFIG_DIR` in `runtime.ts`, no tilde in `chat-import.ts` | structure | done (PR 729) |
-| T2.1 | 2 | Release-tier offline suite and Windows E2E run on every push to develop (non-blocking); a failure opens or updates one tracking issue | automated check | |
-| T2.2 | 2 | PR job runs the allowlist plus the diff's affected tests (`vitest --changed origin/develop`), capped, full-run fallback | automated check | |
-| T2.3 | 2 | `test-inventory` bans tests registered inside an `if`; the windows-offline list is derived from platform gates | test | |
-| T2.4 | 2 | ripgrep test resolves the bundled `rg`; `.npmrc include=dev`; `e2e-guard` refuses a stale `out/` | structure | |
+| T2.1 | 2 | Release-tier offline suite and Windows E2E run on every push to develop (non-blocking); a failure opens or updates one tracking issue | automated check | done (PR 722) |
+| T2.2 | 2 | PR job runs the allowlist plus the diff's affected tests (`vitest --changed origin/develop`), capped, full-run fallback | automated check | done (PR 724) |
+| T2.3 | 2 | `test-inventory` bans tests registered inside an `if`; the windows-offline list is derived from platform gates | test | done (PR 730) |
+| T2.4 | 2 | ripgrep test resolves the bundled `rg`; `.npmrc include=dev`; `e2e-guard` refuses a stale `out/` | structure | done (PR 728) |
 | T3.1 | 3 | tsconfig: `noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noImplicitOverride`, `verbatimModuleSyntax` everywhere; `noFallthroughCasesInSwitch` in relay; relay `include` glob | automated check | done (PR 731) |
 | T3.2 | 3 | `.gitattributes` (`* text=auto eol=lf`) and `.editorconfig`; renormalise | structure | done (PR 733) |
 | T3.3 | 3 | `scripts/static-budget.mjs` (escape-hatch ceilings that only go down) and `scripts/check-imports.mjs` (no cycles, layer rules) in the CI gate | automated check | done (PR 734) |
