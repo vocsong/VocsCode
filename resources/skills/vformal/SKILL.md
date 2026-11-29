@@ -5,6 +5,8 @@ description: Vocs Code formal-verification builder. Use when an area with a stat
 
 # vformal — add an L3 check for one area
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 ## 1. Pick the property
 
 Name one property that must always hold, in a sentence a reviewer can check: "a session never

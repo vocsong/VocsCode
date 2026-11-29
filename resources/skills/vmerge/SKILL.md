@@ -5,6 +5,8 @@ description: Vocs Code merge step. Use when a verified, reviewed change is ready
 
 # vmerge — land it
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 ## 1. Preconditions
 
 - A verdict file for this branch says VERIFIED, and its patch-id still matches

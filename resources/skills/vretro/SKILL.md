@@ -5,6 +5,8 @@ description: Vocs Code retrospective for the v* playbooks. Use when the user ask
 
 # vretro — improve the playbooks from real use
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 ## 1. Gather
 
 - Run records: `<repo>/.vocs-code/playbooks/runs.jsonl` (all repos the user names).
@@ -19,7 +21,8 @@ Look for repeats across runs:
 - verify layers that were often INCONCLUSIVE (missing tooling? wrong map?),
 - size calls the user overrode,
 - tasks where no playbook fit (`note` field) — candidates for a new playbook,
-- the same mistake corrected by the user in different sessions.
+- the same mistake corrected by the user in different sessions,
+- recurring ambiguity about the same term that caused different outcomes or rework.
 
 A finding must still be true in six months; skip one-off noise.
 

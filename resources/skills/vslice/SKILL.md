@@ -5,6 +5,8 @@ description: Vocs Code slicer. Use when a spec or large change must be split int
 
 # vslice — split the work for parallel builders
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 ## A good slice
 
 - **Vertical** — cuts through every layer it needs and can be demonstrated on its own.
@@ -28,6 +30,8 @@ slices move callers in batches (by blast radius), a final slice deletes the old 
    reordering or extracting.
 
 ## Output (goes into the spec)
+
+Use preferred glossary terms in slice handoffs and link to the repo glossary if present.
 
 ```markdown
 ## Slices

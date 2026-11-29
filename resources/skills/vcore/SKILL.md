@@ -35,6 +35,26 @@ When none fits, say so and work normally; note the gap in the run record so `vre
 4. **No overlay?** Continue with bundled defaults, infer commands from the repo's docs
    (AGENTS.md, CLAUDE.md, CONTRIBUTING, package scripts), and suggest `vsetup` once in the report.
 
+## Shared vocabulary
+
+Before any v* phase, including standalone use, find the task's repo root (`git rev-parse
+--show-toplevel`). Read `docs/GLOSSARY.md` from that checkout if present. If absent, continue with
+repo terminology; don't create a glossary just to run a phase. Standalone building blocks use this
+section without starting a separate playbook run or writing a second run record.
+
+- Use preferred terms in questions, specs, slice handoffs, tests, review findings and reports.
+  Give delegates the glossary path in their checkout and any newly settled terms relevant to their
+  task. Existing UI labels and identifiers are evidence, not an invitation to rename them.
+- Check code and docs before asking. If competing meanings change the outcome and the repo
+  doesn't settle them, ask the user in the deciding phase; don't silently redefine a term.
+- When a durable term or distinction is settled, the task owner adds or updates its short definition
+  in the same change, before handing off the work. Note confusing aliases and link to existing docs
+  for details. Give one slice ownership if builders run in parallel. Read-only phases flag drift
+  for the owner. No glossary edit for one-off wording or unsettled decisions.
+- The glossary owns vocabulary, not behavior or verification. Specs and the repo's rules still
+  govern behavior; the feature map still governs proof. Flag conflicts rather than using the
+  glossary to override either.
+
 ## Gates — when to stop for the user
 
 Stop only for:

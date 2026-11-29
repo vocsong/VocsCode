@@ -5,6 +5,8 @@ description: Vocs Code verification. Use before review or merge, or when asked t
 
 # vverify — prove it works
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
 ## 1. Which layers
 
 1. Get the diff against the base: `git diff --name-only $(git merge-base origin/<base> HEAD)`.

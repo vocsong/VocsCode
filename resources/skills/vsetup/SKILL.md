@@ -5,7 +5,8 @@ description: Vocs Code repo onboarding for the v* playbooks. Use when a repo has
 
 # vsetup — build a repo's overlay
 
-Read `../vcore/SKILL.md` for the overlay layout, and `../vgrill/SKILL.md` for how to ask.
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting. Read the same file
+for the overlay layout, and `../vgrill/SKILL.md` for how to ask.
 
 ## 1. Learn the repo (facts — don't ask)
 
@@ -38,7 +39,9 @@ plus: how to run L2 (E2E command, app launch recipe, screenshot location), live/
 and when they apply, and **L3 candidates** (areas only; `../vformal/SKILL.md` builds them later).
 
 **`standards.md`** — the rules files the Standards reviewer reads, high-risk paths and their
-required test shapes, and the spec location if not the default.
+required test shapes, and the spec location if not the default. Link `docs/GLOSSARY.md` when it
+exists, or seed it with a few agreed terms if the repo wants one. Don't duplicate definitions in
+the overlay.
 
 **`merge.md`** — base branch, branch naming, commit/PR title rules, PR body format, merge method,
 merge policy (`auto` or `hold`), the always-hold conditions, and post-merge cleanup quirks.
