@@ -18,6 +18,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { writeText } from './util/fs';
 
 export const PI_EXPLORE_AGENT_FILE = 'Explore.md';
 /** Proves a file is Vocs-managed. A YAML comment, so pi's frontmatter parser ignores it. */
@@ -99,8 +100,8 @@ export interface AgentOverrideInstall {
   } catch {
     /* absent — install */
   }
-  await fs.mkdir(destDir, { recursive: true });
-  await fs.writeFile(file, content, 'utf8');
+  // Atomic: a torn file would count as already installed and never be repaired.
+  await writeText(file, content);
   return { path: file, written: true, skipped: null };
 }
 
@@ -161,8 +162,7 @@ export async function installPiSubagentsReportUsage(agentDir: string): Promise<b
     if (typeof settings.reportUsage === 'boolean') return false; // the user chose
   }
   settings.reportUsage = true;
-  await fs.mkdir(agentDir, { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  await writeText(file, `${JSON.stringify(settings, null, 2)}\n`);
   return true;
 }
 

@@ -12,6 +12,7 @@ import { sessionAppendPrompt } from '../src/main/harness/system-prompt';
 import { buildSystemPrompt } from '../src/main/harness/native/prompt';
 import { APP_INSTRUCTION_MAX_CHARS } from '../src/shared/app-instructions';
 import type { SessionMeta } from '../src/shared/types';
+import { injectDiskFull } from './support/disk-full';
 
 const roots: string[] = [];
 async function store(): Promise<{ store: AppInstructions; dir: string }> {
@@ -102,7 +103,8 @@ describe('the app instruction layer', () => {
   it('reports a write failure and recovers on the next save and reload', async () => {
     const { store: layer, dir } = await store();
     await layer.write('pi', 'Original rules.');
-    vi.spyOn(fs, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('injected disk full'), { code: 'ENOSPC' }));
+    // A realistic disk-full: a truncate-in-place save would leave an empty file here.
+    await injectDiskFull();
     await expect(layer.write('pi', 'Failed rules.')).rejects.toThrow('injected disk full');
     expect(await fs.readFile(path.join(dir, 'instructions', 'pi.md'), 'utf8')).toBe('Original rules.');
     expect(await new AppInstructions(dir).effective('pi')).toBe('Original rules.');
