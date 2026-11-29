@@ -109,7 +109,7 @@ export interface SessionMeta {
   pendingForkContext?: boolean;
   /**
    * Set when a harness with no system prompt of its own has to be handed the app's instruction
-   * layer on its first message (`withSessionPreamble`); cleared once the harness accepted it.
+   * layer on its first message. SessionPreamble owns when the pending context is consumed.
    */
   pendingAppInstructions?: boolean;
   /**
