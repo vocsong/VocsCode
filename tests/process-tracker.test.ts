@@ -141,7 +141,7 @@ describe('process tracker', () => {
 
     expect(list.error).toBeUndefined();
     // The console host is tracked for ending but not listed; the app and its renderer never are.
-    expect(list.processes.map((p) => p.pid).sort()).toEqual([2000, 2002, 2003, 3000, 3001]);
+    expect(list.processes.map((p) => p.pid).sort((a, b) => a - b)).toEqual([2000, 2002, 2003, 3000, 3001]);
     expect(byPid(list.processes, 2000)!.owner).toEqual({ sessionId: 's1' });
     expect(byPid(list.processes, 2003)!.owner).toEqual({ sessionId: 's1' });
     expect(byPid(list.processes, 2003)!.command).toContain('npm-cli.js run dev');
@@ -257,7 +257,7 @@ describe('process tracker', () => {
     source.table = source.table.filter((p) => p.pid !== 2000);
     clock += 10_000;
     const list = await t.list();
-    expect(list.processes.map((p) => p.pid).sort()).toEqual([2002, 2003]);
+    expect(list.processes.map((p) => p.pid).sort((a, b) => a - b)).toEqual([2002, 2003]);
     for (const p of list.processes) {
       expect(p.orphaned).toBe(true);
       expect(p.owner.sessionId).toBe('s1');
@@ -308,7 +308,7 @@ describe('process tracker', () => {
     clock = T0 + 120_000;
     const second = tracker({ rootPid: 8000, internalPids: () => [8000] });
     const list = await second.list();
-    expect(list.processes.map((p) => p.pid).sort()).toEqual([2002, 2010]);
+    expect(list.processes.map((p) => p.pid).sort((a, b) => a - b)).toEqual([2002, 2010]);
     expect(byPid(list.processes, 2002)).toMatchObject({ orphaned: true, previousRun: true, owner: { sessionId: 's1' }, command: 'node server.js' });
     expect(byPid(list.processes, 2010)).toMatchObject({ orphaned: true, previousRun: true });
     expect(summaries.at(-1)).toEqual({ count: 2, orphaned: 2 });
@@ -333,7 +333,7 @@ describe('process tracker', () => {
     const t = tracker({ log: (level, message) => logs.push([level, message]) });
     await t.list();
     await expect(registryWrites[0]).rejects.toThrow();
-    registryWrites.shift(); // This rejection is expected and has already been checked.
+    void registryWrites.shift(); // This rejection is expected and has already been checked.
     expect(logs.some(([level, message]) => level === 'warn' && message.includes('could not save the process list'))).toBe(true);
 
     await fs.rm(file, { recursive: true });
@@ -364,7 +364,7 @@ describe('process tracker', () => {
     expect(signals.map(([pid]) => pid)).toEqual([2000, 2001, 2002, 2003]);
     expect(signals.every(([, sig]) => sig === 'SIGKILL')).toBe(true);
     expect(result.ended).toBe(4);
-    expect(result.failed.map((f) => f.pid).sort()).toEqual([1001, 3000, 5000, APP].sort());
+    expect(result.failed.map((f) => f.pid).sort((a, b) => a - b)).toEqual([1001, 3000, 5000, APP].sort((a, b) => a - b));
   });
 
   it('ends nothing when the fresh sample fails, rather than trusting an older one', async () => {

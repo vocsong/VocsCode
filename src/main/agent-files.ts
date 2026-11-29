@@ -151,10 +151,9 @@ export async function deleteProjectAgent(projectRoot: string, name: string): Pro
 export async function setProjectAgentTracked(projectRoot: string, name: string, tracked: boolean): Promise<{ ok: boolean; error?: string }> {
   if (!isValidAgentName(name)) return { ok: false, error: 'Invalid definition name.' };
   if (tracked) {
-    const removed = await removeTrackLine(projectRoot, name);
+    await removeTrackLine(projectRoot, name);
     await ensureIgnored(projectRoot); // the negative rule only works inside an ignored folder
     await appendIgnoreLine(projectRoot, `!${AGENT_DIR.replace(/\\/g, '/')}/${name}.md`);
-    void removed;
   } else {
     await removeTrackLine(projectRoot, name);
     await ensureIgnored(projectRoot);

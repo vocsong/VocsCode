@@ -8,8 +8,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtempSync } from 'node:fs';
-import { promises as fs } from 'node:fs';
+import { mkdtempSync, promises as fs } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVocsCodeSubagents, type SubagentDeps } from '../resources/pi/vocs-code-subagents';
 import { GRANT_EVENT, PLAN_REASON } from '../resources/pi/subagent-gate';

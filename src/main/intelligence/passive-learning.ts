@@ -122,7 +122,7 @@ export class PassiveLearning {
       if (note) this.schedule(scope, { inputId: pending.inputId, answerId: pending.answer.id, ...note });
     } else if (pending && sameScope(pending.scope, scope)) {
       if (item.kind === 'tool') {
-        if (!item.parentId && item.status === 'done' && (item.exitCode == null || item.exitCode === 0) && (item.hint === 'edit' || item.hint === 'execute')) pending.hasWork = true;
+        if (!item.parentId && item.status === 'done' && (item.exitCode === null || item.exitCode === undefined || item.exitCode === 0) && (item.hint === 'edit' || item.hint === 'execute')) pending.hasWork = true;
       } else if (item.phase !== 'commentary' && item.phase !== 'plan' && ID.test(item.id)) {
         // Cut at a complete line; never turn half of a long line into a valid candidate.
         const sample = item.text.slice(0, MAX_ANSWER);

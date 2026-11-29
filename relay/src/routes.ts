@@ -230,7 +230,8 @@ async function authorize(auth: RouteAuth, request: Request, url: URL, ctx: Route
   if (auth === 'refresh') {
     // Awaited, not returned: a rejection must be handled in this frame (workerd reports a
     // rejected promise handed up a frame as unhandled).
-    return await verifyRefreshToken(ctx.store, { accountId: ctx.accountId, deviceId: url.searchParams.get('device') ?? '', token: bearer(request) });
+    const device = await verifyRefreshToken(ctx.store, { accountId: ctx.accountId, deviceId: url.searchParams.get('device') ?? '', token: bearer(request) });
+    return device;
   }
   const device = await authDevice(request, url, ctx);
   if (auth === 'enroll-or-host' && device.kind !== 'host') throw new HttpError('forbidden', 403);
@@ -244,7 +245,8 @@ async function authDevice(request: Request, url: URL, ctx: RouteContext): Promis
   // an access token: a refresh credential alone authorizes nothing here.
   const token = bearer(request);
   const deviceId = url.searchParams.get('device') ?? '';
-  return await verifyAccessToken(ctx.store, { accountId: ctx.accountId, deviceId, token }, ctx.now);
+  const device = await verifyAccessToken(ctx.store, { accountId: ctx.accountId, deviceId, token }, ctx.now);
+  return device;
 }
 
 /** The authenticated device, asserted for routes whose auth guarantees one. */

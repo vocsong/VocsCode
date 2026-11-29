@@ -41,7 +41,7 @@ vi.mock('../src/main/harness/registry', () => ({
 }));
 
 /** A title endpoint that answers every request with `reply`, and counts the calls it got. */
-async function titleServer(reply: (prompt: string) => unknown | Promise<unknown>) {
+async function titleServer(reply: (prompt: string) => unknown) {
   const state = { url: '', calls: 0, close: async () => undefined as void };
   const server: Server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];

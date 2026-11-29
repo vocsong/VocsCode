@@ -47,6 +47,7 @@ const SOURCE_EXT = /\.(ts|tsx|mts|cts)$/;
 const isTestFile = (rel) => /\.test\.(ts|tsx)$/.test(rel);
 const NODE_BUILTINS = new Set(builtinModules.flatMap((m) => [m, m.split('/')[0]]));
 const toPosix = (p) => p.split(path.sep).join('/');
+const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function listFiles(root) {
   const out = [];
@@ -60,7 +61,7 @@ function listFiles(root) {
     }
   };
   for (const dir of SCOPE) walk(dir);
-  return out.sort();
+  return out.sort(compareStrings);
 }
 
 /** The tsconfig whose compiler options (paths, resolution) apply to a source file. */
@@ -221,13 +222,13 @@ export function cycles(edges) {
   // One concrete loop per component (the shortest from its first file back to itself), for a readable message.
   return sccs.map((scc) => {
     const members = new Set(scc);
-    const first = [...scc].sort()[0];
+    const first = [...scc].sort(compareStrings)[0];
     const prev = new Map();
     const queue = [first];
     let loop = [first, first];
     search: while (queue.length) {
       const cur = queue.shift();
-      for (const next of [...(graph.get(cur) ?? [])].filter((n) => members.has(n)).sort()) {
+      for (const next of [...(graph.get(cur) ?? [])].filter((n) => members.has(n)).sort(compareStrings)) {
         if (next === first) {
           loop = [first];
           for (let at = cur; at !== first; at = prev.get(at)) loop.splice(1, 0, at);
@@ -237,7 +238,7 @@ export function cycles(edges) {
         if (!prev.has(next)) { prev.set(next, cur); queue.push(next); }
       }
     }
-    return { members: [...scc].sort(), loop };
+    return { members: [...scc].sort(compareStrings), loop };
   });
 }
 

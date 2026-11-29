@@ -186,8 +186,8 @@ function describeArgs(args: string[]): string {
       const script = rest[at];
       const after = rest.slice(at + 1);
       const normalized = script.replace(/\\/g, '/');
-      if (/\/npm\/bin\/npm-cli\.js$/.test(normalized)) return `npm ${tail(after)}`;
-      if (/\/npm\/bin\/npx-cli\.js$/.test(normalized)) return `npx ${tail(after)}`;
+      if (normalized.endsWith('/npm/bin/npm-cli.js')) return `npm ${tail(after)}`;
+      if (normalized.endsWith('/npm/bin/npx-cli.js')) return `npx ${tail(after)}`;
       if (/pi-coding-agent\//.test(normalized)) return 'Pi';
       const pkg = /node_modules\/((?:@[^/]+\/)?[^/]+)\/(?:bin|dist|lib|cli)/.exec(normalized);
       if (pkg && pkg[1] !== 'npm') return `${pkg[1]} ${tail(after)}`;

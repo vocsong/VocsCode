@@ -22,8 +22,10 @@ function render(data: string | object): Document {
   document.body.innerHTML = parsed.body.innerHTML; // scripts set via innerHTML don't run
   delete (window as { REPORT?: unknown }).REPORT;
   // A string runs as report-data.js; an object is assigned as-is, so JS-only shapes (array holes) survive.
+  // oxlint-disable-next-line typescript/no-implied-eval -- executes local test fixture report-data.js in jsdom
   if (typeof data === 'string') new Function(data)();
   else (window as { REPORT?: unknown }).REPORT = data;
+  // oxlint-disable-next-line typescript/no-implied-eval -- executes local report.html inline renderer in jsdom
   new Function(renderers[0])();
   return document;
 }
@@ -35,6 +37,7 @@ function problems(doc: Document): string[] {
 
 function exampleReport(): { candidates: Array<Record<string, unknown>>; recommendation: { id: string } } {
   const sandbox: { REPORT?: unknown } = {};
+  // oxlint-disable-next-line typescript/no-implied-eval -- evaluates local example-data.js fixture in sandbox
   new Function('window', exampleData)(sandbox);
   return sandbox.REPORT as never;
 }
@@ -181,6 +184,7 @@ describe('varchitect report template', () => {
     const edges = (report.candidates[0].before as { edges: Array<Record<string, unknown>> }).edges;
     edges[0].from = ['a'];
     const files = report.candidates[1].files as unknown[];
+    // oxlint-disable-next-line typescript/no-array-delete -- deliberately creates a sparse array hole to test rejection
     delete files[1]; // a hole, as in a JS literal [a, , b]
     (report.candidates[2].evidence as Record<string, unknown>).lines = 1;
     const doc = render(report);

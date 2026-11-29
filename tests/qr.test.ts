@@ -38,8 +38,8 @@ function decode(code: QrCode, scale = 3): { data: string; version: number } | nu
 }
 
 // An independent GF(256) for the syndrome check (log/antilog tables, not the encoder's multiply).
-const EXP = new Array<number>(512);
-const LOG = new Array<number>(256);
+const EXP: number[] = Array.from({ length: 512 }, () => 0);
+const LOG: number[] = Array.from({ length: 256 }, () => 0);
 {
   let x = 1;
   for (let i = 0; i < 255; i++) {

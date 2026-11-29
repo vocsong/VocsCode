@@ -204,7 +204,7 @@ async function openInteractiveTerminal(
       child.once('spawn', () => {
         child.unref();
         if (!usage) finish(true);
-        else if (child.exitCode != null || child.signalCode != null) onExit(child.exitCode);
+        else if ((child.exitCode !== null && child.exitCode !== undefined) || (child.signalCode !== null && child.signalCode !== undefined)) onExit(child.exitCode);
         // Helpers may exit after delegating, or stay alive as the visible terminal. Never wait for it to close.
         else grace = setTimeout(() => finish(true), USAGE_LAUNCH_GRACE_MS);
       });

@@ -97,7 +97,7 @@ export function useGitPanelPolling({
     liveVisit.current = visit;
     prevStatus.current = status;
     return () => { liveVisit.current = null; };
-  }, [visit]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [visit]);
 
   useEffect(() => {
     cache.remember(cwd, reads);
@@ -105,7 +105,7 @@ export function useGitPanelPolling({
     void refresh({ background: !!data });
     void refreshPrs({ background: !!prData, reuseFor: POLL_MS });
     void refreshIssues({ background: !!issueData, reuseFor: POLL_MS });
-  }, [cache, cwd, reads, visit]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cache, cwd, reads, visit]);
 
   // Remote changes arrive between turns, so poll every minute while the tab is open. A hidden
   // window skips the tick and catches up on focus/visibility instead, like the sidebar's folder branch.
@@ -138,7 +138,7 @@ export function useGitPanelPolling({
       activityTimer.current = null;
       void latestPoll.current();
     }, wait);
-  }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [status]);
 
   const refreshAll = () => {
     lastPollAt.current = Date.now();

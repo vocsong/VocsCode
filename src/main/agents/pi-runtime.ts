@@ -280,7 +280,7 @@ export class PiAgentRuntime implements VestaRuntime {
       this.write({ id, type, ...extra });
     } catch (e) {
       this.pending.delete(id);
-      return Promise.reject(e);
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }
     return d.promise as Promise<T>;
   }
@@ -308,7 +308,7 @@ export class PiAgentRuntime implements VestaRuntime {
       if (d && id) {
         this.pending.delete(id);
         if (ev.success) d.resolve(ev.data);
-        else d.reject(new Error(String(ev.error ?? `${ev.command} failed`)));
+        else d.reject(new Error(formatEventValue(ev.error ?? `${formatEventValue(ev.command)} failed`)));
       }
       return;
     }
@@ -350,17 +350,17 @@ export class PiAgentRuntime implements VestaRuntime {
         void this.handleUiRequest(ev as unknown as UiRequest);
         return;
       case 'extension_error': {
-        const detail = `${ev.extensionPath ?? 'extension'}: ${ev.error ?? 'failed'}`;
+        const detail = `${formatEventValue(ev.extensionPath ?? 'extension')}: ${formatEventValue(ev.error ?? 'failed')}`;
         this.extensionFailure = `The Vesta capability bridge failed to load. ${detail}`;
         this.ready?.reject(new Error(this.extensionFailure));
         this.opts.log('error', `[vesta pi] ${detail}`);
         return;
       }
       case 'auto_retry_start':
-        this.opts.log('info', `Vesta retrying (${ev.attempt}/${ev.maxAttempts}): ${ev.errorMessage}`);
+        this.opts.log('info', `Vesta retrying (${formatEventValue(ev.attempt)}/${formatEventValue(ev.maxAttempts)}): ${formatEventValue(ev.errorMessage)}`);
         return;
       case 'compaction_end':
-        if (ev.errorMessage) this.opts.log('warn', `Vesta context compaction failed: ${ev.errorMessage}`);
+        if (ev.errorMessage) this.opts.log('warn', `Vesta context compaction failed: ${formatEventValue(ev.errorMessage)}`);
         return;
       default:
         return;
@@ -406,4 +406,10 @@ export class PiAgentRuntime implements VestaRuntime {
     if (req.method === 'select' || req.method === 'input' || req.method === 'editor' || req.method === 'custom') this.respond(req.id, { cancelled: true });
     else if (req.method === 'confirm') this.respond(req.id, { confirmed: false });
   }
+}
+
+function formatEventValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) return String(value);
+  return JSON.stringify(value);
 }

@@ -47,7 +47,7 @@ const GH_CMD = [
   'exit /b 0'
 ].join('\r\n');
 
-const git = (args: string[], cwd?: string) => new Promise<string>((resolve, reject) => execFile('git', args, { cwd }, (e, stdout) => (e ? reject(e) : resolve(String(stdout)))));
+const git = (args: string[], cwd?: string) => new Promise<string>((resolve, reject) => execFile('git', args, { cwd }, (e, stdout) => (e ? reject(e instanceof Error ? e : new Error(String(e))) : resolve(String(stdout)))));
 
 describe('git PR flow (/pr, /merge)', () => {
   let tmp: string;

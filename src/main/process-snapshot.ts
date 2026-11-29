@@ -286,7 +286,7 @@ export class PosixProcessSource implements ProcessSource {
   snapshot(): Promise<RawProcess[]> {
     return new Promise((resolve, reject) => {
       execFile('ps', ['-A', '-o', 'pid=,ppid=,rss=,time=,lstart=,args='], { env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024, timeout: HOST_REQUEST_MS },
-        (error, stdout) => (error ? reject(error) : resolve(parsePsOutput(stdout))));
+        (error, stdout) => (error ? reject(error instanceof Error ? error : new Error(String(error))) : resolve(parsePsOutput(stdout))));
     });
   }
 

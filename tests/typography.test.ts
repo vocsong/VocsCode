@@ -76,7 +76,7 @@ describe('typography defaults', () => {
     expect(TRANSCRIPT_WIDTHS.map((w) => w.id)).toEqual(['narrow', 'normal', 'wide']);
     const [narrow, normal, wide] = TRANSCRIPT_WIDTHS;
     expect(narrow.conversation < normal.conversation && normal.conversation < wide.conversation).toBe(true);
-    expect(LINE_SPACINGS.map((l) => l.leading)).toEqual([...LINE_SPACINGS.map((l) => l.leading)].sort());
+    expect(LINE_SPACINGS.map((l) => l.leading)).toEqual([...LINE_SPACINGS.map((l) => l.leading)].sort((a, b) => a - b));
   });
 
   it('offers the default in every size list, and only sizes the normalizer keeps', () => {

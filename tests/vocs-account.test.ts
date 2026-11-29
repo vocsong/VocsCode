@@ -9,7 +9,7 @@ const account = (id = 'a'.repeat(64), T: { identityIssuer: string; hub: string }
   policy: { authorizationRequiredPerResource: true, localServersSynced: false, offlineCloudAccess: false }
 });
 const brokers: ReturnType<typeof createVocsAccount>[] = [];
-afterEach(() => { for (const broker of brokers.splice(0)) broker.dispose(); vi.useRealTimers(); });
+afterEach(async () => { vi.useRealTimers(); for (const broker of brokers.splice(0)) await broker.dispose(); });
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => resolve = r); return { promise, resolve }; }
 function fixture(tokenOptions: Record<string, unknown> = {}, realm: VocsAccountRealm | null = 'staging', extra: Partial<Parameters<typeof createVocsAccount>[0]> = {}) {
   const T = VOCS_REALMS[realm ?? 'production'];

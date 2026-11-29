@@ -2,8 +2,7 @@
 import { useState } from 'react';
 import type { AnalyticsSummary } from '../../../../shared/types';
 import { totalTokens } from '../../../../shared/usage-rollup';
-import { basename, fmtCost, fmtTokens } from '../../format';
-import { harnessShort } from '../../format';
+import { basename, fmtCost, fmtTokens, harnessShort } from '../../format';
 import { BarList, ChartCard, ColumnChart, DataTable, LineChart, Segmented, seriesTable } from './charts';
 import { cumulative, delta, fmtCompact, fmtUnit, METRICS, plural, SPLITS, splitSeries, type Scope, type Split } from './model';
 import { Footnotes, Hero } from './tiles';
@@ -58,8 +57,8 @@ export function SpendTab({ scope, summary }: { scope: Scope; summary: AnalyticsS
                 <span key="m" className="mono" title={r.key}>
                   {r.label}
                 </span>,
-                r.usdPerMTok != null ? fmtUnit(r.usdPerMTok) : '—',
-                r.usdPerCall != null ? fmtUnit(r.usdPerCall) : '—',
+                typeof r.usdPerMTok === 'number' ? fmtUnit(r.usdPerMTok) : '—',
+                typeof r.usdPerCall === 'number' ? fmtUnit(r.usdPerCall) : '—',
                 fmtCompact(r.calls),
                 fmtTokens(r.tokens),
                 fmtCost(r.costUsd)
