@@ -4,12 +4,14 @@ import path from 'node:path';
 import { failure, gitBin } from './git/exec';
 import { runCapture, type CaptureResult } from './runtime';
 import { errorMessage } from './util/async';
+import { writeJson } from './util/fs';
 import { samePath } from './util/paths';
 
 const REMOVED = ['missions', 'mission-process-ownership', 'assignments'];
 const KEPT = ['mission-workspaces', 'mission-delivery'];
 const LOCAL_REF = 'refs/heads/';
 const MISSION_REF = `${LOCAL_REF}mission/`;
+const COMMIT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 // Copied from the retired Mission record format; SessionStore puts all session directories here.
 const RECORD_FILE = 'mission.json';
 
@@ -28,15 +30,25 @@ export async function retireLegacyMissionData(
   projects: readonly (string | undefined)[] = [],
 ): Promise<LegacyMissionCleanup> {
   const result: LegacyMissionCleanup = { removed: [], kept: [] };
-  const hints: BaseHint[] = [];
-  const roots = new Set(projects.filter((p): p is string => typeof p === 'string' && path.isAbsolute(p)));
+  let hadError = false;
+  const reportError = (where: string, message: string) => {
+    hadError = true;
+    log('warn', `could not retire Mission data (${where}): ${message}`);
+  };
   const attempt = async (where: string, work: () => Promise<void>) => {
     try {
       await work();
     } catch (e) {
-      log('warn', `could not retire Mission data (${where}): ${errorMessage(e)}`);
+      reportError(where, errorMessage(e));
     }
   };
+  const marker = path.join(userData, 'legacy-mission-v2.done');
+  let done = false;
+  await attempt(marker, async () => { done = Boolean(await missingOk(fs.lstat(marker))); });
+  if (done || hadError) return result;
+
+  const hints: BaseHint[] = [];
+  const roots = new Set(projects.filter((p): p is string => typeof p === 'string' && path.isAbsolute(p)));
   const remove = async (file: string, recursive: boolean) => attempt(file, async () => {
     if (await missingOk(fs.lstat(file))) {
       await fs.rm(file, { recursive, force: true });
@@ -82,23 +94,27 @@ export async function retireLegacyMissionData(
       const common = await fs.realpath(output(probe).trim());
       if (seen.some((dir) => samePath(dir, common))) return;
       seen.push(common);
-      const [primary, ...linked] = await listWorktrees(project);
+      const worktrees = await listWorktrees(project);
+      const [primary, ...linked] = worktrees;
       // The first entry is the primary checkout (or the bare repo), not a removable worktree.
       if (!primary) throw new Error('Git did not report a primary checkout or bare repository');
       if (primary.ref?.startsWith(MISSION_REF)) result.kept.push(`${primary.cwd} (${primary.ref.slice(LOCAL_REF.length)}: primary checkout)`);
-      // An orphan has no saved base. The project's primary branch is the only implicit base;
-      // never infer a merge from an arbitrary sibling branch or from a remote-tracking ref.
+      // The primary branch is the only implicit base. Never infer a merge from an arbitrary sibling or remote-tracking ref.
       const base = primary.ref?.startsWith(LOCAL_REF) && !primary.ref.startsWith(MISSION_REF) ? primary.ref : undefined;
+      // Execute from the primary checkout; the configured project folder may itself be removed.
+      await attempt(primary.cwd, () => reportBranchesWithoutWorktrees(primary.cwd, worktrees, base, result));
       for (const wt of linked) {
         if (!wt.ref?.startsWith(MISSION_REF)) continue;
         const ref = wt.ref;
         const label = `${wt.cwd} (${ref.slice(LOCAL_REF.length)})`;
+        const bases = hints.filter((h) => h.ref === ref && samePath(h.cwd, wt.cwd)).flatMap((h) => h.bases);
         try {
-          const bases = hints.filter((h) => h.ref === ref && samePath(h.cwd, wt.cwd)).flatMap((h) => h.bases);
-          // Execute from the primary checkout; the configured project folder may itself be removed.
-          await retireWorktree(primary.cwd, common, { ...wt, ref }, [...new Set(base ? [...bases, base] : bases)], result);
+          const reason = await retireWorktree(primary.cwd, common, { ...wt, ref }, [...new Set(base ? [...bases, base] : bases)], result);
+          if (reason) result.kept.push(`${label}: ${reason}`);
         } catch (e) {
-          result.kept.push(`${label}: ${errorMessage(e)}`);
+          const message = errorMessage(e);
+          result.kept.push(`${label}: ${message}`);
+          reportError(label, message);
         }
       }
     });
@@ -106,6 +122,7 @@ export async function retireLegacyMissionData(
 
   if (result.removed.length) log('info', `removed retired Mission data: ${result.removed.join(', ')}`);
   if (result.kept.length) log('warn', `retired Mission worktrees, branches or delivery checkouts kept: ${result.kept.join(', ')}`);
+  if (!hadError) await attempt(marker, () => writeJson(marker, { completedAt: new Date().toISOString(), kept: result.kept }));
   return result;
 }
 
@@ -174,7 +191,7 @@ async function isAncestor(cwd: string, head: string, ref: string): Promise<boole
   const target = await runGit(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   if (target.code === 1 && !target.stderr && !target.truncated) return false;
   const tip = output(target).trim();
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip)) throw new Error('invalid base or upstream commit');
+  if (!COMMIT_ID.test(tip)) throw new Error('invalid base or upstream commit');
   const ancestry = await runGit(cwd, ['merge-base', '--is-ancestor', head, tip]);
   if (ancestry.code === 1 && !ancestry.stderr) return false;
   output(ancestry);
@@ -188,9 +205,30 @@ async function mergedInto(cwd: string, head: string, ref: string, bases: string[
   return false;
 }
 
-async function retireWorktree(project: string, common: string, wt: Worktree & { ref: string }, bases: string[], result: LegacyMissionCleanup): Promise<void> {
+async function missionRefs(cwd: string, pattern: string) {
+  const text = output(await runGit(cwd, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)', '--', pattern]));
+  return text.split(/\r?\n/).filter(Boolean).map((entry) => {
+    const [ref, head, upstream] = entry.split('\0');
+    if (!ref?.startsWith(MISSION_REF) || !head || !COMMIT_ID.test(head)) throw new Error('invalid Mission branch entry');
+    return { ref, head, upstream };
+  });
+}
+
+async function reportBranchesWithoutWorktrees(project: string, worktrees: Worktree[], base: string | undefined, result: LegacyMissionCleanup): Promise<void> {
+  const checkedOut = new Set(worktrees.map((wt) => wt.ref));
+  for (const { ref, head, upstream } of await missionRefs(project, MISSION_REF)) {
+    if (checkedOut.has(ref) || (base && await isAncestor(project, head, base))) continue;
+    if (!upstream || !await isAncestor(project, head, upstream)) {
+      result.kept.push(`${ref.slice(LOCAL_REF.length)}: no worktree and unpushed commits; branch kept`);
+    }
+  }
+}
+
+/** Return an expected reason to keep the checkout; throw only if cleanup could not be completed. */
+async function retireWorktree(project: string, common: string, wt: Worktree & { ref: string }, bases: string[], result: LegacyMissionCleanup): Promise<string | void> {
   const { cwd, ref, head } = wt;
-  if (!head || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) || wt.blocked) throw new Error('locked, missing or unverifiable checkout');
+  if (wt.blocked) return 'locked or prunable checkout';
+  if (!head || !COMMIT_ID.test(head)) throw new Error('unverifiable checkout');
   if (!(await fs.lstat(cwd)).isDirectory() || !samePath(await fs.realpath(cwd), cwd) || !(await fs.lstat(path.join(cwd, '.git'))).isFile()) {
     throw new Error('not a real linked checkout');
   }
@@ -205,23 +243,23 @@ async function retireWorktree(project: string, common: string, wt: Worktree & { 
     throw new Error('the checkout does not match the registered branch');
   }
   const operation = /^(?:rebase-merge|rebase-apply|MERGE_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|BISECT_START|sequencer|index\.lock)$/;
-  if ((await fs.readdir(admin)).some((entry) => operation.test(entry))) throw new Error('Git operation in progress');
-  const status = ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'];
-  if (output(await runGit(cwd, status))) throw new Error('dirty checkout');
+  if ((await fs.readdir(admin)).some((entry) => operation.test(entry))) return 'Git operation in progress';
+  const status = ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none'];
+  if (output(await runGit(cwd, status))) return 'dirty checkout';
 
   const merged = await mergedInto(project, head, ref, bases);
   if (!merged) {
-    const upstream = output(await runGit(cwd, ['for-each-ref', '--format=%(refname)%00%(upstream)', '--', ref])).split(/\r?\n/)
-      .map((entry) => entry.split('\0')).find(([name]) => name === ref)?.[1];
+    const upstream = (await missionRefs(cwd, ref)).find((entry) => entry.ref === ref)?.upstream;
     if (!upstream?.startsWith('refs/remotes/') || !await isAncestor(project, head, upstream)) {
-      throw new Error('branch not merged and has no verified push of all its commits');
+      return 'branch not merged and has no verified push of all its commits';
     }
   }
 
   const links = await safeLinks(cwd);
+  if (typeof links === 'string') return links;
   const current = (await listWorktrees(project)).slice(1).find((entry) => samePath(entry.cwd, cwd));
   if (!current || current.blocked || current.ref !== ref || current.head !== head) throw new Error('the worktree registration changed');
-  if (output(await runGit(cwd, status))) throw new Error('dirty checkout');
+  if (output(await runGit(cwd, status))) return 'dirty checkout';
   for (const link of links) {
     if (!(await fs.lstat(link)).isSymbolicLink()) throw new Error('a linked folder changed during cleanup');
     await fs.unlink(link);
@@ -234,16 +272,18 @@ async function retireWorktree(project: string, common: string, wt: Worktree & { 
     if (currentHead !== head || !await mergedInto(project, head, ref, bases)) throw new Error('branch or base changed; local branch kept');
     // -d would check the branch's configured upstream, not the merge base verified above.
     output(await runGit(project, ['branch', '-D', '--', ref.slice(LOCAL_REF.length)]));
+  } else {
+    result.kept.push(`${ref.slice(LOCAL_REF.length)}: pushed, not merged; branch kept`);
   }
 }
 
-/** Inspect the whole tree before unlinking anything. Keep ignored files, submodules and hidden index entries. */
-async function safeLinks(cwd: string): Promise<string[]> {
+/** Scan even ignored directories without traversing links. Keep submodules and hidden index entries conservative. */
+async function safeLinks(cwd: string): Promise<string[] | string> {
   const tracked = new Set<string>();
   const index = output(await runGit(cwd, ['ls-files', '-v', '--stage', '-z']));
   for (const entry of index.split('\0').filter(Boolean)) {
     const match = /^H (?:100644|100755|120000) [a-f0-9]+ 0\t(.+)$/s.exec(entry);
-    if (!match?.[1]) throw new Error('index contains hidden entries, conflicts or submodules');
+    if (!match?.[1]) return 'index contains hidden entries, conflicts or submodules';
     tracked.add(match[1]);
   }
   const links: string[] = [];
@@ -253,8 +293,12 @@ async function safeLinks(cwd: string): Promise<string[]> {
       if (!dir && entry.name === '.git' && entry.isFile()) continue;
       const name = dir ? `${dir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) pending.push(name);
-      else if (entry.isSymbolicLink() && !tracked.has(name)) links.push(path.join(cwd, name));
-      else if (!entry.isFile() || !tracked.delete(name)) throw new Error(`contains a tracked link, ignored file or unsupported entry (${name})`);
+      else if (entry.isSymbolicLink()) {
+        // Unlinking a tracked link would dirty the worktree and prevent unforced removal.
+        if (tracked.has(name)) return `contains a tracked link (${name})`;
+        links.push(path.join(cwd, name));
+      } else if (entry.isFile()) tracked.delete(name);
+      else return `contains an unsupported entry (${name})`;
     }
   }
   if (tracked.size) throw new Error('tracked files are missing');
