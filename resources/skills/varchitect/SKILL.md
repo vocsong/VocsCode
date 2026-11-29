@@ -55,9 +55,11 @@ concentrate (it earned its keep) or reappear across N callers (it was a pass-thr
 
 ## 3. Report
 
-Write one HTML file to the OS temp dir (`$TMPDIR`, `/tmp`, or `%TEMP%`) named
-`architecture-review-<timestamp>.html`, open it (`start` / `open` / `xdg-open`), and give the
-absolute path. Format: [REPORT.md](REPORT.md). Each candidate card carries **evidence**:
+Never write report HTML yourself. In a new `architecture-review-<timestamp>/` folder in the OS temp
+dir (`$TMPDIR`, `/tmp`, or `%TEMP%`), copy the fixed template `report/report.html` unchanged and
+write only its `report-data.js`. Open `report.html` (`start` / `open` / `xdg-open`), fix the data
+until no **Report data problems** banner shows, and give the absolute path. Data shape and diagram
+types: [REPORT.md](REPORT.md). Each candidate carries **evidence**:
 
 | Field | Source |
 | --- | --- |
