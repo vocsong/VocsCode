@@ -192,9 +192,9 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
         </section>}
         {step === 3 && <section aria-label="Optional features">
           <h2>Optional — keep the first session simple</h2>
-          <p>Utility models handle small background tasks. They use API/local connections, not your Claude Code or ChatGPT login. You can leave this unset and configure it later in Settings → Vesta &amp; utility.</p>
+          <p>Utility models handle small background tasks. They use API/local connections, not your Claude Code or ChatGPT login. You can leave this unset and configure it later in Settings → Vox Bot &amp; utility.</p>
           {utilityModels.length ? <Field label="Utility model"><ModelPicker models={utilityModels} selected={utility} clearOption={{ label: 'No dedicated utility model' }} onSelect={(m) => setUtility(m ? { provider: m.provider, model: m.id } : undefined)} /></Field> : <p className="callout">No API/local utility connection is configured. That does not block a subscription-backed coding session.</p>}
-          <p className="muted small">Vesta is a separate optional Pi helper. Setting up Claude or Codex does not install Pi or configure Vesta’s model.</p>
+          <p className="muted small">Vox Bot is a separate optional Pi helper. Setting up Claude or Codex does not install Pi or configure Vox Bot’s model.</p>
           <Button variant="ghost" icon="download" onClick={() => setImporting(true)}>Import chats from Claude Code or Codex</Button>
         </section>}
         {step === 4 && harness && <section aria-label="Setup summary">

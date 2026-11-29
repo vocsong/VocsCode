@@ -683,14 +683,13 @@ describe('handler registry', () => {
     expect(registry.channels()).toEqual(expect.arrayContaining(['mission:start', 'mission:get', 'mission:stop', 'mission:resume']));
   });
 
-  it('serves Assignments to the desktop owner only, and validates the id before the store sees it', async () => {
+  it('serves Assignments to the desktop owner and Vox Bot only, and validates the id before the store sees it', async () => {
     const view = { id: 'a_abc123', title: 'Add a limiter' };
     const assignments = { list: vi.fn(() => [view] as never), detail: vi.fn(async () => ({ assignment: view, events: [] }) as never) };
     const { registry } = stubDeps({ assignments });
-    for (const actor of ['user', 'agent'] as const) {
-      await expect(registry.invoke('assignments:list', undefined, actor), `list as ${actor}`).rejects.toThrow(/Assignments require the local desktop owner/);
-      await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, actor), `get as ${actor}`).rejects.toThrow(/Assignments require the local desktop owner/);
-    }
+    // A paired browser or the local web client (`user`) never reaches them.
+    await expect(registry.invoke('assignments:list', undefined, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
+    await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
     for (const req of [{ id: '../a_abc123' }, { id: 'A_ABC' }, { id: 'a_abc123', rev: 2 }, { id: 7 }, null]) {
       await expect(registry.invoke('assignments:get', req, 'desktop'), JSON.stringify(req)).rejects.toThrow(/Invalid Assignments request/);
     }
@@ -701,6 +700,9 @@ describe('handler registry', () => {
     await expect(registry.invoke('assignments:list', undefined, 'desktop')).resolves.toEqual([view]);
     await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, 'desktop')).resolves.toEqual({ assignment: view, events: [] });
     expect(assignments.detail).toHaveBeenCalledWith('a_abc123');
+    // Vox Bot (the in-app assistant, actor `agent`) reads the queue through its allowlist.
+    await expect(registry.invoke('assignments:list', undefined, 'agent')).resolves.toEqual([view]);
+    await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, 'agent')).resolves.toEqual({ assignment: view, events: [] });
     // A host without Mission mode says so instead of failing obscurely.
     const { registry: bare } = stubDeps();
     await expect(bare.invoke('assignments:list', undefined, 'desktop')).rejects.toThrow(/Assignments are not available/);
@@ -711,9 +713,7 @@ describe('handler registry', () => {
     const mission = { start: vi.fn(), createLead: vi.fn(), get: vi.fn(() => null), stop: vi.fn(), resume: vi.fn(), createAssignment } as never;
     const { registry } = stubDeps({ mission });
     const good = { idempotencyKey: 'key-12345678', config: { harness: 'claude', projectRoot: ws, permissionMode: 'plan' }, brief: 'Fix the login redirect', variant: 'bug', criteria: ['Redirects to /home'], issueUrl: 'https://github.com/acme/app/issues/42' };
-    for (const actor of ['user', 'agent'] as const) {
-      await expect(registry.invoke('assignments:create', good, actor), actor).rejects.toThrow(/Assignments require the local desktop owner/);
-    }
+    await expect(registry.invoke('assignments:create', good, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
     for (const bad of [
       { ...good, idempotencyKey: 'short' },
       { ...good, brief: '   ' },
@@ -726,6 +726,10 @@ describe('handler registry', () => {
     expect(createAssignment).not.toHaveBeenCalled();
     await expect(registry.invoke('assignments:create', good, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
     expect(createAssignment).toHaveBeenCalledWith(good);
+    // Vox Bot submits one only through its approval gate (tests/vesta.test.ts); the registry admits it.
+    await expect(registry.invoke('assignments:create', good, 'agent')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
+    // Mission mode itself stays the desktop owner's.
+    await expect(registry.invoke('mission:stop', { leadId: 's_test' }, 'agent')).rejects.toThrow(/Mission mode requires the local desktop owner/);
   });
 
   it('serves the Processes panel to the desktop only, and hands the tracker only well-formed targets', async () => {

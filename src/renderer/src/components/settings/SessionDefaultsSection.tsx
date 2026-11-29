@@ -271,15 +271,15 @@ export function BackgroundModelFields({ settings, update }: { settings: AppSetti
           </div>
         </Field>
       </SettingsGroup>
-      <SettingsGroup id="assistant-vesta" title="Vesta" icon="sparkles" description="Your floating assistant for the workspace itself.">
+      <SettingsGroup id="assistant-vesta" title="Vox Bot" icon="sparkles" description="Your floating assistant for the workspace itself.">
         <p className="muted small">
           The floating assistant. It runs on pi — the same coding agent as the Pi harness — and drives the app itself to set up MCP servers, start sessions
-          and tidy branches. pi only ever sees the app's capability list: every change Vesta wants to make is shown as a proposal you approve first. Drag it
+          and assignments, and tidy branches. pi only ever sees the app's capability list: every change Vox Bot wants to make is shown as a proposal you approve first. Drag it
           anywhere; click it to collapse.
         </p>
-        <Toggle checked={settings.agent?.enabled !== false} onChange={(v) => update({ agent: { ...(settings.agent ?? {}), enabled: v } })} label="Show Vesta" />
-        {!piModels.length && piError && <div className="info-line info-error"><Icon name="alert" size={13} /> <span>{piError} Install pi under Harnesses to use Vesta.</span></div>}
-        <Field label="Vesta's model" hint="A pi model from ~/.pi/agent. Picking correctly among its capabilities is harder than naming a session, so a small model may struggle.">
+        <Toggle checked={settings.agent?.enabled !== false} onChange={(v) => update({ agent: { ...(settings.agent ?? {}), enabled: v } })} label="Show Vox Bot" />
+        {!piModels.length && piError && <div className="info-line info-error"><Icon name="alert" size={13} /> <span>{piError} Install pi under Harnesses to use Vox Bot.</span></div>}
+        <Field label="Vox Bot's model" hint="A pi model from ~/.pi/agent. Picking correctly among its capabilities is harder than naming a session, so a small model may struggle.">
           <div className="onboarding-model-picker">
             <ModelPicker
               models={piModels}

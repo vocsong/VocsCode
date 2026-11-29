@@ -18,9 +18,9 @@ sign-in failure.
 3. **Models.** Check the catalog and select a model, or let a subscription-backed agent choose its
    default. Failed requests can show fallback suggestions, but those are not verified access.
    An explicit unverified bypass permits exploration without labelling setup ready.
-4. **Optional.** A dedicated utility model and Vesta are separate from the coding-session route.
+4. **Optional.** A dedicated utility model and Vox Bot are separate from the coding-session route.
    They are not prerequisites for using Claude or ChatGPT subscriptions. API utilities can have
-   separate billing; configure them later in Settings → Vesta & utility if needed.
+   separate billing; configure them later in Settings → Vox Bot & utility if needed.
 5. **Start.** Finish saves the default harness/model and utility choice. Choose New session, check
    the project, agent and model, then send the first prompt yourself. Existing sessions and
    remembered per-project session choices are not rewritten.

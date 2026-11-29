@@ -52,9 +52,9 @@ export const SETTINGS_PAGES = [
   { id: 'instructions', label: 'Instructions', icon: 'edit', group: 'Agent behavior', description: 'Tell your agents how you like to work. Shared rules, with room for exceptions.', saveHint: 'Use Save to apply your edits', topics: [
     { label: 'Shared & harness instructions', description: 'Edit the app’s global and per-harness instruction files, and the Mission Lead and Builder add-ons.', keywords: 'system prompt rules global markdown AGENTS CLAUDE APPEND_SYSTEM mission lead builder role', anchor: 'instructions-editor' },
   ] },
-  { id: 'assistant', label: 'Vesta & utility', icon: 'sparkles', group: 'Agent behavior', description: 'Choose the models that help behind the scenes.', saveHint: AUTO, topics: [
+  { id: 'assistant', label: 'Vox Bot & utility', icon: 'sparkles', group: 'Agent behavior', description: 'Choose the models that help behind the scenes.', saveHint: AUTO, topics: [
     { label: 'Utility model', description: 'A fast model for session titles and worktree names.', keywords: 'background cheap naming flash model', anchor: 'assistant-models' },
-    { label: 'Vesta assistant', description: 'Show or hide the floating assistant and choose its Pi model.', keywords: 'floating agent vesta pi assistant enabled', anchor: 'assistant-vesta' },
+    { label: 'Vox Bot assistant', description: 'Show or hide the floating assistant and choose its Pi model.', keywords: 'floating agent vox bot vesta pi assistant enabled', anchor: 'assistant-vesta' },
   ] },
   { id: 'account', label: 'Vocs account', icon: 'shield', group: 'Connections', description: 'Sign in with your Vocs account and connect the Hub connections it may use.', saveHint: 'Kept in your OS keychain for up to a year', topics: [
     { label: 'Vocs sign-in', description: 'Connect your Vocs identity using the system browser, or sign out.', keywords: 'login auth identity account cancel logout staging production keep signed in remember persistent device', anchor: 'vocs-account-login' },

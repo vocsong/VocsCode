@@ -86,7 +86,7 @@ describe('issue 140 renderer error states', () => {
   it('surfaces provider list failures in Settings and onboarding', async () => {
     invoke.mockImplementation((channel: string) => channel === 'providers:list' ? Promise.reject(new Error('provider service offline')) : Promise.resolve({}));
     const settingsView = render(<SettingsView />);
-    fireEvent.click(screen.getByRole('button', { name: 'Vesta & utility' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Vox Bot & utility' }));
     expect(await screen.findByText(/Provider list unavailable: provider service offline/)).toBeTruthy();
     settingsView.unmount();
     render(<OnboardingWizard />);

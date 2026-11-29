@@ -41,7 +41,7 @@ export interface AgentState {
   unavailable?: string;
 }
 
-export const AGENT_NAME = 'Vesta';
+export const AGENT_NAME = 'Vox Bot';
 
 export const EMPTY_AGENT_STATE: AgentState = { items: [], busy: false };
 
