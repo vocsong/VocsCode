@@ -4,18 +4,33 @@
  * owns every mission fact; `SessionMeta.mission` arrives with the session list.
  */
 import type { MissionView } from '../../../shared/mission-mode';
-import { invoke } from '../api';
+import { canInvoke, invoke } from '../api';
 import type { Getter, Setter, State } from './types';
 
-type MissionSliceKeys = 'missionArmed' | 'missionViews' | 'setMissionArmed' | 'refreshMission' | 'putMissionView';
+type MissionSliceKeys = 'missionArmed' | 'missionViews' | 'setMissionArmed' | 'refreshMission' | 'putMissionView' | 'assignments' | 'loadAssignments';
 
 export function createMissionSlice() {
   /** The newest `mission:get` per session; an older answer that lands later is dropped. */
   const requests = new Map<string, number>();
   let counter = 0;
+  /** The newest `assignments:list`; an older answer that lands later is dropped. */
+  let assignmentsRead = 0;
   return (set: Setter, get: Getter): Pick<State, MissionSliceKeys> => ({
     missionArmed: {},
     missionViews: {},
+    assignments: null,
+
+    async loadAssignments() {
+      // Desktop owner only: a paired browser's transport refuses the channel.
+      if (!canInvoke('assignments:list')) return;
+      const n = ++assignmentsRead;
+      try {
+        const list = await invoke('assignments:list', undefined);
+        if (n === assignmentsRead) set({ assignments: list });
+      } catch {
+        // Mission Control keeps the last queue; the next change asks again.
+      }
+    },
 
     setMissionArmed(sessionId, on) {
       set((s) => {

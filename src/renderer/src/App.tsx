@@ -15,6 +15,7 @@ import { SearchModal } from './components/SearchModal';
 import { SettingsView } from './components/SettingsView';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { McpView } from './components/McpView';
+import { MissionControlView } from './components/MissionControlView';
 import { SkillsView } from './components/SkillsView';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
@@ -224,6 +225,8 @@ export function App() {
             <SkillsView />
           ) : view === 'mcp' ? (
             <McpView />
+          ) : view === 'missions' ? (
+            <MissionControlView />
           ) : (
             <SessionPanes empty={<Welcome />} />
           )}

@@ -70,7 +70,7 @@ started, so nothing a mission changes can loosen it. Format and rules:
 
 ## Issue→PR missions
 
-An Issue→PR Assignment (started from Mission Control's New assignment form, once that ships) runs the
+An Issue→PR Assignment (started from Mission Control's **New assignment** form) runs the
 same Lead and Builders with three differences: finishing first asks an independent **Reviewer** (a
 read-only session nested under the Lead) to review the change against the request; the repository's
 required checks then run on exactly the approved commit; and the PR opens as a **draft**, which the
@@ -84,8 +84,8 @@ An investigation variant changes no code and ends with findings instead of a PR.
 
 Each mission is also recorded as an **Assignment**: what you asked, where, and how it ended (merged,
 closed, finished locally or stopped), with a short audit trail. The Assignment stays after the Lead
-session is deleted. Mission Control, the screen that lists them, is on the way; see
-[ASSIGNMENTS.md](ASSIGNMENTS.md).
+session is deleted. **Mission Control**, at the top of the sidebar (the flag at the top of the rail in Zen),
+lists them by who has to act next, with a count of the ones that need you; see [ASSIGNMENTS.md](ASSIGNMENTS.md).
 
 ## Settings and instructions
 

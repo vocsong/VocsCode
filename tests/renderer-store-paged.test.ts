@@ -156,7 +156,9 @@ describe('resync and reset', () => {
   });
 
   it('never invokes a channel the host refuses', async () => {
-    const refused = new Set(['terminal:list', 'update:state', 'agent:state', 'desktop:focus']);
+    // As a paired browser's host does: Assignments are the desktop owner's, so Mission Control's
+    // queue is never read where the transport refuses it.
+    const refused = new Set(['terminal:list', 'update:state', 'agent:state', 'desktop:focus', 'assignments:list']);
     (window as unknown as { harness: { can?: (channel: string) => boolean } }).harness.can = (channel: string) => !refused.has(channel);
     invoke.mockImplementation((channel: string) => {
       if (channel === 'settings:get') return Promise.resolve(settings);

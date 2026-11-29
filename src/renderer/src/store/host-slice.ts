@@ -96,7 +96,10 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:processSummary', (summary) => set({ processSummary: summary }));
             on('push:desktopFocus', (focus) => set({ desktopFocus: focus }));
             on('push:remotePolicy', ({ viewOnly }) => set({ remoteAccess: { viewOnly } }));
+            // Desktop window only: an invalidation, so Mission Control and its sidebar count re-read.
+            on('push:assignmentsChanged', () => void get().loadAssignments());
             rt.subscribed = true;
+            void get().loadAssignments();
           } catch {
             // No usable bridge (a torn-down test window, a failed preload): the invoke below reports
             // the failure; a later boot retries the subscriptions.

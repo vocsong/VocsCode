@@ -105,6 +105,10 @@ export function Sidebar() {
   const minimal = useMinimalUi();
   const tip = (label: string) => (minimal ? label : undefined);
   const pinned = useStore((s) => s.pins.left);
+  // Desktop only (a paired browser cannot read Assignments): shown once the first read answered.
+  const assignments = useStore((s) => s.assignments);
+  const missionControl = assignments !== null;
+  const needsYou = assignments?.filter((a) => a.queue === 'needs_you').length ?? 0;
 
   return (
     <aside className="sidebar">
@@ -140,6 +144,22 @@ export function Sidebar() {
           {minimal && <Button variant={pinned ? 'subtle' : 'ghost'} size="sm" icon={pinned ? 'pinOff' : 'pin'} className="btn-icon" onClick={() => useStore.getState().togglePin('left')} title={pinned ? 'Unpin: fold back to the rail' : 'Pin open'} aria-label={pinned ? 'Unpin sidebar' : 'Pin sidebar'} aria-pressed={pinned} />}
         </div>
       </div>
+      {/* Mission Control: what needs you across every Assignment, at the top so the count is never out of sight. */}
+      {missionControl && (
+        <div className="sidebar-missions">
+          <button
+            type="button"
+            className={`sidebar-link ${view === 'missions' ? 'active' : ''}`}
+            title={tip(needsYou ? `Mission Control: ${needsYou} need${needsYou === 1 ? 's' : ''} you` : 'Mission Control')}
+            aria-label={needsYou ? `Mission Control, ${needsYou} need${needsYou === 1 ? 's' : ''} you` : 'Mission Control'}
+            onClick={() => setView('missions')}
+            data-testid="sidebar-missions"
+          >
+            <Icon name="flag" size={14} /> Mission Control
+            {needsYou > 0 && <span className="sidebar-missions-count" data-testid="sidebar-missions-count">{needsYou}</span>}
+          </button>
+        </div>
+      )}
       <div className="sidebar-nav">
         <div className="sidebar-views">
           <button type="button" className={`sidebar-link ${view === 'analytics' ? 'active' : ''}`} title={tip('Analytics')} onClick={() => setView('analytics')}>
