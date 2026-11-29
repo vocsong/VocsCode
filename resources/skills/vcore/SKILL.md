@@ -96,11 +96,13 @@ the branch name percent-encoded: `%` → `%25`, `/` → `%2F`, `\` → `%5C` (in
 
 ## Run record
 
+(`done` is a run that finished without a PR, e.g. a review or report only.)
+
 Append one JSON line at the start (`"outcome":"started"`) and one at the end of every run, with
 the same `run` id (readers pair them by `run`; a start with no end is an abandoned run):
 
 ```json
-{"run":"<id>","ts":"<ISO>","playbook":"vbugfix","trigger":"command|auto","size":"trivial|small|large","harness":"<name>","model":"<id>","gates":["<question> → <answer>"],"slices":1,"reviewRounds":1,"verdicts":["VERIFIED"],"escalations":[],"overridesUsed":[],"outcome":"started|merged|held|escalated|abandoned","pr":"<url or null>","note":"<one line, e.g. a gap>"}
+{"run":"<id>","ts":"<ISO>","playbook":"vbugfix","trigger":"command|auto","size":"trivial|small|large","harness":"<name>","model":"<id>","gates":["<question> → <answer>"],"slices":1,"reviewRounds":1,"verdicts":["VERIFIED|INCONCLUSIVE|NOT VERIFIED"],"escalations":[],"overridesUsed":[],"outcome":"started|merged|held|done|escalated|abandoned","pr":"<url or null>","note":"<one line, e.g. a gap>"}
 ```
 
 ## Report

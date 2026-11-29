@@ -35,8 +35,9 @@ base. Keep the body under
 ~40 lines; link logs instead of pasting them:
 - what changed and why, in outcome terms, and whether it's a one-way or two-way door (how hard to
   undo);
-- the verdict line: `Verdict: <VERIFIED|INCONCLUSIVE> · patch-id <id> · L0 L1 L2 · verifier <family>`
-  (the verdict from the file; mark builder-only and inconclusive layers);
+- the verdict line: `Verdict: <VERIFIED|INCONCLUSIVE> · patch-id <id> · <layers> · verifier <who>` —
+  all from the verdict file: the layers actually required and their state (e.g. `L0 L1 L2:builder-only`,
+  or `L0 · light path · self-review`);
 - the evidence (commands and results; screenshots for UI);
 - gate-integrity flags and the blast-radius rung, if any;
 - what was not verified and why; review notes left for later.

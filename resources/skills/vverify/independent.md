@@ -21,8 +21,10 @@ point the brief at it — read-only reviewers may have no shell to run git.
 
 ## Run it
 
-Write the brief to a file in the state folder, run from the slice's worktree, and keep stdout and
-stderr in log files — a reviewer that fails silently looks like a reviewer that found nothing.
+Write the brief to `<state>/logs/` (the state folder from `../vcore/SKILL.md`), run from the slice's
+worktree, and keep stdout and stderr in log files there — a reviewer that fails silently looks like
+a reviewer that found nothing. Below, `brief.md`, `*.out` and `*.err` stand for absolute paths in
+`<state>/logs/`, named after the branch key.
 
 ```bash
 # Codex — verifier (runs commands; must not edit source) / reviewer (read-only)
