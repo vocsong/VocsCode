@@ -15,6 +15,7 @@ import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitResolveCommit, setGitLog } from './git';
 import { resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
+import { SkillPackService } from './skill-pack';
 import { KeepAwake } from './keep-awake';
 import { KnowledgeService } from './knowledge/service';
 import { createKnowledgeCompleter } from './knowledge/llm';
@@ -638,6 +639,11 @@ async function main(): Promise<void> {
 
   // Built here, not in the registry, because it needs the OS vault; restored after the window opens.
   const vocsAccount = createVocsAccount({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), hub: vocsHub });
+  // Bundled v* playbook skills → harness skill folders. Runs in the background; a status read from
+  // the renderer waits for it. Isolated profiles (E2E) skip it unless VOCS_CODE_SKILL_SYNC=1.
+  const skillPack = new SkillPackService({ settings, log });
+  void skillPack.sync().catch((e) => log('warn', `skill pack sync failed: ${e instanceof Error ? e.message : String(e)}`));
+
   const registry = registerIpc({
     vocsAccount,
     settings,
@@ -663,6 +669,7 @@ async function main(): Promise<void> {
     analyticsSync,
     updater: updater ?? undefined,
     processes,
+    skillPack,
     mission: missionRef,
     assignments,
     broadcast: (channel, payload) => {

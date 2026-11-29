@@ -6,7 +6,8 @@
  * sidebar's activity tray reaching a session that finished unviewed in a collapsed folder, and the
  * sidebar's Recent view listing every folder's sessions in one recency order across a restart, picked
  * from a Projects | Recent switch at the top of the sidebar, with the Archived filter and the New
- * session icon beside it (Standard and Zen).
+ * session icon beside it (Standard and Zen), and the bundled playbook skills: first-run install
+ * into isolated harness homes, the one-time notice, and the per-harness switch across a restart.
  * Layout cases use seeded sessions and transcripts. The title refresh case runs native chat against
  * a scripted loopback provider, as does Keep computer awake (with a stub power blocker).
  * No provider keys; screenshots land in tests/artifacts/session-view-*.png.
@@ -105,12 +106,13 @@ async function expectMenuLeft(menu: Locator, target: Locator): Promise<void> {
 
 const desktopEntry = path.join(root, 'out', 'main', 'index.js');
 
-async function launch(userData: string, entry = desktopEntry): Promise<Page> {
+async function launch(userData: string, entry = desktopEntry, extraEnv: Record<string, string> = {}): Promise<Page> {
   const home = path.join(userData, 'home');
   const env = isolatedEnv(userData, {
     HOME: home, USERPROFILE: home,
     APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
-    CLAUDE_CONFIG_DIR: path.join(userData, 'claude'), CODEX_HOME: path.join(userData, 'codex'), PI_CODING_AGENT_DIR: path.join(userData, 'pi')
+    CLAUDE_CONFIG_DIR: path.join(userData, 'claude'), CODEX_HOME: path.join(userData, 'codex'), PI_CODING_AGENT_DIR: path.join(userData, 'pi'),
+    ...extraEnv
   });
   for (const key of ['ELECTRON_RENDERER_URL', 'ANTHROPIC_AUTH_TOKEN', 'CODEX_API_KEY', 'CURSOR_API_KEY', 'GOOGLE_API_KEY']) delete env[key];
   for (const dir of [env.APPDATA, env.LOCALAPPDATA, env.CLAUDE_CONFIG_DIR, env.CODEX_HOME, env.PI_CODING_AGENT_DIR]) await fs.mkdir(dir, { recursive: true });
@@ -361,6 +363,65 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     const inventory = dialog.getByRole('region', { name: 'Stranded worktrees and branches', exact: true });
     expect(await inventory.getByRole('button', { name: 'Scan worktrees and branches', exact: true }).isEnabled()).toBe(true);
   }, 60_000);
+
+  it('installs the playbook skills into isolated harness homes, announces them once, and switches a harness off and on', async () => {
+    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-skill-pack-')));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    const skills = { claude: path.join(userData, 'claude', 'skills'), codex: path.join(userData, 'codex', 'skills'), pi: path.join(userData, 'pi', 'skills') };
+    await fs.mkdir(project, { recursive: true });
+    await fs.mkdir(userData, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    // The user's own skill that happens to share a bundled name: never overwritten.
+    await fs.mkdir(path.join(skills.claude, 'vgrill'), { recursive: true });
+    await fs.writeFile(path.join(skills.claude, 'vgrill', 'SKILL.md'), 'my own grill\n');
+    const sync = { VOCS_CODE_SKILL_SYNC: '1' };
+    const exists = (p: string) => fs.stat(p).then(() => true, () => false);
+
+    let win = await launch(userData, desktopEntry, sync);
+    const notice = win.getByRole('dialog', { name: 'Playbook skills added', exact: true });
+    await notice.waitFor();
+    for (const label of ['Claude Agent SDK', 'Codex', 'Pi']) await notice.getByText(label, { exact: false }).first().waitFor();
+    await fs.mkdir(shots, { recursive: true });
+    await win.screenshot({ path: path.join(shots, 'session-view-07-skill-pack-notice.png') });
+    expect(await fs.readFile(path.join(skills.claude, 'vfeature', 'SKILL.md'), 'utf8')).toContain('name: vfeature');
+    expect(await exists(path.join(skills.codex, 'vverify', 'benchmark.md'))).toBe(true);
+    expect(await exists(path.join(skills.pi, 'vcore', 'CREDITS.md'))).toBe(true);
+    expect(await fs.readFile(path.join(skills.claude, 'vgrill', 'SKILL.md'), 'utf8')).toBe('my own grill\n');
+
+    // Manage → Skills, native library; the notice is gone for good.
+    await notice.getByRole('button', { name: 'Manage', exact: true }).click();
+    await notice.waitFor({ state: 'hidden' });
+    expect(await win.getByRole('tab', { name: 'Native & built-in', exact: true }).getAttribute('aria-selected')).toBe('true');
+    await expect.poll(async () => JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')).skillPack?.noticeSeen).toBe(true);
+    await win.getByTestId('skill-pack-claude').getByText(/1 name clash \(left alone\)/).waitFor();
+
+    await win.locator('.skills-tabs .atab', { hasText: 'Codex' }).click();
+    const codexPack = win.getByTestId('skill-pack-codex');
+    const codexSwitch = codexPack.getByRole('checkbox', { name: 'Vocs playbooks for Codex', exact: true });
+    expect(await codexSwitch.isChecked()).toBe(true);
+    await codexPack.locator('label.toggle').click();
+    await expect.poll(() => codexSwitch.isChecked()).toBe(false);
+    await codexPack.getByText(/Off — Vocs Code keeps no playbook skills here/).waitFor();
+    expect(await exists(path.join(skills.codex, 'vfeature'))).toBe(false);
+    expect(JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')).skillPack.disabled).toEqual(['codex']);
+    expect(await exists(path.join(skills.claude, 'vfeature', 'SKILL.md'))).toBe(true);
+    await win.screenshot({ path: path.join(shots, 'session-view-08-skill-pack-switch.png') });
+
+    // Switched off survives a restart (startup sync skips Codex) and the notice stays dismissed.
+    await app?.close();
+    win = await launch(userData, desktopEntry, sync);
+    await win.getByRole('button', { name: 'Skills', exact: true }).click();
+    await win.getByRole('tab', { name: 'Native & built-in', exact: true }).click();
+    await win.locator('.skills-tabs .atab', { hasText: 'Codex' }).click();
+    const again = win.getByTestId('skill-pack-codex');
+    expect(await again.getByRole('checkbox', { name: 'Vocs playbooks for Codex', exact: true }).isChecked()).toBe(false);
+    expect(await exists(path.join(skills.codex, 'vfeature'))).toBe(false);
+    expect(await win.getByRole('dialog', { name: 'Playbook skills added', exact: true }).count()).toBe(0);
+    await again.locator('label.toggle').click();
+    await again.getByText(/14 of 14 installed/).waitFor();
+    expect(await exists(path.join(skills.codex, 'vfeature', 'SKILL.md'))).toBe(true);
+  }, 120_000);
 
   it('refreshes the automatic session title after each successful native turn using the utility model', async ({ onTestFinished }) => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-session-title-'));
