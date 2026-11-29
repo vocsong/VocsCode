@@ -5,10 +5,10 @@
  * worktrees (no record names them; the retired Mission feature used the same prefix) are only
  * reported. No Electron imports.
  */
-import path from 'node:path';
 import { gitWorktrees } from '../git';
 import { cleanupWorktree, currentHead, isLanded, MISSION_BRANCH_PREFIX, statusPorcelain } from './git-ops';
 import type { BuilderRecord, MissionRecord } from './record';
+import { samePath } from '../util/paths';
 
 export interface CleanupOutcome {
   /** The worktree folder is gone. */
@@ -65,10 +65,6 @@ export async function cleanLeadWorktree(record: MissionRecord, merged: boolean):
   return { removed: result.removed, ...(result.branch && !result.branch.deleted ? { note: result.branch.note } : {}) };
 }
 
-const samePath = (a: string, b: string): boolean => {
-  const norm = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  return norm(a) === norm(b);
-};
 
 /** `mission/*` worktrees of these projects that no mission record names. Read-only. */
 export async function orphanMissionWorktrees(records: readonly MissionRecord[]): Promise<{ projectRoot: string; path: string; branch: string }[]> {

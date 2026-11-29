@@ -9,6 +9,7 @@ import path from 'node:path';
 import { branchSlug } from '../../shared/branch-prefix';
 import { createWorktree, gh, gitCreatePr, gitFolderBranch, gitRoot, removeWorktree } from '../git';
 import { runCapture, which } from '../runtime';
+import { isWithin as isPathWithin } from '../util/paths';
 
 export type GitOk<T extends object = object> = { ok: true } & T;
 export interface GitFail {
@@ -343,11 +344,8 @@ export type CleanupResult = GitResult<{
 const LINK_WALK_DEPTH = 3;
 const LINK_WALK_MAX_ENTRIES = 200_000;
 
-const pathKey = (p: string): string => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-const isWithin = (root: string, target: string): boolean => {
-  const rel = path.relative(pathKey(root), pathKey(target));
-  return !!rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-};
+/** Strictly below `root`: a link at the root is not one of its descendants. */
+const isWithin = (root: string, target: string): boolean => isPathWithin(root, target, { allowRoot: false });
 
 /**
  * Removes every symlink and junction within LINK_WALK_DEPTH levels of `dir` without following it,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { imageMimeType, type WorkspaceImage } from '../shared/image-files';
 import type { FsEntry } from '../shared/types';
 import { FILE_PREVIEW_MAX_BYTES, type IpcResponse, type WorkspaceFileResolution } from '../shared/ipc';
+import { isWithin as isPathWithin } from './util/paths';
 
 const DEFAULT_MAX_BYTES = 400_000;
 const MAX_BYTES = 2_000_000;
@@ -14,10 +15,8 @@ export const MAX_IMAGE_BYTES = 20_000_000;
 /** Git's heuristic: a NUL byte this early means the file is binary, not text worth showing. */
 const BINARY_SNIFF_BYTES = 8000;
 
-function isWithin(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
+/** The workspace root itself counts (listing it is allowed). */
+const isWithin = (root: string, target: string): boolean => isPathWithin(root, target, { allowRoot: true });
 
 /** A transcript can name a file the workspace does not have (a bare name from another repo, or one
  *  a worktree never got). Say which path was looked for and where, not Node's `ENOENT: realpath`. */

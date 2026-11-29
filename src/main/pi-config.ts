@@ -29,7 +29,8 @@ import type {
 import { piAgentDir } from './pi-agents';
 import { spawnTool, killTree } from './harness/spawn';
 import { errorMessage } from './util/async';
-import { isSubPath, writeJson, writeText } from './util/fs';
+import { writeJson, writeText } from './util/fs';
+import { isWithin } from './util/paths';
 import type { Logger } from './log';
 import {
   configuredResources,
@@ -388,6 +389,6 @@ export class PiConfigStore {
   resolveAgentPath(p: string): string | null {
     const { agentDir } = this.paths();
     const resolved = path.resolve(p);
-    return resolved === path.resolve(agentDir) || isSubPath(agentDir, resolved) ? resolved : null;
+    return isWithin(agentDir, resolved, { allowRoot: true }) ? resolved : null;
   }
 }
