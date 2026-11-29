@@ -1,13 +1,16 @@
 /** Settings → General & Housekeep sections. */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { HARNESSES } from '../../../../shared/harness-meta';
 import { DEFAULT_HOUSEKEEP_RECENT_DAYS, MAX_HOUSEKEEP_RECENT_DAYS, normalizeHousekeepRecentDays } from '../../../../shared/housekeep';
+import { NOTIFICATION_SOUND_EVENTS, SOUND_CHOICES, resolveNotificationSounds, type NotificationSound, type NotificationSoundEvent } from '../../../../shared/notification-sounds';
 import { DEFAULT_PALETTE, THEME_MODES, findPalette } from '../../../../shared/themes';
 import type { AppSettings } from '../../../../shared/types';
 import { UI_MODES } from '../../../../shared/ui-modes';
+import { isWeb } from '../../api';
+import { playNotificationSound } from '../../notification-sounds';
 import { SETTINGS_PAGES, type SettingsSection } from '../../settings-catalog';
 import { SettingsGroup } from '../SettingsPrimitives';
-import { Field, Icon, Toggle } from '../ui';
+import { Button, Field, Icon, Toggle } from '../ui';
 
 export function HousekeepSection({ recentDays, onSave }: { recentDays?: number; onSave: (days: number) => Promise<unknown> }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -47,7 +50,64 @@ export function HousekeepSection({ recentDays, onSave }: { recentDays?: number; 
   );
 }
 
-export function GeneralSection({ settings, update, navigate }: { settings: AppSettings; update: (p: Partial<AppSettings>) => void; navigate: (section: SettingsSection) => void }) {
+type UpdateSettings = (patch: Partial<AppSettings>) => Promise<AppSettings | void>;
+type SoundSettings = NonNullable<AppSettings['notificationSounds']>;
+
+function NotificationSoundControls({ settings, update }: { settings: AppSettings; update: UpdateSettings }) {
+  const [saved, setSaved] = useState<SoundSettings>();
+  const [pending, setPending] = useState(false);
+  const saving = useRef(false);
+  const previewRequest = useRef(0);
+  const [previewError, setPreviewError] = useState('');
+  const sounds = saved ?? resolveNotificationSounds(settings.notificationSounds);
+
+  const save = async (next: SoundSettings) => {
+    // The host replaces the whole object. Start the next edit from the confirmed response,
+    // not from a potentially delayed settings push or a failed optimistic update.
+    if (saving.current) return;
+    saving.current = true;
+    setPending(true);
+    try {
+      const result = await update({ notificationSounds: next });
+      if (result?.notificationSounds) setSaved(result.notificationSounds);
+    } finally {
+      saving.current = false;
+      setPending(false);
+    }
+  };
+
+  const preview = async (sound: NotificationSound, label: string) => {
+    if (sound === 'off') return;
+    const request = ++previewRequest.current;
+    setPreviewError('');
+    const started = await playNotificationSound(sound);
+    if (request === previewRequest.current && !started) {
+      setPreviewError(`Could not play the “${SOUND_CHOICES[sound]}” preview for ${label}.`);
+    }
+  };
+
+  return <div>
+    <Toggle checked={sounds.enabled} disabled={pending} onChange={(enabled) => void save({ ...sounds, enabled })} label="Notification sounds" />
+    {(Object.keys(NOTIFICATION_SOUND_EVENTS) as NotificationSoundEvent[]).map((event) => {
+      const label = NOTIFICATION_SOUND_EVENTS[event];
+      const sound = sounds.events[event];
+      return <div key={event} className="row gap8">
+        <Field label={label} inline>
+          <select value={sound} disabled={pending} onChange={(e) => {
+            const selected = e.currentTarget.value as NotificationSound;
+            void save({ ...sounds, events: { ...sounds.events, [event]: selected } });
+          }}>
+            {Object.entries(SOUND_CHOICES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+          </select>
+        </Field>
+        <Button size="sm" disabled={sound === 'off'} aria-label={`Preview sound for ${label}`} onClick={() => void preview(sound, label)}>Preview</Button>
+      </div>;
+    })}
+    <div role="alert" className="field-hint">{previewError}</div>
+  </div>;
+}
+
+export function GeneralSection({ settings, update, navigate }: { settings: AppSettings; update: UpdateSettings; navigate: (section: SettingsSection) => void }) {
   const palette = findPalette(settings.palette ?? DEFAULT_PALETTE);
   const mode = THEME_MODES.find((m) => m.id === settings.theme);
   const links: { section: SettingsSection; detail: string }[] = [
@@ -70,7 +130,8 @@ export function GeneralSection({ settings, update, navigate }: { settings: AppSe
       })}
     </div>
     <SettingsGroup id="general-notifications" title="Stay in the loop" description="Get a heads-up when your agents need you, without interrupting your focus." icon="bell">
-      <Toggle checked={settings.notifications} onChange={(v) => update({ notifications: v })} label="Desktop notifications when a turn finishes or approval is needed (only while the window is unfocused)" />
+      <Toggle checked={settings.notifications} onChange={(v) => void update({ notifications: v })} label="Desktop notifications (banners only, while the window is unfocused)" />
+      {!isWeb && <NotificationSoundControls settings={settings} update={update} />}
     </SettingsGroup>
     <SettingsGroup id="general-editor" title="Your editor" description="Jump from a file or diff into the editor you already love." icon="code">
       <Field label="Editor command" hint="Used by “Open in editor”. VS Code (code) supports jumping to a line.">

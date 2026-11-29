@@ -6,6 +6,8 @@ import './styles.css';
 import { App } from './App';
 import { ErrorBoundary } from './ErrorBoundary';
 import { startDiagnostics } from './diag';
+import { on } from './api';
+import { playNotificationSound } from './notification-sounds';
 import { installThemeStyles } from './theme';
 // The minimalist Zen interface, keyed on <html data-ui> in @layer modes.
 import './ui-zen.css';
@@ -14,6 +16,8 @@ import './ui-zen.css';
 installThemeStyles();
 // Records renderer stalls in the main log, so a window that stops taking input says why.
 startDiagnostics();
+// One live desktop listener per window, independent of React mounts and transcript loads.
+on('push:notificationSound', (sound) => { void playNotificationSound(sound); });
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

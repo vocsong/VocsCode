@@ -171,13 +171,12 @@ export class SessionManager {
       getSession: (id) => this.get(id),
       isControlled: (id) => this.controlled.has(id),
       isViewing: (id) => this.deps.isViewing?.(id) ?? false,
-      settings: () => this.settings(),
       appendTranscript: (sessionId, item) => this.appendTranscript(sessionId, item),
       writeTranscriptItem: (sessionId, item) => this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)),
       publish: (sessionId, event) => this.publish(sessionId, event),
       schedulePersist: (meta) => this.schedulePersist(meta),
       pushSessions: () => this.pushSessions(),
-      notify: (sessionId, title, body) => this.deps.notify(sessionId, title, body),
+      notify: (sessionId, title, body, soundEvent) => this.deps.notify(sessionId, title, body, soundEvent),
       advanceGoalContinuation: (meta, active) => this.goals.advanceContinuation(meta, active)
     });
   }
@@ -1980,8 +1979,13 @@ export class SessionManager {
     this.emit(sessionId, { type: 'item.upsert', item: { ...item } });
     if (route.status === 'with_user' && !wasWithUser) {
       const meta = this.get(sessionId);
-      if (meta) this.deps.notify(sessionId, `${meta.title}: approval needed`, item.request.command ?? item.request.title);
+      if (meta) this.notifyInputRequest(meta, item.request);
     }
+  }
+
+  private notifyInputRequest(meta: SessionMeta, request: ApprovalRequest): void {
+    const question = request.kind === 'question';
+    this.deps.notify(meta.id, `${meta.title}: ${question ? 'question asked' : 'approval needed'}`, request.command ?? request.title, question ? 'question' : 'approval');
   }
 
   private requestApproval(sessionId: string, draft: ApprovalDraft): Promise<ApprovalDecision> {
@@ -2003,7 +2007,7 @@ export class SessionManager {
       this.emit(sessionId, { type: 'approval.request', request });
       this.pushSessions();
       // A request with the Lead does not need the user yet; the Lead may still hand it on.
-      if (route?.status !== 'with_lead') this.deps.notify(sessionId, `${meta.title}: approval needed`, request.command ?? request.title);
+      if (route?.status !== 'with_lead') this.notifyInputRequest(meta, request);
     };
     if (!hooks) publish();
     else {
@@ -2277,8 +2281,13 @@ export class SessionManager {
         this.schedulePersist(meta);
         this.pushSessions();
       }
-      if (this.settings().notifications && turn.status !== 'interrupted') {
-        this.deps.notify(meta.id, meta.title, turn.status === 'completed' ? 'Turn finished' : `Turn ${turn.status}${turn.error ? `: ${turn.error}` : ''}`);
+      if (turn.status !== 'interrupted') {
+        this.deps.notify(
+          meta.id,
+          meta.title,
+          turn.status === 'completed' ? 'Turn finished' : `Turn ${turn.status}${turn.error ? `: ${turn.error}` : ''}`,
+          turn.status === 'completed' ? 'turnCompleted' : 'turnFailed'
+        );
       }
     }
     // An answer belongs to one turn only. In particular, a pre-goal answer must not be

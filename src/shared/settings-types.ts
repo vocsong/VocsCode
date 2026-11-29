@@ -18,6 +18,7 @@ import type { IntelligenceSettings } from './intelligence';
 import type { KnowledgeSettings } from './knowledge';
 import type { McpProjectState, McpServerDef } from './mcp-types';
 import type { MissionDefaults } from './mission-mode';
+import type { NotificationSoundSettings } from './notification-sounds';
 import type { RemoteConfig } from './remote-types';
 import type { ShortcutCommand } from './shortcuts';
 import type { SkillHarness } from './skills-types';
@@ -93,7 +94,9 @@ export interface AppSettings {
   /** Starred models, always listed first in the model pickers. */
   favoriteModels: ModelRef[];
   notifications: boolean;
+  /** Legacy system sound preference, migrated into notificationSounds. */
   soundOnApproval: boolean;
+  notificationSounds?: NotificationSoundSettings;
   /** Explicit binary paths (empty = auto-detect). */
   binaries: {
     claude?: string;

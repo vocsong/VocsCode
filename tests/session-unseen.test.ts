@@ -45,6 +45,7 @@ async function fixture(meta: SessionMeta, viewing = false) {
   const upsert = vi.spyOn(store, 'upsert');
   const pushSessions = vi.fn();
   const isViewing = vi.fn(() => viewing);
+  const notify = vi.fn();
   const manager = new SessionManager({
     store,
     settings: { get: () => ({ ...defaultSettings(), notifications: false }) } as unknown as SettingsStore,
@@ -53,14 +54,14 @@ async function fixture(meta: SessionMeta, viewing = false) {
     getSecret: async () => undefined,
     pushEvent: vi.fn(),
     pushSessions,
-    notify: vi.fn(),
+    notify,
     log: vi.fn(),
     isViewing
   });
   const emit = (event: SessionEvent) => (manager as unknown as { emit: (id: string, value: SessionEvent) => void }).emit(meta.id, event);
   const finishTurn = (status: 'completed' | 'failed' | 'interrupted', ts = 5_000) =>
     emit({ type: 'item.upsert', item: { id: `t_${ts}`, kind: 'turn', ts, status } as TranscriptItem });
-  return { dir, store, upsert, pushSessions, isViewing, manager, finishTurn, get: () => manager.get(meta.id)! };
+  return { dir, store, upsert, pushSessions, isViewing, notify, manager, finishTurn, get: () => manager.get(meta.id)! };
 }
 
 describe('marking a turn that finished unviewed', () => {
@@ -112,6 +113,15 @@ describe('marking a turn that finished unviewed', () => {
       expect(reloaded.get('s1')?.unseenAt).toBe(7_000);
     }, { timeout: 3_000 });
   });
+});
+
+it('routes live finish and failure cues independently of banner settings, but not interrupts', async () => {
+  const f = await fixture(session(), true);
+  f.finishTurn('completed');
+  f.finishTurn('failed', 6_000);
+  f.finishTurn('interrupted', 7_000);
+  expect(f.notify.mock.calls.map((call) => call[3])).toEqual(['turnCompleted', 'turnFailed']);
+
 });
 
 describe('sending', () => {
