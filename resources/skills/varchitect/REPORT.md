@@ -39,7 +39,7 @@ Each `candidates[]` entry:
 | `dependency` | List from `in-process`, `local-substitutable`, `ports-and-adapters`, `mock` ([DEEPENING.md](DEEPENING.md)) |
 | `files[]` | `{ path, range?, lines, commits }`; `range` like `"500-514"`; `lines` and `commits` are the whole file's (commits in 6 months) |
 | `problem`, `solution` | One sentence each, in the vocabulary terms |
-| `evidence` | `{ lines, commits, copies: { count, label }, blast, tests }`: totals across the files; `copies` like `{ count: 3, label: "finish paths" }`; `blast` is the code-graph `impact` d=1 count; `tests` at the seam is `full`, `partial` or `none` |
+| `evidence` | `{ copies: { count, label }, blast, tests }`: `copies` like `{ count: 3, label: "finish paths" }`; `blast` is the code-graph `impact` d=1 count; `tests` at the seam is `full`, `partial` or `none`. Lines and commits are not written here: the template totals them from `files[]` |
 | `notes[]` | Short evidence lines: witnesses, line refs, what the index missed |
 | `enforces` | The invariant that becomes impossible to break |
 | `wins[]` | Six words or fewer each ("Delete 6 copies") |

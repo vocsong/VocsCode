@@ -28,7 +28,7 @@ window.REPORT = {
       ],
       problem: "Two ingestion paths update the harness/tool breakdown independently; the delegated path writes the lifetime row but skips the UTC-day row.",
       solution: "Deepen the ingestion seam so ordinary and delegated tool usage update both report projections together.",
-      evidence: { lines: 1558, commits: 55, copies: { count: 2, label: "writers" }, blast: 1, tests: "partial" },
+      evidence: { copies: { count: 2, label: "writers" }, blast: 1, tests: "partial" },
       notes: [
         "Offline witness: delegated harness row 37 → absent when switching All time → 30 days, same fixture.",
         "Tests pin ordinary same-date parity and legacy exclusion, not the bounded delegated row."
@@ -68,7 +68,7 @@ window.REPORT = {
       ],
       problem: "Checks verify one commit, but publication re-reads HEAD and can push a different one.",
       solution: "Deepen the publication seam so it owns commit continuity instead of each finish path preserving it.",
-      evidence: { lines: 2238, commits: 12, copies: { count: 3, label: "finish paths" }, blast: 1, tests: "none" },
+      evidence: { copies: { count: 3, label: "finish paths" }, blast: 1, tests: "none" },
       notes: ["Source trace, not a reproduced failure."],
       enforces: "A check-gated PR contains only the commit that passed; a moved candidate needs fresh evidence.",
       wins: ["One owner for candidate identity", "CI watches what was checked"],
@@ -101,7 +101,7 @@ window.REPORT = {
       files: [{ path: "src/main/session-manager.ts", range: "1211-1658", lines: 2456, commits: 102 }],
       problem: "Dispatch callers must know when to consume first-message context, and two creation paths seed the same three flags.",
       solution: "Put seeding, assembly and consumption behind one module; dispatch keeps its own outcomes.",
-      evidence: { lines: 2456, commits: 102, copies: { count: 2, label: "seeding paths" }, blast: 2, tests: "partial" },
+      evidence: { copies: { count: 2, label: "seeding paths" }, blast: 2, tests: "partial" },
       enforces: "Dispatch callers can't clear first-message context on their own.",
       wins: ["Higher locality for retry", "Less for callers to learn"],
       decision: "The 2026-11 session-start decision kept seeding in SessionManager; the drift since justifies a second look.",

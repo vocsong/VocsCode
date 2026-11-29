@@ -13,7 +13,7 @@ const DATA_TAG = '<script src="./report-data.js"></script>';
  * Render the template the way a browser opens it from the temp folder: `data` runs as
  * report-data.js, then the template's own inline renderer runs against the page.
  */
-function render(data: string): Document {
+function render(data: string | object): Document {
   expect(template).toContain(DATA_TAG);
   const renderers = [...template.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
   expect(renderers).toHaveLength(1);
@@ -21,7 +21,9 @@ function render(data: string): Document {
   document.head.innerHTML = parsed.head.innerHTML;
   document.body.innerHTML = parsed.body.innerHTML; // scripts set via innerHTML don't run
   delete (window as { REPORT?: unknown }).REPORT;
-  new Function(data)();
+  // A string runs as report-data.js; an object is assigned as-is, so JS-only shapes (array holes) survive.
+  if (typeof data === 'string') new Function(data)();
+  else (window as { REPORT?: unknown }).REPORT = data;
   new Function(renderers[0])();
   return document;
 }
@@ -93,8 +95,6 @@ describe('varchitect report template', () => {
       'candidates[0].area is missing.',
       'candidates[0].files must be a list of { path, range?, lines, commits }.',
       'candidates[0].evidence is missing.',
-      'candidates[0].evidence.lines must be a number.',
-      'candidates[0].evidence.commits must be a number.',
       'candidates[0].evidence.blast must be a number.',
       'candidates[0].evidence.copies must be { count, label }.',
       'candidates[0].evidence.tests must be full, partial or none.',
@@ -170,6 +170,33 @@ describe('varchitect report template', () => {
       'candidates[1].dependency must be a list of: in-process, local-substitutable, ports-and-adapters, mock.',
       'candidates[1].evidence.tests must be full, partial or none.',
     ]);
+  });
+
+  it('checks cross-references and list holes strictly, so nothing vanishes without a banner line', () => {
+    const report = exampleReport() as unknown as {
+      candidates: Array<Record<string, unknown>>;
+      recommendation: { id: unknown };
+    };
+    report.recommendation.id = ['tool-rollup'];
+    const edges = (report.candidates[0].before as { edges: Array<Record<string, unknown>> }).edges;
+    edges[0].from = ['a'];
+    const files = report.candidates[1].files as unknown[];
+    delete files[1]; // a hole, as in a JS literal [a, , b]
+    (report.candidates[2].evidence as Record<string, unknown>).lines = 1;
+    const doc = render(report);
+    expect(problems(doc)).toEqual([
+      'candidates[0].before: edge endpoints must be node ids (got a → c).',
+      'candidates[1].files must be a list of { path, range?, lines, commits }.',
+      'candidates[2].evidence.lines is computed from files[]; remove it.',
+      'recommendation.id must be a candidate id string.',
+    ]);
+  });
+
+  it('totals lines and commits from the file list', () => {
+    const doc = render(exampleData);
+    const first = doc.querySelectorAll('#ledger tbody tr:first-child td.num');
+    // 749 + 437 + 372 lines and 29 + 15 + 11 commits across tool-rollup's three files.
+    expect([...first].map((td) => td.textContent)).toEqual(['01', '1,558', '55', '1']);
   });
 
   it('is what the skill tells the agent to copy', () => {

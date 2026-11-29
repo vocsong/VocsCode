@@ -253,6 +253,8 @@
   var problems = [];
   var R = window.REPORT;
   var loaded = !!R && typeof R === "object";
+  // A JSON round-trip turns array holes into null and drops undefined, so every list item is checked.
+  if (loaded) { try { R = JSON.parse(JSON.stringify(R)); } catch (err) { problems.push("window.REPORT is not plain data: " + (err && err.message)); loaded = false; } }
   if (!loaded) { problems.push("report-data.js did not load or did not set window.REPORT."); R = {}; }
   var list = function (v) { return Array.isArray(v) ? v.filter(function (x) { return x != null; }) : []; };
   // Keep each candidate's original index so messages point at the right entry after a bad one is dropped.
@@ -286,7 +288,8 @@
       problems.push(at + ".files must be a list of { path, range?, lines, commits }.");
     var e = c.evidence && typeof c.evidence === "object" ? c.evidence : {};
     if (!c.evidence) problems.push(at + ".evidence is missing.");
-    ["lines", "commits", "blast"].forEach(function (k) { if (!isNum(e[k])) problems.push(at + ".evidence." + k + " must be a number."); });
+    if (!isNum(e.blast)) problems.push(at + ".evidence.blast must be a number.");
+    ["lines", "commits"].forEach(function (k) { if (e[k] != null) problems.push(at + ".evidence." + k + " is computed from files[]; remove it."); });
     if (!e.copies || !isNum(e.copies.count) || !isStr(e.copies.label)) problems.push(at + ".evidence.copies must be { count, label }.");
     if (!TESTS[e.tests]) problems.push(at + ".evidence.tests must be full, partial or none.");
     if (!Array.isArray(c.wins) || !c.wins.length || !c.wins.every(isStr)) problems.push(at + ".wins must be a list of short phrases.");
@@ -302,7 +305,8 @@
   if (sc.method === "hotspots" && (!Array.isArray(sc.hotspots) || !sc.hotspots.length)) problems.push("scope.hotspots is required when scope.method is hotspots.");
   if (sc.hotspots != null && (!Array.isArray(sc.hotspots) || sc.hotspots.some(function (h) { return !h || !isStr(h.path) || !isNum(h.lines) || !isNum(h.commits); })))
     problems.push("scope.hotspots must be a list of { path, lines, commits }.");
-  if (R.recommendation && !ids[R.recommendation.id]) problems.push("recommendation.id '" + R.recommendation.id + "' matches no candidate.");
+  if (R.recommendation && !isStr(R.recommendation.id)) problems.push("recommendation.id must be a candidate id string.");
+  else if (R.recommendation && !ids[R.recommendation.id]) problems.push("recommendation.id '" + R.recommendation.id + "' matches no candidate.");
   if (R.recommendation && !isStr(R.recommendation.why)) problems.push("recommendation.why is missing.");
   if (loaded && !R.recommendation) problems.push("recommendation is missing.");
 
@@ -324,7 +328,8 @@
     if (!Object.keys(nodes).length) problems.push(at + ".rows is empty.");
     (Array.isArray(d.edges) ? d.edges : []).forEach(function (e) {
       if (!e) { problems.push(at + ": an edge is empty."); return; }
-      if (!nodes[e.from] || !nodes[e.to]) problems.push(at + ": edge " + e.from + " → " + e.to + " names an unknown node.");
+      if (!isStr(e.from) || !isStr(e.to)) problems.push(at + ": edge endpoints must be node ids (got " + e.from + " → " + e.to + ").");
+      else if (!nodes[e.from] || !nodes[e.to]) problems.push(at + ": edge " + e.from + " → " + e.to + " names an unknown node.");
       if (e.kind != null && EDGE_KINDS.indexOf(e.kind) < 0) problems.push(at + ": edge kind must be " + EDGE_KINDS.join(", ") + ".");
     });
   }
@@ -395,12 +400,19 @@
   }
 
   // ---------- ranked table ----------
-  var maxOf = function (k) { return Math.max.apply(null, [1].concat(C.map(function (c) { return (c.evidence && +c.evidence[k]) || 0; }))); };
+  // Lines and commits are totals over files[], so the table can't contradict the file list.
+  var evidenceOf = function (c) {
+    var e = Object.assign({}, c.evidence && typeof c.evidence === "object" ? c.evidence : {}), fs = list(c.files);
+    e.lines = fs.reduce(function (s, f) { return s + (isNum(f.lines) ? f.lines : 0); }, 0);
+    e.commits = fs.reduce(function (s, f) { return s + (isNum(f.commits) ? f.commits : 0); }, 0);
+    return e;
+  };
+  var maxOf = function (k) { return Math.max.apply(null, [1].concat(C.map(function (c) { return evidenceOf(c)[k]; }))); };
   var maxLines = maxOf("lines"), maxCommits = maxOf("commits");
   var bar = function (v, m) { return isNum(v) ? '<span class="bar"><i style="width:' + Math.round(100 * v / m) + '%"></i></span>' : ""; };
   var tbody = $("#ledger tbody");
   var rows = C.map(function (c, i) {
-    var e = c.evidence || {}, rk = riskKind(c), t = TESTS[e.tests];
+    var e = evidenceOf(c), rk = riskKind(c), t = TESTS[e.tests];
     var tr = document.createElement("tr");
     if (c.id === recId) tr.className = "is-rec";
     tr._k = { rank: i, title: String(c.title || "").toLowerCase(), strength: STRENGTH[c.strength] ? STRENGTH[c.strength][1] : 9, dependency: dep(c),
@@ -436,7 +448,7 @@
   // ---------- detail blocks ----------
   C.forEach(function (c, i) {
     try {
-    var e = c.evidence || {}, isRec = c.id === recId, facts = [];
+    var e = evidenceOf(c), isRec = c.id === recId, facts = [];
     var add = function (k, v) { if (v) facts.push("<dt>" + k + "</dt><dd>" + v + "</dd>"); };
     if (list(c.files).length) add("Files", '<table class="files">' + list(c.files).map(function (f) {
       return '<tr><td class="p">' + esc(f.path) + (f.range ? "<span>:" + esc(f.range) + "</span>" : "") + '</td><td class="num">' +
