@@ -38,12 +38,12 @@ function memorySettings(initial: Partial<AppSettings> = {}) {
   return { get: () => s, update: async (patch: Partial<AppSettings>) => (s = normalizeSettings({ ...s, ...patch })) };
 }
 
-function pack(version: number, files: Record<string, Record<string, string>>): SkillPackBundle {
+function pack(files: Record<string, Record<string, string>>): SkillPackBundle {
   return new Map(Object.entries(files).map(([name, f]) => [name, new Map(Object.entries(f))]));
 }
 
-const V1 = pack(1, { vone: { 'SKILL.md': '---\nname: vone\ndescription: one\n---\nbody v1\n' }, vtwo: { 'SKILL.md': '---\nname: vtwo\n---\nv1\n', 'ref.md': 'ref v1\n' } });
-const V2 = pack(2, { vone: { 'SKILL.md': '---\nname: vone\ndescription: one\n---\nbody v2\n' }, vtwo: { 'SKILL.md': '---\nname: vtwo\n---\nv2\n' } });
+const V1 = pack({ vone: { 'SKILL.md': '---\nname: vone\ndescription: one\n---\nbody v1\n' }, vtwo: { 'SKILL.md': '---\nname: vtwo\n---\nv1\n', 'ref.md': 'ref v1\n' } });
+const V2 = pack({ vone: { 'SKILL.md': '---\nname: vone\ndescription: one\n---\nbody v2\n' }, vtwo: { 'SKILL.md': '---\nname: vtwo\n---\nv2\n' } });
 
 function service(bundle: SkillPackBundle, version: number, settings = memorySettings()) {
   return new SkillPackService({ settings, log: () => undefined, allowed: true, home, bundle, version });
@@ -189,7 +189,7 @@ describe('skill pack sync', () => {
     await service(V1, 1).sync();
     await fs.appendFile(path.join(roots.claude(), 'vtwo', 'SKILL.md'), 'mine now\n');
     // Pack 3 retires vone and vtwo: untouched vone is removed; edited vtwo stays with the edit.
-    await service(pack(3, { vthree: { 'SKILL.md': 'new\n' } }), 3).sync();
+    await service(pack({ vthree: { 'SKILL.md': 'new\n' } }), 3).sync();
     expect(await present(path.join(roots.claude(), 'vone'))).toBe(false);
     expect(await read('claude', 'vtwo/SKILL.md')).toContain('mine now');
     const manifest = JSON.parse(await read('claude', SKILL_PACK_MANIFEST));
@@ -403,7 +403,7 @@ describe('skill pack standards-review regressions', () => {
 
   it('an older app does not retire a skill that only a newer pack has', async () => {
     await setUp('claude');
-    const V2plus = pack(2, { ...Object.fromEntries([...V2].map(([n, m]) => [n, Object.fromEntries(m)])), vthree: { 'SKILL.md': 'new in v2\n' } });
+    const V2plus = pack({ ...Object.fromEntries([...V2].map(([n, m]) => [n, Object.fromEntries(m)])), vthree: { 'SKILL.md': 'new in v2\n' } });
     await service(V2plus, 2).sync();
     await service(V1, 1).sync();
     expect(await read('claude', 'vthree/SKILL.md')).toBe('new in v2\n');
@@ -447,12 +447,12 @@ describe('skill pack round-2 regressions', () => {
   it('a skill a newer pack retired is not reinstalled by an older app, and comes back if a later pack ships it', async () => {
     await setUp('claude');
     await service(V1, 1).sync();
-    await service(pack(2, { vone: Object.fromEntries(V2.get('vone')!) }), 2).sync(); // v2 retires vtwo
+    await service(pack({ vone: Object.fromEntries(V2.get('vone')!) }), 2).sync(); // v2 retires vtwo
     expect(await present(path.join(roots.claude(), 'vtwo'))).toBe(false);
     expect(JSON.parse(await read('claude', SKILL_PACK_MANIFEST)).skills.vtwo).toEqual({ removed: true, retired: 2 });
     expect(states(await service(V1, 1).sync(), 'claude').vtwo).toBe('removed');
     expect(await present(path.join(roots.claude(), 'vtwo'))).toBe(false);
-    const V3 = pack(3, { vone: Object.fromEntries(V2.get('vone')!), vtwo: { 'SKILL.md': 'vtwo is back\n' } });
+    const V3 = pack({ vone: Object.fromEntries(V2.get('vone')!), vtwo: { 'SKILL.md': 'vtwo is back\n' } });
     expect(states(await service(V3, 3).sync(), 'claude').vtwo).toBe('current');
     expect(await read('claude', 'vtwo/SKILL.md')).toBe('vtwo is back\n');
   });
@@ -495,7 +495,7 @@ describe('skill pack round-3 regressions', () => {
   it('a retired skill whose removal failed stays Vocs Code’s and is removed on the next sync', async () => {
     await setUp('claude');
     await service(V1, 1).sync();
-    const retiring = pack(2, { vone: Object.fromEntries(V2.get('vone')!) });
+    const retiring = pack({ vone: Object.fromEntries(V2.get('vone')!) });
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
       if (String(to).includes('.vocs-code-old-vtwo')) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });

@@ -1,5 +1,5 @@
 /** Individual sidebar session row with inline rename, pin/drag, context menu, and status picker. */
-import React, { memo, useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import type { FolderStyle, SessionMeta } from '../../../../shared/types';
 import { hasOngoingWork, ongoingBadgeLabel } from '../../../../shared/ongoing';
 import { modelRefName } from '../../../../shared/model-names';

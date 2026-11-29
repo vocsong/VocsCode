@@ -84,8 +84,6 @@ export function shortcutCommandInfo(id: ShortcutCommand): ShortcutCommandInfo | 
 // accepted so plain typing can never fire a shortcut.
 // ---------------------------------------------------------------------------
 
-const ACCEL_MODIFIERS = ['Ctrl', 'Alt', 'Shift'] as const;
-
 /** Key names that map straight from a KeyboardEvent.code. */
 const CODE_KEYS: Record<string, string> = {
   Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\',

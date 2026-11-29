@@ -1,5 +1,5 @@
 /** Shared transcript primitives: row timestamp, image-expand callback type, and session link context. */
-import React, { createContext } from 'react';
+import { createContext } from 'react';
 import { fmtStamp, fmtStampFull } from '../../format';
 import type { LightboxImage } from '../ImageLightbox';
 

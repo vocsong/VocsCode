@@ -501,7 +501,7 @@ export function reliabilityReport(all: ExecutionRecord[], allTurns: TurnRecord[]
   const byModel = groupBy(records, incidents, modelKey, (i) => i.model ?? null, { records: turns, keyOf: (t) => t.model ?? null, failuresByTurn });
   const byHarnessModel = groupBy(records, incidents, harnessModelKey, (i) => (i.model ? `${i.harness}|${i.model}` : null), { records: turns, keyOf: (t) => (t.model ? `${t.harness}|${t.model}` : null), failuresByTurn });
   const byHarnessVersion = groupBy(records, incidents, versionKey, (i) => `${i.harness}@${i.harnessVersion ?? 'unknown'}`);
-  const byPhysicalTool = groupBy(records, incidents, (r) => ({ key: r.facts.physical, label: r.facts.physical }), (i) => null);
+  const byPhysicalTool = groupBy(records, incidents, (r) => ({ key: r.facts.physical, label: r.facts.physical }), () => null);
   const byOperation = groupBy(records, incidents, (r) => ({ key: r.facts.operation, label: r.facts.operation }), (i) => i.key.split('|')[0]);
   const shellOnly = (r: ExecutionRecord) => r.facts.physical === 'shell';
   const byExecutable = groupBy(records.filter(shellOnly), incidents.filter((i) => i.key.split('|')[1] && !i.key.endsWith('|shell')), (r) => ({ key: r.facts.cmd?.last ?? '(unknown)', label: r.facts.cmd?.last ?? '(unknown)' }), (i) => i.key.split('|')[1] ?? null);

@@ -3,7 +3,7 @@
  * The enrollment secret is stored in the OS keychain via secrets:set, never in settings. The relay
  * is not configurable here: main reports the one this desktop uses (code.vocs.io in production).
  */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DEFAULT_REMOTE_ORIGIN, pairingLink as pairingLinkFor, remoteOrigin } from '../../../../shared/pairing';
 import type { AppSettings, RemoteAuditEntry, RemoteDeviceInfo, RemoteState } from '../../../../shared/types';
 import { invoke, on } from '../../api';

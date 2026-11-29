@@ -5,7 +5,7 @@
  * Charts reuse the analytics primitives so the colour system is the one already validated there:
  * categorical `--chart-N` in a fixed order for mixes, and the reserved status hues only for status.
  */
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { fmtCost, fmtDuration, fmtRate, fmtTokens, relTime, speedOfTurns } from '../format';
 import {

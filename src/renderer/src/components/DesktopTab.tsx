@@ -4,7 +4,7 @@
  * Cua Driver server; this tab only observes (get_desktop_state never moves the pointer or takes
  * focus) so the user can see what is happening without watching the desktop itself.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { CuaPreviewResult, CuaStatus, SessionMeta } from '../../../shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';
