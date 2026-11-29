@@ -16,7 +16,10 @@ import { Stamp } from './shared';
 export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem, { kind: 'approval' }>; sessionId: string }) {
   const req = item.request;
   // A view-only or browser client cannot answer: it says where the decision has to be made.
-  const canRespond = useCanInvoke('approvals:respond');
+  const mayRespond = useCanInvoke('approvals:respond');
+  // Persisted or copied cards can refer to another session. They are history, not actionable here.
+  const historical = req.sessionId !== sessionId;
+  const canRespond = mayRespond && !historical;
   const canDictate = useCanInvoke('dictation:transcribe') && canRespond;
   const toast = useStore((s) => s.toast);
   const [note, setNote] = useState('');
@@ -278,7 +281,7 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
           {responseState !== 'idle' && <span className="muted small" role="status">{responseState === 'sending' ? 'Sending response…' : 'Response sent'}</span>}
         </div>
       )}
-      {!decided && !canRespond && <div className="approval-remote muted small">Decide on your computer</div>}
+      {!decided && !canRespond && <div className="approval-remote muted small">{historical ? 'Historical request' : 'Decide on your computer'}</div>}
     </div>
   );
 }

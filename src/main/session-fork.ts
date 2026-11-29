@@ -60,8 +60,6 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     forkedFrom: src.id,
     controlCreation: undefined,
     importedFrom: undefined,
-    // A fork of a mission session is an ordinary session: it carries the conversation, not the role.
-    mission: undefined,
     harnessRef: {},
     goal: undefined,
     // A fresh fork starts unpinned and active, never in the archive.

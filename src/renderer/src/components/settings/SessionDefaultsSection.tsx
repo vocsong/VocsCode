@@ -83,7 +83,6 @@ export function SessionDefaultsSection({ settings, update }: { settings: AppSett
   );
 }
 
-/** Harnesses a Builder can run on; Codex exec, Cursor and Antigravity cannot take part. */
 /** Session defaults → Worktree branches: the saved prefixes every project's New Session dialog offers after the built-in ones. */
 function BranchPrefixFields({ settings, update }: { settings: AppSettings; update: (p: Partial<AppSettings>) => void }) {
   const custom = settings.customBranchPrefixes ?? [];

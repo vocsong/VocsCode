@@ -21,7 +21,7 @@ export interface SlashCommandContext {
 }
 
 // The shared catalog still includes the retired command until the engine is removed.
-export const SLASH_COMMANDS = SHARED_SLASH_COMMANDS.filter(({ name }) => name !== 'mission');
+export const SLASH_COMMANDS = SHARED_SLASH_COMMANDS;
 
 export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: SlashCommandContext): Promise<boolean> {
   const { session, harness, currentInfo, providers, harnessCommands, harnessNote, nativeGoal, toast } = ctx;

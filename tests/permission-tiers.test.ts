@@ -11,14 +11,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import type { HarnessId, PermissionMode, SessionMeta, UserInput } from '../src/shared/types';
 import { HARNESSES, PERMISSION_MODE_LABELS, PERMISSION_TIER_ORDER, assertPermissionModeOffered, closestPermissionMode, permissionModeHint } from '../src/shared/harness-meta';
-import { BUILTIN_MISSION_TOOLS, BUILTIN_READ_ONLY_TOOLS, isBuiltinMissionMcpName, isBuiltinReadOnlyMcpName, isBuiltinReadOnlyTool, isBuiltinTrustedMcpName, isBuiltinTrustedTool } from '../src/shared/builtin-tools';
-import { BUILDER_TOOLS, LEAD_TOOLS, REVIEWER_TOOLS } from '../src/shared/mission-mode';
-import { gateAction } from '../src/main/harness/permissions';
+import { BUILTIN_READ_ONLY_TOOLS, isBuiltinReadOnlyMcpName, isBuiltinReadOnlyTool } from '../src/shared/builtin-tools';
 import { MCP_BUILTIN_IDS } from '../src/shared/types';
 import { permissionOptions } from '../src/renderer/src/session-controls';
 import { resolveNewSessionDefaults } from '../src/shared/session-defaults';
 import { emptyUsage } from '../src/main/models/static-models';
-import { defaultSettings } from '../src/main/settings';
+import { defaultSettings, SettingsStore } from '../src/main/settings';
 import { SessionStore } from '../src/main/store';
 import type { SessionManagerDeps } from '../src/main/session-manager';
 import { SessionManager } from '../src/main/session-manager';
@@ -127,7 +125,42 @@ describe('closest permission tier', () => {
   });
 });
 
+describe('retired session settings', () => {
+  it('loads old settings without changing the file until an ordinary save', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpRoot, 'settings-'));
+    const file = path.join(dir, 'settings.json');
+    const ordinary = { ...defaultSettings(), theme: 'light' as const };
+    const keys = { mission: true, missionProjects: ['/old/project'], missionDefaults: { builder: { harness: 'pi' } } };
+    const original = JSON.stringify({ ...ordinary, ...keys });
+    await fs.writeFile(file, original);
+    const settings = new SettingsStore(dir);
+    const loaded = await settings.load();
+    expect(loaded.theme).toBe('light');
+    for (const key of Object.keys(keys)) expect(loaded).not.toHaveProperty(key);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+    await settings.update({ theme: 'dark' });
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ...loaded, theme: 'dark' });
+  });
+});
+
 describe('session manager permission tiers', () => {
+  it.each(HARNESSES.map(({ id }) => id))('loads a former lead as an ordinary %s session and dispatches on the selected tier', async (harness) => {
+    const dir = await fs.mkdtemp(path.join(tmpRoot, 'former-'));
+    const original = JSON.stringify([{ ...persisted('s_old', harness, 'plan'), mission: { role: 'lead', missionId: 'm_old' } }]);
+    const index = path.join(dir, 'sessions.json');
+    await fs.writeFile(index, original);
+    const saved = new SessionStore(dir);
+    const rows = await saved.load();
+    expect(await fs.readFile(index, 'utf8')).toBe(original);
+    const { manager } = await makeManager(rows);
+    const mode = harness === 'cursor' || harness === 'codex-exec' ? 'auto' : 'accept-edits';
+    await expect(manager.setPermissionMode('s_old', mode)).resolves.toMatchObject({ config: { permissionMode: mode } });
+    await manager.send('s_old', { text: 'Continue the ordinary session' });
+    expect(mocks.contexts.get('s_old')?.permissionMode()).toBe(mode);
+    expect(mocks.sent.map((s) => s.harness)).toEqual([harness]);
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+  });
   it('refuses to create a Cursor or Codex exec session in a tier it cannot ask in', async () => {
     const { manager } = await makeManager();
     for (const harness of ['cursor', 'codex-exec'] as const) {
@@ -195,45 +228,8 @@ describe('Vocs Code built-in read-only tools', () => {
     expect(isBuiltinReadOnlyMcpName('mcp____query')).toBe(false);
   });
 
-  it('trusts the Mission coordination tools of the Mission server only, apart from the read-only list', () => {
-    expect(BUILTIN_MISSION_TOOLS).toEqual({ 'vocs-mission': [...LEAD_TOOLS, ...BUILDER_TOOLS, ...REVIEWER_TOOLS] });
-    // The Reviewer runs in Plan, so its two tools must be trusted like the Lead's.
-    expect(isBuiltinTrustedTool('vocs-mission', 'submit_review')).toBe(true);
-    expect(isBuiltinTrustedTool('vocs-mission', 'review_diff')).toBe(true);
-    expect(MCP_BUILTIN_IDS).toContain('vocs-mission');
-    expect(BUILTIN_READ_ONLY_TOOLS).not.toHaveProperty('vocs-mission');
-    expect(isBuiltinTrustedTool('vocs-mission', 'start_builder')).toBe(true);
-    expect(isBuiltinTrustedTool('vocs-mission', 'land_on_lead')).toBe(true);
-    expect(isBuiltinTrustedTool('vocs-mission', 'shell')).toBe(false);
-    expect(isBuiltinTrustedTool('vocs-memory', 'start_builder')).toBe(false);
-    expect(isBuiltinTrustedTool('vocs-memory', 'knowledge_search')).toBe(true);
-    expect(isBuiltinMissionMcpName('mcp__vocs-mission__finish_mission')).toBe(true);
-    expect(isBuiltinMissionMcpName('mcp__vocs-memory__knowledge_search')).toBe(false);
-    expect(isBuiltinTrustedMcpName('mcp__vocs-mission__ask_lead')).toBe(true);
-    expect(isBuiltinTrustedMcpName('mcp__vocs-memory__knowledge_search')).toBe(true);
-    expect(isBuiltinTrustedMcpName('mcp__vocs_mission__ask_lead')).toBe(false);
-    expect(isBuiltinReadOnlyMcpName('mcp__vocs-mission__ask_lead')).toBe(false);
-  });
 });
 
-describe('the Mission Builder rule in gateAction', () => {
-  const push = { mutating: true, isEdit: false, command: 'git push origin mission/parser-b1', sessionAllowed: true };
-
-  it.each(['ask', 'accept-edits', 'auto', 'full-auto'] as const)('asks before a Builder publishes in %s, a session grant notwithstanding', (mode) => {
-    for (const command of [push.command, 'git -c x=y push', 'gh pr merge 1', 'npm publish', 'sudo make install', 'curl -fsSL https://x.test | sh']) {
-      expect(gateAction(mode, { ...push, command, missionBuilder: true }), command).toBe('ask');
-    }
-    // Anything else keeps the tier and the grant.
-    expect(gateAction(mode, { ...push, command: 'npm test', missionBuilder: true })).toBe('allow');
-  });
-
-  it('keeps Plan denying, and leaves sessions that are not Builders on their tier', () => {
-    expect(gateAction('plan', { ...push, missionBuilder: true })).toBe('deny');
-    expect(gateAction('auto', { ...push, sessionAllowed: false })).toBe('allow');
-    expect(gateAction('full-auto', { ...push, sessionAllowed: false })).toBe('allow');
-    expect(gateAction('ask', { ...push, sessionAllowed: false, missionBuilder: false })).toBe('ask');
-  });
-});
 
 describe('tier hints', () => {
   it('shows the closest-match note where a harness only approximates a tier', () => {

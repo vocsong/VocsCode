@@ -42,9 +42,6 @@ import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './v
 import { createVocsHub, VOCS_HUB_VAULT_IDS } from './vocs-hub';
 import { SessionManager } from './session-manager';
 import { retireLegacyMissionData } from './legacy-mission';
-import { MissionGateway } from './mission-mode/gateway';
-import { MissionService } from './mission-mode/service';
-import { AssignmentService } from './assignments/service';
 import { createProcessSource } from './process-snapshot';
 import { ProcessTracker } from './process-tracker';
 import { SettingsStore } from './settings';
@@ -53,7 +50,6 @@ import { runGracefulShutdown } from './shutdown';
 import { SessionStore } from './store';
 import { TerminalManager } from './terminal';
 import { UpdateService } from './updater';
-import { errorMessage } from './util/async';
 import { electronUpdaterFacade } from './updater-electron';
 import { RemoteHost } from './remote/host';
 import { ControlJournal } from './control/journal';
@@ -390,11 +386,7 @@ async function main(): Promise<void> {
   let remoteMirror: RemoteMirror | null = null;
   let analyticsSync: AnalyticsSync | null = null;
   let processesRef: ProcessTracker | null = null;
-  // Mission mode needs the manager and the manager reaches it through hooks; assigned right below.
-  let missionService: MissionService | undefined;
   sessions = new SessionManager({
-    mission: () => missionService,
-    missionServerPath: runtime.resource('mcp', 'vocs-mission.mjs'),
     store,
     settings,
     runtime,
@@ -478,42 +470,12 @@ async function main(): Promise<void> {
 
   const sessionsRef = sessions;
 
-  // One push fan-out for the window and web clients alike. Declared before Mission recovery, whose
-  // session updates already push the session list through it.
+  // One push fan-out for the window and web clients alike.
   const pushAll = (channel: string, payload: unknown) => {
     pushToRenderer(currentWindow(), channel, payload);
     webServer?.broadcast(channel, payload);
     void remoteHost?.broadcastPush(channel, payload);
   };
-
-  // Mission mode: the loopback gateway carries the Mission tools; it opens on the first mission
-  // session. A mission that was running when the app closed comes back interrupted, never resumed.
-  const missionGateway = new MissionGateway({
-    identity: (sessionId) => missionService?.identity(sessionId) ?? null,
-    handler: { call: (call) => missionService ? missionService.call(call) : Promise.resolve({ text: 'Mission mode is not available.', isError: true }) },
-    log
-  });
-  // Every mission's Assignment (docs/ASSIGNMENTS.md). Loaded before Mission recovery, which reports
-  // each restored mission to it; the push is an invalidation for the desktop window only.
-  const assignments = new AssignmentService({
-    dir: path.join(userData, 'assignments'),
-    log,
-    changed: () => pushToRenderer(currentWindow(), PUSH_CHANNELS.assignmentsChanged, {})
-  });
-  await assignments.load().catch((e) => log('warn', `assignments: load failed: ${errorMessage(e)}`));
-  missionService = new MissionService({
-    sessions: sessionsRef,
-    sessionDir: (id) => store.sessionDir(id),
-    settings: () => settings.get(),
-    appInstructions,
-    gateway: () => missionGateway,
-    assignments,
-    evidenceDir: path.join(userData, 'assignments', 'evidence'),
-    log
-  });
-  const missionRef = missionService;
-  await missionRef.recover().catch((e) => log('warn', `mission: recovery failed: ${errorMessage(e)}`));
-  void missionRef.sweep().catch((e) => log('warn', `mission: startup sweep failed: ${errorMessage(e)}`));
 
   // Which session the desktop window is on, pushed to paired browsers so they can open the same
   // one. The window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a
@@ -670,8 +632,6 @@ async function main(): Promise<void> {
     updater: updater ?? undefined,
     processes,
     skillPack,
-    mission: missionRef,
-    assignments,
     broadcast: (channel, payload) => {
       webServer?.broadcast(channel, payload);
     },
@@ -782,7 +742,6 @@ async function main(): Promise<void> {
     void runGracefulShutdown({
       localControl,
       keepAwake,
-      mission: missionRef,
       updater,
       remoteMirror,
       analyticsSync,
@@ -792,7 +751,6 @@ async function main(): Promise<void> {
       terminals,
       search,
       intelligenceGateway,
-      missionGateway,
       graphScheduler,
       graphify,
       passiveLearning,

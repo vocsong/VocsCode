@@ -5,14 +5,13 @@
  * through its engine, and this layer is added after the engine's own prompt.
  */
 import { useEffect, useState } from 'react';
-import { APP_INSTRUCTION_HINTS, APP_INSTRUCTION_LABELS, APP_INSTRUCTION_MAX_CHARS, APP_INSTRUCTION_SCOPES, MISSION_INSTRUCTION_SCOPES } from '../../../shared/app-instructions';
+import { APP_INSTRUCTION_HINTS, APP_INSTRUCTION_LABELS, APP_INSTRUCTION_MAX_CHARS, APP_INSTRUCTION_SCOPES } from '../../../shared/app-instructions';
 import type { AppInstructionFile, AppInstructionScope } from '../../../shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { Badge, Button, Field, Spinner } from './ui';
 import { SettingsGroup, SettingsNote } from './SettingsPrimitives';
 
-const instructionScopes = APP_INSTRUCTION_SCOPES.filter((scope) => !MISSION_INSTRUCTION_SCOPES.includes(scope));
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -83,7 +82,7 @@ export function InstructionsSection() {
         )}
 
         <div className="pi-tabs" role="group" aria-label="Instruction scope">
-          {instructionScopes.map((s) => {
+          {APP_INSTRUCTION_SCOPES.map((s) => {
             const item = files?.find((f) => f.scope === s);
             return (
               <button key={s} type="button" className={`pi-tab ${scope === s ? 'active' : ''}`} aria-pressed={scope === s} onClick={() => setScope(s)}>

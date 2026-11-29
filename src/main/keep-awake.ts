@@ -11,8 +11,7 @@ export interface PowerBlocker {
 
 /**
  * A desktop-host choice, never session metadata. Only work in a live, opted-in, unarchived session
- * counts, regardless of where the turn came from — plus Mission mode sessions, which keep the
- * computer awake while their Lead or Builders work without an opt-in. One blocker prevents idle
+ * counts, regardless of where the turn came from. One blocker prevents idle
  * sleep, not explicit system sleep, and does not require the display to stay on.
  */
 export class KeepAwake {
@@ -35,14 +34,14 @@ export class KeepAwake {
   }
 
   sync(sessions: readonly SessionMeta[]): void {
-    if (this.optedIn.size === 0 && this.blockerId === null && !sessions.some((s) => s.mission)) return;
+    if (this.optedIn.size === 0 && this.blockerId === null) return;
     let wanted = false;
     if (!this.quitting) {
       const eligible = new Set<string>();
-      for (const { id, status, ongoing, archived, mission } of sessions) {
+      for (const { id, status, ongoing, archived } of sessions) {
         if (archived) continue;
         if (this.optedIn.has(id)) eligible.add(id);
-        else if (!mission) continue;
+        else continue;
         wanted ||= status === 'starting' || status === 'running' || status === 'awaiting' || hasOngoingWork({ ongoing });
       }
       // Deleting or archiving a session revokes the choice rather than leaving stale opt-ins.

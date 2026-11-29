@@ -50,8 +50,6 @@ export class PiAdapter implements HarnessAdapter {
   private exited = false;
   private transportError: Error | null = null;
   private modeFile: string | null = null;
-  /** This launch is a Mission session's: no subagent extension, so its readiness is not required. */
-  private missionLaunch = false;
   private extensionNonce = '';
   private extensionCapabilities = new Set<string>();
   private extensionFailure: string | null = null;
@@ -111,7 +109,6 @@ export class PiAdapter implements HarnessAdapter {
       extensionNonce: this.extensionNonce,
       fastModeRequested: this.usage.requested
     });
-    this.missionLaunch = launch.missionLaunch;
     this.modeFile = launch.modeFile;
     this.effortFile = launch.effortFile;
 
@@ -182,7 +179,7 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   private assertExtensionsReady(): void {
-    const required = this.missionLaunch ? ['approvals', 'tools'] : ['approvals', 'tools', 'subagents'];
+    const required = ['approvals', 'tools', 'subagents'];
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {
