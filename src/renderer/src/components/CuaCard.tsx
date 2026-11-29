@@ -5,7 +5,7 @@
  * installed by the user, never by the app; the card only reports what was found and asks for the
  * mode the runtime should start in.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CUA_PERMISSION_MODES, type CuaPermissionMode, type CuaSettings, type CuaStatus } from '../../../shared/types';
 import { invoke } from '../api';
 import { useStore } from '../store';

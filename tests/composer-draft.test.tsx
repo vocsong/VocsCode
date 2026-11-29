@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
   on: vi.fn().mockReturnValue(() => undefined),
 };
 
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { Composer } from '../src/renderer/src/components/Composer';
 import { useStore } from '../src/renderer/src/store';
 import type { SessionMeta } from '../src/shared/types';

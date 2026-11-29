@@ -52,6 +52,7 @@ export class GraphScheduler {
     const controller = new AbortController();
     const done = Promise.resolve().then(() => {
       if (!controller.signal.aborted) return this.deps.refresh(id, controller.signal);
+      return undefined;
     }).catch((error) => {
       if (!controller.signal.aborted) this.deps.onError(error);
     }).finally(() => {

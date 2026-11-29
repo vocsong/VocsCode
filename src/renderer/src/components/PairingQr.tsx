@@ -1,7 +1,7 @@
 /** The pairing link as a QR code (docs/REMOTE-ACCESS.md §6.3): a phone camera opens the web
  *  client with the code filled in, and the desktop still has to approve the request. Always dark
  *  modules on white with the standard four-module quiet zone, whatever the theme, so it scans. */
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import { encodeQr, qrSvgPath } from '../../../shared/qr';
 
 const QUIET = 4;

@@ -1,5 +1,5 @@
 /** The desktop's shared SKILL.md library. Contents are always displayed as plain text. */
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { IpcChannel } from '../../../shared/ipc';
 import type { SessionMeta } from '../../../shared/types';
 import { hasOngoingWork } from '../../../shared/ongoing';
@@ -19,12 +19,11 @@ export function sharedSkillSessionBlocker(session: SessionMeta | undefined, arme
   if (session.goal?.status === 'active') return 'Pause or finish the active goal before using a shared skill.';
   if (session.nativeGoal) return 'This session’s Goal is owned by its harness. Use an ordinary session for Shared skills.';
   if (session.controlCreation) return 'Shared skills cannot be used in controller-created sessions.';
-  if (session.nativeGoal) return 'Shared skills are unavailable when the harness owns /goal.';
-  if (session.controlCreation) return 'Use a regular desktop session to run a shared skill.';
   if (session.status === 'starting' || session.status === 'running' || session.status === 'awaiting' || session.queued || hasOngoingWork(session)) {
     return 'Wait until the session is idle to use a shared skill.';
   }
   if (!sharedSkillSupported(session.config.harness)) return 'This harness does not support shared skills.';
+  return undefined;
 }
 
 export function SharedSkillsView() {

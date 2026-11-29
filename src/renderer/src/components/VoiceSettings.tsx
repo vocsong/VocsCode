@@ -2,7 +2,7 @@
  * Settings → Voice: which engine the composer's mic uses, the cloud provider and model, and the
  * local whisper.cpp model with its download and server state.
  */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DEFAULT_DICTATION, DICTATION_IDLE_MINUTES, LOCAL_MODELS, cloudSttFor, localModel, type DictationCompute, type DictationLocalStatus, type DictationSettings } from '../../../shared/dictation';
 import type { AppSettings } from '../../../shared/types';
 import { invoke, on } from '../api';

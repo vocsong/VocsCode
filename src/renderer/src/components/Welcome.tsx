@@ -3,7 +3,6 @@
  * open one is archived or removed, so this only appears before there is any session: it is a start,
  * not a session list.
  */
-import React from 'react';
 import { modKey } from '../api';
 import { useStore } from '../store';
 import { Button, Icon, Kbd } from './ui';

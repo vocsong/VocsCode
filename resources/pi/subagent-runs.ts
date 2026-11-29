@@ -75,7 +75,7 @@ export type RunRecord =
   | { t: 'call'; call: RunCall }
   | { t: 'end'; status: RunStatus; totals: RunTotals; endedAt: number; error?: string };
 
-export function emptyTotals(now = 0): RunTotals {
+export function emptyTotals(): RunTotals {
   return { turns: 0, toolUses: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, durationMs: 0 };
 }
 

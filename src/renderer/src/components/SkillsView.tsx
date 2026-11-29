@@ -1,5 +1,5 @@
 /** Skills page: the local shared library and the separate native / built-in skills. */
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { SkillHarness, SkillInfo, SkillRootInfo } from '../../../shared/types';
 import { HOUSEKEEP_SKILL } from '../../../shared/built-in-skills';
 import { canHousekeepHere, openHousekeep } from '../housekeep';

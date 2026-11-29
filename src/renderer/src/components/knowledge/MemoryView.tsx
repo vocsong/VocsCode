@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   canTransition, isRecallableState, isServableState,
   type MemoryExportBundle, type MemoryRecord, type MemoryState, type MemoryVerification
@@ -166,6 +166,7 @@ export function MemoryRefresh({ sessionId, busy, run }: Pick<IntelligenceSection
       // Keep the current view and action results if this background read fails.
       const next = await readIntelligence(sessionId).catch(() => undefined);
       if (current() && document.visibilityState !== 'hidden') return next;
+      return undefined;
     });
   }, [busy, capture, changed, run, sessionId]);
   return null;
@@ -223,6 +224,7 @@ export function MemoryView(props: IntelligenceSectionProps) {
           if (!current()) return;
           setReflect({ text: result.ok ? result.detail ?? `Captured ${result.captured}, found ${result.candidates} candidate lesson(s).` : result.error ?? result.detail ?? 'Reflection failed.', failed: !result.ok });
           if (result.ok) return readIntelligence(sessionId);
+          return undefined;
         })}>Reflect on this session</Button>
         <Button size="sm" variant="primary" data-testid="memory-add" disabled={busy} aria-expanded={adding} aria-controls={adding ? addId : undefined} onClick={() => setAdding(!adding)}>Add</Button>
       </div>

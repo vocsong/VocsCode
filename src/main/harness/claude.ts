@@ -319,7 +319,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       cwd,
       input,
       changes,
-      description: command ? undefined : outsideWorkspace ? `${summarizeInput(toolName, input)} (outside the project directory)` : summarizeInput(toolName, input),
+      description: command ? undefined : outsideWorkspace ? `${summarizeInput(input)} (outside the project directory)` : summarizeInput(input),
       options: OPTIONS_ALLOW_DENY
     });
     if (decision.optionId === 'allow') return { behavior: 'allow', updatedInput: (decision.updatedInput as Record<string, unknown>) ?? input };
@@ -479,7 +479,7 @@ export class ClaudeAdapter implements HarnessAdapter {
               name: block.name,
               hint: toolHint(block.name),
               input,
-              summary: summarizeInput(block.name, input),
+              summary: summarizeInput(input),
               status: 'running',
               parentId: msg.parent_tool_use_id ?? null,
               // The generating model: inside a subagent it differs from the session's, and analytics charges the call to it.

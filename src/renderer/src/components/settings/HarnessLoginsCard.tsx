@@ -2,7 +2,7 @@
  * Login state card for harnesses that bring their own credentials, shown next to the key vault.
  * Explicitly refreshes model catalogs, checks CLI updates and updates runtimes in place.
  */
-import React, { useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { HARNESSES } from '../../../../shared/harness-meta';
 import { harnessStatus } from '../../../../shared/harness-setup';
 import type { HarnessId, HarnessUpdate } from '../../../../shared/types';

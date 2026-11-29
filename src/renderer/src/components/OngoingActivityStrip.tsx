@@ -10,7 +10,7 @@
  *   jobs, running terminal commands, or lingering child servers without claiming the agent is
  *   still thinking.
  */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { OngoingItem, SessionMeta } from '../../../shared/types';
 import { ongoingStripHeadline } from '../../../shared/ongoing';
 import type { SessionOngoingProcess } from '../../../shared/processes';

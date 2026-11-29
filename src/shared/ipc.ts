@@ -57,7 +57,6 @@ import type {
   SearchFilters,
   SecretStatus,
   SearchResponse,
-  SearchResult,
   SessionEventEnvelope,
   SessionMeta,
   SkillHarness,

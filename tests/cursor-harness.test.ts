@@ -5,12 +5,11 @@
  * exercised offline.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionEvent, SessionMeta, TranscriptItem, UsageTotals } from '../src/shared/types';
+import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
 import { defaultSettings } from '../src/main/settings';
 import { CURSOR_STATIC_MODELS, emptyUsage } from '../src/main/models/static-models';
 import { CursorAdapter } from '../src/main/harness/cursor';
-import { errorMessage } from '../src/main/util/async';
 
 type AnyRecord = Record<string, any>;
 

@@ -4,7 +4,7 @@
  *  identity keys live in the secret store, never in settings or logs. */
 import os from 'node:os';
 import { WebSocket } from 'ws';
-import { generateIdentity, randomKeyB64, type PublicIdentity, type SealedBlob } from '../../shared/crypto';
+import { generateIdentity, randomKeyB64, type SealedBlob } from '../../shared/crypto';
 import { assertEndpointUrl, endpointSocketUrl } from '../../shared/endpoint-policy';
 import type { RemoteAuditEntry, RemoteDeviceInfo, RemoteState } from '../../shared/types';
 import type { HandlerRegistry } from '../handlers/context';

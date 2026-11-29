@@ -1,5 +1,5 @@
 /** Settings → General & Housekeep sections. */
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { HARNESSES } from '../../../../shared/harness-meta';
 import { DEFAULT_HOUSEKEEP_RECENT_DAYS, MAX_HOUSEKEEP_RECENT_DAYS, normalizeHousekeepRecentDays } from '../../../../shared/housekeep';
 import { DEFAULT_PALETTE, THEME_MODES, findPalette } from '../../../../shared/themes';

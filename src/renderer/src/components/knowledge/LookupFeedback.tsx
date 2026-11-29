@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { KnowledgeUsageVote } from '../../../../shared/knowledge-usage';
 import { canInvoke, invoke, isWeb } from '../../api';
 import { Button } from '../ui';

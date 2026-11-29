@@ -36,7 +36,6 @@ const counters = z.object({
 });
 type Counters = z.infer<typeof counters>;
 const bucket = z.object({ day: count, desktop: counters.optional(), agent: counters.optional() });
-type Bucket = z.infer<typeof bucket>;
 const projectState = z.object({ enabled: z.boolean(), days: z.array(bucket).max(RETAIN_DAYS) });
 type Project = z.infer<typeof projectState>;
 const usageFile = z.object({ version: z.literal(1), projects: z.record(z.string().regex(/^[0-9a-f]{64}$/), projectState) });

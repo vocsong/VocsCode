@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { IntelligenceEvidence } from '../../../../shared/intelligence';
 import type { IpcResponse } from '../../../../shared/ipc';
 import { invoke } from '../../api';

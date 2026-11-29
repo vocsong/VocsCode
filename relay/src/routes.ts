@@ -30,7 +30,6 @@ import {
   putMirrorSession,
   redeemEnrollment,
   requestPairing,
-  resolvePairing,
   revocationEpoch,
   revokeAllExcept,
   revokeDevice,

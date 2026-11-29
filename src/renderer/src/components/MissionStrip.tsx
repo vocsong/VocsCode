@@ -3,7 +3,7 @@
  * on their task, Stop / Resume and the PR. `SessionMeta.mission` arrives with the session list; the
  * rest comes from `mission:get`, asked again whenever this mission's sessions change.
  */
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { parseGitHubPullRequestUrl } from '../../../shared/github-pull-request';
 import type { MissionState } from '../../../shared/mission-mode';
 import type { SessionMeta } from '../../../shared/types';
