@@ -6,6 +6,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { RemoteAuditAction, RemoteAuditEntry } from '../../shared/types';
 import type { Logger } from '../log';
+import { writeText } from '../util/fs';
 
 /** The UI feed and the file are both capped; the file is rewritten once it grows past this. */
 const MAX_ENTRIES = 200;
@@ -76,7 +77,8 @@ export class RemoteAudit {
         const stat = await fs.stat(this.file).catch(() => null);
         if (stat && stat.size > MAX_FILE_BYTES) {
           // Rewrite with the capped in-memory window instead of appending forever.
-          await fs.writeFile(this.file, snapshot.map((e) => `${JSON.stringify(e)}\n`).join(''), 'utf8');
+          // Atomic, so a crash mid-rotation never leaves an empty or torn trail.
+          await writeText(this.file, snapshot.map((e) => `${JSON.stringify(e)}\n`).join(''));
           return;
         }
         await fs.appendFile(this.file, `${JSON.stringify(snapshot[snapshot.length - 1])}\n`, 'utf8');

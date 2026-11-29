@@ -115,9 +115,13 @@ export async function writeText(file: string, text: string): Promise<void> {
 async function writeTextOnce(file: string, text: string): Promise<void> {
   await ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.${(tmpCounter = (tmpCounter + 1) % 1_000_000)}.tmp`;
+  // The rename replaces the file, so carry its permissions over: a user who restricted a config
+  // that holds tokens (`.mcp.json`) must not find it world-readable after a save.
+  const previousMode = await fs.stat(file).then((s) => s.mode & 0o7777, () => undefined);
   try {
     const handle = await fs.open(tmp, 'w');
     try {
+      if (previousMode !== undefined && process.platform !== 'win32') await handle.chmod(previousMode);
       await handle.writeFile(text, 'utf8');
       await handle.sync();
     } finally {

@@ -16,6 +16,7 @@ import path from 'node:path';
 import { APP_INSTRUCTION_MAX_CHARS, APP_INSTRUCTION_SCOPES, appInstructionScope } from '../shared/app-instructions';
 import type { AppInstructionFile, AppInstructionScope, HarnessId } from '../shared/types';
 import { errorMessage } from './util/async';
+import { writeText } from './util/fs';
 import type { Logger } from './log';
 
 export class AppInstructions {
@@ -45,8 +46,8 @@ export class AppInstructions {
       await fs.rm(file, { force: true });
       this.log('info', `app instructions removed: ${scope}`);
     } else {
-      await fs.mkdir(this.root, { recursive: true });
-      await fs.writeFile(file, content, 'utf8');
+      // Atomic: a crash mid-save keeps the previous file instead of a truncated one.
+      await writeText(file, content);
       this.log('info', `app instructions saved: ${scope}`);
     }
     return this.read();

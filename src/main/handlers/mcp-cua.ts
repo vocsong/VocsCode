@@ -1,5 +1,4 @@
 /** MCP server configuration/inspection and Cua Driver computer-use handlers. */
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   clearCuaVersionCache,
@@ -23,6 +22,7 @@ import {
 import { clearWhichCache, runCapture, which } from '../runtime';
 import { mcpServersSaveError, normalizeMcpProjectState, normalizeMcpServers } from '../settings';
 import { errorMessage } from '../util/async';
+import { writeText } from '../util/fs';
 import type { HandlerContext } from './context';
 
 export function registerMcpCuaHandlers(ctx: HandlerContext): void {
@@ -99,8 +99,7 @@ export function registerMcpCuaHandlers(ctx: HandlerContext): void {
     const target = path.join(scope.cwd, '.cursor', 'mcp.json');
     const existing = await readStore({ id: 'cursor', label: 'Cursor', path: target, format: 'json' });
     try {
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, JSON.stringify({ mcpServers: toMcpJsonTable(mergeById(existing.servers, current.servers)) }, null, 2) + '\n', 'utf8');
+      await writeText(target, JSON.stringify({ mcpServers: toMcpJsonTable(mergeById(existing.servers, current.servers)) }, null, 2) + '\n');
       return { ok: true, path: target };
     } catch (e) {
       return { ok: false, error: errorMessage(e) };
