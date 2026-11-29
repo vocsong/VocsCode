@@ -34,7 +34,8 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vverify.md` and
 - Red first where a meaningful seam exists: one test, then the code that makes it pass, then the
   next — never all the tests first.
 - **Prove the regression test bites** (builder only): in a scratch checkout of the base
-  (`git worktree add <tmp> <base>`), copy in just the new test, run it and record that it failed for
+  (`git worktree add --detach <tmp> origin/<base>` — detached, because the base
+  branch may be checked out elsewhere), copy in just the new test, run it and record that it failed for
   the right reason; then remove the scratch worktree. Never revert source in the PR's own worktree.
   A test that never failed proves nothing.
 - Mocks only at system boundaries. Expected values come from an independent source, never
@@ -75,10 +76,12 @@ Record it, keyed to the patch:
 
 ```bash
 base=$(git merge-base origin/<base> HEAD); git diff "$base" HEAD | git patch-id --stable   # bash
-$base = git merge-base origin/<base> HEAD; git diff $base HEAD | git patch-id --stable    # PowerShell
+$base = git merge-base origin/<base> HEAD; cmd /c "git diff $base HEAD | git patch-id --stable"   # PowerShell
 ```
 
-The first field of the output is the patch-id; an empty output means the commands failed.
+The first field of the output is the patch-id; an empty output means the commands failed. In
+PowerShell the pipe must run inside `cmd /c`: a PowerShell pipe re-encodes the diff's line endings
+and yields a different id.
 
 Write `verdicts/<branch-key>.json`:
 `{"verdict":"VERIFIED","path":"full","patchId":"…","head":"<sha>","base":"<sha>","layers":{"L0":"verified","L1":"verified","L2":"builder-only"},"verifier":"<harness>/<model>","sameFamily":false,"evidence":"<path>","ts":"…"}`
