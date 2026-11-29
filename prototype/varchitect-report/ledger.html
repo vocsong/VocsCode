@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture review: Ledger</title>
+<style>
+  :root{
+    --ink:#16191d; --ink-2:#3d444c; --muted:#6b737c; --faint:#9aa1a8;
+    --rule:#e3e6e9; --rule-strong:#c9ced3; --bg:#ffffff; --bg-2:#f7f8f9; --bg-3:#f0f2f4;
+    --accent:#2f4bd1; --accent-bg:#eef1fd;
+    --leak:#c0392b; --leak-bg:#fdf2f1;
+    --risk:#a86400; --risk-bg:#fff6e5; --risk-line:#f0c46b;
+    --strong:#0e7a55; --strong-bg:#e6f5ee;
+    --worth:#9a5b00; --worth-bg:#fdf1dc;
+    --spec:#56606b; --spec-bg:#eef0f2;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,"SFMono-Regular",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font:13.5px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+  .page{max-width:1200px;margin:0 auto;padding:18px 28px 48px}
+  a{color:inherit}
+  .num{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+  .mono{font-family:var(--mono);font-size:12px}
+  .hide{display:none!important}
+
+  /* Masthead */
+  .mast{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding-bottom:9px;border-bottom:1px solid var(--ink)}
+  .mast h1{margin:0;font-size:14px;font-weight:700;letter-spacing:-.005em}
+  .mast .kind{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+  .mast .meta{font-size:12px;color:var(--muted);display:flex;gap:8px;align-items:baseline}
+  .mast .meta span+span::before{content:"·";margin-right:8px;color:var(--faint)}
+  .scope{margin:7px 0 0;font-size:12px;color:var(--muted);max-width:110ch}
+
+  /* Recommendation strip */
+  .rec{display:grid;grid-template-columns:auto auto 1fr;gap:14px;align-items:baseline;margin:14px 0 22px;
+    padding:9px 14px;background:var(--accent-bg);border-left:3px solid var(--accent)}
+  .rec .lbl{font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--accent);white-space:nowrap}
+  .rec a{font-weight:650;text-decoration:none;white-space:nowrap}
+  .rec a:hover{text-decoration:underline}
+  .rec .why{color:var(--ink-2);font-size:12.5px}
+
+  /* Section headings */
+  .sec{display:flex;align-items:baseline;gap:10px;margin:0 0 6px}
+  .sec h2{margin:0;font-size:11px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--ink)}
+  .sec .hint{font-size:11.5px;color:var(--faint)}
+
+  /* Ledger table */
+  table{border-collapse:collapse;width:100%}
+  .ledger{border-top:1px solid var(--ink);border-bottom:1px solid var(--ink)}
+  .ledger th{font-size:10.5px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);
+    text-align:left;padding:7px 8px 6px;border-bottom:1px solid var(--rule-strong);white-space:nowrap;vertical-align:bottom;user-select:none}
+  .ledger th.num{text-align:right}
+  .ledger th[data-sort]{cursor:pointer}
+  .ledger th[data-sort]:hover{color:var(--ink)}
+  .ledger th .arr{display:inline-block;width:8px;color:var(--accent)}
+  .ledger td{padding:8px 8px;border-bottom:1px solid var(--rule);vertical-align:middle}
+  .ledger tr:last-child td{border-bottom:0}
+  .ledger tbody tr{cursor:pointer}
+  .ledger tbody tr:hover td{background:var(--bg-2)}
+  .ledger tr.is-rec td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+  .ledger .rank{width:34px;font-family:var(--mono);font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+  .ledger tr.is-rec .rank{color:var(--accent);font-weight:700}
+  .ledger .title a{font-weight:600;text-decoration:none}
+  .ledger .title a:hover{text-decoration:underline}
+  .ledger .title .area{display:block;font-size:11.5px;color:var(--muted);margin-top:1px}
+  .ledger .dep{font-size:12px;color:var(--ink-2);white-space:nowrap}
+  .ledger .copies{font-family:var(--mono);font-size:12px;color:var(--ink-2);white-space:nowrap}
+  .ledger td.num{font-size:12.5px}
+  .bar{display:block;height:3px;background:var(--bg-3)}
+  .bar i{display:block;height:100%;background:var(--ink-2)}
+  .ledger .bar{display:inline-block;width:36px;margin-right:8px;vertical-align:middle;background:var(--bg-3)}
+  .ledger .bar i{background:#9aa1a8}
+  .ledger .title{min-width:250px}
+
+  .chip{display:inline-block;font-size:11px;font-weight:650;line-height:1;padding:4px 7px 4px;border-radius:3px;white-space:nowrap}
+  .chip.strong{color:var(--strong);background:var(--strong-bg)}
+  .chip.worth{color:var(--worth);background:var(--worth-bg)}
+  .chip.speculative{color:var(--spec);background:var(--spec-bg)}
+
+  .tests{font-size:12px;white-space:nowrap;color:var(--ink-2)}
+  .tests::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:0;border:1.5px solid var(--ink-2)}
+  .tests.full::before{background:var(--ink-2)}
+  .tests.partial::before{background:linear-gradient(90deg,var(--ink-2) 50%,transparent 50%)}
+  .tests.none{color:var(--muted)}
+  .tests.none::before{border-color:var(--faint)}
+
+  .flag{font-size:11px;font-weight:650;white-space:nowrap}
+  .flag.hold{color:var(--risk);background:var(--risk-bg);border:1px solid var(--risk-line);padding:2px 6px;border-radius:3px}
+  .flag.risk{color:var(--risk)}
+  .flag.none{color:var(--faint);font-weight:400}
+
+  /* Detail blocks */
+  .details{margin-top:30px}
+  .cand{padding:16px 0 20px;border-top:1px solid var(--ink);scroll-margin-top:10px}
+  .cand:target .chead h3{background:linear-gradient(transparent 60%,var(--accent-bg) 60%)}
+  .chead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+  .chead .rk{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);min-width:22px}
+  .cand.is-rec .chead .rk{color:var(--accent);font-weight:700}
+  .chead h3{margin:0;font-size:15px;font-weight:700;letter-spacing:-.01em}
+  .chead .area{font-size:12px;color:var(--muted)}
+  .chead .dep{font-size:12px;color:var(--muted)}
+  .chead .area+.dep::before{content:"·";margin-right:8px;color:var(--faint)}
+  .chead .recmark{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+  .chead .top{margin-left:auto;font-size:11.5px;color:var(--muted);text-decoration:none}
+  .chead .top:hover{color:var(--ink)}
+
+  .cgrid{display:grid;grid-template-columns:minmax(0,45fr) minmax(0,55fr);gap:0}
+  .diagrams{padding-right:22px;border-right:1px solid var(--rule)}
+  .dpanel+.dpanel{margin-top:10px;padding-top:10px;border-top:1px dashed var(--rule-strong)}
+  .dpanel .dl{font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
+  .dpanel.after .dl{color:var(--ink)}
+  .dg-host{
+    --dg-ink:var(--ink); --dg-muted:var(--muted); --dg-line:#8b939b; --dg-box:#fff; --dg-box-border:var(--rule-strong);
+    --dg-deep:#1d232a; --dg-deep-ink:#f4f6f8; --dg-leak:var(--leak); --dg-leak-bg:var(--leak-bg);
+    --dg-radius:3px; --dg-font:var(--sans);
+    padding:2px 4px 4px;
+  }
+  .dg-host .dg{font-size:11.5px}
+  .dg-host .dg-rows{gap:26px}
+  .dg-host .dg-node{min-height:36px;padding:6px 8px}
+  .dg-host .dg-node small{font-size:10.5px}
+  .dg-host .dg-mass{min-height:0}
+
+  .facts{padding-left:22px;margin:0;align-self:start;align-content:start;display:grid;grid-template-columns:92px minmax(0,1fr);column-gap:14px}
+  .facts dt{font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);padding:7px 0 0}
+  .facts dd{margin:0;padding:6px 0 7px;border-bottom:1px solid var(--rule)}
+  .facts dt{border-bottom:1px solid var(--rule)}
+  .facts dt:last-of-type,.facts dd:last-of-type{border-bottom:0}
+  .facts dt:first-of-type,.facts dd:first-of-type{padding-top:0}
+  .files{width:100%}
+  .files td{padding:1px 0;vertical-align:baseline}
+  .files td.p{font-family:var(--mono);font-size:11.5px;color:var(--ink);word-break:break-all;padding-right:12px}
+  .files td.num{font-size:11.5px;color:var(--muted);padding-left:10px;width:1%}
+  .files td.num b{color:var(--ink-2);font-weight:500}
+  .tags{display:flex;flex-wrap:wrap;gap:4px}
+  .tag{font-size:11.5px;padding:1px 7px;border:1px solid var(--rule-strong);border-radius:3px;color:var(--ink-2);background:var(--bg-2)}
+  .notes{margin:0;padding:0;list-style:none}
+  .notes li{position:relative;padding-left:12px;font-size:12.5px;color:var(--ink-2)}
+  .notes li+li{margin-top:2px}
+  .notes li::before{content:"–";position:absolute;left:0;color:var(--faint)}
+  .riskc{display:block;font-size:12.5px;color:#5c3a00;background:var(--risk-bg);border-left:3px solid var(--risk-line);padding:4px 9px}
+  .riskc b{color:var(--risk);font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;margin-right:6px}
+  .ev{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted)}
+  .ev b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:500;color:var(--ink)}
+  .enf{font-weight:550}
+
+  /* Appendix */
+  .appendix{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:36px;margin-top:10px;padding-top:16px;border-top:1px solid var(--ink)}
+  .hot th{font-size:10.5px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);text-align:left;padding:4px 8px 5px 0;border-bottom:1px solid var(--rule-strong)}
+  .hot th.num{text-align:right}
+  .hot td{padding:4px 8px 4px 0;border-bottom:1px solid var(--rule);font-size:12px}
+  .hot td.p{font-family:var(--mono);font-size:11.5px}
+  .hot td.num{font-size:12px}
+  .hot td.sc{width:90px;padding-left:10px}
+  .hot .bar{max-width:none;margin:0;height:4px;background:var(--bg-3)}
+  .hot .bar i{margin-left:0;background:var(--ink-2)}
+  .legend{list-style:none;margin:0;padding:0}
+  .legend li{display:grid;grid-template-columns:54px 1fr;gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid var(--rule);font-size:12px;color:var(--ink-2)}
+  .legend li:last-child{border-bottom:0}
+  .sw{height:18px;border-radius:3px}
+  .sw.mod{border:1px solid var(--rule-strong);background:#fff}
+  .sw.deep{background:#1d232a}
+  .sw.leakb{border:1px solid var(--leak);background:var(--leak-bg)}
+  .sw.line{height:0;border-top:1.5px solid #8b939b;border-radius:0}
+  .sw.seam{height:0;border-top:1.5px dashed #8b939b;border-radius:0}
+  .sw.leakl{height:0;border-top:2px solid var(--leak);border-radius:0}
+  .foot{margin-top:28px;font-size:11px;color:var(--faint)}
+
+  @media (max-width:860px){
+    .cgrid{grid-template-columns:1fr}
+    .diagrams{padding-right:0;border-right:0;border-bottom:1px solid var(--rule);padding-bottom:12px;margin-bottom:12px}
+    .facts{padding-left:0}
+    .appendix{grid-template-columns:1fr}
+    .rec{grid-template-columns:1fr;gap:3px}
+  }
+  @media print{
+    .chead .top{display:none}
+    .cand{break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="page" id="top">
+  <header class="mast" id="mast"></header>
+  <p class="scope" id="scope"></p>
+  <div class="rec hide" id="rec"></div>
+
+  <section>
+    <div class="sec"><h2>Candidates</h2><span class="hint">Ranked. Click a column to re-sort, a row to open its detail.</span></div>
+    <table class="ledger" id="ledger">
+      <thead><tr>
+        <th data-sort="rank" class="num">#</th>
+        <th data-sort="title">Candidate</th>
+        <th data-sort="strength">Strength</th>
+        <th data-sort="dependency">Dependency</th>
+        <th data-sort="lines" class="num">Lines</th>
+        <th data-sort="commits" class="num">Commits <span style="text-transform:none;letter-spacing:0">6 mo</span></th>
+        <th data-sort="copies">Copies</th>
+        <th data-sort="blast" class="num">Blast</th>
+        <th data-sort="tests">Tests at seam</th>
+        <th data-sort="risk">Risk</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section class="details" id="details"></section>
+
+  <section class="appendix" id="appendix">
+    <div id="hotwrap">
+      <div class="sec"><h2>Hotspots</h2><span class="hint">Size × churn that seeded the search</span></div>
+      <table class="hot" id="hot"><thead><tr><th>Path</th><th class="num">Lines</th><th class="num">Commits</th><th class="sc">Churn</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div>
+      <div class="sec"><h2>Legend</h2></div>
+      <ul class="legend">
+        <li><span class="sw mod"></span>Box: a module</li>
+        <li><span class="sw deep"></span>Dark box: deep module, small interface over a lot of behaviour</li>
+        <li><span class="sw leakb"></span>Red box: where knowledge leaks today</li>
+        <li><span class="sw line"></span>Solid arrow: a call or dependency</li>
+        <li><span class="sw seam"></span>Dashed arrow: the seam the change deepens</li>
+        <li><span class="sw leakl"></span>Red arrow: a leaking path</li>
+      </ul>
+    </div>
+  </section>
+  <p class="foot" id="foot"></p>
+</div>
+
+<script src="./data.js"></script>
+<script src="./diagram.js"></script>
+<script>
+(function () {
+  const R = window.REPORT || {};
+  const C = Array.isArray(R.candidates) ? R.candidates : [];
+  const $ = (s, el) => (el || document).querySelector(s);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const has = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
+  const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-US") : has(n) ? esc(n) : "");
+  const STRENGTH = { strong: ["Strong", 0], worth: ["Worth exploring", 1], speculative: ["Speculative", 2] };
+  const chip = (s) => STRENGTH[s] ? `<span class="chip ${s}">${STRENGTH[s][0]}</span>` : "";
+  const slug = (c, i) => "c-" + String(c.id || i + 1).replace(/[^\w-]/g, "-");
+  const recId = R.recommendation && R.recommendation.id;
+
+  // Tests at seam: classify free text into full / partial / none for the marker.
+  const testsClass = (t) => { const s = String(t || "").toLowerCase();
+    return /none|no /.test(s) ? "none" : /partial|some/.test(s) ? "partial" : s ? "full" : ""; };
+  const testsRank = { full: 0, partial: 1, none: 2, "": 3 };
+  // Risk marker: a human hold outranks a plain risk note.
+  const riskKind = (c) => !has(c.risk) ? "none" : /hold/i.test(c.risk) ? "hold" : "risk";
+  const riskRank = { hold: 0, risk: 1, none: 2 };
+  const riskFlag = (k) => k === "hold" ? `<span class="flag hold">Human hold</span>`
+    : k === "risk" ? `<span class="flag risk">Risk</span>` : `<span class="flag none">—</span>`;
+
+  // Masthead
+  const meta = [R.date && `<span>${esc(R.date)}</span>`, R.commit && `<span class="mono">${esc(R.commit)}</span>`,
+    C.length && `<span>${C.length} candidate${C.length === 1 ? "" : "s"}</span>`].filter(Boolean).join("");
+  $("#mast").innerHTML = `<span class="kind">Architecture review</span>${R.repo ? `<h1>${esc(R.repo)}</h1>` : ""}<span class="meta">${meta}</span>`;
+  const scope = R.scope || {};
+  if (has(scope.text)) $("#scope").textContent = scope.text; else $("#scope").classList.add("hide");
+  document.title = `Architecture review: ${R.repo || "report"}`;
+
+  // Recommendation
+  const recIdx = C.findIndex((c) => c.id === recId);
+  if (recIdx >= 0) {
+    const c = C[recIdx];
+    const el = $("#rec");
+    el.innerHTML = `<span class="lbl">Top recommendation</span><a href="#${slug(c, recIdx)}">${esc(c.title)}</a>${has(R.recommendation.why) ? `<span class="why">${esc(R.recommendation.why)}</span>` : "<span></span>"}`;
+    el.classList.remove("hide");
+  }
+
+  // Ledger table
+  const maxLines = Math.max(1, ...C.map((c) => (c.evidence && +c.evidence.lines) || 0));
+  const maxCommits = Math.max(1, ...C.map((c) => (c.evidence && +c.evidence.commits) || 0));
+  const rows = C.map((c, i) => {
+    const e = c.evidence || {};
+    const tc = testsClass(e.tests), rk = riskKind(c);
+    const bar = (v, m) => typeof v === "number" ? `<span class="bar"><i style="width:${Math.round(100 * v / m)}%"></i></span>` : "";
+    const tr = document.createElement("tr");
+    if (c.id && c.id === recId) tr.className = "is-rec";
+    tr.dataset.href = "#" + slug(c, i);
+    tr._k = { rank: i, title: String(c.title || "").toLowerCase(), strength: STRENGTH[c.strength] ? STRENGTH[c.strength][1] : 9,
+      dependency: String(c.dependency || "~"), lines: -(+e.lines || 0), commits: -(+e.commits || 0), copies: -(parseInt(e.copies, 10) || 0),
+      blast: -(+e.blast || 0), tests: testsRank[tc], risk: riskRank[rk] };
+    tr.innerHTML = `
+      <td class="rank num">${String(i + 1).padStart(2, "0")}</td>
+      <td class="title"><a href="#${slug(c, i)}">${esc(c.title)}</a>${has(c.area) ? `<span class="area">${esc(c.area)}</span>` : ""}</td>
+      <td>${chip(c.strength)}</td>
+      <td class="dep">${esc(c.dependency || "")}</td>
+      <td class="num">${bar(e.lines, maxLines)}${fmt(e.lines)}</td>
+      <td class="num">${bar(e.commits, maxCommits)}${fmt(e.commits)}</td>
+      <td class="copies">${esc(e.copies || "")}</td>
+      <td class="num">${fmt(e.blast)}</td>
+      <td>${tc ? `<span class="tests ${tc}">${esc(e.tests)}</span>` : ""}</td>
+      <td>${riskFlag(rk)}</td>`;
+    tr.addEventListener("click", (ev) => { if (ev.target.closest("a")) return; location.hash = tr.dataset.href; });
+    return tr;
+  });
+  const tbody = $("#ledger tbody");
+  rows.forEach((r) => tbody.appendChild(r));
+
+  // Sorting
+  let sortKey = "rank", dir = 1;
+  const ths = [...document.querySelectorAll("#ledger th[data-sort]")];
+  const paint = () => ths.forEach((th) => {
+    let a = th.querySelector(".arr"); if (!a) { a = document.createElement("span"); a.className = "arr"; th.prepend(a); }
+    a.textContent = th.dataset.sort === sortKey && sortKey !== "rank" ? (dir > 0 ? "↓" : "↑") : "";
+  });
+  ths.forEach((th) => th.addEventListener("click", () => {
+    const k = th.dataset.sort; dir = k === sortKey ? -dir : 1; sortKey = k;
+    rows.slice().sort((a, b) => { const x = a._k[k], y = b._k[k];
+      return (x < y ? -1 : x > y ? 1 : a._k.rank - b._k.rank) * dir; }).forEach((r) => tbody.appendChild(r));
+    paint();
+  }));
+  paint();
+
+  // Detail blocks
+  const det = $("#details");
+  C.forEach((c, i) => {
+    const e = c.evidence || {};
+    const isRec = c.id && c.id === recId;
+    const sec = document.createElement("article");
+    sec.className = "cand" + (isRec ? " is-rec" : "");
+    sec.id = slug(c, i);
+    const facts = [];
+    const add = (k, v) => { if (has(v)) facts.push(`<dt>${k}</dt><dd>${v}</dd>`); };
+    if (has(c.files)) add("Files", `<table class="files">${c.files.map((f) => `<tr><td class="p">${esc(f.path)}</td><td class="num">${
+      has(f.lines) ? `<b>${fmt(f.lines)}</b> ln` : ""}${has(f.lines) && has(f.commits) ? " · " : ""}${has(f.commits) ? `<b>${fmt(f.commits)}</b> c` : ""}</td></tr>`).join("")}</table>`);
+    add("Problem", has(c.problem) ? esc(c.problem) : "");
+    add("Solution", has(c.solution) ? esc(c.solution) : "");
+    add("Enforces", has(c.enforces) ? `<span class="enf">${esc(c.enforces)}</span>` : "");
+    add("Wins", has(c.wins) ? `<div class="tags">${c.wins.map((w) => `<span class="tag">${esc(w)}</span>`).join("")}</div>` : "");
+    const ev = [["lines", e.lines], ["commits", e.commits], ["copies", e.copies], ["blast", e.blast], ["tests", e.tests]]
+      .filter(([, v]) => has(v)).map(([k, v]) => `<span>${k} <b>${fmt(v)}</b></span>`).join("");
+    add("Evidence", ev ? `<div class="ev">${ev}</div>` : "");
+    add("Notes", has(c.notes) ? `<ul class="notes">${c.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "");
+    add("Risk", has(c.risk) ? `<span class="riskc"><b>${riskKind(c) === "hold" ? "Hold" : "Risk"}</b>${esc(c.risk)}</span>` : "");
+    add("Deletion", has(c.deletion) ? esc(c.deletion) : "");
+
+    const panels = [["before", "Before", c.before], ["after", "After", c.after]].filter(([, , d]) => d && (d.rows || d.modules));
+    sec.innerHTML = `
+      <div class="chead">
+        <span class="rk">${String(i + 1).padStart(2, "0")}</span>
+        <h3>${esc(c.title)}</h3>${chip(c.strength)}
+        ${has(c.area) ? `<span class="area">${esc(c.area)}</span>` : ""}${has(c.dependency) ? `<span class="dep">${esc(c.dependency)}</span>` : ""}
+        ${isRec ? `<span class="recmark">Recommended</span>` : ""}
+        <a class="top" href="#top">↑ Ledger</a>
+      </div>
+      <div class="cgrid" ${panels.length ? "" : 'style="grid-template-columns:1fr"'}>
+        ${panels.length ? `<div class="diagrams">${panels.map(([k, l]) => `<div class="dpanel ${k}"><div class="dl">${l}</div><div class="dg-host" data-k="${k}"></div></div>`).join("")}</div>` : ""}
+        <dl class="facts" ${panels.length ? "" : 'style="padding-left:0"'}>${facts.join("")}</dl>
+      </div>`;
+    det.appendChild(sec);
+    panels.forEach(([k, , d]) => { try { window.renderDiagram(sec.querySelector(`.dg-host[data-k="${k}"]`), d); } catch (err) {
+      sec.querySelector(`.dg-host[data-k="${k}"]`).closest(".dpanel").classList.add("hide"); } });
+  });
+
+  // Hotspots
+  const hs = Array.isArray(scope.hotspots) ? scope.hotspots : [];
+  if (hs.length) {
+    const score = (h) => (+h.lines || 0) * (+h.commits || 0);
+    const maxS = Math.max(1, ...hs.map(score));
+    $("#hot tbody").innerHTML = hs.slice().sort((a, b) => score(b) - score(a)).map((h) =>
+      `<tr><td class="p">${esc(h.path)}</td><td class="num">${fmt(h.lines)}</td><td class="num">${fmt(h.commits)}</td><td class="sc"><span class="bar"><i style="width:${Math.max(2, Math.round(100 * score(h) / maxS))}%"></i></span></td></tr>`).join("");
+  } else $("#hotwrap").classList.add("hide");
+
+  $("#foot").textContent = [R.repo, R.date, R.commit].filter(Boolean).join(" · ") + (scope.method ? ` · method: ${scope.method}` : "");
+})();
+</script>
+</body>
+</html>
