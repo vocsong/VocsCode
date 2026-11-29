@@ -1,8 +1,8 @@
 # Testing & Verification Reference
 
-Testing details moved out of the README and `AGENTS.md`. The working rules — verification bar,
-regression coverage, E2E discipline — stay in [`AGENTS.md`](../AGENTS.md); this doc holds the
-commands, the suite map and the mechanics behind them.
+This is the source of truth for the repo's verification tiers, commands, and coverage. The
+always-on rules are in [`AGENTS.md`](../AGENTS.md); the [feature map](../.vocs/playbooks/feature-map.md)
+tells playbooks which verification layers apply.
 
 ## Commands
 
@@ -39,13 +39,18 @@ isolate every launch with their own `VOCS_CODE_USER_DATA` temp directory.
 `develop` is the integration branch and is kept fast to iterate on; `master` is the release gate
 and carries the full weight.
 
-| Tier | When | Local, before the commit | CI |
+Verify the final patch before marking the PR ready for review, not necessarily before a local
+commit. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
+checks if the final patch changes. If proof is missing, name the gap and follow the
+[merge hold rules](RELEASING.md#merging-integration-prs).
+
+| Tier | When | Local, before the PR is ready for review | CI |
 | --- | --- | --- | --- |
 | Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr` (allowlist + the diff's affected offline tests), `test:relay-do`, build (Ubuntu) |
 | Release | PRs into `master`, pushes to `master`, manual dispatch; also every push to `develop`, where nothing waits on it | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
 | Live | by hand, as the sections below require | provider-credit and logged-in-runtime suites | never |
 
-### Before opening a develop PR
+### Before marking a develop PR ready for review
 
 1. **Contained change:** Run the new/edited offline tests and the named tests for the affected area
    together (`npx vitest run tests/<file>.test.ts [other exact files]`). Don't run the import graph
@@ -75,9 +80,12 @@ coverage or require file-symlink privileges. Non-ENOENT propagation injects `lst
 a blocked descendant can report ENOENT on Windows rather than ENOTDIR.
 
 Failures the release gate finds are fixed on `develop` with a normal PR before the ship PR merges.
-Add or extend a test when behavior changes; permission-gating changes must keep
-`tests/review-fixes.test.ts` passing and extend execution-level coverage. Screenshots land in
-`tests/artifacts/` (gitignored).
+For behavior changes, show the regression test failing before the change and passing after it.
+Assert user-visible outcomes and production boundaries, not just helper results or internals. An
+assertion that runs only inside `.catch()` is invalid: unexpected success could skip it. Where
+duplication, retries, or partial writes are risks, check exact terminal states and counts.
+Permission-gating changes must keep `tests/review-fixes.test.ts` passing and extend execution-level
+coverage. Screenshots land in `tests/artifacts/` (gitignored).
 
 The relay is covered at four depths. `tests/fake-relay.ts` serves the relay's **real** route table
 and frame router (`relay/src/routes.ts`, `relay/src/hub.ts`) over `ws` sockets that throw on send
@@ -405,15 +413,25 @@ SDK or copied resource loads.
 
 ## Keeping the suites alive
 
-E2E upkeep is part of the change that would break it, not a follow-up — see **E2E discipline** in
-`AGENTS.md` for the rule and the change → suite table. In short:
+E2E upkeep ships with the change. Use the [change → suite table](#which-suite-a-change-must-keep-passing).
 
-- If your change touches something a suite drives, update that suite in the same PR, run that suite
-  file, and do not merge the PR until it passes. If the change adds a user-visible flow no suite
-  covers, add one. The other suites run in the release gate.
+- If your change touches a surface an existing suite drives, update and run that suite in the same
+  PR; do not merge until it passes. Add a suite for a new user-visible flow that none covers. The
+  other suites run in the release tier.
+- **Narrow manual exception:** If the actual changed surface isn't practical to automate, exercise
+  it in an isolated build and record why automation isn't practical, the exact steps, and the
+  observed result in the PR. A native dialog may qualify; difficulty writing a test, missing
+  credentials, or an unavailable runtime doesn't. Manual proof doesn't replace an affected
+  automated suite. If the required proof cannot be run, leave the PR open.
 - Every suite self-skips unless its env gate is set, so `npm test` alone reports them all skipped and
   proves nothing. `scripts/e2e-guard.mjs` (behind `test:e2e:ci`) sets the gates and then fails the
-  run if a named suite was skipped or collected no tests.
+  run if a named suite was skipped or collected no tests. It also refuses a stale `out/`. Run
+  the build and guard as separate commands (PowerShell 5.1 has no `&&`); a before-and-after E2E
+  proof needs a build on both sides.
+- Isolate the app and harness homes (`isolatedEnv` in suites). Never drive the owner's running
+  dev or installed app or run `npm install`/`npm ci` while one is running: it locks binaries.
+  For a manual renderer check, Playwright `connectOverCDP` can attach to the isolated build
+  launched with `--remote-debugging-port`; native dialogs need proof on the native surface.
 - Shared launch/seed/dialog steps live in `tests/e2e-ui.ts`. Reach for them instead of copying the
   dance into a new suite — duplication is what let one sidebar change break four suites at once.
 - Enter the UI through roles, labels or `data-testid`. The sidebar's own "new folder" button opens a
