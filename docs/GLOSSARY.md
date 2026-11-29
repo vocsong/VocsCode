@@ -16,6 +16,43 @@ or code identifiers when citing them.
 
 See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness and worktree rules.
 
+## Conversation and execution
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Turn** | One unit of harness execution in a session, including the replies and tool activity it produces. | A single message, the whole session, or a queued follow-up that hasn't started. |
+| **Transcript** | The recorded conversation and activity Vocs Code shows for a session. | The model's current context, which need not contain everything in the transcript. |
+| **Text handoff** | Bounded conversation text supplied to a fresh harness conversation when continuing a fork or an import. | The full displayed transcript or a provider-native resume. Seeing earlier messages doesn't prove the provider resumed them. |
+| **Context window** | The token capacity available to the model for the current conversation. | **Context usage** is how much is currently occupied; cumulative token usage and spend measure work over time. |
+| **Compaction** | Reducing what the harness carries in model context, typically by summarizing earlier material. | Clearing the displayed transcript or rewinding the conversation. |
+| **Session fork** | A new Vocs Code session that carries conversation history from a source session. | Resuming the same provider conversation, importing history from outside Vocs Code, or just creating a Git branch. A fork doesn't inherit the source session's spend. |
+| **Steer** | Send a directive intended to redirect active work; how it takes effect depends on the harness. | **Queue**, which schedules a follow-up without interrupting the active turn. |
+| **Ongoing harness activity** | Background work reported by the harness, such as a subagent still running after the parent turn ends. | The parent turn's status or OS processes observed by the desktop. An idle turn doesn't prove all work stopped. |
+
+See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](../README.md).
+
+## Delegated work
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Assignment** | A durable Vocs Code record of work to do. It can outlive the session that ran it. | An external issue, Azure DevOps's **Work Item**, or the mission that runs the Assignment. |
+| **Mission** | A run in **Mission mode**: a **Lead** session coordinates and **Builder** sessions implement. | **Mission Control**, the screen for inspecting and managing Assignments; a mission isn't the Assignment itself. |
+| **Subagent** | A delegated agent run associated with a parent session. | A Mission **Builder**, which is a Vocs Code session with an explicit mission role. |
+| **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |
+
+See [Assignments and Mission Control](ASSIGNMENTS.md) and [Mission mode](MISSION-MODE.md).
+
+## Remote access and project knowledge
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Pairing** | The desktop's authorization of a specific browser device for remote access. | **Sign-in** establishes account identity; **desktop enrollment** registers the computer to that account. Neither authorizes that browser to act on it. |
+| **Offline transcript mirror** | An opt-in encrypted copy of transcript snapshots that can be read while the desktop is unreachable. | A live connection, even in **view-only mode**. A mirror isn't proof the desktop is reachable. |
+| **Session history** | Searchable records of what happened in past project sessions. | The **project wiki**, which records project claims, decisions and invariants with provenance and review status. A history hit or recalled passive memory note isn't current guidance. |
+| **Knowledge draft** | A proposed lesson awaiting review. | A current wiki page. Accepting a draft makes it current; publishing to `docs/wiki/` is separate. |
+
+See [Remote access](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
+
 ## Playbook terms
 
 | Preferred term | Meaning | Distinguish from |
