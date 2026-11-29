@@ -95,6 +95,17 @@ describe('CI tier boundaries', () => {
     expect(gate).toContain('name: Full offline suite');
   });
 
+  it('adds the diff\'s affected tests to the develop PR gate, with history to find the merge base', () => {
+    const gate = job('gate');
+    expect(gate).toMatch(/uses: actions\/checkout@\S+ # v[\d.]+\n {8}with:\n(?: {10}#.*\n)* {10}fetch-depth: 0\n/);
+    const script = readFileSync(path.join(root, 'scripts/test-pr.mjs'), 'utf8');
+    expect(script).toContain("'--changed', base");
+    expect(script).toContain("process.env.VOCS_CODE_TEST_BASE || 'origin/develop'");
+    expect(script).toMatch(/const DEFAULT_AFFECTED_CAP = \d+;/);
+    expect(script).toContain('fullRunReason(changed)');
+    expect(script).toContain("'--allow-skips'");
+  });
+
   it('keeps the full offline and no-provider E2E suites in their release-tier jobs', () => {
     expect(job('gate')).toContain('npm test --');
     expect(job('e2e')).toContain('npm run test:e2e:ci');

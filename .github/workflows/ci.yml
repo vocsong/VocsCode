@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # test:pr diffs the PR against its merge base with origin/develop to find affected tests.
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -36,7 +39,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: npm run typecheck
       - run: node --test scripts/graphify-runtime.test.mjs
-      # Develop PRs use a reviewed small set; every other run takes the broad offline suite.
+      # Develop PRs run the reviewed allowlist plus the diff's affected offline tests (capped, with a
+      # full-suite fallback); every other run takes the broad offline suite.
       - name: Focused develop regression suite
         if: github.event_name == 'pull_request' && github.base_ref == 'develop'
         run: npm run test:pr

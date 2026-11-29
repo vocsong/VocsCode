@@ -11,7 +11,7 @@ npm run dev                    # electron-vite dev server with HMR
 npm run typecheck              # desktop, web, relay, and tests, all strict
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
-npm run test:pr                # reproduce the hosted develop test allowlist (not another local requirement)
+npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
 npm test                       # full offline suite — release gate
 npm run build                  # desktop out/ and web relay/public/app/
 npm run dist:win               # NSIS installer + dist/win-unpacked/
@@ -30,7 +30,7 @@ and carries the full weight.
 
 | Tier | When | Local, before the commit | CI |
 | --- | --- | --- | --- |
-| Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr`, `test:relay-do`, build (Ubuntu) |
+| Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr` (allowlist + the diff's affected offline tests), `test:relay-do`, build (Ubuntu) |
 | Release | PRs into `master`, pushes to `master`, manual dispatch; also every push to `develop`, where nothing waits on it | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
 | Live | by hand, as the sections below require | provider-credit and logged-in-runtime suites | never |
 
@@ -38,7 +38,8 @@ and carries the full weight.
 
 1. **Contained change:** Run the new/edited offline tests and the named tests for the affected area
    together (`npx vitest run tests/<file>.test.ts [other exact files]`). Don't run the import graph
-   or repeat the CI allowlist for the same coverage. Keep the [high-risk test shapes](#coverage-rules-for-high-risk-paths).
+   or repeat the CI allowlist for the same coverage: the hosted `test:pr` adds the PR's affected
+   offline tests to the allowlist, so a test you missed still runs before merge. Keep the [high-risk test shapes](#coverage-rules-for-high-risk-paths).
    For prose-only edits, review the diff and run any tests that read those docs instead of rebuilding.
    Markdown shipped as an app resource or used as a fixture isn't prose-only.
 2. **Shared contract, uncertain scope, or toolchain change:** Run `npm run test:changed`. Use
@@ -211,11 +212,17 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Composer dictation and Settings → Voice (`src/main/dictation/**`, `src/shared/dictation.ts`, `renderer/src/dictation.ts`, `DictationControl.tsx`, `VoiceSettings.tsx`) | `tests/dictation-cloud.test.ts`, `tests/dictation-local.test.ts`, `tests/dictation-service.test.ts`, `tests/composer-dictation.test.tsx` + `e2e.dictation`; a change to downloads, the pinned whisper.cpp release or the server launch also runs `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts` (real download and transcription; add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build) |
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
-`.github/workflows/ci.yml` keeps develop PRs to typecheck, a reviewed fast Vitest allowlist
-(`npm run test:pr`), the relay Durable Object suite, and a production build. The allowlist is recorded
-in `scripts/pr-test-files.json` and runs with two isolated Vitest workers. Missing, uncollected, or
-skipped tests still fail the check. This worker override does not apply to the full offline or
-Electron runs. Full offline Vitest, no-provider Electron E2E, Windows ownership/recovery and
+`.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable
+Object suite, and a production build. `test:pr` runs a reviewed fast Vitest allowlist
+(`scripts/pr-test-files.json`) with two isolated Vitest workers; missing, uncollected, or skipped
+allowlist tests fail the check. It then runs, serially, every other offline test file the PR reaches
+through the import graph (`vitest --changed` against the merge base with `origin/develop`, the same
+selection as `test:changed`; the gate checks out full history for it). E2E, `*.integration` and live
+files are left out. Those affected files must be collected and fail nothing, but may skip cases: a
+Windows-gated test skips on Ubuntu. A toolchain change (as for `test:changed`), more than 120
+affected files outside the allowlist (`VOCS_CODE_PR_AFFECTED_CAP`), or an unresolvable base runs the
+full offline suite instead, still holding the allowlist to no skips. The two-worker override does
+not apply to the affected, full offline or Electron runs. Full offline Vitest, no-provider Electron E2E, Windows ownership/recovery and
 packaged-app smoke run on pull requests to `master`, pushes to `master`, and manual runs.
 This release gate preserves broad coverage while keeping routine develop PRs
 shorter. The same release tier also runs on every push to `develop` (after each merge), as a

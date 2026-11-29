@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Reports the release tier's result on develop pushes in one tracking issue. CI runs the full
  * offline suite and the Windows jobs on every push to develop, but nothing blocks on them, so a
