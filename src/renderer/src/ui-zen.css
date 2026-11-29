@@ -236,6 +236,48 @@
   flex-direction: column;
   gap: 0;
 }
+/* Mission Control is the rail's first mark under the brand: its flag, and how many Assignments need
+   you on the flag itself, so the count shows on the closed rail too. */
+:root[data-ui='zen'] .sidebar-missions {
+  order: 1;
+  padding: 0;
+}
+:root[data-ui='zen'] .sidebar-missions .sidebar-link {
+  position: relative;
+  justify-content: flex-start;
+  gap: 0;
+  width: var(--sidebar);
+  padding: 8px 12px 8px 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 450;
+}
+:root[data-ui='zen'] .sidebar-missions .sidebar-link > .icon {
+  width: var(--zen-rail);
+  height: 16px;
+  color: inherit;
+}
+:root[data-ui='zen'] .sidebar-missions .sidebar-link:hover,
+:root[data-ui='zen'] .sidebar-missions .sidebar-link.active {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+:root[data-ui='zen'] .sidebar-missions-count {
+  position: absolute;
+  top: 2px;
+  left: calc(var(--zen-rail) / 2 + 2px);
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--amber);
+  color: var(--bg);
+  font-size: 10px;
+  line-height: 15px;
+}
 /* Projects | Recent, Archived and New session sit right under the brand, above the list they shape.
    Closed, the rail shows what the list holds (archive, list or folder icon); open, the choices sit
    beside it. */

@@ -3,8 +3,8 @@
 Status: **Phase 1 in progress.** Built: the Assignment store and its audit log (every mission has a
 Classic Assignment), app-run repository checks that gate finishing, and the Issue→PR preset's engine
 (independent Reviewer, checks on the reviewed commit, draft PR, CI watch, ready for review, merge
-SHA). Not yet: Mission Control (the screen, and with it a way to start an Issue→PR Assignment from the
-app), Vox Bot intake, and the live exit-gate run.
+SHA), and Mission Control (the screen and its New assignment form). Not yet: Vox Bot intake and the live
+exit-gate run.
 
 This is the project's adaptation of the *Vox Bot + Mission Control* spec (28 November 2026): Vox Bot
 turns intent into durable work, Mission carries it out, Mission Control makes it inspectable, and
@@ -54,7 +54,7 @@ polling or webhooks); audit metadata is kept 180 days.
 | 2 | Check policy file, app-run checks on the candidate commit, verification records, finishing gated on required checks | **Built**; held for review (new execution path, scrubbed environment) |
 | 3a | Issue→PR preset: `assignments:create`, the Reviewer, review rounds, checks on the reviewed commit, draft PR, investigation variant | **Built**; held for review (new Mission role and its permissions) |
 | 3b | CI reading on the PR head, marking the draft ready, the merge SHA | **Built**; held for review |
-| 4 | Mission Control: queue, inspector, decision panel, setup | Held for before/after screenshots |
+| 4 | Mission Control: sidebar entry with the needs-you count (a rail mark in Zen), the queue, the inspector (pipeline, next step, review, checks, PR, timeline), the New assignment form | **Built**; held for the owner's look at the screenshots |
 | 5 | Vox Bot rename and intake (submit, list, status), issue picker | Held for review (assistant allowlist) |
 | 6 | Exit gate: issue → checks → draft PR → owner merge on a throwaway repo, restart without duplicates | Live run, by agreement |
 
