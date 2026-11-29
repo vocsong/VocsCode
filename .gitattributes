@@ -1,0 +1,31 @@
+# Text is stored and checked out with LF on every platform, whatever core.autocrlf says.
+* text=auto eol=lf
+
+# Binary: never normalised or diffed as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.bmp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.eot binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.7z binary
+*.tar binary
+*.exe binary
+*.dll binary
+*.node binary
+*.wasm binary
+*.pdf binary
+*.mp3 binary
+*.mp4 binary
+*.wav binary
+*.webm binary

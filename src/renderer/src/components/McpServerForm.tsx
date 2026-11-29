@@ -214,7 +214,7 @@ function SecretFields({ def }: { def: McpServerDef }) {
       alive = false;
     };
     // The set of names is what matters, not the array identity.
-  }, [vars.join(' ')]);
+  }, [vars.join('\0')]);
 
   if (!vars.length) return null;
   const save = async (name: string) => {
