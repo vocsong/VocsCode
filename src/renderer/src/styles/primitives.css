@@ -422,6 +422,7 @@
   z-index: 100;
 }
 .modal {
+  position: relative;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 14px;

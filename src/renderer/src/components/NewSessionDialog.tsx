@@ -5,14 +5,18 @@ import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPre
 import { HARNESSES, PERMISSION_MODE_LABELS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
 import { harnessNeedsSetup, harnessStatus } from '../../../shared/harness-setup';
 import { FAST_MODE_COST_WARNING, fastModeSupport } from '../../../shared/fast-mode';
+import { insertTranscript } from '../../../shared/dictation';
+import { modelName as formatModelName } from '../../../shared/model-names';
 import { rememberedModel, resolveNewSessionDefaults, withFolderSessionDefaults } from '../../../shared/session-defaults';
 import { missionSupport } from '../../../shared/mission-mode';
-import { canInvoke, invoke } from '../api';
+import { canInvoke, invoke, modKey } from '../api';
 import { MISSION_BRANCH_PREFIX, missionDefaultsOf } from '../mission';
-import { FileAttachmentChips, readAttachments } from '../attachments';
+import { extractDroppedFiles, isFileDrag, readAttachments } from '../attachments';
 import { rememberEffort, rememberWithoutEffort } from '../sessionActions';
 import { useStore } from '../store';
-import { Badge, Button, Field, Icon, Kbd, Modal, Spinner, Toggle } from './ui';
+import { Badge, Button, Field, Icon, Kbd, MenuItem, Modal, Spinner, Toggle } from './ui';
+import { ComposerAttachments } from './composer/ComposerAttachments';
+import { DictationControl, type DictationHandle } from './DictationControl';
 import { ModelPicker } from './ModelPicker';
 import { FolderPicker } from './FolderPicker';
 import { folderChoices } from '../folderChoices';
@@ -83,11 +87,37 @@ export function NewSessionDialog() {
   const [creating, setCreating] = useState(false);
   // Mission mode: the new session starts as a Lead. It plans in Plan mode on its own worktree branch.
   const [missionWanted, setMissionWanted] = useState(false);
+  const [fileOver, setFileOver] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dictationRef = useRef<DictationHandle>(null);
   const promptId = useId();
   const permissionsId = useId();
   const permissionsHintId = useId();
   const fastModeLabelId = useId();
+  const canDictate = canInvoke('dictation:transcribe');
+
+  // Auto-grow the prompt textarea like Composer, capped so long prompts scroll inside the card.
+  useEffect(() => {
+    const el = promptRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 220) + 'px';
+  }, [prompt]);
+
+  useEffect(() => {
+    const el = promptRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let width = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 220) + 'px';
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Switching folders re-applies that folder's remembered choices; the drafted prompt, goal, title
   // and branch name stay, since they describe the work rather than the folder.
@@ -327,7 +357,48 @@ export function NewSessionDialog() {
     }
   };
 
+  const visionWarning =
+    model && selectedModel?.supportsImages === false
+      ? {
+          model: formatModelName(model.provider, model.model),
+          detail: descriptor.capabilities.dropsUnsupportedImages
+            ? `${descriptor.name} strips the attachment before it reaches the model, so an override here alone will not help — its own model catalog has to list image input too.`
+            : 'The provider may reject the request or silently ignore the image.'
+        }
+      : null;
+
+  const markVisionCapable = async () => {
+    if (!model) return;
+    try {
+      await invoke('models:setOverride', { provider: model.provider, model: model.model, supportsImages: true });
+      setModels((list) => list.map((m) => (m.id === model.model && m.provider === model.provider ? { ...m, supportsImages: true } : m)));
+      toast(`${formatModelName(model.provider, model.model)} is now treated as vision-capable. Undo it under Settings → Providers.`, 'success');
+    } catch (e) {
+      toast(`Could not save the override: ${(e as Error).message}`, 'error');
+    }
+  };
+
+  /** A transcript lands at the caret (replacing a selection), and never submits the dialog on its own. */
+  const insertDictation = (said: string) => {
+    const el = promptRef.current;
+    if (!el) return;
+    const current = el.value;
+    const { text: next, caret } = insertTranscript(current, el.selectionStart ?? current.length, el.selectionEnd ?? current.length, said);
+    setPrompt(next);
+    requestAnimationFrame(() => {
+      const box = promptRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(caret, caret);
+    });
+  };
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (canDictate && (e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Space') {
+      e.preventDefault();
+      dictationRef.current?.toggle();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !creating && ready) {
       e.preventDefault();
       void create();
@@ -347,6 +418,34 @@ export function NewSessionDialog() {
     void addFiles(pasted);
   };
 
+  const onFileDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isFileDrag(e.dataTransfer) || creating) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    setFileOver(true);
+  };
+
+  const onFileDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && e.currentTarget.contains(next)) return;
+    setFileOver(false);
+  };
+
+  const onFileDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setFileOver(false);
+    if (creating) return;
+    const dropped = extractDroppedFiles(e.dataTransfer, (name) =>
+      toast(`${name} is a folder — attach the files inside it instead.`, 'error')
+    );
+    if (!dropped.length) return;
+    void addFiles(dropped);
+    promptRef.current?.focus();
+  };
+
   const titleEl = (
     <span className="ns-header">
       <span className="row gap8">
@@ -363,6 +462,18 @@ export function NewSessionDialog() {
       title={titleEl}
       onClose={close}
       width={860}
+      dialogProps={{
+        onDragOver: onFileDragOver,
+        onDragLeave: onFileDragLeave,
+        onDrop: onFileDrop
+      }}
+      overlay={
+        fileOver ? (
+          <div className="pane-drop pane-drop-files ns-drop-overlay" data-testid="file-drop-overlay" aria-hidden>
+            <span>Drop to attach</span>
+          </div>
+        ) : null
+      }
       footer={
         <>
           <span className="muted small ns-summary">
@@ -505,27 +616,72 @@ export function NewSessionDialog() {
                 </span>
               )}
             </div>
-            {images.length > 0 && (
-              <div className="attachments ns-attachments">
-                {images.map((im, i) => (
-                  <div key={i} className="attachment">
-                    <img src={`data:${im.mimeType};base64,${im.data}`} alt={im.name ?? 'image'} />
-                    <button type="button" onClick={() => setImages(images.filter((_, j) => j !== i))} aria-label="Remove">
-                      <Icon name="x" size={12} />
-                    </button>
-                  </div>
-                ))}
+            {(images.length > 0 || files.length > 0) && (
+              <div className="ns-attachments">
+                <ComposerAttachments
+                  images={images}
+                  files={files}
+                  visionWarning={visionWarning}
+                  onMarkVisionCapable={() => void markVisionCapable()}
+                  onRemoveImage={(i) => setImages((current) => current.filter((_, j) => j !== i))}
+                  onRemoveFile={(i) => setFiles((current) => current.filter((_, j) => j !== i))}
+                />
               </div>
             )}
-            <FileAttachmentChips files={files} onRemove={(i) => setFiles((current) => current.filter((_, j) => j !== i))} />
-            <div className="ns-prompt-box">
-              <textarea id={promptId} ref={promptRef} autoFocus rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} placeholder={mission ? 'What should the mission deliver? The Lead plans it and Builders implement it.' : 'What should the agent do?'} />
-              <label className="icon-btn ns-attach" title="Attach files">
-                <Icon name="file" size={14} />
-                <input type="file" multiple hidden onChange={(e) => { if (e.target.files) void addFiles([...e.target.files]); e.target.value = ''; }} />
-              </label>
+            <div className={`ns-prompt-box ns-composer-box${mission ? ' is-mission' : ''}${fileOver ? ' is-drag-over' : ''}`}>
+              <textarea
+                id={promptId}
+                ref={promptRef}
+                autoFocus
+                rows={2}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={onKeyDown}
+                onPaste={onPaste}
+                placeholder={mission ? 'What should the mission deliver? The Lead plans it and Builders implement it.' : 'What should the agent do?'}
+                spellCheck
+              />
+              <div className="ns-prompt-actions">
+                <button
+                  type="button"
+                  className="icon-btn ns-prompt-attach"
+                  title="Attach files or images (or drag & drop)"
+                  aria-label="Attach files"
+                  disabled={creating}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Icon name="plus" size={16} />
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    if (e.target.files) void addFiles([...e.target.files]);
+                    e.target.value = '';
+                  }}
+                />
+                <span className="ns-prompt-hint muted small">
+                  {canDictate ? `Drop, paste, or attach files · ${modKey}+Shift+Space to dictate` : 'Drop, paste, or attach files and images'}
+                </span>
+                <span className="spacer" />
+                {canDictate && (
+                  <DictationControl
+                    ref={dictationRef}
+                    onText={insertDictation}
+                    optionsLabel="Prompt options"
+                    onOpenVoiceSettings={close}
+                    disabled={creating}
+                    menuItems={(closeMenu) => (
+                      <MenuItem onClick={() => { closeMenu(); fileInputRef.current?.click(); }}>
+                        Attach files
+                      </MenuItem>
+                    )}
+                  />
+                )}
+              </div>
             </div>
-            <span className="field-hint">Paste or attach files and images — they are sent with the first message.</span>
           </div>
           {harness !== 'antigravity' && !mission && <Field
             label={<span className="row gap6"><Icon name="target" size={13} /> Goal (optional)</span>}

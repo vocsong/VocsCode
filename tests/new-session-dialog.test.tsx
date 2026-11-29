@@ -1,10 +1,22 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppSettings, SessionMeta } from '../src/shared/types';
+import { DEFAULT_DICTATION } from '../src/shared/dictation';
 import { claudeSdkCatalog, mergeClaudeCatalog } from '../src/main/models/claude-catalog';
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+const { invoke, recording, startRecording } = vi.hoisted(() => {
+  const recording = {
+    stop: vi.fn(async (): Promise<Uint8Array | null> => new Uint8Array([82, 73, 70, 70, 1, 2, 3])),
+    cancel: vi.fn(),
+    level: () => 0.4,
+  };
+  return {
+    invoke: vi.fn(),
+    recording,
+    startRecording: vi.fn(async () => recording),
+  };
+});
 vi.mock('../src/renderer/src/api', () => ({
   invoke,
   on: vi.fn(),
@@ -12,6 +24,10 @@ vi.mock('../src/renderer/src/api', () => ({
   modKey: 'Ctrl',
   canInvoke: () => true,
   isWeb: false,
+}));
+vi.mock('../src/renderer/src/dictation', async (original) => ({
+  ...(await original<typeof import('../src/renderer/src/dictation')>()),
+  startRecording,
 }));
 
 import { NewSessionDialog } from '../src/renderer/src/components/NewSessionDialog';
@@ -42,10 +58,16 @@ beforeEach(() => {
     },
   );
   invoke.mockReset();
+  startRecording.mockReset();
+  startRecording.mockImplementation(async () => recording);
+  recording.stop.mockClear();
+  recording.cancel.mockClear();
   invoke.mockImplementation(async (channel: string) => {
     if (channel === 'harness:models') return { models: [] };
     if (channel === 'sessions:create') return createdSession;
     if (channel === 'git:folderIsRepo') return { isRepo: true };
+    if (channel === 'dictation:transcribe') return { text: 'voice prompt', engine: 'cloud', ms: 12 };
+    if (channel === 'dictation:status') return { supported: true, models: [], server: 'stopped', build: { id: 'win-x64-cpu', label: 'CPU', bytes: 1, installed: false } };
     return {};
   });
   useStore.setState({
@@ -53,6 +75,8 @@ beforeEach(() => {
     sessions: [],
     activeId: null,
     availability: {},
+    view: 'chat',
+    toasts: [],
     newSessionRoot: 'G:/project',
     openNewSession: vi.fn(),
     setActive: vi.fn().mockResolvedValue(undefined),
@@ -363,5 +387,128 @@ describe('NewSessionDialog', () => {
       fireEvent.click(setup);
       expect(openOnboarding).toHaveBeenCalledWith(harness);
     }
+  });
+
+  const fileDrag = (files: File[], folders: string[] = []) => ({
+    dataTransfer: {
+      types: ['Files'],
+      files,
+      items: files.map((f) => ({ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: folders.includes(f.name) }) })),
+      dropEffect: 'none',
+    },
+  });
+
+  it('dictates into the first prompt at the caret via mic button and Ctrl+Shift+Space without starting the session', async () => {
+    render(<NewSessionDialog />);
+    const prompt = screen.getByRole('textbox', { name: 'First prompt (optional)' }) as HTMLTextAreaElement;
+    const mic = screen.getByTestId('dictation-mic');
+
+    fireEvent.change(prompt, { target: { value: 'Fix the' } });
+    prompt.setSelectionRange(7, 7);
+
+    fireEvent.click(mic);
+    await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+    expect(screen.getByTestId('dictation-clock').textContent).toBe('0:00');
+
+    fireEvent.click(mic);
+    await waitFor(() => expect(prompt.value).toBe('Fix the voice prompt'));
+    expect(invoke).toHaveBeenCalledWith('dictation:transcribe', { audio: btoa('RIFF\x01\x02\x03') });
+    expect(invoke).not.toHaveBeenCalledWith('sessions:create', expect.anything());
+
+    fireEvent.keyDown(prompt, { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(mic.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.keyDown(prompt, { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(prompt.value).toBe('Fix the voice prompt voice prompt'));
+    expect(startRecording).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes the dialog when switching to local dictation opens Settings -> Voice for a missing model', async () => {
+    const openNewSession = vi.fn();
+    useStore.setState({
+      settings: { ...settings, dictation: { ...DEFAULT_DICTATION, engine: 'cloud' } },
+      openNewSession,
+    } as never);
+    render(<NewSessionDialog />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prompt options' }));
+    const engine = screen.getByTestId('dictation-engine');
+    expect(engine.textContent).toBe('Voice: Cloud');
+
+    await act(async () => {
+      fireEvent.click(engine);
+    });
+    expect(invoke).toHaveBeenCalledWith('settings:update', { dictation: { ...DEFAULT_DICTATION, engine: 'local' } });
+    await waitFor(() => expect(useStore.getState().view).toBe('settings'));
+    expect(openNewSession).toHaveBeenCalledWith(false);
+  });
+
+  it('attaches files and images dropped anywhere on the dialog and sends them on start', async () => {
+    render(<NewSessionDialog />);
+    const dialog = screen.getByRole('dialog');
+    const prompt = screen.getByRole('textbox', { name: 'First prompt (optional)' }) as HTMLTextAreaElement;
+    const start = screen.getByTitle('Start from the prompt area with Enter') as HTMLButtonElement;
+    await waitFor(() => expect(start.disabled).toBe(false));
+
+    const notes = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+    const shot = new File(['pngdata'], 'shot.png', { type: 'image/png' });
+    const over = fileDrag([notes, shot]);
+    fireEvent.dragOver(dialog, over);
+    expect(over.dataTransfer.dropEffect).toBe('copy');
+    expect(screen.getByTestId('file-drop-overlay')).toBeTruthy();
+    expect(dialog.querySelector('.ns-prompt-box')?.classList.contains('is-drag-over')).toBe(true);
+
+    fireEvent.drop(dialog, fileDrag([notes, shot]));
+    await screen.findByText('notes.txt');
+    await waitFor(() => expect(dialog.querySelector('.attachment img')).toBeTruthy());
+    expect(screen.queryByTestId('file-drop-overlay')).toBeNull();
+    expect(document.activeElement).toBe(prompt);
+
+    fireEvent.change(prompt, { target: { value: 'Inspect these' } });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        'sessions:create',
+        expect.objectContaining({
+          initialPrompt: 'Inspect these',
+          initialImages: [{ name: 'shot.png', mimeType: 'image/png', data: btoa('pngdata') }],
+          initialFiles: [{ name: 'notes.txt', mimeType: 'text/plain', data: btoa('hello') }],
+        }),
+      ),
+    );
+  });
+
+  it('refuses a dropped folder with an error toast while attaching sibling files', async () => {
+    const toast = vi.fn();
+    useStore.setState({ toast } as never);
+    render(<NewSessionDialog />);
+    const dialog = screen.getByRole('dialog');
+
+    fireEvent.drop(
+      dialog,
+      fileDrag([new File([], 'src'), new File(['ok'], 'ok.txt', { type: 'text/plain' })], ['src']),
+    );
+    await screen.findByText('ok.txt');
+    expect(dialog.querySelectorAll('.file-attachment')).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('src is a folder'), 'error');
+  });
+
+  it('shows the Composer vision warning for a text-only model and lets the user override it', async () => {
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'harness:models') return { models: [{ id: 'text-only-1', provider: 'deepseek', displayName: 'DeepSeek Text', supportsImages: false }] };
+      if (channel === 'git:folderIsRepo') return { isRepo: true };
+      return {};
+    });
+    render(<NewSessionDialog />);
+    await screen.findByRole('button', { name: /DeepSeek Text/ });
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent.drop(dialog, fileDrag([new File(['png'], 'screen.png', { type: 'image/png' })]));
+    await screen.findByText(/is listed as text-only/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'It does accept images' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('models:setOverride', { provider: 'deepseek', model: 'text-only-1', supportsImages: true }),
+    );
+    await waitFor(() => expect(screen.queryByText(/is listed as text-only/)).toBeNull());
   });
 });

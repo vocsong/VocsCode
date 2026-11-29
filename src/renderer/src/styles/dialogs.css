@@ -172,6 +172,14 @@
   max-width: none;
   margin: 0 0 6px;
 }
+.ns-attachments .attachments,
+.ns-attachments .composer-warn {
+  max-width: none;
+  margin: 0 0 6px;
+}
+.ns-attachments > :last-child {
+  margin-bottom: 0;
+}
 .ns-prompt-heading {
   display: flex;
   align-items: center;
@@ -193,6 +201,84 @@
   bottom: 6px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
+}
+/* Unified Composer-like card for New Session's first prompt. */
+.ns-composer-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.12s, box-shadow 0.12s, background-color 0.12s;
+}
+.ns-composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm);
+}
+.ns-composer-box.is-mission {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+}
+.ns-composer-box.is-drag-over {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--bg-elev));
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ns-composer-box textarea {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 12px 14px 4px;
+  resize: none;
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 54px;
+  max-height: 220px;
+}
+.ns-composer-box textarea:focus {
+  border: none;
+  box-shadow: none;
+  outline: none;
+}
+.ns-prompt-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 7px 6px;
+}
+.ns-prompt-actions > .icon-btn {
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  padding: 6px;
+}
+.ns-prompt-actions > .icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.ns-prompt-actions .dropdown {
+  position: static;
+}
+.ns-prompt-actions .dropdown-menu {
+  top: auto;
+  bottom: calc(100% + 6px);
+  max-width: 100%;
+  white-space: normal;
+}
+.ns-prompt-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-faint);
+  font-size: 11.5px;
+  user-select: none;
+}
+.ns-drop-overlay {
+  inset: 6px;
+  border-radius: 10px;
 }
 .ns-root {
   font-size: 12px;

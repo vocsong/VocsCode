@@ -8,6 +8,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { sessionTitleText } from '../../../shared/session-title';
+import { extractDroppedFiles, isFileDrag } from '../attachments';
 import { MIN_PANE_PX, SESSION_DRAG_TYPE, dropZoneAt, visiblePaneSessions, type DropZone, type PaneLayout, type SessionPane } from '../panes';
 import { sortSessionRows } from '../sessionOrder';
 import { toastError, useStore } from '../store';
@@ -93,26 +94,22 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
   };
 
   // Files dragged in from the OS attach to this pane's composer, wherever on the pane they land.
-  const isFileDrag = (e: React.DragEvent) => e.dataTransfer.types.includes('Files');
   const onFileDragOver = (e: React.DragEvent<HTMLElement>) => {
-    if (!isFileDrag(e) || !attach.current) return;
+    if (!isFileDrag(e.dataTransfer) || !attach.current) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     setFileOver(true);
   };
   const onFileDrop = (e: React.DragEvent<HTMLElement>) => {
-    if (!isFileDrag(e)) return;
+    if (!isFileDrag(e.dataTransfer)) return;
     // Never let a dropped file navigate the window away, even where it cannot be attached.
     e.preventDefault();
     setFileOver(false);
     const target = attach.current;
     if (!target) return;
-    const items = [...(e.dataTransfer.items ?? [])];
-    const dropped = [...e.dataTransfer.files].filter((file, i) => {
-      if (!items[i]?.webkitGetAsEntry?.()?.isDirectory) return true;
-      useStore.getState().toast(`${file.name} is a folder — attach the files inside it, or mention it with @.`, 'error');
-      return false;
-    });
+    const dropped = extractDroppedFiles(e.dataTransfer, (name) =>
+      useStore.getState().toast(`${name} is a folder — attach the files inside it, or mention it with @.`, 'error')
+    );
     if (!dropped.length) return;
     focus();
     target(dropped);

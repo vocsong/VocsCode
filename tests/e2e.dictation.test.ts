@@ -17,7 +17,7 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
-import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -224,6 +224,49 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     const noteInput = card.getByRole('textbox', { name: 'Additional context (optional)' });
     await expect.poll(() => noteInput.inputValue(), { timeout: 30_000 }).toBe('hello from the fake microphone');
     expect(uploads).toHaveLength(4);
+
+    // New Session's first prompt shares the same dictation and file drag-and-drop flow.
+    await openNewSession(win);
+    const dialog = win.getByRole('dialog', { name: /^New session/i });
+    const firstPrompt = dialog.getByRole('textbox', { name: 'First prompt (optional)', exact: true });
+    await firstPrompt.fill('Review');
+
+    const dropped = await win.evaluateHandle(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['dialog drop'], 'dropped-in-dialog.txt', { type: 'text/plain' }));
+      return dt;
+    });
+    await dialog.dispatchEvent('dragover', { dataTransfer: dropped });
+    await dialog.getByTestId('file-drop-overlay').waitFor();
+    await dialog.dispatchEvent('drop', { dataTransfer: dropped });
+    await dialog.getByText('dropped-in-dialog.txt', { exact: true }).waitFor();
+    expect(await dialog.getByTestId('file-drop-overlay').count()).toBe(0);
+
+    const dialogMic = dialog.getByTestId('dictation-mic');
+    expect(await dialogMic.getAttribute('data-engine')).toBe('cloud');
+    expect(await dialogMic.getByTestId('dictation-mode-label').innerText()).toBe('Cloud');
+    await dialogMic.click();
+    await expect.poll(() => dialogMic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
+    await dialog.getByTestId('dictation-clock').waitFor();
+    await win.waitForTimeout(1500);
+    await dialogMic.click();
+
+    await expect.poll(() => firstPrompt.inputValue(), { timeout: 30_000 }).toBe('Review hello from the fake microphone');
+    expect(uploads).toHaveLength(5);
+    expect(await dialogMic.getAttribute('aria-pressed')).toBe('false');
+
+    const dialogOptions = dialog.getByRole('button', { name: 'Prompt options', exact: true });
+    await dialogOptions.click();
+    await expect.poll(() => dialog.getByTestId('dictation-engine').innerText()).toBe('Voice: Cloud');
+    await dialog.getByRole('menuitem', { name: 'Attach files', exact: true }).waitFor();
+    await win.keyboard.press('Escape');
+    expect(await dialogOptions.getAttribute('aria-expanded')).toBe('false');
+    // Escape closed the menu, not the dialog itself.
+    expect(await dialog.isVisible()).toBe(true);
+
+    await dialog.screenshot({ path: path.join(shots, 'new-session-unified-prompt.png') });
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 15_000 });
 
     // The menu saves the engine. No local model is downloaded here, so Settings → Voice opens
     // with the download offered instead of a mic that would fail on the next click.
