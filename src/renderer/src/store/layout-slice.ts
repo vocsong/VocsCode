@@ -32,8 +32,6 @@ type LayoutSliceKeys =
   | 'subagentReveal'
   | 'newSessionOpen'
   | 'newSessionRoot'
-  | 'quickSessionOpen'
-  | 'quickSessionPrefill'
   | 'paletteOpen'
   | 'searchOpen'
   | 'searchJump'
@@ -67,7 +65,6 @@ type LayoutSliceKeys =
   | 'consumeSubagentReveal'
   | 'openNewSession'
   | 'startNewSession'
-  | 'openQuickSession'
   | 'openPalette'
   | 'openSearch'
   | 'jumpToSearchMatch'
@@ -94,8 +91,6 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
     subagentReveal: null,
     newSessionOpen: false,
     newSessionRoot: null,
-    quickSessionOpen: false,
-    quickSessionPrefill: undefined,
     paletteOpen: false,
     searchOpen: false,
     searchJump: null,
@@ -288,10 +283,6 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
         root = r.path;
       }
       set({ newSessionOpen: true, newSessionRoot: root });
-    },
-
-    openQuickSession(quickSessionOpen, quickSessionPrefill) {
-      set(quickSessionOpen ? { quickSessionOpen, quickSessionPrefill } : { quickSessionOpen, quickSessionPrefill: undefined });
     },
 
     openPalette(paletteOpen) {

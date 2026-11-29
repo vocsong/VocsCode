@@ -860,6 +860,17 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.locator('.modal').getByRole('button', { name: 'Cancel' }).click();
     await win.waitForSelector('.modal', { state: 'detached', timeout: 10_000 });
 
+    // Replace only the OS chooser; the shortcut, IPC handler and New Session dialog are real.
+    await app!.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+    }, project);
+    await win.keyboard.press('ControlOrMeta+n');
+    await win.waitForSelector('.ns-root', { timeout: 10_000 });
+    expect((await win.locator('.ns-root').innerText()).replace(/\\/g, '/')).toBe(project.replace(/\\/g, '/'));
+    await win.screenshot({ path: path.join(shots, 'session-view-09-new-session-shortcut.png') });
+    await win.locator('.modal').getByRole('button', { name: 'Cancel' }).click();
+    await win.waitForSelector('.modal', { state: 'detached', timeout: 10_000 });
+
     // Vesta opens from, and minimizes back to, the title bar; nothing of it floats while minimized.
     const launcher = win.locator('.titlebar-vesta');
     await win.getByRole('button', { name: 'Open Vox Bot' }).click();

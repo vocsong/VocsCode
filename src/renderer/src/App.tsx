@@ -10,7 +10,6 @@ import { HousekeepDialog } from './components/HousekeepDialog';
 import { SkillPackNotice } from './components/SkillPackControls';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { OnboardingWizard } from './components/OnboardingWizard';
-import { QuickSessionPicker } from './components/QuickSessionPicker';
 import { RightPanel } from './components/RightPanel';
 import { SearchModal } from './components/SearchModal';
 import { SettingsView } from './components/SettingsView';
@@ -54,7 +53,6 @@ export function App() {
   const onboardingOpen = useStore((s) => s.onboardingOpen);
   const onboardingDismissed = useStore((s) => s.onboardingDismissed);
   const onboardingHarness = useStore((s) => s.onboardingHarness);
-  const quickSessionOpen = useStore((s) => s.quickSessionOpen);
   const paletteOpen = useStore((s) => s.paletteOpen);
   const searchOpen = useStore((s) => s.searchOpen);
   const session = useActiveSession();
@@ -99,9 +97,9 @@ export function App() {
         e.preventDefault();
         void st.startNewSession(st.sessions.find((x) => x.id === st.activeId)?.config.projectRoot);
       } else if (mod && e.key.toLowerCase() === 'n') {
-        // Ctrl+N: quick-pick a known folder, start with defaults.
+        // Ctrl+N uses the same folder-picker flow as Ctrl+Alt+N.
         e.preventDefault();
-        st.openQuickSession(true);
+        void st.startNewSession();
       } else if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         st.openPalette(!st.paletteOpen);
@@ -162,7 +160,7 @@ export function App() {
       } else if (handleCustomShortcut(e)) {
         // A custom shortcut bound in Settings → Shortcuts consumed the key; the fixed
         // shortcuts above keep priority.
-      } else if (e.key === 'Escape' && !st.newSessionOpen && !st.quickSessionOpen && !st.paletteOpen && !st.searchOpen) {
+      } else if (e.key === 'Escape' && !st.newSessionOpen && !st.paletteOpen && !st.searchOpen) {
         // Escape interrupts the agent only when nothing else would consume it: no open menu, dialog or
         // popover, and focus is on the page body or an empty composer.
         if (document.querySelector('.dropdown-menu, .modal, .popover, .activity-tray, .session-rename, .find-bar')) return;
@@ -237,7 +235,6 @@ export function App() {
       </div>
       {newSessionOpen && <NewSessionDialog />}
       {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />}
-      {quickSessionOpen && <QuickSessionPicker />}
       {paletteOpen && <CommandPalette />}
       {searchOpen && <SearchModal />}
       {housekeepOpen && <HousekeepDialog key={housekeepOpen.recentDaysOverride ?? 'configured'} {...housekeepOpen} onClose={() => setHousekeepOpen(null)} />}

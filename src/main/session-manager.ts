@@ -412,8 +412,8 @@ export class SessionManager {
       }
     } else if (cfg.useWorktree) {
       // A folder with no repository cannot host a worktree. The request loses its isolation rather
-      // than the session: the dialog disables the toggle, but a remembered default (quick session)
-      // or a spawned agent's `use_worktree` can still ask for it on a plain folder.
+      // than the session: the dialog disables the toggle, but a spawned agent's `use_worktree`
+      // can still ask for it on a plain folder.
       if (await gitRoot(cfg.projectRoot)) {
         // The request comes from the renderer or a spawned agent; a prefix git cannot take is refused
         // here rather than surfacing as a `git worktree add` failure.

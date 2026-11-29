@@ -151,7 +151,7 @@ describe('worktree isolation at session creation', () => {
     const projectRoot = await repoFolder();
     const manager = await makeManager();
 
-    // No name from the dialog (a quick session, a spawned agent): the prompt's intent, filler dropped.
+    // No explicit name, as with a spawned agent: use the prompt's intent and drop filler.
     const meta = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true }, initialPrompt: 'Can you please fix the login redirect when users sign in with Google' } as never);
 
     expect(meta.worktreeBranch).toBe('vocscode/fix-login-redirect-users-sign');

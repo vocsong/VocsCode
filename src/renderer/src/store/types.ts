@@ -10,11 +10,9 @@ import type { TerminalInfo } from '../../../shared/terminal';
 import type {
   AppSettings,
   DesktopFocus,
-  FileAttachment,
   GitPullRequestDetail,
   HarnessAvailability,
   HarnessId,
-  ImageAttachment,
   ModelInfo,
   SessionEventEnvelope,
   SessionMeta,
@@ -167,10 +165,6 @@ export interface State {
   dismissOnboarding(): void;
   /** Project folder the new session dialog is targeting; null until a folder is picked. */
   newSessionRoot: string | null;
-  /** Ctrl+N quick picker: choose a known folder, then start a session with defaults. */
-  quickSessionOpen: boolean;
-  /** First prompt the quick picker starts with, e.g. seeded from a GitHub issue. */
-  quickSessionPrefill?: string;
   paletteOpen: boolean;
   /** Ctrl+Shift+F deep search modal over titles and transcript contents. */
   searchOpen: boolean;
@@ -246,10 +240,6 @@ export interface State {
   openNewSession(open: boolean): void;
   /** Opens the new session dialog for a folder; without one, asks the user to pick a project folder first. */
   startNewSession(root?: string | null): Promise<void>;
-  /** Opens the quick picker; `prefill` seeds the first prompt (cleared again on close). */
-  openQuickSession(open: boolean, prefill?: string): void;
-  /** Starts a session for a known folder straight from settings defaults, skipping the dialog. */
-  createQuickSession(root: string, first?: { prompt?: string; images?: ImageAttachment[]; files?: FileAttachment[] }): Promise<boolean>;
   openPalette(open: boolean): void;
   openSearch(open: boolean): void;
   /** Closes the search modal, activates the session and scrolls to the matched item. */

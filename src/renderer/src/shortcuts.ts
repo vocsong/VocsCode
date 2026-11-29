@@ -42,9 +42,6 @@ export function runShortcutCommand(cmd: ShortcutCommand): void {
     case 'app.newSession':
       void st.startNewSession();
       break;
-    case 'app.newSessionQuick':
-      st.openQuickSession(true);
-      break;
     case 'app.palette':
       st.openPalette(!st.paletteOpen);
       break;
