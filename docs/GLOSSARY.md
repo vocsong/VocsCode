@@ -60,6 +60,8 @@ See [Remote access](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
 | **Spec** | A record of agreed behavior, scope, and how to test it. | The glossary names concepts; it doesn't settle feature scope. |
 | **Slice** | An independently reviewable increment of a spec, with its dependencies called out. | A checklist item that only names a technical layer or a file edit. |
 | **Feature map** | The [repo overlay's map](../.vocs/playbooks/feature-map.md) of areas to required verification layers and commands. | A feature inventory or a glossary. The map answers how to prove the change. |
+| **Repo overlay** | The repo-specific instructions in [`.vocs/playbooks/`](../.vocs/playbooks/) for applying bundled skills. | The always-on rules in `AGENTS.md` apply even when no skill loads. |
+| **Report tight** | The fixed [final task report and PR format](../AGENTS.md#report-tight), shared across tasks with or without skills. | Intermediate skill outputs feed the final report; they aren't additional final reports. |
 
 ## Maintenance
 

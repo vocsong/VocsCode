@@ -303,7 +303,7 @@ describe('develop-tier local test scope', () => {
     const script = readFileSync(path.join(root, 'scripts/test-changed.mjs'), 'utf8');
     expect(script).toContain("'--changed', base");
     expect(script).toContain('tests/smoke.remote-live.test.ts');
-    expect(readFileSync(path.join(root, 'AGENTS.md'), 'utf8')).toContain('`npm run test:changed`');
+    expect(readFileSync(path.join(root, 'docs', 'TESTING.md'), 'utf8')).toContain('`npm run test:changed`');
   });
 
   it('follows the import graph for source, test and docs edits', () => {

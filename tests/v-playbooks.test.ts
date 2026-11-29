@@ -131,6 +131,14 @@ describe('Vocs Code repo overlay', () => {
     expect(broken).toEqual([]);
   });
 
+  it('uses the repo’s fixed final report instead of defining another one', () => {
+    const agents = readFileSync(path.join(root, 'AGENTS.md'), 'utf8').replace(/\r\n/g, '\n');
+    const report = /^## Report tight\n([\s\S]*?)(?=^## )/m.exec(agents)?.[1] ?? '';
+    const fields = [...report.matchAll(/^- \*\*([^*]+)\*\* —/gm)].map((match) => match[1]);
+    expect(fields).toEqual(['Task', 'Done', 'Files', 'Verification', 'PR', 'Notes']);
+    expect(readFileSync(path.join(overlayDir, 'merge.md'), 'utf8')).toContain('../../AGENTS.md#report-tight');
+  });
+
   it('declares a merge policy and the develop base', () => {
     const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8');
     expect(merge).toMatch(/^## Policy: (auto|hold)$/m);

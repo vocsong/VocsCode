@@ -27,7 +27,8 @@ agreements stay there.
   prefix matters and how the ship PR is merged.
 - Never append `Co-Authored-By` or "Generated with …" trailers. Every commit is authored and
   committed under the committing person's own git identity (`git config user.name`/`user.email`),
-  never a fixed name or an identity override.
+  never a fixed name or an identity override. Preserve `.claude/settings.json`'s
+  `includeCoAuthoredBy: false` and `CLAUDE.md`'s import of `AGENTS.md` when changing harness setup.
 
 ## GitHub text
 
