@@ -7,6 +7,7 @@ import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { CommandPalette } from './components/CommandPalette';
 import { FilePreviewPane } from './components/FilePreviewPane';
 import { HousekeepDialog } from './components/HousekeepDialog';
+import { SkillPackNotice } from './components/SkillPackControls';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { QuickSessionPicker } from './components/QuickSessionPicker';
@@ -243,6 +244,7 @@ export function App() {
       <ConfirmHost />
       <ContextMenuHost />
       {settings.onboardingDone && <Vesta />}
+      {settings.onboardingDone && <SkillPackNotice />}
       <Toasts />
     </div>
   );

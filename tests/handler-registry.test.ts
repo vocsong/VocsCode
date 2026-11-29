@@ -168,6 +168,27 @@ describe('handler registry', () => {
     expect(sendSharedSkill).toHaveBeenCalledExactlyOnceWith(request.id, request.text, expect.any(Function));
   });
 
+  it('keeps playbook skill sync desktop-only and validates the switch before it reaches the service', async () => {
+    const status = { allowed: true, version: 1, harnesses: [], noticePending: false };
+    const pack = { status: vi.fn(async () => status), sync: vi.fn(async () => status), setEnabled: vi.fn(async () => status), dismissNotice: vi.fn(async () => status) };
+    const { registry } = stubDeps({ skillPack: pack as unknown as Deps['skillPack'] });
+    for (const action of ['status', 'setEnabled', 'dismissNotice']) {
+      const channel = `skillPack:${action}`;
+      expect(registry.channels()).toContain(channel);
+      expect(isRemoteChannel(channel)).toBe(false);
+      expect(agentChannels()).not.toContain(channel);
+      for (const actor of ['agent', 'user'] as const) await expect(registry.invoke(channel, { harness: 'claude', enabled: false }, actor)).rejects.toThrow(/desktop owner/);
+    }
+    for (const bad of [{ harness: 'native', enabled: false }, { harness: 'claude', enabled: 'no' }, { harness: 'claude', enabled: false, path: '/etc' }]) {
+      await expect(registry.invoke('skillPack:setEnabled', bad, 'desktop')).rejects.toThrow();
+    }
+    expect(pack.status).not.toHaveBeenCalled();
+    expect(pack.setEnabled).not.toHaveBeenCalled();
+    await expect(registry.invoke('skillPack:setEnabled', { harness: 'codex', enabled: false }, 'desktop')).resolves.toEqual(status);
+    expect(pack.setEnabled).toHaveBeenCalledExactlyOnceWith('codex', false);
+    await expect(registry.invoke('skillPack:status', undefined, 'desktop')).resolves.toEqual(status);
+  });
+
   it('restricts Housekeep and its excerpts to the desktop and refuses forged batches before session dispatch', async () => {
     const { registry, deps } = stubDeps();
     const list = vi.spyOn(deps.sessions, 'list');
