@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
-import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, RUNNER_WINDOW, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -403,9 +403,9 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
 
     // Opened at the bottom: the latest prompt has scrolled away, so it floats at the top.
     await expect.poll(pinnedText, { timeout: 10_000 }).toContain('Third prompt');
-    // The bar fades in; capture it settled, and opaque over the text scrolling beneath it.
-    await win.waitForTimeout(300);
-    expect(await pinned.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+    // The bar fades in; capture it settled, and opaque over the text scrolling beneath it. Polled:
+    // a fixed wait sometimes caught the last frame of the fade (0.9976).
+    await expect.poll(() => pinned.evaluate((el) => getComputedStyle(el).opacity), { timeout: 5_000 }).toBe('1');
     await win.screenshot({ path: path.join(shots, 'transcript-05-pinned-latest.png') });
 
     // Reading the middle of the second answer pins the second prompt instead.
@@ -444,7 +444,9 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     const project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project, { recursive: true });
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { theme: 'light', windowBounds: { width: 1280, height: 860 } }));
+    // The runner's window, beside the open side panel: the message column is narrower than the
+    // diagram, which is the case the fitting below has to handle.
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { theme: 'light', windowBounds: RUNNER_WINDOW }));
 
     const sid = 's_mermaid_e2e';
     const session: SessionMeta = {
@@ -521,10 +523,29 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       await svg.getByText(label).first().waitFor({ state: 'visible', timeout: 10_000 });
     }
     expect(await svg.locator('g.node').count()).toBe(6);
-    const size = await svg.boundingBox();
-    expect(size!.width).toBeGreaterThan(300);
-    expect(size!.height).toBeGreaterThan(200);
+    // A diagram wider than the column shrinks to fit it (no zoom yet): exactly as wide as the room
+    // inside the block, in Mermaid's own proportions. The room is measured, not assumed, so a
+    // different window or panel width cannot turn a correct fit into a failure.
+    const fit = await svg.evaluate((el) => {
+      const drawing = el as SVGSVGElement;
+      const view = el.parentElement!;
+      const style = getComputedStyle(view);
+      const box = drawing.getBoundingClientRect();
+      return {
+        width: box.width,
+        height: box.height,
+        natural: drawing.viewBox.baseVal.width,
+        ratio: drawing.viewBox.baseVal.height / drawing.viewBox.baseVal.width,
+        room: view.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      };
+    });
+    // The runner's window leaves 260px; a column squeezed far below that is a layout bug of its own.
+    expect(fit.room).toBeGreaterThan(200);
+    expect(fit.natural).toBeGreaterThan(fit.room);
+    expect(Math.abs(fit.width - fit.room)).toBeLessThanOrEqual(1);
+    expect(fit.height / fit.width).toBeCloseTo(fit.ratio, 2);
     // It fits the message column instead of spilling out of it.
+    const size = await svg.boundingBox();
     const column = await drawn.boundingBox();
     expect(size!.x).toBeGreaterThanOrEqual(column!.x);
     expect(size!.x + size!.width).toBeLessThanOrEqual(column!.x + column!.width);
