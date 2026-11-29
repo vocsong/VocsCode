@@ -129,7 +129,7 @@ export const SessionRow = memo(function SessionRow({
     ...openToSide(),
     { label: 'Rename', icon: 'edit', hint: 'Double-click', onSelect: startRename },
     { label: s.pinned ? 'Unpin' : 'Pin to top', icon: s.pinned ? 'pinOff' : 'pin', onSelect: () => void invoke('sessions:pin', { id: s.id, pinned: !s.pinned }) },
-    ...(foldable ? [{ label: folded ? 'Expand Builders' : 'Collapse Builders', icon: folded ? ('chevronRight' as const) : ('chevron' as const), onSelect: () => onToggleMission!(s.id) }] : []),
+    ...(foldable ? [{ label: folded ? 'Expand Builders' : 'Collapse Builders', icon: folded ? ('chevronRight' as const) : ('chevron' as const), onSelect: () => onToggleMission?.(s.id) }] : []),
     { separator: true },
     s.archived
       ? { label: 'Restore session', icon: 'restore', onSelect: () => void invoke('sessions:archive', { id: s.id, archived: false }) }
@@ -233,7 +233,7 @@ export const SessionRow = memo(function SessionRow({
                   title={folded ? 'Expand mission Builders' : 'Collapse mission Builders'}
                   aria-label={folded ? 'Expand mission Builders' : 'Collapse mission Builders'}
                   aria-expanded={!folded}
-                  onClick={(e) => { e.stopPropagation(); onToggleMission!(s.id); }}
+                  onClick={(e) => { e.stopPropagation(); onToggleMission?.(s.id); }}
                   onDoubleClick={(e) => e.stopPropagation()}
                 >
                   <Icon name={folded ? 'chevronRight' : 'chevron'} size={12} />
