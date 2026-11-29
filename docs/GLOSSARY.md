@@ -35,12 +35,8 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](.
 
 | Preferred term | Meaning | Distinguish from |
 | --- | --- | --- |
-| **Assignment** | A durable Vocs Code record of work to do. It can outlive the session that ran it. | An external issue, Azure DevOps's **Work Item**, or the mission that runs the Assignment. |
-| **Mission** | A run in **Mission mode**: a **Lead** session coordinates and **Builder** sessions implement. | **Mission Control**, the screen for inspecting and managing Assignments; a mission isn't the Assignment itself. |
-| **Subagent** | A delegated agent run associated with a parent session. | A Mission **Builder**, which is a Vocs Code session with an explicit mission role. |
+| **Subagent** | An agent run delegated by a parent session through its harness. | The parent session itself. A subagent can also do read-only work, such as review. |
 | **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |
-
-See [Assignments and Mission Control](ASSIGNMENTS.md) and [Mission mode](MISSION-MODE.md).
 
 ## Remote access and project knowledge
 
@@ -58,7 +54,9 @@ See [Remote access](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
 | Preferred term | Meaning | Distinguish from |
 | --- | --- | --- |
 | **Spec** | A record of agreed behavior, scope, and how to test it. | The glossary names concepts; it doesn't settle feature scope. |
-| **Slice** | An independently reviewable increment of a spec, with its dependencies called out. | An Assignment may contain several Slices; a Slice is not itself an Assignment. A checklist item that only names a technical layer or a file edit isn't a Slice. |
+| **Slice** | An independently reviewable increment of a spec, with its dependencies called out. | A checklist item that only names a technical layer or a file edit isn't a Slice. |
+| **Builder** | A headless or subagent worker that implements one Slice or a small feature's plan in its own worktree for a playbook Lead. | The Lead coordinates the work; verifiers and reviewers check it. |
+| **Lead** | The session running a v* playbook; in `vfeature` it plans the work, dispatches Builders and owns verdicts. | A Builder implements the work rather than coordinating the run. |
 | **Feature map** | The [repo overlay's map](../.vocs/playbooks/feature-map.md) of areas to required verification layers and commands. | A feature inventory or a glossary. The map answers how to prove the change. |
 | **Repo overlay** | The repo-specific instructions in [`.vocs/playbooks/`](../.vocs/playbooks/) for applying bundled skills. | The always-on rules in `AGENTS.md` apply even when no skill loads. |
 | **Report tight** | The fixed [final task report and PR format](../AGENTS.md#report-tight), shared across tasks with or without skills. | Intermediate skill outputs feed the final report; they aren't additional final reports. |
