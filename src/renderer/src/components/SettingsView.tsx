@@ -1,5 +1,5 @@
 /** Settings workspace shell: section navigation, search, and page routing. */
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppSettings } from '../../../shared/types';
 import { invoke, isMac } from '../api';
 import { SETTINGS_GROUPS, SETTINGS_PAGES, searchSettings, type SettingsSection } from '../settings-catalog';

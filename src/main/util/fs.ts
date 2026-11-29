@@ -1,4 +1,4 @@
-/** Filesystem helpers shared by the main process: JSON and JSONL persistence, and path containment checks. */
+/** Filesystem helpers shared by the main process: JSON and JSONL persistence. Path containment lives in `./paths`. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Logger } from '../log';
@@ -115,9 +115,13 @@ export async function writeText(file: string, text: string): Promise<void> {
 async function writeTextOnce(file: string, text: string): Promise<void> {
   await ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.${(tmpCounter = (tmpCounter + 1) % 1_000_000)}.tmp`;
+  // The rename replaces the file, so carry its permissions over: a user who restricted a config
+  // that holds tokens (`.mcp.json`) must not find it world-readable after a save.
+  const previousMode = await fs.stat(file).then((s) => s.mode & 0o7777, () => undefined);
   try {
     const handle = await fs.open(tmp, 'w');
     try {
+      if (previousMode !== undefined && process.platform !== 'win32') await handle.chmod(previousMode);
       await handle.writeFile(text, 'utf8');
       await handle.sync();
     } finally {
@@ -169,9 +173,4 @@ export async function exists(p: string): Promise<boolean> {
 
 export async function rmrf(p: string): Promise<void> {
   await fs.rm(p, { recursive: true, force: true });
-}
-
-export function isSubPath(parent: string, child: string): boolean {
-  const rel = path.relative(path.resolve(parent), path.resolve(child));
-  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }

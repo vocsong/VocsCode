@@ -130,6 +130,7 @@ describe('Recent view nav model', () => {
     expect(nextFolderTarget(recentModel(), 'b2', true)).toEqual({ sessionId: 'a2', root: 'G:/proj/a' });
   });
 });
+
 describe('folded mission Leads in the nav model', () => {
   const lead = session('G:/proj/a', 'lead', { lastUserMessageAt: 300, mission: { missionId: 'm', role: 'lead', state: 'running' } });
   const b1 = session('G:/proj/a', 'b1', { lastUserMessageAt: 100, mission: { missionId: 'm', role: 'builder', leadId: 'lead', builderIndex: 1 } });

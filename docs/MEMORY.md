@@ -15,6 +15,29 @@ The one-line distinction: **GitNexus answers "what exists"; Layer 2 answers "wha
 and never the other way around.** Anything GitNexus can regenerate by indexing is not L2 content.
 Anything that only makes sense with "in session X we found…" is L3, not L2.
 
+## Agent memory recipes
+
+Start with the routing and authority rules in [`AGENTS.md`](../AGENTS.md#memory-routing).
+
+- **L1 — trace or change a flow.** In GitNexus, `query` the concept with `task_context`, use
+  `context` with the returned symbol `uid`, then check `impact` with `direction: "upstream"`
+  before editing. Inspect direct callers (`d=1`) first, then indirect callers (`d=2`). Use
+  `include_content: true` for source excerpts. Omit `repo` when already scoped to one index;
+  if several are available, select this repo. Verify stale results against the working tree
+  and flag that the index needs refreshing. For example, to change login validation, trace
+  the login flow, resolve its validator by UID, then read the validator's actual callers.
+- **L2 — check a decision.** Use `knowledge_search` with a few distinctive words (all terms
+  must match), then `knowledge_read` for provenance and authority. Use `knowledge_related`
+  to follow a page or file anchor. For example, before adding a session-state cache, look up
+  `session state store` and read the ownership decision before proposing another store.
+- **L3 — avoid repeating a dead end.** Use `memory_recall` for local notes or
+  `session_history_search` for earlier sessions. For example, search `windows path separator test`
+  before re-diagnosing a familiar Windows-only failure, then confirm the finding in the current fixture.
+- **Record a durable lesson.** Confirm it against current code, docs, or tests and use
+  `knowledge_record` with `draft: true` and evidence references, not copied transcripts.
+  A draft is not guidance until reviewed. With legacy tools only, `knowledge_propose` saves a
+  deliberate durable finding as accepted, not human-reviewed; don't turn passive notes into rules.
+
 ## What ships today
 
 | Piece | Where |

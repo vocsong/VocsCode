@@ -14,8 +14,8 @@
  * lost. Nothing is written on page load.
  */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { userHome } from './harness-homes';
 import type {
   PiCommandResult,
   PiPreferencesPatch,
@@ -29,7 +29,8 @@ import type {
 import { piAgentDir } from './pi-agents';
 import { spawnTool, killTree } from './harness/spawn';
 import { errorMessage } from './util/async';
-import { isSubPath, writeJson } from './util/fs';
+import { writeJson, writeText } from './util/fs';
+import { isWithin } from './util/paths';
 import type { Logger } from './log';
 import {
   configuredResources,
@@ -102,9 +103,7 @@ export function piPaths(env: NodeJS.ProcessEnv = process.env, home?: string): Pi
   return { agentDir, settingsPath: path.join(agentDir, 'settings.json') };
 }
 
-function homeDirFor(env: NodeJS.ProcessEnv): string {
-  return env.USERPROFILE ?? env.HOME ?? os.homedir();
-}
+const homeDirFor = (env: NodeJS.ProcessEnv): string => userHome(env);
 
 export type PiRunner = (args: string[]) => Promise<PiCommandResult>;
 
@@ -299,8 +298,7 @@ export class PiConfigStore {
         await fs.rm(file, { force: true });
         this.log('info', `pi prompt file removed: ${name}`);
       } else {
-        await fs.mkdir(agentDir, { recursive: true });
-        await fs.writeFile(file, content, 'utf8');
+        await writeText(file, content);
         this.log('info', `pi prompt file saved: ${name}`);
       }
       return this.readSnapshot();
@@ -389,6 +387,6 @@ export class PiConfigStore {
   resolveAgentPath(p: string): string | null {
     const { agentDir } = this.paths();
     const resolved = path.resolve(p);
-    return resolved === path.resolve(agentDir) || isSubPath(agentDir, resolved) ? resolved : null;
+    return isWithin(agentDir, resolved, { allowRoot: true }) ? resolved : null;
   }
 }

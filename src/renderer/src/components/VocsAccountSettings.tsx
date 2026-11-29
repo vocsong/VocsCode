@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { VocsAccountConnection, VocsAccountState, VocsHubConnectionId, VocsHubConnectionState } from '../../../shared/vocs-account';
 import { invoke, isWeb } from '../api';
 import { Button } from './ui';

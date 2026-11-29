@@ -8,7 +8,10 @@ const skillsDir = path.join(root, 'resources', 'skills');
 const overlayDir = path.join(root, '.vocs', 'playbooks');
 
 const PLAYBOOKS = ['vbugfix', 'vfeature', 'vredesign', 'vrefactor'];
-const BLOCKS = ['vcore', 'vformal', 'vgrill', 'vmerge', 'vretro', 'vreview', 'vsetup', 'vslice', 'vspec', 'vverify'];
+const FULL_CORE_READERS = [...PLAYBOOKS, 'varchitect'];
+const BLOCKS = ['varchitect', 'vcore', 'vformal', 'vgrill', 'vmerge', 'vretro', 'vreview', 'vsetup', 'vslice', 'vspec', 'vverify'];
+/** Only the user (or another v* skill, by path) starts these; the rest may auto-trigger. */
+const USER_INVOKED = ['varchitect', 'vcore', 'vformal', 'vmerge', 'vretro', 'vsetup', 'vslice', 'vspec'];
 
 const vSkills = readdirSync(skillsDir, { withFileTypes: true })
   .filter((entry) => entry.isDirectory() && /^v[a-z]+$/.test(entry.name))
@@ -52,9 +55,74 @@ describe('bundled v* playbook skills', () => {
     expect(raw).not.toMatch(/: | #/);
   });
 
-  it.each(PLAYBOOKS)('%s starts from the shared vcore rules', (name) => {
+  it.each(vSkills)('%s declares how it may be invoked, the same way on Claude, Pi and Codex', (name) => {
+    const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
+    const userOnly = /^disable-model-invocation: true\r?$/m.test(text);
+    expect(userOnly).toBe(USER_INVOKED.includes(name));
+    const codex = path.join(skillsDir, name, 'agents', 'openai.yaml');
+    if (userOnly) expect(readFileSync(codex, 'utf8')).toMatch(/^policy:\r?\n {2}allow_implicit_invocation: false\r?$/m);
+    else expect(existsSync(codex)).toBe(false);
+    // A description should open with what triggers it, not with the product name.
+    expect(parseFrontmatter(text).description).not.toMatch(/^Vocs Code/);
+  });
+
+  it.each(FULL_CORE_READERS)('%s starts from the shared vcore rules', (name) => {
     const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
     expect(text).toContain('Read `../vcore/SKILL.md` first');
+  });
+
+  it.each(vSkills.filter((name) => name !== 'vcore' && !FULL_CORE_READERS.includes(name)))(
+    '%s loads the shared vocabulary when invoked standalone',
+    (name) => {
+      const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
+      expect(text).toContain('Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting');
+    },
+  );
+
+  it('routes the small and large vfeature paths through builder dispatch', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    for (const size of ['Small', 'Large']) {
+      const section = text.split(new RegExp(`^## .*${size} path`, 'm'))[1]?.split(/^## /m)[0];
+      expect(section).toContain('[Dispatch a builder](#dispatch-builders)');
+    }
+  });
+
+  it('spells out vfeature builder precedence, the preflight hold and dispatch notice', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(text).toContain('`Builder: <harness> · <model> · <thinking>`');
+    expect(text).toContain('the later overlay layer wins');
+    expect(text).toContain('hold before creating any worktree or starting any builder');
+    expect(text).toContain("This harness can't wake me. Builders keep running; ask me for status and I'll check.");
+  });
+
+  it('marks an unavailable builder as a gate in vfeature dispatch', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const dispatch = text.split(/^## Dispatch builders\r?$/m)[1]?.split(/^## /m)[0];
+    expect(dispatch).toContain('**Gate: builder unavailable.**');
+  });
+
+  it('routes vfeature follow-ups to a builder in the existing worktree', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const dispatch = text.split(/^## Dispatch builders\r?$/m)[1]?.split(/^## /m)[0];
+    const rule = dispatch?.match(/^\d+\. \*\*Re-dispatch\.\*\*[^\r\n]*(?:\r?\n {3}[^\r\n]*)*/m)?.[0].replace(/\s+/g, ' ') ?? '';
+    expect(rule).toContain('NOT VERIFIED');
+    expect(rule).toContain('a blocking review finding or a builder question');
+    expect(rule).toContain('a fresh run with the same configured builder on the same branch and worktree');
+    expect(rule).toContain('the original brief path');
+    expect(rule).toContain('the exact findings and failing commands');
+    expect(rule).toContain('Resume a harness subagent instead if it supports resuming');
+    expect(rule).toContain('The lead still does not edit the feature code');
+  });
+
+  it('points all phases at the same glossary as the repo standards', () => {
+    const core = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8');
+    const vocabulary = core.match(/^## Shared vocabulary\r?\n([\s\S]*?)(?=^## )/m)?.[1];
+    const glossary = vocabulary?.match(/`(docs\/GLOSSARY\.md)`/)?.[1];
+    expect(glossary).toBeDefined();
+    const standards = readFileSync(path.join(overlayDir, 'standards.md'), 'utf8');
+    const targets = relativeTargets(standards).map((target) => path.resolve(overlayDir, target));
+    expect(targets).toContain(path.join(root, glossary!));
+    expect(existsSync(path.join(root, glossary!))).toBe(true);
   });
 
   it('every relative reference between skills resolves', () => {
@@ -96,6 +164,14 @@ describe('Vocs Code repo overlay', () => {
       }
     }
     expect(broken).toEqual([]);
+  });
+
+  it('uses the repo’s fixed final report instead of defining another one', () => {
+    const agents = readFileSync(path.join(root, 'AGENTS.md'), 'utf8').replace(/\r\n/g, '\n');
+    const report = /^## Report tight\n([\s\S]*?)(?=^## )/m.exec(agents)?.[1] ?? '';
+    const fields = [...report.matchAll(/^- \*\*([^*]+)\*\* —/gm)].map((match) => match[1]);
+    expect(fields).toEqual(['Task', 'Done', 'Files', 'Verification', 'PR', 'Notes']);
+    expect(readFileSync(path.join(overlayDir, 'merge.md'), 'utf8')).toContain('../../AGENTS.md#report-tight');
   });
 
   it('declares a merge policy and the develop base', () => {

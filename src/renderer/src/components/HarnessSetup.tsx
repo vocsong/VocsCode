@@ -1,5 +1,5 @@
 /** The same actionable setup card is used by first-run setup and its recovery entry points. */
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { HarnessId } from '../../../shared/types';
 import { HARNESS_BY_ID } from '../../../shared/harness-meta';
 import { harnessStatus, type HarnessSetupStatus, type LoginHarnessId } from '../../../shared/harness-setup';

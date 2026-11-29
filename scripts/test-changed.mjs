@@ -3,31 +3,25 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fullRunReason } from './test-changed-scope.mjs';
+import { changedFiles, fullRunReason, resolveBase } from './test-changed-scope.mjs';
 import { resolveVitestBin } from './vitest-bin.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const baseRef = process.env.VOCS_CODE_TEST_BASE || 'origin/develop';
 const vitest = resolveVitestBin(import.meta.url);
 
-function git(...args) {
-  const run = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
-  if (run.error) throw run.error;
-  if (run.status !== 0) {
-    console.error(run.stderr.trim() || `git ${args.join(' ')} failed`);
-    process.exit(run.status ?? 1);
-  }
-  return run.stdout;
+const base = resolveBase(root, baseRef);
+if (!base) {
+  console.error(`${baseRef} does not name a commit; fetch it or set VOCS_CODE_TEST_BASE.`);
+  process.exit(1);
 }
-
-const base = git('rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`).trim();
-// Match Vitest's branch diff, staged changes and working-tree edits. Comparing directly to the
-// base tip would also count upstream-only changes. Include both sides of renames for fallback.
-const changed = [...new Set([
-  git('diff', '--no-renames', '--name-only', '-z', `${base}...HEAD`, '--'),
-  git('diff', '--cached', '--no-renames', '--name-only', '-z', '--'),
-  git('ls-files', '--others', '--modified', '--exclude-standard', '-z'),
-].join('').split('\0').filter(Boolean))];
+let changed;
+try {
+  changed = changedFiles(root, base);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
 const reason = fullRunReason(changed);
 const scope = reason ? [] : ['--changed', base, '--passWithNoTests'];
 const args = process.argv.slice(2);

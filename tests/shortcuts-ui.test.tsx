@@ -89,8 +89,6 @@ describe('runShortcutCommand', () => {
     expect(useStore.getState().sidebarOpen).toBe(false);
     runShortcutCommand('app.togglePanel');
     expect(useStore.getState().panelOpen).toBe(false);
-    runShortcutCommand('app.newSessionQuick');
-    expect(useStore.getState().quickSessionOpen).toBe(true);
     invokeMock.mockResolvedValueOnce({ path: null });
     runShortcutCommand('app.newSession');
     await tick();

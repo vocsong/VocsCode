@@ -1,0 +1,5 @@
+interface:
+  display_name: "vslice"
+  short_description: "Split a spec into parallel slices"
+policy:
+  allow_implicit_invocation: false

@@ -1,119 +1,90 @@
 # Vocs Code
 
-**One desktop app for every coding agent.** Pick your agent — Claude, Codex, Cursor, Pi, DeepSeek, Gemini, or any OpenAI-compatible model — per session, and get the same beautiful interface every time.
+**One desktop app for every coding agent.** Claude, Codex, Cursor, Google Antigravity, Pi, DeepSeek and other ACP agents, or any OpenAI-compatible model. Pick one per session and get the same interface, the same git workflow and the same safety rails every time.
 
 [![Download latest](https://img.shields.io/github/v/release/vocsong/VocsCode?sort=semver&label=download)](https://github.com/vocsong/VocsCode/releases/latest)
 
+![Vocs Code: a session with the project sidebar, the conversation and the side panel](docs/images/readme-hero.png)
+
 ## Install
 
-Grab the latest installer from [Releases](https://github.com/vocsong/VocsCode/releases/latest) — no Node.js required:
+Download the installer for your platform from [Releases](https://github.com/vocsong/VocsCode/releases/latest). It runs on Windows 10+, macOS (Apple silicon and Intel) and Linux (AppImage), and you don't need Node.js.
 
-| Platform | File |
-| --- | --- |
-| Windows 10+ | `Vocs-Code-<version>-win-x64.exe` |
-| macOS (Apple silicon) | `Vocs-Code-<version>-mac-arm64.dmg` |
-| macOS (Intel) | `Vocs-Code-<version>-mac-x64.dmg` |
-| Linux | `Vocs-Code-<version>-linux-x86_64.AppImage` |
+The installers aren't signed yet, so expect one prompt on the first run. On Windows, choose **More info → Run anyway**. On macOS, go to **System Settings → Privacy & Security → Open Anyway** ([step-by-step with screenshots](docs/INSTALL.md#macos)).
 
-Installers are not yet signed with a publisher certificate, so expect one first-run prompt:
+On first launch, a setup guide gets one agent working. It detects which runtimes you already have, installs missing ones in a click, and signs you in with your subscription or saves an API key to your OS keychain. Already using Claude Code or Codex? [Import your chats](docs/INSTALL.md#import-claude-code-and-codex-chats) into their project folders. The app updates itself in the background.
 
-- **Windows** — SmartScreen → **More info → Run anyway**.
-- **macOS** — Apple has not verified the app, so the first open takes a trip through System Settings. Right-click → **Open** no longer gets past this on macOS 15 and later.
-  1. Opening the app shows **"Vocs Code.app" Not Opened** with only **Move to Trash** and **Done**. Click **Done**.
-
-     <img src="docs/images/macos-not-opened.png" alt="macOS dialog: &quot;Vocs Code.app&quot; Not Opened, with Move to Trash and Done buttons" width="260">
-  2. Open **System Settings → Privacy & Security** and scroll down to **Security**. Next to **"Vocs Code.app" was blocked to protect your Mac**, click **Open Anyway**. The button stays there for about an hour after the blocked open.
-
-     <img src="docs/images/macos-privacy-security-open-anyway.png" alt="System Settings, Privacy &amp; Security: &quot;Vocs Code.app&quot; was blocked to protect your Mac, with an Open Anyway button" width="520">
-  3. macOS asks once more. Click **Open Anyway** — not the highlighted **Move to Trash** — and enter your password if asked. Later opens go straight in.
-
-     <img src="docs/images/macos-open-anyway-confirm.png" alt="macOS dialog: Open &quot;Vocs Code.app&quot;?, with Move to Trash, Open Anyway and Done buttons" width="260">
-
-  If **Open Anyway** never appears, clear the download quarantine flag from Terminal instead — this skips Apple's malware check, so only do it for a build downloaded from this repository's Releases page:
-
-  ```bash
-  xattr -dr com.apple.quarantine "/Applications/Vocs Code.app"
-  ```
-
-On first launch the app starts with no agent configured — open **Settings → Harnesses** to see which runtimes were detected, install missing ones in one click, and add an API key. Keys are stored in your OS keychain, never in this repository.
-
-Already using Claude Code or Codex? Choose **Import chats** during setup, or open **Settings → Import chats** later. Scan a source, select conversations, then import them into their original project folders in the sidebar. Imported chats are copied into Vocs Code; the original histories stay intact, and repeated imports skip conversations already represented in Vocs Code, including its ordinary Claude and Codex sessions. If the chat was saved but project-folder registration failed, scan again (even after reopening the picker) and choose **Repair registration** on the saved chat. This repairs the folder settings without copying or rewriting the conversation.
-
-Claude parent-linked histories and partial-compaction preservation metadata are resolved before importing conversation text, so retained messages keep their logical order and rewound branches do not reappear in the transcript or continuation context. Empty `/clear` command artifacts are removed without dropping non-empty accepted conversation around a clear. Codex rollback events are applied before import, so discarded turns are excluded from both the displayed history and the context used to continue or fork the chat. Codex histories that inherit another rollout through `history_base` are explicitly skipped as unsupported rather than imported with missing context; standalone legacy and paginated histories remain supported. A refused linked history also prevents falling back to an older file for the same thread.
-
-The desktop importer reads Claude Code's `~/.claude/projects` and Codex's `~/.codex/sessions` and `archived_sessions` (including `CLAUDE_CONFIG_DIR` / `CODEX_HOME` overrides). It copies user and assistant text with titles and timestamps; tool activity, attachments, analysis, subagents, configuration and credentials are excluded. Continuing starts a fresh agent session with a bounded text handoff of the conversation, using Ask permissions. Project directories must still be accessible; an import does not copy the project's files. Scans are bounded and report skipped files by reason: empty/no conversation text, subagent history, missing project metadata, invalid/unrecognized history, unsupported linked Codex history, size limits, remaining scan budget or unreadable files. Directory scan failures are reported separately. Only recognized local JSONL formats are supported.
-
-The desktop app checks GitHub Releases at startup and every hour while open. It downloads updates in the background and shows progress beside **Settings** in the sidebar. Once the download is ready and your sessions are idle, choose **Install update** there to restart Vocs Code. On Windows and Linux, downloaded updates also install when you quit. To check immediately, open **Settings → About & doctor → Check for updates**. See [Releasing](docs/RELEASING.md#in-app-auto-update) for platform support or get an installer from [Releases](https://github.com/vocsong/VocsCode/releases/latest).
-
-**Prefer to run it from source?** You'll need Node 22+ and npm:
-
-```bash
-git clone -b master https://github.com/vocsong/VocsCode.git && cd VocsCode && npm run setup
-```
-
-That installs everything (including dev dependencies, even if your environment sets `NODE_ENV=production`) and launches the app in dev mode. `npm run update` later pulls, rebuilds, and relaunches, downloading the Electron runtime if it is missing.
+Prefer to run from source? See [Run from source](docs/INSTALL.md#run-from-source).
 
 ## What you get
 
-**Run every agent in one app.** Switch per session between Claude, Codex, Google Antigravity, Pi, DeepSeek, Gemini CLI, or any OpenAI-compatible model.
+### Every agent, one workflow
 
-**Use your Antigravity quota.** Install the Antigravity CLI and open **Settings → Providers & keys → Harness logins → Google Antigravity** to sign in with Google or check your remaining quota. Select **Google Antigravity** in New Session, pick one of your account’s Gemini models, and send a prompt. [Setup instructions](docs/ONBOARDING.md#subscription-and-api-routes)
+- **Eight engines, one interface.** Claude Agent SDK, Codex (app-server or exec), Cursor, Google Antigravity, Pi, any [ACP](https://agentclientprotocol.com) agent (DeepSeek Harness, Gemini CLI and more), and a built-in loop that talks to Anthropic or any OpenAI-compatible endpoint, including local models through Ollama or LM Studio.
+- **Use the subscriptions you already pay for.** Sign in with your Claude, ChatGPT or Google account, or run Cursor on your Cursor plan, and see your remaining subscription limits right where you work.
+- **One set of permissions.** Ask, Accept edits, Plan, Auto and Full access mean the same thing on every harness. When an engine can only approximate a mode, the app tells you.
+- **Switch on the fly.** Change model, reasoning effort and Fast mode mid-session, steer a running turn or queue the next message, and use each harness's own slash commands.
 
-**Choose permissions per session.** Each harness offers the modes it supports. Antigravity offers every mode for Gemini sessions you drive yourself; goal loops cannot prompt it.
+### Work that doesn't get lost
 
-**Nothing gets lost.** Threads grouped by project, isolated git worktrees per session, diff review with per-file revert and commit, steer a running turn or queue your next message, `/goal` with an iteration guard. Each project remembers how you start it — harness, model, permission mode and whether sessions isolate in a worktree.
+- **Threads grouped by project**, each in its own git worktree if you want. Sessions resume after a restart, whichever agent they ran on.
+- **Review before you keep it.** The Changes panel diffs every file with per-file revert and commit. Brand-new folders get a guided git setup, all the way to publishing on GitHub.
+- **Side-by-side sessions.** Split the workspace into panes, preview files and images next to the conversation, and edit text in a drawer beside the Files panel.
+- **`/goal` loops** with an iteration guard, and **`/housekeep`** to archive finished sessions in one reviewed batch.
+- **Nothing left running.** The Processes panel lists every agent CLI, dev server and shell the app started, grouped by session, with CPU and memory, and ends leftovers in one click.
 
-**Git without the ceremony.** A brand-new folder gets a guided setup — initialize, first commit, and publish to GitHub, one click through the GitHub CLI or step by step on github.com.
+### Agents that know your project
 
-**Built for long days.** Live model and effort switching, cost and context tracking, a real terminal in the side panel, slash commands and `@file` mentions, and notifications when a turn needs you.
+- **MCP, set up once.** Add a server globally or in a repo's `.mcp.json` and every harness picks it up, with secrets kept in your keychain. [GitNexus](docs/MCP.md) code graphs and [Cua](docs/CUA-COMPUTER-USE.md) computer use come built in.
+- **Project knowledge and memory.** A reviewed project wiki and local memory that every harness can read, so agents recall decisions and past attempts instead of rediscovering them. See [Local Knowledge and Memory](docs/INTELLIGENCE.md).
+- **Built-in playbooks.** Bundled skills give agents the same way of working on every harness: plan, build test-first, verify with evidence and review before merging, whether it's a feature, a bug fix, a redesign or a refactor.
+- **Shared skills.** Review a skill once in **Skills → Shared** and use it across projects with `/skill <name>`. See [Shared Skills](docs/SHARED-SKILLS.md).
+- **Subagents** for Claude and Pi, defined per project and visible in the side panel. See [Subagents](docs/SUBAGENTS.md).
 
-**Use the same skill across projects.** The desktop’s **Skills → Shared** library reads `~/.agents/skills`. Review a skill once, then use `/skill <name> [task]` in an eligible session. [Shared Skills](docs/SHARED-SKILLS.md) explains supported harnesses, review and privacy.
+### Built for long days
 
-**No forgotten processes.** The side panel's Processes tab lists everything the app has started — agent CLIs, `npm run dev`, batch scripts, terminal shells and the processes those start — grouped by session, with CPU and memory — including what a session started in a window of its own, which stays listed under that session as *detached*. A process left behind by a session that stopped, or by an earlier run that quit or crashed, is flagged on the tab, and you can end it, its whole tree, or a whole group from there.
+- **A real terminal** in the side panel, `@file` mentions, file and image attachments, and voice dictation through a cloud provider or local whisper.cpp.
+- **Analytics.** Spend, tokens, activity, tool reliability and code output for every session. Sign in with a Vocs account to combine every computer on one [web dashboard](https://code.vocs.io/dashboard).
+- **Vox Bot**, an in-app assistant that sets up MCP servers, starts sessions and tidies branches when you ask in plain language. Every action goes through an allowlist. See [Vox Bot](docs/VESTA.md).
+- **Your look.** Standard or the minimalist [Zen](docs/INTERFACE-MODES.md) layout, twenty light and dark [themes](docs/THEMES.md), and adjustable fonts and text sizes.
+- **Doctor.** **Settings → About & doctor**, or `/doctor` in a session, shows which runtimes are installed and signed in, so setup is never guesswork.
 
-**MCP where you want it.** Add a server once — globally, or in a repo's `.mcp.json` — and Claude, both Codex adapters, ACP agents and Pi pick it up. Test a server before you rely on it; secrets stay in your keychain, never in the repo. GitNexus ships built in, scoped to each repo's code graph: one shared server serves every session, and each one sees only its own repo's graph. A same-named entry in Codex’s own config is switched off for the session, so the shared server is the only one that runs.
+### Private by default
 
-**Housekeep sessions.** Run `/housekeep` to review older sessions, confirm one batch, and archive finished work with clean worktrees. Recent activity is protected for 7 days by default. Use `/housekeep 3` to protect the last 3 days for one review, or change the default in [Settings → Housekeep](docs/SETTINGS.md#find-the-right-page).
+API keys and tokens live in your OS keychain, never in a repository. A Vocs account is optional. Everything works signed out, and signing in adds the web dashboard and [Vocs MCP Hub](docs/SETTINGS.md#vocs-account) connections.
 
-**Private by default.** Keys in your keychain, encrypted at rest. Sessions resume after restart, whatever agent you used.
+## Requirements
 
-## Why you'll like it
-
-It takes the best of the Codex and Claude Code desktop apps — threads grouped by project, isolated git worktrees, live multi-session sidebar, diff review with per-file revert and commit, `/goal` with an iteration guard — and makes it all work **across every agent**, not just one. There's even a Doctor page — and a `/doctor` command that prints the same report into a session — that shows which runtimes you have installed and logged in, so setup is never guesswork.
+- **Using the app:** Windows 10+, macOS or Linux. Agent runtimes are optional and detected automatically, and the app installs the ones you're missing.
+- **From source:** Node 22+, npm and Git.
 
 ## Contributing
 
-Vocs Code is developed agent-first — most changes land via coding agents. Prerequisites: Git, Node 22+, npm.
+Vocs Code is built agent-first, so most changes land through coding agents running the same playbooks the app ships. Feature PRs go to `develop` and are squash-merged with [Conventional Commits](https://www.conventionalcommits.org/) titles, which the release bot uses to write the changelog and choose version bumps.
 
 ```bash
 git clone https://github.com/vocsong/VocsCode.git && cd VocsCode && npm run setup
 ```
 
-Feature PRs land on `develop`. Before opening one, read [AGENTS.md](AGENTS.md) and the [verification guide](docs/TESTING.md#verification-tiers): run the relevant regression tests, typecheck and build for code changes, and verify the Electron flows you change. The full offline and E2E gates run before release to `master`.
-
-PRs are squash-merged, and titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `chore:`, `docs:`, …) — the squash commit's message is what the release bot parses to write the changelog and pick version bumps. How a merged PR becomes an installer on the Releases page is documented in [Releasing](docs/RELEASING.md).
+Before opening a PR, read [AGENTS.md](AGENTS.md) and the [verification guide](docs/TESTING.md#verification-tiers). [Releasing](docs/RELEASING.md) covers how a merged PR becomes an installer.
 
 ## Documentation
 
 | Doc | What's in it |
 | --- | --- |
-| [Architecture & harness reference](docs/ARCHITECTURE.md) | Source layout, harness engines, permission modes, security model |
-| [Terminal reference](docs/TERMINAL.md) | PTY handling, shells, tabs, shortcuts, packaging notes |
-| [Themes](docs/THEMES.md) | Light/dark mode, the twenty palettes and how they're built |
-| [Mission mode](docs/MISSION-MODE.md) | A Lead session plans and checks, Builder sessions implement, and you review the PR |
-| [Testing & verification](docs/TESTING.md) | Dev commands, offline and live test suites |
-| [Tool reliability](docs/TOOL-RELIABILITY.md) | Harness/tool analytics, Pi compatibility, native file safeguards and verification |
-| [Operations](docs/OPERATIONS.md) | Log locations, environment variables |
-| [Conventions](docs/CONVENTIONS.md) | Language, formatting, file layout, commit messages, what never gets committed |
-| [Releasing](docs/RELEASING.md) | Branch model, ship checklist, release-please and CI build pipeline |
-| [MCP servers](docs/MCP.md) | Global and per-repo MCP servers: storage, per-harness injection, UI, trust model, phasing |
-| [Project knowledge](docs/MEMORY.md) | Layer 2 memory: the project wiki, its provenance and review rules, the MCP tools, and the L1–L4 boundary |
-| [Vox Bot](docs/VESTA.md) | The in-app assistant: its capability allowlist, risk tiers and how to add one |
-
-## Requirements
-
-- **Using the app:** Windows 10+, macOS, or Linux. Agent runtimes (Claude Code, Codex CLI, …) are optional and detected automatically — the app tells you what's missing and installs it for you.
-- **From source:** Node 22+, npm, Git.
+| [Install, import and update](docs/INSTALL.md) | Installers, first-run prompts, chat import, auto-update, running from source |
+| [First-time setup](docs/ONBOARDING.md) | Choosing an agent, subscription versus API routes, recovery |
+| [Settings](docs/SETTINGS.md) | Where every setting lives, Vocs account and Hub connections |
+| [Interface modes](docs/INTERFACE-MODES.md) and [themes](docs/THEMES.md) | Standard and Zen layouts, light/dark mode and the palettes |
+| [Terminal](docs/TERMINAL.md) | Shells, tabs, shortcuts |
+| [MCP servers](docs/MCP.md) | Global and per-repo servers, per-harness injection, trust model |
+| [Local Knowledge and Memory](docs/INTELLIGENCE.md) and [project knowledge](docs/MEMORY.md) | Memory, the project wiki and its review rules |
+| [Shared Skills](docs/SHARED-SKILLS.md) and [Subagents](docs/SUBAGENTS.md) | Reusable skills and subagent definitions |
+| [Vox Bot](docs/VESTA.md) | The in-app assistant and its capability allowlist |
+| [Tool reliability](docs/TOOL-RELIABILITY.md) | Harness and tool analytics, native file safeguards |
+| [Architecture](docs/ARCHITECTURE.md) | Source layout, harness matrix, permission mapping, security model |
+| [Testing](docs/TESTING.md), [conventions](docs/CONVENTIONS.md) and [releasing](docs/RELEASING.md) | How changes are verified, written and shipped |
+| [Operations](docs/OPERATIONS.md) | Log locations and environment variables |
 
 ## License
 

@@ -1,0 +1,68 @@
+# Vocs Code glossary
+
+Use these terms in design conversations, specs, tests and reviews. The glossary fixes the meaning
+of words, not product behavior. Follow the linked docs for the details and keep exact UI labels
+or code identifiers when citing them.
+
+## Product terms
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Session** | A Vocs Code unit of work with a conversation and working context. | A **provider resume ID**, which refers to provider-side conversation state. Reopening a session is not proof that the provider resumed its conversation. |
+| **Harness** | The agent runtime a session uses, such as Pi or Codex app-server. | A **model** runs through a harness; a **harness adapter** connects that runtime to Vocs Code. |
+| **Harness adapter** | Vocs Code code that bridges a harness and translates its native events into the normalized `SessionEvent` stream. | The harness itself, or its native event protocol. |
+| **Project folder** | The folder selected as a session's project. | The session's **working directory** (`cwd`), which can point to a separate checkout. |
+| **Worktree** | A Git checkout with its own working directory, used to isolate work when needed. | A **branch** is a Git ref; a worktree is a checkout. Don't use “worktree” as a synonym for project folder. |
+
+See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness and worktree rules.
+
+## Conversation and execution
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Turn** | One unit of harness execution in a session, including the replies and tool activity it produces. | A single message, the whole session, or a queued follow-up that hasn't started. |
+| **Transcript** | The recorded conversation and activity Vocs Code shows for a session. | The model's current context, which need not contain everything in the transcript. |
+| **Text handoff** | Bounded conversation text supplied to a fresh harness conversation when continuing a fork or an import. | The full displayed transcript or a provider-native resume. Seeing earlier messages doesn't prove the provider resumed them. |
+| **Context window** | The token capacity available to the model for the current conversation. | **Context usage** is how much is currently occupied; cumulative token usage and spend measure work over time. |
+| **Compaction** | Reducing what the harness carries in model context, typically by summarizing earlier material. | Clearing the displayed transcript or rewinding the conversation. |
+| **Session fork** | A new Vocs Code session that carries conversation history from a source session. | Resuming the same provider conversation, importing history from outside Vocs Code, or just creating a Git branch. A fork doesn't inherit the source session's spend. |
+| **Steer** | Send a directive intended to redirect active work; how it takes effect depends on the harness. | **Queue**, which schedules a follow-up without interrupting the active turn. |
+| **Ongoing harness activity** | Background work reported by the harness, such as a subagent still running after the parent turn ends. | The parent turn's status or OS processes observed by the desktop. An idle turn doesn't prove all work stopped. |
+
+See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](../README.md).
+
+## Delegated work
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Subagent** | An agent run delegated by a parent session through its harness. | The parent session itself. A subagent can also do read-only work, such as review. |
+| **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |
+
+## Remote access and project knowledge
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Pairing** | The desktop's authorization of a specific browser device for remote access. | **Sign-in** establishes account identity; **desktop enrollment** registers the computer to that account. Neither authorizes that browser to act on it. |
+| **Offline transcript mirror** | An opt-in encrypted copy of transcript snapshots that can be read while the desktop is unreachable. | A live connection, even in **view-only mode**. A mirror isn't proof the desktop is reachable. |
+| **Session history** | Searchable records of what happened in past project sessions. | The **project wiki**, which records project claims, decisions and invariants with provenance and review status. A history hit or recalled passive memory note isn't current guidance. |
+| **Knowledge draft** | A proposed lesson awaiting review. | A current wiki page. Accepting a draft makes it current; publishing to `docs/wiki/` is separate. |
+
+See [Remote access](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
+
+## Playbook terms
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Spec** | A record of agreed behavior, scope, and how to test it. | The glossary names concepts; it doesn't settle feature scope. |
+| **Slice** | An independently reviewable increment of a spec, with its dependencies called out. | A checklist item that only names a technical layer or a file edit isn't a Slice. |
+| **Builder** | A headless or subagent worker that implements one Slice or a small feature's plan in its own worktree for a playbook Lead. | The Lead coordinates the work; verifiers and reviewers check it. |
+| **Lead** | The session running a v* playbook; in `vfeature` it plans the work, dispatches Builders and owns verdicts. | A Builder implements the work rather than coordinating the run. |
+| **Feature map** | The [repo overlay's map](../.vocs/playbooks/feature-map.md) of areas to required verification layers and commands. | A feature inventory or a glossary. The map answers how to prove the change. |
+| **Repo overlay** | The repo-specific instructions in [`.vocs/playbooks/`](../.vocs/playbooks/) for applying bundled skills. | The always-on rules in `AGENTS.md` apply even when no skill loads. |
+| **Report tight** | The fixed [final task report and PR format](../AGENTS.md#report-tight), shared across tasks with or without skills. | Intermediate skill outputs feed the final report; they aren't additional final reports. |
+
+## Maintenance
+
+When a task settles a durable distinction, the task owner updates this file in the same change.
+Keep definitions short, note confusing alternatives, and link to the source for behavior or
+rationale. Leave one-off wording and unresolved decisions in the conversation or spec.

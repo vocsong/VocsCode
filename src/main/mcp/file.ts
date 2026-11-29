@@ -1,19 +1,20 @@
 /**
  * Reading and writing MCP server definitions: the repo's `.mcp.json`, and each harness's own
- * store (`~/.claude.json`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, `.vscode/mcp.json`,
+ * store (`~/.claude.json`, `$CODEX_HOME/config.toml`, `~/.cursor/mcp.json`, `.vscode/mcp.json`,
  * `.gemini/settings.json`). No Electron imports, so this is testable in plain Node.
  */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { McpServerDef, McpStoreInfo, McpTransport } from '../../shared/types';
+import { claudeStateFile, codexHome, userHome } from '../harness-homes';
 import { errorMessage } from '../util/async';
+import { writeText } from '../util/fs';
 
 /** The repo-level file, in the shape Claude Code, Cursor and VS Code all understand. */
 export const PROJECT_MCP_FILE = '.mcp.json';
 
 export function homeDir(): string {
-  return process.env.USERPROFILE ?? process.env.HOME ?? os.homedir();
+  return userHome();
 }
 
 /** Same path with the home directory shortened to `~` and separators normalized, for display. */
@@ -285,10 +286,10 @@ export interface McpStoreSpec {
 
 /** Every harness's global MCP store, in harness-meta display order. */
 export function globalStores(home = homeDir()): McpStoreSpec[] {
-  const claudeDir = process.env.CLAUDE_CONFIG_DIR?.trim();
   return [
-    { id: 'claude', label: 'Claude', path: path.join(claudeDir || home, '.claude.json'), format: 'json' },
-    { id: 'codex', label: 'Codex', path: path.join(home, '.codex', 'config.toml'), format: 'toml' },
+    { id: 'claude', label: 'Claude', path: claudeStateFile({ home }), format: 'json' },
+    // Codex reads $CODEX_HOME/config.toml (default ~/.codex), like the rest of its home.
+    { id: 'codex', label: 'Codex', path: path.join(codexHome({ home }), 'config.toml'), format: 'toml' },
     { id: 'cursor', label: 'Cursor', path: path.join(home, '.cursor', 'mcp.json'), format: 'json' }
   ];
 }
@@ -360,8 +361,8 @@ export async function writeProjectMcp(cwd: string, servers: McpServerDef[]): Pro
   const key = 'mcpServers' in doc || !('servers' in doc) ? 'mcpServers' : 'servers';
   doc[key] = toMcpJsonTable(servers);
   try {
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, JSON.stringify(doc, null, 2) + '\n', 'utf8');
+    // Atomic: a torn .mcp.json would fail to parse, and later saves refuse to overwrite it.
+    await writeText(file, JSON.stringify(doc, null, 2) + '\n');
     return { ok: true, file };
   } catch (e) {
     return { ok: false, file, error: errorMessage(e) };

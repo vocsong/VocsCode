@@ -21,7 +21,6 @@
   --radius: 14px;
   --radius-sm: 9px;
   --radius-lg: 20px;
-  --reading: 700px;
   --conversation-gutter: clamp(12px, 3%, 32px);
   --shadow-sm: none;
   --shadow-card: 0 0 0 1px var(--border), 0 16px 44px -24px rgb(0 0 0 / 0.5);
@@ -29,14 +28,6 @@
   --zen-rail: 52px;
   --zen-glyph: 26px;
 }
-/* Transcript width: Zen's one column, narrower or wider (TRANSCRIPT_WIDTHS in shared/typography.ts). */
-:root[data-ui='zen'][data-width='narrow'][data-palette][data-scheme] {
-  --reading: 600px;
-}
-:root[data-ui='zen'][data-width='wide'][data-palette][data-scheme] {
-  --reading: 860px;
-}
-
 /* ---------- Title bar: only the menu, the place you are and Vesta ---------- */
 :root[data-ui='zen'] .titlebar {
   background: var(--bg);

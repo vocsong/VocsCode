@@ -31,6 +31,9 @@ export const timedOut = (r: GitRun): boolean => r.timedOut === true || (r.code =
 
 export const failure = (r: GitRun): string => (r.stderr || r.stdout).trim() || `git exited with ${r.code ?? 'no status'}`;
 
+/** The first line of a failure message, capped for the log. */
+const firstLine = (text: string): string => (text.split('\n')[0] ?? '').slice(0, 300);
+
 /** Enough of the argv to identify the command; commit messages and long refspecs are cut. */
 export function describeArgs(args: string[]): string {
   const s = args.join(' ');
@@ -53,7 +56,7 @@ export async function git(cwd: string, args: string[], timeoutMs = 20_000): Prom
   // Probes fail routinely (no repo, unborn branch, no upstream), so a non-zero exit is debug; a
   // timeout means the panel showed a partial or empty result and deserves a visible line.
   if (timedOut(r)) gitLog('warn', `git ${describeArgs(args)} in ${cwd} timed out after ${timeoutMs}ms`);
-  else if (r.code !== 0) gitLog('debug', `git ${describeArgs(args)} in ${cwd} exited ${r.code ?? 'null'}: ${failure(r).split('\n')[0].slice(0, 300)}`);
+  else if (r.code !== 0) gitLog('debug', `git ${describeArgs(args)} in ${cwd} exited ${r.code ?? 'null'}: ${firstLine(failure(r))}`);
   return r;
 }
 
@@ -63,7 +66,7 @@ export async function gh(cwd: string | undefined, args: string[], timeoutMs = 12
   // gh talks to GitHub: a timeout or a non-zero exit here is the reason a PR badge or list is missing.
   const location = cwd ? ` in ${cwd}` : '';
   if (timedOut(r)) gitLog('warn', `gh ${describeArgs(args)}${location} timed out after ${timeoutMs}ms`);
-  else if (r.code !== 0) gitLog('debug', `gh ${describeArgs(args)}${location} exited ${r.code ?? 'null'}: ${failure(r).split('\n')[0].slice(0, 300)}`);
+  else if (r.code !== 0) gitLog('debug', `gh ${describeArgs(args)}${location} exited ${r.code ?? 'null'}: ${firstLine(failure(r))}`);
   return r;
 }
 
@@ -80,13 +83,6 @@ export async function gitFolderBranch(cwd: string): Promise<{ branch?: string; d
   const head = await git(cwd, ['rev-parse', '--verify', '--short', 'HEAD']);
   return head.code === 0 ? { branch: head.stdout.trim(), detached: true } : {};
 }
-
-export const pathKey = (value: string): string => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
-
-export const within = (root: string, target: string): boolean => {
-  const relative = path.relative(pathKey(root), pathKey(target));
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-};
 
 /** A directory's real long path for comparison: links resolved, 8.3 short names expanded, case folded on Windows. */
 export async function canonicalDir(dir: string): Promise<string> {

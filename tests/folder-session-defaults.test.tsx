@@ -446,27 +446,6 @@ describe('per-folder new-session defaults', () => {
     expect(useStore.getState().openNewSession).toHaveBeenCalledWith(false);
   });
 
-  it('starts a quick session on the folder\'s remembered choices', async () => {
-    seedSettings(settingsWith({ folderSessionDefaults: { [ROOT]: { harness: 'claude', permissionMode: 'plan', useWorktree: true, branchPrefix: 'chore', modelByHarness: { claude: { provider: 'anthropic', model: 'claude-opus-5' } } } } }));
-
-    await useStore.getState().createQuickSession(ROOT, undefined);
-
-    expect(invoke).toHaveBeenCalledWith('sessions:create', {
-      config: {
-        harness: 'claude',
-        projectRoot: ROOT,
-        model: { provider: 'anthropic', model: 'claude-opus-5' },
-        effort: undefined,
-        permissionMode: 'plan',
-        useWorktree: true,
-        branchPrefix: 'chore',
-        acpAgent: undefined
-      },
-      initialPrompt: undefined,
-      initialImages: undefined
-    });
-  });
-
   it('records a live effort switch against the session\'s folder', async () => {
     seedSettings(settingsWith({ folderSessionDefaults: { [ROOT]: { harness: 'pi' }, 'G:/other': { harness: 'native' } } }));
     useStore.setState({ sessions: [session('s1', ROOT)] } as never);

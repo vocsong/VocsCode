@@ -14,17 +14,17 @@ interface State {
 }
 
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
-  state: State = { error: null };
+  override state: State = { error: null };
 
   static getDerivedStateFromError(error: Error): State {
     return { error };
   }
 
-  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+  override componentDidCatch(error: Error, info: React.ErrorInfo): void {
     reportRendererError(error.message, error.stack, info.componentStack ?? undefined);
   }
 
-  render(): React.ReactNode {
+  override render(): React.ReactNode {
     const { error } = this.state;
     if (!error) return this.props.children;
     return (

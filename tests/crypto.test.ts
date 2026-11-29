@@ -2,7 +2,7 @@
  *  identity binding, session-key agreement, and the AEAD frame layer. Runs in Node
  *  (global WebCrypto) — the identical module also runs in the browser. */
 import { describe, expect, it } from 'vitest';
-import { clientFinish, createHello, generateIdentity, hostAccept, importAesKey, newSalt, openBlob, openFrame, publicOf, randomKeyB64, sealBlob, sealFrame, stable } from '../src/shared/crypto';
+import { clientFinish, createHello, generateIdentity, hostAccept, importAesKey, openBlob, openFrame, publicOf, randomKeyB64, sealBlob, sealFrame, stable } from '../src/shared/crypto';
 
 describe('e2e crypto', () => {
   it('completes the handshake and derives matching keys', async () => {

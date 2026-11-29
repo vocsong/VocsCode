@@ -1,60 +1,96 @@
 ---
 name: vverify
-description: Vocs Code verification. Use before review or merge, or when asked to prove a change works. Picks the required layers (static, tests, runtime, formal) from the repo's feature map, proves each, then has an independent verifier on a different model family re-run the proof and records a verdict keyed to git patch-id.
+description: Use before review or merge, or when asked to prove a change works. Takes the required layers (static, tests, runtime, formal) from the repo's feature map, proves each with saved logs, has an independent verifier on another model family re-run the proof, and records a verdict keyed to git patch-id.
 ---
 
 # vverify — prove it works
 
+Read the **Shared vocabulary** section of `../vcore/SKILL.md` before starting.
+
+Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vverify.md` and
+`overrides/vverify.md`), and its state-file locations and evidence rules.
+
 ## 1. Which layers
 
-1. Get the diff against the base: `git diff --name-only $(git merge-base origin/<base> HEAD)`.
-2. Match the paths against the overlay's `feature-map.md`. Every matched area lists required
-   layers and the exact commands that clear them. **Clear every required layer; you may add
-   layers, never drop one.**
-3. No feature map: L0 always; L1 for any behaviour change; L2 for anything user-visible; say in
-   the report that the layers were inferred.
+1. **Commit first** (repo conventions, the user's identity), then require a clean tree:
+   `git status --porcelain` empty. The patch-id only covers committed changes.
+2. Get the diff against the base: `git diff --name-only $(git merge-base origin/<base> HEAD)`.
+3. Match the paths against the overlay's `feature-map.md`. Every matched area lists required layers
+   and the exact commands that clear them. **Run every required layer's commands; you may add
+   layers, never drop one.** The map may name a stand-in as the L2 proof (a simulator, a browser suite) where the
+   real thing must not be driven — that stand-in is the proof.
+4. No feature map: L0 always; L1 for any behaviour change; L2 for anything user-visible; say in the
+   report that the layers were inferred.
 
 ## 2. The ladder
 
-| Layer | Proof | Rules |
-| --- | --- | --- |
-| **L0 static** | Typecheck, lint, build | Never the only proof of behaviour. |
-| **L1 tests** | Tests at the named seams | Red first where a meaningful seam exists: watch the new test fail for the right reason, then pass. Mocks only at system boundaries. Expected values come from an independent source, never recomputed by the code under test. Bug fixes and behaviour changes always get a failing-first regression test. No meaningful test possible → skip L1 and say why. |
-| **L2 runtime** | The real app, CLI or API on the surface the change touches | Scripted first (an E2E suite or script); a new user-visible flow gets a new suite. One-off manual driving (CDP, Cua, browser tools) counts only when a suite isn't sensible, and is labelled **manual**. Wrong surface or inconclusive is not a pass. Keep evidence: commands, results, screenshots for UI. |
-| **L3 formal** | The area's check in `formal/<area>.md` | Only where the feature map requires it. Run the recheck command it names. New area → `../vformal/SKILL.md`. |
-| **Measurement** | Any performance number | Must pass [benchmark.md](benchmark.md). |
+| Layer | Proof |
+| --- | --- |
+| **L0 static** | Typecheck, lint, build. Never the only proof of behaviour. |
+| **L1 tests** | Tests at the named seams — rules below. |
+| **L2 runtime** | The real app, CLI or API on the surface the change touches — [runtime.md](runtime.md). |
+| **L3 formal** | The area's check in `formal/<area>.md`, only where the feature map requires it. Run its recheck command; a new area goes through `../vformal/SKILL.md`. |
+| **Measurement** | Any performance number passes [benchmark.md](benchmark.md). |
 
-A skipped, filtered-out or uncollected test is not a pass. Empty test selection is not a pass.
+**L1 rules**
+- Red first where a meaningful seam exists: one test, then the code that makes it pass, then the
+  next — never all the tests first.
+- **Prove the regression test bites** (builder only): in a scratch checkout of the base
+  (`git worktree add --detach <tmp> origin/<base>` — detached, because the base
+  branch may be checked out elsewhere), copy in just the new test, run it and record that it failed for
+  the right reason; then remove the scratch worktree. Never revert source in the PR's own worktree.
+  A test that never failed proves nothing. For a test-only fix (the product was right), prove the
+  old assertion fails under the real condition and the new one fails on a deliberate behaviour break.
+- Mocks only at system boundaries. Expected values come from an independent source, never
+  recomputed by the code under test.
+- Bug fixes and behaviour changes always get a new regression test that fails before the change.
+  If one truly can't be written, L1 is **INCONCLUSIVE** with the reason (the PR is held) — it is never
+  silently skipped. The map's L1 commands always run.
+- A skipped, filtered-out or uncollected test is not a pass; neither is an empty selection.
 
 ## 3. Builder proof
 
-The builder runs every required layer and writes the evidence to
-`<repo>/.vocs-code/playbooks/evidence/<branch>.md`: each command, exit status, the relevant output
-lines, screenshot paths, and anything not verified with the reason.
+Run every required layer, saving each command's full output under the state folder's `logs/`.
+Write `evidence/<branch-key>.md`: head SHA, base SHA, each command, exit status, the decisive output
+lines, log paths, screenshot paths, the fails-before proof, and anything not verified with the
+reason.
 
 ## 4. Independent re-run
 
-A different agent re-runs the proof without trusting the builder's report. Follow
-[independent.md](independent.md) to pick a verifier on a **different model family** and brief it.
-The verifier re-runs every command in the evidence file plus anything the feature map requires
-that the builder missed, and does not edit source files.
+A different agent re-runs the proof without trusting the builder's report — see
+[independent.md](independent.md) for picking a verifier on a **different model family**, briefing
+it, and what it can and can't run (sandboxes often can't launch GUI apps).
 
 ## 5. Verdict
 
-- **VERIFIED** — every required layer re-ran green.
-- **NOT VERIFIED** — something failed; back to the builder with the failing command and output.
-- **INCONCLUSIVE** — could not be run or proven (missing runtime, credentials, platform). Counts
-  as not verified; the report names exactly what is missing.
+- **VERIFIED** — every required layer is green, each either re-run by the verifier (`verified`) or,
+  only where the verifier's environment can't run it (a sandbox that can't launch the app), run by the
+  builder with logged evidence (`builder-only`). This is the one exception to the independent re-run;
+  the verdict line names builder-only layers so the reader sees it.
+- **NOT VERIFIED** — a check failed on the change; back to the builder with the failing command and
+  output.
+- **INCONCLUSIVE** — a required layer was run by nobody, or couldn't be proven (missing runtime,
+  credentials, platform). Name exactly what is missing. Don't loop on it: `vmerge` opens the PR and
+  holds it with the gap named.
+- **Light path** (`trivial`, see `../vcore/SKILL.md`): the builder's own L0 run and self-review;
+  record `"path":"light"`, `"verifier":"self"`, `"sameFamily":true`.
 
 Record it, keyed to the patch:
 
 ```bash
-base=$(git merge-base origin/<base> HEAD)
-git diff "$base" HEAD | git patch-id --stable | cut -d' ' -f1
+base=$(git merge-base origin/<base> HEAD); git diff "$base" HEAD | git patch-id --stable   # bash
+$base = git merge-base origin/<base> HEAD; cmd /c "git diff $base HEAD | git patch-id --stable"   # PowerShell
 ```
 
-Write `<repo>/.vocs-code/playbooks/verdicts/<branch>.json`:
-`{"verdict":"VERIFIED","patchId":"…","layers":["L0","L1","L2"],"verifier":"<harness/model>","sameFamily":false,"ts":"…"}`.
+The first field of the output is the patch-id; an empty output means the commands failed. In
+PowerShell the pipe must run inside `cmd /c`: a PowerShell pipe re-encodes the diff's line endings
+and yields a different id.
 
-**Staleness:** before merge, recompute the patch-id. Same → the verdict stands (a clean rebase
-keeps it). Different → the slice's code changed; re-verify.
+Write `verdicts/<branch-key>.json`:
+`{"verdict":"VERIFIED","path":"full","patchId":"…","head":"<sha>","base":"<sha>","layers":{"L0":"verified","L1":"verified","L2":"builder-only"},"verifier":"<harness>/<model>","sameFamily":false,"evidence":"<path>","ts":"…"}`
+(here L2 couldn't run in the verifier's sandbox and the builder's logged run stands in).
+
+**Staleness:** before merge, recompute the patch-id. Same → the verdict stands (a clean rebase keeps
+it). Different → the slice's code changed; re-verify. If the base moved and changed files this
+patch touches or calls, re-run L0 and the focused L1 tests on the rebased result even when the
+patch-id matches — a clean rebase is not semantic safety.

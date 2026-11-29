@@ -2,6 +2,8 @@
   "tests/test-inventory.test.ts",
   "tests/ci-workflow.test.ts",
   "tests/v-playbooks.test.ts",
+  "tests/skill-pack.test.ts",
+  "tests/skill-pack-ui.test.tsx",
   "tests/test-changed.test.ts",
   "tests/release-artifacts.test.ts",
   "tests/release-publish.test.ts",
@@ -81,5 +83,11 @@
   "tests/mission-mode-text.test.ts",
   "tests/mission-mode-service.test.ts",
   "tests/mission-mode-gateway.test.ts",
-  "tests/mission-mode-ui.test.tsx"
+  "tests/mission-mode-ui.test.tsx",
+  "tests/atomic-persistence.test.ts",
+  "tests/paths.test.ts",
+  "tests/harness-homes.test.ts",
+  "tests/static-budget.test.ts",
+  "tests/import-graph.test.ts",
+  "tests/strict-index-ratchet.test.ts"
 ]

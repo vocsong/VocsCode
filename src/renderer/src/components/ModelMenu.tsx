@@ -1,5 +1,5 @@
 /** The composer's quick model, reasoning and speed choices. Only the full catalog drills in. */
-import React, { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { EffortLevel, ModelInfo, ModelRef, SessionMeta } from '../../../shared/types';
 import { modelName } from '../../../shared/model-names';
 import type { SessionControlOption } from '../session-controls';

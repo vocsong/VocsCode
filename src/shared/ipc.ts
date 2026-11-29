@@ -4,6 +4,7 @@ import type { ControlGrantInput, ControlOwnerState } from './control';
 import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
+import type { SkillPackStatus } from './skill-pack';
 import type { HarnessSetupStatus, LoginHarnessId } from './harness-setup';
 import type { InlineSubscriptionProvider, ObservedSubscriptionWindow, OpenSubscriptionUsageResult, SubscriptionLimits, SubscriptionProvider } from './subscription-usage';
 import type {
@@ -56,7 +57,6 @@ import type {
   SearchFilters,
   SecretStatus,
   SearchResponse,
-  SearchResult,
   SessionEventEnvelope,
   SessionMeta,
   SkillHarness,
@@ -235,6 +235,10 @@ export interface IpcContract {
   /** Copies a skill folder into another harness's skills directory. */
   'skills:copy': [{ path: string; toHarness: SkillHarness }, { ok: boolean; path?: string; error?: string }];
   'skills:delete': [{ path: string }, { ok: boolean; error?: string }];
+  /** The bundled v* playbook pack in each harness skills folder. Desktop-owner-only: these write to the user's harness homes. */
+  'skillPack:status': [void, SkillPackStatus];
+  'skillPack:setEnabled': [{ harness: SkillHarness; enabled: boolean }, SkillPackStatus];
+  'skillPack:dismissNotice': [void, SkillPackStatus];
 
   /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
   'sharedSkills:list': [void, SharedSkillInfo[]];

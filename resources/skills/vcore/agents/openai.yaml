@@ -1,0 +1,5 @@
+interface:
+  display_name: "vcore"
+  short_description: "Shared rules and index for the v* playbooks"
+policy:
+  allow_implicit_invocation: false

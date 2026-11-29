@@ -6,12 +6,15 @@ agreements stay there.
 ## Language and formatting
 
 - TypeScript strict, ESM, 2-space indent, single quotes, semicolons, trailing commas.
+- Text files are UTF-8 with LF endings and a final newline on every platform: `.gitattributes`
+  (`* text=auto eol=lf`) overrides `core.autocrlf`, and `.editorconfig` carries the editor settings.
 - `@shared/*` (main) and `@renderer/*` (renderer) aliases are configured in `electron.vite.config.ts`
   and the tsconfigs.
 - Comments and file headers are short and explanatory; match the existing terse style rather than
   narrating every line.
 - Keep platform-specific behavior tested on Windows and POSIX paths; the test suites branch on
-  `process.platform` deliberately.
+  `process.platform` deliberately, gating cases with `it.runIf` / `it.skipIf` rather than an `if`
+  (see [Platform-gated tests](TESTING.md#platform-gated-tests)).
 
 ## Commit messages
 
@@ -24,7 +27,8 @@ agreements stay there.
   prefix matters and how the ship PR is merged.
 - Never append `Co-Authored-By` or "Generated with …" trailers. Every commit is authored and
   committed under the committing person's own git identity (`git config user.name`/`user.email`),
-  never a fixed name or an identity override.
+  never a fixed name or an identity override. Preserve `.claude/settings.json`'s
+  `includeCoAuthoredBy: false` and `CLAUDE.md`'s import of `AGENTS.md` when changing harness setup.
 
 ## GitHub text
 
@@ -57,6 +61,8 @@ whatever issue or PR 3 happens to be.
 
 ## Development environment
 
-- `NODE_ENV=production` is set in some environments, so a plain `npm install` omits every
-  devDependency. If `typecheck`/`test`/`build` report missing modules (`typescript`, `vitest`,
-  `@types/node`, `electron-vite`), run `npm install --include=dev`.
+- `NODE_ENV=production` is set in some environments, which would make a plain `npm install` omit
+  every devDependency. The repo's `.npmrc` sets `include=dev`, so a plain `npm install` or `npm ci`
+  in the checkout keeps them; electron-builder still packages production modules only. If
+  `typecheck`/`test`/`build` report missing modules (`typescript`, `vitest`, `@types/node`,
+  `electron-vite`) anyway, run `npm install --include=dev`.

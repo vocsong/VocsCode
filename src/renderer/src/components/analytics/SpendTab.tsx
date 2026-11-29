@@ -1,5 +1,5 @@
 /** Spend: the hero figure, daily and cumulative spend, breakdowns by model/harness/project, and model rates. */
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { AnalyticsSummary } from '../../../../shared/types';
 import { totalTokens } from '../../../../shared/usage-rollup';
 import { basename, fmtCost, fmtTokens } from '../../format';

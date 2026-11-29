@@ -1,5 +1,5 @@
 /** Skills page: the local shared library and the separate native / built-in skills. */
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { SkillHarness, SkillInfo, SkillRootInfo } from '../../../shared/types';
 import { HOUSEKEEP_SKILL } from '../../../shared/built-in-skills';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
@@ -8,6 +8,7 @@ import { basename, relTime } from '../format';
 import { installMarkdownHandlers, renderMarkdown } from '../markdown';
 import { useStore } from '../store';
 import { SharedSkillsView } from './SharedSkillsView';
+import { SKILLS_LIBRARY_EVENT, SkillPackSwitch, takePendingSkillsLibrary } from './SkillPackControls';
 import { askConfirm, Badge, Button, Dropdown, EmptyState, Field, Icon, MenuItem, Modal, Spinner } from './ui';
 
 const LIBRARIES = [{ id: 'shared', label: 'Shared' }, { id: 'native', label: 'Native & built-in' }] as const;
@@ -19,8 +20,13 @@ const housekeepDocHtml = () => renderMarkdown(HOUSEKEEP_SKILL);
 
 export function SkillsView() {
   const setView = useStore((s) => s.setView);
-  const [library, setLibrary] = useState<Library>('shared');
+  const [library, setLibrary] = useState<Library>(() => takePendingSkillsLibrary() ?? 'shared');
   const id = useId();
+  useEffect(() => {
+    const onLibrary = () => setLibrary(takePendingSkillsLibrary() ?? 'native');
+    window.addEventListener(SKILLS_LIBRARY_EVENT, onLibrary);
+    return () => window.removeEventListener(SKILLS_LIBRARY_EVENT, onLibrary);
+  }, []);
   return (
     <div className="skills">
       <div className="skills-top">
@@ -231,6 +237,7 @@ function NativeSkillsView() {
                   <Icon name="external" size={12} />
                 </button>
               </div>
+              <SkillPackSwitch key={activeRoot.harness} harness={activeRoot.harness} onChanged={() => void load()} />
               {activeRoot.skills.length === 0 && !q && <div className="skill-none">{activeRoot.exists ? 'No skills installed.' : 'Directory does not exist yet — it is created with the first skill.'}</div>}
               {activeSkills.map((skill) => (
                 <SkillRow

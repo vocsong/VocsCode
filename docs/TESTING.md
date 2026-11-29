@@ -1,21 +1,32 @@
 # Testing & Verification Reference
 
-Testing details moved out of the README and `AGENTS.md`. The working rules — verification bar,
-regression coverage, E2E discipline — stay in [`AGENTS.md`](../AGENTS.md); this doc holds the
-commands, the suite map and the mechanics behind them.
+This is the source of truth for the repo's verification tiers, commands, and coverage. The
+always-on rules are in [`AGENTS.md`](../AGENTS.md); the [feature map](../.vocs/playbooks/feature-map.md)
+tells playbooks which verification layers apply.
 
 ## Commands
 
 ```bash
 npm run dev                    # electron-vite dev server with HMR
-npm run typecheck              # desktop, web, relay, and tests, all strict
+npm run typecheck              # desktop, web, relay, and tests, all strict, then the noUncheckedIndexedAccess ratchet
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
-npm run test:pr                # reproduce the hosted develop test allowlist (not another local requirement)
+npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
 npm test                       # full offline suite — release gate
 npm run build                  # desktop out/ and web relay/public/app/
 npm run dist:win               # NSIS installer + dist/win-unpacked/
 ```
+
+`noUncheckedIndexedAccess` is not switched on yet, so `npm run typecheck` ends with a ratchet
+(`scripts/strict-index-ratchet.mjs`, about 7 s).
+- It runs `tsc --noUncheckedIndexedAccess` for the node, web and relay projects and compares the
+  errors with `scripts/strict-index-baseline.json`.
+- An error's fingerprint is its file, its TS code and the trimmed text of its line, so moving code
+  doesn't churn the baseline.
+- Only a new error fails. Editing a line that already has one counts as new, so guard that access
+  while you are there; a real check, not `!`.
+- `--update` drops fixed errors from the baseline. `--accept` records a deliberate exception: say why
+  in the PR.
 
 An unpackaged run (`npm run dev`, `npm run preview`) keeps its settings, sessions, logs and
 keychain entries in a `Vocs Code (Dev)` userData directory, under a `dev.vocs.vocscode.dev`
@@ -28,17 +39,23 @@ isolate every launch with their own `VOCS_CODE_USER_DATA` temp directory.
 `develop` is the integration branch and is kept fast to iterate on; `master` is the release gate
 and carries the full weight.
 
-| Tier | When | Local, before the commit | CI |
+Verify the final patch before marking the PR ready for review, not necessarily before a local
+commit. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
+checks if the final patch changes. If proof is missing, name the gap and follow the
+[merge hold rules](RELEASING.md#merging-integration-prs).
+
+| Tier | When | Local, before the PR is ready for review | CI |
 | --- | --- | --- | --- |
-| Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr`, `test:relay-do`, build (Ubuntu) |
-| Release | PRs into `master`, pushes to `master`, manual dispatch | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
+| Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr` (allowlist + the diff's affected offline tests), `test:relay-do`, build (Ubuntu) |
+| Release | PRs into `master`, pushes to `master`, manual dispatch; also every push to `develop`, where nothing waits on it | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
 | Live | by hand, as the sections below require | provider-credit and logged-in-runtime suites | never |
 
-### Before opening a develop PR
+### Before marking a develop PR ready for review
 
 1. **Contained change:** Run the new/edited offline tests and the named tests for the affected area
    together (`npx vitest run tests/<file>.test.ts [other exact files]`). Don't run the import graph
-   or repeat the CI allowlist for the same coverage. Keep the [high-risk test shapes](#coverage-rules-for-high-risk-paths).
+   or repeat the CI allowlist for the same coverage: the hosted `test:pr` adds the PR's affected
+   offline tests to the allowlist, so a test you missed still runs before merge. Keep the [high-risk test shapes](#coverage-rules-for-high-risk-paths).
    For prose-only edits, review the diff and run any tests that read those docs instead of rebuilding.
    Markdown shipped as an app resource or used as a fixture isn't prose-only.
 2. **Shared contract, uncertain scope, or toolchain change:** Run `npm run test:changed`. Use
@@ -63,9 +80,12 @@ coverage or require file-symlink privileges. Non-ENOENT propagation injects `lst
 a blocked descendant can report ENOENT on Windows rather than ENOTDIR.
 
 Failures the release gate finds are fixed on `develop` with a normal PR before the ship PR merges.
-Add or extend a test when behavior changes; permission-gating changes must keep
-`tests/review-fixes.test.ts` passing and extend execution-level coverage. Screenshots land in
-`tests/artifacts/` (gitignored).
+For behavior changes, show the regression test failing before the change and passing after it.
+Assert user-visible outcomes and production boundaries, not just helper results or internals. An
+assertion that runs only inside `.catch()` is invalid: unexpected success could skip it. Where
+duplication, retries, or partial writes are risks, check exact terminal states and counts.
+Permission-gating changes must keep `tests/review-fixes.test.ts` passing and extend execution-level
+coverage. Screenshots land in `tests/artifacts/` (gitignored).
 
 The relay is covered at four depths. `tests/fake-relay.ts` serves the relay's **real** route table
 and frame router (`relay/src/routes.ts`, `relay/src/hub.ts`) over `ws` sockets that throw on send
@@ -120,7 +140,10 @@ VOCS_CODE_E2E_WEB_PREBUILT=1 node scripts/e2e-guard.mjs tests/e2e.web-dashboard.
 npm run build && VOCS_CODE_E2E_WEB_PREBUILT=1 npm run test:e2e:ci
 ```
 
-The guard sets the UI and terminal gates and rejects skipped or uncollected tests. Run the
+The guard sets the UI and terminal gates and rejects skipped or uncollected tests. It also refuses
+to start when `out/` is missing or older than any source file under `src/` or `resources/` (Git-ignored
+files aside): run `npm run build` first. A packaged run (`HARNESS_E2E_EXE`) and a web-dashboard-only
+run skip that check; `VOCS_CODE_E2E_ALLOW_STALE_BUILD=1` overrides it. Run the
 remaining opt-in suites only when required:
 
 ```bash
@@ -166,6 +189,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Shared Skills catalog, owner IPC, and `/skill` | `tests/shared-skills.test.ts`, `tests/shared-skill-turn.test.ts`, `tests/handler-registry.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/composer-harness-commands.test.tsx` + `e2e.shared-skills` and `e2e.session-view` (built-in skill navigation). The new E2E launches real Electron and a scripted ACP agent, verifies exactly one prompt, then relaunches with the same profile. Run the separate [live Shared Skills smoke](SHARED-SKILLS.md#verification) to certify logged-in runtimes. |
 | Portable verification record evaluation (`scripts/verify-evidence.mjs`) | `tests/verify-evidence.test.ts`; run the standalone example in [Verification records](VERIFICATION-RECORDS.md) |
 | Harness-native slash commands (adapter reporting, `/` popover, `//name` route) | `tests/harness-commands.test.ts`, `tests/composer-harness-commands.test.tsx`, `tests/claude-goal-commands.test.ts`, `tests/pi-startup-compatibility.test.ts`, `tests/acp-turn-state.test.ts`, `tests/codex-skills.test.ts` + `e2e.harness-commands` |
+| Bundled v* playbook skills — content (`resources/skills/v*`), the repo overlay (`.vocs/playbooks/`), sync into harness skill folders (`main/skill-pack*.ts`, `skillPack:*` IPC), the Skills page switch and first-run notice (`SkillPackControls.tsx`) | `tests/v-playbooks.test.ts`, `tests/varchitect-report.test.ts` (the varchitect report template renders its example data and reports bad data), `tests/skill-pack-ui.test.tsx`, `tests/skill-pack.test.ts` (editing any v* file fails its version pin until `SKILL_PACK_VERSION` and `SKILL_PACK_HASH` are bumped), `tests/skills.test.ts`, `tests/handler-registry.test.ts` + `e2e.session-view` (isolated harness homes with `VOCS_CODE_SKILL_SYNC=1`: install, name clash left alone, notice once, switch off/on across a restart) |
 | Usage panel, `/usage` shortcut, and desktop subscription limits | `tests/session-usage.test.ts`, `tests/usage-panel.test.tsx`, `tests/composer-harness-commands.test.tsx`, `tests/codex-quota.test.ts`, `tests/claude-usage-accounting.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/handler-registry.test.ts` + `e2e.usage` (automatic inline Codex limits, passive Claude observations, and manual vendor launches; no harness prompt) |
 | Analytics dashboard, `src/main/analytics*.ts`, `src/shared/analytics/**` | `tests/analytics*.test.ts(x)` + `e2e.vision` |
 | Assignments (`src/main/assignments/**`, `src/shared/assignments.ts`, `handlers/assignments.ts`, `MissionAssignmentPort` in Mission mode) | `tests/assignments-service.test.ts` (one Assignment per mission, rev and audit per saved change, reload, failed writes, rev gaps, retention, check runs), `tests/assignments-checks.test.ts` (policy pinned to a commit, real commands: PASS/FAIL, optional never gates, scrubbed environment, dirty tree or wrong commit runs nothing, a moved commit or edited tracked file discards the run, timeout, stop, records the portable validator accepts), `tests/mission-mode-service.test.ts` (the real Mission engine: start, restart, Resume, a merged PR, a deleted Lead; `run_checks`, and `finish_mission` publishing only on passing checks that a candidate's own policy edit cannot weaken; Issue→PR: create once per idempotency key, the Reviewer locked to Plan, changes → rework → new review → approval → checks on the reviewed commit → PR, the reminder and abandon, the three-round limit, investigation, restart mid-review), `tests/handler-registry.test.ts` (desktop-owner only, id and `assignments:create` validation), `tests/mission-mode-git.test.ts` (draft PRs), `tests/permission-tiers.test.ts` (the Reviewer's tools are trusted in Plan, nothing else is), `tests/mission-mode-ci.test.ts` (reading a PR's CI through a fake `gh`, marking ready, what a reading means), and in `mission-mode-service` the CI watch across a restart (ready, failure, a foreign push, the time limit) and the merge SHA. Changes to the check runner are permission changes: prove through a real run that the candidate cannot change what runs. Mission Control (`MissionControlView.tsx`, the sidebar entry and Zen rail mark, `loadAssignments`): `e2e.mission-control` (seeded Assignments grouped by who acts next, the needs-you count on the entry and the closed Zen rail, the inspector's pipeline, next step, review, checks and timeline, the New assignment form showing the host's refusal; review shots `tests/artifacts/mission-control-*.png`). |
@@ -202,26 +226,82 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Relay browser client used by the pairing suites (`relay/src/web-client.ts`) | `tests/web-client.test.ts`, `tests/browser-socket.test.ts`, `tests/remote-workerd.test.ts`, `e2e.remote` |
 | Relay Durable Object and frame routing (`relay/src/{worker,hub}.ts`, socket lifecycle/tags/queues) | `test:relay-do`, `tests/remote-workerd.test.ts` + `test:remote-live` against the deployed origin after deploy |
 | CI workflows and test runners (`.github/workflows/`, `scripts/test-*.mjs`, `scripts/e2e-guard*.mjs`, `scripts/pr-test-files.json`) | `tests/ci-workflow.test.ts` and the affected runner tests: `tests/test-changed.test.ts`, `tests/e2e-guard.test.ts`, `tests/test-metrics.test.ts`, `tests/test-inventory.test.ts`. `vitest.relay.config.ts` or relay test config changes also need `npm run test:relay-do`. |
+| Static checks (`scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`) or a new layer, import or escape hatch in production code | `tests/static-budget.test.ts`, `tests/import-graph.test.ts` (see [Static checks](#static-checks)) |
 | Split view — panes, the active pane, the divider, drag-to-split, layout restore (`panes.ts`, `components/SessionPanes.tsx`, the `layout`/`activeId` pair in `store.ts`) | `tests/session-panes.test.ts`, `tests/split-view.test.tsx` + `e2e.split`; `e2e.files` checks the editor drawer does not resize the split |
 | Transcript rendering — message rows, work/command collapse groups, tool cards, shell panels (`components/Transcript.tsx`, `transcript-window.ts`) | `tests/tool-group.test.tsx`, `tests/transcript-window.test.ts`, `tests/transcript-virtual.test.tsx` + `e2e.transcript` |
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
 | Session view chrome — the one-row header and its changes chip, the run controls under the composer (`SessionControls.tsx`), the title bar's search and Vox Bot launcher, the sidebar's views, the sidebar's top row (Projects / Recent switch, Archived filter, New session icon) and the list it shapes (`settings.sidebarView`), the welcome screen (`Header.tsx`, `Composer.tsx`, `TitleBar.tsx`, `Sidebar.tsx`, `Welcome.tsx`) | `tests/header-actions.test.tsx`, `tests/fast-mode-ui.test.tsx`, `tests/session-view-chrome.test.tsx`, `tests/sidebar-recent-view.test.tsx`, `tests/sidebar-nav.test.tsx`, `tests/sidebar-view-settings.test.ts` + `e2e.session-view` (review screenshots in `tests/artifacts/session-view-*.png`), `e2e.models` |
-| Processes panel — process tracking, attribution and ending (`process-tracker.ts`, `process-snapshot.ts`, `process-context.ts`, `resources/processes/**`, `shared/processes.ts`, `ProcessesTab.tsx`) | `tests/process-tracker.test.ts`, `tests/process-snapshot.test.ts` (its real-reader case runs on the platform it belongs to, so ubuntu CI never runs the Windows one), `tests/process-context.test.ts`, `tests/session-process-owner.test.ts`, `tests/processes-shared.test.ts`, `tests/processes-tab.test.tsx` + `e2e.processes` |
+| Processes panel — process tracking, attribution and ending (`process-tracker.ts`, `process-snapshot.ts`, `process-context.ts`, `resources/processes/**`, `shared/processes.ts`, `ProcessesTab.tsx`) | `tests/process-tracker.test.ts`, `tests/process-snapshot.test.ts` (its real-reader cases are gated to their platform: Ubuntu CI runs the POSIX one, the Windows offline job the Windows one), `tests/process-context.test.ts`, `tests/session-process-owner.test.ts`, `tests/processes-shared.test.ts`, `tests/processes-tab.test.tsx` + `e2e.processes` |
 | Composer dictation and Settings → Voice (`src/main/dictation/**`, `src/shared/dictation.ts`, `renderer/src/dictation.ts`, `DictationControl.tsx`, `VoiceSettings.tsx`) | `tests/dictation-cloud.test.ts`, `tests/dictation-local.test.ts`, `tests/dictation-service.test.ts`, `tests/composer-dictation.test.tsx` + `e2e.dictation`; a change to downloads, the pinned whisper.cpp release or the server launch also runs `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts` (real download and transcription; add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build) |
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
-`.github/workflows/ci.yml` keeps develop PRs to typecheck, a reviewed fast Vitest allowlist
-(`npm run test:pr`), the relay Durable Object suite, and a production build. The allowlist is recorded
-in `scripts/pr-test-files.json` and runs with two isolated Vitest workers. Missing, uncollected, or
-skipped tests still fail the check. This worker override does not apply to the full offline or
-Electron runs. Full offline Vitest, no-provider Electron E2E, Windows ownership/recovery and
+`.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable
+Object suite, and a production build. `test:pr` runs a reviewed fast Vitest allowlist
+(`scripts/pr-test-files.json`) with two isolated Vitest workers. It then runs, serially, every other
+offline test file the PR reaches through the import graph (`vitest --changed` against the merge base
+with `origin/develop`, the same selection as `test:changed`; the gate checks out full history for
+it). E2E, `*.integration` and live files are left out. Missing, uncollected, failed or skipped tests
+fail the check, except a case its own file gates with `it.runIf`/`it.skipIf` (or `describe.*`) to
+the other platform or to an opt-in variable (see [Platform-gated tests](#platform-gated-tests)). A
+toolchain change (as for `test:changed`), more than 120 affected files outside the allowlist
+(`VOCS_CODE_PR_AFFECTED_CAP`), or an unresolvable base runs the full offline suite instead, still
+checking the allowlist the same way. The two-worker override does not apply to the affected, full
+offline or Electron runs. Full offline Vitest, no-provider Electron E2E, Windows ownership/recovery and
 packaged-app smoke run on pull requests to `master`, pushes to `master`, and manual runs.
 This release gate preserves broad coverage while keeping routine develop PRs
-shorter. CI prints slow files/cases and uploads sanitized timing reports; raw Vitest JSON stays in
+shorter. The same release tier also runs on every push to `develop` (after each merge), as a
+signal rather than a gate: no PR waits on it. A develop push lets its in-flight run finish instead
+of cancelling it, and a newer push only replaces the queued one. `develop-release-signal.yml` reads
+each finished develop run: a red one opens, or comments on, the single open issue titled
+`develop release-tier failing` with the run link, failing jobs and commit; the next green run closes
+it. Fix what it reports on `develop` with a normal PR before the next ship. CI prints slow files/cases and uploads sanitized timing reports; raw Vitest JSON stays in
 runner temp because failure messages could contain sensitive data. The Windows E2E job sets
 `VOCS_CODE_E2E_WEB_PREBUILT=1` only after `npm run build`, so `e2e.web-dashboard` consumes the
 validated prebuilt web bundle instead of building it again. Standalone runs still build it.
 Paid/live tiers remain manual.
+
+### Static checks
+
+Two zero-dependency checks run as allowlisted tests, so every develop PR runs them. Each also runs
+on its own with `node scripts/<name>.mjs`.
+
+- **Escape-hatch budget**: `scripts/static-budget.mjs`, run by `tests/static-budget.test.ts`.
+  - It counts escape hatches in production code (`src/`, `relay/src`, no tests) with the
+    TypeScript AST:
+    - `as unknown as` casts, non-null assertions, swallowing `.catch(() => undefined | null | …)`
+      and comment-only catch blocks;
+    - `any`, `@ts-ignore`, `@ts-expect-error`, empty catch blocks and `console.log` outside the
+      logger.
+  - The ceilings live in `scripts/static-budget.json`. The last five are held at zero.
+  - A count above its ceiling fails. The message names the files that added it since the merge base.
+  - When a count falls, `node scripts/static-budget.mjs --update` lowers the ceiling, and it never
+    raises one. Raising a ceiling is a hand edit with a reason in the PR.
+- **Import graph**: `scripts/check-imports.mjs`, run by `tests/import-graph.test.ts`.
+  - It resolves imports through the TypeScript resolver and the owning tsconfig. An unresolved
+    specifier that matches a `paths` alias is reported as a missing import, not treated as a package.
+  - It fails on a runtime import cycle. `import type` does not count; `import { type X }` does,
+    because `verbatimModuleSyntax` keeps it.
+  - It enforces the layers:
+    - `src/shared` imports only `src/shared`, and never `node:*`, built-ins or `electron` at runtime;
+    - `src/renderer` and `src/web` never import `src/main` or `src/preload`;
+    - `src/main/harness` never imports `electron`;
+    - `src/web` takes from `src/renderer` only what `WEB_RENDERER_ALLOWLIST` lists.
+
+### Platform-gated tests
+
+Gate a case that only makes sense on one platform with `it.runIf` / `it.skipIf` (or `describe.*`),
+written as `process.platform === 'win32'` / `!== 'win32'` or an `isWin` alias defined from it. Never
+register it inside an `if`, `&&` or `?:`: a case that is never registered never shows up as skipped,
+so the skip checks can't see it and nothing proves it runs anywhere. `tests/test-inventory.test.ts`
+fails on such a registration, and on a platform gate in any other form. A deliberate exception needs a
+`// conditional-registration: <reason>` comment on the line above; the E2E suites use it because the
+E2E guard fails any skipped case and release E2E runs on Windows.
+
+The offline checks (`test:pr`, the Windows offline job) accept only declared skips: a case gated to
+the other platform, or gated on an opt-in variable. Any other skipped case fails. The Windows
+ownership and recovery job runs every offline file with a Windows-only case, found from those gates
+(`node scripts/test-platform-gates.mjs --windows` prints the list), plus `new-session-dialog`.
+Adding a Windows-gated case adds its file to that job.
 
 ## Bundled Graphify
 
@@ -266,6 +346,10 @@ Beyond the ordinary regression test, these areas carry a required test shape:
 - **IPC changes** — exercise the registered handler with mocked privileged dependencies so invalid
   ids/paths cannot reach them.
 - **Persistence changes** — include failure injection and recovery after a failed write.
+  `tests/support/disk-full.ts` injects a realistic disk-full (a raw `fs.writeFile` truncates its
+  target first). Whole-file rewrites of user data go through `writeText`/`writeJson`
+  (`src/main/util/fs.ts`); `tests/atomic-persistence.test.ts` fails on any new raw
+  `writeFile`/`writeFileSync` in `src/main` that is not on its reviewed allowlist.
 - **Adapter changes** — cover normalized events, completion/error, cancellation, and resume or
   stale-session recovery.
 
@@ -310,7 +394,7 @@ npm run dist:dir && HARNESS_E2E=1 HARNESS_E2E_EXE="$PWD/dist/win-unpacked/Vocs C
 ```
 
 The Windows `packaged-smoke` CI job runs after the full offline and no-provider E2E gates on PRs
-to `master`, pushes to `master`, and manual CI dispatches — not routine develop PRs. It builds an
+to `master`, pushes to `master` or `develop`, and manual CI dispatches — not routine develop PRs. It builds an
 unpublished unpacked app and runs `e2e.packaged` through the no-skip guard. The suite uses a fresh
 user-data directory, disables the live updater, and checks the packaged identity, renderer paint,
 preload/core IPC (`app:info`, `sessions:list`), and a clean process exit, with bounded timeouts.
@@ -330,15 +414,25 @@ SDK or copied resource loads.
 
 ## Keeping the suites alive
 
-E2E upkeep is part of the change that would break it, not a follow-up — see **E2E discipline** in
-`AGENTS.md` for the rule and the change → suite table. In short:
+E2E upkeep ships with the change. Use the [change → suite table](#which-suite-a-change-must-keep-passing).
 
-- If your change touches something a suite drives, update that suite in the same PR, run that suite
-  file, and do not merge the PR until it passes. If the change adds a user-visible flow no suite
-  covers, add one. The other suites run in the release gate.
+- If your change touches a surface an existing suite drives, update and run that suite in the same
+  PR; do not merge until it passes. Add a suite for a new user-visible flow that none covers. The
+  other suites run in the release tier.
+- **Narrow manual exception:** If the actual changed surface isn't practical to automate, exercise
+  it in an isolated build and record why automation isn't practical, the exact steps, and the
+  observed result in the PR. A native dialog may qualify; difficulty writing a test, missing
+  credentials, or an unavailable runtime doesn't. Manual proof doesn't replace an affected
+  automated suite. If the required proof cannot be run, leave the PR open.
 - Every suite self-skips unless its env gate is set, so `npm test` alone reports them all skipped and
   proves nothing. `scripts/e2e-guard.mjs` (behind `test:e2e:ci`) sets the gates and then fails the
-  run if a named suite was skipped or collected no tests.
+  run if a named suite was skipped or collected no tests. It also refuses a stale `out/`. Run
+  the build and guard as separate commands (PowerShell 5.1 has no `&&`); a before-and-after E2E
+  proof needs a build on both sides.
+- Isolate the app and harness homes (`isolatedEnv` in suites). Never drive the owner's running
+  dev or installed app or run `npm install`/`npm ci` while one is running: it locks binaries.
+  For a manual renderer check, Playwright `connectOverCDP` can attach to the isolated build
+  launched with `--remote-debugging-port`; native dialogs need proof on the native surface.
 - Shared launch/seed/dialog steps live in `tests/e2e-ui.ts`. Reach for them instead of copying the
   dance into a new suite — duplication is what let one sidebar change break four suites at once.
 - Enter the UI through roles, labels or `data-testid`. The sidebar's own "new folder" button opens a
@@ -356,4 +450,4 @@ E2E upkeep is part of the change that would break it, not a follow-up — see **
 
 - `@lydell/node-pty` and its N-API/ConPTY binaries must stay unpacked from the asar (`electron-builder.yml`); never bundle them.
 - `npm run dist:dir` + `HARNESS_E2E_EXE="dist/win-unpacked/Vocs Code.exe"` is how packaged-app regressions (asar, native modules) are caught.
-- `NODE_ENV=production` may be set in some environments, so a plain `npm install` omits every devDependency. If `typecheck`/`test`/`build` report missing modules, run `npm install --include=dev`.
+- `NODE_ENV=production` may be set in some environments, which would make a plain `npm install` omit every devDependency; the repo's `.npmrc` (`include=dev`) keeps them. electron-builder lists the packaged tree with `--include prod --omit dev` on its command line, so packages stay production-only (`tests/npmrc.test.ts`). If `typecheck`/`test`/`build` still report missing modules, run `npm install --include=dev`.

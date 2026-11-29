@@ -4,7 +4,8 @@ How a merged change becomes an installable installer on the [Releases page](http
 
 ## Branch model
 
-- `develop` — integration branch. All PRs land here, squash-merged, with Conventional Commits titles.
+- `develop` — integration branch. Ordinary PRs land here, squash-merged, with Conventional Commits
+  titles. Release sync-back is the [rebase exception](#shipping-a-release).
 - `master` — release gate. Updated only by the ship PR from `develop` and by release-please's release PR. Installers are built from `master` tags.
 
 One-way flow: `develop` → `master` → tag → CI build → GitHub Release. `master` is merged back into `develop` after each release so the version bump doesn't drift.
@@ -22,6 +23,23 @@ Branch rulesets (Settings → Rules → Rulesets):
   release PRs without a second reviewer. The bypass does not reach the status-check ruleset above.
 
 Because every hand-off in that flow is a rebase, the two branches never share commit SHAs: they hold the same content as different commits, and their merge base drifts far into the past. GitHub therefore reports **both** `develop` → `master` and `master` → `develop` as `CONFLICTING`, and no merge method is available for either. Every hand-off below is a branch that already carries the right content on top of its target, not a merge of the two long-lived branches.
+
+## Merging integration PRs
+
+Agents merge ordinary PRs into `develop` by default once the final patch passes [required
+verification](TESTING.md#verification-tiers), the applicable review is complete with no unresolved
+blocking findings, and required CI is green. The same bar applies whether or not a skill loaded.
+Prose-only light-path changes may use self-review; full playbooks also require the evidence and
+review their workflow defines. GitHub enforces required status checks; it doesn't check local proof,
+review findings, or the human approvals below.
+
+Leave the PR open and explain why if a required check didn't run or is inconclusive, an ambiguity
+still needs the owner's decision, the change touches permission gating or secrets handling, the
+change is destructive, a redesign still needs visual approval, or the user asked for a hold.
+Owner sign-off clears the applicable human hold; it doesn't turn missing proof into a pass.
+
+Squash-merge ordinary integration PRs and confirm the PR actually says merged. Ship, release-bot,
+and sync-back PRs follow [Shipping a release](#shipping-a-release) instead.
 
 ## Conventions that feed the bot
 
@@ -46,10 +64,15 @@ The bot reads master's **first-parent history**: it represents each merge commit
 
 ## Shipping a release
 
-1. Make sure `develop` is green — the latest merged PRs passed the develop tier. The full tier
-   (whole offline suite, every no-provider E2E suite, Windows recovery) first runs on the ship PR
-   below; if it fails, fix it on `develop` with a normal PR, then rebuild the ship branch. Do not
-   merge a ship PR with a red check.
+Use [Report tight](../AGENTS.md#report-tight) for ship, release-bot, and sync-back PR descriptions.
+
+1. Make sure `develop` is green — the latest merged PRs passed the develop tier, and the full tier
+   (whole offline suite, every no-provider E2E suite, Windows recovery, packaged smoke) passed on
+   the latest `develop` push. CI runs that tier on every push to `develop` without blocking
+   anything; while it is red, an open issue titled `develop release-tier failing` names the run,
+   the failing jobs and the commit (see [TESTING.md](TESTING.md#which-suite-a-change-must-keep-passing)).
+   The ship PR below runs the full tier again as the gate; if it fails, fix it on `develop` with a
+   normal PR, then rebuild the ship branch. Do not merge a ship PR with a red check.
 2. Cut the ship branch off `master` carrying exactly `develop`'s new commits, open the ship PR from it, and rebase-merge it (see above for why the commits have to land on `master` individually):
 
    ```bash
@@ -67,7 +90,7 @@ The bot reads master's **first-parent history**: it represents each merge commit
    A commit that `master` already has by content is dropped by the rebase, so a `boundary` from an earlier release is harmless.
    A feature can land on `develop` before the version sync and still be queued for the next release.
    If the tree comparison shows a missing change, include its commit on the ship branch and compare again.
-3. release-please runs on that push and prepares the release commit (version bump + changelog) on `release-please--branches--master--components--vocs-code`. It cannot open the PR itself (see below), so open it by hand — title `chore(master): release X.Y.Z`, body the new `CHANGELOG.md` section, which the bot has already written to that branch — and rebase-merge it once **all four** required checks have passed, including the Windows ownership and recovery job (about 45 minutes); the ruleset blocks the merge until then.
+3. release-please runs on that push and prepares the release commit (version bump + changelog) on `release-please--branches--master--components--vocs-code`. It cannot open the PR itself (see below), so open it by hand — title `chore(master): release X.Y.Z`, include the new `CHANGELOG.md` section from the bot's branch under **Done** — and rebase-merge it once **all four** required checks have passed, including the Windows ownership and recovery job (about 45 minutes); the ruleset blocks the merge until then.
 4. Push the tag from `master`, then create an **empty draft** attached to that tag. The tag must
    equal `v` plus the tagged `package.json` version. The real tag push starts the installer build; `release.yml` alone
    publishes the draft, after all three platform bundles and all 14 assets validate. Do not publish

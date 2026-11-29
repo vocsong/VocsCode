@@ -5,7 +5,7 @@
  * written and shareable one at a time. The shipped templates are offered as starting points; a
  * project file replaces a template outright, so copying one is how you customize it.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { SessionMeta } from '../../../shared/types';
 import type { AgentTemplate, ProjectAgent, ProjectAgentInfo } from '../../../shared/agent-info';
 import { AGENT_TOOL_NAMES, type AgentFileFields } from '../../../shared/agent-files';

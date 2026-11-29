@@ -1,0 +1,5 @@
+interface:
+  display_name: "vspec"
+  short_description: "Write settled decisions up as a spec"
+policy:
+  allow_implicit_invocation: false

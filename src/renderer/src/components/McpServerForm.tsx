@@ -1,5 +1,5 @@
 /** The MCP server editor, shared by the global MCP page and the per-repo right-panel tab. */
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { HarnessId, McpInspectResult, McpServerDef, McpTransport } from '../../../shared/types';
 import { HARNESSES } from '../../../shared/harness-meta';
 import { mcpIdProblem } from '../../../shared/mcp-ids';
@@ -214,7 +214,7 @@ function SecretFields({ def }: { def: McpServerDef }) {
       alive = false;
     };
     // The set of names is what matters, not the array identity.
-  }, [vars.join(' ')]);
+  }, [vars.join('\0')]);
 
   if (!vars.length) return null;
   const save = async (name: string) => {

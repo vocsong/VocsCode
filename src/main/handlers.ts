@@ -128,6 +128,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
       if (config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
       if (isMissionCreate(channel, req)) throw new Error('Mission mode requires the local desktop owner.');
     }
+    if (channel === 'assignments:create' && req.createIssue) throw new Error('Creating a GitHub issue from an assignment requires the local desktop owner.');
     if (channel.startsWith('mission:')) throw new Error('Mission mode requires the local desktop owner.');
     if (channel.startsWith('assignments:') && !VOX_BOT_ASSIGNMENT_CHANNELS.has(channel)) throw new Error('Assignments require the local desktop owner.');
   }
@@ -137,6 +138,8 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel.startsWith('control:') && actor !== 'desktop') throw new Error('External control grants require the local desktop owner.');
     if (channel.startsWith('housekeep:') && actor !== 'desktop') throw new Error('Housekeep requires the local desktop owner.');
     if (channel.startsWith('sharedSkills:') && actor !== 'desktop') throw new Error('Shared skills require the local desktop owner.');
+    // The playbook pack writes into the user's harness homes: the desktop owner only.
+    if (channel.startsWith('skillPack:') && actor !== 'desktop') throw new Error('Playbook skill sync requires the local desktop owner.');
     if (isIntelligenceOwnerRequest(channel, req) && actor !== 'desktop') throw new Error('Intelligence settings and memory management require the local desktop owner.');
     if (channel === 'harness:login' && actor !== 'desktop') throw new Error('Harness sign-in requires the local desktop owner.');
     if (channel.startsWith('subscriptions:') && actor !== 'desktop') throw new Error('Subscription usage requires the local desktop owner.');

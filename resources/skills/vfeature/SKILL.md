@@ -1,51 +1,88 @@
 ---
 name: vfeature
-description: Vocs Code feature playbook. Use when the user asks to add new behaviour, a capability, a command, a setting or a flow to a codebase. Sizes the work, then runs plan or grill-spec-slices, build, independent verify, two-axis review and merge.
+description: Use when a codebase should gain new behaviour - a feature, capability, command, setting, flow or integration. Sizes the work, then a short plan or grill, spec and parallel slices, delegates the build, independently verifies, reviews on two axes and merges.
 ---
 
 # vfeature — build a feature
 
-Read `../vcore/SKILL.md` first and follow it (announce, overlay, gates, run record, report).
+Read `../vcore/SKILL.md` first and follow it (announce, size, overlay, gates, run record, report).
 
-## 1. Size call
+You are the lead: plan, brief, monitor, verify, review and merge. Every feature is built by a
+builder in its own worktree. Never write the feature code yourself, even when the builder uses
+the same model.
 
-Look at the request and the code it touches, then state your call in one line:
-- **Small** — fits one PR, few open decisions. → step 2.
-- **Large** — several PRs, or decisions only the user can make. → step 3.
+## 1. Size and builder choice
 
-The user can force either path with one word ("small", "full"). When unsure, say why and pick
-large.
+State `trivial`, `small` or `large` (see vcore) in the announce line. The user can force any size.
+One slice of an already signed-off spec is `small`.
+
+Resolve the builder before announcing. The bundled default is `same-as-lead`: use the lead
+harness's subagent tool with worktree isolation where it has one, otherwise the same CLI, with
+the lead's model and thinking either way. Override it with
+`Builder: <harness> · <model> · <thinking>` in `notes/vfeature.md` at any overlay layer; the later
+overlay layer wins (see vcore). The announce line names the builder and where the choice came from
+(bundled default or the winning overlay path).
 
 ## 2. Small path
 
-1. Write a short plan in the chat: what changes, the assumptions you are making, and the test
-   seams (where a test will catch this; see `../vverify/SKILL.md` on L1). No gate unless an
-   assumption is a real user decision.
-2. Build it on a branch, test-first where a meaningful seam exists.
-3. `../vverify/SKILL.md` → `../vreview/SKILL.md` → `../vmerge/SKILL.md`.
+1. Write a short plan in the chat: what changes, the data shape or state model first (types,
+   states, transitions) when there is one, the assumptions you are making, and the test seams. No
+   gate unless an assumption is a real user decision.
+2. [Dispatch a builder](#dispatch-builders) for the plan. The builder works test-first where a
+   meaningful seam exists.
+3. When the builder reports done: `../vverify/SKILL.md` → `../vreview/SKILL.md` → `../vmerge/SKILL.md`.
+   The trivial path still delegates the build; use vcore's light gates for its proof and review.
 
 ## 3. Large path
 
-1. **Grill** — `../vgrill/SKILL.md` until no open decisions remain.
+1. **Grill** — `../vgrill/SKILL.md` until no open decisions remain. A fork a quick prototype can
+   settle gets a prototype from a builder, not a question.
 2. **Spec** — `../vspec/SKILL.md` writes `docs/specs/<YYYY-MM-DD>-<slug>.md` (or the location
-   `standards.md` names), including slices from `../vslice/SKILL.md`.
-3. **Gate: spec sign-off.** Show the settled decisions and the slice graph; wait for a yes.
-4. **Build in parallel.** For every slice whose dependencies have landed, start one builder in
-   its own worktree (at most 3 at once unless the overlay says otherwise):
-   - Use the harness's subagent tool with worktree isolation when it has one; otherwise
-     `git worktree add <path> -b <branch> <base>` and start the builder there.
-   - Brief each builder with: the spec path, its slice section, the seams, the files it owns and
-     must not touch, and "follow `../vverify/SKILL.md` before reporting done".
-   - You are the lead: you own the design and the verdicts; builders write the code.
+   `standards.md` names), with slices from `../vslice/SKILL.md`.
+3. **Gate: spec sign-off.** Show the settled decisions, the test seams and the slice graph; wait for
+   a yes. A contested design (two credible shapes) gets `../varchitect/DESIGN-IT-TWICE.md` first.
+4. **Build in parallel.** [Dispatch a builder](#dispatch-builders) for each slice whose dependencies
+   have landed.
 5. **Per slice**, when a builder reports done: `../vverify/SKILL.md` (independent re-run) →
-   `../vreview/SKILL.md` → fix loop (builder fixes; max 3 rounds, then escalate) →
-   `../vmerge/SKILL.md`. Land in dependency order; rebase the next ready slices on the new base.
-6. Tick the slice in the spec's checklist as it lands (in the same PR or the next one).
-7. When all slices are in, run the spec's end-to-end acceptance check once on the base branch
-   and report.
+   `../vreview/SKILL.md` (fix loop and convergence rules there) → `../vmerge/SKILL.md`. Land in
+   dependency order; rebase the next ready slices on the new base.
+6. Tick each slice in the spec's checklist as it lands; the last slice's tick gets its own small
+   follow-up if needed.
+7. When all slices are in, run the spec's end-to-end acceptance check once on the base branch and
+   report.
+
+## Dispatch builders
+
+1. **Preflight.** From the existing checkout, probe the configured harness, model and thinking
+   with a one-line prompt that requests no tools or edits. **Gate: builder unavailable.** If it
+   can't start (CLI missing, signed out, model rejected), hold before creating any worktree or
+   starting any builder. Show the error line and ask: fix the configuration (recommended), or use
+   the lead-session default for this run? Never switch silently. If the owner chooses the default,
+   announce it and probe it too.
+2. **Brief and launch.** Give the builder the plan or spec and slice, test seams, files it owns and
+   must not touch, shared notes for findings, and the glossary and any newly settled terms. Use
+   absolute paths and say "follow vverify §1–3 and stop; the lead runs §4–5" (light proof and
+   self-review only for trivial work). Use the isolated subagent for `same-as-lead` where
+   available; otherwise create a worktree with
+   `git worktree add --no-track -b <branch> <path> <base>` and launch the selected CLI there (see
+   `../vverify/independent.md`). At most 3 builders run at once unless the overlay says otherwise.
+   Builders commit only on their own branch and never push or publish. Refuse any builder branch
+   with an upstream the lead didn't create.
+3. **Monitor.** Dispatch in the background and return to the conversation. At the start of every
+   turn, re-read every builder's status, using the builders script in `../vcore/scripts/` when
+   present; otherwise check the launch tool, processes and logs. Report each new finish, failure or
+   stall once. On request, list each builder's state, elapsed time against estimate, branch and log.
+   On Claude, rely on native background notifications or scheduled wakeups. On Pi, use the bundled
+   wake extension when available. On any other lead harness, tell the owner at dispatch:
+   "This harness can't wake me. Builders keep running; ask me for status and I'll check."
+4. **Re-dispatch.** After `NOT VERIFIED`, a blocking review finding or a builder question, start
+   a fresh run with the same configured builder on the same branch and worktree. Resume a harness
+   subagent instead if it supports resuming. In either case, give it the original brief path and
+   the exact findings and failing commands with their output, or the question and its answer, as
+   applicable. The lead still does not edit the feature code.
 
 ## Done means
 
-- Every slice merged (or held per `merge.md`) with a VERIFIED verdict and a clean review.
+- Every slice merged (or held per `merge.md`) with a verdict and a clean review.
 - The spec checklist matches reality.
 - The run record is written.

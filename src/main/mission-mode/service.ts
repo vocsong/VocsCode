@@ -15,6 +15,7 @@
  *
  * No Electron imports.
  */
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { branchNameFromText } from '../../shared/branch-prefix';
 import { HARNESS_BY_ID } from '../../shared/harness-meta';
@@ -81,6 +82,7 @@ import { renderReport, type ReportChecks } from './report';
 import type { AssignmentCreated, AssignmentCreateRequest, CheckRunSummary } from '../../shared/assignments';
 import { checksMessage, describeResults, runPolicyChecks } from '../assignments/checks';
 import { POLICY_PATH, readCheckPolicy, type PolicyRead } from '../assignments/policy';
+import { createAssignmentIssue, UnconfirmedIssueError } from '../assignments/github-issue';
 import { cleanBuilderWorktree, cleanLeadWorktree, orphanMissionWorktrees } from './sweep';
 
 export type { BuilderRecord, InboxEntry, MissionRecord };
@@ -163,6 +165,8 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   /** `assignments:create` idempotency: requests still starting, and what each key created this run. */
   private readonly creating = new Map<string, Promise<AssignmentCreated>>();
   private readonly createdByKey = new Map<string, AssignmentCreated>();
+  /** A remote issue can outlive a failed local Lead setup. Reuse the URL on a form retry. */
+  private readonly pendingIssueByKey = new Map<string, { payload: string; url: string } | UnconfirmedIssueError>();
   private readonly unsubscribe: () => void;
   private disposed = false;
 
@@ -209,7 +213,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
         this.deps.log('info', logMessage);
         const brief = input.text?.trim();
         // The request's first line: a queue row has room for more than the sidebar's placeholder.
-        this.reportAssignment(record.id, (port) => port.missionChanged(record, { title: brief?.split('\n', 1)[0].trim() || this.leadTitle(record), ...(brief ? { brief } : {}) }));
+        this.reportAssignment(record.id, (port) => port.missionChanged(record, { title: brief?.split('\n', 1)[0]?.trim() || this.leadTitle(record), ...(brief ? { brief } : {}) }));
         this.sendFirst(record.leadId, input);
       },
       log: this.deps.log
@@ -222,7 +226,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
   /** `mission:start`: the session becomes the Lead (empty) or hands its conversation to a new Lead. */
   async start(
     req: { sessionId: string; input: UserInput },
-    opts: { uncommittedAtStart?: boolean; baseBranch?: string; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string } = {}
+    opts: { uncommittedAtStart?: boolean; baseBranch?: string | null; preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string } = {}
   ): Promise<{ leadId: string }> {
     const { sessions } = this.deps;
     const source = sessions.get(req.sessionId);
@@ -252,7 +256,10 @@ export class MissionService implements MissionHooks, MissionToolHandler {
    * without its prompt, so no runtime starts before it is a Lead; the normal path makes its
    * `mission/<slug>` worktree, which the Lead then owns. The prompt goes out once it leads.
    */
-  async createLead(req: CreateSessionRequest, extra: { preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string } = {}): Promise<SessionMeta> {
+  async createLead(req: CreateSessionRequest, extra: { preset?: MissionPreset; brief?: MissionRecord['brief']; assignmentKey?: string; sourceSessionId?: string; pinnedBase?: { sha: string; branch?: string } } = {}): Promise<SessionMeta> {
+    const { pinnedBase, ...mission } = extra;
+    const startPoint = pinnedBase?.sha ?? req.worktreeBase;
+    const baseBranch = pinnedBase ? pinnedBase.branch ?? null : req.worktreeBase;
     const prompt = req.initialPrompt?.trim() ?? '';
     if (!prompt) throw new Error('Mission mode needs a task: write what the mission should do.');
     if (!HARNESS_BY_ID[req.config?.harness]) throw new Error('Unknown harness');
@@ -265,12 +272,12 @@ export class MissionService implements MissionHooks, MissionToolHandler {
       config: { ...req.config, permissionMode: 'plan', fastMode: false, useWorktree: !!root, ...(root ? { branchPrefix: MISSION_BRANCH_PREFIX } : {}) },
       ...(req.title?.trim() ? { title: req.title } : {}),
       ...(root ? { worktreeName: req.worktreeName?.trim() || branchNameFromText(prompt) || undefined } : {}),
-      ...(root && req.worktreeBase ? { worktreeBase: req.worktreeBase } : {})
+      ...(root && startPoint ? { worktreeBase: startPoint } : {})
     });
     try {
       await this.start(
         { sessionId: meta.id, input: { text: prompt, ...(req.initialImages?.length ? { images: req.initialImages } : {}), ...(req.initialFiles?.length ? { files: req.initialFiles } : {}) } },
-        { uncommittedAtStart: status?.ok ? !status.clean : false, ...(req.worktreeBase ? { baseBranch: req.worktreeBase } : {}), ...extra }
+        { uncommittedAtStart: status?.ok ? !status.clean : false, ...(baseBranch !== undefined ? { baseBranch } : {}), ...mission }
       );
     } catch (e) {
       await this.deps.sessions.delete(meta.id, !!meta.worktreeBranch).catch(() => undefined);
@@ -285,49 +292,113 @@ export class MissionService implements MissionHooks, MissionToolHandler {
    * starts a second mission. The repository must have a check policy with a required check
    * (an investigation, which never publishes, need not).
    */
-  async createAssignment(req: AssignmentCreateRequest): Promise<AssignmentCreated> {
-    const known = this.createdByKey.get(req.idempotencyKey) ?? this.deps.assignments?.forKey?.(req.idempotencyKey);
-    if (known) return known;
-    const inFlight = this.creating.get(req.idempotencyKey);
+  async createAssignment(req: AssignmentCreateRequest, handoff?: { sourceSessionId: string }): Promise<AssignmentCreated> {
+    // Only the host may supply a handoff. Its retry keys cannot overlap the desktop form's keys.
+    const key = handoff
+      ? `chat:${createHash('sha256').update(JSON.stringify([handoff.sourceSessionId, req.idempotencyKey])).digest('hex')}`
+      : req.idempotencyKey;
+    const inFlight = this.creating.get(key);
     if (inFlight) return inFlight;
-    const run = this.createAssignmentOnce(req).then((created) => {
-      this.createdByKey.set(req.idempotencyKey, created);
+    const projected = this.deps.assignments?.forKey?.(key);
+    if (projected) return projected;
+    // The Mission is saved before its Assignment projection. Replay the projection, not the Lead.
+    const saved = [...this.records.values()].find((record) => record.assignmentKey === key);
+    if (saved) {
+      if (handoff) {
+        if (this.deps.sessions.get(saved.leadId)?.mission?.missionId !== saved.id) {
+          throw new Error('The saved Assignment Lead could not be restored. Restart the app to retry recovery.');
+        }
+        await this.requireHandoffLink(saved);
+      } else {
+        this.reportAssignment(saved.id, (port) => port.missionChanged(saved, { title: this.leadTitle(saved) }));
+      }
+      return { leadId: saved.leadId, missionId: saved.id };
+    }
+    const known = this.createdByKey.get(key);
+    if (known) return known;
+    const run = this.createAssignmentOnce(req, key, handoff?.sourceSessionId).then(async (created) => {
+      if (handoff) {
+        const record = this.records.get(created.missionId);
+        if (!record) throw new Error('The Assignment Lead is no longer available.');
+        await this.requireHandoffLink(record);
+      }
+      this.createdByKey.set(key, created);
+      this.pendingIssueByKey.delete(key);
       return created;
     });
-    this.creating.set(req.idempotencyKey, run);
+    this.creating.set(key, run);
     try {
       return await run;
     } finally {
-      this.creating.delete(req.idempotencyKey);
+      this.creating.delete(key);
     }
   }
 
-  private async createAssignmentOnce(req: AssignmentCreateRequest): Promise<AssignmentCreated> {
+  /** Do not acknowledge a chat handoff (or remove its Lead) until the link survives on its own. */
+  private async requireHandoffLink(record: MissionRecord): Promise<void> {
+    const port = this.deps.assignments;
+    const key = record.assignmentKey;
+    if (!key) throw new Error('The chat handoff is missing its saved retry key.');
+    if (port?.forKey?.(key)?.missionId === record.id) return;
+    port?.missionChanged(record, { title: this.leadTitle(record) });
+    await port?.idle?.();
+    if (port?.forKey?.(key)?.missionId !== record.id) throw new Error('The Assignment link was not saved. Retry after Assignment storage is available.');
+  }
+
+  private async createAssignmentOnce(req: AssignmentCreateRequest, assignmentKey: string, sourceSessionId?: string): Promise<AssignmentCreated> {
+    if (sourceSessionId !== undefined) {
+      const source = this.deps.sessions.get(sourceSessionId);
+      if (!source || source.mission || source.archived) throw new Error('A chat handoff needs an active ordinary source session.');
+    }
     const brief = req.brief.trim();
     if (!brief) throw new Error('An Assignment needs a request: say what it should do.');
     const variant = req.variant ?? 'feature';
     const root = await gitRoot(req.config.projectRoot);
     if (!root) throw new Error('An Issue→PR Assignment needs a git repository.');
+    let pinnedBase: { sha: string; branch?: string } | undefined;
     if (variant !== 'investigate') {
-      // The mission starts from this commit, so this is the policy it will be held to.
+      // Keep the worktree on this commit even if HEAD moves while GitHub is creating an issue.
       const head = await currentHead(root);
       if (!head.ok) throw new Error(head.error);
-      const policy = await readCheckPolicy(root, (head as Extract<typeof head, { ok: true }>).sha);
-      if (policy.kind === 'none') throw new Error(`An Issue→PR Assignment needs the repository's check policy (${POLICY_PATH}) with at least one required check.`);
+      pinnedBase = head;
+      const policy = await readCheckPolicy(root, head.sha);
+      if (policy.kind === 'none') throw new Error(`This assignment needs the repository's check policy (${POLICY_PATH}) committed with at least one required check. A GitHub issue is not required.`);
       if (policy.kind === 'invalid') throw new Error(`The repository's check policy cannot be used: ${policy.error}`);
       if (!policy.policy.checks.some((c) => c.required)) throw new Error(`The repository's check policy (${POLICY_PATH}) has no required check.`);
       if (!this.deps.evidenceDir) throw new Error('This app cannot run repository checks.');
     }
     const criteria = (req.criteria ?? []).map((c) => c.trim()).filter(Boolean);
+    let issueUrl = req.issueUrl;
+    if (!sourceSessionId && !issueUrl && req.createIssue && variant !== 'investigate') {
+      if (!missionSupport(req.config.harness).lead) throw new Error('Select a harness that can lead an assignment.');
+      const title = (req.title?.trim() || brief.split('\n', 1)[0]?.trim() || brief).slice(0, 120);
+      const payload = JSON.stringify([root, title, brief, criteria]);
+      const pending = this.pendingIssueByKey.get(assignmentKey);
+      if (pending instanceof UnconfirmedIssueError) throw pending;
+      if (pending && pending.payload !== payload) throw new Error(`This form already created ${pending.url} for the original request. Paste that URL to link it explicitly or turn off issue creation.`);
+      try {
+        issueUrl = pending?.url ?? await createAssignmentIssue(root, title, brief, criteria);
+        this.pendingIssueByKey.set(assignmentKey, { payload, url: issueUrl });
+      } catch (e) {
+        if (e instanceof UnconfirmedIssueError) this.pendingIssueByKey.set(assignmentKey, e);
+        throw e;
+      }
+    }
     const preset: MissionPreset = { id: 'issue_pr', version: ISSUE_PR_VERSION, variant };
-    const prompt = [brief, ...(req.issueUrl ? ['', `Issue: ${req.issueUrl}`] : []), ...(criteria.length ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)] : [])].join('\n');
-    const meta = await this.createLead(
-      { config: req.config, initialPrompt: prompt, ...(req.title?.trim() ? { title: req.title } : {}) },
-      { preset, brief: { text: brief, ...(criteria.length ? { criteria } : {}), ...(req.issueUrl ? { issueUrl: req.issueUrl } : {}) }, assignmentKey: req.idempotencyKey }
-    );
-    const missionId = meta.mission?.missionId;
-    if (!missionId) throw new Error('The mission did not start.');
-    return { leadId: meta.id, missionId };
+    const prompt = [brief, ...(issueUrl ? ['', `Issue: ${issueUrl}`] : []), ...(criteria.length ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)] : [])].join('\n');
+    try {
+      const meta = await this.createLead(
+        { config: req.config, initialPrompt: prompt, ...(req.title?.trim() ? { title: req.title } : {}) },
+        { preset, brief: { text: brief, ...(criteria.length ? { criteria } : {}), ...(issueUrl ? { issueUrl } : {}) }, assignmentKey, pinnedBase, ...(sourceSessionId ? { sourceSessionId } : {}) }
+      );
+      const missionId = meta.mission?.missionId;
+      if (!missionId) throw new Error('The mission did not start.');
+      return { leadId: meta.id, missionId };
+    } catch (e) {
+      const createdIssue = this.pendingIssueByKey.get(assignmentKey);
+      if (createdIssue && !(createdIssue instanceof UnconfirmedIssueError)) throw new Error(`Created ${createdIssue.url}, but the assignment did not start. Retrying the same request in this form reuses the issue. ${errorMessage(e)}`, { cause: e });
+      throw e;
+    }
   }
 
   /** `mission:get`: the mission a Lead or Builder session belongs to. */
@@ -370,6 +441,12 @@ export class MissionService implements MissionHooks, MissionToolHandler {
         builders: record.builders.map((b) => ({ id: b.id, index: b.index, title: b.title, state: b.interruptedFrom ?? b.state, ownWorktree: !!b.worktree, branch: b.worktree?.branch, landed: b.landed, accepted: b.accepted })),
         ...(record.pr?.url ? { prUrl: record.pr.url } : {})
       }),
+      // A crash can precede the first transcript entry, so resume from the saved request too.
+      ...(record.sourceSessionId && record.brief ? [
+        'Saved Assignment brief:', record.brief.text,
+        ...(record.brief.issueUrl ? [`Issue: ${record.brief.issueUrl}`] : []),
+        ...(record.brief.criteria?.length ? ['Acceptance criteria:', ...record.brief.criteria.map((c) => `- ${c}`)] : [])
+      ] : []),
       ...(leftovers.length ? ['Messages that arrived before the restart:', ...leftovers.map((e) => e.text)] : [])
     ].join('\n\n');
     if (!this.delivery.isIdle(leadId)) {
@@ -403,15 +480,34 @@ export class MissionService implements MissionHooks, MissionToolHandler {
    */
   async recover(): Promise<void> {
     for (const meta of this.deps.sessions.list({ refreshGit: false })) {
-      if (meta.mission?.role !== 'lead') continue;
       // One unreadable or failing mission must not keep the others from loading.
       try {
-        await this.recoverOne(meta as SessionMeta & { mission: NonNullable<SessionMeta['mission']> });
+        if (meta.mission?.role === 'lead') {
+          await this.recoverOne(meta as SessionMeta & { mission: NonNullable<SessionMeta['mission']> });
+        } else if (!meta.mission && meta.config.branchPrefix === MISSION_BRANCH_PREFIX) {
+          await this.recoverPreparedHandoff(meta);
+        }
       } catch (e) {
         this.deps.log('warn', `mission: could not recover the mission led by ${meta.id}: ${errorMessage(e)}`);
       }
     }
     if (this.records.size) this.deps.log('info', `mission: loaded ${this.records.size} mission record(s)`);
+  }
+
+  /** A crash can leave the saved handoff on the dedicated Session before its Lead role is saved. */
+  private async recoverPreparedHandoff(meta: SessionMeta): Promise<void> {
+    const raw = await readJson<Partial<MissionRecord> | null>(this.recordFile(meta.id), null, { log: this.deps.log });
+    if (!raw || typeof raw.id !== 'string' || typeof raw.sourceSessionId !== 'string' || raw.sourceSessionId === meta.id ||
+        typeof raw.assignmentKey !== 'string' || !/^chat:[a-f0-9]{64}$/.test(raw.assignmentKey) ||
+        raw.preset?.id !== 'issue_pr' || raw.leadWorktree !== meta.cwd || raw.projectRoot !== meta.config.projectRoot) return;
+    const mission = { missionId: raw.id, role: 'lead', state: 'interrupted' } as const;
+    const candidate = { ...meta, mission };
+    const record = parseMissionRecord(raw, candidate);
+    if (!record) return;
+    const next: MissionRecord = { ...record, state: 'interrupted', updatedAt: Date.now() };
+    this.records.set(next.id, next);
+    await this.deps.sessions.adoptMissionSession(meta.id, { mission, permissionMode: 'plan' });
+    this.sync(undefined, next);
   }
 
   private async recoverOne(meta: SessionMeta & { mission: NonNullable<SessionMeta['mission']> }): Promise<void> {
@@ -541,6 +637,7 @@ export class MissionService implements MissionHooks, MissionToolHandler {
     const record = ref ? this.records.get(ref.missionId) : undefined;
     if (!ref || !record) return;
     if (ref.role === 'lead') {
+      if (record.sourceSessionId) await this.requireHandoffLink(record);
       const now = Date.now();
       let after = record;
       if (!OVER.has(record.state)) {

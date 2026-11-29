@@ -1,5 +1,5 @@
 /** Leaf transcript cards for tool calls, Mission tool handoffs, and plan checklists. */
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { MissionTool } from '../../../../shared/mission-mode';
 import type { FileChange, TranscriptItem } from '../../../../shared/types';
 import { fmtDuration } from '../../format';

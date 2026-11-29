@@ -20,6 +20,7 @@ import type { McpProjectState, McpServerDef } from './mcp-types';
 import type { MissionDefaults } from './mission-mode';
 import type { RemoteConfig } from './remote-types';
 import type { ShortcutCommand } from './shortcuts';
+import type { SkillHarness } from './skills-types';
 import type { TerminalSettings } from './terminal';
 import type { PaletteId, ThemeMode } from './themes';
 import type { TypographySettings } from './typography';
@@ -180,4 +181,7 @@ export interface AppSettings {
   intelligence?: IntelligenceSettings;
   /** Voice to text in the composer: cloud transcription or whisper.cpp on this machine. */
   dictation?: DictationSettings;
+  /** The bundled v* playbook skills synced into harness skill folders: harnesses switched off, and
+   *  whether the one-time "skills added" notice was dismissed. Absent means every harness is on. */
+  skillPack?: { disabled?: SkillHarness[]; noticeSeen?: boolean };
 }

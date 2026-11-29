@@ -27,7 +27,7 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck:test": "tsc --noEmit -p tsconfig.test.json",
-    "typecheck": "npm run typecheck:node && npm run typecheck:web && npm run typecheck:test && npm run typecheck:relay && npm run typecheck:relay-test",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web && npm run typecheck:test && npm run typecheck:relay && npm run typecheck:relay-test && npm run typecheck:strict-index",
     "test": "vitest run --exclude tests/smoke.remote-live.test.ts",
     "test:pr": "node scripts/test-pr.mjs",
     "test:changed": "node scripts/test-changed.mjs",
@@ -44,7 +44,8 @@
     "test:remote-live": "node -e \"if (process.env.REMOTE_LIVE !== '1') { console.error('Set REMOTE_LIVE=1 to authorize the remote live smoke.'); process.exit(1) }\" && vitest run tests/smoke.remote-live.test.ts",
     "test:relay-do": "vitest run --config vitest.relay.config.ts",
     "typecheck:relay": "tsc --noEmit -p relay/tsconfig.json",
-    "typecheck:relay-test": "tsc --noEmit -p relay/tsconfig.test.json"
+    "typecheck:relay-test": "tsc --noEmit -p relay/tsconfig.test.json",
+    "typecheck:strict-index": "node scripts/strict-index-ratchet.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^1.5.0",

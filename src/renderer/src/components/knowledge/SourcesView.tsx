@@ -1,4 +1,4 @@
-import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { resolveIntelligenceSettings, type GraphIndexStatus, type IntelligenceSettings, type ReflectionMode } from '../../../../shared/intelligence';
 import { invoke } from '../../api';
 import { Badge, Button, Spinner } from '../ui';
@@ -94,6 +94,7 @@ export function SourcesView({ sessionId, view, busy, run }: IntelligenceSectionP
   const patch = (change: Partial<IntelligenceSettings>) => run(async (current) => {
     await invoke('settings:update', { intelligence: { ...settings, ...change } });
     if (current()) return readIntelligence(sessionId);
+    return undefined;
   });
   const index = () => run(async (current) => {
     const visible = capture();

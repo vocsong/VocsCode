@@ -168,6 +168,27 @@ describe('handler registry', () => {
     expect(sendSharedSkill).toHaveBeenCalledExactlyOnceWith(request.id, request.text, expect.any(Function));
   });
 
+  it('keeps playbook skill sync desktop-only and validates the switch before it reaches the service', async () => {
+    const status = { allowed: true, version: 1, harnesses: [], noticePending: false };
+    const pack = { status: vi.fn(async () => status), sync: vi.fn(async () => status), setEnabled: vi.fn(async () => status), dismissNotice: vi.fn(async () => status) };
+    const { registry } = stubDeps({ skillPack: pack as unknown as Deps['skillPack'] });
+    for (const action of ['status', 'setEnabled', 'dismissNotice']) {
+      const channel = `skillPack:${action}`;
+      expect(registry.channels()).toContain(channel);
+      expect(isRemoteChannel(channel)).toBe(false);
+      expect(agentChannels()).not.toContain(channel);
+      for (const actor of ['agent', 'user'] as const) await expect(registry.invoke(channel, { harness: 'claude', enabled: false }, actor)).rejects.toThrow(/desktop owner/);
+    }
+    for (const bad of [{ harness: 'native', enabled: false }, { harness: 'claude', enabled: 'no' }, { harness: 'claude', enabled: false, path: '/etc' }]) {
+      await expect(registry.invoke('skillPack:setEnabled', bad, 'desktop')).rejects.toThrow();
+    }
+    expect(pack.status).not.toHaveBeenCalled();
+    expect(pack.setEnabled).not.toHaveBeenCalled();
+    await expect(registry.invoke('skillPack:setEnabled', { harness: 'codex', enabled: false }, 'desktop')).resolves.toEqual(status);
+    expect(pack.setEnabled).toHaveBeenCalledExactlyOnceWith('codex', false);
+    await expect(registry.invoke('skillPack:status', undefined, 'desktop')).resolves.toEqual(status);
+  });
+
   it('restricts Housekeep and its excerpts to the desktop and refuses forged batches before session dispatch', async () => {
     const { registry, deps } = stubDeps();
     const list = vi.spyOn(deps.sessions, 'list');
@@ -723,11 +744,21 @@ describe('handler registry', () => {
       { ...good, preset: 'classic' },
       { ...good, criteria: Array(21).fill('x') }
     ]) await expect(registry.invoke('assignments:create', bad, 'desktop'), JSON.stringify(bad).slice(0, 80)).rejects.toThrow(/Invalid Assignments request/);
+    for (const actor of ['desktop', 'agent'] as const) {
+      await expect(registry.invoke('assignments:create', { ...good, sourceSessionId: 's_test' }, actor)).rejects.toThrow(/Invalid Assignments request/);
+    }
     expect(createAssignment).not.toHaveBeenCalled();
     await expect(registry.invoke('assignments:create', good, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
     expect(createAssignment).toHaveBeenCalledWith(good);
     // Vox Bot submits one only through its approval gate (tests/vesta.test.ts); the registry admits it.
     await expect(registry.invoke('assignments:create', good, 'agent')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
+    const autoIssue = { ...good, issueUrl: undefined, createIssue: true };
+    createAssignment.mockClear();
+    await expect(registry.invoke('assignments:create', autoIssue, 'agent')).rejects.toThrow(/Creating a GitHub issue.*requires the local desktop owner/);
+    await expect(registry.invoke('assignments:create', autoIssue, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
+    expect(createAssignment).not.toHaveBeenCalled();
+    await expect(registry.invoke('assignments:create', autoIssue, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
+    expect(createAssignment).toHaveBeenCalledWith(autoIssue);
     // Mission mode itself stays the desktop owner's.
     await expect(registry.invoke('mission:stop', { leadId: 's_test' }, 'agent')).rejects.toThrow(/Mission mode requires the local desktop owner/);
   });

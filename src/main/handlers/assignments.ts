@@ -13,7 +13,8 @@ const createRequest = z.strictObject({
   title: z.string().max(120).optional(),
   criteria: z.array(z.string().min(1).max(1_000)).max(20).optional(),
   variant: z.enum(['feature', 'bug', 'ui', 'investigate']).optional(),
-  issueUrl: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d{1,9}$/).optional()
+  issueUrl: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d{1,9}$/).optional(),
+  createIssue: z.boolean().optional()
 });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {

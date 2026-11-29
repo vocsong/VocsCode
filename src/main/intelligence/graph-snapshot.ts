@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isWithin, samePath } from '../util/paths';
 
 const WIN = process.platform === 'win32';
 const MiB = 1024 * 1024;
@@ -46,11 +47,8 @@ function absolute(value: string): string {
   return path.join(root, ...parts);
 }
 
-function within(root: string, value: string): boolean {
-  const rel = path.relative(root, value);
-  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
-const samePath = (a: string, b: string): boolean => path.relative(a, b) === '';
+/** The repository root itself counts. */
+const within = (root: string, value: string): boolean => isWithin(root, value, { allowRoot: true });
 
 async function physicalDir(value: string, signal: AbortSignal): Promise<string> {
   const full = absolute(value);

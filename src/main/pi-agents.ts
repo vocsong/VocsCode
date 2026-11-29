@@ -16,27 +16,17 @@
  * still outranks the global override through pi-subagents' own precedence.
  */
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { piAgentDir as resolvePiAgentDir } from './harness-homes';
+import { writeText } from './util/fs';
 
 export const PI_EXPLORE_AGENT_FILE = 'Explore.md';
 /** Proves a file is Vocs-managed. A YAML comment, so pi's frontmatter parser ignores it. */
 export const PI_MANAGED_MARKER = 'Managed by Vocs Code';
 
-function homeDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.USERPROFILE ?? env.HOME ?? os.homedir();
-}
-
-function expandTilde(p: string, home: string): string {
-  if (p === '~') return home;
-  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(home, p.slice(2));
-  return p;
-}
-
-/** pi's global agent dir, honoring PI_CODING_AGENT_DIR the way pi itself does. */
-export function piAgentDir(env: NodeJS.ProcessEnv = process.env, home = homeDir(env)): string {
-  const envDir = env.PI_CODING_AGENT_DIR?.trim();
-  return envDir ? expandTilde(envDir, home) : path.join(home, '.pi', 'agent');
+/** pi's global agent dir, honoring PI_CODING_AGENT_DIR the way pi itself does (see `harness-homes`). */
+export function piAgentDir(env: NodeJS.ProcessEnv = process.env, home?: string): string {
+  return resolvePiAgentDir({ env, home });
 }
 
 /**
@@ -99,8 +89,8 @@ export interface AgentOverrideInstall {
   } catch {
     /* absent — install */
   }
-  await fs.mkdir(destDir, { recursive: true });
-  await fs.writeFile(file, content, 'utf8');
+  // Atomic: a torn file would count as already installed and never be repaired.
+  await writeText(file, content);
   return { path: file, written: true, skipped: null };
 }
 
@@ -161,8 +151,7 @@ export async function installPiSubagentsReportUsage(agentDir: string): Promise<b
     if (typeof settings.reportUsage === 'boolean') return false; // the user chose
   }
   settings.reportUsage = true;
-  await fs.mkdir(agentDir, { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  await writeText(file, `${JSON.stringify(settings, null, 2)}\n`);
   return true;
 }
 

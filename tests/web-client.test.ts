@@ -606,6 +606,7 @@ describe('relay web client (browser-side protocol)', () => {
     } finally {
       await host.disable();
       await relay.stop();
+      await audit.flush(); // a queued append racing the rm fails it with ENOTEMPTY on Windows
       await rm(dir, { recursive: true, force: true });
     }
   });

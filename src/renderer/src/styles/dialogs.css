@@ -195,13 +195,6 @@
 .ns-prompt-box textarea {
   width: 100%;
 }
-.ns-attach {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-}
 /* Unified Composer-like card for New Session's first prompt. */
 .ns-composer-box {
   display: flex;
@@ -675,23 +668,6 @@
 .palette-item.active {
   background: var(--bg-active);
 }
-/* Quick-session picker: optional first-prompt area between the header and the folder list. */
-.qs-prompt {
-  padding: 8px 14px 10px;
-  border-bottom: 1px solid var(--border);
-}
-.qs-prompt textarea {
-  width: 100%;
-  resize: none;
-  font-size: 13px;
-  padding: 8px 30px 8px 10px;
-}
-.qs-picked {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
 /* Deep search modal (Ctrl+Shift+F): two-line rows with a highlighted snippet. */
 .search-palette {
   width: 720px;
@@ -795,13 +771,6 @@
   outline-offset: 2px;
   border-radius: 6px;
   transition: outline-color 1.2s ease 0.8s;
-}
-/* Quick-session picker: keep the full path from pushing the row wide. */
-.palette-item .qs-root {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 46%;
 }
 
 /* Empty & toasts */
@@ -1008,4 +977,42 @@
 .theme-card-name svg {
   flex: 0 0 auto;
   color: var(--accent);
+}
+
+/* One-time "playbook skills added" notice; sits above the toast stack until dismissed. */
+.skill-pack-notice {
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  z-index: 201;
+  width: min(420px, calc(100vw - 32px));
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.skill-pack-notice p {
+  margin: 6px 0;
+}
+.skill-pack-notice ul {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+}
+.skill-pack-notice li .mono {
+  font-size: 11px;
+  word-break: break-all;
+}
+.skill-pack-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.skill-pack-notice-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
 }
