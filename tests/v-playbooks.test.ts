@@ -79,6 +79,22 @@ describe('bundled v* playbook skills', () => {
     },
   );
 
+  it('routes the small and large vfeature paths through builder dispatch', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    for (const size of ['Small', 'Large']) {
+      const section = text.split(new RegExp(`^## .*${size} path`, 'm'))[1]?.split(/^## /m)[0];
+      expect(section).toContain('[Dispatch a builder](#dispatch-builders)');
+    }
+  });
+
+  it('spells out vfeature builder precedence, the preflight hold and dispatch notice', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(text).toContain('`Builder: <harness> · <model> · <thinking>`');
+    expect(text).toContain('the later overlay layer wins');
+    expect(text).toContain('hold before creating any worktree or starting any builder');
+    expect(text).toContain("This harness can't wake me. Builders keep running; ask me for status and I'll check.");
+  });
+
   it('points all phases at the same glossary as the repo standards', () => {
     const core = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8');
     const vocabulary = core.match(/^## Shared vocabulary\r?\n([\s\S]*?)(?=^## )/m)?.[1];

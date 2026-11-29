@@ -36,7 +36,8 @@ When none fits, say so and work normally; note the gap in the run record so `vre
    repo. Files: `feature-map.md`, `standards.md`, `merge.md`, `formal/*.md`,
    `notes/<skill>.md` (extra steps or rules for one skill, applied on top of its body) and
    `overrides/<skill>.md` (replaces one skill's body entirely; keep these vcore rules unless it
-   says otherwise).
+   says otherwise). For `vfeature`, set `Builder: <harness> · <model> · <thinking>` in
+   `notes/vfeature.md` to override the bundled builder default.
 4. **No overlay?** Continue with bundled defaults, infer commands from the repo's docs (AGENTS.md,
    CLAUDE.md, CONTRIBUTING, package scripts), hold instead of merging, and suggest `vsetup` once in
    the report.
