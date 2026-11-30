@@ -318,6 +318,20 @@ describe('relay edge body budgets', () => {
     expect(bodies[0].length).toBe(1_900_000 + '{"iv":"AAAA","ct":""}'.length);
   });
 
+  it('accepts a full analytics manifest at the edge without allowing a bulk-sized body', async () => {
+    const { call } = entry();
+    const parts = Array.from({ length: 900 }, (_, i) => {
+      const month = new Date(Date.UTC(2002, i % 300)).toISOString().slice(0, 7);
+      const family = ['days', 'sessions', 'pulls'][Math.floor(i / 300)];
+      return { id: `${family}.${month}`, hash: 'a'.repeat(64), bytes: 1_400_000 };
+    });
+    parts.push(...['tools', 'reports'].map((id) => ({ id, hash: 'a'.repeat(64), bytes: 1_400_000 })));
+    const body = JSON.stringify({ schemaVersion: 1, appVersion: '0.12.0', platform: 'win32', generatedAt: 1, parts });
+    const put = (body: string) => call('/v1/analytics/manifest?device=h_1', undefined, { method: 'PUT', headers: asDevice, body });
+    expect((await put(body)).status).toBe(200);
+    expect((await put(' '.repeat(128 * 1024 + 1))).status).toBe(413);
+  });
+
   it('refuses a declared length over the route budget without reading the body', async () => {
     const { call, seen } = entry();
     const small = metered(SMALL_BODY_BYTES + 1);
