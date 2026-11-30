@@ -4,7 +4,7 @@
  * An explicit ref pins the baseline; otherwise use the merge base of HEAD and
  * VOCS_CODE_TEST_BASE (default origin/develop). Compare with the working tree.
  * Prints a JSON result to stdout and diagnostics to stderr. Exit 0: pass,
- * 1: changed pack needs a version bump, 2: usage or input error.
+ * 1: version decreased or changed pack needs a bump, 2: usage or input error.
  */
 import { execFileSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
@@ -57,8 +57,12 @@ export function checkSkillPackVersion(root, ref) {
       hash: hashPack(readPack(candidateNames, readCandidate)),
       version: versionOf(readCandidate(BUNDLE), 'Candidate')
     };
-    if (candidate.hash !== base.hash && candidate.version <= base.version) {
-      const diagnostic = `Skill pack changed: base ${base.hash} (version ${base.version}) → candidate ${candidate.hash} (version ${candidate.version}). Bump SKILL_PACK_VERSION above ${base.version}.`;
+    const changed = candidate.hash !== base.hash;
+    const decreased = candidate.version < base.version;
+    if (decreased || (changed && candidate.version === base.version)) {
+      const reason = decreased ? 'Skill pack versions must never decrease' : 'Skill pack changed';
+      const fix = changed ? `Bump SKILL_PACK_VERSION above ${base.version}.` : `Set SKILL_PACK_VERSION to at least ${base.version}.`;
+      const diagnostic = `${reason}: base ${base.hash} (version ${base.version}) → candidate ${candidate.hash} (version ${candidate.version}). ${fix}`;
       return { exitCode: 1, base, candidate, diagnostic };
     }
     return { exitCode: 0, base, candidate };

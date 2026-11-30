@@ -61,6 +61,7 @@ it.each([
     expect(JSON.parse(result.stdout)).toEqual({
       exitCode, base: { commit: base, hash: original, version: 7 }, candidate: { hash: updated, version }
     });
+    if (version < 7) expect(result.stderr).toContain('Skill pack versions must never decrease');
     if (exitCode === 1) {
       expect(result.stderr).toContain(`base ${original} (version 7)`);
       expect(result.stderr).toContain(`candidate ${updated} (version ${version})`);
@@ -97,10 +98,13 @@ it('passes an unrelated edit with no bump and compares to the fork point, not th
       exitCode: 0, base: { commit: fork, hash: original, version: 7 }, candidate: { hash: original, version: 7 }
     });
 
-    pin(6, original); // An unchanged digest passes even when the version decreases.
+    pin(6, original);
     const pinned = invoke(fork);
-    expect(pinned.status, pinned.stderr).toBe(0);
-    expect(JSON.parse(pinned.stdout)).toMatchObject({ base: { commit: fork }, candidate: { version: 6 } });
+    expect(pinned.status, pinned.stderr).toBe(1);
+    expect(pinned.stderr).toContain('Skill pack versions must never decrease');
+    expect(JSON.parse(pinned.stdout)).toEqual({
+      exitCode: 1, base: { commit: fork, hash: original, version: 7 }, candidate: { hash: original, version: 6 }
+    });
     const againstTip = invoke(tip);
     expect(againstTip.status, againstTip.stderr).toBe(1);
     expect(JSON.parse(againstTip.stdout)).toMatchObject({ base: { commit: tip, hash: updated, version: 8 } });
@@ -137,6 +141,25 @@ it('reports input errors for an unknown ref, a base without a pack, and unrelate
     expect(noFork.status, noFork.stderr).toBe(2);
     expect(JSON.parse(noFork.stdout)).toEqual({ exitCode: 2 });
     expect(noFork.stderr).toContain('Cannot resolve a merge base');
+  } finally {
+    cleanup();
+  }
+});
+
+it('returns exit 2 when the base has a pack but no bundle version source', () => {
+  const { git, write, pin, commit, invoke, cleanup } = fixture();
+  try {
+    git('init', '-b', 'develop');
+    write(pack, 'Original\n');
+    const base = commit('Pack without version source');
+    git('switch', '-c', 'feature');
+    pin(7, original);
+    commit('Add the bundle version source');
+
+    const result = invoke();
+    expect(result.status, result.stderr).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual({ exitCode: 2 });
+    expect(result.stderr).toContain(`Base ${base} has no ${bundle}`);
   } finally {
     cleanup();
   }
