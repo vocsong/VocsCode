@@ -22,23 +22,29 @@ const reply = 'The shared skill prompt reached the offline agent.';
 type PromptBlock = { type: string; text: string };
 
 /** Same stdio/launcher pattern as e2e.antigravity-turn. Only session/prompt counts as a send. */
-async function scriptedAgy(tmp: string, promptLog: string): Promise<string> {
+async function scriptedAgy(tmp: string, promptLog: string, sessionLog: string): Promise<string> {
   const script = path.join(tmp, 'scripted-agy.cjs');
   await fs.writeFile(promptLog, '');
+  await fs.writeFile(sessionLog, '');
   await fs.writeFile(script, `
 const { appendFileSync } = require('node:fs');
 const { createInterface } = require('node:readline');
 if (process.argv.includes('--version')) { console.log('agy 99.0.0'); process.exit(0); }
 const send = (message) => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }));
+let turnClient = false;
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   const reply = (result) => send({ id, result });
   switch (method) {
     case 'initialize':
+      // Model discovery initializes ACP without the turn client's identity.
+      turnClient = params.clientInfo?.name === 'vocs-code';
       reply({ protocolVersion: params.protocolVersion, agentCapabilities: { sessionCapabilities: { list: {} } } });
       break;
     case 'session/list': reply({ sessions: [] }); break;
-    case 'session/new': reply({ sessionId: 'scripted-' + process.pid, modes: {
+    case 'session/new':
+      if (turnClient) appendFileSync(${JSON.stringify(sessionLog)}, 'started\\n');
+      reply({ sessionId: 'scripted-' + process.pid, modes: {
       currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }]
     } }); break;
     case 'session/set_mode': reply({}); break;
@@ -98,7 +104,7 @@ async function expectReceipt(win: Page, id: string, command: string, revision: s
 }
 
 describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Shared skills', () => {
-  it('stages a reviewed skill as one normal turn and refuses an external edit without losing the draft', async () => {
+  it('dispatches reviewed skills in Composer and New Session, and refuses an external edit', async () => {
     // The catalog rejects linked ancestors; e.g. macOS can report a temp path via /var.
     const tmp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'vocs-shared-skills-'));
     const home = path.join(tmp, 'home');
@@ -109,6 +115,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Shared skill
     const skillFile = path.join(home, '.agents', 'skills', skillName, 'SKILL.md');
     const reviewFile = path.join(userData, 'shared-skills.json');
     const promptLog = path.join(tmp, 'prompts.jsonl');
+    const sessionLog = path.join(tmp, 'agent-sessions.log');
     let app: ElectronApplication | undefined;
     const close = async () => {
       await app?.close();
@@ -117,7 +124,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Shared skill
     try {
       // Windows resolves appData before Electron applies the userData override.
       await Promise.all([appData, localAppData, userData, project].map((dir) => fs.mkdir(dir, { recursive: true })));
-      const agy = await scriptedAgy(tmp, promptLog);
+      const agy = await scriptedAgy(tmp, promptLog, sessionLog);
       await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
         defaultHarness: 'antigravity', binaries: { agy }, agent: { enabled: false }
       }));
@@ -244,6 +251,45 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Shared skill
       await close();
       expect(await readPrompts()).toEqual(prompts);
       expect(await fs.readFile(reviewFile, 'utf8')).toBe(review);
+
+      // Start from the dialog, not by staging into an existing Composer.
+      await fs.writeFile(skillFile, skillContent, 'utf8');
+      await fs.writeFile(path.join(project, 'museum-notes.txt'), 'A blue tile.');
+      const startedBefore = await fs.readFile(sessionLog, 'utf8');
+      const first = await launch();
+      await first.getByTestId('new-session').first().click();
+      const dialog = first.getByRole('dialog', { name: /^New session/ });
+      const prompt = dialog.getByRole('textbox', { name: 'First prompt (optional)' });
+      const start = dialog.getByRole('button', { name: /Start session/ });
+      await expect.poll(() => start.isEnabled()).toBe(true);
+      await prompt.fill('Read @museum');
+      await dialog.getByRole('button', { name: 'museum-notes.txt' }).waitFor();
+      await prompt.press('Tab');
+      expect(await prompt.inputValue()).toBe('Read @museum-notes.txt ');
+      await prompt.fill('/');
+      await dialog.getByRole('option', { name: /^\/skill/ }).waitFor();
+      expect(await dialog.getByRole('listbox', { name: 'Slash commands' }).getByRole('option').count()).toBe(1);
+      await prompt.press('Tab');
+      await dialog.getByRole('option', { name: new RegExp(skillName) }).waitFor();
+      await first.screenshot({ path: path.join(root, 'tests', 'artifacts', 'shared-skills-first-prompt-menu.png') });
+      await prompt.press('Tab');
+      expect(await prompt.inputValue()).toBe(`${stageCommand} `);
+      expect(await first.evaluate(() => window.harness.invoke('sessions:list', undefined))).toHaveLength(1);
+      expect(await fs.readFile(sessionLog, 'utf8')).toBe(startedBefore);
+      expect(await readPrompts()).toEqual(prompts);
+
+      const firstCommand = `${stageCommand}   Inspect @museum-notes.txt\nKeep the spacing. `;
+      await prompt.fill(firstCommand);
+      await prompt.press('Enter');
+      await dialog.waitFor({ state: 'hidden' });
+      await expectSingleTurn(first, firstCommand);
+      const created = (await first.evaluate(() => window.harness.invoke('sessions:list', undefined))).find(({ id }) => id !== session.id);
+      expect(created?.id).toBeTruthy();
+      if (!created) throw new Error('No new session returned');
+      await expectReceipt(first, created.id, firstCommand, revision);
+      expect(await fs.readFile(sessionLog, 'utf8')).toBe(`${startedBefore}started\n`);
+      expect(await readPrompts()).toEqual([...prompts, [{ type: 'text', text: expect.stringContaining(skillBody) }]]);
+      await first.screenshot({ path: path.join(root, 'tests', 'artifacts', 'shared-skills-first-prompt.png') });
     } finally {
       try {
         await close();

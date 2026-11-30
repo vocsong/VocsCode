@@ -2,18 +2,22 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import type { AppSettings, EffortLevel, FileAttachment, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, SessionConfig } from '../../../shared/types';
 import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../shared/branch-prefix';
-import { HARNESSES, PERMISSION_MODE_LABELS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
+import { HARNESSES, PERMISSION_MODE_LABELS, SLASH_COMMANDS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
 import { harnessNeedsSetup, harnessStatus } from '../../../shared/harness-setup';
 import { FAST_MODE_COST_WARNING, fastModeSupport } from '../../../shared/fast-mode';
 import { insertTranscript } from '../../../shared/dictation';
 import { modelName as formatModelName } from '../../../shared/model-names';
 import { rememberedModel, resolveNewSessionDefaults, withFolderSessionDefaults } from '../../../shared/session-defaults';
-import { canInvoke, invoke, modKey } from '../api';
+import { harnessRoutedText } from '../../../shared/harness-commands';
+import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../../../shared/shared-skills';
+import { canInvoke, invoke, isWeb, modKey } from '../api';
+import { harnessCommandNote } from '../harness-commands';
 import { extractDroppedFiles, isFileDrag, readAttachments } from '../attachments';
 import { rememberEffort, rememberWithoutEffort } from '../sessionActions';
 import { useStore } from '../store';
 import { Badge, Button, Field, Icon, Kbd, MenuItem, Modal, Spinner, Toggle } from './ui';
 import { ComposerAttachments } from './composer/ComposerAttachments';
+import { usePromptCompletion, usePromptSize } from './composer/usePromptCompletion';
 import { DictationControl, type DictationHandle } from './DictationControl';
 import { ModelPicker } from './ModelPicker';
 import { FolderPicker } from './FolderPicker';
@@ -21,6 +25,8 @@ import { folderChoices } from '../folderChoices';
 
 /** The prefix select's "Custom…" option; never a valid prefix itself (`:` cannot be in a ref). */
 const CUSTOM_PREFIX = ':custom';
+const APP_COMMAND_NAMES = SLASH_COMMANDS.map(({ name }) => name);
+const FIRST_PROMPT_COMMANDS = SLASH_COMMANDS.filter(({ name }) => name === 'skill');
 
 /** How long typing must pause before the first prompt is sent to the background model for a branch name. */
 const NAME_SUGGEST_DELAY_MS = 700;
@@ -75,6 +81,8 @@ export function NewSessionDialog() {
   const [folderIsRepo, setFolderIsRepo] = useState<boolean | undefined>(undefined);
   const [acpAgent, setAcpAgent] = useState(initial.acpAgent ?? settings.acpAgents[0]?.id ?? 'dsh');
   const [prompt, setPrompt] = useState('');
+  const [sharedPin, setSharedPin] = useState<SharedSkillReceipt>();
+  const readingAttachments = useRef(0);
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [files, setFiles] = useState<FileAttachment[]>([]);
   const [goal, setGoal] = useState('');
@@ -93,27 +101,7 @@ export function NewSessionDialog() {
   const fastModeLabelId = useId();
   const canDictate = canInvoke('dictation:transcribe');
 
-  // Auto-grow the prompt textarea like Composer, capped so long prompts scroll inside the card.
-  useEffect(() => {
-    const el = promptRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 220) + 'px';
-  }, [prompt]);
-
-  useEffect(() => {
-    const el = promptRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    let width = el.clientWidth;
-    const ro = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
-      width = el.clientWidth;
-      el.style.height = 'auto';
-      el.style.height = Math.min(el.scrollHeight, 220) + 'px';
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  usePromptSize(promptRef, prompt, 220);
 
   // Switching folders re-applies that folder's remembered choices; the drafted prompt, goal, title
   // and branch name stay, since they describe the work rather than the folder.
@@ -275,14 +263,44 @@ export function NewSessionDialog() {
     };
   }, [wantsSuggestion, promptText]);
   const ready = !!projectRoot && !modelsLoading && folderIsRepo !== undefined && (!isolate || !!branchPrefix);
+  const canStartShared = !isWeb && canInvoke('sharedSkills:startSession') && sharedSkillSupported(harness);
+  const sharedBlocked = !!(images.length || files.length || goal.trim());
+  const listShared = canStartShared && canInvoke('sharedSkills:list') && !sharedBlocked;
+  const canSearchProject = !!projectRoot && canInvoke('fs:searchProject');
+  const updatePrompt = (next: string) => {
+    if (sharedPin && parseSharedSkillCommand(next)?.name !== sharedPin.name) setSharedPin(undefined);
+    setPrompt(next);
+  };
+  const completion = usePromptCompletion(promptRef, {
+    text: prompt, setText: updatePrompt, app: FIRST_PROMPT_COMMANDS, harness: [], harnessName: descriptor.name,
+    harnessNote: harnessCommandNote(descriptor, undefined), listShared, offerShared: listShared,
+    searchScope: canSearchProject ? { projectRoot } : undefined,
+    onPickShared: ({ name, revision }) => {
+      setSharedPin({ name, revision });
+      setPrompt(`/skill ${name} `);
+    }
+  });
 
   const create = async () => {
-    if (modelsLoading) return;
+    if (creating || modelsLoading) return;
     if (!projectRoot) {
       toast('Choose a project folder first.', 'error');
       return;
     }
+    const shared = isSharedSkillCommand(promptText);
+    const skill = shared ? parseSharedSkillCommand(prompt) : null;
+    const routed = harnessRoutedText(promptText, APP_COMMAND_NAMES);
+    const command = /^\/([^\s/]+)/.exec(promptText)?.[1];
+    if (shared) {
+      if (!skill) { toast('Use /skill <name> [task] at the beginning of the prompt.', 'info'); return; }
+      if (!canStartShared) { toast('Shared skills are unavailable for this harness or connection.', 'info'); return; }
+      if (sharedBlocked || readingAttachments.current > 0) { toast('A Shared skill first prompt cannot include attachments or a Goal.', 'error'); return; }
+    } else if (command && APP_COMMAND_NAMES.includes(command.toLowerCase())) {
+      toast(`Vocs Code’s /${command} runs in Composer after the session starts. Use //${command} to address the harness instead.`, 'info');
+      return;
+    }
     setCreating(true);
+    completion.clear();
     try {
       const config: SessionConfig = {
         harness,
@@ -323,18 +341,23 @@ export function NewSessionDialog() {
         })
       };
       await (noEffort ? rememberWithoutEffort(remembered) : rememberEffort(selectedEffort || undefined, remembered));
-      const meta = await invoke('sessions:create', {
+      const request = {
         config,
         title: title.trim() || undefined,
-        initialPrompt: prompt.trim() || undefined,
-        initialImages: images.length ? images : undefined,
-        initialFiles: files.length ? files : undefined,
-        goal: harness === 'antigravity' ? undefined : goal.trim() || undefined,
         // The name is sent as previewed, so the branch is the one the dialog showed; the
         // checked-out branch is where an unspecified worktree starts anyway.
         ...(isolate && (branchName.trim() || autoSlug) ? { worktreeName: branchName.trim() || autoSlug } : {}),
         ...(isolate && base && base !== folderBranches.current ? { worktreeBase: base } : {})
-      });
+      };
+      const meta = skill
+        ? await invoke('sharedSkills:startSession', { ...request, initialPrompt: prompt, revision: sharedPin?.name === skill.name ? sharedPin.revision : undefined })
+        : await invoke('sessions:create', {
+            ...request,
+            initialPrompt: (routed ?? promptText) || undefined,
+            initialImages: images.length ? images : undefined,
+            initialFiles: files.length ? files : undefined,
+            goal: harness === 'antigravity' ? undefined : goal.trim() || undefined
+          });
       close();
       await setActive(meta.id);
     } catch (e) {
@@ -371,7 +394,8 @@ export function NewSessionDialog() {
     if (!el) return;
     const current = el.value;
     const { text: next, caret } = insertTranscript(current, el.selectionStart ?? current.length, el.selectionEnd ?? current.length, said);
-    setPrompt(next);
+    updatePrompt(next);
+    completion.clear();
     requestAnimationFrame(() => {
       const box = promptRef.current;
       if (!box) return;
@@ -386,16 +410,25 @@ export function NewSessionDialog() {
       dictationRef.current?.toggle();
       return;
     }
+    if (e.key === 'Enter' && e.repeat && !e.shiftKey && isSharedSkillCommand(prompt)) {
+      e.preventDefault();
+      return;
+    }
+    if (completion.handleKey(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !creating && ready) {
       e.preventDefault();
-      void create();
+      if (listShared && prompt === '/skill') updatePrompt('/skill ');
+      else void create();
     }
   };
 
   const addFiles = async (list: Iterable<File>) => {
-    const added = await readAttachments(list, (message) => toast(message, 'error'));
-    setImages((prev) => [...prev, ...added.images]);
-    setFiles((prev) => [...prev, ...added.files]);
+    ++readingAttachments.current;
+    try {
+      const added = await readAttachments(list, (message) => toast(message, 'error'));
+      setImages((prev) => [...prev, ...added.images]);
+      setFiles((prev) => [...prev, ...added.files]);
+    } finally { --readingAttachments.current; }
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
@@ -602,13 +635,14 @@ export function NewSessionDialog() {
               </div>
             )}
             <div className={`ns-prompt-box ns-composer-box${fileOver ? ' is-drag-over' : ''}`}>
+              {completion.popovers}
               <textarea
                 id={promptId}
                 ref={promptRef}
                 autoFocus
                 rows={2}
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                {...completion.textareaProps}
                 onKeyDown={onKeyDown}
                 onPaste={onPaste}
                 placeholder="What should the agent do?"
@@ -636,6 +670,7 @@ export function NewSessionDialog() {
                   }}
                 />
                 <span className="ns-prompt-hint muted small">
+                  {canSearchProject && '@ files · '}{listShared && '/ skills · '}
                   {canDictate ? `Drop, paste, or attach files · ${modKey}+Shift+Space to dictate` : 'Drop, paste, or attach files and images'}
                 </span>
                 <span className="spacer" />
