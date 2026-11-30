@@ -104,7 +104,7 @@ function readJson(file, label) {
   }
 }
 
-function snapshot(file) {
+export function snapshot(file) {
   const plan = readJson(file, 'current');
   const base = dirname(resolve(file));
   const entries = indexEntries(plan, 'current', (inputs, where) => {
