@@ -23,7 +23,7 @@ availability/sign-in only; **Check for updates** checks CLI versions.
 
 | Group | Pages |
 | --- | --- |
-| Workspace | General, Appearance, Shortcuts, Terminal, Voice |
+| Workspace | General, Appearance, Shortcuts, Terminal, Sound (desktop only), Voice |
 | Agent behavior | Session defaults, Instructions, Vox Bot & utility |
 | Connections | Vocs account, Providers & keys, Harnesses, Pi, ACP agents |
 | System | Import chats, Remote access, Housekeep, About & doctor |
@@ -36,12 +36,20 @@ new-session harness, permission and effort defaults. Compaction is app-wide and 
 sessions at an idle boundary; the harness-native `/goal` preference updates existing sessions too.
 Auto-continue and iteration defaults are copied when a new goal is created.
 
-**General → Stay in the loop** lets you turn desktop notification sounds on or off without changing
-notification banners. Choose and preview a tone for finished turns, failed turns, questions, and
-approval requests. Choose **Off** on a row to mute only that event. When a turn leaves background
+**General → Stay in the loop** controls desktop notification banners. **Sound → Notification tones**
+controls desktop sounds separately. Choose a tone for finished turns, failed turns, questions,
+and approval requests, and use **Preview** next to its dropdown to hear it. Choose **Off** on a row
+to mute only that event. When a turn leaves background
 harness work running, the turn cue waits for that work to settle. Sounds start off for new profiles.
 If you previously enabled system banner sounds, Vocs Code uses the new tones instead; they can
 also play while the desktop window is focused. Keep the window open or minimized for sounds.
+
+**Sound → Microphone** chooses the input for all Vocs Code recordings on this desktop. **System default**
+follows your OS input setting. An explicit choice stays in your desktop profile across restarts and takes
+effect on the next recording. If it is unplugged, reconnect it or choose **System default**; Vocs Code
+won't substitute another input. Opening Sound lists devices without capturing audio. If device details
+are hidden, **Detect microphones** briefly opens and releases the system microphone without recording,
+subject to the same permissions. **Voice** still controls the transcription engine, model, and language.
 
 **Housekeep** configures `/housekeep` on the desktop. It protects sessions used in the last
 **7 days** by default, counting the latest session creation, update, view, or transcript activity. Save a whole

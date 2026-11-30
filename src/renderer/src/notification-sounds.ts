@@ -5,7 +5,11 @@ const patterns: Record<Exclude<NotificationSound, 'off'>, Note[]> = {
   chime: [[523.25, 0, 0.15], [659.25, 0.10, 0.16], [783.99, 0.20, 0.28]],
   bell: [[880, 0, 0.48], [1760, 0, 0.16]],
   pop: [[660, 0, 0.08], [990, 0.075, 0.13]],
-  pulse: [[440, 0, 0.14, 'triangle'], [330, 0.19, 0.22, 'triangle']]
+  pulse: [[440, 0, 0.14, 'triangle'], [330, 0.19, 0.22, 'triangle']],
+  dew: [[1174.66, 0, 0.12], [783.99, 0.065, 0.23]],
+  marimba: [[392, 0, 0.13, 'triangle'], [523.25, 0.12, 0.15, 'triangle'], [587.33, 0.24, 0.18, 'triangle']],
+  ripple: [[698.46, 0, 0.17], [587.33, 0.11, 0.17], [523.25, 0.22, 0.30]],
+  beacon: [[523.25, 0, 0.11, 'triangle'], [523.25, 0.16, 0.11, 'triangle'], [1046.50, 0.32, 0.22]]
 };
 
 let context: AudioContext | undefined;
