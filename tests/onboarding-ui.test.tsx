@@ -145,6 +145,45 @@ describe('first-run connection guide', () => {
 });
 
 describe('installation and login recovery', () => {
+  it('waits for Cursor browser sign-in, rechecks automatically and lets the guide use the SDK catalog without an API key', async () => {
+    const pending = deferred<{ ok: true; kind: 'completed' }>();
+    providers = [{ id: 'cursor', name: 'Cursor', kind: 'cursor', enabled: true, hasApiKey: false, models: [] }];
+    status = { ...setupStatus('cursor'), loginId: 'cursor', availability: { available: true, authenticated: false } };
+    invokeMock.mockImplementation((channel: string, req?: unknown) => channel === 'harness:login' ? pending.promise : baseInvoke(channel, req));
+    render(<OnboardingWizard initialHarness="cursor" onClose={vi.fn()} />);
+    const signIn = await screen.findByRole('button', { name: 'Sign in with Cursor' });
+    fireEvent.click(signIn);
+    await screen.findByText(/Complete Cursor sign-in in your browser/);
+    expect(signIn).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveProperty('disabled', true);
+    status.availability = { available: true, authenticated: true, authMethod: 'sdk-account' };
+    await act(async () => pending.resolve({ ok: true, kind: 'completed' }));
+    await screen.findByText('Cursor SDK sign-in detected');
+    expect(invokeMock.mock.calls.filter(([channel]) => channel === 'harness:setup')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveProperty('disabled', false);
+    next();
+    await screen.findByText('1 catalog model.');
+    expect(invokeMock).toHaveBeenCalledWith('harness:models', { harness: 'cursor', refresh: true });
+    expect(invokeMock.mock.calls.some(([channel]) => channel === 'providers:refreshModels' || channel === 'secrets:set')).toBe(false);
+  });
+
+  it('keeps Cursor browser failure retryable and does not display a rejected bridge error', async () => {
+    status = { ...setupStatus('cursor'), loginId: 'cursor', availability: { available: true, authenticated: false } };
+    const login = vi.fn().mockRejectedValueOnce(new Error('vendor fixture@example.invalid')).mockResolvedValueOnce({ ok: true, kind: 'completed' });
+    invokeMock.mockImplementation((channel: string, req?: unknown) => channel === 'harness:login' ? login(req) : baseInvoke(channel, req));
+    render(<HarnessSetup harness="cursor" onChange={vi.fn()} />);
+    const signIn = await screen.findByRole('button', { name: 'Sign in with Cursor' });
+    fireEvent.click(signIn);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/then retry/);
+    expect(alert.textContent).not.toContain('fixture@example.invalid');
+    expect(signIn).toHaveProperty('disabled', false);
+    status.availability = { available: true, authenticated: true, authMethod: 'api-key' };
+    fireEvent.click(signIn);
+    await screen.findByText('Configured Cursor API credentials take precedence over the SDK account login.');
+    expect(screen.queryByText(/subscription/i)).toBeNull();
+    expect(login.mock.calls).toEqual([[{ harness: 'cursor' }], [{ harness: 'cursor' }]]);
+  });
   it('reports installer rejection, offers retry and rechecks after success without inventing readiness', async () => {
     status = { ...setupStatus('pi'), availability: { available: false }, installId: 'pi', canInstall: true, loginId: 'pi' };
     invokeMock.mockImplementation((channel: string, req?: unknown) => channel === 'harness:install' ? Promise.reject(new Error('npm unavailable')) : baseInvoke(channel, req));

@@ -7,7 +7,8 @@ import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
 import { killTree, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
-import { claudeConfigDir, piAgentDir, userHome } from './harness-homes';
+import { claudeConfigDir, piAgentDir } from './harness-homes';
+import { CURSOR_SDK_REPAIR, cursorAccountDetected, loadCursorAuth } from './cursor-sign-in';
 
 /**
  * Discovers external harness binaries (claude, codex, pi, dsh, npx) on PATH, in the
@@ -515,15 +516,16 @@ export class RuntimeResolver {
         };
       }
       case 'cursor': {
-        // The SDK ships with the app; only credentials are user-supplied. Cursor reads them from
-        // CURSOR_API_KEY or ~/.cursor/sdk/auth.json (Cursor.auth.login()), same as our key store.
-        const key = process.env.CURSOR_API_KEY;
-        const authed = key ? true : await cursorHasStoredLogin();
+        const sdk = await loadCursorAuth();
+        if (!sdk) return { available: false, detail: CURSOR_SDK_REPAIR };
+        const key = !!process.env.CURSOR_API_KEY?.trim();
+        // The SDK falls back to stored login only when the environment key is absent.
+        const authenticated = key || (process.env.CURSOR_API_KEY === undefined && await cursorAccountDetected(sdk.auth));
         return {
-          available: true,
-          detail: 'Bundled @cursor/sdk (local runtime)',
-          authenticated: authed,
-          installHint: authed ? undefined : 'Add a Cursor API key under Settings → Providers, or sign in once with Cursor.auth.login().'
+          available: true, source: 'bundled',
+          detail: 'Bundled Cursor SDK (local runtime). Cursor CLI is not required.',
+          authenticated,
+          authMethod: key ? 'api-key' : authenticated === true ? 'sdk-account' : undefined
         };
       }
       case 'native':
@@ -691,11 +693,6 @@ export async function checkHarnessUpdates(
     })
   );
   return out;
-}
-
-/** Cursor SDK stores a browser login's minted API key in ~/.cursor/sdk/auth.json. */
-export async function cursorHasStoredLogin(): Promise<boolean> {
-  return exists(path.join(userHome(), '.cursor', 'sdk', 'auth.json'));
 }
 
 export async function claudeHasCredentials(): Promise<boolean> {

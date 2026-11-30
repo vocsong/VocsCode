@@ -9,7 +9,7 @@ import { Badge, Button, Icon, Spinner } from './ui';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const loginLabels: Record<LoginHarnessId, string> = {
-  claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Open Pi sign-in', antigravity: 'Sign in with Google'
+  claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Open Pi sign-in', antigravity: 'Sign in with Google', cursor: 'Sign in with Cursor'
 };
 
 export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
@@ -74,22 +74,37 @@ export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
     }
   };
 
+  const canLogin = !isWeb && canInvoke('harness:login');
   const login = async (device = false) => {
-    if (!status?.loginId || busy) return;
+    if (!status?.loginId || busy || !canLogin) return;
     const request = ++generation.current;
     setBusy('login'); setProblem(null); setNotice(null);
     change.current(null, true);
     let launched = false;
     try {
-      const result = await invoke('harness:login', { harness: status.loginId, ...(device ? { device: true } : {}) });
+      const id = status.loginId;
+      const result = await invoke('harness:login', id === 'cursor' ? { harness: id } : { harness: id, ...(device ? { device: true } : {}) });
+      if (id === 'cursor' && result.ok && result.kind === 'completed') {
+        // Also discard renderer results from before the account change, even if the guide closed.
+        useStore.setState((s) => {
+          const modelCatalog = { ...s.modelCatalog };
+          delete modelCatalog.cursor;
+          return { modelCatalog };
+        });
+        if (request !== generation.current) return;
+        setNotice('Cursor browser sign-in completed. Rechecking setup. Configured API credentials are unchanged.');
+        await check();
+        return;
+      }
       if (request !== generation.current) return;
       if (!result.ok) setProblem(result.error ?? 'Could not open sign-in. Retry after checking the runtime.');
+      else if (id === 'cursor') setProblem('Cursor sign-in did not complete. Please retry.');
       else {
         launched = true;
         setNotice(harness === 'pi' ? 'Sign-in launcher started. In the Pi window, type /login and choose your provider. When finished, return here and select Recheck setup. If no terminal appears, check your terminal installation and retry.' : 'Sign-in launcher started. Finish the vendor sign-in, return here, then select Recheck setup. Opening the window does not mean you are signed in. If no terminal appears, check your terminal installation and retry.');
       }
     } catch (error) {
-      if (request === generation.current) setProblem(message(error));
+      if (request === generation.current) setProblem(harness === 'cursor' ? 'Cursor sign-in did not complete. Check your browser and connection, then retry.' : message(error));
     } finally {
       if (request === generation.current) { setBusy(null); setAwaitingLogin(launched); change.current(launched ? null : status, false); }
     }
@@ -117,19 +132,20 @@ export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
       <strong>Runtime and sign-in</strong><Badge tone={badge.tone}>{badge.label}</Badge><span className="spacer" />
       <Button size="sm" variant="ghost" disabled={!!busy} icon="refresh" onClick={() => void check()}>Recheck setup</Button>
     </div>
-    {busy && <p role="status"><Spinner size={13} /> {busy === 'install' ? 'Installing into Vocs Code’s private runtime folder. This can take a few minutes…' : busy === 'login' ? 'Opening the vendor sign-in…' : busy === 'usage' ? 'Opening Antigravity usage…' : 'Checking this machine…'}</p>}
+    {busy && <p role="status"><Spinner size={13} /> {busy === 'install' ? 'Installing into Vocs Code’s private runtime folder. This can take a few minutes…' : busy === 'login' ? (harness === 'cursor' ? 'Complete Cursor sign-in in your browser. Waiting for Cursor to finish…' : 'Opening the vendor sign-in…') : busy === 'usage' ? 'Opening Antigravity usage…' : 'Checking this machine…'}</p>}
     {problem && <div className="callout warn" role="alert">{problem}</div>}
     {notice && <p className="callout" role="status">{notice}</p>}
     {status && <>
       <p className="muted small">{status.availability.detail}</p>
       {status.availability.binaryPath && <p className="small setup-path"><strong>{status.availability.source === 'bundled' ? 'Included with the app' : 'Selected runtime'}:</strong> <code>{status.availability.binaryPath}</code>{status.availability.version && <> · {status.availability.version}</>}</p>}
-      {status.availability.available && status.loginId && <div className="row gap8 wrap">
+      {status.availability.available && status.loginId && canLogin && <div className="row gap8 wrap">
         <Button disabled={!!busy} onClick={() => void login()}>{loginLabels[status.loginId]}</Button>
         {status.loginId === 'codex' && <Button disabled={!!busy} variant="ghost" onClick={() => void login(true)}>Use device sign-in</Button>}
         {canOpenUsage && <Button disabled={!!busy} variant="ghost" onClick={() => void openUsage()}>Open Antigravity usage</Button>}
       </div>}
       {canOpenUsage && <p className="muted small">In the Antigravity terminal, type <code>/usage</code> and press Enter to see your account limits.</p>}
-      {status.availability.authMethod === 'api-key' && <p className="callout warn">API credentials are configured. API usage is billed separately from a Claude or ChatGPT subscription.</p>}
+      {harness === 'cursor' && !canLogin && <p className="muted small">Use the desktop app on the host computer to sign in to Cursor.</p>}
+      {status.availability.authMethod === 'api-key' && <p className="callout warn">{harness === 'cursor' ? 'Configured Cursor API credentials take precedence over the SDK account login.' : 'API credentials are configured. API usage is billed separately from a Claude or ChatGPT subscription.'}</p>}
       {!status.availability.available && <>
         {status.installId && <Button disabled={!!busy || !status.canInstall} onClick={() => void install()}>Install {status.installId === 'dsh' ? 'DeepSeek Harness' : HARNESS_BY_ID[harness].name}</Button>}
         {status.installReason && <p className="small">{status.installReason}</p>}
