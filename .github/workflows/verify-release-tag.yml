@@ -127,10 +127,10 @@ jobs:
             runs=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" -f head_sha="$SHA" -f per_page=100 \
               --jq '[.workflow_runs[] | select((.event == "push" and .head_branch == "master") or .event == "workflow_dispatch")
                     | {id, event, head_branch, status, conclusion, html_url}] | sort_by(-.id)')
-            # A green run passes only if every job in it succeeded: a skipped release-tier job is not a pass.
+            # Only the develop-PR-only Builder job may skip; every release-tier job must succeed.
             for id in $(jq -r '.[] | select(.status == "completed" and .conclusion == "success") | .id' <<<"$runs"); do
               jobs=$(gh api -X GET "repos/$REPO/actions/runs/$id/jobs" -f filter=latest -f per_page=100 \
-                --jq '[.jobs[] | {name, conclusion}]')
+                --jq '[.jobs[] | select(.name != "Windows Builder lifecycle (offline)" or .conclusion != "skipped") | {name, conclusion}]')
               total=$(jq 'length' <<<"$jobs")
               failed=$(jq -r '[.[] | select(.conclusion != "success") | "\(.name): \(.conclusion)"] | join(", ")' <<<"$jobs")
               if [ "$total" -gt 0 ] && [ -z "$failed" ]; then

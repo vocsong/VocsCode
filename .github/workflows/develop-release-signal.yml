@@ -1,7 +1,7 @@
 # CI runs the release tier on every push to develop, but nothing waits on it. This keeps the result
 # visible: a red develop run opens (or comments on) one tracking issue, a later green run closes it.
-# A separate workflow so CI itself has no job that is skipped on master pushes; the release tag gate
-# refuses a master run with any non-successful job.
+# Keep this outside CI: the release tag gate requires every job on a master push or manual dispatch
+# to succeed, except the skipped develop-PR-only job, Windows Builder lifecycle (offline).
 name: Develop release-tier signal
 
 on:

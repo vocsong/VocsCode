@@ -41,8 +41,14 @@ Owner sign-off clears the applicable human hold; it doesn't turn missing proof i
 ### Follow required CI through to merge
 
 For ordinary integration PRs, keep ownership while required checks are pending. Watch them with
-`gh pr checks <n> --required --watch` once the checks are registered. A red check is a recovery
-step, not a reason by itself to hand the PR back:
+`gh pr checks <n> --required --watch` once the checks are registered. Agents must also wait for
+**Windows Builder lifecycle (offline)** when it runs on the PR: use `gh pr checks <n> --watch`,
+then confirm that job concluded `success` before merging. On a develop PR with no Builder lifecycle
+changes, the job succeeds as "not applicable". Treat a failure like a required check failure even
+though GitHub does not enforce it. Adding the job to the develop ruleset's required checks is
+recommended and is a repository owner action.
+
+A red check is a recovery step, not a reason by itself to hand the PR back:
 
 1. Confirm the PR head and read the failed job's logs (`gh run view <run-id> --log-failed` for
    GitHub Actions). Resolve in-scope conflicts or blocking review feedback first if present.
@@ -56,10 +62,11 @@ step, not a reason by itself to hand the PR back:
    a human hold, a failure outside the PR's scope with no safe fix, or a check that can't be run
    or observed. Report the failing check, what was tried, and the remaining blocker.
 
-When required checks are green and local proof, review, and hold rules are satisfied, squash-merge
-against the verified head (`gh pr merge <n> --squash --match-head-commit <sha>`) and confirm the PR
-actually says merged. This is an active-session workflow; GitHub Actions doesn't repair the PR or
-restart a stopped coding session. Ship, release-bot, and sync-back PRs follow
+When required checks and the Windows Builder check (if present) are green and local proof, review,
+and hold rules are satisfied, squash-merge against the verified head
+(`gh pr merge <n> --squash --match-head-commit <sha>`) and confirm the PR actually says merged.
+This is an active-session workflow; GitHub Actions doesn't repair the PR or restart a stopped
+coding session. Ship, release-bot, and sync-back PRs follow
 [Shipping a release](#shipping-a-release) instead.
 
 ## Conventions that feed the bot
@@ -232,8 +239,10 @@ that every build and deploy job `needs:`; it has only `actions: read` and `conte
 2. Fetches `master`'s commit history (no trees or blobs) and requires the commit to be an ancestor of,
    or equal to, `origin/master`.
 3. Lists `ci.yml` runs for that head SHA and accepts only a completed, successful run from a `push`
-   to `master` or a `workflow_dispatch`, in which **every** job concluded `success` (a skipped
-   release-tier job does not count). Pull-request runs tested a different commit and are ignored.
+   to `master` or a `workflow_dispatch`. Every job must conclude `success` except
+   **Windows Builder lifecycle (offline)**, which is develop-PR-only and is exempt only when its
+   conclusion is `skipped`. A skipped release-tier job does not count. Pull-request runs tested a
+   different commit and are ignored.
 
 Build, publish and deploy jobs then check out the verified SHA the gate outputs, not the tag name,
 so a tag moved after the check cannot change the code they execute. The publisher also resolves the
