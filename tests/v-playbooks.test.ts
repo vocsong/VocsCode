@@ -79,6 +79,16 @@ describe('bundled v* playbook skills', () => {
     },
   );
 
+  it('binds reviewer models to their own authenticated, read-only harnesses', () => {
+    const text = readFileSync(path.join(skillsDir, 'vreview', 'SKILL.md'), 'utf8');
+    const commands = text.split('```bash')[1]?.split('```')[0] ?? '';
+    expect(commands).toContain('claude -p --model claude-opus-5-5 --effort high --permission-mode plan --tools Read,Grep,Glob');
+    expect(commands).toContain('pi -p --provider openai-codex --model gpt-6.2-sol --thinking high --no-session --no-extensions --tools read,grep,find,ls');
+    expect(text).toContain('Do not pass a Claude model to a Pi subagent');
+    expect(text).toContain('`sameFamily: true`');
+    expect(text).toContain('Do not advance an incomplete review');
+  });
+
   it('routes the small and large vfeature paths through builder dispatch', () => {
     const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
     for (const size of ['Small', 'Large']) {
