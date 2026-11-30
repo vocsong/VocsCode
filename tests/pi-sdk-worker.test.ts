@@ -675,6 +675,91 @@ test.runIf(Boolean(packageDir))('uses headless project trust precedence and incl
   expect(JSON.parse(await readFile(trustFile, 'utf8'))[trustCwd]).toBe(true);
 });
 
+test.runIf(Boolean(packageDir))('recomputes project trust on SDK reload and blocks writes after a failed approvals reload', async () => {
+  const f = await fixture(tmpdir());
+  const provider = await loopbackProvider(f);
+  await writeFile(path.join(f.profile, 'settings.json'), JSON.stringify({ defaultProjectTrust: 'never', retry: { enabled: false } }));
+  const fixtureWorker = path.join(f.root, 'sdk-worker.mjs');
+  const approvals = path.join(f.root, 'vocs-code-approvals.ts');
+  await Promise.all([path.basename(worker), 'sdk-version.mjs', 'vocs-code-approvals.ts',
+    'subagent-gate.ts', 'vocs-code-mcp.ts', 'mcp-client.ts',
+  ].map((file) => copyFile(path.join(path.dirname(worker), file), path.join(f.root, file))));
+  // Pi 0.87.0 exposes ctx.reload() to extension commands, not as an RPC command.
+  const reloadExtension = path.join(f.root, 'fixture-reload.ts');
+  await writeFile(reloadExtension, `export default (pi) => pi.registerCommand('fixture-reload', {
+    handler: async (_args, ctx) => { await ctx.reload(); },
+  });`);
+  const child = rpc(f, process.execPath, [fixtureWorker, packageDir!, JSON.stringify({ mode: 'session',
+    sessionDir: f.sessionDir, model: MODEL_REF, extensionPaths: [reloadExtension] } satisfies PiSdkRequest)]);
+  const state = await child.request('get_state');
+  child.send({ type: 'reload', id: 'native-reload' });
+  expect(await child.wait((event) => event.id === 'native-reload')).toMatchObject({
+    type: 'response', success: false, error: 'Unknown command: reload',
+  });
+  const chat = child.events.length;
+  await child.request('prompt', { message: '/reload' });
+  await child.wait((event) => event.type === 'agent_settled', chat);
+  expect(provider.counts()).toEqual({ authorized: 1, rejected: 0 });
+  expect(await child.request('get_last_assistant_text')).toEqual({ text: 'authenticated loopback reply' });
+
+  const marker = path.join(f.root, 'project-extension-loaded');
+  const projectExtensions = path.join(f.cwd, '.pi', 'extensions');
+  await mkdir(projectExtensions, { recursive: true });
+  await writeFile(path.join(projectExtensions, 'project.ts'), `import { writeFileSync } from 'node:fs';
+    export default () => writeFileSync(${JSON.stringify(marker)}, 'loaded');`);
+  const reload = async () => {
+    const from = child.events.length;
+    await child.request('prompt', { message: '/fixture-reload' });
+    return child.events.slice(from);
+  };
+  const readiness = (events: Frame[]) => events
+    .filter((event) => event.type === 'extension_ui_request' && event.method === 'notify' && event.message?.startsWith('VCODE_PI_READY::'))
+    .map((event) => JSON.parse(event.message.slice('VCODE_PI_READY::'.length)))
+    .filter((event) => event.capability === 'approvals' && event.nonce === f.env.VOCS_CODE_PI_NONCE)
+    .map((event) => event.ready);
+  expect(readiness(await reload())).toEqual([false, true]);
+  expect(existsSync(marker)).toBe(false);
+  await writeFile(path.join(f.profile, 'trust.json'), JSON.stringify({ [f.cwd]: true }));
+  expect(readiness(await reload())).toEqual([false, true]);
+  expect(await readFile(marker, 'utf8')).toBe('loaded');
+  expect(await child.request('get_state')).toMatchObject({ sessionId: state.sessionId });
+  expect(provider.counts()).toEqual({ authorized: 1, rejected: 0 }); // Only the literal chat /reload was sent.
+
+  const isApproval = (event: Frame) => event.type === 'extension_ui_request' && event.method === 'select' &&
+    event.title?.startsWith('VCODE_APPROVAL::');
+  const fromHealthy = child.events.length;
+  await child.request('prompt', { message: 'write denied-after-reload.txt' });
+  const dialog = await child.wait(isApproval, fromHealthy);
+  const denied = path.join(f.cwd, 'denied-after-reload.txt');
+  expect(existsSync(denied)).toBe(false);
+  child.send({ type: 'extension_ui_response', id: dialog.id, value: 'Deny' });
+  await child.wait((event) => event.type === 'agent_settled', fromHealthy);
+  expect(existsSync(denied)).toBe(false);
+
+  await rm(approvals); // Only remove the fixture-owned copy.
+  const failedReload = await reload();
+  expect(readiness(failedReload)).toEqual([false]);
+  expect(failedReload.filter((event) => event.type === 'extension_error')).toMatchObject([
+    { extensionPath: 'command:fixture-reload', error: expect.stringMatching(/required Pi approvals extension did not load/) },
+  ]);
+  const fromFailed = child.events.length;
+  await child.request('prompt', { message: 'write blocked-after-failed-reload.txt' });
+  await child.wait((event) => event.type === 'agent_settled' || isApproval(event), fromFailed);
+  const turnEvents = child.events.slice(fromFailed);
+  expect(existsSync(path.join(f.cwd, 'blocked-after-failed-reload.txt'))).toBe(false);
+  // Pi invalidated the old runner, so the hook rejects on stale context rather than showing a
+  // dialog. Check an actual tool dispatch failed, not merely that no file happened to appear.
+  expect(turnEvents.filter(isApproval)).toEqual([]);
+  expect(turnEvents.filter((event) => event.type === 'tool_execution_end')).toMatchObject([{
+    toolName: 'write', isError: true,
+    result: { content: [{ type: 'text', text: expect.stringMatching(/extension ctx is stale/i) }] },
+  }]);
+  expect(turnEvents.filter((event) => event.type === 'agent_settled')).toHaveLength(1);
+  expect(provider.counts()).toEqual({ authorized: 5, rejected: 0 });
+  expect(child.badLines).toEqual([]);
+  expect(await child.close()).toBe(0);
+}, 20_000);
+
 test.runIf(Boolean(packageDir))('runs bundled approval and tool extensions through RPC; denial and cancellation never write', async () => {
   const f = await fixture();
   const provider = await loopbackProvider(f);
