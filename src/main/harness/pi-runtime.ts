@@ -1,6 +1,6 @@
 import type { AppSettings, ModelInfo } from '../../shared/types';
-import { mergePiCatalog } from '../models/pi-catalog';
-import { resolvePiSdkLaunch, PI_SDK_EXTRA_ARGS_ERROR, piSdkEnv, piSdkStartupError, SDK_HINT, type PiSdkRequest } from '../pi/sdk-runtime';
+import { mergePiCatalog, piCatalogSupplement } from '../models/pi-catalog';
+import { resolvePiSdkLaunch, PI_SDK_EXTRA_ARGS_ERROR, piSdkEnv, piSdkStartupError, SDK_HINT, type PiSdkModelRef, type PiSdkRequest } from '../pi/sdk-runtime';
 import { runCapture, type RuntimeResolver } from '../runtime';
 import { PI_ENV_KEYS, listPiModels, piModelToInfo, type PiModel } from './pi-models';
 
@@ -35,12 +35,14 @@ export async function discoverPiModels(
 ): Promise<ModelInfo[]> {
   const selected = selectPiRuntime(settings.pi, runtime);
   if (selected.mode === 'cli') return mergePiCatalog(await listPiModels(selected.bin.path, await piProviderEnv(getApiKey)), settings);
-  const { command, args } = selected.launch({ mode: 'catalog' });
+  const supplement = piCatalogSupplement(settings).map(({ provider, id }) => ({ provider, model: id }));
+  const { command, args } = selected.launch({ mode: 'catalog', supplement });
   const result = await runCapture(command, args, { env: piSdkEnv(await piProviderEnv(getApiKey)), timeoutMs: 45_000 });
   if (result.code !== 0 || result.truncated) throw piSdkStartupError(result.stderr);
   try {
-    const data = JSON.parse(result.stdout) as { models: PiModel[] };
-    return data.models.map(piModelToInfo);
+    const data = JSON.parse(result.stdout) as { models: PiModel[]; launchable: PiSdkModelRef[] };
+    return mergePiCatalog(data.models.map(piModelToInfo), settings,
+      new Set(data.launchable.map(({ provider, model }) => `${provider}/${model}`)));
   } catch {
     throw new Error(`Pi SDK did not return a valid model catalog. ${SDK_HINT}`);
   }

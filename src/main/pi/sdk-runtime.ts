@@ -11,7 +11,13 @@ export const PI_SDK_EXTRA_ARGS_ERROR = 'Pi SDK mode does not accept extra CLI ar
 const PACKAGE = '@earendil-works/pi-coding-agent';
 const MODE_HINT = 'Select a supported Pi installation or switch Pi to CLI mode in Settings → Harnesses.';
 
-export type PiSdkRequest = { mode: 'catalog' | 'check' } | {
+export type PiSdkModelRef = { provider: string; model: string };
+
+export type PiSdkRequest = { mode: 'check' } | {
+  mode: 'catalog';
+  /** Public app-bundled model IDs to check for exact resolution at launch, without inference. */
+  supplement?: readonly PiSdkModelRef[];
+} | {
   mode: 'session';
   sessionDir: string;
   sessionFile?: string;

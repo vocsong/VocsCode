@@ -91,6 +91,7 @@ it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns
         ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
       ], env: {
         PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', HOME: home, USERPROFILE: home,
+        TMPDIR: tmp, TMP: tmp, TEMP: tmp,
         APPDATA: appData, LOCALAPPDATA: localAppData, PI_CODING_AGENT_DIR: '~/fixture-pi', PI_OFFLINE: '1', PI_TELEMETRY: '0',
         VOCS_CODE_E2E_UI: '1', VOCS_CODE_E2E_VISIBLE: process.env.VOCS_CODE_E2E_VISIBLE ?? '',
         VOCS_CODE_USER_DATA: userData, VOCS_CODE_UPDATER_DISABLE: '1',
@@ -124,6 +125,9 @@ it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns
     await win.locator('.approval.pending').getByRole('button', { name: 'Deny', exact: true }).click();
     await assertTurns(['completed']);
     await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    const box = win.locator('.composer textarea');
+    await box.fill('/llama');
+    await win.locator('.slash-popover .slash-item[data-source="harness"] .slash-name').filter({ hasText: /^\/llama$/ }).waitFor();
     await send('allow this write');
     await win.locator('.approval.pending').getByRole('button', { name: 'Allow once', exact: true }).click();
     await assertTurns(['completed', 'completed']);

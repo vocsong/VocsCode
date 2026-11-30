@@ -54,7 +54,10 @@ function launchRequest(text) {
   try {
     const request = JSON.parse(text);
     if ('appendSystemPrompt' in request) throw new Error();
-    if ((request.mode === 'catalog' || request.mode === 'check') && request.appendSystemPromptFiles === undefined) return request;
+    if (request.mode === 'catalog' && request.appendSystemPromptFiles === undefined &&
+        (request.supplement === undefined || (Array.isArray(request.supplement) && request.supplement.every((ref) =>
+          typeof ref?.provider === 'string' && typeof ref.model === 'string')))) return request;
+    if (request.mode === 'check' && request.appendSystemPromptFiles === undefined) return request;
     const absolute = (p) => typeof p === 'string' && path.isAbsolute(p);
     const absolutePaths = (paths) => paths === undefined || (Array.isArray(paths) && paths.every(absolute));
     if (request.mode === 'session' && absolute(request.sessionDir) &&
@@ -84,6 +87,14 @@ function modelSummary({ provider, id, name, reasoning, input, cost, contextWindo
   // Do not emit provider configuration, base URLs, auth, or request headers in the catalog.
   const publicCost = cost && { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite };
   return { provider, id, name, reasoning, input, cost: publicCost, contextWindow, maxTokens, thinkingLevelMap };
+}
+
+function resolveExactModel(sdk, modelRuntime, { provider, model: modelId }, thinkingLevel) {
+  // An unlisted custom ID can be valid at launch, but a fuzzy match or another provider can't.
+  const resolved = modelRuntime.getModel(provider, modelId) ?? sdk.resolveCliModel({
+    cliProvider: provider, cliModel: modelId, cliThinking: thinkingLevel, modelRuntime,
+  }).model;
+  return resolved?.provider === provider && resolved.id === modelId ? resolved : undefined;
 }
 
 async function start() {
@@ -172,7 +183,12 @@ async function start() {
   if (catalog) {
     const { modelRuntime } = await createServices(globalCwd);
     const models = await modelRuntime.getAvailable(undefined, { signal: deadline() });
-    output.writeRawStdout(JSON.stringify({ models: models.map(modelSummary) }) + '\n');
+    // The app may supplement an enabled provider only if Pi already lists it and startup can
+    // resolve the exact candidate. This checks local routing, not upstream model availability.
+    const providers = new Set(models.map(({ provider }) => provider));
+    const launchable = request.supplement?.filter((ref) => providers.has(ref.provider) &&
+      resolveExactModel(sdk, modelRuntime, ref)).map(({ provider, model }) => ({ provider, model }));
+    output.writeRawStdout(JSON.stringify({ models: models.map(modelSummary), launchable }) + '\n');
     await output.flushRawStdout();
     return;
   }
@@ -198,11 +214,7 @@ async function start() {
       // A picker selection is a concrete identity, not a CLI fuzzy pattern. Keep legacy bare
       // model references usable through Pi's resolver, but never change an explicit provider.
       if (provider) {
-        const resolved = modelRuntime.getModel(provider, modelId) ?? sdk.resolveCliModel({
-          cliProvider: provider, cliModel: modelId, cliThinking: thinkingLevel, modelRuntime,
-        }).model;
-        // An unlisted custom ID can still be valid on the same provider. Reject fuzzy matches.
-        if (resolved?.provider === provider && resolved.id === modelId) model = resolved;
+        model = resolveExactModel(sdk, modelRuntime, { provider, model: modelId }, thinkingLevel);
       } else {
         const selected = sdk.resolveCliModel({ cliModel: modelId, modelRuntime });
         model = selected.model;

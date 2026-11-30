@@ -33,6 +33,7 @@ async function fixture() {
   const env = {
     // Do not inherit provider credentials, proxy settings, user profiles or Node preloads.
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+    TMPDIR: root, TMP: root, TEMP: root,
     PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1', PI_TELEMETRY: '0',
     VOCS_CODE_PI_NONCE: 'sdk-worker-fixture', VOCS_CODE_PERMISSION_MODE: 'ask',
   };
@@ -268,6 +269,90 @@ installed('lists and selects a configured built-in llama.cpp model from the same
     model: { provider: model.provider, model: model.id } }));
   expect(await sdk.request('get_state')).toMatchObject({ model });
   expect(await sdk.close()).toBe(0);
+});
+
+installed('keeps the guarded CLI New Session supplement alongside SDK global providers', async () => {
+  const f = await fixture();
+  const provider = 'opencode-go';
+  const nativeId = 'deepseek-v4-pro';
+  const extraId = 'minimax-m2.5';
+  const global = 'global-fixture';
+  const url = 'http://127.0.0.1:1/v1';
+  const configure = (models: { id: string; name: string }[]) => writeFile(path.join(f.profile, 'models.json'),
+    JSON.stringify({ providers: { [provider]: { ...loopbackConfig(url), models } } }));
+  const native = { id: nativeId, name: 'Pi fixture label' };
+  await configure([native]);
+  const auth = path.join(f.profile, 'auth.json');
+  await writeFile(auth, JSON.stringify({ [provider]: { type: 'api_key', key: FAKE_KEY } }));
+  const extensionDir = path.join(f.profile, 'extensions');
+  await mkdir(extensionDir);
+  await writeFile(path.join(extensionDir, 'global.ts'), `export default (pi) => pi.registerProvider(
+    ${JSON.stringify(global)}, ${JSON.stringify({ ...loopbackConfig(url), apiKey: FAKE_KEY })});`);
+
+  const inherited = process.env;
+  process.env = { ...f.env }; // Host discovery must not see any real credentials either.
+  try {
+    const settings = defaultSettings();
+    settings.binaries.pi = manifestCli();
+    const runtime = new RuntimeResolver({ appRoot: f.root, resourcesDir: resources, appRuntimeDir: f.root }, () => settings);
+    const catalog = async (mode: 'sdk' | 'cli') => {
+      settings.pi.runtime = mode;
+      const result = await listHarnessModels({ harness: 'pi', settings, runtime, getApiKey: async () => undefined });
+      expect(result.error).toBeUndefined();
+      return result.models;
+    };
+    const raw = await capture(workerArgs({ mode: 'catalog' }), f);
+    expect(raw.code).toBe(0);
+    expect(JSON.parse(raw.stdout).models).not.toContainEqual(expect.objectContaining({ provider, id: extraId }));
+    const bundledProvider = settings.providers.find((p) => p.id === provider)!;
+    expect(await catalog('sdk')).not.toContainEqual(expect.objectContaining({ provider, id: extraId }));
+    bundledProvider.enabled = true;
+    const cli = await catalog('cli');
+    const sdk = await catalog('sdk');
+    expect(cli).toContainEqual(expect.objectContaining({ provider, id: extraId }));
+    expect(sdk.filter((model) => model.provider === provider)).toEqual(cli.filter((model) => model.provider === provider));
+    expect(sdk.filter((model) => model.provider === provider && model.id === nativeId))
+      .toEqual([expect.objectContaining({ displayName: 'Pi fixture label' })]);
+    expect(sdk).toContainEqual(expect.objectContaining({ provider: global, id: MODEL }));
+    expect(cli).not.toContainEqual(expect.objectContaining({ provider: global }));
+
+    const session = rpc(f, process.execPath, workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: { provider, model: extraId } }));
+    expect(await session.request('get_state')).toMatchObject({ model: { provider, id: extraId } });
+    expect(await session.close()).toBe(0);
+
+    // A reachable provider doesn't make every bundled ID safe to advertise. Pin the near match
+    // as a separate Pi model and make sure the SDK catalog does not silently rename it.
+    const nearMatch = `${extraId}-preview`;
+    await configure([native, { id: nearMatch, name: nearMatch }]);
+    const withNearMatch = await catalog('sdk');
+    expect(withNearMatch).toContainEqual(expect.objectContaining({ provider, id: nearMatch }));
+    expect(withNearMatch).not.toContainEqual(expect.objectContaining({ provider, id: extraId }));
+    expect(await catalog('cli')).toContainEqual(expect.objectContaining({ provider, id: extraId }));
+
+    await rm(auth);
+    expect(await catalog('sdk')).not.toContainEqual(expect.objectContaining({ provider }));
+  } finally {
+    process.env = inherited;
+  }
+});
+
+installed('both CLI and SDK RPC refuse live set_model for an unlisted ID without switching the current model', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  const unlisted = 'saved-custom-id';
+  for (const args of [
+    [manifestCli(), '--mode', 'rpc', '--no-session', '--offline', '--provider', PROVIDER, '--model', MODEL],
+    workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF }),
+  ]) {
+    const session = rpc(f, process.execPath, args);
+    expect(await session.request('get_state')).toMatchObject({ model: { provider: PROVIDER, id: MODEL } });
+    session.send({ id: 'switch', type: 'set_model', provider: PROVIDER, modelId: unlisted });
+    expect(await session.wait((e) => e.type === 'response' && e.id === 'switch')).toMatchObject({
+      success: false, error: `Model not found: ${PROVIDER}/${unlisted}`,
+    });
+    expect(await session.request('get_state')).toMatchObject({ model: { provider: PROVIDER, id: MODEL } });
+    expect(await session.close()).toBe(0);
+  }
 });
 
 installed('streams authenticated replies and resumes the same Pi JSONL in SDK and CLI', async () => {

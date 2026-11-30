@@ -11,30 +11,27 @@
  * cannot resolve must never be offered. And only the bundled (offline) catalogs merge, not a
  * provider's raw live `/models` feed — pi's registry stays authoritative for what pi can run, and
  * the merge only fills the gap for models the app already ships with pricing and context metadata.
+ * SDK startup also requires exact provider/ID resolution. Neither guard verifies that the
+ * upstream endpoint serves every bundled model or that the account can run it.
  */
 import type { AppSettings, ModelInfo } from '../../shared/types';
 import { STATIC_MODELS_BY_PROVIDER } from './static-models';
 
-/** One enabled, pi-reachable provider's bundled models; empty when either side does not have it. */
-export function piProviderModels(providerId: string, reachable: ReadonlySet<string>, settings: AppSettings): ModelInfo[] {
-  if (!reachable.has(providerId)) return [];
-  const provider = settings.providers.find((p) => p.id === providerId);
-  if (!provider?.enabled) return [];
-  return (STATIC_MODELS_BY_PROVIDER[providerId] ?? []).map((m) => ({ ...m, provider: providerId }));
+/** Public model metadata the app already bundles, restricted to enabled providers. */
+export function piCatalogSupplement(settings: AppSettings): ModelInfo[] {
+  return Object.entries(STATIC_MODELS_BY_PROVIDER).flatMap(([id, models]) =>
+    settings.providers.find((p) => p.id === id)?.enabled ? models : []);
 }
 
-/** pi's own list plus the app's bundled catalogs for every enabled provider pi already lists. */
-export function mergePiCatalog(native: ModelInfo[], settings: AppSettings): ModelInfo[] {
+/** Keep Pi's rows first; add only eligible bundled models from providers Pi already lists. */
+export function mergePiCatalog(native: ModelInfo[], settings: AppSettings, launchable?: ReadonlySet<string>): ModelInfo[] {
   const reachable = new Set(native.map((m) => m.provider));
   const seen = new Set(native.map((m) => `${m.provider}/${m.id}`));
-  const extra: ModelInfo[] = [];
-  for (const providerId of Object.keys(STATIC_MODELS_BY_PROVIDER)) {
-    for (const model of piProviderModels(providerId, reachable, settings)) {
-      const key = `${model.provider}/${model.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      extra.push(model);
-    }
-  }
+  const extra = piCatalogSupplement(settings).filter((model) => {
+    const key = `${model.provider}/${model.id}`;
+    if (!reachable.has(model.provider) || seen.has(key) || (launchable && !launchable.has(key))) return false;
+    seen.add(key);
+    return true;
+  });
   return [...native, ...extra];
 }
