@@ -515,7 +515,7 @@ export function NewSessionDialog() {
                   >
                     <span className="harness-card-name" title={name}>{name}</span>
                     <span className="harness-card-status">
-                      {sdkCard ? <Badge tone="info">Opt-in</Badge> : av ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !availabilityError && <Spinner size={10} />}
+                      {sdkCard ? <Badge tone="blue">Opt-in</Badge> : av ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !availabilityError && <Spinner size={10} />}
                     </span>
                   </button>
                 );
