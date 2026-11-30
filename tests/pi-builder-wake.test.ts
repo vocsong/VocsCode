@@ -254,3 +254,5 @@ it('reports a stall once, silently re-arms after a quiet watch limit, and report
     content: expect.stringContaining('slow\tdone\t'),
   }), followUp);
 }, 25_000);
+
+// Probe: exercises the Windows Builder lifecycle job (throwaway; do not merge).
