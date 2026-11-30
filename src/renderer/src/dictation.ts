@@ -4,6 +4,9 @@
  * else without ffmpeg). Main does the transcription, so no key or model ever reaches this side.
  */
 
+import { isWeb } from './api';
+import { loadMicrophoneDeviceId } from './microphone-preference';
+
 export const DICTATION_SAMPLE_RATE = 16_000;
 /** A dictation is a prompt, not a meeting: stop on our own well inside every engine's upload limit. */
 export const MAX_DICTATION_SECONDS = 300;
@@ -98,10 +101,18 @@ async function toWav(blob: Blob): Promise<Uint8Array | null> {
 
 export async function startRecording(): Promise<Recording> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This window cannot use a microphone.');
+  const deviceId = isWeb ? '' : loadMicrophoneDeviceId();
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {})
+    } });
   } catch (e) {
+    const name = (e as { name?: string } | null)?.name;
+    if (deviceId && (name === 'NotFoundError' || name === 'OverconstrainedError')) {
+      throw new Error('The selected microphone is unavailable. Reconnect it or choose System default in Settings → Sound.');
+    }
     throw microphoneError(e);
   }
   const recorder = new MediaRecorder(stream);

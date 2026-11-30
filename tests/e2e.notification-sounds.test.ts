@@ -1,4 +1,4 @@
-/** Settings → General notification sounds in real Electron, without starting a session. */
+/** Settings → Sound notification tones and local microphone choice in real Electron, without starting a session. */
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
@@ -23,10 +23,22 @@ const defaults = {
 async function openSoundSettings(win: Page) {
   await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click({ timeout: 60_000 });
   await win.getByRole('heading', { name: 'General', exact: true }).waitFor({ timeout });
+  const nav = win.getByRole('navigation', { name: 'Settings sections' });
+  // The detached base has the same controls in General. Check geometry there too so this
+  // regression fails on the misalignment itself, not only on the moved page.
+  const soundNav = nav.getByRole('button', { name: 'Sound', exact: true });
+  const dedicated = await soundNav.count() > 0;
+  if (dedicated) {
+    expect(await win.getByRole('checkbox', { name: /Desktop notifications/ }).count()).toBe(1);
+    expect(await win.getByRole('checkbox', { name: 'Notification sounds', exact: true }).count()).toBe(0);
+    await soundNav.click();
+    await win.getByRole('heading', { name: 'Sound', exact: true }).waitFor({ timeout });
+  }
   const master = win.getByRole('checkbox', { name: 'Notification sounds', exact: true });
   await master.waitFor({ timeout });
   return {
-    master,
+    master, dedicated,
+    microphone: win.getByRole('combobox', { name: 'Microphone input' }),
     choice: (event: string) => win.getByRole('combobox', { name: event, exact: true }),
     preview: (event: string) => win.getByRole('button', { name: `Preview sound for ${event}`, exact: true })
   };
@@ -65,10 +77,16 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       // Silence the test at the Electron output, not inside the Web Audio graph.
       const window = await app.browserWindow(win);
       await window.evaluate((native: BrowserWindow) => native.webContents.setAudioMuted(true));
+      await win.evaluate(() => {
+        navigator.mediaDevices.enumerateDevices = async () => [
+          { kind: 'audioinput', deviceId: 'test-usb', label: 'Fixture USB microphone', groupId: '', toJSON: () => ({}) }
+        ];
+        navigator.mediaDevices.getUserMedia = async () => { throw new Error('Sound settings must not open the microphone by default'); };
+      });
       return win;
     };
     const readSounds = async () => (JSON.parse(await fs.readFile(settingsPath, 'utf8')) as { notificationSounds?: unknown }).notificationSounds;
-    const savedEvents = { turnCompleted: 'bell', turnFailed: 'pulse', question: 'off', approval: 'bell' };
+    const savedEvents = { turnCompleted: 'marimba', turnFailed: 'pulse', question: 'off', approval: 'bell' };
 
     try {
       await fs.mkdir(userData);
@@ -81,7 +99,17 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       expect(await sounds.master.isChecked()).toBe(false);
       for (const [event, tone] of Object.entries(defaults)) {
         expect(await sounds.choice(event).inputValue({ timeout }), event).toBe(tone);
+        const select = await sounds.choice(event).boundingBox({ timeout });
+        const preview = await sounds.preview(event).boundingBox({ timeout });
+        if (!select || !preview) throw new Error(`Missing sound controls for ${event}`);
+        const gap = preview.x - (select.x + select.width);
+        expect(gap, `${event}: Preview sits next to the select`).toBeGreaterThanOrEqual(0);
+        expect(gap, `${event}: Preview sits next to the select`).toBeLessThanOrEqual(12);
+        expect(Math.abs(preview.y + preview.height / 2 - select.y - select.height / 2), `${event}: centered vertically`).toBeLessThanOrEqual(1);
       }
+      expect(sounds.dedicated).toBe(true);
+      expect(await sounds.microphone.inputValue({ timeout })).toBe('');
+      await sounds.microphone.selectOption('test-usb', { timeout });
 
       // Preview is explicit: it can play the selected tone even while automatic sounds are off.
       const finished = sounds.choice('Turn finished');
@@ -93,12 +121,13 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
 
       await sounds.master.press('Space', { timeout });
       await expect.poll(() => sounds.master.isChecked(), { timeout }).toBe(true);
-      await finished.selectOption({ label: 'Bell' }, { timeout });
+      expect(await finished.locator('option').allTextContents()).toEqual(['Off', 'Chime', 'Bell', 'Pop', 'Pulse', 'Dew', 'Marimba', 'Ripple', 'Beacon']);
+      await finished.selectOption({ label: 'Marimba' }, { timeout });
       await expect.poll(readSounds, { timeout }).toEqual({
         enabled: true,
         events: { ...savedEvents, question: 'pop' }
       });
-      await expect.poll(() => finished.inputValue(), { timeout }).toBe('bell');
+      await expect.poll(() => finished.inputValue(), { timeout }).toBe('marimba');
       expect(await playedNotes()).toEqual(chimeNotes); // Selecting a tone doesn't play it.
       await previewFinished.click({ timeout });
       await expect.poll(async () => (await playedNotes()).length, { timeout }).toBeGreaterThan(chimeNotes.length);
@@ -129,9 +158,11 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       await expect.poll(autoNotes, { timeout }).toEqual([880, 1760]);
       const restarted = await openSoundSettings(second);
       expect(await restarted.master.isChecked()).toBe(false);
-      for (const [event, tone] of Object.entries({ ...defaults, 'Turn finished': 'bell', 'Question asked': 'off' })) {
+      for (const [event, tone] of Object.entries({ ...defaults, 'Turn finished': 'marimba', 'Question asked': 'off' })) {
         expect(await restarted.choice(event).inputValue({ timeout }), event).toBe(tone);
       }
+      await restarted.microphone.getByRole('option', { name: 'Fixture USB microphone' }).waitFor({ state: 'attached', timeout });
+      expect(await restarted.microphone.inputValue()).toBe('test-usb');
       expect(await restarted.preview('Question asked').isDisabled()).toBe(true);
       expect(await restarted.preview('Turn finished').isEnabled()).toBe(true);
     } catch (error) {
