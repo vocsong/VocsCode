@@ -20,6 +20,20 @@ Neither `--plan` nor `--list` can earn `PASS` for `offline.changed-tests`, even 
 Use `NOT RUN` if you only inspected selection. For `PASS`, reference evidence from the actual
 run showing that the required tests were collected, executed, and passed.
 
+## Replay and readiness
+
+[`regression-replay.mjs`](../scripts/regression-replay.mjs) with `--record <file>` writes a version 1
+record for the named assertion. The entry binds the pinned baseline and candidate, runner
+versions and seed to the replay invocation and relative report references. Only `CONFIRMED`
+earns `PASS`. Review the reports for private data before sharing them.
+
+[`pr-readiness.mjs check`](../scripts/pr-readiness.mjs) consumes the record and a current snapshot
+fingerprinted independently for the observed head. Match each `criterion` to the trusted plan's
+check ID and each `check` to its command or procedure. A standalone replay record is evidence
+for that assertion, not a replacement for the PR's required checks. The report names which
+checks can carry forward and which must rerun; a matching patch-id is not enough. The report
+does not write a new verification record or replace approvals, review, or required CI.
+
 ## Standalone example
 
 Copy [`verify-evidence.mjs`](../scripts/verify-evidence.mjs) into any directory. It needs Node.js 20+

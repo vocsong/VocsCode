@@ -1,6 +1,6 @@
 # Deterministic playbook verification
 
-Status: draft for sign-off · 2026-11-30 · tracks issue 781
+Status: building · 2026-11-30 · tracks issue 781
 
 A Lead, Builder, verifier, reviewer or resumed session can't currently answer three questions
 mechanically: what must run, what actually ran, and does that proof still apply to the head we're
@@ -49,7 +49,8 @@ unrelated paths, dirty worktrees, nested repositories and processes that only me
 
 **B1 — Pack version check.** On a develop PR, the gate fails with a message naming the old and new
 hashes when the bundled pack's hash changed but `SKILL_PACK_VERSION` didn't go up from the merge
-base. It passes on a correct bump and on edits that don't change the pack.
+base. It rejects any version decrease, even with an unchanged pack hash. It passes on a correct
+bump or an unchanged pack with no version decrease.
 
 **B2 — Focused Windows PR job.** A develop PR that changes Builder lifecycle code
 (`resources/skills/vcore/scripts/**`, the vfeature wake extension, or their tests) runs the
@@ -99,8 +100,8 @@ The docs name what the scenario doesn't cover.
 - `vfeature`'s "Done means" requires a recorded integrated-acceptance result (or an explicit
   rollout gate), separate from slice merges.
 - `vverify` uses the check plan and records results in the portable record format.
-- `vmerge` runs readiness and merges only through the head-matched helper against the verified
-  and reviewed head.
+- `vmerge` records the report-only readiness result and uses a head-matched squash against the
+  verified and reviewed head. The readiness merge helper is optional.
 - `vspec` gives each material acceptance criterion an ID, a fixture or starting state, an
   observable expected outcome and an owner.
 - `vbugfix` uses the replay script for its regression proof.
@@ -111,7 +112,7 @@ The docs name what the scenario doesn't cover.
 | Behaviour | Seam | Catches | Misses | Layers |
 | --- | --- | --- | --- | --- |
 | B0 | `tests/playbook-builders-cleanup.test.ts` with a temp dir reached through its 8.3 short name on Windows (a real short path, not a mock) | the CI failure class | non-NTFS volumes without short names | L0 L1 (Windows) |
-| B1 | new vitest file running the check against throwaway Git repos with a fake pack | hash-only change, bump, unrelated edit, missing base | nothing at runtime | L0 L1 |
+| B1 | new vitest file running the check against throwaway Git repos with a fake pack | hash-only change, bump, decrease, unrelated edit, missing base | nothing at runtime | L0 L1 |
 | B2 | `tests/ci-workflow.test.ts` parses `ci.yml` | job wiring, path filter, tier separation | real runner behavior (seen on the PR's own CI) | L0 L1 |
 | B3 | new vitest file using `SkillPackService` plus harness discovery in a temp home | update, preserve and discoverability | other harnesses; the signed installer | L0 L1 |
 | B4 | table tests over a throwaway repo with policy at base and candidate | each path class from issue 781, stable ordering, policy tampering, empty selection | indirect effects outside the import graph (hence the fallback) | L0 L1 |
@@ -147,9 +148,9 @@ and its new test reaches the PR gate through the import graph. Any slice that ed
 | --- | --- | --- | --- | --- | --- |
 | P0 | Finish PR 776 | — | `scripts/test-changed.mjs`, `tests/test-changed.test.ts`, its doc hunks | PR 776 CI green, then merged | L0 L1 |
 | S0 | Windows cleanup path identity | — | `resources/skills/vcore/scripts/builders.mjs`, `tests/playbook-builders-cleanup.test.ts`, pack version/hash | the failing Windows cases pass locally on Windows through a short path, and on the PR | L0 L1 |
-| S1 | Base-aware pack version check | — | `scripts/skill-pack-version.mjs`(+`.d.mts`), `tests/skill-pack-version.test.ts`, the tautological assertion in `tests/skill-pack.test.ts` | B1 table | L0 L1 |
+| S1 | Base-aware pack version check | — | `scripts/skill-pack-version.mjs`(+`.d.mts`), `tests/skill-pack-version.test.ts`, the tautological assertion in `tests/skill-pack.test.ts`, its allowlist line in `scripts/pr-test-files.json` | B1 table | L0 L1 |
 | S3 | Install, upgrade, discover smoke | — | `tests/skill-pack-upgrade.test.ts` | B3 cases | L0 L1 |
-| S2 | Focused Windows PR job | S0 | `.github/workflows/ci.yml`, `tests/ci-workflow.test.ts` | B2; the job is green on its own PR | L0 L1 |
+| S2 | Focused Windows PR job | S0 | `.github/workflows/ci.yml`, `tests/ci-workflow.test.ts`, `docs/RELEASING.md` Windows Builder rules | B2; the job is green on its own PR | L0 L1 |
 | S4 | Check plan | P0 | `scripts/check-plan.mjs`(+`.d.mts`), `scripts/check-policy.json`, `tests/check-plan.test.ts` | B4 table | L0 L1 |
 | S6 | Regression replay | — | `scripts/regression-replay.mjs`(+`.d.mts`), `tests/regression-replay.test.ts` | B6 cases | L0 L1 |
 | S5 | Readiness report and merge helper | S4 | `scripts/pr-readiness.mjs`(+`.d.mts`), `tests/pr-readiness.test.ts` | B5 table | L0 L1 |
@@ -160,15 +161,15 @@ Ready first: P0, S0, S1, S3, S6 (at most three Builders at once). Then S2 after 
 S5 after S4, S7 after S0 and S5, and S8 last. The integrated scenario (S7) is the spec-wide
 acceptance check and runs once more on `develop` after S8 lands.
 
-- [ ] P0 Finish and merge PR 776
-- [ ] S0 Windows Builder cleanup recognizes short and differently spelled paths
-- [ ] S1 Base-aware skill-pack version check
-- [ ] S3 Packaged install, upgrade and discovery smoke (Claude)
-- [ ] S2 Focused Windows Builder job on develop PRs
-- [ ] S4 Check plan from trusted base policy
-- [ ] S6 Regression replay with pinned SHAs and seeds
-- [ ] S5 Report-only readiness and head-matched merge helper
-- [ ] S7 Offline integrated acceptance scenario
+- [x] P0 Finish and merge PR 776
+- [x] S0 Windows Builder cleanup recognizes short and differently spelled paths
+- [x] S1 Base-aware skill-pack version check
+- [x] S3 Packaged install, upgrade and discovery smoke (Claude)
+- [x] S2 Focused Windows Builder job on develop PRs
+- [x] S4 Check plan from trusted base policy
+- [x] S6 Regression replay with pinned SHAs and seeds
+- [x] S5 Report-only readiness and head-matched merge helper
+- [x] S7 Offline integrated acceptance scenario
 - [ ] S8 Playbooks, docs and glossary adopt the tools
 - [ ] Integrated acceptance passes on `develop`
 

@@ -4,6 +4,23 @@ Source of truth for *which* tests and suites cover an area is
 [docs/TESTING.md](../../docs/TESTING.md). This map translates those rules into playbook layers;
 use the linked commands and coverage rules instead of copying them here.
 
+## Plan and record checks
+
+- Run `node scripts/check-plan.mjs --base <sha> --candidate <sha>` before choosing layers.
+  For trusted planning, run the [base copy](../../scripts/check-plan.mjs) from the repo root,
+  replacing `<base>` with the pinned base SHA and `<tmp>` with an existing temporary directory:
+
+  ```bash
+  git show <base>:scripts/check-plan.mjs > <tmp>/check-plan.mjs &&
+    node <tmp>/check-plan.mjs --repo . --base <sha> --candidate <sha>
+  ```
+
+  Resolve `missingPrerequisites`; `proposed` additions don't replace required checks. When
+  `plannerChanged` is true, don't rely on the advisory offline-suite selection.
+- Record results using [portable verification records](../../docs/VERIFICATION-RECORDS.md).
+  For fails-before proof, use `node scripts/regression-replay.mjs` with pinned SHAs and a named
+  assertion; see its [header](../../scripts/regression-replay.mjs).
+
 ## Layers by change type
 
 | Change | Layers | How |
@@ -14,6 +31,8 @@ use the linked commands and coverage rules instead of copying them here.
 | Shared contract, uncertain scope, toolchain | L0 L1 (+L2 if user-visible) | Use steps 2 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review). |
 | Anything user-visible in the app | + L2 | Use [E2E upkeep and the narrow manual exception](../../docs/TESTING.md#keeping-the-suites-alive). |
 | Session completion ownership (`src/main/session-manager.ts`, `src/main/store.ts`, `src/main/harness/**`, `tests/session-stop.test.ts`) | + L3 | Run the [session completion ownership check](formal/session-completion-ownership.md). |
+| Builder lifecycle paths | L0 L1 | The develop PR job **Windows Builder lifecycle (offline)** runs the suites selected by [`builder-lifecycle-scope.mjs`](../../scripts/builder-lifecycle-scope.mjs); use `--files` for the local list. |
+| Playbook or Builder lifecycle changes | L1 integrated acceptance | `npx vitest run tests/playbook-acceptance.test.ts`; record the result separately from Slice merges. |
 | Performance claims | Measurement | `../../resources/skills/vverify/benchmark.md`; opt-in benchmarks in TESTING.md (e.g. knowledge benchmark). |
 
 ## High-risk areas (blast-radius pass in review; required test shapes)
