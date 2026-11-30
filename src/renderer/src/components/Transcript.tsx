@@ -87,6 +87,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
 
   const chunks = useMemo(() => groupTranscript(items, showThinking), [items, showThinking]);
   const running = session.status === 'running' || session.status === 'starting';
+  const pullRequest = session.archived ? undefined : session.pullRequest;
   // Work in flight stays open: that is the stretch nothing has followed yet. Once the next message
   // starts, the stretch is finished and collapses to its header, like every earlier one.
   const liveWorkId = useMemo(() => {
@@ -191,7 +192,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
   useEffect(() => {
     if (stick && !findOpen && !jumpHere && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [items, session.ongoing, sessionProcesses, stick, findOpen, jumpHere, measureVersion]);
+  }, [items, session.ongoing, sessionProcesses, pullRequest, stick, findOpen, jumpHere, measureVersion]);
 
   // Prepending older items must not move what the reader is looking at: restore the distance from
   // the bottom captured before the prepend. Only runs `some` when the head actually changed.
@@ -406,7 +407,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
               <Spinner size={12} /> {session.status === 'starting' ? session.statusDetail ?? 'Starting…' : 'Working…'}
             </div>
           )}
-          <OngoingActivityStrip session={session} />
+          <OngoingActivityStrip session={session} pullRequest={pullRequest} />
         </div>
       </TranscriptSessionContext.Provider>
       {lightbox && (

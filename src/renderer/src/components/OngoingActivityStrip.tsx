@@ -1,7 +1,7 @@
 /**
  * Live ongoing background activity strip anchored at the bottom of the transcript.
  *
- * Keeps two categories visually distinct:
+ * Keeps background work visually distinct:
  * - Autonomous harness work (`session.ongoing`: subagents, background commands/tasks, hooks):
  *   active blue spinner signalling that work in this session is still executing and may report
  *   back on its own. Works on desktop and paired remote web shells.
@@ -17,6 +17,7 @@ import type { SessionOngoingProcess } from '../../../shared/processes';
 import { canInvoke, invoke, isWeb } from '../api';
 import { fmtDuration } from '../format';
 import { useStore } from '../store';
+import { PullRequestStatus } from './PullRequestStatus';
 import { Button, Icon, Spinner } from './ui';
 
 const EMPTY_ONGOING: readonly OngoingItem[] = [];
@@ -45,7 +46,7 @@ function itemMeta(item: OngoingItem, now: number): string {
   return parts.join(' · ');
 }
 
-export function OngoingActivityStrip({ session }: { session: SessionMeta }) {
+export function OngoingActivityStrip({ session, pullRequest }: { session: SessionMeta; pullRequest?: SessionMeta['pullRequest'] }) {
   const autonomous = session.ongoing ?? EMPTY_ONGOING;
   const sessionProcesses = useStore((s) => (isWeb ? EMPTY_PROCS : (s.processSummary?.bySession?.[session.id] ?? EMPTY_PROCS)));
   const parentRunning = session.status === 'running' || session.status === 'starting';
@@ -72,7 +73,7 @@ export function OngoingActivityStrip({ session }: { session: SessionMeta }) {
     return () => clearInterval(timer);
   }, [hasAutonomous, hasProcesses]);
 
-  if (!hasAutonomous && !hasProcesses) return null;
+  if (!hasAutonomous && !hasProcesses && !pullRequest) return null;
 
   const stopSubagent = async (runId: string) => {
     setStopping((prev) => new Set(prev).add(runId));
@@ -294,6 +295,7 @@ export function OngoingActivityStrip({ session }: { session: SessionMeta }) {
           )}
         </div>
       )}
+      {pullRequest && <PullRequestStatus pullRequest={pullRequest} />}
     </div>
   );
 }
