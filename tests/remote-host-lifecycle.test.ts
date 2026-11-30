@@ -484,7 +484,7 @@ describe('offline mirror writes around key rotation and clearing', () => {
 
   it('makes analytics calls as the registered computer only while remote access is on', async () => {
     let online = 0;
-    const r = await rig({ onOnline: () => void online++ });
+    const r = await rig({ onOnline: () => { online++; } });
     // Enrolling, not yet registered: nothing to send as.
     expect(await r.host.analyticsRequest('/v1/analytics')).toBeNull();
     await r.pair(r.browser().client, 'Browser');

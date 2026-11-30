@@ -9,7 +9,7 @@ import type { VocsAccountRealm, VocsAccountState } from '../src/shared/vocs-acco
 const YEAR = 365 * 24 * 60 * 60 * 1000;
 const ENDED = 'Your sign-in ended. Sign in again.';
 const brokers: ReturnType<typeof createVocsAccount>[] = [];
-afterEach(() => { for (const broker of brokers.splice(0)) broker.dispose(); vi.useRealTimers(); });
+afterEach(async () => { vi.useRealTimers(); for (const broker of brokers.splice(0)) await broker.dispose(); });
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => resolve = r); return { promise, resolve }; }
 const token = (n: number | string) => `rt${String(n).padStart(41, '0')}`; // 43 base64url chars, like the issuer's
 const catalogBody = (realm: VocsAccountRealm, id = 'a'.repeat(64)) => {
@@ -37,7 +37,7 @@ function memoryVault(initial: Record<string, string> = {}) {
       if (vault.memoryOnly) { memory.set(id, value); data.delete(id); } else data.set(id, value);
     }),
     clear: vi.fn(async (id: string) => { events.push(`vault:clear:${id}`); data.delete(id); memory.delete(id); }),
-    isMemoryOnly: (id: string) => { void id; return vault.memoryOnly; }
+    isMemoryOnly: () => vault.memoryOnly
   };
   return vault;
 }
@@ -54,10 +54,9 @@ function issuer(realm: VocsAccountRealm = 'staging', vault: Vault = memoryVault(
   const revoked: string[] = [];
   const access = new Set<string>();
   const catalogAccount = { id: 'a'.repeat(64) };
-  const enrollment = vi.fn(async (params: URLSearchParams): Promise<Response> => {
+  const enrollment = vi.fn(async (_params: URLSearchParams): Promise<Response> => {
     const deviceId = `dev-${++deviceSerial}`, refresh = token(`e${deviceSerial}`), at = `at-${++serial}`;
     live.set(refresh, { deviceId, expiresAt: Date.now() + YEAR }); access.add(at);
-    void params;
     return Response.json({ access_token: at, token_type: 'Bearer', expires_in: 300, scope: 'catalog:read', refresh_token: refresh, device_id: deviceId, device_expires_at: Date.now() + YEAR });
   });
   const refresh = vi.fn(async (params: URLSearchParams): Promise<Response> => {
@@ -353,14 +352,14 @@ describe('device enrollment ("Keep me signed in")', () => {
   });
 
   it('cancel after the device exchange answered (while the SDK saves the tokens) revokes the grant', async () => {
-    const f = issuer(); let b!: ReturnType<typeof createVocsAccount>;
+    const f = issuer();
     const createOAuth = (options: Parameters<typeof createNativeMcpOAuth>[0]) => {
       const client = createNativeMcpOAuth(options);
       const save = client.provider.saveTokens.bind(client.provider);
       client.provider.saveTokens = (tokens) => { b.cancel(); return save(tokens); };
       return client;
     };
-    b = broker(f, { createOAuth });
+    const b = broker(f, { createOAuth });
     expect((await b.signIn({ persist: true })).status).toBe('signed_out');
     await vi.waitFor(() => expect(f.revoked).toEqual([token('e1')]));
     expect(f.live.size).toBe(0); expect(f.vault.set).not.toHaveBeenCalled();
@@ -525,7 +524,7 @@ describe('restore and refresh', () => {
 
   it('dispose (quit) keeps the vault so the next start restores', async () => {
     const f = issuer(); const b = broker(f); await b.signIn({ persist: true });
-    b.dispose(); expect(stored(f)).toBeDefined(); expect(f.vault.clear).not.toHaveBeenCalled();
+    await b.dispose(); expect(stored(f)).toBeDefined(); expect(f.vault.clear).not.toHaveBeenCalled();
     expect((await broker(f).restore()).status).toBe('signed_in');
   });
 });

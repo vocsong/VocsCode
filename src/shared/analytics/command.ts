@@ -3,7 +3,6 @@
  * what the agent was trying to do. Deterministic and free of any output inspection, so the same
  * command always yields the same shape. Nothing here decides whether a command failed.
  */
-import type { HarnessId } from '../harness-types';
 import type { LogicalOperation, ShellDialect } from './taxonomy';
 
 export type CommandComplexity = 'simple' | 'pipeline' | 'compound' | 'script';
@@ -98,7 +97,7 @@ export function unwrapCommand(command: string): UnwrappedCommand {
  * pi's `powershell` tool are PowerShell; every other shell tool is bash (git-bash on Windows) except
  * Codex's `shell`, which follows the platform default.
  */
-export function defaultShell(harness: HarnessId | string, toolKey: string, platform: string): ShellDialect {
+export function defaultShell(harness: string, toolKey: string, platform: string): ShellDialect {
   if (toolKey === 'powershell') return 'powershell';
   if (toolKey === 'bash') return 'bash';
   if (harness === 'codex' || harness === 'codex-exec') return platform === 'win32' ? 'powershell' : 'bash';
@@ -441,14 +440,14 @@ function detectMismatch(shell: ShellDialect, inner: string, segments: CommandSeg
 function detectGlobUnderPowershell(shell: ShellDialect, segments: CommandSegment[]): boolean {
   if (shell !== 'powershell') return false;
   const natives = segments.filter((s) => SEARCH_EXES.has(s.exe) || s.exe === 'git' || s.exe === 'cat' || s.exe === 'wc');
-  return natives.some((s) => s.args.some((a) => !a.startsWith('-') && /[*?]/.test(a) && !/^['"]/.test(a) && !/^!/.test(a) && !/^-g$|^--glob$/.test(a)));
+  return natives.some((s) => s.args.some((a) => !a.startsWith('-') && /[*?]/.test(a) && !/^['"]/.test(a) && !a.startsWith('!') && !/^-g$|^--glob$/.test(a)));
 }
 
 /**
  * Analyzes one shell command line as run by `harness` through tool `toolKey`. `platform` selects the
  * default shell when the harness names none.
  */
-export function analyzeCommand(command: string, harness: HarnessId | string, toolKey: string, platform: string): CommandShape {
+export function analyzeCommand(command: string, harness: string, toolKey: string, platform: string): CommandShape {
   const unwrapped = unwrapCommand(command);
   const shell = unwrapped.shell ?? defaultShell(harness, toolKey, platform);
   const inner = unwrapped.inner;

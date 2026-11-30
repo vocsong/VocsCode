@@ -13,9 +13,9 @@ const specialFiles = new Map(Object.entries({
 export function fileLanguage(path: string): LanguageDescription | null {
   const name = (path.split(/[\\/]/).pop() ?? '').toLowerCase();
   const special = specialFiles.get(name) ?? (/^(?:.+\.)?dockerfile(?:\..+)?$/.test(name) ? 'Dockerfile'
-    : /^\.env\./.test(name) ? 'Properties files'
+    : name.startsWith('.env.') ? 'Properties files'
     : /\.(?:cts|mts)$/.test(name) ? 'TypeScript'
-    : /\.jsonc$/.test(name) ? 'JSON' : undefined);
+    : name.endsWith('.jsonc') ? 'JSON' : undefined);
   return special
     ? LanguageDescription.matchLanguageName(languages, special, false)
     : LanguageDescription.matchFilename(languages, name);

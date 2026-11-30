@@ -173,7 +173,7 @@ export function exchange(child, requestLine, signal, timeoutMs = 30_000) {
       cleanup();
       if (code === 3) return reject(new CliError('denied'));
       if (code !== 0 || inputFailed) return reject(new CliError('unavailable'));
-      try { resolve(decodeReply(Buffer.concat(chunks, outBytes))); } catch (error) { reject(error); }
+      try { resolve(decodeReply(Buffer.concat(chunks, outBytes))); } catch (error) { reject(error instanceof Error ? error : new Error(String(error))); }
     });
     signal?.addEventListener('abort', stop, { once: true });
     if (signal?.aborted) stop();

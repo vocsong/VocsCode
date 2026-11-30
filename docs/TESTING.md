@@ -9,6 +9,8 @@ tells playbooks which verification layers apply.
 ```bash
 npm run dev                    # electron-vite dev server with HMR
 npm run typecheck              # desktop, web, relay, and tests, all strict, then the noUncheckedIndexedAccess ratchet
+npm run lint                   # type-aware oxlint across src, relay/src, tests, and scripts
+npm run lint:suggest           # diff-scoped advisor: local ratchet debt and determinism hints on touched files
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
 npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
@@ -223,7 +225,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Relay browser client used by the pairing suites (`relay/src/web-client.ts`) | `tests/web-client.test.ts`, `tests/browser-socket.test.ts`, `tests/remote-workerd.test.ts`, `e2e.remote` |
 | Relay Durable Object and frame routing (`relay/src/{worker,hub}.ts`, socket lifecycle/tags/queues) | `test:relay-do`, `tests/remote-workerd.test.ts` + `test:remote-live` against the deployed origin after deploy |
 | CI workflows and test runners (`.github/workflows/`, `scripts/test-*.mjs`, `scripts/e2e-guard*.mjs`, `scripts/pr-test-files.json`) | `tests/ci-workflow.test.ts` and the affected runner tests: `tests/test-changed.test.ts`, `tests/e2e-guard.test.ts`, `tests/test-metrics.test.ts`, `tests/test-inventory.test.ts`. `vitest.relay.config.ts` or relay test config changes also need `npm run test:relay-do`. |
-| Static checks (`scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`) or a new layer, import or escape hatch in production code | `tests/static-budget.test.ts`, `tests/import-graph.test.ts` (see [Static checks](#static-checks)) |
+| Static checks (`.oxlintrc.json`, `scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`, `scripts/lint-suggest.mjs`) or a new layer, import or escape hatch in production code | `npm run lint`, `tests/static-budget.test.ts`, `tests/import-graph.test.ts`, `tests/lint-suggest.test.ts` (see [Static checks](#static-checks)) |
 | Split view — panes, the active pane, the divider, drag-to-split, layout restore (`panes.ts`, `components/SessionPanes.tsx`, the `layout`/`activeId` pair in `store.ts`) | `tests/session-panes.test.ts`, `tests/split-view.test.tsx` + `e2e.split`; `e2e.files` checks the editor drawer does not resize the split |
 | Transcript rendering — message rows, work/command collapse groups, tool cards, shell panels (`components/Transcript.tsx`, `transcript-window.ts`) | `tests/tool-group.test.tsx`, `tests/transcript-window.test.ts`, `tests/transcript-virtual.test.tsx` + `e2e.transcript` |
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
@@ -259,20 +261,26 @@ Paid/live tiers remain manual.
 
 ### Static checks
 
-Two zero-dependency checks run as allowlisted tests, so every develop PR runs them. Each also runs
-on its own with `node scripts/<name>.mjs`.
+Type-aware linting and zero-dependency AST checks run in every develop PR gate:
 
+- **Type-aware linter**: `npm run lint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`).
+  - Runs in the CI `gate` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
+  - `npm run lint:fix` applies safe auto-fixes.
+- **Diff-scoped lint advisor**: `npm run lint:suggest` (`scripts/lint-suggest.mjs`, tested by `tests/lint-suggest.test.ts`).
+  - Advisory (exits 0 by default; `--strict` exits 1, `--quiet` stays silent when clean). Inspects only touched files (or explicit file paths) for local ratchet debt, determinism smells (bare `.sort()`, unpinned `localeCompare`/`toLocale*String`/`Intl`, ambient clock/RNG in `src/shared/`, unsorted `Object.keys`/`Object.entries` near serialization/hashing), React array-index keys, deep relative imports, and budget slack.
+  - `.claude/settings.json` wires `scripts/post-edit-lint.mjs` on `PostToolUse` (`Edit|Write`) so agents get immediate single-file lint and determinism feedback during editing.
 - **Escape-hatch budget**: `scripts/static-budget.mjs`, run by `tests/static-budget.test.ts`.
   - It counts escape hatches in production code (`src/`, `relay/src`, no tests) with the
     TypeScript AST:
     - `as unknown as` casts, non-null assertions, swallowing `.catch(() => undefined | null | …)`
-      and comment-only catch blocks;
-    - `any`, `@ts-ignore`, `@ts-expect-error`, empty catch blocks and `console.log` outside the
-      logger.
-  - The ceilings live in `scripts/static-budget.json`. The last five are held at zero.
-  - A count above its ceiling fails. The message names the files that added it since the merge base.
-  - When a count falls, `node scripts/static-budget.mjs --update` lowers the ceiling, and it never
-    raises one. Raising a ceiling is a hand edit with a reason in the PR.
+      and comment-only catch blocks (ratcheted both globally and per-file in `fileCeilings`, so
+      removing an escape hatch in one file cannot subsidize adding one in another);
+    - `any`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, empty catch blocks, dead
+      `eslint-disable` comments, and `console.*` outside the logger.
+  - The ceilings live in `scripts/static-budget.json`. The last eight are held at zero.
+  - A count above its global or per-file ceiling fails and names the offending files.
+  - When counts fall, `node scripts/static-budget.mjs --update` lowers both global and per-file
+    ceilings, and never raises one. Raising a ceiling is a hand edit with a reason in the PR.
 - **Import graph**: `scripts/check-imports.mjs`, run by `tests/import-graph.test.ts`.
   - It resolves imports through the TypeScript resolver and the owning tsconfig. An unresolved
     specifier that matches a `paths` alias is reported as a missing import, not treated as a package.

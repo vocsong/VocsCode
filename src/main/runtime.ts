@@ -153,7 +153,6 @@ export function runCapture(
     const stdout = { chunks: [] as Buffer[], bytes: 0, truncated: false };
     const stderr = { chunks: [] as Buffer[], bytes: 0, truncated: false };
     let settled = false;
-    let timeout: NodeJS.Timeout | undefined;
     const append = (target: typeof stdout, data: unknown): void => {
       if (target.bytes >= MAX_CAPTURE_BYTES) {
         target.truncated = true;
@@ -178,29 +177,25 @@ export function runCapture(
       if (timedOut) out.timedOut = true;
       return out;
     };
-    const settle = (code: number | null, extraStderr?: string, timedOut = false): void => {
-      if (settled) return;
-      settled = true;
-      if (timeout) clearTimeout(timeout);
-      resolve(result(code, extraStderr, timedOut));
-    };
     let child;
     try {
       child = spawnTool(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env });
     } catch (e) {
-      settle(null, String(e));
+      resolve(result(null, String(e)));
       return;
     }
     if (!child.stdout || !child.stderr || !child.stdin) {
-      settle(null, 'no stdio');
+      resolve(result(null, 'no stdio'));
       return;
     }
-    timeout = setTimeout(() => {
-      try {
-        killTree(child);
-      } catch {
-        /* ignore */
-      }
+    const settle = (code: number | null, extraStderr?: string, timedOut = false): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(result(code, extraStderr, timedOut));
+    };
+    const timeout = setTimeout(() => {
+      void killTree(child);
       // Grandchildren can inherit the pipes and keep stdio open (cmd.exe-wrapped shims on
       // Windows); settle anyway so callers never hang on a killed child.
       // Mark partial output as untrustworthy rather than a completed run.
@@ -714,7 +709,7 @@ export async function piHasCredentials(): Promise<boolean> {
   try {
     const raw = await fs.readFile(path.join(piAgentDir(), 'auth.json'), 'utf8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return Object.values(parsed).some((v) => v != null && (typeof v !== 'object' || Object.keys(v as object).length > 0));
+    return Object.values(parsed).some((v) => v !== null && v !== undefined && (typeof v !== 'object' || Object.keys(v as object).length > 0));
   } catch {
     return false;
   }

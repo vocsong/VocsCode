@@ -73,7 +73,7 @@ describe.runIf(process.platform === 'win32')('native Windows local control pipe'
       serve.child.stdout!.on('data', (chunk: Buffer) => { banner += chunk.toString('utf8'); });
       try {
         await Promise.race([
-          expect.poll(() => banner, { timeout: 30_000 }).toMatch(/^ready \d+ \d+\r?\n$/),
+          (async () => { await expect.poll(() => banner, { timeout: 30_000 }).toMatch(/^ready \d+ \d+\r?\n$/); })(),
           lifetime.then((exit) => { throw new Error(`Pipe helper exited before owner: ${exit.code} ${exit.stderr}`); }),
         ]);
         const ready = /^ready (\d+) (\d+)\r?\n$/.exec(banner)!;

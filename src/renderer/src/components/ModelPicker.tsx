@@ -45,7 +45,7 @@ export function ModelPicker({
 
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   const q = query.trim().toLowerCase();
   const typed = query.trim();

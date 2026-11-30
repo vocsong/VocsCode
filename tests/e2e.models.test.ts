@@ -281,7 +281,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
       .getByRole('menuitemradio', { name: 'low', exact: true, checked: true }).waitFor({ timeout: 20_000 });
     await more.click();
     const picker = menu.locator('.model-picker');
-    const refs = () => picker.locator('.mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort());
+    const refs = () => picker.locator('.mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0)));
     await expect.poll(refs, { timeout: 20_000 }).toEqual(['openai/gpt-5.4']);
 
     // Reproduce a stale session-owned list without starting Pi or sending a paid prompt. The
@@ -315,7 +315,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     } else {
       await openNewSession(win);
       const dialogPicker = win.locator('.ns-col-model .model-picker');
-      await expect.poll(() => dialogPicker.locator('.mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort()), { timeout: 20_000 }).toEqual(['openai/gpt-5.4', 'openai/gpt-6.2']);
+      await expect.poll(() => dialogPicker.locator('.mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))), { timeout: 20_000 }).toEqual(['openai/gpt-5.4', 'openai/gpt-6.2']);
       await win.getByRole('button', { name: 'Cancel', exact: true }).click();
       await win.locator('.modal').waitFor({ state: 'hidden' });
     }
@@ -577,7 +577,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     await openNewSession(win);
     await pickHarness(win, name);
     const picker = win.locator('.ns-col-model .model-picker');
-    await expect.poll(async () => picker.locator('.mp-row .mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort()), { timeout: 60_000 }).toEqual(expected);
+    await expect.poll(async () => picker.locator('.mp-row .mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))), { timeout: 60_000 }).toEqual(expected);
     // The dialog makes its own discovery request: it must not silently display a fallback either.
     expect(await picker.locator('.menu-empty').count()).toBe(0);
 
@@ -925,7 +925,7 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       await pickHarness(win, /^Google Antigravity$/);
       // The Gemini models are offered before the session starts, not only after it connects.
       const picker = win.locator('.ns-col-model .model-picker');
-      await expect.poll(async () => picker.locator('.mp-row .mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort()), { timeout: 30_000 })
+      await expect.poll(async () => picker.locator('.mp-row .mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))), { timeout: 30_000 })
         .toEqual(['antigravity/gemini-3.8-flash', 'antigravity/gemini-4-argon', 'antigravity/gemini-4-neon']);
       await pickModel(win, 'antigravity/gemini-4-argon');
       await win.getByRole('button', { name: /Start session/ }).click();
