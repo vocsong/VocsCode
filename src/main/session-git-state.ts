@@ -6,7 +6,6 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { SessionMeta, SessionPullRequest, SessionStatus } from '../shared/types';
 import { branchGitState, gitRoot, type BranchGitState, type PrRef, type SessionPrQuery } from './git';
-import type { MissionHooks } from './mission-mode/hooks';
 import type { ActiveSession } from './session-types';
 import { errorMessage } from './util/async';
 import { exists } from './util/fs';
@@ -17,7 +16,6 @@ export interface SessionGitStateHost {
   getActive(id: string): ActiveSession | undefined;
   sessionDir(id: string): string;
   sessionPrRefs(id: string, opts?: { latestOnly?: boolean }): Promise<PrRef[]>;
-  mission(): MissionHooks | undefined;
   schedulePersist(meta: SessionMeta): void;
   pushSessions(): void;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
@@ -184,8 +182,6 @@ export class SessionGitStateController {
         if (this.updatePullRequest(meta, samePr ? unavailablePr(prior) : undefined)) this.host.pushSessions();
         return;
       }
-      // A mission Lead's PR merged or closed ends the mission and frees its worktrees.
-      if (meta.mission) this.host.mission()?.gitState(meta, state);
       newHeadWithoutChecks = state.pullRequest?.checks === 'none' && state.pullRequest.head !== meta.pullRequest?.head;
       const changed = this.updatePullRequest(meta, state.pullRequest);
       const next: SessionStatus = state.merged ? 'merged' : state.pr ? 'pr' : 'idle';

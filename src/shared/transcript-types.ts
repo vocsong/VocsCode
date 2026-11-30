@@ -3,7 +3,6 @@
  * Keep this file free of Node/Electron/DOM imports.
  */
 import type { HarnessId, ModelRef } from './harness-types';
-import type { ApprovalMissionRoute, MissionMessageMeta } from './mission-mode';
 import type { SubagentRunMode, SubagentRunStatus } from './subagents';
 import type { UsageTotals } from './usage-types';
 
@@ -82,9 +81,8 @@ export type TranscriptItem =
       userInput?: { id: string; sessionId: string; ts: number; tokens: number };
       /** Host receipt of the Shared skill revision dispatched for this command, never the skill body. */
       sharedSkill?: import('./shared-skills').SharedSkillReceipt;
-      /** Written by Mission mode, not typed by the user: a kickoff, a Lead↔Builder message or a report. */
-      origin?: 'mission';
-      mission?: MissionMessageMeta;
+      /** Historical host-authored text. Readable, but not a user prompt or editable input. */
+      origin?: string;
     }
   | {
       id: string;
@@ -126,8 +124,6 @@ export type TranscriptItem =
       request: ApprovalRequest;
       decision?: ApprovalDecision;
       decidedAt?: number;
-      /** Mission mode: whether the Builder's Lead or the user answered. Absent means the user. */
-      decidedBy?: 'lead' | 'user';
     }
   | {
       id: string;
@@ -202,8 +198,6 @@ export interface ApprovalRequest {
   createdAt: number;
   /** Related transcript tool item id, when known. */
   toolItemId?: string;
-  /** Mission mode: a Builder's request, routed to its Lead first. */
-  mission?: ApprovalMissionRoute;
 }
 
 

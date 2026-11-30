@@ -4,7 +4,8 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import approvals from '../resources/pi/vocs-code-approvals';
 import { decideToolCall, type GateDecision, type Mode } from '../resources/pi/subagent-gate';
 
 type Outcome = 'run' | 'ask' | 'deny';
@@ -51,6 +52,32 @@ describe('pi gate follows the tier contract', () => {
     for (const mode of ['plan', 'ask', 'accept-edits'] as Mode[]) {
       const decision = await decideToolCall({ tool: builtinRead, input: {}, cwd, mode, sessionAllowed: new Set() });
       expect(outcome(decision)).toBe(mode === 'plan' ? 'deny' : 'ask');
+    }
+  });
+});
+
+describe('pi parent tool dispatch', () => {
+  it.each([
+    ['plan', 'write', { path: 'marker.txt' }, 0],
+    ['auto', 'bash', { command: 'git push --force' }, 1],
+    ['accept-edits', 'edit', { path: outsideFile }, 1]
+  ] as const)('blocks %s dispatch of %s before Pi runs the tool', async (mode, toolName, input, prompts) => {
+    vi.stubEnv('VOCS_CODE_PERMISSION_MODE', mode);
+    vi.stubEnv('VOCS_CODE_MODE_FILE', undefined);
+    try {
+      type Hook = Parameters<Parameters<typeof approvals>[0]['on']>[1];
+      const handlers = new Map<string, Hook>();
+      approvals({ on: (name, handler) => handlers.set(name, handler) });
+      const select = vi.fn(async () => 'Deny');
+      const notify = vi.fn();
+      const hook = handlers.get('tool_call');
+      if (!hook) throw new Error('Pi tool gate not registered');
+      const response = await hook({ type: 'tool_call', toolName, toolCallId: 't1', input }, { cwd, ui: { select, notify } });
+      expect(response).toMatchObject({ block: true });
+      expect(select).toHaveBeenCalledTimes(prompts);
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining('VCODE_TOOL_BLOCKED::'), 'info');
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

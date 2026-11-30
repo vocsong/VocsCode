@@ -1,13 +1,10 @@
-/** Message-level transcript views: pinned prompt, user bubbles, mission cards, and assistant prose/reasoning. */
+/** Message-level transcript views: pinned prompt, user bubbles, and assistant prose/reasoning. */
 import { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
-import type { MissionMessageKind } from '../../../../shared/mission-mode';
 import type { TranscriptItem } from '../../../../shared/types';
 import { invoke, isWeb } from '../../api';
 import { useCanInvoke, useTranscriptCapabilities } from '../../capabilities';
 import { fileManagerName } from '../../file-open';
-import { renderMarkdown } from '../../markdown';
-import { builderIndexOf, missionMessageLabel } from '../../mission';
 import { useStore } from '../../store';
 import { useMarkdownImages } from '../../use-markdown-images';
 import { useStreamingMarkdown } from '../../use-streaming-markdown';
@@ -117,58 +114,6 @@ export function UserMessage({ item, sessionId, canEdit = true, onImageExpand }: 
         <button type="button" className="msg-action" title="Copy message" aria-label="Copy message" onClick={() => void copy()}><Icon name="copy" size={14} /></button>
         {sessionId && canEdit && !item.sharedSkill && <button type="button" className="msg-action" title="Edit and rerun message" aria-label="Edit and rerun message" onClick={() => setEditing(true)} disabled={rerunning}><Icon name="edit" size={14} /></button>}
       </div>
-    </div>
-  );
-}
-
-const MISSION_KIND_ICON: Record<MissionMessageKind, string> = {
-  kickoff: 'flag', from_lead: 'arrowRight', from_builder: 'arrowLeft', report: 'check', question: 'info',
-  approval: 'shield', failed: 'alert', stopped: 'stop', resume: 'play', note: 'info'
-};
-
-/** Past either, a mission message folds to its first lines until it is opened. */
-const MISSION_FOLD_CHARS = 600;
-const MISSION_FOLD_LINES = 8;
-
-/**
- * A row Mission mode wrote into this transcript (a kickoff, a Lead↔Builder message, a report): a
- * compact labelled card rather than a bubble that reads as if you had typed it.
- */
-export function MissionMessageCard({ item, sessionId, onImageExpand }: { item: Extract<TranscriptItem, { kind: 'user' }>; sessionId: string; onImageExpand?: OnImageExpand }) {
-  const meta = item.mission;
-  const kind = meta?.kind ?? 'note';
-  const builderIndex = useStore((s) => builderIndexOf(meta?.builderId, s.missionViews, s.sessions));
-  const jumpHere = useStore((s) => !!s.searchJump && s.searchJump.sessionId === sessionId && s.searchJump.itemId === item.id);
-  const [open, setOpen] = useState(false);
-  const long = item.text.length > MISSION_FOLD_CHARS || item.text.split('\n').length > MISSION_FOLD_LINES;
-  const expanded = !long || open || jumpHere;
-  const markup = useMemo(() => ({ __html: renderMarkdown(item.text) }), [item.text]);
-  const images = item.images ?? [];
-  return (
-    <div className={`mission-card mission-msg${expanded ? '' : ' folded'}`} data-kind={kind}>
-      <div className="mission-card-head">
-        <span className="mission-card-glyph"><Icon name={MISSION_KIND_ICON[kind] ?? 'info'} size={13} /></span>
-        <span className="mission-card-label">{missionMessageLabel(meta, builderIndex)}</span>
-        {builderIndex && kind !== 'from_builder' ? <span className="mission-card-who">Builder {builderIndex}</span> : null}
-        <span className="spacer" />
-        {long && (
-          <button type="button" className="link-btn mission-card-toggle" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
-            {expanded ? 'Show less' : 'Show more'}
-          </button>
-        )}
-        <Stamp ts={item.ts} className="mission-card-time" />
-      </div>
-      {item.text && <div className="md mission-card-body" dangerouslySetInnerHTML={markup} />}
-      {images.length > 0 && (
-        <div className="msg-images">
-          {images.map((im, i) => (
-            <button key={i} type="button" className="msg-image-btn" aria-label={`Preview ${im.name ?? 'image'}`} onClick={() => onImageExpand?.(images.map((att) => ({ src: imageSrc(att), name: att.name })), i)}>
-              <img src={imageSrc(im)} alt={im.name ?? 'attachment'} draggable={false} />
-            </button>
-          ))}
-        </div>
-      )}
-      {item.files?.length ? <div className="msg-files" aria-label="Attached files">{item.files.map((file) => <Badge key={file.path} tone="neutral">{file.name}</Badge>)}</div> : null}
     </div>
   );
 }

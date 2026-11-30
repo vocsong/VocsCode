@@ -11,7 +11,6 @@ export const DEFAULT_SHUTDOWN_CAP_MS = 4000;
 export interface ShutdownTargets {
   localControl: { shutdown(): void };
   keepAwake: { quit(): void };
-  mission: { dispose(): void };
   updater?: { stopChecking(): void } | null;
   remoteMirror?: { stop(): void } | null;
   analyticsSync?: { stop(): void } | null;
@@ -28,7 +27,6 @@ export interface ShutdownTargets {
   } | null;
   search?: { close(): Promise<void> | void } | null;
   intelligenceGateway?: { close(): Promise<void> | void } | null;
-  missionGateway: { close(): Promise<void> | void };
   graphScheduler: { close(): Promise<void> | void };
   graphify: { cancel(): Promise<void> | void };
   passiveLearning?: { close(): Promise<void> | void } | null;
@@ -51,8 +49,7 @@ export interface ShutdownResult {
  * Stops every background service and flushes pending state before exit.
  *
  * Ordering guarantees:
- * 1. Synchronous stop hooks run before `sessions.stopAll()` so quitting is never mistaken for a
- *    Mission Builder finishing its turn and no background timers/sockets fire mid-teardown.
+ * 1. Synchronous stop hooks run before `sessions.stopAll()` so background timers and sockets do not fire mid-teardown.
  * 2. `sessions.stopAll()` completes before `sessions.flushPendingPersists()` and `analytics.flush()`,
  *    with each step isolated so a failed stop never skips the persistence flushes after it.
  * 3. `passiveLearning.close()` settles before `memoryStore.close()`.
@@ -86,9 +83,6 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
 
   safeSync('local control shutdown', () => targets.localControl.shutdown());
   safeSync('keep awake quit', () => targets.keepAwake.quit());
-  // Before the sessions stop: quitting is not a Builder ending its turn, and the next launch
-  // finds running missions interrupted from their records as they are now.
-  safeSync('mission dispose', () => targets.mission.dispose());
   safeSync('updater stop', () => targets.updater?.stopChecking());
   safeSync('remote mirror stop', () => targets.remoteMirror?.stop());
   safeSync('analytics sync stop', () => targets.analyticsSync?.stop());
@@ -112,7 +106,6 @@ export async function runGracefulShutdown(targets: ShutdownTargets): Promise<Shu
     safeInvoke('terminal shutdown', () => targets.terminals?.shutdown(deadline)),
     safeInvoke('search close', () => targets.search?.close()),
     safeInvoke('intelligence gateway close', () => targets.intelligenceGateway?.close()),
-    safeInvoke('mission gateway close', () => targets.missionGateway.close()),
     safe('Graphify shutdown', Promise.all([
       safeInvoke('graph scheduler close', () => targets.graphScheduler.close()),
       safeInvoke('graphify cancel', () => targets.graphify.cancel())
