@@ -271,13 +271,15 @@ export function NewSessionDialog() {
     setPrompt(next);
   };
   const canListPi = harness === 'pi' && !!projectRoot && !isWeb && canInvoke('pi:firstPromptCommands');
-  const [piCommands, setPiCommands] = useState<{ projectRoot: string; entries: HarnessCommand[] }>();
+  const [piCommands, setPiCommands] = useState<{ projectRoot: string; entries: HarnessCommand[]; failed?: boolean }>();
   const localCommands = canListPi && piCommands?.projectRoot === projectRoot ? piCommands.entries : [];
   const completion = usePromptCompletion(promptRef, {
     text: prompt, setText: updatePrompt, app: FIRST_PROMPT_COMMANDS, harness: localCommands, harnessName: descriptor.name,
     harnessNote: localCommands.length
       ? 'User-installed Pi skills and templates. Project or extension commands may differ; you can still type them.'
-      : `No ${descriptor.name} commands to suggest before Start. You can still type a native invocation.`,
+      : canListPi && piCommands?.projectRoot === projectRoot && piCommands.failed
+        ? 'Could not read local Pi commands. You can still type a native invocation.'
+        : `No ${descriptor.name} commands to suggest before Start. You can still type a native invocation.`,
     showEmptySlashNote: true, listShared, offerShared: listShared,
     searchScope: canSearchProject ? { projectRoot } : undefined,
     onPickShared: ({ name, revision }) => {
@@ -293,7 +295,9 @@ export function NewSessionDialog() {
     let alive = true;
     void invoke('pi:firstPromptCommands', undefined).then((entries) => {
       if (alive) setPiCommands({ projectRoot, entries: entries.filter(({ name }) => !APP_COMMAND_NAMES.includes(name.toLowerCase())) });
-    }).catch(() => undefined);
+    }).catch(() => {
+      if (alive) setPiCommands({ projectRoot, entries: [], failed: true });
+    });
     return () => { alive = false; };
   }, [slashOpen, canListPi, projectRoot]);
 
