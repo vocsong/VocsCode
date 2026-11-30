@@ -278,7 +278,9 @@ on its own with `node scripts/<name>.mjs`.
   - It fails on a runtime import cycle. `import type` does not count; `import { type X }` does,
     because `verbatimModuleSyntax` keeps it.
   - It enforces the layers:
-    - `src/shared` imports only `src/shared`, and never `node:*`, built-ins or `electron` at runtime;
+    - `src/shared` imports only `src/shared` among local TypeScript modules;
+    - `src/shared`, `src/renderer`, and `src/web` never load `node:*`, Node built-ins, or `electron`
+      (including subpaths) through runtime imports; whole-declaration type-only imports are allowed;
     - `src/renderer` and `src/web` never import `src/main` or `src/preload`;
     - `src/main/harness` never imports `electron`;
     - `src/web` takes from `src/renderer` only what `WEB_RENDERER_ALLOWLIST` lists.

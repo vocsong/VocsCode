@@ -8,7 +8,8 @@
  *     `import { type A }` still loads the module under verbatimModuleSyntax, so it counts);
  *   - src/shared imports only src/shared and packages, and never `node:*`, a Node built-in or
  *     `electron` at runtime;
- *   - src/renderer and src/web never import src/main or src/preload;
+ *   - src/renderer and src/web never import src/main or src/preload, or load Node built-ins or
+ *     Electron at runtime;
  *   - adapters under src/main/harness never import `electron`;
  *   - src/web imports from src/renderer only the modules in WEB_RENDERER_ALLOWLIST.
  *
@@ -166,16 +167,17 @@ export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST) {
   const flag = (edge, rule) => out.push({ rule, from: edge.from, line: edge.line, spec: edge.spec, to: edge.to });
   for (const edge of edges) {
     const { from, to, spec, typeOnly } = edge;
-    if (under(from, 'src/shared')) {
-      if (to && !under(to, 'src/shared') && SOURCE_EXT.test(to)) flag(edge, 'src/shared imports only src/shared');
-      if (!typeOnly && edge.external && (spec.startsWith('node:') || NODE_BUILTINS.has(bare(spec).split('/')[0]) || spec === 'electron' || spec.startsWith('electron/'))) {
-        flag(edge, 'src/shared never loads node:*, a Node built-in or electron at runtime');
-      }
+    const layer = ['src/shared', 'src/renderer', 'src/web'].find((dir) => under(from, dir));
+    const moduleId = spec.split('?')[0];
+    const electron = moduleId === 'electron' || moduleId.startsWith('electron/');
+    if (layer === 'src/shared' && to && !under(to, 'src/shared') && SOURCE_EXT.test(to)) flag(edge, 'src/shared imports only src/shared');
+    if (layer && !typeOnly && edge.external && (moduleId.startsWith('node:') || NODE_BUILTINS.has(bare(moduleId).split('/')[0]) || electron)) {
+      flag(edge, `${layer} never loads node:*, a Node built-in or electron at runtime`);
     }
-    if ((under(from, 'src/renderer') || under(from, 'src/web')) && to && (under(to, 'src/main') || under(to, 'src/preload'))) {
-      flag(edge, `${from.startsWith('src/web') ? 'src/web' : 'src/renderer'} never imports src/main or src/preload`);
+    if ((layer === 'src/renderer' || layer === 'src/web') && to && (under(to, 'src/main') || under(to, 'src/preload'))) {
+      flag(edge, `${layer} never imports src/main or src/preload`);
     }
-    if (under(from, 'src/main/harness') && (spec === 'electron' || spec.startsWith('electron/'))) flag(edge, 'harness adapters never import electron');
+    if (under(from, 'src/main/harness') && electron) flag(edge, 'harness adapters never import electron');
     if (under(from, 'src/web') && to && under(to, 'src/renderer') && !allowed.has(to)) flag(edge, 'src/web imports only allowlisted src/renderer modules');
     if (edge.unresolved) flag(edge, 'import does not resolve');
   }
