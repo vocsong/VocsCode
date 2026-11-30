@@ -56,7 +56,10 @@ Commit it as `test:` (no user-visible change), and say plainly in the PR why the
 ## 4. Root cause, then fix
 
 - Write the regression test first and watch it fail for the right reason (`../vverify/SKILL.md` L1).
-  A unit test shows a branch behaves; it doesn't by itself prove the user's bug is gone.
+  For the before/after proof, use the overlay's replay command if named, with pinned baseline and
+  candidate SHAs and a stable seed where randomness applies. A setup, collection or import
+  failure is never red. A unit test shows a branch behaves; it doesn't by itself prove the
+  user's bug is gone.
 - Fix the cause. A guard is a fix only when the state it handles is legitimate; otherwise find out
   why the state exists.
 - **Fix the pattern, not the instance:** search for every place with the same fault and fix or list

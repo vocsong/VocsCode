@@ -124,6 +124,47 @@ describe('bundled v* playbook skills', () => {
     }
   });
 
+  it('keeps integrated acceptance separate from slice merges', () => {
+    const feature = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const done = feature.split('## Done means')[1]?.replace(/\s+/g, ' ');
+    expect(done).toMatch(/integrated acceptance.*recorded \*\*passing\*\* result.*rollout gate/);
+    expect(done).toMatch(/small.path.*Feature map.*"acceptance":"pending".*"gated".*reason/);
+    expect(feature).toContain('"acceptance":"passed|failed|pending|gated"');
+  });
+
+  it('shows a generic start or end run record with optional vfeature acceptance', () => {
+    const text = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8').split('## Run record')[1]?.split('## Report')[0];
+    const sample = text?.split('```json')[1]?.split('```')[0];
+    expect(sample).toContain('"playbook":"<name>"');
+    expect(sample).toContain('"outcome":"started|merged|held|done|escalated|abandoned"');
+    expect(sample).not.toContain('"acceptance"');
+    expect(text).toContain('Other playbooks and start lines omit `acceptance`');
+    expect(text).toContain('"acceptance":"passed|failed|pending|gated"');
+  });
+
+  it('requires the remote head to match verification and review before merging', () => {
+    const text = readFileSync(path.join(skillsDir, 'vmerge', 'SKILL.md'), 'utf8');
+    const preconditions = text.split('## 1. Preconditions')[1]?.split('## 2.')[0]?.replace(/\s+/g, ' ');
+    expect(preconditions).toContain('observed remote head must equal both the verified head and the reviewed head');
+    expect(preconditions).toContain('run it and record its result');
+    expect(preconditions).toMatch(/only when the overlay makes it the merge path; otherwise re-read the remote head.*--match-head-commit/);
+  });
+
+  it('binds each material spec criterion to an observable check and an owner', () => {
+    const text = readFileSync(path.join(skillsDir, 'vspec', 'SKILL.md'), 'utf8');
+    const shape = text.split('## Shape')[1]?.split('```')[1]?.replace(/\s+/g, ' ');
+    expect(shape).toMatch(/material acceptance criterion.*ID.*fixture or starting state.*observable expected outcome.*owner/);
+  });
+
+  it('keeps repository-specific verification commands out of bundled skills', () => {
+    for (const name of vSkills) {
+      for (const file of markdownFiles(path.join(skillsDir, name))) {
+        expect(readFileSync(file, 'utf8'), path.relative(root, file))
+          .not.toMatch(/scripts\/(?:check-plan|pr-readiness|regression-replay)/);
+      }
+    }
+  });
+
   it('spells out vfeature builder precedence, the preflight hold and dispatch notice', () => {
     const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
     expect(text).toContain('`Builder: <harness> · <model> · <thinking>`');
@@ -238,5 +279,19 @@ describe('Vocs Code repo overlay', () => {
     const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8');
     expect(merge).toMatch(/^## Policy: (auto|hold)$/m);
     expect(merge).toContain('**Base branch:** `develop`');
+  });
+
+  it('reports readiness without making the helper the only merge path', () => {
+    const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(merge).toMatch(/report-only pilot.*pr-readiness\.mjs check.*Verification/);
+    expect(merge).toMatch(/NOT READY.*resolve or explain.*not an automatic block/);
+    expect(merge).toContain('--match-head-commit <sha> --subject "<conventional title>"');
+    expect(merge).toMatch(/pr-readiness\.mjs merge.*is not required/);
+  });
+
+  it('shows how to run the trusted base planner', () => {
+    const map = readFileSync(path.join(overlayDir, 'feature-map.md'), 'utf8');
+    expect(map).toContain('git show <base>:scripts/check-plan.mjs > <tmp>/check-plan.mjs');
+    expect(map).toContain('node <tmp>/check-plan.mjs --repo . --base <sha> --candidate <sha>');
   });
 });

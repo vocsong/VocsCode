@@ -14,7 +14,11 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vverify.md` and
 
 1. **Commit first** (repo conventions, the user's identity), then require a clean tree:
    `git status --porcelain` empty. The patch-id only covers committed changes.
-2. Get the diff against the base: `git diff --name-only $(git merge-base origin/<base> HEAD)`.
+2. Pin the base and candidate SHAs and get their merge-base diff:
+   `git diff --name-only $(git merge-base <base-sha> <candidate-sha>) <candidate-sha>`.
+   If the overlay names a check-plan command, run it for those pins before choosing layers.
+   Required checks in the plan are the floor: **you may add, never drop**. A plan is not proof;
+   an empty selection is never behavioural proof.
 3. Match the paths against the overlay's `feature-map.md`. Every matched area lists required layers
    and the exact commands that clear them. **Run every required layer's commands; you may add
    layers, never drop one.** The map may name a stand-in as the L2 proof (a simulator, a browser suite) where the
@@ -35,11 +39,12 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vverify.md` and
 **L1 rules**
 - Red first where a meaningful seam exists: one test, then the code that makes it pass, then the
   next — never all the tests first.
-- **Prove the regression test bites** (builder only): in a scratch checkout of the base
-  (`git worktree add --detach <tmp> origin/<base>` — detached, because the base
-  branch may be checked out elsewhere), copy in just the new test, run it and record that it failed for
-  the right reason; then remove the scratch worktree. Never revert source in the PR's own worktree.
-  A test that never failed proves nothing. For a test-only fix (the product was right), prove the
+- **Prove the regression test bites** (builder only): use the overlay's replay command if named,
+  with pinned baseline and candidate SHAs. Otherwise use a detached scratch worktree at the pinned
+  baseline (`git worktree add --detach <tmp> <base-sha>`), copy in just the new test, and remove the
+  scratch worktree after the run. Record that the assertion failed for the expected reason on the
+  baseline and passed on the candidate. Setup, collection and import failures are never red.
+  Never revert source in the PR's own worktree. A test that never failed proves nothing. For a test-only fix (the product was right), prove the
   old assertion fails under the real condition and the new one fails on a deliberate behaviour break.
 - Mocks only at system boundaries. Expected values come from an independent source, never
   recomputed by the code under test.
@@ -90,7 +95,11 @@ Write `verdicts/<branch-key>.json`:
 `{"verdict":"VERIFIED","path":"full","patchId":"…","head":"<sha>","base":"<sha>","layers":{"L0":"verified","L1":"verified","L2":"builder-only"},"verifier":"<harness>/<model>","sameFamily":false,"evidence":"<path>","ts":"…"}`
 (here L2 couldn't run in the verifier's sandbox and the builder's logged run stands in).
 
-**Staleness:** before merge, recompute the patch-id. Same → the verdict stands (a clean rebase keeps
-it). Different → the slice's code changed; re-verify. If the base moved and changed files this
-patch touches or calls, re-run L0 and the focused L1 tests on the rebased result even when the
-patch-id matches — a clean rebase is not semantic safety.
+Where the overlay asks for it, also record each check's result in its portable verification
+record format.
+
+**Staleness:** if the overlay names a readiness command, use it before merge to decide which
+checks carry forward and which must rerun. A stable patch-id does not carry a verdict by itself.
+Otherwise recompute the patch-id: same → the verdict stands; different → re-verify. If the base
+moved and changed files this patch touches or calls, re-run L0 and the focused L1 tests on the
+rebased result even when the patch-id matches.
