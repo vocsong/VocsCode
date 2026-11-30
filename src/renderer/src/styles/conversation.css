@@ -411,43 +411,6 @@
   font-size: 12px;
   padding: 4px 0;
 }
-.header-ongoing-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--blue) 30%, transparent);
-  background: var(--blue-soft);
-  color: var(--blue);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background 120ms ease;
-}
-.header-ongoing-pill:hover {
-  background: color-mix(in srgb, var(--blue) 22%, transparent);
-}
-.header-processes-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-elev);
-  color: var(--fg-muted);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: border-color 120ms ease, color 120ms ease;
-}
-.header-processes-pill:hover {
-  border-color: var(--border-strong);
-  color: var(--fg);
-}
 .ongoing-stack {
   display: flex;
   flex-direction: column;
