@@ -343,6 +343,24 @@ describe('session resume persistence', () => {
     }
   });
 
+  it('keeps the Pi SDK choice on a same-harness fork and never carries it into a different harness', async () => {
+    const home = nextSessionDir();
+    const store = new SessionStore(home);
+    await store.load();
+    const { id, config, ...rest } = persistedMeta('pi', {});
+    const sdkConfig = { ...config, projectRoot: home, piRuntime: 'sdk' } as const;
+    await store.upsert({ ...rest, id, cwd: home, config: sdkConfig });
+    const manager = new SessionManager(makeManagerDeps(store));
+
+    await expect(manager.patch(id, { config: { ...sdkConfig, piRuntime: 'cli' } })).rejects.toThrow('Pi runtime cannot be changed');
+    expect(manager.get(id)?.config.piRuntime).toBe('sdk');
+    expect((await manager.fork(id))?.config).toMatchObject({ harness: 'pi', piRuntime: 'sdk' });
+    const native = await manager.fork(id, 'native');
+    expect(native?.config).toMatchObject({ harness: 'native', piRuntime: undefined });
+    const backToPi = await manager.fork(native!.id, 'pi');
+    expect(backToPi?.config).toMatchObject({ harness: 'pi', piRuntime: undefined });
+  });
+
   it('revokes memory access at Stop and does not let a retired runtime mint another grant', async () => {
     const home = path.join(tmpRoot, 'memory-runtime');
     const store = new SessionStore(home);
