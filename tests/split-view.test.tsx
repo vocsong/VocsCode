@@ -128,7 +128,8 @@ it('keeps PR checks and merge readiness separate and scoped to their own pane', 
   const [alphaPane, betaPane] = panes();
   const alpha = within(alphaPane!);
   const beta = within(betaPane!);
-  const transcript = paneText(0);
+  const transcript = alphaPane?.querySelector('.transcript');
+  const message = alpha.getByText('alpha question');
   const status = () => alpha.getByRole('status', { name: 'Pull request status' });
   const github = 'Open PR #42 on GitHub';
   expect(alpha.queryByRole('button', { name: github })).toBeNull();
@@ -140,8 +141,12 @@ it('keeps PR checks and merge readiness separate and scoped to their own pane', 
   expect(within(live).getByText('Blocked')).toBeTruthy();
   expect(beta.queryByRole('status', { name: 'Pull request status' })).toBeNull();
   expect(alphaPane?.querySelector('.header .pull-request-status')).toBeNull();
-  expect(live.closest('.composer > .pull-request-status:has(+ .composer-box)'),
-    'PR status row belongs inside the composer immediately before the prompt box').not.toBeNull();
+  const stack = live.closest('.transcript > .ongoing-stack');
+  expect(stack, 'PR status belongs in the transcript activity stack even without other activity').not.toBeNull();
+  expect(stack?.parentElement).toBe(transcript);
+  expect(stack?.children).toHaveLength(1);
+  expect(stack?.firstElementChild?.classList.contains('ongoing-strip')).toBe(true);
+  expect(alphaPane?.querySelector('.composer .pull-request-status')).toBeNull();
 
   update({ ...pr, checks: 'passed' });
   expect(status()).toBe(live);
@@ -156,7 +161,7 @@ it('keeps PR checks and merge readiness separate and scoped to their own pane', 
   expect(within(live).getByText('No checks reported')).toBeTruthy();
   update({ ...pr, checks: 'unknown' });
   expect(within(live).getByText('Checks unavailable')).toBeTruthy();
-  expect(paneText(0)).toBe(transcript);
+  expect(alpha.getByText('alpha question')).toBe(message);
 
   await act(async () => { fireEvent.click(alpha.getByRole('button', { name: github })); });
   expect(invoke.mock.calls.filter(([channel]) => channel === 'app:openExternal')).toEqual([['app:openExternal', { url }]]);
@@ -164,7 +169,7 @@ it('keeps PR checks and merge readiness separate and scoped to their own pane', 
   expect(alpha.queryByRole('button', { name: github })).toBeNull();
   update(pr, true);
   await act(async () => { await useStore.getState().setActive(A.id); });
-  expect(paneText(0)).toBe(transcript);
+  expect(alpha.getByText('alpha question')).toBe(message);
   expect(screen.queryByRole('status', { name: 'Pull request status' })).toBeNull();
 });
 
