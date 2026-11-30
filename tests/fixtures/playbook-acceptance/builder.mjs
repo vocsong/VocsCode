@@ -2,7 +2,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const [mode, proof, gate] = process.argv.slice(2);
@@ -26,13 +25,14 @@ async function waitForGate() {
 
 try {
   if (mode !== 'interrupt') await waitForGate();
-  writeFileSync('feature.txt', mode === 'interrupt' ? 'candidate draft\n' : 'candidate\n');
+  // A draft passes the feature check but fails the stricter extra check.
+  writeFileSync('feature.txt', mode === 'interrupt' || mode === 'fail' ? 'candidate draft\n' : 'candidate\n');
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8', windowsHide: true }).trim();
   git('add', 'feature.txt');
   git('commit', '-m', 'Scripted feature change');
-  const ids = mode === 'happy' ? ['extra', 'feature', 'stable'] : mode === 'resume' ? [] : ['feature', 'stable'];
+  const ids = mode === 'happy' || mode === 'fail' ? ['extra', 'feature', 'stable'] : mode === 'resume' ? [] : ['feature', 'stable'];
   const entries = ids.map((criterion) => {
-    const input = path.resolve(criterion === 'stable' ? 'stable.txt' : 'feature.txt');
+    const input = criterion === 'stable' ? 'stable.txt' : 'feature.txt';
     const sha256 = createHash('sha256').update(readFileSync(input)).digest('hex');
     const result = spawnSync(process.execPath, ['scripts/acceptance-check.mjs', criterion], { encoding: 'utf8', windowsHide: true });
     if (result.error) throw result.error;

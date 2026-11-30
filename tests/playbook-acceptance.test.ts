@@ -1,12 +1,15 @@
 /**
- * Offline acceptance for the Builder → Lead → merge → cleanup contract. No real model
- * behavior, harness wake semantics (Pi extension or Claude notifications), GitHub API
- * or branch protection, or Windows-only process cases beyond the Builder lifecycle tests.
+ * Offline acceptance for the Builder → Lead → merge → cleanup contract. The test writes
+ * verification and review records as stand-ins for the Lead and reviewers.
+ * Not covered: real model behavior, harness wake semantics (Pi extension or Claude
+ * notifications), GitHub's real API or branch protection, the fact that required CI
+ * status isn't gated by readiness, or Windows-only process cases beyond the Builder
+ * lifecycle tests.
  * A live or post-merge smoke must take a real harness Builder on a real PR through
  * readiness and merge.
  */
 import { execFile, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -35,11 +38,23 @@ type Plan = { checks: { id: string; required: boolean; command: string }[] };
 type Reply = [string[], unknown, number?];
 
 const teardown: (() => void)[] = [];
-afterEach(() => { for (const clean of teardown.splice(0).reverse()) clean(); });
+function runTeardown(steps: (() => void)[]) {
+  let firstFailure: { error: unknown } | undefined;
+  for (const clean of steps) {
+    try {
+      clean();
+    } catch (error) {
+      firstFailure ??= { error };
+    }
+  }
+  if (firstFailure) throw firstFailure.error;
+}
+afterEach(() => runTeardown(teardown.splice(0).reverse()));
 
 function scenario() {
-  const root = mkdtempSync(path.join(tmpdir(), 'playbook acceptance '));
+  let root = mkdtempSync(path.join(tmpdir(), 'playbook acceptance '));
   teardown.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  root = realpathSync.native(root);
   const repo = path.join(root, 'repo');
   const origin = path.join(root, 'origin.git');
   const state = path.join(repo, '.vocs-code', 'playbooks');
@@ -66,8 +81,8 @@ function scenario() {
   const cli = (name: string, args: string[], exit = 0, cwd = repo) => run(cwd, process.execPath, [script(name), ...args], exit);
   const lifeArgs = (action: string, ...args: string[]) => [builders, action, '--state', state, '--run', 'acceptance', ...args];
   const life = (action: string, ...args: string[]) => run(repo, process.execPath, lifeArgs(action, ...args));
-  const json = (name: string, value: unknown) => {
-    const file = path.join(root, `${name}.json`);
+  const json = (name: string, value: unknown, dir = root) => {
+    const file = path.join(dir, `${name}.json`);
     writeFileSync(file, JSON.stringify(value));
     return file;
   };
@@ -112,8 +127,10 @@ function scenario() {
       '--thinking', 'none', '--estimate', '1', '--', process.execPath, path.join(fixtures, 'builder.mjs'), mode, proof, gate);
     teardown.push(() => {
       if (['running', 'stalled'].includes(readJson(file).status)) {
-        life('status'); // Capture the detached supervisor's child before stopping.
-        life('stop', '--id', id);
+        runTeardown([
+          () => life('status'), // Capture the detached supervisor's child before stopping.
+          () => life('stop', '--id', id),
+        ]);
       }
     });
     return { file, proof, gate, log };
@@ -138,12 +155,18 @@ function scenario() {
     const required = plan.checks.filter((check) => check.required);
     expect(required.map(({ id }) => id)).toEqual(ids);
     const snapshot = (name: string, entries = required) => {
+      // verify-evidence resolves input paths relative to the descriptor, not cwd.
       const descriptor = json(`${name}-inputs`, { version: 1, task, entries: entries.map(({ id, required, command }) => ({
-        criterion: id, required, check: command, inputs: [{ path: path.join(dir, inputFor(id)) }],
-      })) });
-      return JSON.parse(cli('verify-evidence', ['snapshot', descriptor])) as { version: number; task: string; entries: Input[] };
+        criterion: id, required, check: command, inputs: [{ path: inputFor(id) }],
+      })) }, dir);
+      try {
+        return JSON.parse(cli('verify-evidence', ['snapshot', descriptor])) as { version: number; task: string; entries: Input[] };
+      } finally {
+        rmSync(descriptor, { force: true });
+      }
     };
-    const current = json('current', snapshot('current'));
+    const currentSnapshot = snapshot('current');
+    const current = json('current', currentSnapshot);
     const record = (entries: Proof[]) => json('record', { version: 1, task, head, patchId, decisions: [], holds: [], next: [], entries });
     record(proof);
     const review = json('review', { head, patchId, reviewers: ['offline-reviewer'], blocking: [], ts });
@@ -152,9 +175,9 @@ function scenario() {
       '--record', path.join(root, 'record.json'), '--current', current, '--review', review,
       ...(mode === 'check' ? ['--plan', json('plan', plan)] : ['--expect-head', head]),
     ], exit));
-    return { head, metadata, readiness, record, snapshot, required };
+    return { head, metadata, readiness, record, snapshot, currentSnapshot, required };
   }
-  return { root, origin, repo, base, git, life, tree, dispatch, watch, handoff, calls, replies, env, run };
+  return { root, origin, repo, base, git, life, tree, dispatch, watch, handoff, calls, replies, run };
 }
 
 it('wakes the Lead, verifies Builder proof, squash-merges into local origin, and cleans the Slice', async () => {
@@ -166,22 +189,21 @@ it('wakes the Lead, verifies Builder proof, squash-merges into local origin, and
   expect(s.life('status')).toContain('happy-a1\tdone\t');
   expect(readJson(attempt.file)).toMatchObject({ status: 'done', endedAt: expect.any(String), summary: 'Scripted proof written' });
 
-  const proof = readJson(attempt.proof);
-  const { head, metadata, readiness } = s.handoff(worktree.dir, proof.entries);
+  const proof = readJson(attempt.proof) as { head: string; entries: Proof[] };
+  const { head, metadata, readiness, currentSnapshot } = s.handoff(worktree.dir, proof.entries);
   expect(proof.head).toBe(head);
-  const checksCall = ['pr', 'checks', '12', '--json', 'name,state'];
-  const checks = [{ name: 'fixture CI', state: 'SUCCESS' }];
+  const inputIds = (entries: Input[]) => entries.map(({ inputs }) => inputs.map(({ id }) => id));
+  expect(inputIds(proof.entries)).toEqual(inputIds(currentSnapshot.entries));
+  expect(inputIds(proof.entries)).toEqual([['file:feature.txt'], ['file:feature.txt'], ['file:stable.txt']]);
   const mergeCall = ['pr', 'merge', '12', '--squash', '--match-head-commit', head];
-  s.replies([preflight, metadata], [checksCall, checks], [preflight, metadata], [reread, { headRefOid: head }],
+  s.replies([preflight, metadata], [preflight, metadata], [reread, { headRefOid: head }],
     [mergeCall, null], [readback, { state: 'MERGED', headRefOid: head, mergedAt: ts, mergeStateStatus: 'CLEAN', autoMergeRequest: null }]);
   expect(readiness('check')).toMatchObject({ status: 'READY', head, reasons: [], warnings: [],
     reuse: ids.map((id) => ({ id, action: 'carry-forward' })) });
-  // CI is a separate gate, not a side effect of readiness.
-  expect(JSON.parse(s.run(s.repo, process.execPath, [s.env.VOCS_READINESS_GH, ...checksCall]))).toEqual(checks);
   const report = readiness('merge');
   const landed = s.git(s.origin, 'rev-parse', 'refs/heads/develop');
   expect(report.merge).toMatchObject({ status: 'merged', state: 'MERGED', headRefOid: head, mergeCommit: { oid: landed } });
-  expect(s.calls()).toEqual([preflight, checksCall, preflight, reread, mergeCall, readback]);
+  expect(s.calls()).toEqual([preflight, preflight, reread, mergeCall, readback]);
   expect(landed).not.toBe(head);
   expect(s.git(s.origin, 'rev-list', '--parents', '-n', '1', landed)).toBe(`${landed} ${s.base}`);
   expect(s.git(s.origin, 'show', 'develop:feature.txt')).toBe('candidate');
@@ -196,20 +218,29 @@ it('wakes the Lead, verifies Builder proof, squash-merges into local origin, and
   expect(s.git(s.repo, 'branch', '--list', worktree.branch)).toBe('');
 }, 25_000);
 
-it('refuses a done Builder with missing proof and explains what cleanup kept', async () => {
+async function rejectedProof(mode: 'missing' | 'fail', reason: { code: string; detail: string }) {
   const s = scenario();
   const unmerged = s.tree('unmerged');
-  const attempt = s.dispatch(unmerged, 'negative-a1', 'missing');
+  const attempt = s.dispatch(unmerged, 'negative-a1', mode);
   expect(await s.watch(attempt)).toContain('negative-a1\tdone\t');
-  const { metadata, readiness } = s.handoff(unmerged.dir, readJson(attempt.proof).entries);
+  const { head, metadata, readiness } = s.handoff(unmerged.dir, readJson(attempt.proof).entries);
   s.replies([preflight, metadata], [preflight, metadata]);
-  const notCollected = { code: 'check-not-collected', detail: 'extra: MISSING from record' };
-  expect(readiness('check', 1)).toMatchObject({ status: 'NOT READY', reasons: [notCollected] });
-  expect(readiness('merge', 1)).toMatchObject({ status: 'NOT READY', reasons: [notCollected],
+  expect(readiness('check', 1)).toMatchObject({ status: 'NOT READY', reasons: [reason] });
+  expect(readiness('merge', 1)).toMatchObject({ status: 'NOT READY', reasons: [reason],
     merge: { status: 'refused', reason: { code: 'not-ready' } } });
   expect(s.calls()).toEqual([preflight, preflight]);
   expect(s.git(s.origin, 'rev-parse', 'develop')).toBe(s.base);
+  return { s, unmerged, attempt, head };
+}
 
+it('refuses a done Builder with FAIL proof', async () => {
+  await rejectedProof('fail', { code: 'check-failed', detail: 'extra: FAIL' });
+}, 25_000);
+
+it('refuses a done Builder with missing proof and explains what cleanup kept', async () => {
+  const { s, unmerged, attempt, head } = await rejectedProof('missing', {
+    code: 'check-not-collected', detail: 'extra: MISSING from record',
+  });
   const dirty = s.tree('dirty');
   writeFileSync(path.join(dirty.dir, 'keep.txt'), 'uncommitted work');
   const unrelated = path.join(s.root, 'unrelated');
@@ -232,14 +263,14 @@ it('refuses a done Builder with missing proof and explains what cleanup kept', a
   expect(s.calls()).toEqual([mergedList(unmerged.branch)]);
   expect(readFileSync(path.join(unrelated, 'feature.txt'), 'utf8')).toBe('base\n');
   expect(readFileSync(path.join(dirty.dir, 'keep.txt'), 'utf8')).toBe('uncommitted work');
-  expect(s.git(s.repo, 'rev-parse', unmerged.branch)).toBe(metadata.headRefOid);
+  expect(s.git(s.repo, 'rev-parse', unmerged.branch)).toBe(head);
 }, 25_000);
 
 it('stops a Builder with partial proof, then reruns only stale or missing checks on resume', async () => {
   const s = scenario();
   const worktree = s.tree('resume');
   const first = s.dispatch(worktree, 'resume-a1', 'interrupt');
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + 15_000; // Shorter than the scripted Builder's 20 s gate timeout.
   while (!existsSync(first.proof) && Date.now() < deadline) await sleep(30);
   expect(existsSync(first.proof), readFileSync(first.log, 'utf8')).toBe(true);
   const partial = readJson(first.proof) as { head: string; entries: Proof[] };
