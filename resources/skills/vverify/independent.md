@@ -1,7 +1,7 @@
-# Independent verifier and reviewers
+# Independent verifier
 
-Verification re-runs and reviews run on a **different model family** from the builder, so they
-don't share its blind spots.
+Verification re-runs use a **different model family** from the builder where available. For
+reviewer selection and launch commands, follow [vreview](../vreview/SKILL.md#dispatch-and-auth).
 
 ## Pick one
 
@@ -16,25 +16,16 @@ Options are an installed CLI (`claude`, `codex`, `pi`, `gemini` on PATH) or, ins
 on another harness. **No different-family option:** use a fresh agent on your own harness (no shared
 context), record `"sameFamily": true` and say so.
 
-Give every reviewer the diff as a file (`git diff <base>...HEAD > <state>/logs/<branch-key>.diff`) and
-point the brief at it — read-only reviewers may have no shell to run git.
-
 ## Run it
 
 Write the brief to `<state>/logs/` (the state folder from `../vcore/SKILL.md`), run from the slice's
-worktree, and keep stdout and stderr in log files there — a reviewer that fails silently looks like
-a reviewer that found nothing. Below, `brief.md`, `*.out` and `*.err` stand for absolute paths in
-`<state>/logs/`, named after the branch key.
+worktree, and keep stdout and stderr in log files there. Below, `brief.md`, `*.out` and `*.err`
+stand for absolute paths in `<state>/logs/`, named after the branch key.
 
 ```bash
-# Codex — verifier (runs commands; must not edit source) / reviewer (read-only)
+# Verifiers run commands but are told not to edit source.
 codex exec -s workspace-write -C <worktree> --add-dir <state folder> - < brief.md > verify.out 2> verify.err
-codex exec -s read-only       -C <worktree> - < brief.md > review.out 2> review.err
-# Claude — reviewer (plan mode: reads only) / verifier (may run commands, told not to edit)
-claude -p --permission-mode plan < brief.md > review.out 2> review.err
 claude -p --allowedTools "Bash,Read,Grep,Glob" < brief.md > verify.out 2> verify.err
-# Pi on Gemini — reviewer (read-only tools) / verifier (default tools, told not to edit)
-pi -p --provider google --tools read,grep,find,ls < brief.md > review.out 2> review.err
 pi -p --provider google < brief.md > verify.out 2> verify.err
 ```
 
@@ -53,6 +44,17 @@ If PowerShell blocks `codex.ps1` (execution policy), call `codex.cmd` (likewise 
 or the target crashes, including suites the change doesn't touch). That layer is **INCONCLUSIVE**
 for the verifier, not a failure: the builder runs it outside the sandbox and the verdict records it
 as builder-only.
+
+## Designers (read-only)
+
+For parallel architecture proposals, use one of these read-only CLI recipes, not a verifier or
+builder command. Diff reviews use the pinned routes in [vreview](../vreview/SKILL.md#dispatch-and-auth).
+
+```bash
+codex exec -s read-only -C <worktree> - < brief.md > design.out 2> design.err
+claude -p --permission-mode plan --tools Read,Grep,Glob --strict-mcp-config --mcp-config '{"mcpServers":{}}' < brief.md > design.out 2> design.err
+pi -p --provider google --no-extensions --tools read,grep,find,ls < brief.md > design.out 2> design.err
+```
 
 ## Builders (write access)
 
