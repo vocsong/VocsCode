@@ -8,6 +8,7 @@ import type { HarnessContext } from '../src/main/harness/types';
 import { LineSplitter } from '../src/main/util/async';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { emptyUsage } from '../src/main/models/static-models';
+import { defaultSettings } from '../src/main/settings';
 import { PiOfflineRunner, type PiEvent } from './pi-offline-runner';
 
 const enabled = process.env.VOCS_CODE_PI_INTEGRATION === '1';
@@ -33,7 +34,7 @@ async function fixture() {
   const events: SessionEvent[] = [];
   const meta = { id: 'steering', config: { harness: 'pi', permissionMode: 'full-auto' }, usage: emptyUsage(), cwd, harnessRef: {} } as SessionMeta;
   const ctx = {
-    session: () => meta, permissionMode: () => 'full-auto', emit: (event: SessionEvent) => events.push(event),
+    session: () => meta, settings: defaultSettings, permissionMode: () => 'full-auto', emit: (event: SessionEvent) => events.push(event),
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch), updateRef: () => {}, log: () => {},
     requestApproval: async () => ({ optionId: 'deny' }),
   } as unknown as HarnessContext;

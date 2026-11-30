@@ -266,7 +266,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     const savedSessions = JSON.parse(await fs.readFile(indexFile, 'utf8')) as SessionMeta[];
     const legacyCli = savedSessions.find(({ id }) => id === cli);
     if (!legacyCli) throw new Error('No saved CLI session to simulate an older profile');
-    delete legacyCli.config.piRuntime;
+    legacyCli.config = { ...legacyCli.config, piRuntime: undefined };
     await fs.writeFile(indexFile, JSON.stringify(savedSessions));
     win = await launch();
     await openSession(sdk);
