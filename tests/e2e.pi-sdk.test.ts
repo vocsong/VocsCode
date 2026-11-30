@@ -31,6 +31,11 @@ async function installedPi() {
   return { binary, entry, installed };
 }
 
+async function makeTempRoot(prefix: string) {
+  // Pi saves the canonical cwd; macOS TMPDIR can be under /var (an alias of /private/var).
+  return fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), prefix));
+}
+
 async function launchDesktop(userData: string, home: string) {
   const appData = path.join(home, 'AppData', 'Roaming');
   const localAppData = path.join(home, 'AppData', 'Local');
@@ -50,7 +55,7 @@ async function launchDesktop(userData: string, home: string) {
 
 it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns, and opens the same Pi history in CLI mode', async () => {
   expect(process.env.VOCS_CODE_E2E_UI).toBe('1');
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-sdk-app-'));
+  const tmp = await makeTempRoot('vocs-pi-sdk-app-');
   const userData = path.join(tmp, 'userData'), project = path.join(tmp, 'project'), home = path.join(tmp, 'home');
   const profile = path.join(home, 'fixture-pi');
   const file = path.join(project, 'approval.txt');
@@ -201,7 +206,7 @@ it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns
 it.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('runs main-chat behavior in Pi 0.87.0 %s mode', async (mode) => {
   expect(process.env.VOCS_CODE_E2E_UI).toBe('1');
   const { binary, entry, installed } = await installedPi();
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), `vocs-pi-parity-${mode}-`));
+  const tmp = await makeTempRoot(`vocs-pi-parity-${mode}-`);
   const userData = path.join(tmp, 'userData'), project = path.join(tmp, 'project'), home = path.join(tmp, 'home');
   const extensions = path.join(home, 'fixture-pi', 'extensions');
   const model = { provider: 'vocs-offline', model: 'scripted' };
@@ -211,10 +216,10 @@ it.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('runs main-chat beha
   try {
     await Promise.all([extensions, userData, project].map((dir) => fs.mkdir(dir, { recursive: true })));
     // Global discovery works for both modes, without passing CLI-only -e/--provider flags to SDK.
-    // Pi 0.87.0 auto-discovers .ts and .js extensions; the shared fixture is plain JS.
-    await fs.copyFile(path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), path.join(extensions, 'pi-scripted-provider.ts'));
+    // Pi 0.87.0 auto-discovers .js extensions, but not the shared fixture's .mjs filename.
+    await fs.copyFile(path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), path.join(extensions, 'pi-scripted-provider.js'));
     // Observe the serving process from inside its real session, without a wrapper or argv dump.
-    await fs.writeFile(path.join(extensions, 'launch-entry.ts'), `
+    await fs.writeFile(path.join(extensions, 'launch-entry.js'), `
 import { realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 export default (pi) => pi.on('session_start', () => {
