@@ -203,7 +203,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
       await fs.realpath(target); // Unlike legacy desktop probes, automation never falls back on a failed canonical read.
     },
     shutdown: async () => {
-      await Promise.all(shutdownHooks.map((fn) => fn()));
+      await Promise.all(shutdownHooks.map((fn) => Promise.resolve(fn())));
     }
   };
 }

@@ -20,8 +20,10 @@
     "noImplicitOverride": true,
     "verbatimModuleSyntax": true,
     "noFallthroughCasesInSwitch": true,
-    "baseUrl": ".",
-    "paths": { "@renderer/*": ["src/renderer/src/*"], "@web/*": ["src/web/*"], "@shared/*": ["src/shared/*"] }
+    "noUncheckedSideEffectImports": true,
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
+    "paths": { "@renderer/*": ["./src/renderer/src/*"], "@web/*": ["./src/web/*"], "@shared/*": ["./src/shared/*"] }
   },
   "include": ["src/renderer/src/**/*.ts", "src/renderer/src/**/*.tsx", "src/web/**/*.ts", "src/web/**/*.tsx", "src/shared/**/*.ts"]
 }

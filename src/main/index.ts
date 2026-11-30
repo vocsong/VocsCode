@@ -187,7 +187,7 @@ async function main(): Promise<void> {
   // Assigned further down; a deleted session takes its capability and its unverified memory with it.
   let intelligence: IntelligenceService | null = null;
   let intelligenceGateway: IntelligenceGateway | null = null;
-  let passiveLearning: PassiveLearning | undefined;
+  let passiveLearning: PassiveLearning | null = null;
   const currentWindow = () => windowController?.getWindow() ?? null;
   store.hooks = {
     prepareAppend: (id, item) => passiveLearning?.prepare(id, item),

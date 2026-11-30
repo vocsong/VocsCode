@@ -94,9 +94,15 @@ function makeFakeClaudeQuery(): AnyRecord {
     applyFlagSettings: vi.fn(async () => undefined),
     supportedModels: vi.fn(async () => []),
     [Symbol.asyncIterator]() {
-      return (async function* () {
-        await done;
-      })();
+      return {
+        async next() {
+          await done;
+          return { value: undefined, done: true as const };
+        },
+        async return() {
+          return { value: undefined, done: true as const };
+        }
+      };
     }
   };
 }

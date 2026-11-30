@@ -414,7 +414,6 @@ export class RelayClient {
     if (attempt !== this.connectAttempt || this.creds !== creds) throw new Error('connection superseded');
     const wsBase = endpointSocketUrl(base).replace(/\/$/, '');
     const url = `${wsBase}/v1/ws/client?device=${encodeURIComponent(creds.webDeviceId)}&ticket=${encodeURIComponent(ticket)}`;
-    let socket: SimpleSocket;
     const handleDrop = () => {
       if (this.socket !== socket) return;
       this.socket = null;
@@ -425,7 +424,7 @@ export class RelayClient {
     const onMessage = (raw: string) => {
       if (this.socket === socket) this.onMessage(raw);
     };
-    socket = this.deps.wsFactory
+    const socket: SimpleSocket = this.deps.wsFactory
       ? this.deps.wsFactory(url, onMessage, handleDrop)
       : browserSocket(url, onMessage, handleDrop);
     this.socket = socket;
@@ -536,7 +535,7 @@ export class RelayClient {
       });
       session.outgoing = send.catch(() => undefined);
       void send.catch((e: unknown) => {
-        if (this.pending.delete(id)) reject(e);
+        if (this.pending.delete(id)) reject(e instanceof Error ? e : new Error(String(e)));
       });
       setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error('invoke timed out'));

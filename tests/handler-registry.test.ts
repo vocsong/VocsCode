@@ -3,9 +3,8 @@
  *  Runs in plain Node — that is the point of the registry. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHandlerRegistry, type DesktopBridge, type HandlerRegistry, type HandlerDeps } from '../src/main/handlers';
 import { FILE_PREVIEW_MAX_BYTES, PUSH_CHANNELS } from '../src/shared/ipc';

@@ -38,7 +38,7 @@ export function TerminalPanel({ session }: { session: SessionMeta }) {
     void host.createTerminal(session.id).finally(() => {
       if (creatingRef.current === session.id) creatingRef.current = null;
     });
-  }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session.id]);
 
   useEffect(() => {
     if (active && active.id !== activeId) setActiveTerminal(session.id, active.id);
@@ -50,7 +50,7 @@ export function TerminalPanel({ session }: { session: SessionMeta }) {
     const switched = shownFor.current !== null && shownFor.current !== session.id;
     shownFor.current = session.id;
     if (active && !switched) host.focus(active.id);
-  }, [focusNonce, active?.id, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [focusNonce, active?.id, session.id]);
 
   useEffect(() => {
     host.setFindHandler(() => setFinding(true));

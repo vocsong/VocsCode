@@ -55,7 +55,7 @@ export function OnboardingProvider({ providers, access, providerId, onSelect, on
       setProblem(`${saved ? 'Key saved, but setup could not refresh. Recheck setup. ' : 'Could not save the key. '} ${message(e)}`);
     } finally { setBusy(false); onPending?.(false); }
   };
-  const useProvider = async () => {
+  const enableProvider = async () => {
     if (!provider || busy) return;
     setBusy(true); onPending?.(true); setProblem(null);
     try { await enable(provider); await onChanged(); setNotice('Provider enabled. Check its model catalog next.'); }
@@ -82,7 +82,7 @@ export function OnboardingProvider({ providers, access, providerId, onSelect, on
         {vault?.encryptionAvailable && <p className="muted small">OS-backed encryption is available.</p>}
         <Button disabled={busy || !draft.trim() || !vault || (!vault.encryptionAvailable && !acceptFallback)} onClick={() => void save()}>{busy ? <Spinner size={13} /> : null} Save key</Button>
       </>}
-      {configured && !provider.enabled && <Button disabled={busy} onClick={() => void useProvider()}>Enable {provider.name}</Button>}
+      {configured && !provider.enabled && <Button disabled={busy} onClick={() => void enableProvider()}>Enable {provider.name}</Button>}
       {problem && <p className="callout warn" role="alert">{problem}</p>}
       {notice && <p role="status">{notice}</p>}
     </> : <p role="status">Loading providers…</p>}

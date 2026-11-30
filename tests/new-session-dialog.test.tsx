@@ -319,7 +319,7 @@ describe('NewSessionDialog', () => {
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.anything()));
     const createCall = invoke.mock.calls.find(([channel]) => channel === 'sessions:create');
-    expect((createCall?.[1] as { config: { model?: unknown } }).config.model).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5' });
+    expect((createCall?.[1] as { config?: { model?: unknown } } | undefined)?.config?.model).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5' });
   });
 
   it('offers worktree isolation for a folder that is a git repository', async () => {
@@ -332,7 +332,7 @@ describe('NewSessionDialog', () => {
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.anything()));
     const call = invoke.mock.calls.find(([channel]) => channel === 'sessions:create');
-    expect((call?.[1] as { config: { useWorktree?: boolean } }).config.useWorktree).toBe(true);
+    expect((call?.[1] as { config?: { useWorktree?: boolean } } | undefined)?.config?.useWorktree).toBe(true);
   });
 
   // A plain folder cannot host a worktree: `git worktree add` fails there, so creation died with
@@ -356,7 +356,7 @@ describe('NewSessionDialog', () => {
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.anything()));
     const call = invoke.mock.calls.find(([channel]) => channel === 'sessions:create');
-    expect((call?.[1] as { config: { useWorktree?: boolean } }).config.useWorktree).toBe(false);
+    expect((call?.[1] as { config?: { useWorktree?: boolean } } | undefined)?.config?.useWorktree).toBe(false);
   });
 
   // The setup entry point is for a harness that is not ready; a signed-in harness with a catalog hides it.
