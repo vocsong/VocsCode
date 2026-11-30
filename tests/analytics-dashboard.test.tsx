@@ -212,6 +212,69 @@ describe('analytics dashboard', () => {
     expect(within(trend).getAllByRole('cell').slice(1).map((cell) => cell.textContent)).toEqual(['1h 0m', '2h 0m']);
   });
 
+  function renderPullRequestReport(report: Partial<AnalyticsSummary['pullRequests']>) {
+    reset();
+    summary.pullRequests = { ...summary.pullRequests, counts: { created: 1, merged: 1, closedUnmerged: 0, openNow: 0, draftsOpen: 0 }, ...report };
+    useStore.setState({ analyticsTab: 'pullRequests' });
+    return within(render(<AnalyticsDashboard />).container);
+  }
+
+  it('shows coincident median and p90 as a filled dot inside a hollow ring without shifting the values', async () => {
+    const sample = { count: 1, medianMs: 3_600_000, p90Ms: 3_600_000 };
+    const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
+    const chart = await ui.findByRole('img', { name: 'Time to merge per day' });
+    const [dot, ring] = chart.querySelectorAll('circle');
+    expect(dot.getAttribute('cx')).toBe(ring.getAttribute('cx'));
+    expect(dot.getAttribute('cy')).toBe(ring.getAttribute('cy'));
+    expect(dot.style.fill).toBe('var(--chart-3)');
+    expect(ring.style.fill).toBe('none');
+    expect(ring.style.stroke).toBe('var(--chart-2)');
+    expect(Number(ring.getAttribute('r'))).toBeGreaterThan(Number(dot.getAttribute('r')));
+    fireEvent.click(ui.getByTitle('Hide p90'));
+    expect(chart.querySelectorAll('circle')).toHaveLength(1);
+    expect(chart.querySelector('circle')?.style.fill).toBe('var(--chart-3)');
+  });
+
+  it('shows discrete stacked daily event counts with an integer axis', async () => {
+    const ui = renderPullRequestReport({ days: [
+      { date: dateOf(2), created: 1, merged: 0, closedUnmerged: 0 },
+      { date: dateOf(1), created: 0, merged: 0, closedUnmerged: 0 },
+      { date: dateOf(0), created: 1, merged: 1, closedUnmerged: 0 }
+    ] });
+    const chart = await ui.findByRole('img', { name: 'Pull request activity per day' });
+    const columns = chart.querySelectorAll('.chart-col');
+    expect([...columns].map((day) => day.querySelectorAll('path, rect:not(.chart-hit)').length)).toEqual([1, 0, 2]);
+    expect([...chart.querySelectorAll('text[text-anchor="end"]')].map((tick) => tick.textContent)).toEqual(['0', '1', '2']);
+  });
+
+  it('uses day-aware merge durations in the tile, trend axis, tooltip and table', async () => {
+    const sample = { count: 1, medianMs: 10 * DAY, p90Ms: 10 * DAY };
+    const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
+    expect(await ui.findByText('10d 0h', { selector: '.kpi-value' })).toBeTruthy();
+    const chart = ui.getByRole('img', { name: 'Time to merge per day' });
+    expect(within(chart).getByText('10d 0h')).toBeTruthy();
+    fireEvent.keyDown(chart, { key: 'Home' });
+    expect(ui.getAllByText('10d 0h', { selector: '.chart-tip-value' })).toHaveLength(2);
+    const card = chart.closest('section')!;
+    fireEvent.click(within(card).getByTitle('Show as table'));
+    expect(within(card).getAllByRole('cell').slice(1).map((cell) => cell.textContent)).toEqual(['10d 0h', '10d 0h']);
+  });
+
+  it('lists the longest merges first and expands the capped size table', async () => {
+    const ui = renderPullRequestReport({ sizeVsTimeToMerge: Array.from({ length: 10 }, (_, i) => ({
+      url: `https://github.com/sample/widget/pull/${i + 1}`, durationMs: (i + 1) * DAY, lines: 250
+    })) });
+    const table = await ui.findByRole('table', { name: 'Size vs time to merge' });
+    const rows = () => within(table).getAllByRole('row').slice(1);
+    expect(within(rows()[0]).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['sample/widget/pull/10', '250', '10d 0h']);
+    expect(rows()).toHaveLength(8);
+    fireEvent.click(ui.getByRole('button', { name: 'Show all 10' }));
+    expect(rows()).toHaveLength(10);
+    expect(rows()[9].textContent).toContain('sample/widget/pull/1');
+    fireEvent.click(ui.getByRole('button', { name: 'Show fewer' }));
+    expect(rows()).toHaveLength(8);
+  });
+
   it.each([
     ['gh-missing', /Install the GitHub CLI.*gh auth login/],
     ['signed-out', /Sign in.*gh auth login/],

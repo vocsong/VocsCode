@@ -94,6 +94,7 @@ None of these are required to run the app; they exist for headless runs and the 
 | --- | --- | --- |
 | `VOCS_CODE_USER_DATA` | main process | Overrides Electron's userData directory, so a run gets isolated settings, sessions and keychain entries. |
 | `VOCS_CODE_SKILL_SYNC` | main process | `0` stops syncing the bundled v* playbook skills into the Claude, Codex and Pi skill folders. A run with `VOCS_CODE_USER_DATA` (every E2E suite) never syncs unless this is `1`, so tests cannot write to the real harness homes. |
+| `VOCS_CODE_PR_ANALYTICS_DISABLE` | main process | `1` disables GitHub pull request analytics refreshes on startup, tab entry, and the sync heartbeat. Cached PR records remain readable; used by offline E2E with a seeded `analytics.json`. |
 | `VOCS_CODE_DEBUG` | main process | `1` keeps debug-level lines (harness stderr, MCP resolution, git probes, renderer `console.log`) in a packaged build. Renderer warnings and errors are logged regardless. |
 | `VOCS_CODE_ACCOUNT_REALM` | main process | `staging` points Settings → Vocs account at the staging identity and Hub services (`vocs-login-staging`, `vocs-mcp-staging`). Anything else, or unset, uses production (`auth.vocs.io`, `mcp.vocs.io`). |
 | `VOCS_CODE_WEB` | main process | `1` starts the localhost web client: serves the built renderer (`npm run build` first) at `http://localhost:5177/?token=…` and bridges the same handler registry to a browser tab. See docs/REMOTE-ACCESS.md. |
@@ -118,7 +119,6 @@ None of these are required to run the app; they exist for headless runs and the 
 | `HARNESS_E2E=1` | Opts into the Playwright suites, which launch the built app from `out/`. |
 | `HARNESS_E2E_HARNESS` | Which harness the e2e session uses, for example `native`. |
 | `VOCS_CODE_E2E_UI=1` | Opts into `tests/e2e.vision.test.ts`. Runs with every provider key stripped from the environment, so it never reaches a provider. |
-| `VOCS_CODE_PR_ANALYTICS_DISABLE=1` | Disables GitHub pull request analytics refreshes on startup, tab entry, and the sync heartbeat. Cached PR records remain readable; used by offline E2E with a seeded `analytics.json`. |
 | `HARNESS_E2E_EXE` | Path to a packaged binary (`dist/win-unpacked/Vocs Code.exe`); the terminal e2e drives it instead of `out/`. |
 | `VOCS_CODE_WHISPER_INTEGRATION=1` | Opts into `tests/dictation-whisper.integration.test.ts`, which downloads the pinned whisper.cpp build and a model and transcribes a real clip. |
 | `VOCS_CODE_WHISPER_COMPUTE=gpu` | Runs that test on the CUDA build instead of the CPU one; it fails rather than accept a CPU fallback. |

@@ -136,6 +136,8 @@ export interface ChartSeries {
   values: (number | null)[];
   /** A CSS colour, normally a `var(--chart-n)` token so it follows the theme's light/dark base. */
   color: string;
+  /** Optional line marker shape; a dot fits inside a ring when their values coincide. */
+  marker?: 'dot' | 'ring';
 }
 
 export type Metric = 'cost' | 'tokens' | 'turns' | 'toolCalls' | 'duration';
@@ -367,6 +369,14 @@ export function fmtMs(ms: number): string {
   if (m < 60) return `${m}m ${Math.round(s - m * 60)}s`;
   const h = Math.floor(m / 60);
   return `${h}h ${m - h * 60}m`;
+}
+
+/** Elapsed time for multi-day samples; zero is a measurement, null is not. */
+export function fmtDuration(ms: number | null): string {
+  if (ms === null) return '—';
+  if (ms === 0) return '0s';
+  const hours = Math.floor(ms / 3_600_000);
+  return hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : fmtMs(ms);
 }
 
 function fmtMsAxis(ms: number): string {

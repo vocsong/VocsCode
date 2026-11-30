@@ -47,7 +47,8 @@ function columnPath(x: number, y: number, w: number, h: number): string {
   return `M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
 }
 
-function Swatch({ color, line }: { color: string; line?: boolean }) {
+function Swatch({ color, line, marker }: { color: string; line?: boolean; marker?: ChartSeries['marker'] }) {
+  if (marker) return <span className="swatch swatch-marker" style={marker === 'ring' ? { border: `2px solid ${color}` } : { background: color }} aria-hidden />;
   return <span className={`swatch ${line ? 'swatch-line' : ''}`} style={{ background: color }} aria-hidden />;
 }
 
@@ -78,6 +79,7 @@ export interface LegendItem {
   key: string;
   label: string;
   color: string;
+  marker?: ChartSeries['marker'];
 }
 
 /** Series keys; clickable entries hide and show a series, static ones only name the colours. */
@@ -87,12 +89,12 @@ export function Legend({ items, hidden, onToggle, line }: { items: LegendItem[];
       {items.map((s) =>
         onToggle ? (
           <button key={s.key} type="button" role="listitem" className={`legend-item ${hidden?.has(s.key) ? 'off' : ''}`} onClick={() => onToggle(s.key)} title={hidden?.has(s.key) ? `Show ${s.label}` : `Hide ${s.label}`} aria-pressed={!hidden?.has(s.key)}>
-            <Swatch color={s.color} line={line} />
+            <Swatch color={s.color} line={line} marker={s.marker} />
             {s.label}
           </button>
         ) : (
           <span key={s.key} role="listitem" className="legend-item static">
-            <Swatch color={s.color} line={line} />
+            <Swatch color={s.color} line={line} marker={s.marker} />
             {s.label}
           </span>
         )
@@ -311,14 +313,17 @@ export function LineChart({ dates, series, format, axis = format, integer, heigh
           ) : null
         )}
         {area && visible.length === 1 && <path className="chart-area" d={areaOf(visible[0].values)} style={{ fill: visible[0].color }} />}
+        {visible.map((s) => <path key={s.key} className="chart-line" d={pathOf(s.values)} style={{ stroke: s.color }} />)}
         {visible.map((s) => (
           <g key={s.key}>
-            <path className="chart-line" d={pathOf(s.values)} style={{ stroke: s.color }} />
             {s.values.map((v, i) => {
+              if (v === null) return null;
               const isolated = sparse && (s.values[i - 1] ?? null) === null && (s.values[i + 1] ?? null) === null;
-              return v !== null && (markers || isolated || hover === i)
-                ? <circle key={dates[i]} className="chart-marker" cx={x(i)} cy={y(v)} r={4} style={{ fill: s.color }} />
-                : null;
+              // Mark ties even on a long range: otherwise coincident line segments read as one series.
+              const tied = s.marker && visible.some((other) => other.marker && other.marker !== s.marker && other.values[i] === v);
+              if (!(markers || isolated || tied || hover === i)) return null;
+              const ring = s.marker === 'ring';
+              return <circle key={dates[i]} className="chart-marker" cx={x(i)} cy={y(v)} r={ring ? 7 : 4} style={ring ? { fill: 'none', stroke: s.color } : { fill: s.color }} />;
             })}
           </g>
         ))}
@@ -512,7 +517,10 @@ export interface TableSpec {
   rows: React.ReactNode[][];
 }
 
-export function DataTable({ table, compact, ariaLabel }: { table: TableSpec; compact?: boolean; ariaLabel?: string }) {
+export function DataTable({ table, compact, ariaLabel, limit }: { table: TableSpec; compact?: boolean; ariaLabel?: string; limit?: number }) {
+  const [all, setAll] = useState(false);
+  const capped = limit !== undefined && table.rows.length > limit;
+  const rows = capped && !all ? table.rows.slice(0, limit) : table.rows;
   return (
     <div className="atable-wrap">
       <table className={`atable ${compact ? 'compact' : ''}`} aria-label={ariaLabel}>
@@ -526,7 +534,7 @@ export function DataTable({ table, compact, ariaLabel }: { table: TableSpec; com
           </tr>
         </thead>
         <tbody>
-          {table.rows.map((r, i) => (
+          {rows.map((r, i) => (
             <tr key={i}>
               {r.map((cell, j) => (
                 <td key={j} className={table.columns[j]?.numeric ? 'num' : ''}>
@@ -537,6 +545,11 @@ export function DataTable({ table, compact, ariaLabel }: { table: TableSpec; com
           ))}
         </tbody>
       </table>
+      {capped && (
+        <Button variant="ghost" size="sm" aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? 'Show fewer' : `Show all ${table.rows.length}`}
+        </Button>
+      )}
     </div>
   );
 }
