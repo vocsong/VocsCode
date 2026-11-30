@@ -123,6 +123,18 @@ function stubDeps(overrides: Partial<Deps> = {}): { registry: HandlerRegistry; d
   return { registry: createHandlerRegistry(deps), deps, calls, pushes, logs };
 }
 
+it('dispatches a staleness-gated PR refresh without accepting caller-supplied repos or paths', async () => {
+  const status = { state: 'ok' as const, failedRepos: 0, lastRefreshedAt: 1, backfillInProgress: false };
+  const refresh = vi.fn(async () => status);
+  const { registry } = stubDeps({ pullRequests: { refresh } });
+  const channel = 'analytics:refreshPullRequests';
+  expect(isRemoteChannel(channel)).toBe(isRemoteChannel('analytics:summary'));
+  await expect(registry.invoke(channel, { folder: '/unexpected' })).rejects.toThrow('does not take arguments');
+  expect(refresh).not.toHaveBeenCalled();
+  await expect(registry.invoke(channel, undefined)).resolves.toEqual(status);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith({ ifStale: true });
+});
+
 async function fileResolveRig() {
   const dir = tmpDir('resolve');
   const cwd = path.join(dir, 'current');

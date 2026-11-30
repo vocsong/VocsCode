@@ -60,7 +60,8 @@ import { windowsLocalPipe } from './control/windows-pipe';
 import type { ControlResourceGuard } from './control/workspace';
 import { RemoteAudit } from './remote/audit';
 import { RemoteMirror } from './remote/mirror';
-import { AnalyticsSync } from './remote/analytics-sync';
+import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
+import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
 import { WebServer } from './web-server';
 import { MainWindowController, resolvePreloadPath } from './window';
@@ -591,12 +592,20 @@ async function main(): Promise<void> {
     log
   });
 
+  const pullRequests = new PullRequestService({
+    store: analytics,
+    projectFolders: () => [...settings.get().folders, ...sessionsRef.list().map((session) => session.config.projectRoot)],
+    changed: () => pushAll(PUSH_CHANNELS.sessionsChanged, sessionsRef.list()),
+    log
+  });
+
   // The code.vocs.io dashboard (docs/WEB-DASHBOARD.md): a connected computer uploads its analytics
   // snapshot unless sharing is off. Nothing is sent while remote access is off or unregistered.
   analyticsSync = new AnalyticsSync({
     snapshot: () => analytics.snapshot({ appVersion: app.getVersion(), platform: `${process.platform} ${process.arch}` }),
     request: (requestPath, init) => remoteHost!.analyticsRequest(requestPath, init),
     sharing: () => settings.get().remote?.shareAnalytics !== false,
+    onHeartbeat: () => { void pullRequests.refresh(); },
     log
   });
   analyticsSync.start();
@@ -617,6 +626,7 @@ async function main(): Promise<void> {
     terminals,
     runtime,
     analytics,
+    pullRequests,
     search,
     knowledge,
     intelligence: intelligenceCore,
@@ -718,6 +728,7 @@ async function main(): Promise<void> {
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
 
   winController.open();
+  setTimeout(() => { void pullRequests.refresh({ ifStale: true }); }, ANALYTICS_FIRST_SYNC_MS).unref();
   // A sign-in kept on this computer renews in the background; Settings shows "restoring" meanwhile.
   void vocsAccount.restore().catch(() => undefined);
 

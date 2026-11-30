@@ -45,6 +45,15 @@ import {
   type LedgerField
 } from './util/usage-repair';
 
+import type { PullRequestRecord } from '../shared/analytics/pull-requests';
+
+export interface StoredPullRequests {
+  accountId: string;
+  reposByOrigin: Record<string, string[]>;
+  records: PullRequestRecord[];
+  cursors: Record<string, number>;
+}
+
 export interface AnalyticsFile {
   /**
    * 1 → the codex cached-input double count; 2 → the Claude fallback-rate repricing; 3 → fork
@@ -83,6 +92,8 @@ export interface AnalyticsFile {
   files: Record<string, FileUsage>;
   /** Last `--version` each harness reported, stamped on execution records. */
   harnessVersions?: Record<string, string>;
+  /** PR records and their per-repo refresh cursors are committed together. */
+  pullRequests?: StoredPullRequests;
 }
 
 /** The three attribution dimensions of a usage record; sessions carry all of them. */

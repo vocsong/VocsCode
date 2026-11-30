@@ -24,7 +24,7 @@ import { modelKeyLabel } from '../model-names';
 import { addCounters, addToolUsage, emptyCounters, emptyToolUsage, harnessModelKey, harnessModelToolUsageRows, harnessToolUsageRows, modelToolUsageRows, toolUsageRows } from '../usage-rollup';
 
 /** The usage half of a summary; the desktop adds the reports built from its execution log. */
-export type UsageSummary = Omit<AnalyticsSummary, 'reliability' | 'codeOutput'>;
+export type UsageSummary = Omit<AnalyticsSummary, 'reliability' | 'codeOutput' | 'pullRequests'>;
 
 const EMPTY_USAGE: UsageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 

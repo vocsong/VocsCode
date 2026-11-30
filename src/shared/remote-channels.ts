@@ -19,6 +19,7 @@ const READ: readonly IpcChannel[] = [
   'sessions:transcriptPage',
   'sessions:search',
   'analytics:summary',
+  'analytics:refreshPullRequests',
   'analytics:executions',
   'skills:list',
   'skills:read',

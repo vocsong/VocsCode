@@ -7,6 +7,9 @@ import { addDay, AnalyticsStore, apportion, dayKey, emptyDay, summarize, tokensP
 import { dimensionSeries, emptyDimensions, rollupDays } from '../src/shared/usage-rollup';
 import type { SessionMeta, TranscriptItem, UsageSessionRecord, UsageTotals } from '../src/shared/types';
 
+import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
+import { injectDiskFull } from './support/disk-full';
+
 const dirs: string[] = [];
 
 afterAll(async () => {
@@ -41,6 +44,41 @@ function meta(id: string, harness: SessionMeta['config']['harness'], usageTotals
 }
 
 const log = () => undefined;
+
+it('loads a legacy store, persists PRs with their cursor, and recovers from a failed atomic write', async () => {
+  const dir = tmpDir();
+  await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 3, days: {} }));
+  const store = new AnalyticsStore(dir, { log });
+  await store.load([]);
+  expect(store.summary(0).pullRequests.counts.created).toBe(0);
+  const repo = 'owner/project';
+  const open: PullRequestRecord = {
+    url: `https://github.com/${repo}/pull/1`, repo, number: 1, title: 'One', state: 'open',
+    isDraft: true, additions: 1, deletions: 2, checks: 'none', reviewDecision: 'none',
+    createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000
+  };
+  const merged: PullRequestRecord = { ...open, state: 'merged', isDraft: false, updatedAt: open.updatedAt + 1000, mergedAt: open.updatedAt + 1000 };
+  store.setPullRequestScope('1', { [repo]: [repo] });
+  store.upsertPullRequests(repo, [open], open.updatedAt);
+  await store.flush(true);
+  store.upsertPullRequests(repo, [merged, open], merged.updatedAt);
+  const restore = await injectDiskFull();
+  try {
+    await expect(store.flush(true)).rejects.toThrow('injected disk full');
+  } finally {
+    restore();
+  }
+  const beforeRetry = new AnalyticsStore(dir, { log });
+  await beforeRetry.load([]);
+  expect(beforeRetry.pullRequestRecords()).toEqual([open]);
+  expect(beforeRetry.pullRequestCursor(repo)).toBe(open.updatedAt);
+  await store.flush(true);
+  const recovered = new AnalyticsStore(dir, { log });
+  await recovered.load([]);
+  expect(recovered.pullRequestRecords()).toEqual([merged]);
+  expect(recovered.pullRequestCursor(repo)).toBe(merged.updatedAt);
+  expect(recovered.summary(0).pullRequests.counts).toEqual({ created: 1, merged: 1, closedUnmerged: 0, openNow: 0, draftsOpen: 0 });
+});
 
 function turn(overrides: Partial<Extract<TranscriptItem, { kind: 'turn' }>> = {}): Extract<TranscriptItem, { kind: 'turn' }> {
   return { id: 'turn_1', kind: 'turn', ts: 1, status: 'completed', ...overrides };

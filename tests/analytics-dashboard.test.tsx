@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AnalyticsDayPoint, AnalyticsSummary, SessionMeta, UsageSessionRecord } from '../src/shared/types';
 import { emptyReliabilityReport } from '../src/shared/analytics/reliability';
 import { codeOutputReport, emptyCodeOutputReport } from '../src/shared/analytics/code-output';
+import { emptyPullRequestReport } from '../src/shared/analytics/pull-requests';
 import type { ExecutionRecord, TurnRecord } from '../src/shared/analytics/records';
 import { addCounters, addSlice, emptyCounters, emptyDimensions, harnessModelKey } from '../src/shared/usage-rollup';
 
@@ -74,7 +75,8 @@ const summary: AnalyticsSummary = {
   activeDays: 3,
   firstDay: days[0].date,
   reliability: emptyReliabilityReport(now),
-  codeOutput: emptyCodeOutputReport(now)
+  codeOutput: emptyCodeOutputReport(now),
+  pullRequests: emptyPullRequestReport(now, 30)
 };
 
 /** One finished turn of a session that wrote code: the calls that added `lines`, and the verdict. */

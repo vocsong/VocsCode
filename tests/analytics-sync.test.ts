@@ -1,10 +1,10 @@
 /** The desktop's analytics uploader (src/main/remote/analytics-sync.ts) against the real relay routes:
  *  what it sends, what it skips, and that the owner reads back exactly the desktop's snapshot. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FixedWindowLimiter } from '../relay/src/rate';
 import { handleHttp, type RouteContext } from '../relay/src/routes';
 import { clearAnalytics } from '../relay/src/analytics';
-import { AnalyticsSync } from '../src/main/remote/analytics-sync';
+import { ANALYTICS_HEARTBEAT_MS, AnalyticsSync } from '../src/main/remote/analytics-sync';
 import { assembleSnapshot, buildAnalyticsSnapshot, type AnalyticsSnapshot } from '../src/shared/analytics/snapshot';
 import { gunzipText } from '../src/shared/analytics/snapshot-codec';
 import type { AnalyticsHost, AnalyticsPartBody } from '../src/shared/analytics/snapshot-wire';
@@ -74,6 +74,31 @@ async function setup() {
 }
 
 describe('analytics uploader', () => {
+  it('calls the local refresh on the hourly heartbeat even with sharing disabled', async () => {
+    const onHeartbeat = vi.fn();
+    const request = vi.fn(async () => null);
+    const snapshot = () => { throw new Error('must not build a snapshot when sharing is off'); };
+    vi.useFakeTimers();
+    const sync = new AnalyticsSync({ snapshot, request, sharing: () => false, onHeartbeat, log: () => undefined });
+    try {
+      sync.start();
+      await vi.advanceTimersByTimeAsync(ANALYTICS_HEARTBEAT_MS - 1);
+      expect(onHeartbeat).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onHeartbeat).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls).toEqual([
+        ['/v1/analytics', { method: 'DELETE' }],
+        ['/v1/analytics', { method: 'DELETE' }]
+      ]);
+      sync.stop();
+      await vi.advanceTimersByTimeAsync(ANALYTICS_HEARTBEAT_MS);
+      expect(onHeartbeat).toHaveBeenCalledTimes(1);
+    } finally {
+      sync.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('uploads every part, then the manifest, and the owner reads back the same snapshot', async () => {
     const t = await setup();
     expect(await t.sync().sync()).toBe('uploaded');

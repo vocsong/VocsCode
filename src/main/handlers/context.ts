@@ -68,6 +68,7 @@ export interface HandlerDeps {
   terminals: TerminalManager;
   runtime: RuntimeResolver;
   analytics: AnalyticsStore;
+  pullRequests?: Pick<import('../pull-requests').PullRequestService, 'refresh'>;
   /** Deep session search (FTS5); derived state, safe to rebuild. */
   search: SearchIndex;
   /** Layer 2 project knowledge (wiki store + jobs); present when wired up in index.ts. */

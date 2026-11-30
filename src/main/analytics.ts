@@ -23,6 +23,7 @@ import { addSpeed, addTotals, dayKey, emptySpeed, summarize, type UsageSummary }
 import { buildAnalyticsSnapshot, SNAPSHOT_RANGES, type AnalyticsSnapshot, type AnalyticsSnapshotMeta, type SnapshotReports } from '../shared/analytics/snapshot';
 import { codeOutputReport, type CodeOutputReport } from '../shared/analytics/code-output';
 import type { ExecutionRecord } from '../shared/analytics/records';
+import { emptyPullRequestStatus, mergePullRequestRecords, pullRequestReport, type PullRequestRecord, type PullRequestRefreshStatus } from '../shared/analytics/pull-requests';
 import { reliabilityReport, type ReliabilityReport } from '../shared/analytics/reliability';
 import { ExecutionLog, type ExecutionContext, type ExecutionQuery } from './analytics-executions';
 import {
@@ -200,6 +201,7 @@ export class AnalyticsStore {
   forkSweepPending = false;
   private reliabilityCache?: { key: string; report: ReliabilityReport };
   private codeOutputCache?: { key: string; report: CodeOutputReport };
+  private prStatus = emptyPullRequestStatus();
 
   constructor(userData: string, private readonly deps: AnalyticsDeps) {
     this.file = path.join(userData, 'analytics.json');
@@ -241,7 +243,12 @@ export class AnalyticsStore {
       scannedTranscripts,
       harnessModelTools: stored?.harnessModelTools && typeof stored.harnessModelTools === 'object' ? stored.harnessModelTools : {},
       files: stored?.files && typeof stored.files === 'object' ? stored.files : {},
-      harnessVersions: stored?.harnessVersions && typeof stored.harnessVersions === 'object' ? stored.harnessVersions : {}
+      harnessVersions: stored?.harnessVersions && typeof stored.harnessVersions === 'object' ? stored.harnessVersions : {},
+      pullRequests: stored?.pullRequests
+    };
+    this.prStatus = emptyPullRequestStatus();
+    for (const cursor of Object.values(this.data.pullRequests?.cursors ?? {})) {
+      this.prStatus.lastRefreshedAt = Math.max(this.prStatus.lastRefreshedAt ?? 0, cursor);
     };
     this.recordedTools = new Set(this.data.recordedTools);
     this.recordedUserInputs = new Set(this.data.recordedUserInputs);
@@ -702,10 +709,53 @@ export class AnalyticsStore {
     return strict ? write : this.writeQueue;
   }
 
+  pullRequestScope(accountId: string): Readonly<Record<string, string[]>> {
+    const stored = this.data.pullRequests;
+    return stored?.accountId === accountId ? stored.reposByOrigin : {};
+  }
+
+  setPullRequestScope(accountId: string, reposByOrigin: Record<string, string[]>): void {
+    const stored = this.data.pullRequests;
+    if (stored?.accountId !== accountId) {
+      this.data.pullRequests = { accountId, reposByOrigin, records: [], cursors: {} };
+      this.prStatus = { ...this.prStatus, lastRefreshedAt: null };
+    } else if (JSON.stringify(stored.reposByOrigin) !== JSON.stringify(reposByOrigin)) {
+      stored.reposByOrigin = reposByOrigin;
+    } else return;
+    this.scheduleWrite();
+  }
+
+  pullRequestCursor(repo: string): number | undefined {
+    return this.data.pullRequests?.cursors[repo];
+  }
+
+  upsertPullRequests(repo: string, records: readonly PullRequestRecord[], cursor: number): void {
+    const stored = this.data.pullRequests;
+    if (!stored) throw new Error('Set the PR scope before refreshing a repo');
+    if (records.length) stored.records = mergePullRequestRecords(stored.records, records);
+    stored.cursors[repo] = Math.max(stored.cursors[repo] ?? 0, cursor);
+    this.scheduleWrite();
+  }
+
+  pullRequestRecords(): PullRequestRecord[] {
+    const stored = this.data.pullRequests;
+    if (!stored || this.prStatus.state === 'gh-missing' || this.prStatus.state === 'signed-out') return [];
+    const scope = new Set(Object.values(stored.reposByOrigin).flat());
+    return stored.records.filter((record) => scope.has(record.repo.toLowerCase()));
+  }
+
+  pullRequestStatus(): PullRequestRefreshStatus {
+    return this.prStatus;
+  }
+
+  setPullRequestStatus(status: PullRequestRefreshStatus): void {
+    this.prStatus = status;
+  }
+
   /** Summary over the last `dayLimit` days (0 = all time), with the preceding window for comparison. */
   summary(dayLimit = 30, now = Date.now()): AnalyticsSummary {
     const sessions = Object.values(this.data.sessions);
-    return { ...summarize(sessions, this.data.days, this.data.tools, this.data.modelTools, this.data.harnessModelTools, this.data.files, dayLimit, now, this.data.harnessTools), reliability: this.reliability(dayLimit, now), codeOutput: this.codeOutput(dayLimit, now) };
+    return { ...summarize(sessions, this.data.days, this.data.tools, this.data.modelTools, this.data.harnessModelTools, this.data.files, dayLimit, now, this.data.harnessTools), reliability: this.reliability(dayLimit, now), codeOutput: this.codeOutput(dayLimit, now), pullRequests: { ...pullRequestReport(this.pullRequestRecords(), dayLimit, now), status: this.prStatus } };
   }
 
   /** The reliability report for a range, rebuilt only when the log or the day changed. */
