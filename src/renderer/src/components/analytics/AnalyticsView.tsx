@@ -12,6 +12,7 @@ import { CodeTab } from './CodeTab';
 import type { Scope } from './model';
 import { TABS } from './model';
 import { OverviewTab } from './OverviewTab';
+import { PullRequestsTab } from './PullRequestsTab';
 import { ReliabilityTab } from './ReliabilityTab';
 import { SessionsTab } from './SessionsTab';
 import { SpendTab } from './SpendTab';
@@ -59,6 +60,8 @@ export function AnalyticsTabBody({ tab, scope, summary, replace }: { tab: Analyt
       return <ToolsTab scope={scope} summary={summary} />;
     case 'code':
       return <CodeTab scope={scope} summary={summary} />;
+    case 'pullRequests':
+      return <PullRequestsTab report={summary.pullRequests} scope={scope} />;
     case 'reliability':
       return <ReliabilityTab scope={scope} summary={summary} />;
     case 'sessions':
