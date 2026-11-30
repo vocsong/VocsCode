@@ -218,7 +218,7 @@ export class PullRequestService {
   }
 
   private async fetchRepo(repo: string, login: string, cursor: number | null | undefined): Promise<PullRequestRecord[]> {
-    const since = cursor == null ? '' : ` updated:>=${searchDate(Math.floor((cursor - OVERLAP_MS) / 1000))}`;
+    const since = cursor === null || cursor === undefined ? '' : ` updated:>=${searchDate(Math.floor((cursor - OVERLAP_MS) / 1000))}`;
     const ids = new Set<string>();
     await this.searchIds(`is:pr repo:${repo} author:${login}${since} sort:created-desc`, ids);
     const records: PullRequestRecord[] = [];
@@ -239,7 +239,7 @@ export class PullRequestService {
     let after: string | null = null;
     let newestCreatedAt: string | undefined;
     for (let page = 0; page < SEARCH_CAP / SEARCH_PAGE_SIZE; page++) {
-      const { search }: { search: SearchPage } = await this.graphql(SEARCH_QUERY, { term, after });
+      const search: SearchPage = (await this.graphql<{ search: SearchPage }>(SEARCH_QUERY, { term, after })).search;
       if (!Number.isSafeInteger(search.issueCount) || search.issueCount < 0) throw new Error('Invalid GitHub PR search count');
       if (page === 0) newestCreatedAt = search.nodes[0]?.createdAt;
       if (search.issueCount > SEARCH_CAP) {
