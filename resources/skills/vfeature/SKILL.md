@@ -80,16 +80,21 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    npm `.cmd` shim, pass `node <absolute JS entry>` and the CLI flags instead of the shim. Keep
    logs under `<state>/logs/`. Only register branches this run created (including repeat attempts
    on the same branch). The launcher returns the absolute status path; see the JSON below.
-3. **Monitor.** Start `node <skills>/vcore/scripts/builders.mjs watch --state <state> --run <run>` in the background
-   and return to the conversation. It exits on a builder transition; use the exit notification
-   and re-arm it while builders are running or stalled but still alive. At the start of every turn,
+3. **Monitor.** On Pi, call `builder_watch` with the state folder and run id after dispatch and
+   return to the conversation. Outside Vocs Code, copy `vfeature/pi/builder-wake.ts` into
+   `~/.pi/agent/extensions/` once and install `vcore` in Pi's global skills directory if it isn't
+   already there. The extension re-arms the watcher until all builders settle. To stop watching
+   without stopping builders, call `builder_unwatch` with the same state folder and run id.
+   On Claude, start `node <skills>/vcore/scripts/builders.mjs watch --state <state> --run <run>` in
+   the background and return to the conversation. It exits on a builder transition; use the exit
+   notification and re-arm it while builders are running or stalled but still alive.
+   At the start of every turn,
    run `node <skills>/vcore/scripts/builders.mjs status --state <state> --run <run>` to re-read every
    builder's state, elapsed time against estimate, branch and log; use the harness's status tools
    for isolated subagents. When the owner asks for status, run `status` and show every builder's
    state, elapsed time against estimate, branch and log. Report each new finish, failure or stall
    once. On Claude, rely on native
-   background notifications or scheduled wakeups. On Pi, use the bundled wake extension when
-   available. On any other lead harness, tell the owner at dispatch:
+   background notifications or scheduled wakeups. On any other lead harness, tell the owner at dispatch:
    "This harness can't wake me. Builders keep running; ask me for status and I'll check."
 4. **Re-dispatch.** After `NOT VERIFIED`, a blocking review finding or a builder question, start
    a fresh run with the same configured builder on the same branch and worktree. Resume a harness
