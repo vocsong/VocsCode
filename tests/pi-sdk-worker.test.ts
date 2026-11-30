@@ -212,6 +212,64 @@ installed('catalog shares the CLI-format profile and excludes even trusted proje
   expect(JSON.parse(anonymous.stdout)).toEqual({ models: [] });
 });
 
+installed('matches CLI RPC built-in commands and sets the same Pi process markers before extensions load', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  const version = await capture([manifestCli(), '--version'], f);
+  expect(version.code).toBe(0);
+  expect(version.stdout.trim()).toBe('0.87.0');
+  const extension = path.join(f.root, 'marker.ts');
+  const marker = path.join(f.root, 'marker.json');
+  await writeFile(extension, `
+    import { writeFileSync } from 'node:fs';
+    export default () => writeFileSync(${JSON.stringify(marker)}, JSON.stringify([
+      process.env.AI_AGENT ?? null, process.env.PI_CODING_AGENT ?? null,
+    ]));`);
+  const observe = async (args: string[]) => {
+    const child = rpc(f, process.execPath, args);
+    const { commands } = await child.request('get_commands');
+    expect(await child.close()).toBe(0);
+    const markers = JSON.parse(await readFile(marker, 'utf8'));
+    await rm(marker);
+    return { markers, llama: commands.find((command: Frame) => command.name === 'llama') };
+  };
+  const cli = await observe([manifestCli(), '--mode', 'rpc', '--no-session', '--offline',
+    '--provider', PROVIDER, '--model', MODEL, '--extension', extension]);
+  const sdk = await observe(workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF, extensionPaths: [extension] }));
+  expect(cli).toMatchObject({ markers: ['pi', 'true'], llama: { name: 'llama', source: 'extension' } });
+  expect(sdk).toEqual(cli);
+});
+
+installed('lists and selects a configured built-in llama.cpp model from the same offline profile as CLI RPC', async () => {
+  const f = await fixture();
+  const url = 'http://127.0.0.1:1';
+  const model = {
+    provider: 'llama.cpp', id: 'fixture-local-model', name: 'Fixture Local Model', api: 'openai-completions',
+    baseUrl: `${url}/v1`, reasoning: false, input: ['text'], contextWindow: 4096, maxTokens: 4096,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  // Pi stores previously discovered local models separately from models.json. Restoring that
+  // cache proves the real built-in provider registered without probing a server at startup.
+  await writeFile(path.join(f.profile, 'models-store.json'), JSON.stringify({ [model.provider]: { models: [model], checkedAt: Date.now() } }));
+  await writeFile(path.join(f.profile, 'auth.json'), JSON.stringify({
+    [model.provider]: { type: 'api_key', key: FAKE_KEY, env: { LLAMA_BASE_URL: url } },
+  }));
+  const cli = rpc(f, process.execPath, [manifestCli(), '--mode', 'rpc', '--offline', '--no-session',
+    '--provider', model.provider, '--model', model.id]);
+  expect(await cli.request('get_available_models')).toMatchObject({ models: [model] });
+  expect(await cli.close()).toBe(0);
+
+  const catalog = await capture(workerArgs({ mode: 'catalog' }), f);
+  expect(catalog.code).toBe(0);
+  const { baseUrl: _, api: __, ...summary } = model;
+  expect(JSON.parse(catalog.stdout)).toEqual({ models: [summary] });
+  expect(catalog.stdout).not.toContain(FAKE_KEY);
+  const sdk = rpc(f, process.execPath, workerArgs({ mode: 'session', sessionDir: f.sessionDir,
+    model: { provider: model.provider, model: model.id } }));
+  expect(await sdk.request('get_state')).toMatchObject({ model });
+  expect(await sdk.close()).toBe(0);
+});
+
 installed('streams authenticated replies and resumes the same Pi JSONL in SDK and CLI', async () => {
   const f = await fixture();
   const provider = await loopbackProvider(f);
@@ -445,6 +503,40 @@ installed('does not fall back to a different provider when a qualified model can
   expect(result.code).toBe(1);
   expect(result.stdout).toBe('');
   expect(result.stderr).toMatch(/selected Pi model is unavailable under its provider/);
+});
+
+test.each([
+  ['missing', undefined],
+  ['empty', 'export const builtInExtensions = [];'],
+  ['malformed', 'export const builtInExtensions = [{ name: "llama.cpp", hidden: true, factory: null }];'],
+] as const)('fails the SDK compatibility check when the pinned built-in export is %s', async (_label, builtins) => {
+  const f = await fixture();
+  const root = path.join(f.root, 'incompatible-sdk');
+  await mkdir(path.join(root, 'dist', 'core'), { recursive: true });
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({
+    name: '@earendil-works/pi-coding-agent', type: 'module', version: '0.87.0', exports: { '.': { import: './dist/index.js' } },
+  }));
+  // Give the compatibility check every other export it expects, isolating the private built-ins.
+  await writeFile(path.join(root, 'dist', 'index.js'), `
+    export const VERSION = '0.87.0';
+    const fn = () => {};
+    export const SettingsManager = { create: fn }, SessionManager = { create: fn, open: fn };
+    export const getAgentDir = fn, createAgentSessionServices = fn, createAgentSessionFromServices = fn,
+      createAgentSessionRuntime = fn, runRpcMode = fn, initTheme = fn, ProjectTrustStore = fn,
+      resolveCliModel = fn, resolveModelScopeWithDiagnostics = fn;`);
+  await Promise.all(Object.entries({
+    'project-trust': 'export const resolveProjectTrusted = () => {};',
+    'output-guard': 'export const takeOverStdout = () => {}, writeRawStdout = () => {}, flushRawStdout = () => {};',
+    'http-dispatcher': 'export const applyHttpProxySettings = () => {}, configureHttpDispatcher = () => {};',
+  }).map(([file, contents]) => writeFile(path.join(root, 'dist', 'core', `${file}.js`), contents)));
+  if (builtins !== undefined) {
+    await mkdir(path.join(root, 'dist', 'extensions'));
+    await writeFile(path.join(root, 'dist', 'extensions', 'index.js'), builtins);
+  }
+  const result = await capture([worker, root, '{"mode":"check"}'], f);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toMatch(/supported Pi 0\.87\.0 SDK.*switch Pi to CLI mode/);
+  expect(result.stdout).toBe('');
 });
 
 test('rejects an unverified installed version before importing any of its code', async () => {

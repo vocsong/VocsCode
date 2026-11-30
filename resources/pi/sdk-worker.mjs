@@ -27,12 +27,11 @@ async function loadPi(root) {
       if (await realpath(filename) !== filename) throw new Error();
       return import(pathToFileURL(filename).href);
     };
-    // These three helpers are not public in 0.87.0. Check the version and callable shape
-    // before discovering any resources. In particular, don't replace a missing trust resolver
-    // with SDK defaults: SettingsManager defaults to trusting the project.
-    const [sdk, trust, output, http] = await Promise.all([
+    // Check Pi's private modules before discovering any resources. In particular, don't
+    // replace a missing trust resolver with SDK defaults: SettingsManager trusts the project.
+    const [sdk, trust, output, http, { builtInExtensions }] = await Promise.all([
       load('dist/index.js'), load('dist/core/project-trust.js'),
-      load('dist/core/output-guard.js'), load('dist/core/http-dispatcher.js'),
+      load('dist/core/output-guard.js'), load('dist/core/http-dispatcher.js'), load('dist/extensions/index.js'),
     ]);
     if (sdk.VERSION !== PI_SDK_COMPATIBLE_VERSION || [sdk.getAgentDir, sdk.SettingsManager?.create,
       sdk.SessionManager?.create, sdk.SessionManager?.open, sdk.createAgentSessionServices,
@@ -40,7 +39,12 @@ async function loadPi(root) {
       sdk.initTheme, sdk.ProjectTrustStore, sdk.resolveCliModel, sdk.resolveModelScopeWithDiagnostics,
       trust.resolveProjectTrusted, output.takeOverStdout, output.writeRawStdout, output.flushRawStdout,
       http.applyHttpProxySettings, http.configureHttpDispatcher].some((fn) => typeof fn !== 'function')) throw new Error();
-    return { sdk, trust, output, http };
+    // Pi 0.87.0 ships exactly one built-in. Reject a partial installation rather than
+    // silently losing its command and provider; review this contract with the version pin.
+    if (!Array.isArray(builtInExtensions) || builtInExtensions.length !== 1 ||
+        builtInExtensions[0]?.name !== 'llama.cpp' || builtInExtensions[0].hidden !== true ||
+        typeof builtInExtensions[0].factory !== 'function') throw new Error();
+    return { sdk, trust, output, http, builtInExtensions };
   } catch {
     throw new StartupError(`The selected installation does not provide the supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK. ${MODE_HINT}`);
   }
@@ -87,7 +91,10 @@ async function start() {
   const request = launchRequest(text);
   // Snapshot every requested file before loading any providers or accepting RPC input.
   const appendedPrompts = await readAppendSystemPromptFiles(request.appendSystemPromptFiles ?? []);
-  const { sdk, trust, output, http } = await loadPi(root);
+  // Match Pi's CLI/RPC process markers before loading Pi or any of its extensions.
+  process.env.AI_AGENT = 'pi';
+  process.env.PI_CODING_AGENT = 'true';
+  const { sdk, trust, output, http, builtInExtensions } = await loadPi(root);
   // Install Pi's own guard *before* loading extensions. runRpcMode shares this guard and
   // writes protocol frames to the original stdout while ordinary writes go to stderr.
   process.stdout.write = originalStdout;
@@ -130,6 +137,8 @@ async function start() {
     const services = await sdk.createAgentSessionServices({
       cwd, agentDir, settingsManager, modelRuntimeSignal: deadline(), resourceLoaderReloadOptions: reloadOptions,
       resourceLoaderOptions: {
+        // The CLI passes these to the loader; the SDK does not install them by default.
+        extensionFactories: [...builtInExtensions],
         additionalExtensionPaths: extensionPaths,
         ...(catalog ? { noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true } : {}),
         ...(appendedPrompts.length ? {
