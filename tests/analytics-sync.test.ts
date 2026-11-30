@@ -27,6 +27,7 @@ function session(id: string, createdAt: number): UsageSessionRecord {
 
 // Frozen production checkPartId from before PR parts; do not use the current shared regex.
 const LEGACY_PART_ID = /^(?:(?:days|sessions)\.\d{4}-\d{2}|tools|reports)$/;
+const LEGACY_MANIFEST_BYTES = 16 * 1024;
 const pull: PullRequestRecord = {
   repo: 'example/project', number: 1, url: 'https://github.com/example/project/pull/1', title: 'Feature',
   state: 'open', isDraft: false, createdAt: Date.UTC(2026, 10, 2), updatedAt: Date.UTC(2026, 10, 2),
@@ -41,11 +42,18 @@ async function setup() {
   let connected = true;
   let legacy = false;
   const refused: string[] = [];
+  const legacyManifestBytes: number[] = [];
   const request = async (path: string, init: RequestInit = {}): Promise<Response | null> => {
     if (!connected) return null;
     sent.push(`${init.method ?? 'GET'} ${path.split('?')[0]}`);
     const url = new URL(`https://relay.example${path.replace(/^\/v1/, '')}${path.includes('?') ? '&' : '?'}device=${host.deviceId}`);
     if (legacy && init.method === 'PUT') {
+      // The old edge checks the body size before the relay can validate part ids.
+      if (url.pathname === '/analytics/manifest') {
+        const bytes = Buffer.byteLength(String(init.body));
+        legacyManifestBytes.push(bytes);
+        if (bytes > LEGACY_MANIFEST_BYTES) return Response.json({ error: 'too large' }, { status: 413 });
+      }
       const ids = url.pathname === '/analytics/part' ? [url.searchParams.get('id') ?? ''] :
         (JSON.parse(String(init.body)) as { parts: { id: string }[] }).parts.map((p) => p.id);
       if (ids.some((id) => !LEGACY_PART_ID.test(id))) {
@@ -63,7 +71,8 @@ async function setup() {
   const snapshot = (): AnalyticsSnapshot =>
     buildAnalyticsSnapshot({ ...data, tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, reports: {} }, { generatedAt: T, appVersion: '0.10.1', platform: 'win32' });
   let sharing = true;
-  const sync = (): AnalyticsSync => new AnalyticsSync({ snapshot, request, sharing: () => sharing, log: () => undefined });
+  const log = vi.fn();
+  const sync = (): AnalyticsSync => new AnalyticsSync({ snapshot, request, sharing: () => sharing, log });
 
   const ownerView = async (): Promise<AnalyticsHost> => {
     const res = await handleHttp(new Request('https://relay.example/owner/analytics', { headers: OWNER }), ctx());
@@ -89,7 +98,9 @@ async function setup() {
     ownerView,
     ownerSnapshot,
     refused,
-    useLegacyIds: () => { legacy = true; },
+    legacyManifestBytes,
+    log,
+    useLegacyRelay: () => { legacy = true; },
     setSharing: (on: boolean) => (sharing = on),
     setConnected: (on: boolean) => (connected = on)
   };
@@ -160,10 +171,11 @@ describe('analytics uploader', () => {
     if (refusal === 'manifest') t.data.pullRequests.push(pull);
     expect(await sync.sync()).toBe('uploaded');
     if (refusal === 'part') t.data.pullRequests.push(pull);
-    t.useLegacyIds();
+    t.useLegacyRelay();
     t.data.days['2026-11-02'] = day(11);
     expect(await sync.sync()).toBe('uploaded');
     expect(t.refused).toEqual([`/analytics/${refusal}`]);
+    expect(t.log).toHaveBeenCalledWith('warn', expect.stringContaining(`${refusal} rejected as invalid (400)`));
     const degraded = await t.ownerSnapshot();
     expect(degraded.days['2026-11-02'].costUsd).toBe(11);
     expect(degraded).toHaveProperty('pullRequests', []);
@@ -179,6 +191,38 @@ describe('analytics uploader', () => {
     expect(await sync.sync()).toBe('uploaded');
     expect(t.sent).toEqual(['GET /v1/analytics', 'PUT /v1/analytics/manifest']);
     expect(t.refused).toHaveLength(1);
+  });
+
+  it('keeps syncing when PR refs alone push the manifest over the old relay cap', async () => {
+    const t = await setup();
+    const sync = t.sync();
+    for (let i = 0; i < 60; i++) {
+      const createdAt = Date.UTC(2021, i, 1);
+      t.data.days[new Date(createdAt).toISOString().slice(0, 10)] = day(1);
+      t.data.sessions.push(session(`history-${i}`, createdAt));
+      t.data.pullRequests.push({ ...pull, number: i + 1, url: `https://github.com/example/project/pull/${i + 1}`, createdAt, updatedAt: createdAt });
+    }
+    // After a relay rollback, the parts are already uploaded so the manifest hits the cap first.
+    expect(await sync.sync()).toBe('uploaded');
+    t.useLegacyRelay();
+    t.sent.length = 0;
+
+    const outcome = await sync.sync();
+    expect(t.legacyManifestBytes[0]).toBeGreaterThan(LEGACY_MANIFEST_BYTES);
+    expect(outcome).toBe('uploaded');
+    expect(t.legacyManifestBytes).toHaveLength(2);
+    expect(t.legacyManifestBytes[1]).toBeLessThanOrEqual(LEGACY_MANIFEST_BYTES);
+    expect(t.refused).toEqual([]);
+    expect(t.sent).toEqual(['PUT /v1/analytics/manifest', 'PUT /v1/analytics/manifest']);
+    expect(await t.ownerSnapshot()).toEqual({ ...t.snapshot(), pullRequests: [] });
+    expect(t.log).toHaveBeenCalledWith('warn', expect.stringContaining('manifest too large (413)'));
+
+    sync.connected();
+    sync.stop();
+    t.sent.length = 0;
+    expect(await sync.sync()).toBe('uploaded');
+    expect(t.sent).toEqual(['GET /v1/analytics', 'PUT /v1/analytics/manifest']);
+    expect(t.legacyManifestBytes[2]).toBe(t.legacyManifestBytes[1]);
   });
 
   it('reads the relay manifest after a restart instead of re-uploading', async () => {

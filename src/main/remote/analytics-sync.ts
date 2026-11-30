@@ -53,7 +53,7 @@ async function refusedAsInvalid(response: Response): Promise<boolean> {
 }
 
 export class AnalyticsSync {
-  /** Older relays reject unknown part ids. Keep the downgrade across reconnects, not restarts. */
+  /** Older relays reject PR part ids or oversized manifests. Keep the downgrade across reconnects, not restarts. */
   private omitPullParts = false;
   /** The parts the relay holds under the committed manifest, by id; null until read back. */
   private uploaded: Map<string, SnapshotPartRef> | null = null;
@@ -173,15 +173,15 @@ export class AnalyticsSync {
         body: JSON.stringify({ hash: part.hash, data: toBase64(part.body) })
       });
       if (!res) return 'skipped';
-      if (isPull && await refusedAsInvalid(res)) this.useLegacyParts();
+      if (isPull && await refusedAsInvalid(res)) this.useLegacyParts('part rejected as invalid (400)');
       else if (!res.ok) throw new Error(`relay refused part ${part.id} (${res.status})`);
     }
     const commit = () => this.deps.request('/v1/analytics/manifest', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(manifest) });
     const dropPulls = () => { manifest.parts = manifest.parts.filter((part) => !isPullPart(part.id)); };
     if (this.omitPullParts) dropPulls();
     let res = await commit();
-    if (res && manifest.parts.some((part) => isPullPart(part.id)) && await refusedAsInvalid(res)) {
-      this.useLegacyParts();
+    if (res && manifest.parts.some((part) => isPullPart(part.id)) && (res.status === 413 || await refusedAsInvalid(res))) {
+      this.useLegacyParts(res.status === 413 ? 'manifest too large (413)' : 'manifest rejected as invalid (400)');
       if (!this.deps.sharing()) return this.clear();
       dropPulls();
       res = await commit();
@@ -199,8 +199,8 @@ export class AnalyticsSync {
     return 'uploaded';
   }
 
-  private useLegacyParts(): void {
+  private useLegacyParts(reason: string): void {
     this.omitPullParts = true;
-    this.deps.log('info', 'analytics: relay refused pull request parts; syncing without them until restart');
+    this.deps.log('warn', `analytics: relay refused pull request parts (${reason}); syncing without them until restart`);
   }
 }
