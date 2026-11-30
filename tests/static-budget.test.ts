@@ -81,6 +81,37 @@ describe('escape-hatch counter', () => {
     expect(c.deadDisable).toBe(2);
   });
 
+  it('counts a suppression after template substitution against the production ceiling', () => {
+    const budget = readBudget();
+    const file = 'src/main/example.ts';
+    const measured = measure(REPO_ROOT, budget, () => [
+      'const template = `${1}`;',
+      '// @ts-expect-error deliberate mismatch',
+      'const n: number = template;',
+    ].join('\n'), [file]);
+    expect(compare(budget, measured.totals).failures).toEqual([
+      { metric: 'tsExpectError', count: 1, ceiling: 0 },
+    ]);
+  });
+
+  it('does not count JSX text that looks like a suppression comment', () => {
+    const c = count('const el = <div>// @ts-ignore</div>;', 'src/renderer/src/x.tsx');
+    expect(c.tsIgnore).toBe(0);
+  });
+
+  it('uses TypeScript directive placement rules for line and block comments', () => {
+    const c = count([
+      '// This just mentions @ts-ignore',
+      '/* This just mentions @ts-expect-error */',
+      '/* @ts-ignore on an earlier line',
+      ' * not a directive on the last line */',
+      '/* explanation',
+      ' * @ts-expect-error on the last line */',
+      'const n: number = false;',
+    ].join('\n'));
+    expect({ tsIgnore: c.tsIgnore, tsExpectError: c.tsExpectError }).toEqual({ tsIgnore: 0, tsExpectError: 1 });
+  });
+
   it('separates console.log from console.{warn,error,debug,info}, exempts loggerFiles, and parses TSX', () => {
     const c = count('console.log(1); console.warn(2); console.error(3); console.debug(4); console.info(5); logger.log(6); logger.warn(7);');
     expect(c.consoleLog).toBe(1);
