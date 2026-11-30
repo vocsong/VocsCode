@@ -73,4 +73,4 @@ You'll need Node 22+, npm and Git:
 git clone -b master https://github.com/vocsong/VocsCode.git && cd VocsCode && npm run setup
 ```
 
-That installs everything (including dev dependencies, even if your environment sets `NODE_ENV=production`) and launches the app in dev mode. `npm run update` later pulls, rebuilds and relaunches, downloading the Electron runtime if it is missing.
+That installs everything (including dev dependencies, even if your environment sets `NODE_ENV=production`) and launches the app in dev mode. For later updates, quit the source-built app first, then run `npm run update`. It pulls the latest changes, reinstalls dependencies from `package-lock.json` without rewriting it, rebuilds, and relaunches the app. Git still stops the update if pulling would overwrite local changes.
