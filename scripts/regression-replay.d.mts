@@ -7,9 +7,9 @@ interface ReplaySide {
   message?: string;
 }
 
-export function runReplay(args: string[], cwd?: string):
+export function runReplay(args: string[], cwd?: string, signal?: AbortSignal): Promise<
   | { exitCode: 2; result: { verdict: 'INCONCLUSIVE'; reason: string } }
   | { exitCode: 0 | 1; result: {
     verdict: 'CONFIRMED' | 'INCONCLUSIVE'; reason: string; seed: number | null;
     baseline: ReplaySide; candidate: ReplaySide;
-  } };
+  } }>;
