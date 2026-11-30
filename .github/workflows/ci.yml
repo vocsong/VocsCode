@@ -1,7 +1,9 @@
-# Develop PRs run a compact reviewed test gate. Every other run (pushes to develop or master, PRs
-# into master, manual dispatch) runs the release tier: full offline suite, no-provider E2E, Windows
-# recovery and packaged smoke. Nothing waits on it after a develop push; the develop release-tier
-# signal workflow tracks a red develop in one issue. Paid/live tiers remain manual.
+# Develop PRs run a compact reviewed test gate and are the only runs with the Windows Builder
+# lifecycle (offline) job. Every other run (pushes to develop or master, PRs into master, manual
+# dispatch) runs the release tier: full offline suite, no-provider E2E, Windows recovery and
+# packaged smoke. The release tag gate exempts only the skipped Windows Builder lifecycle (offline)
+# job on master pushes and manual dispatches. Nothing waits on the release tier after a develop
+# push; the develop release-tier signal tracks a red develop in one issue. Paid/live tiers remain manual.
 name: CI
 
 on:

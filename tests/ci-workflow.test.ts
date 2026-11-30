@@ -82,7 +82,6 @@ describe('CI tier boundaries', () => {
 
   it('runs the focused Windows Builder tests only for applicable develop PRs', () => {
     const builders = job('windows-builders');
-    expect(builders).toContain('name: Windows Builder lifecycle (offline)');
     expect(builders).toContain('runs-on: windows-latest');
     for (const run of Object.keys(runs) as Run[]) {
       expect(evaluate(conditionOf(builders)!, run), run).toBe(run === 'a PR into develop');
@@ -240,12 +239,18 @@ describe('release tag gate', () => {
     expect(gate).toContain('-f head_sha="$SHA"');
     expect(gate).toContain('select((.event == "push" and .head_branch == "master") or .event == "workflow_dispatch")');
     expect(gate).toContain('select(.status == "completed" and .conclusion == "success")');
-    // A skipped release-tier job still fails; only the develop-PR-only job may be skipped.
-    expect(gate).toContain('select(.name != "Windows Builder lifecycle (offline)" or .conclusion != "skipped")');
     expect(gate).toContain('select(.conclusion != "success")');
     expect(gate).toMatch(/CI_WAIT_MINUTES: '\d+'/);
     expect(gate).toMatch(/timeout-minutes: \d+/);
     expect(readWorkflow('ci.yml')).toMatch(/^name: CI$/m);
+  });
+
+  it('exempts only the skipped Windows Builder job under its CI display name', () => {
+    const builderName = /^ {4}name: (.+)$/m.exec(job('windows-builders'))?.[1];
+    expect(builderName).toBeDefined();
+    const exemptNames = [...gate.matchAll(/select\(\.name != "([^"]+)" or \.conclusion != "skipped"\)/g)]
+      .map((match) => match[1]);
+    expect(exemptNames).toEqual([builderName]);
   });
 });
 
