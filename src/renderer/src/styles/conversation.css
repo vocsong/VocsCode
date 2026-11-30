@@ -8,26 +8,6 @@
   border-bottom: 1px solid var(--border);
   background: var(--bg);
 }
-.pull-request-status,
-.pull-request-status-labels {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  min-width: 0;
-}
-.pull-request-status {
-  max-width: var(--conversation-width);
-  margin: 0 auto 4px;
-  color: var(--fg-muted);
-  font-size: 12px;
-}
-.pull-request-status [data-checks='running'],
-.pull-request-status [data-merge='blocked'] { color: var(--amber); }
-.pull-request-status [data-checks='passed'],
-.pull-request-status [data-merge='ready'] { color: var(--green); }
-.pull-request-status [data-checks='failed'] { color: var(--red); }
-
 /* Not overflow-clipped: the fork menu drops out of this row. The name and crumbs truncate instead. */
 .header-title {
   display: flex;
@@ -428,10 +408,23 @@
   border-color: color-mix(in srgb, var(--blue) 32%, var(--border));
   background: color-mix(in srgb, var(--blue-soft) 55%, var(--bg-elev));
 }
-.ongoing-strip.ongoing-processes {
-  border-color: var(--border);
+.ongoing-strip.ongoing-processes,
+.ongoing-strip.pull-request-status {
   background: var(--bg-elev);
 }
+.pull-request-status-labels {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  color: var(--fg-muted);
+}
+.pull-request-status-labels [data-checks='running'],
+.pull-request-status-labels [data-merge='blocked'] { color: var(--amber); }
+.pull-request-status-labels [data-checks='passed'],
+.pull-request-status-labels [data-merge='ready'] { color: var(--green); }
+.pull-request-status-labels [data-checks='failed'] { color: var(--red); }
 .ongoing-head {
   display: flex;
   align-items: center;
