@@ -7,6 +7,7 @@ import path from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import { expect, it } from 'vitest';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
+import type { SessionMeta } from '../src/shared/types';
 import { openNewSession, pickModel, seedSettings } from './e2e-ui';
 import type { ScriptedCall } from './pi-offline-runner';
 
@@ -172,8 +173,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       await expect.poll(async () => (await created()).length).toBe(1);
       const [session] = await created();
       if (!session) throw new Error(`No ${mode} session created`);
-      expect(session.config).toMatchObject({ harness: 'pi', model: { provider, model } });
-      expect(session.config.piRuntime).toBe(mode === 'sdk' ? 'sdk' : undefined);
+      expect(session.config).toMatchObject({ harness: 'pi', piRuntime: mode, model: { provider, model } });
       return session.id;
     };
     const openSession = async (id: string) => {
@@ -244,7 +244,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       const { id, mode, history, turns, prior, other } = lane;
       await openSession(id);
       expect(await transcript(id)).toEqual(history.saved);
-      expect((await state(id))?.config.piRuntime).toBe(mode === 'sdk' ? 'sdk' : undefined);
+      expect((await state(id))?.config.piRuntime).toBe(mode);
       const continuation = `continue the ${mode} chat`;
       await send(continuation);
       await assertTurns(id, [...turns, 'completed']);
@@ -262,6 +262,12 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     const updated = JSON.parse(await fs.readFile(settingsFile, 'utf8'));
     const sdkPath = path.join(tmp, 'missing-pi-sdk');
     await fs.writeFile(settingsFile, JSON.stringify({ ...updated, pi: { ...updated.pi, sdkPath, runtime: 'sdk' } }));
+    const indexFile = path.join(userData, 'sessions.json');
+    const savedSessions = JSON.parse(await fs.readFile(indexFile, 'utf8')) as SessionMeta[];
+    const legacyCli = savedSessions.find(({ id }) => id === cli);
+    if (!legacyCli) throw new Error('No saved CLI session to simulate an older profile');
+    delete legacyCli.config.piRuntime;
+    await fs.writeFile(indexFile, JSON.stringify(savedSessions));
     win = await launch();
     await openSession(sdk);
     await send('must never reach the provider');
@@ -269,6 +275,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     expect((await state(sdk))?.status).toBe('error');
     expect(requests).toHaveLength(8);
     await openSession(cli);
+    expect((await state(cli))?.config.piRuntime).toBeUndefined();
     await send('CLI still works with a bad SDK pin');
     await assertTurns(cli, ['completed', 'completed', 'completed']);
     expect(lastUserMessages('cli').at(-1)).toContain('CLI still works with a bad SDK pin');
