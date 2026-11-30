@@ -139,6 +139,9 @@ it('keeps PR checks and merge readiness separate and scoped to their own pane', 
   expect(within(live).getByText('Checks running')).toBeTruthy();
   expect(within(live).getByText('Blocked')).toBeTruthy();
   expect(beta.queryByRole('status', { name: 'Pull request status' })).toBeNull();
+  expect(alphaPane?.querySelector('.header .pull-request-status')).toBeNull();
+  expect(live.closest('.composer > .pull-request-status:has(+ .composer-box)'),
+    'PR status row belongs inside the composer immediately before the prompt box').not.toBeNull();
 
   update({ ...pr, checks: 'passed' });
   expect(status()).toBe(live);

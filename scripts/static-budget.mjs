@@ -107,13 +107,17 @@ export function countText(fileName, text) {
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  // Directive comments: scan comment ranges only, so a string that mentions them is not counted.
+  // Use the parser's internal directive list so template rescans, JSX text, and block
+  // comment placement follow the same rules as TypeScript diagnostics.
+  for (const { type } of sf.commentDirectives ?? []) {
+    if (type === ts.CommentDirectiveType.Ignore) counts.tsIgnore++;
+    else if (type === ts.CommentDirectiveType.ExpectError) counts.tsExpectError++;
+  }
+  // File-level pragmas and obsolete ESLint disables are separate budget metrics.
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
   for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
     if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
       const comment = scanner.getTokenText();
-      if (/@ts-ignore\b/.test(comment)) counts.tsIgnore++;
-      if (/@ts-expect-error\b/.test(comment)) counts.tsExpectError++;
       if (/@ts-nocheck\b/.test(comment)) counts.tsNocheck++;
       if (/\beslint-disable\b/.test(comment)) counts.deadDisable++;
     }

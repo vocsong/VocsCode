@@ -41,6 +41,7 @@ import { providerSecrets } from './secret-ids';
 import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './vocs-account';
 import { createVocsHub, VOCS_HUB_VAULT_IDS } from './vocs-hub';
 import { SessionManager } from './session-manager';
+import { deliverSessionNotificationSound } from './session-notification-sound';
 import { retireLegacyMissionData } from './legacy-mission';
 import { createProcessSource } from './process-snapshot';
 import { ProcessTracker } from './process-tracker';
@@ -443,19 +444,20 @@ async function main(): Promise<void> {
       analyticsSync?.notify();
       pushAll(PUSH_CHANNELS.sessionsChanged, list);
     },
-    notify: (sessionId, title, body) => {
-      // An off-screen test window is never focused, so without this every approval in a live suite
-      // would raise a desktop toast on top of whatever the developer is doing.
+    notify: (sessionId, title, body, soundEvent) => {
+      // Suppress both cues and native banners for off-screen test windows.
       if (e2eQuiet) return;
-      if (!settings.get().notifications) return;
       const win = currentWindow();
+      const prefs = settings.get();
+      deliverSessionNotificationSound(prefs, soundEvent, (channel, cue) => pushToRenderer(win, channel, cue));
+      if (!prefs.notifications) return;
       if (win?.isFocused()) return;
       if (!Notification.isSupported()) return;
       const session = store.get(sessionId);
       const n = new Notification({
         title: session ? sessionTitleText({ title, config: session.config }) : title,
         body: body.slice(0, 200),
-        silent: !settings.get().soundOnApproval
+        silent: true
       });
       n.on('click', () => {
         const target = currentWindow();
