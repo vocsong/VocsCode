@@ -24,8 +24,13 @@ it('starts browser dictation without constraining capture to the saved desktop m
   const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop: stopTrack }] });
   const start = vi.fn();
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
-  vi.stubGlobal('MediaRecorder', class {
-    start = start;
+  vi.stubGlobal('MediaRecorder', class extends EventTarget {
+    state = 'inactive';
+    start() {
+      start();
+      this.state = 'recording';
+      queueMicrotask(() => this.dispatchEvent(Object.assign(new Event('dataavailable'), { data: new Blob(['audio']) })));
+    }
     stop = vi.fn();
   });
   vi.stubGlobal('AudioContext', class {
@@ -34,7 +39,7 @@ it('starts browser dictation without constraining capture to the saved desktop m
     close = vi.fn().mockResolvedValue(undefined);
   });
 
-  const recording = await startRecording();
+  const recording = await startRecording(new AbortController().signal);
   recording.cancel();
   expect(getUserMedia.mock.calls).toStrictEqual([[{ audio: {
     channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
