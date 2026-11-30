@@ -760,16 +760,13 @@ export class AnalyticsStore {
     return this.data.pullRequests?.cursors[repo];
   }
 
-  upsertPullRequests(repo: string, records: readonly PullRequestRecord[]): void {
+  /** Commit the records and the repo's start-of-search watermark together. */
+  upsertPullRequests(repo: string, records: readonly PullRequestRecord[], highWater: number): void {
     const stored = this.data.pullRequests;
     if (!stored) throw new Error('Set the PR scope before refreshing a repo');
-    const previous = stored.cursors[repo];
-    if (records.length) {
-      stored.records = mergePullRequestRecords(stored.records, records);
-      stored.cursors[repo] = records.reduce((latest, record) => Math.max(latest, record.updatedAt), previous ?? 0);
-    } else if (previous === undefined) {
-      stored.cursors[repo] = null;
-    } else return;
+    if (!records.length && stored.cursors[repo] === highWater) return;
+    if (records.length) stored.records = mergePullRequestRecords(stored.records, records);
+    stored.cursors[repo] = highWater;
     this.scheduleWrite();
   }
 

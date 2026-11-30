@@ -58,10 +58,12 @@ it('loads a legacy store, persists PRs with their cursor, and recovers from a fa
     createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000
   };
   const merged: PullRequestRecord = { ...open, state: 'merged', isDraft: false, updatedAt: open.updatedAt + 1000, mergedAt: open.updatedAt + 1000 };
+  const initialHighWater = open.updatedAt - 2000;
+  const nextHighWater = open.updatedAt - 1000;
   store.setPullRequestScope('1', { [repo]: [repo] });
-  store.upsertPullRequests(repo, [open]);
+  store.upsertPullRequests(repo, [open], initialHighWater);
   await store.flush(true);
-  store.upsertPullRequests(repo, [merged, open]);
+  store.upsertPullRequests(repo, [merged, open], nextHighWater);
   const restore = await injectDiskFull();
   try {
     await expect(store.flush(true)).rejects.toThrow('injected disk full');
@@ -71,12 +73,12 @@ it('loads a legacy store, persists PRs with their cursor, and recovers from a fa
   const beforeRetry = new AnalyticsStore(dir, { log });
   await beforeRetry.load([]);
   expect(beforeRetry.pullRequestRecords()).toEqual([open]);
-  expect(beforeRetry.pullRequestCursor(repo)).toBe(open.updatedAt);
+  expect(beforeRetry.pullRequestCursor(repo)).toBe(initialHighWater);
   await store.flush(true);
   const recovered = new AnalyticsStore(dir, { log });
   await recovered.load([]);
   expect(recovered.pullRequestRecords()).toEqual([merged]);
-  expect(recovered.pullRequestCursor(repo)).toBe(merged.updatedAt);
+  expect(recovered.pullRequestCursor(repo)).toBe(nextHighWater);
   expect(recovered.summary(0).pullRequests.counts).toEqual({ created: 1, merged: 1, closedUnmerged: 0, openNow: 0, draftsOpen: 0 });
 });
 

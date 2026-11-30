@@ -4,7 +4,8 @@ import type { PullRequestRecord, PullRequestRefreshStatus } from '../shared/anal
 
 const STALE_MS = 5 * 60_000;
 const RETRY_MS = 60_000;
-const OVERLAP_MS = 2 * 60_000;
+// Allow GitHub's search index time to catch up. Re-fetching is safe (upsert by URL).
+const OVERLAP_MS = 10 * 60_000;
 const DETAIL_BATCH = 20;
 const SEARCH_PAGE_SIZE = 100;
 const SEARCH_CAP = 1000;
@@ -89,6 +90,12 @@ function timestamp(value: string): number {
   return ts;
 }
 
+function graphqlData<T>(stdout: string): T {
+  const body = JSON.parse(stdout) as { data?: T; errors?: unknown[] };
+  if (!body.data || body.errors?.length) throw new Error('Incomplete GitHub API response');
+  return body.data;
+}
+
 function searchDate(seconds: number): string {
   return new Date(seconds * 1000).toISOString().replace('.000Z', 'Z');
 }
@@ -149,12 +156,16 @@ export class PullRequestService {
     return status;
   }
 
-  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
-    const result = await this.runGh(undefined, ['api', '--hostname', 'github.com', 'graphql', '--input', '-'], 30_000, JSON.stringify({ query, variables }));
+  private async graphqlOutput(query: string, variables: Record<string, unknown>, includeHeaders = false): Promise<string> {
+    const args = ['api', '--hostname', 'github.com', 'graphql', '--input', '-'];
+    if (includeHeaders) args.push('--include');
+    const result = await this.runGh(undefined, args, 30_000, JSON.stringify({ query, variables }));
     if (result.code !== 0 || result.truncated) throw new Error('GitHub API request failed');
-    const body = JSON.parse(result.stdout) as { data?: T; errors?: unknown[] };
-    if (!body.data || body.errors?.length) throw new Error('Incomplete GitHub API response');
-    return body.data;
+    return result.stdout;
+  }
+
+  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    return graphqlData<T>(await this.graphqlOutput(query, variables));
   }
 
   private async run(): Promise<PullRequestRefreshStatus> {
@@ -205,8 +216,8 @@ export class PullRequestService {
     let refreshed = repos.size === 0 && failed.size === 0;
     for (const [key, repo] of repos) {
       try {
-        const records = await this.fetchRepo(repo, login, store.pullRequestCursor(key));
-        store.upsertPullRequests(key, records);
+        const { records, highWater } = await this.fetchRepo(repo, login, store.pullRequestCursor(key));
+        store.upsertPullRequests(key, records, highWater);
         refreshed = true;
       } catch (e) {
         failed.add(key);
@@ -217,10 +228,19 @@ export class PullRequestService {
       refreshed ? this.now() : store.pullRequestStatus().lastRefreshedAt);
   }
 
-  private async fetchRepo(repo: string, login: string, cursor: number | null | undefined): Promise<PullRequestRecord[]> {
+  private async fetchRepo(repo: string, login: string, cursor: number | null | undefined): Promise<{ records: PullRequestRecord[]; highWater: number }> {
     const since = cursor === null || cursor === undefined ? '' : ` updated:>=${searchDate(Math.floor((cursor - OVERLAP_MS) / 1000))}`;
+    const term = `is:pr repo:${repo} author:${login}${since} sort:created-desc`;
+    // Use the first search's HTTP Date, not anything observed during paging or detail fetching.
+    // In a split backfill this is also early enough to catch PRs created after the window was bounded.
+    const output = await this.graphqlOutput(SEARCH_QUERY, { term, after: null }, true);
+    const separator = /\r?\n\r?\n/.exec(output);
+    const date = separator && /^date:[ \t]*([^\r\n]+)\r?$/im.exec(output.slice(0, separator.index))?.[1];
+    if (!separator || !date) throw new Error('Missing GitHub PR search response Date');
+    const highWater = timestamp(date);
+    const { search } = graphqlData<{ search: SearchPage }>(output.slice(separator.index + separator[0].length));
     const ids = new Set<string>();
-    await this.searchIds(`is:pr repo:${repo} author:${login}${since} sort:created-desc`, ids);
+    await this.searchIds(term, ids, { firstPage: search });
     const records: PullRequestRecord[] = [];
     const found = [...ids];
     for (let i = 0; i < found.length; i += DETAIL_BATCH) {
@@ -231,15 +251,15 @@ export class PullRequestService {
       }
       records.push(...details.nodes.map((pr) => recordOf(repo, pr)));
     }
-    return records;
+    return { records, highWater };
   }
 
-  private async searchIds(base: string, ids: Set<string>, window?: CreatedWindow): Promise<void> {
+  private async searchIds(base: string, ids: Set<string>, { window, firstPage }: { window?: CreatedWindow; firstPage?: SearchPage } = {}): Promise<void> {
     const term = window ? `${base} created:${searchDate(window[0])}..${searchDate(window[1])}` : base;
     let after: string | null = null;
     let newestCreatedAt: string | undefined;
     for (let page = 0; page < SEARCH_CAP / SEARCH_PAGE_SIZE; page++) {
-      const search: SearchPage = (await this.graphql<{ search: SearchPage }>(SEARCH_QUERY, { term, after })).search;
+      const search: SearchPage = page === 0 && firstPage ? firstPage : (await this.graphql<{ search: SearchPage }>(SEARCH_QUERY, { term, after })).search;
       if (!Number.isSafeInteger(search.issueCount) || search.issueCount < 0) throw new Error('Invalid GitHub PR search count');
       if (page === 0) newestCreatedAt = search.nodes[0]?.createdAt;
       if (search.issueCount > SEARCH_CAP) {
@@ -247,8 +267,8 @@ export class PullRequestService {
         const [first, last] = window ?? [0, Math.floor(timestamp(newestCreatedAt ?? '') / 1000)];
         if (first >= last) throw new Error('GitHub PR search exceeds its cap in a single second');
         const mid = Math.floor((first + last) / 2);
-        await this.searchIds(base, ids, [first, mid]);
-        await this.searchIds(base, ids, [mid + 1, last]);
+        await this.searchIds(base, ids, { window: [first, mid] });
+        await this.searchIds(base, ids, { window: [mid + 1, last] });
         return;
       }
       for (const pr of search.nodes) {

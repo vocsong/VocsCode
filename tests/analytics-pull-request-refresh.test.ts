@@ -10,6 +10,11 @@ const initial = Date.UTC(2026, 4, 1, 12);
 const iso = (ts: number) => new Date(ts).toISOString();
 const success = (body: unknown) => ({ code: 0, stdout: JSON.stringify(body), stderr: '' });
 const error = (code: number) => ({ code, stdout: '', stderr: 'fixture failure' });
+const searchResponse = (args: string[], date: number, search: unknown) => {
+  const result = success({ data: { search } });
+  if (args.includes('--include')) result.stdout = `HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nDate: ${new Date(date).toUTCString()}\r\n\r\n${result.stdout}`;
+  return result;
+};
 const origin = 'me/fork';
 const parent = 'other/upstream';
 const quarantined = 'owner/unavailable';
@@ -52,7 +57,7 @@ it('pages backfill, includes the fork parent once, and only loads recent authore
       const isFork = variables.term.includes(`repo:${origin}`);
       const hasNextPage = isFork && !variables.after && !variables.term.includes('updated:');
       const nodes = [{ id: variables.after ? 'old' : isFork ? 'fork' : 'upstream', createdAt: iso(initial - 3 * 86_400_000) }];
-      return success({ data: { search: { nodes, issueCount: isFork && !merged ? 2 : 1, pageInfo: { hasNextPage, endCursor: 'page2' } } } });
+      return searchResponse(args, merged ? initial + 60_000 : initial, { nodes, issueCount: isFork && !merged ? 2 : 1, pageInfo: { hasNextPage, endCursor: 'page2' } });
     }
     expect(store.pullRequestStatus().backfillInProgress).toBe(true); // unavailable repo never completed backfill
     return success({ data: { nodes: variables.ids.map((id: string) => {
@@ -87,7 +92,7 @@ it('pages backfill, includes the fork parent once, and only loads recent authore
   await service.refresh({ ifStale: true });
   expect(queries.filter((q) => q.ids).map((q) => q.ids)).toEqual([['fork'], ['upstream']]);
   expect(queries.some((q) => q.after)).toBe(false);
-  expect(queries.find((q) => q.term?.includes(`repo:${origin}`))?.term).toContain('updated:>=2026-04-30T11:58:00Z');
+  expect(queries.find((q) => q.term?.includes(`repo:${origin}`))?.term).toContain('updated:>=2026-05-01T11:50:00Z');
   expect(store.pullRequestRecords().map((p) => p.state)).toEqual(['merged', 'open', 'merged']);
   expect(store.pullRequestRecords()[0]?.closedAt).toBe(initial + 30_000);
 
@@ -97,21 +102,21 @@ it('pages backfill, includes the fork parent once, and only loads recent authore
     const { query, variables } = JSON.parse(input ?? '{}');
     return query.includes('parent {')
       ? success({ data: { repository: { nameWithOwner: `${variables.owner}/${variables.name}`, parent: null } } })
-      : success({ data: { search: { issueCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } });
+      : searchResponse(args, initial, { issueCount: 0, nodes: [], pageInfo: { hasNextPage: false } });
   });
   const switchedAt = initial + 10 * 60_000;
   now.mockReturnValue(switchedAt);
   expect((await service.refresh()).state).toBe('ok');
   expect(store.pullRequestRecords()).toEqual([]);
-  expect(store.pullRequestCursor(origin)).toBeNull();
+  expect(store.pullRequestCursor(origin)).toBe(initial); // even an empty backfill has a server watermark
   expect(store.pullRequestCursor(parent)).toBeUndefined();
   await store.flush();
 });
 
-it('uses GitHub update times for the cursor despite local clock skew and retains it on empty results', async () => {
-  const { store, service, gh, now } = await fixture();
+it('uses the search response Date despite local clock skew, even on empty results', async () => {
+  const { store, service, gh, now } = await fixture([origin]);
   now.mockReturnValue(initial + 60 * 60_000);
-  let updatedAt = initial;
+  let serverTime = initial;
   let empty = false;
   gh.mockImplementation(async (_cwd, args, _timeout, input) => {
     if (args.includes('user')) return success({ id: 1, login: 'me' });
@@ -120,21 +125,64 @@ it('uses GitHub update times for the cursor despite local clock skew and retains
     const id = 'authored';
     if (query.includes('nodes(ids:')) return success({ data: { nodes: [{
       id, url: `https://github.com/${origin}/pull/1`, number: 1, title: 'One', state: 'OPEN', isDraft: false,
-      createdAt: iso(initial - 1000), updatedAt: iso(updatedAt), additions: 1, deletions: 0, commits: { nodes: [] }
+      createdAt: iso(initial - 1000), updatedAt: iso(serverTime - 1000), additions: 1, deletions: 0, commits: { nodes: [] }
     }] } });
-    const nodes = empty ? [] : [{ id, createdAt: iso(initial - 1000), updatedAt: iso(updatedAt), author: { login: 'me' } }];
-    const page = { nodes, issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null } };
-    return success({ data: { search: page, repository: { pullRequests: page } } });
+    const nodes = empty ? [] : [{ id, createdAt: iso(initial - 1000) }];
+    return searchResponse(args, serverTime, { nodes, issueCount: nodes.length, pageInfo: { hasNextPage: false } });
   });
   expect((await service.refresh()).state).toBe('ok');
   expect(store.pullRequestCursor(origin)).toBe(initial);
-  updatedAt += 30_000;
-  expect((await service.refresh()).state).toBe('ok');
-  expect(store.pullRequestCursor(origin)).toBe(updatedAt);
   empty = true;
+  serverTime += 30_000;
   now.mockReturnValue(initial + 2 * 60 * 60_000);
   expect((await service.refresh()).lastRefreshedAt).toBe(now());
-  expect(store.pullRequestCursor(origin)).toBe(updatedAt);
+  expect(store.pullRequestCursor(origin)).toBe(serverTime);
+  await store.flush();
+});
+
+it('recovers a PR merged between detail batches of a long refresh', async () => {
+  const { store, service, gh } = await fixture([origin]);
+  const t = (minutes: number) => initial + minutes * 60_000;
+  const prs = Array.from({ length: 21 }, (_, i) => ({ id: `pr${i + 1}`, number: i + 1, createdAt: iso(t(-i - 1)) }));
+  const x = prs[0]!;
+  const z = prs[20]!;
+  let serverTime = t(-1);
+  let longRefresh = false;
+  let incrementalTerm = '';
+  gh.mockImplementation(async (_cwd, args, _timeout, input) => {
+    if (args.includes('user')) return success({ id: 1, login: 'me' });
+    const { query, variables } = JSON.parse(input ?? '{}');
+    if (query.includes('parent {')) return success({ data: { repository: { nameWithOwner: origin, parent: null } } });
+    const updatedAt = (id: string) => id === x.id && serverTime >= t(5) ? t(5) : id === z.id && serverTime >= t(8) ? t(8) : t(-1);
+    if (query.includes('search(')) {
+      const term: string = variables.term;
+      if (term.includes('updated:')) incrementalTerm = term;
+      const since = /updated:>=(\S+)/.exec(term)?.[1];
+      const nodes = since ? prs.filter(({ id }) => updatedAt(id) >= Date.parse(since)) : prs;
+      return searchResponse(args, serverTime, { nodes, issueCount: nodes.length, pageInfo: { hasNextPage: false } });
+    }
+    const ids: string[] = variables.ids;
+    if (longRefresh) serverTime = ids.includes(x.id) ? t(1) : t(9);
+    return success({ data: { nodes: ids.map((id) => {
+      const pr = prs.find((p) => p.id === id)!;
+      const merged = id === x.id && serverTime >= t(5);
+      return { ...pr, url: `https://github.com/${origin}/pull/${pr.number}`, title: 'PR', state: merged ? 'MERGED' : 'OPEN', isDraft: false,
+        updatedAt: iso(updatedAt(id)), mergedAt: merged ? iso(t(5)) : null, additions: 0, deletions: 0, commits: { nodes: [] } };
+    }) } });
+  });
+  expect((await service.refresh()).state).toBe('ok');
+  longRefresh = true;
+  serverTime = t(0);
+  expect((await service.refresh()).state).toBe('ok');
+  const record = (number: number) => store.pullRequestRecords().find((pr) => pr.number === number);
+  expect(record(x.number)?.state).toBe('open'); // read at t=1; merged at t=5
+  expect(record(z.number)?.updatedAt).toBe(t(8)); // read at t=9
+
+  longRefresh = false;
+  expect((await service.refresh()).state).toBe('ok');
+  expect(record(x.number)).toMatchObject({ state: 'merged', mergedAt: t(5) });
+  // A larger overlap alone could mask this particular timeline; pin the start watermark too.
+  expect(incrementalTerm).toContain('updated:>=2026-05-01T11:50:00Z');
   await store.flush();
 });
 
@@ -144,8 +192,7 @@ it('gates tab-open refresh by successful data age and retries a failure after on
     if (args.includes('user')) return success({ id: 1, login: 'me' });
     const { query, variables } = JSON.parse(input ?? '{}');
     if (query.includes('parent {')) return success({ data: { repository: { nameWithOwner: `${variables.owner}/${variables.name}`, parent: null } } });
-    const page = { nodes: [], issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null } };
-    return success({ data: { search: page, repository: { pullRequests: page } } });
+    return searchResponse(args, initial, { nodes: [], issueCount: 0, pageInfo: { hasNextPage: false } });
   });
   expect((await service.refresh()).lastRefreshedAt).toBe(initial);
   const authCalls = () => gh.mock.calls.filter(([, args]) => args.includes('user')).length;
@@ -211,7 +258,11 @@ it('recursively splits capped authored search windows and fetches every PR in sm
   const prs = Array.from({ length: 2002 }, (_, i) => ({
     id: `pr${i + 1}`, number: i + 1, createdAt: iso(i < 1000 ? Date.UTC(2010, 3, 1) : initial - (i < 1501 ? 3600_000 : 0))
   })).reverse();
-  const byId = new Map(prs.map((pr) => [pr.id, pr]));
+  const duringSplit = { id: 'late', number: 2003, createdAt: iso(initial + 5 * 60_000) };
+  const byId = new Map([...prs, duringSplit].map((pr) => [pr.id, pr]));
+  let serverTime = initial;
+  let searchedWindow = false;
+  const updatedAt = (pr: typeof duringSplit) => pr.number === 2002 && searchedWindow ? iso(initial + 25 * 60_000) : pr.createdAt;
   const searches: Array<{ term: string; count: number; offset: number }> = [];
   const detailIds: string[][] = [];
   gh.mockImplementation(async (_cwd, args, _timeout, input) => {
@@ -221,14 +272,22 @@ it('recursively splits capped authored search windows and fetches every PR in sm
     if (query.includes('search(')) {
       const term: string = variables.term;
       const window = /created:(\S+)\.\.(\S+)/.exec(term);
-      const matching = window ? prs.filter((p) => Date.parse(p.createdAt) >= Date.parse(window[1]!) && Date.parse(p.createdAt) <= Date.parse(window[2]!)) : prs;
+      const since = /updated:>=(\S+)/.exec(term)?.[1];
+      if (window) {
+        searchedWindow = true;
+        serverTime = initial + 30 * 60_000;
+      }
+      const indexed = searchedWindow ? [duringSplit, ...prs] : prs;
+      const matching = indexed.filter((p) =>
+        (!window || (Date.parse(p.createdAt) >= Date.parse(window[1]!) && Date.parse(p.createdAt) <= Date.parse(window[2]!))) &&
+        (!since || Date.parse(updatedAt(p)) >= Date.parse(since)));
       const offset = Number(variables.after ?? 0);
       searches.push({ term, count: matching.length, offset });
       const cap = Math.min(1000, matching.length);
-      return success({ data: { search: {
+      return searchResponse(args, serverTime, {
         issueCount: matching.length, nodes: matching.slice(offset, Math.min(offset + 100, cap)),
         pageInfo: { hasNextPage: offset + 100 < cap, endCursor: String(offset + 100) }
-      } } });
+      });
     }
     if (query.includes('nodes(ids:')) {
       const ids: string[] = variables.ids;
@@ -236,7 +295,7 @@ it('recursively splits capped authored search windows and fetches every PR in sm
       return success({ data: { nodes: ids.map((id) => {
         const pr = byId.get(id)!;
         return { ...pr, url: `https://github.com/${origin}/pull/${pr.number}`, title: 'PR', state: 'OPEN', isDraft: false,
-          updatedAt: pr.createdAt, additions: 0, deletions: 0, commits: { nodes: [] } };
+          updatedAt: updatedAt(pr), additions: 0, deletions: 0, commits: { nodes: [] } };
       }) } });
     }
     // The old unfiltered connection never asks the server to restrict results to this author.
@@ -251,6 +310,11 @@ it('recursively splits capped authored search windows and fetches every PR in sm
   expect(detailIds.every((batch) => batch.length <= 20)).toBe(true);
   expect(detailIds.flat().sort()).toEqual(prs.map((pr) => pr.id).sort());
   expect(store.pullRequestRecords()).toHaveLength(2002);
+  expect(store.pullRequestRecords().some((pr) => pr.number === duringSplit.number)).toBe(false);
+
+  expect((await service.refresh()).state).toBe('ok');
+  expect(store.pullRequestRecords().some((pr) => pr.number === duringSplit.number)).toBe(true);
+  expect(store.pullRequestRecords()).toHaveLength(2003);
   await store.flush();
 });
 
@@ -267,7 +331,7 @@ it('resolves nested project folders to GitHub origins and ignores other Git host
   }
   gh.mockResolvedValueOnce(success({ id: 1, login: 'me' }))
     .mockResolvedValueOnce(success({ data: { repository: { nameWithOwner: 'Me/Fork', parent: null } } }))
-    .mockResolvedValueOnce(success({ data: { search: { issueCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } }));
+    .mockImplementationOnce(async (_cwd, args) => searchResponse(args, initial, { issueCount: 0, nodes: [], pageInfo: { hasNextPage: false } }));
   const service = new PullRequestService({ store, projectFolders: () => [nested, project, nonGitHub], log, now, changed, hasGh, gh });
   expect((await service.refresh()).state).toBe('ok');
   expect(gh).toHaveBeenCalledTimes(3);
