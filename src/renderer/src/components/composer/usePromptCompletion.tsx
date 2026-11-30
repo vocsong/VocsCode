@@ -15,6 +15,7 @@ type Options = Omit<Parameters<typeof slashEntries>[0], 'query'> & {
   searchScope?: SearchScope;
   harnessName: string;
   harnessNote: string | null;
+  showEmptySlashNote?: boolean;
 };
 
 function fitPrompt(el: HTMLTextAreaElement, maxHeight: number) {
@@ -99,6 +100,7 @@ export function usePromptCompletion(ref: React.RefObject<HTMLTextAreaElement | n
   const sharedActive = sharedMatches[sharedActiveIndex];
   const slashMatches = slash ? slashEntries({ ...options, query: slash.query })
     .filter((row) => listShared || row.source !== 'app' || row.insert !== 'skill') : [];
+  const slashNote = slashMatches.length || options.showEmptySlashNote ? harnessNote : null;
   const slashIndex = slash && slash.index < slashMatches.length ? slash.index : 0;
   useEffect(() => {
     sharedRef.current?.querySelector<HTMLElement>('.popover-item.active')?.scrollIntoView?.({ block: 'nearest' });
@@ -145,7 +147,7 @@ export function usePromptCompletion(ref: React.RefObject<HTMLTextAreaElement | n
 
   const handleKey = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (e.nativeEvent.isComposing) return false;
-    if (e.key === 'Escape' && (sharedActive || mentionState?.results.length || currentSearch?.error || slashMatches.length)) {
+    if (e.key === 'Escape' && (sharedActive || mentionState?.results.length || currentSearch?.error || slashMatches.length || (slash && slashNote))) {
       e.preventDefault();
       if (sharedActive) setDismissedSharedDraft(text);
       clear();
@@ -178,7 +180,7 @@ export function usePromptCompletion(ref: React.RefObject<HTMLTextAreaElement | n
   };
 
   return {
-    clear, handleKey,
+    clear, handleKey, slashOpen: slash !== null,
     textareaProps: {
       onChange,
       onBlur: () => { if (suggestShared) setDismissedSharedDraft(text); clear(); },
@@ -189,7 +191,7 @@ export function usePromptCompletion(ref: React.RefObject<HTMLTextAreaElement | n
     },
     popovers: <>
       <MentionPopover mention={mentionState} mentionError={currentSearch?.error ? 'Search unavailable' : null} onPick={pickMention} />
-      <SlashPopover slash={slash ? { ...slash, index: slashIndex } : null} slashMatches={slashMatches} harnessName={harnessName} harnessNote={harnessNote} popoverRef={slashRef} onPick={pickSlash} />
+      <SlashPopover slash={slash ? { ...slash, index: slashIndex } : null} slashMatches={slashMatches} harnessName={harnessName} harnessNote={slashNote} popoverRef={slashRef} onPick={pickSlash} />
       {suggestShared && sharedUnavailable && <div className="popover slash-note muted small" role="status">Could not load Shared skill suggestions. You can still type the name.</div>}
       {sharedActive && (
         <div id={sharedListId} ref={sharedRef} className="popover slash-popover" role="listbox" aria-label="Shared skills">

@@ -199,6 +199,39 @@ describe('handler registry', () => {
     expect(createWithSharedSkill).not.toHaveBeenCalled();
   });
 
+  it('reads only enabled default Pi skill and template commands without consulting a runtime', async () => {
+    const agentDir = tmpDir('pi-commands');
+    const piConfig = new PiConfigStore({ env: { PI_CODING_AGENT_DIR: agentDir } });
+    const { registry, deps } = stubDeps({ piConfig });
+    const resolve = vi.spyOn(deps.runtime, 'resolve');
+    const send = vi.spyOn(deps.sessions, 'send');
+    const command = 'pi:firstPromptCommands';
+    const file = async (name: string, text: string) => {
+      const target = path.join(agentDir, name);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, text);
+    };
+    await file('skills/tile/SKILL.md', '---\nname: museum-tile\ndescription: Inspect a tile\n---\nSkill body');
+    await file('skills/bad/SKILL.md', 'Missing metadata');
+    await file('prompts/review-fixture.md', 'Template body');
+    await file('prompts/disabled.md', 'Disabled body');
+    await file('prompts/nested/no.md', 'Not a default template');
+    await file('settings.json', JSON.stringify({ prompts: ['-prompts/disabled.md'] }));
+    expect(isRemoteChannel(command)).toBe(false);
+    expect(agentChannels()).not.toContain(command);
+    await expect(registry.invoke(command, undefined, 'user')).rejects.toThrow(/desktop owner/);
+    await expect(registry.invoke(command, { path: ws }, 'desktop')).rejects.toThrow();
+    await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([
+      { name: 'review-fixture', kind: 'prompt' },
+      { name: 'skill:museum-tile', kind: 'skill', description: 'Inspect a tile' }
+    ]);
+    await deps.settings.update({ pi: { ...deps.settings.get().pi, extraArgs: ['--no-prompt-templates'] } });
+    await file('settings.json', JSON.stringify({ enableSkillCommands: false }));
+    await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([]);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('keeps playbook skill sync desktop-only and validates the switch before it reaches the service', async () => {
     const status = { allowed: true, version: 1, harnesses: [], noticePending: false };
     const pack = { status: vi.fn(async () => status), sync: vi.fn(async () => status), setEnabled: vi.fn(async () => status), dismissNotice: vi.fn(async () => status) };
