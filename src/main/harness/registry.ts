@@ -91,7 +91,7 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
       }
       case 'pi': {
         if (opts.piRuntime === 'sdk') {
-          const models = await discoverPiSdkModels(settings, runtime, opts.getApiKey);
+          const models = await discoverPiSdkModels(settings, runtime);
           return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
         }
         const bin = runtime.resolve('pi');

@@ -172,9 +172,12 @@ test.runIf(Boolean(packageDir))('uses the literal tilde profile override for the
     const settings = defaultSettings();
     settings.binaries.pi = manifestCli();
     const runtime = new RuntimeResolver({ appRoot: f.root, resourcesDir: resources, appRuntimeDir: f.root }, () => settings);
-    const catalog = () => listHarnessModels({ harness: 'pi', piRuntime: 'sdk', settings, runtime, getApiKey: async () => undefined });
+    vi.stubEnv('OPENAI_API_KEY', undefined);
+    const getApiKey = vi.fn(async (id: string) => id === 'openai' ? 'unused-app-vault-fixture-key' : undefined);
+    const catalog = () => listHarnessModels({ harness: 'pi', piRuntime: 'sdk', settings, runtime, getApiKey });
     expect(await runtime.availability('pi')).toMatchObject({ available: true, version: '0.87.0', authenticated: true });
     const result = await catalog();
+    expect(getApiKey).not.toHaveBeenCalled();
     expect(result.error).toBeUndefined();
     expect(result.models).toEqual(expect.arrayContaining([expect.objectContaining({ provider: PROVIDER, id: MODEL })]));
     expect(JSON.stringify(result)).not.toContain(FAKE_KEY);
@@ -210,6 +213,25 @@ test.runIf(Boolean(packageDir))('catalog shares the CLI-format profile and exclu
   const anonymous = await capture(workerArgs({ mode: 'catalog' }), f);
   expect(anonymous.code).toBe(0);
   expect(JSON.parse(anonymous.stdout)).toEqual({ models: [] });
+});
+
+test.runIf(Boolean(packageDir))('flushes the SDK catalog and exits even when a global extension keeps a timer alive', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  const extensions = path.join(f.profile, 'extensions');
+  const loaded = path.join(f.root, 'timer-loaded');
+  await mkdir(extensions);
+  await writeFile(path.join(extensions, 'timer.ts'), `
+    import { writeFileSync } from 'node:fs';
+    export default () => {
+      writeFileSync(${JSON.stringify(loaded)}, 'loaded');
+      setInterval(() => {}, 60_000);
+    };
+  `);
+  const result = await capture(workerArgs({ mode: 'catalog' }), f);
+  expect(await readFile(loaded, 'utf8')).toBe('loaded');
+  expect(JSON.parse(result.stdout)).toMatchObject({ models: [{ provider: PROVIDER, id: MODEL }] });
+  expect(result.code).toBe(0);
 });
 
 test.runIf(Boolean(packageDir))('matches CLI RPC built-in commands and sets the same Pi process markers before extensions load', async () => {

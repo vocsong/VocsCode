@@ -168,7 +168,8 @@ export function piSdkStartupError(stderr: string): Error {
   return new Error(SDK_DIAGNOSTICS.find((message) => message === lastLine) ?? SDK_FAILURE);
 }
 
-/** Anchor the profile before changing cwd, using the same home/tilde rules as the rest of the app. */
-export function piSdkEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** Anchor the shared Pi profile before changing cwd. Only inherit env; never inject app provider keys. */
+export function piSdkEnv(): NodeJS.ProcessEnv {
+  const env = process.env;
   return { ...env, PI_CODING_AGENT_DIR: path.resolve(piAgentDir({ env })) };
 }

@@ -7,7 +7,7 @@ import { installPiAgentOverrides } from '../pi-agents';
 import { errorMessage, withTimeout } from '../util/async';
 import { piSdkEnv } from '../pi/sdk-runtime';
 import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
-import { piProviderEnv, selectPiRuntime } from './pi-runtime';
+import { selectPiRuntime } from './pi-runtime';
 import { usesWindowsCommandShim } from './spawn';
 import { sessionAppendPrompt } from './system-prompt';
 import type { HarnessContext } from './types';
@@ -89,14 +89,14 @@ export async function preparePiLaunch(
   const sessionDir = selected.mode === 'sdk' ? path.resolve(ctx.sessionDir, 'pi') : path.join(ctx.sessionDir, 'pi');
   await fs.mkdir(sessionDir, { recursive: true });
 
-  // Subagents inherit the session model: override pi-subagents' pinned Explore agent in pi's
-  // global agent dir, without clobbering a user's file there. The same pass drops a legacy
-  // project copy and turns on usage reporting so subagent spend reaches the session totals and
-  // analytics.
-  await installPiAgentOverrides({
-    cwd: meta.cwd,
-    log: (level, message) => ctx.log(level, `[pi] ${message}`)
-  });
+  if (selected.mode === 'cli') {
+    // Keep the legacy pi-subagents override and usage setup on CLI only. The SDK's bundled
+    // subagents discover their definitions without changing the shared profile.
+    await installPiAgentOverrides({
+      cwd: meta.cwd,
+      log: (level, message) => ctx.log(level, `[pi] ${message}`)
+    });
+  }
 
   const mcpServers = (await ctx.mcpServers()).map(({ def }) => def);
   // The bridge consumes the gateway definitions (memory) from the launch environment,
@@ -122,7 +122,7 @@ export async function preparePiLaunch(
   const effortFile = path.join(sessionDir, 'reasoning-effort.json');
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
 
-  const baseEnv = selected.mode === 'sdk' ? piSdkEnv(await piProviderEnv(ctx.getApiKey)) : process.env;
+  const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
   const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';

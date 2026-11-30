@@ -46,7 +46,8 @@ visits to Import within the guide; dismissing the guide does not persist those d
   side by side. CLI is the normal choice for Pi and uses the usual binary override, wrappers,
   extra arguments, installer and updates. SDK is an opt-in saved only for that chat; existing Pi
   chats without a choice stay on CLI. Both use the same Pi profile (`~/.pi/agent` or
-  `PI_CODING_AGENT_DIR`), so signing in with Pi CLI also signs in the SDK. The SDK requires
+  `PI_CODING_AGENT_DIR`), so signing in with Pi CLI also signs in the SDK. The SDK uses that
+  profile and inherited environment, not provider keys saved in Vocs Code. It requires
   Pi 0.87.0; if the selected CLI is incompatible or wrapped, set **Pi SDK path** under
   **Settings → Harnesses** to an absolute path to a separate compatible npm package or its Pi
   executable. This doesn't change the CLI installation. A failed SDK chat never falls back to CLI;

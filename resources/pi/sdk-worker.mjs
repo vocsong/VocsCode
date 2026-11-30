@@ -189,7 +189,8 @@ async function start() {
       resolveExactModel(sdk, modelRuntime, ref)).map(({ provider, model }) => ({ provider, model }));
     output.writeRawStdout(JSON.stringify({ models: models.map(modelSummary), launchable }) + '\n');
     await output.flushRawStdout();
-    return;
+    // This one-shot process is done even if a global extension left timers open.
+    process.exit(0);
   }
 
   if (request.sessionFile && !(await stat(request.sessionFile).catch(() => undefined))?.isFile()) {
