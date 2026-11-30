@@ -148,6 +148,35 @@ verification. Run it
 after any production relay/landing deploy and after pairing, socket or mirror changes; if no
 credentials or deployment are available, report the live tier as unverified.
 
+## Playbook verification tools
+
+- [Check plan](../scripts/check-plan.mjs): choose required checks from trusted base policy before
+  running tests. A plan is not evidence.
+- [Readiness](../scripts/pr-readiness.mjs): report-only pilot for proof freshness and PR head
+  checks, with a separate head-matched merge helper. Follow [Releasing](RELEASING.md#merging-integration-prs).
+- [Regression replay](../scripts/regression-replay.mjs): prove a named assertion fails for the
+  expected reason at a pinned baseline and passes at a pinned candidate. See
+  [portable verification records](VERIFICATION-RECORDS.md#replay-and-readiness) for the handoff.
+- [Skill-pack version](../scripts/skill-pack-version.mjs): the develop PR gate requires a version
+  bump when the pack hash changes against the merge base and rejects any version decrease.
+- [Builder lifecycle scope](../scripts/builder-lifecycle-scope.mjs): selects when the develop PR
+  job **Windows Builder lifecycle (offline)** runs and which suites it runs.
+
+After a hard kill, remove only the stranded replay worktrees under `vocs-regression-*` with
+`git worktree remove` from the source repo (use `--force` for a dirty replay checkout), then
+`git worktree prune` if a checkout is already gone. Git worktree removal does not traverse the
+ancestor `node_modules` link. Before deleting the temp folder recursively, unlink that junction
+first (plain `rmdir` without `/s` in `cmd.exe`): PowerShell 5.1 `Remove-Item -Recurse` follows
+junctions and could delete the linked dependencies.
+
+### Offline integrated acceptance
+
+Run `npx vitest run tests/playbook-acceptance.test.ts` for playbook or Builder lifecycle changes.
+It uses a scripted Builder, a throwaway repo and bare remote, and a fake `gh` to exercise dispatch,
+wake, proof handoff, readiness, merge readback, and cleanup. It does not cover model behavior, real
+harness wake behavior, provider authentication, or GitHub's live API and branch protection.
+Live acceptance with a real harness is a separate opt-in gate.
+
 ## Opt-in Electron suites (no provider key)
 
 Use the matching `tests/e2e.<name>.test.ts` files from the coverage map. Build once for the same
@@ -212,7 +241,9 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Shared Skills catalog, owner IPC, and `/skill` | `tests/shared-skills.test.ts`, `tests/shared-skill-turn.test.ts`, `tests/handler-registry.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/composer-harness-commands.test.tsx` + `e2e.shared-skills` and `e2e.session-view` (built-in skill navigation). The new E2E launches real Electron and a scripted ACP agent, verifies exactly one prompt, then relaunches with the same profile. Run the separate [live Shared Skills smoke](SHARED-SKILLS.md#verification) to certify logged-in runtimes. |
 | Portable verification record evaluation (`scripts/verify-evidence.mjs`) | `tests/verify-evidence.test.ts`; run the standalone example in [Verification records](VERIFICATION-RECORDS.md) |
 | Harness-native slash commands (adapter reporting, `/` popover, `//name` route) | `tests/harness-commands.test.ts`, `tests/composer-harness-commands.test.tsx`, `tests/claude-goal-commands.test.ts`, `tests/pi-startup-compatibility.test.ts`, `tests/acp-turn-state.test.ts`, `tests/codex-skills.test.ts` + `e2e.harness-commands` |
-| Bundled v* playbook skills — content (`resources/skills/v*`), the repo overlay (`.vocs/playbooks/`), sync into harness skill folders (`main/skill-pack*.ts`, `skillPack:*` IPC), the Skills page switch and first-run notice (`SkillPackControls.tsx`) | `tests/v-playbooks.test.ts` (also pins `docs/playbook-flows.html` and its History row to `SKILL_PACK_VERSION`), `tests/varchitect-report.test.ts` (the varchitect report template renders its example data and reports bad data), `tests/skill-pack-ui.test.tsx`, `tests/skill-pack.test.ts` (editing any v* file fails its version pin until `SKILL_PACK_VERSION` and `SKILL_PACK_HASH` are bumped), `tests/skills.test.ts`, `tests/handler-registry.test.ts` + `e2e.session-view` (isolated harness homes with `VOCS_CODE_SKILL_SYNC=1`: install, name clash left alone, notice once, switch off/on across a restart) |
+| Playbook check planning, readiness, replay and pack version gate | `tests/check-plan.test.ts`, `tests/pr-readiness.test.ts`, `tests/regression-replay.test.ts`, `tests/skill-pack-version.test.ts` |
+| Playbook or Builder lifecycle changes | `tests/builder-lifecycle-scope.test.ts`, `tests/playbook-acceptance.test.ts`; see [offline integrated acceptance](#offline-integrated-acceptance) and the focused Windows Builder job |
+| Bundled v* playbook skills — content (`resources/skills/v*`), the repo overlay (`.vocs/playbooks/`), sync into harness skill folders (`main/skill-pack*.ts`, `skillPack:*` IPC), the Skills page switch and first-run notice (`SkillPackControls.tsx`) | `tests/v-playbooks.test.ts` (also pins `docs/playbook-flows.html` and its History row to `SKILL_PACK_VERSION`), `tests/varchitect-report.test.ts` (the varchitect report template renders its example data and reports bad data), `tests/skill-pack-ui.test.tsx`, `tests/skill-pack.test.ts` (checks `SKILL_PACK_HASH` against the bundle; the PR gate enforces `SKILL_PACK_VERSION`), `tests/skill-pack-upgrade.test.ts` (offline Claude install, upgrade, and discovery), `tests/skills.test.ts`, `tests/handler-registry.test.ts` + `e2e.session-view` (isolated harness homes with `VOCS_CODE_SKILL_SYNC=1`: install, name clash left alone, notice once, switch off/on across a restart) |
 | Usage panel, `/usage` shortcut, and desktop subscription limits | `tests/session-usage.test.ts`, `tests/usage-panel.test.tsx`, `tests/composer-harness-commands.test.tsx`, `tests/codex-quota.test.ts`, `tests/claude-usage-accounting.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/handler-registry.test.ts` + `e2e.usage` (automatic inline Codex limits, passive Claude observations, and manual vendor launches; no harness prompt) |
 | Analytics dashboard, `src/main/analytics*.ts`, `src/shared/analytics/**` | `tests/analytics*.test.ts(x)` + `e2e.vision` |
 | Settings navigation/search, `settings-catalog.ts`, `SettingsPrimitives.tsx`, `components/settings.css` | `tests/settings-navigation.test.tsx`, `tests/branch-prefix-settings-ui.test.tsx`, `tests/context-ui.test.tsx` + `e2e.layout`; update and run the affected section’s E2E below. The layout suite captures isolated light/dark review screenshots in `tests/artifacts/settings-redesign-*.png`; see [Settings UX](SETTINGS.md). |

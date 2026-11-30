@@ -7,9 +7,12 @@
 - **PR body:** Follow [Report tight](../../AGENTS.md#report-tight); put the verdict line and
   evidence in **Verification**. If required proof is missing, open or keep the PR as a draft
   (`gh pr create --draft`); mark it ready only after verifying the final patch.
-- **Method:** Use the head-matched squash command in the integration PR rules below (add
-  `--subject "<conventional title>"` if needed). From a worktree, delete the remote branch separately after the merge is confirmed,
-  rather than relying on `--delete-branch`.
+- **Readiness:** Run `node scripts/pr-readiness.mjs check` for the report-only pilot; see the
+  [header](../../scripts/pr-readiness.mjs) for inputs. It does not change branch protection or
+  substitute for human approvals, review, or required GitHub checks.
+- **Method:** After meeting the integration PR rules below, use `node scripts/pr-readiness.mjs merge`
+  with `--expect-head <sha>` for the verified and reviewed head. It wraps head-matched squash and
+  reads back PR state. From a worktree, delete the remote branch separately after confirming the merge.
 
 ## Policy: auto
 

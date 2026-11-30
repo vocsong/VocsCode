@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="vocs-skill-pack-version" content="9">
-<meta name="vocs-flow-updated" content="2026-11-30">
+<meta name="vocs-skill-pack-version" content="10">
+<meta name="vocs-flow-updated" content="2026-12-01">
 <title>Vocs Code · v* playbooks — skills and end-to-end flows</title>
 <style>
   :root {
@@ -203,8 +203,8 @@
       <h4>vverify</h4><div class="q">Does it work? Proven, re-run by someone else, keyed to the patch.</div>
       <ul>
         <li>Commit first; tree must be clean (patch-id covers committed changes only).</li>
-        <li>Diff paths → <code>feature-map.md</code> rows → required layers + exact commands. Add layers, never drop one.</li>
-        <li>Builder runs §1–3, saves logs, writes <code>evidence/&lt;branch-key&gt;.md</code>, proves the regression test <b>bites</b> in a detached scratch worktree of the base.</li>
+        <li>Trusted check plan for pinned SHAs + <code>feature-map.md</code> → required checks. Add checks, never drop one.</li>
+        <li>Builder runs §1–3, saves logs, writes <code>evidence/&lt;branch-key&gt;.md</code>, and uses regression replay to prove the test <b>bites</b>. Record results in a portable verification record.</li>
         <li>§4: independent verifier on a <b>different model family</b> (Claude → Codex → Pi/Gemini) re-runs without trusting the report.</li>
       </ul>
       <table class="ladder">
@@ -244,12 +244,12 @@
     <div class="stage" style="--c:var(--ship)">
       <h4>vmerge</h4><div class="q">Land it (repo policy: <code>## Policy: auto</code>).</div>
       <ul>
-        <li><b>Preconditions:</b> verdict VERIFIED and patch-id still matches; review clean; rebased (base touched my files → re-run L0 + focused L1).</li>
+        <li><b>Preconditions:</b> verdict VERIFIED with current proof, review clean, and the remote head matches the verified and reviewed head. Readiness reports which checks can carry forward.</li>
         <li>Local lint before push. Conventional title by user-visible effect (<code>test:</code>/<code>chore:</code> don't bump versions). Own git identity, no trailers.</li>
         <li>PR body = Report tight; <code>Verdict: … · patch-id … · L0 L1 L2:builder-only · verifier …</code> under Verification. Missing proof → <code>--draft</code>.</li>
         <li><b>CI recovery loop:</b> <code>gh pr checks --required --watch</code> → in-scope failure: fix, re-verify, re-review, push → unrelated failure: rerun once, record the flake → fails again: real.</li>
         <li><b>Holds:</b> incomplete review, check didn't run / inconclusive, owner decision open, permission gating or secrets, destructive, redesign awaiting visual OK, you asked.</li>
-        <li>Head-matched squash → <b>read back</b> <code>gh pr view --json state,mergedAt</code> (a merge can just queue) → delete remote branch separately from a worktree.</li>
+        <li>Readiness merge helper → head-matched squash → <b>read back</b> actual PR state (a merge can just queue) → delete remote branch separately from a worktree.</li>
         <li>Post-merge: tick spec checklist, <code>builders.mjs cleanup --slice</code>, run-record end line.</li>
       </ul>
     </div>
@@ -424,7 +424,7 @@ const SK = {
     does:'Prefactor first, shared foundations first, then vertical, independent, one-builder slices with file ownership and no collisions; maximise slices ready at once. Wide refactors: expand → migrate → contract.',
     calls:[], gates:['granularity at spec sign-off'], writes:'Slices table + checklist inside the spec'},
   vverify:   {col:3, c:'proof',  inv:'auto', blurb:'Prove it works, independently',
-    does:'Commit, map diff → feature-map layers, run every required layer (L0 static, L1 tests, L2 runtime, L3 formal, measurement), prove the regression test bites, independent re-run on another model family, verdict keyed to git patch-id.',
+    does:'Commit and pin SHAs → trusted check plan + feature-map layers → run required checks and replay the regression → independent re-run → portable record and verdict.',
     calls:['vformal'], gates:[], writes:'evidence/<key>.md, verdicts/<key>.json, logs/'},
   vformal:   {col:3, c:'proof',  inv:'name', blurb:'Build an L3 check for one area',
     does:'One property ("a session never returns to running after stop") → fast-check model-based by default, TLA+ for cross-process → state bounds → prove it catches a broken variant → register a recheck command.',
@@ -433,7 +433,7 @@ const SK = {
     does:'Fresh, read-only Standards and Spec reviewers in separate processes, preferably from another model family. Pinned routes: Claude Code / claude-opus-5-5 / high for GPT builders, Pi / openai-codex/gpt-6.2-sol / high for Claude builders. Check the native model output and require REVIEW COMPLETE for each axis. Try the other route once on failure; an incomplete axis holds the PR. Evidence-only findings; lead scans gate integrity; blast-radius rung for risky diffs; converge within 3 rounds.',
     calls:['vmerge'], gates:['incomplete axis → INCONCLUSIVE, PR held','3-round limit → escalate'], writes:'review logs; notes for the PR'},
   vmerge:    {col:3, c:'ship',   inv:'name', blurb:'Open the PR and land it',
-    does:'Preconditions (verdict + patch-id + rebase) → repo merge.md policy (bundled default is hold; this repo: auto) → PR with verdict line → CI recovery loop → merge or hold → read back → post-merge cleanup.',
+    does:'Current verdict and review on the observed head → repo merge.md policy → CI recovery loop → readiness report and head-matched merge or hold → read back → cleanup.',
     calls:[], gates:['human holds per merge.md / RELEASING.md'], writes:'PR, run-record end line'},
   'feature-map.md': {col:4, c:'overlay', inv:'file', blurb:'Paths → required layers + commands',
     does:'Layers by change type: prose L0; shipped markdown (resources/**) L0 L1 + skill-pack version/hash bump; code L0 L1 (+L2 user-visible); session completion ownership +L3. L3 candidates: wider lifecycle, permission gating.', calls:[], gates:[], writes:'read by vverify'},
@@ -526,12 +526,12 @@ document.addEventListener('click', e => {
 // lanes: u=you, l=lead agent, b=builder, i=independent verifier/reviewers, c=GitHub & CI, s=state files
 const LANES = [['u','You','--user'],['l','Lead agent','--lead'],['b','Builder (worktree)','--builder'],['i','Other model family','--indep'],['c','GitHub · CI','--ci'],['s','State files','--state']];
 const FIN = (who='b', spec='the plan for this slice') => [
-  {w:who, t: who==='b' ? 'Builder proof (vverify §1–3)' : 'Own proof (vverify §1–3)', sk:'vverify', p:'Commit → clean tree → diff mapped to feature-map layers → L0 lint/typecheck, L1 focused tests, L2 E2E if user-visible. Regression test proven to bite on a detached scratch worktree of the base.', f:'evidence/<key>.md · logs/'},
+  {w:who, t: who==='b' ? 'Builder proof (vverify §1–3)' : 'Own proof (vverify §1–3)', sk:'vverify', p:'Commit → clean tree → diff mapped to feature-map layers → L0 lint/typecheck, L1 focused tests, L2 E2E if user-visible. Trusted check plan adds a floor; replay the regression on pinned commits.', f:'evidence/<key>.md · logs/'},
   {w:'i', t:'Independent re-run (§4)', sk:'vverify', p:'Different family (Claude builder → Codex). Re-runs every layer without trusting the report; Electron layers it can\'t launch become builder-only.', br:[['VERIFIED → review','--proof'],['NOT VERIFIED ↺ builder with failing output','--danger'],['INCONCLUSIVE → PR opens held','--ship']], loop:-1},
-  {w:'s', t:'Verdict recorded', p:'Keyed to git patch-id (PowerShell: run the pipe inside cmd /c).', f:'verdicts/<key>.json'},
+  {w:'s', t:'Verdict recorded', p:'Save a portable record; matching patch-id alone does not carry proof forward.', f:'verdicts/<key>.json'},
   {w:'i', t:'Two reviewers, read-only', sk:'vreview', p:`Standards (AGENTS.md → … → wiki) and Spec (${spec}) run separately. Pinned routes: Claude Code / claude-opus-5-5 for a GPT builder, Pi / openai-codex/gpt-6.2-sol for a Claude builder (both high). Require native model confirmation and REVIEW COMPLETE for each axis; try the other route once on failure. Evidence or it's dropped.`, br:[['both complete, no blocker/major → merge','--proof'],['blocker/major ↺ fix → re-verify → re-review that axis (≤3 rounds)','--danger'],['incomplete axis → INCONCLUSIVE, PR held','--gate']], loop:-3},
   {w:'l', t:'Gate integrity + blast radius', sk:'vreview', p:'Lead names every weakened test, raised timeout or edited pin to you. Risky diff: the one fact safety rests on, proven up the rungs.'},
-  {w:'c', t:'PR opened, CI watched', sk:'vmerge', p:'Patch-id still matches, rebased, local lint, Conventional title, Report-tight body + verdict line. gh pr checks --required --watch; in-scope fail → fix & re-verify; unrelated → rerun once.', loop:0},
+  {w:'c', t:'PR opened, CI watched', sk:'vmerge', p:'Current proof and review, local lint, Conventional title, Report-tight body + verdict line. gh pr checks --required --watch; in-scope fail → fix & re-verify; unrelated → rerun once.', loop:0},
   {w:'c', t:'Squash-merge into develop', sk:'vmerge', p:'Policy: auto unless a hold applies. Read back gh pr view --json state,mergedAt; delete remote branch separately.'},
   {w:'l', t:'Clean up and report', p:'builders.mjs cleanup, run-record end line {"outcome":"merged"}, final report: Task · Done · Files · Verification · PR · Notes.', f:'runs.jsonl (end)'},
 ];
@@ -565,7 +565,7 @@ const SC = [
      {w:'b', t:'Builders on every ready slice (≤3)', sk:'builders.mjs', p:'S2 and S3 run in parallel worktrees once S1 has landed. Each gets brief, owned files, shared notes.', f:'builders/<run>/*.json'},
      {w:'l', t:'Per slice: verify → review → merge', sk:'vverify · vreview · vmerge', p:'Full finish pipeline for each slice; land in dependency order and rebase the next ready slices on the new base.', loop:-1},
      {w:'c', t:'Slice PRs merge in order', p:'Each PR ticks its box in the spec checklist; the last tick gets its own small follow-up if needed.'},
-     {w:'l', t:'End-to-end acceptance on develop', p:'The spec\'s acceptance check runs once on the base after the last slice; cleanup without --slice.', f:'runs.jsonl (end)'},
+     {w:'l', t:'End-to-end acceptance on develop', p:'The final Slice has a named acceptance check and owner. Run it on the base after landing; record passing proof or name an explicit rollout gate, separately from merges.', f:'runs.jsonl (end)'},
      {w:'l', t:'Report tight', p:'Task · Done · Files · Verification · PR (every slice PR) · Notes.'} ] },
  { id:'bug', name:'Bug fix', c:'--danger',
    title:'Bug fix — red loop before theory, root cause, pattern sweep', ask:'“Notification sound plays twice when two sessions finish together.”',

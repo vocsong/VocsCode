@@ -30,4 +30,5 @@ that alter the flow should also refresh the page; the test does not enforce over
 
 | Version | Updated | Flow changes |
 | --- | --- | --- |
+| 10 | 2026-12-01 | Trusted check planning, pinned replay, readiness and head-matched merge, and acceptance recorded separately from Slice merges. |
 | 9 | 2026-11-30 | First committed version. Covers pack v9: pinned reviewer routes, REVIEW COMPLETE, incomplete review axis holds the PR. |

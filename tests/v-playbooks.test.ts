@@ -124,6 +124,37 @@ describe('bundled v* playbook skills', () => {
     }
   });
 
+  it('keeps integrated acceptance separate from slice merges', () => {
+    const feature = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const done = feature.split('## Done means')[1]?.replace(/\s+/g, ' ');
+    expect(done).toMatch(/integrated acceptance.*recorded \*\*passing\*\* result.*rollout gate/);
+    for (const name of ['vfeature', 'vcore']) {
+      expect(readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8')).toContain('"acceptance":"passed|failed|pending|gated"');
+    }
+  });
+
+  it('requires the remote head to match verification and review before merging', () => {
+    const text = readFileSync(path.join(skillsDir, 'vmerge', 'SKILL.md'), 'utf8');
+    const preconditions = text.split('## 1. Preconditions')[1]?.split('## 2.')[0]?.replace(/\s+/g, ' ');
+    expect(preconditions).toContain('observed remote head must equal both the verified head and the reviewed head');
+    expect(preconditions).toContain('--match-head-commit');
+  });
+
+  it('binds each material spec criterion to an observable check and an owner', () => {
+    const text = readFileSync(path.join(skillsDir, 'vspec', 'SKILL.md'), 'utf8');
+    const shape = text.split('## Shape')[1]?.split('```')[1]?.replace(/\s+/g, ' ');
+    expect(shape).toMatch(/material acceptance criterion.*ID.*fixture or starting state.*observable expected outcome.*owner/);
+  });
+
+  it('keeps repository-specific verification commands out of bundled skills', () => {
+    for (const name of vSkills) {
+      for (const file of markdownFiles(path.join(skillsDir, name))) {
+        expect(readFileSync(file, 'utf8'), path.relative(root, file))
+          .not.toMatch(/scripts\/(?:check-plan|pr-readiness|regression-replay)/);
+      }
+    }
+  });
+
   it('spells out vfeature builder precedence, the preflight hold and dispatch notice', () => {
     const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
     expect(text).toContain('`Builder: <harness> · <model> · <thinking>`');
