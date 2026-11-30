@@ -5,7 +5,7 @@
  */
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -116,6 +116,54 @@ async function splitWithB() {
   fireEvent.click(sidebarRow('s_b'));
   await waitFor(() => expect(paneText(1)).toContain('beta question'));
 }
+
+it('keeps PR checks and merge readiness separate and scoped to their own pane', async () => {
+  const url = 'https://github.com/example/project/pull/42';
+  const pr = { url, number: 42, checks: 'running', merge: 'blocked' } as const;
+  const update = (pullRequest: NonNullable<SessionMeta['pullRequest']>, archived = false) => {
+    act(() => useStore.getState().setSessions([{ ...A, pullRequest, archived }, B]));
+  };
+  render(<App />);
+  await splitWithB();
+  const [alphaPane, betaPane] = panes();
+  const alpha = within(alphaPane!);
+  const beta = within(betaPane!);
+  const transcript = paneText(0);
+  const status = () => alpha.getByRole('status', { name: 'Pull request status' });
+  const github = 'Open PR #42 on GitHub';
+  expect(alpha.queryByRole('button', { name: github })).toBeNull();
+
+  update(pr);
+  const live = status();
+  expect(live.getAttribute('aria-live')).toBe('polite');
+  expect(within(live).getByText('Checks running')).toBeTruthy();
+  expect(within(live).getByText('Blocked')).toBeTruthy();
+  expect(beta.queryByRole('status', { name: 'Pull request status' })).toBeNull();
+
+  update({ ...pr, checks: 'passed' });
+  expect(status()).toBe(live);
+  expect(within(live).getByText('Checks passed')).toBeTruthy();
+  expect(within(live).getByText('Blocked')).toBeTruthy();
+  update({ ...pr, checks: 'passed', merge: 'ready' });
+  expect(within(live).getByText('Ready to merge')).toBeTruthy();
+  update({ ...pr, checks: 'failed', merge: 'unknown' });
+  expect(within(live).getByText('Checks failed')).toBeTruthy();
+  expect(within(live).getByText('Readiness unknown')).toBeTruthy();
+  update({ ...pr, checks: 'none' });
+  expect(within(live).getByText('No checks reported')).toBeTruthy();
+  update({ ...pr, checks: 'unknown' });
+  expect(within(live).getByText('Checks unavailable')).toBeTruthy();
+  expect(paneText(0)).toBe(transcript);
+
+  await act(async () => { fireEvent.click(alpha.getByRole('button', { name: github })); });
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'app:openExternal')).toEqual([['app:openExternal', { url }]]);
+  update({ ...pr, url: 'https://github.com.example/project/pull/42' });
+  expect(alpha.queryByRole('button', { name: github })).toBeNull();
+  update(pr, true);
+  await act(async () => { await useStore.getState().setActive(A.id); });
+  expect(paneText(0)).toBe(transcript);
+  expect(screen.queryByRole('status', { name: 'Pull request status' })).toBeNull();
+});
 
 describe('split view, empty pane holding focus', () => {
   it('leaves Back returning to the previous session rather than blanking the active pane', async () => {

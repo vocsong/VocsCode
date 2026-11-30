@@ -50,7 +50,38 @@ async function setup() {
   return { manager, store, published, meta };
 }
 
-describe('sidebar PR refresh fencing', () => {
+describe('session PR refresh fencing', () => {
+  it('publishes live check changes without a turn and never restores a previous ready result', async () => {
+    const { manager, store, published, meta } = await setup();
+    const url = 'https://github.com/owner/repo/pull/7';
+    const head = 'a'.repeat(40);
+    const ready = { url, number: 7, head, checks: 'passed', merge: 'ready' } as const;
+    probe.mockResolvedValueOnce({ ...open, pullRequest: { ...ready, checks: 'running', merge: 'unknown' } })
+      .mockResolvedValueOnce({ ...open, pullRequest: ready })
+      .mockResolvedValueOnce({ pr: false, merged: false, unknown: true })
+      .mockResolvedValueOnce({ ...open, pullRequest: { ...ready, head: 'b'.repeat(40), checks: 'none', merge: 'unknown' } })
+      .mockResolvedValueOnce(merged);
+
+    manager.list();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(store.get(id)?.pullRequest?.checks).toBe('running');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.get(id)?.pullRequest).toEqual(ready);
+    await store.upsert(meta);
+    const restored = new SessionStore(root);
+    await restored.load();
+    expect(restored.get(id)?.pullRequest).toBeUndefined();
+    const index: unknown = JSON.parse(await fs.readFile(path.join(root, 'sessions.json'), 'utf8'));
+    expect(JSON.stringify(index)).not.toContain('pullRequest');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(store.get(id)?.pullRequest).toEqual({ url, number: 7, checks: 'unknown', merge: 'unknown' });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(store.get(id)?.pullRequest).toMatchObject({ head: 'b'.repeat(40), checks: 'none', merge: 'unknown' });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.get(id)?.pullRequest).toBeUndefined();
+    expect(published).toEqual(['pr', 'pr', 'pr', 'pr', 'merged']);
+    await manager.flushPendingPersists();
+  });
   it.each(['unavailable', 'rejected'] as const)('keeps the PR after an %s lookup and polls again', async (kind) => {
     const { manager, store, published } = await setup();
     if (kind === 'rejected') probe.mockRejectedValueOnce(new Error('offline'));
