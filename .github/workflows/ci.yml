@@ -1,7 +1,9 @@
-# Develop PRs run a compact reviewed test gate. Every other run (pushes to develop or master, PRs
-# into master, manual dispatch) runs the release tier: full offline suite, no-provider E2E, Windows
-# recovery and packaged smoke. Nothing waits on it after a develop push; the develop release-tier
-# signal workflow tracks a red develop in one issue. Paid/live tiers remain manual.
+# Develop PRs run a compact reviewed test gate and are the only runs with the Windows Builder
+# lifecycle (offline) job. Every other run (pushes to develop or master, PRs into master, manual
+# dispatch) runs the release tier: full offline suite, no-provider E2E, Windows recovery and
+# packaged smoke. The release tag gate exempts only the skipped Windows Builder lifecycle (offline)
+# job on master pushes and manual dispatches. Nothing waits on the release tier after a develop
+# push; the develop release-tier signal tracks a red develop in one issue. Paid/live tiers remain manual.
 name: CI
 
 on:
@@ -167,3 +169,43 @@ jobs:
           path: tests/artifacts/windows-offline-metrics.json
           if-no-files-found: ignore
           retention-days: 7
+
+  windows-builders:
+    name: Windows Builder lifecycle (offline)
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Check Builder lifecycle scope
+        id: scope
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=$(git merge-base "$PR_BASE_SHA" HEAD)
+          git diff --name-only -z --no-renames "$base" HEAD | node scripts/builder-lifecycle-scope.mjs >> "$GITHUB_OUTPUT"
+      - name: Builder lifecycle not applicable
+        if: steps.scope.outputs.run == 'false'
+        shell: bash
+        run: |
+          echo "Windows Builder lifecycle: not applicable"
+      - run: npm ci --include=dev
+        if: steps.scope.outputs.run == 'true'
+        env:
+          NODE_ENV: development
+      - name: Run Builder lifecycle tests
+        if: steps.scope.outputs.run == 'true'
+        shell: bash
+        run: |
+          files=$(node scripts/builder-lifecycle-scope.mjs --files)
+          mapfile -t suites <<< "$files"
+          report="$RUNNER_TEMP/windows-builders-report.json"
+          # Run serially so the suites' Windows process probes do not contend with each other.
+          npx vitest run "${suites[@]}" --no-file-parallelism --reporter=default --reporter=json --outputFile="$report"
+          node scripts/test-report-check.mjs "$report" "${suites[@]}"
