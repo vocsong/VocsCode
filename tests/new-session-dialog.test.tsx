@@ -105,7 +105,7 @@ describe('NewSessionDialog', () => {
 
     // The recheck was for that harness only: the next switch is served from the cache again.
     await waitFor(() => expect(recheck.disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Pi CLI (RPC)', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pi CLI (RPC)' }));
     await waitFor(() => expect(modelCalls()).toHaveLength(3));
     expect(modelCalls()[2]).toMatchObject({ harness: 'pi' });
     expect(modelCalls()[2].refresh).toBeUndefined();
@@ -117,8 +117,8 @@ describe('NewSessionDialog', () => {
       availability: { pi: { available: true, authenticated: true, authMethod: 'subscription' } },
     });
     const dialog = render(<NewSessionDialog />);
-    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)', exact: true });
-    const sdk = () => screen.getByRole('button', { name: 'Pi SDK', exact: true });
+    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)' });
+    const sdk = () => screen.getByRole('button', { name: 'Pi SDK' });
     const start = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Start session/ });
     expect(cli().nextElementSibling).toBe(sdk());
     expect(cli().getAttribute('aria-pressed')).toBe('true');
