@@ -13,6 +13,7 @@ npm run lint                   # type-aware oxlint across src, relay/src, tests,
 npm run lint:suggest           # diff-scoped advisor: local ratchet debt and determinism hints on touched files
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
+npm --silent run test:changed -- --plan # emit only the local selection plan as JSON
 npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
 npm test                       # full offline suite — release gate
 npm run build                  # desktop out/ and web relay/public/app/
@@ -78,6 +79,24 @@ and untracked edits. Fetch to refresh the base; set `VOCS_CODE_TEST_BASE` to use
 `package.json`, lockfile, `tsconfig*.json`, or Vite/Vitest/Electron-Vite config change **on your
 branch or worktree** falls back to the full offline suite: it can affect tests that don't import it.
 An upstream-only edit no longer triggers that fallback.
+
+Use `npm run test:changed -- --plan` to inspect the unfiltered local selection without executing
+suites. Use `npm --silent run test:changed -- --plan` for machine consumers: `--silent` suppresses
+npm's script banner. `--plan` must be the only argument after the npm separator; it does not accept
+`--list`, filename filters, or Vitest options. `VOCS_CODE_TEST_BASE` still applies.
+
+The JSON object contains `criterion` (`offline.changed-tests`), `base` (the resolved base commit
+passed to selection, not necessarily the merge base), `mode` (`affected` or `full-toolchain`),
+`reason` (`changed-files` or the first lexicographically sorted toolchain path that triggered
+fallback), `suites` (sorted, unique repo-relative paths with `/` separators), and `platform`,
+`nodeVersion`, and `vitestVersion`. Selection comes from the same Vitest file listing as `--list`,
+including the remote-live exclusion. It describes discovery, not which tests will run or skip.
+An empty plan has `suites: []` and exits `1`; a missing base or failed discovery exits nonzero with
+a diagnostic and no plan JSON. A nonempty plan exits `0`, which is not a test result.
+
+This is a local runner aid, not a replacement for the feature map, hosted `test:pr`, or release
+verification. See [portable verification records](VERIFICATION-RECORDS.md#local-changed-test-evidence)
+for how to record an actual run.
 
 `tests/workspace-files.test.ts` exercises real directory junctions on Windows and directory
 symlinks on POSIX for exact resolution, escapes, fallback non-traversal and dangling links. POSIX
