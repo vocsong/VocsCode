@@ -41,14 +41,18 @@ isolate every launch with their own `VOCS_CODE_USER_DATA` temp directory.
 `develop` is the integration branch and is kept fast to iterate on; `master` is the release gate
 and carries the full weight.
 
+Before pushing a code or tooling patch to a PR branch (including a draft or CI fix), run the
+same full `npm run lint` used in CI and fix lint failures first. `lint:suggest` and post-edit
+feedback are advisory, not substitutes. Pure prose changes don't need local lint.
+
 Verify the final patch before marking the PR ready for review, not necessarily before a local
 commit. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
-checks if the final patch changes. If proof is missing, name the gap and follow the
-[merge hold rules](RELEASING.md#merging-integration-prs).
+checks if the final patch changes; reuse the full lint result if its inputs haven't changed.
+If proof is missing, name the gap and follow the [merge hold rules](RELEASING.md#merging-integration-prs).
 
 | Tier | When | Local, before the PR is ready for review | CI |
 | --- | --- | --- | --- |
-| Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr` (allowlist + the diff's affected offline tests), `test:relay-do`, build (Ubuntu) |
+| Develop | every PR into `develop` | affected regression tests; lint before push, final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, lint, `test:pr` (allowlist + the diff's affected offline tests), `test:relay-do`, build (Ubuntu) |
 | Release | PRs into `master`, pushes to `master`, manual dispatch; also every push to `develop`, where nothing waits on it | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
 | Live | by hand, as the sections below require | provider-credit and logged-in-runtime suites | never |
 
@@ -65,7 +69,7 @@ checks if the final patch changes. If proof is missing, name the gap and follow 
    required tests not in the list: Vitest's import graph can't see every subprocess input, disk
    fixture, or opt-in suite. Appending test filenames to `test:changed` *filters* its selection; it
    doesn't add extra files. An empty selection or a skipped test is not verification of a change.
-3. **Final code/tooling diff:** Run `npm run typecheck` and `npm run build` once. Reuse that build
+3. **Final code/tooling diff:** Run `npm run lint` before push, and run `npm run typecheck` and `npm run build`. Reuse that build
    and pass just the new/edited no-provider E2E files to `node scripts/e2e-guard.mjs`. Run manual/opt-in
    checks when the coverage map calls for them. Don't run the full release tier for a routine PR.
 
