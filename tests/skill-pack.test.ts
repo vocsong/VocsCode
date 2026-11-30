@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeSettings } from '../src/main/settings';
-import { BUNDLED_SKILL_PACK, SKILL_PACK_HASH, SKILL_PACK_VERSION, bundleHash, type SkillPackBundle } from '../src/main/skill-pack-bundle';
+import { BUNDLED_SKILL_PACK, SKILL_PACK_HASH, bundleHash, type SkillPackBundle } from '../src/main/skill-pack-bundle';
 import { SkillPackService, skillSyncAllowed } from '../src/main/skill-pack';
 import { SKILL_PACK_MANIFEST, type SkillPackStatus } from '../src/shared/skill-pack';
 import type { AppSettings, SkillHarness } from '../src/shared/types';
@@ -65,8 +65,8 @@ describe('bundled pack', () => {
     for (const files of BUNDLED_SKILL_PACK.values()) for (const text of files.values()) expect(text).not.toContain('\r');
   });
 
-  it('pins its content to the pack version (edit a skill → bump SKILL_PACK_VERSION and update SKILL_PACK_HASH)', () => {
-    expect({ version: SKILL_PACK_VERSION, hash: bundleHash() }).toEqual({ version: SKILL_PACK_VERSION, hash: SKILL_PACK_HASH });
+  it('matches the configured hash to the actual bundle', () => {
+    expect(bundleHash()).toBe(SKILL_PACK_HASH);
   });
 });
 

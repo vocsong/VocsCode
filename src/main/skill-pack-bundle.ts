@@ -4,13 +4,14 @@
  * runs read the same text without a resources path. Line endings are normalized to LF so a Windows
  * checkout (autocrlf) and a Linux build embed — and hash — the same bytes.
  */
-import { createHash } from 'node:crypto';
+import { hashPack, orderSkills } from './skill-pack-hash';
+export { fileHash } from './skill-pack-hash';
 
 /**
  * Bump whenever any bundled v* file changes. Sync only replaces an untouched installed copy when
  * this is higher than the version recorded in the harness folder, so a dev build and the installed
- * app with different packs never undo each other. tests/skill-pack.test.ts pins the content hash
- * below to this version: editing a skill without bumping both fails the test.
+ * app with different packs never undo each other. The hash pin checks the bundle content;
+ * scripts/skill-pack-version.mjs checks for a version bump against the merge base.
  */
 export const SKILL_PACK_VERSION = 8;
 export const SKILL_PACK_HASH = '89557ffc1213e8390cd2719c75437a867c895d87e50448d89de23de9a1c3ba3a';
@@ -33,21 +34,12 @@ function load(): SkillPackBundle {
     files.set(rel, text.replace(/\r\n/g, '\n'));
     skills.set(name, files);
   }
-  return new Map([...skills.entries()].sort(([a], [b]) => a.localeCompare(b)));
+  return orderSkills(skills);
 }
 
 export const BUNDLED_SKILL_PACK: SkillPackBundle = load();
 
-/** Content hash of one file, line endings normalized, as recorded in a harness folder's manifest. */
-export function fileHash(text: string): string {
-  return createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
-}
-
 /** Stable hash over every bundled file, for the version pin. */
 export function bundleHash(bundle: SkillPackBundle = BUNDLED_SKILL_PACK): string {
-  const h = createHash('sha256');
-  for (const [name, files] of bundle) {
-    for (const rel of [...files.keys()].sort()) h.update(`${name}/${rel}\0${fileHash(files.get(rel)!)}\0`);
-  }
-  return h.digest('hex');
+  return hashPack(bundle);
 }
