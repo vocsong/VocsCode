@@ -49,6 +49,7 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     updatedAt: Date.now(),
     status: 'idle',
     statusDetail: undefined,
+    pullRequest: undefined,
     fastModeStatus: { state: !cross && src.config.fastMode ? 'requested' : 'off' },
     queued: 0,
     // A fork carries the conversation, not the ledger. The source's totals describe work this

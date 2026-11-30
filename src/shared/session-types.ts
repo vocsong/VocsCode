@@ -50,6 +50,15 @@ export interface GoalState {
   notes?: string;
 }
 
+export interface SessionPullRequest {
+  url: string;
+  number: number;
+  /** The GitHub head this observation belongs to, if available. */
+  head?: string;
+  checks: 'running' | 'passed' | 'failed' | 'none' | 'unknown';
+  merge: 'ready' | 'blocked' | 'unknown';
+}
+
 export interface SessionMeta {
   id: string;
   /** Stable provenance for local chat imports; also prevents importing the same conversation twice. */
@@ -88,6 +97,8 @@ export interface SessionMeta {
   worktreeBranch?: string;
   status: SessionStatus;
   statusDetail?: string;
+  /** Live GitHub observation, separate from the harness status and never persisted. */
+  pullRequest?: SessionPullRequest;
   /** User-picked display label for the status badge; shown instead of the status name until cleared. */
   statusLabel?: string;
   /**

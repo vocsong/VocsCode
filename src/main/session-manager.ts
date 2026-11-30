@@ -2104,6 +2104,7 @@ export class SessionManager {
           if (event.status === 'idle' && active && active.approvals.size) break; // still awaiting
           if (event.status === 'starting' || event.status === 'running' || event.status === 'awaiting' || event.status === 'error') {
             this.gitState.cancel(sessionId);
+            this.gitState.invalidate(meta);
           }
           if (event.status === 'running' && active) {
             if (active.ongoingSettleTimer) {
