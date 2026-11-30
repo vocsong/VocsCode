@@ -38,8 +38,29 @@ still needs the owner's decision, the change touches permission gating or secret
 change is destructive, a redesign still needs visual approval, or the user asked for a hold.
 Owner sign-off clears the applicable human hold; it doesn't turn missing proof into a pass.
 
-Squash-merge ordinary integration PRs and confirm the PR actually says merged. Ship, release-bot,
-and sync-back PRs follow [Shipping a release](#shipping-a-release) instead.
+### Follow required CI through to merge
+
+For ordinary integration PRs, keep ownership while required checks are pending. Watch them with
+`gh pr checks <n> --required --watch` once the checks are registered. A red check is a recovery
+step, not a reason by itself to hand the PR back:
+
+1. Confirm the PR head and read the failed job's logs (`gh run view <run-id> --log-failed` for
+   GitHub Actions). Resolve in-scope conflicts or blocking review feedback first if present.
+2. If the PR caused the failure, fix it on the same branch, refresh local verification and review
+   for the changed patch (including lint before pushing code/tooling fixes), and push. Watch the
+   new head's checks; don't rerun the old commit or reuse its green results.
+3. For a plausible flake or infrastructure failure on the current head, rerun failed jobs once
+   (`gh run rerun <run-id> --failed`) and keep watching. Record a passing retry in the PR. If it
+   fails again, diagnose it as a real failure; don't keep rerunning unchanged jobs.
+4. Continue without waiting for the user while there's an in-scope fix or allowed retry. Stop for
+   a human hold, a failure outside the PR's scope with no safe fix, or a check that can't be run
+   or observed. Report the failing check, what was tried, and the remaining blocker.
+
+When required checks are green and local proof, review, and hold rules are satisfied, squash-merge
+against the verified head (`gh pr merge <n> --squash --match-head-commit <sha>`) and confirm the PR
+actually says merged. This is an active-session workflow; GitHub Actions doesn't repair the PR or
+restart a stopped coding session. Ship, release-bot, and sync-back PRs follow
+[Shipping a release](#shipping-a-release) instead.
 
 ## Conventions that feed the bot
 
