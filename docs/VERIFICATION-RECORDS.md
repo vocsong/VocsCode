@@ -6,6 +6,20 @@ verifier **never runs the stored check**, reads the referenced evidence, infers 
 or authorizes any action. A match is a freshness and completeness check, not a signature or proof
 that a check really ran. Trust the record producer and review the referenced artifacts separately.
 
+## Local changed-test evidence
+
+The [local changed-test plan](TESTING.md#before-marking-a-develop-pr-ready-for-review) publishes
+`offline.changed-tests`. Reuse it as the `criterion` when recording the corresponding actual
+offline run. Set `check` to the exact command you executed (for example, `npm run test:changed`,
+with any actual filters), not the discovery command. Record material inputs: the resolved base
+commit, the code and test inputs in the checkout (including local edits), selected suites, runner
+and configuration, dependencies, and relevant non-secret environment settings such as platform
+and versions. A plan can help identify inputs but does not fingerprint them or record outcomes.
+
+Neither `--plan` nor `--list` can earn `PASS` for `offline.changed-tests`, even with exit `0`.
+Use `NOT RUN` if you only inspected selection. For `PASS`, reference evidence from the actual
+run showing that the required tests were collected, executed, and passed.
+
 ## Standalone example
 
 Copy [`verify-evidence.mjs`](../scripts/verify-evidence.mjs) into any directory. It needs Node.js 20+
