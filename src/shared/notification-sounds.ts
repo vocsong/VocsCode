@@ -6,7 +6,10 @@ export const NOTIFICATION_SOUND_EVENTS = {
   approval: 'Approval needed'
 } as const;
 
-export const SOUND_CHOICES = { off: 'Off', chime: 'Chime', bell: 'Bell', pop: 'Pop', pulse: 'Pulse' } as const;
+export const SOUND_CHOICES = {
+  off: 'Off', chime: 'Chime', bell: 'Bell', pop: 'Pop', pulse: 'Pulse',
+  dew: 'Dew', marimba: 'Marimba', ripple: 'Ripple', beacon: 'Beacon'
+} as const;
 export type NotificationSoundEvent = keyof typeof NOTIFICATION_SOUND_EVENTS;
 export type NotificationSound = keyof typeof SOUND_CHOICES;
 export interface NotificationSoundSettings {
