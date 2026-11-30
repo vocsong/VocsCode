@@ -20,6 +20,13 @@ function npmConfig(key: string, flags: string[] = []): string {
   return run.stdout.trim();
 }
 
+describe('npm update script', () => {
+  it('installs from the lockfile without rewriting it', () => {
+    const { scripts } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { scripts: { update: string } };
+    expect(scripts.update.split(/\s*&&\s*/)).toContain('npm ci --include=dev');
+  });
+});
+
 describe('.npmrc', () => {
   it('omits nothing from a plain install under NODE_ENV=production', () => {
     expect(readFileSync(path.join(root, '.npmrc'), 'utf8')).toMatch(/^include=dev\r?$/m);
