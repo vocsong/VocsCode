@@ -2,18 +2,18 @@
 /**
  * node scripts/pr-readiness.mjs check --pr <n> [--plan <file> | --plan-from-base]
  *   --record <file> --current <snapshot.json> [--review <file>] [--verdict <file>]
- * For `merge`, also pass --expect-head <sha> [--subject <title>].
+ * For `merge`, pass --expect-head <sha> [--subject <title>]; --plan is check-only.
  * Run in the PR's repo, with the observed base and head already available locally
  * for base planning. Use --available <id,...> to override its prerequisite defaults.
  * Supply only trusted inputs: --plan is a caller-supplied base-generated plan;
  * --current is independently fingerprinted for the observed head. Match plan IDs to
- * record criteria, and plan command/procedure to snapshot check. --record is the
- * portable record, optionally annotated with top-level head and patchId; only
- * these annotations are removed before invoking the portable verifier.
+ * record criteria, and plan command/procedure to snapshot check. Merge requires a
+ * top-level record patchId and the observed head in the record or a VERIFIED verdict.
+ * Check warns about unbound proof without refusing on that warning alone.
  * Check is report-only. Human approvals and GitHub checks are separate from this
  * report; satisfy them before invoking merge. No branch protection is changed.
- * VOCS_READINESS_GH defaults to gh; a .js/.mjs/.cjs override is run with Node.
- * Writes JSON to stdout. Exit 0 READY/merged, 1 NOT READY/refused/pending/failed,
+ * VOCS_READINESS_GH is a test-only seam (default gh); .js/.mjs/.cjs runs with Node.
+ * Writes JSON to stdout. Exit 0 READY/merged, 1 NOT READY/refused/queued/failed,
  * 2 usage or unreadable/invalid inputs (including unreadable preflight PR data).
  */
 import { spawnSync } from 'node:child_process';
@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { validateEvidence } from './verify-evidence.mjs';
 
-const usage = 'Usage: pr-readiness.mjs check|merge --pr <n> [--plan <file> | --plan-from-base] --record <file> --current <file> [--review <file>] [--verdict <file>] (merge: --expect-head <sha> [--subject <title>])';
+const usage = 'Usage: pr-readiness.mjs check|merge --pr <n> [--plan-from-base] --record <file> --current <file> [--review <file>] [--verdict <file>] (check only: --plan <file>; merge: --expect-head <sha> [--subject <title>])';
 const note = 'Human approvals, GitHub checks, and this readiness report are separate. This report does not replace approvals or required CI.';
 const sha = (value) => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const text = (value) => typeof value === 'string' && Boolean(value.trim());
@@ -41,6 +41,7 @@ function parseArgs([mode, ...args]) {
     if (value !== true && (value === undefined || value.startsWith('--') || (!text(value) && flag !== '--available'))) throw new Error(usage);
     flags.set(flag, value);
   }
+  if (mode === 'merge' && flags.has('--plan')) throw new Error('merge does not accept --plan; it always runs the base planner');
   if (!['check', 'merge'].includes(mode) || !/^[1-9]\d*$/.test(flags.get('--pr') ?? '') ||
     !flags.has('--record') || !flags.has('--current') ||
     (flags.has('--plan') && (flags.has('--plan-from-base') || flags.has('--available'))) ||
@@ -134,7 +135,7 @@ function assertPlan(plan) {
 
 const statusCodes = { FAIL: 'check-failed', BLOCKED: 'check-blocked', 'NOT RUN': 'check-not-run' };
 
-function check(flags) {
+function check(mode, flags) {
   const pr = flags.get('--pr');
   const { headRefOid: head, baseRefOid: base, baseRefName, state, isDraft } = view(pr, 'headRefOid,baseRefOid,baseRefName,state,isDraft') ?? {};
   if (!sha(head) || !sha(base) || !text(baseRefName) || !['OPEN', 'CLOSED', 'MERGED'].includes(state) || typeof isDraft !== 'boolean') {
@@ -171,6 +172,12 @@ function check(flags) {
   if (verdict && verdict.head !== head) reason('head-moved', `Verdict head ${verdict.head} differs from observed head ${head}`);
   if (verdict && (verdict.verdict !== 'VERIFIED' || (patchId && verdict.patchId !== patchId))) {
     reason('verdict-stale', 'Verdict is not VERIFIED for the recorded patch');
+  }
+  const warnings = [];
+  const verdictBindsHead = verdict?.head === head && verdict.verdict === 'VERIFIED';
+  if (!patchId || (recordHead !== head && !verdictBindsHead)) {
+    const unbound = { code: 'proof-unbound', detail: 'Proof requires a record patch ID and the observed head in the record or a VERIFIED verdict' };
+    (mode === 'merge' ? reasons : warnings).push(unbound);
   }
   if (!review) reason('review-missing', 'No review record supplied');
   else {
@@ -212,15 +219,20 @@ function check(flags) {
     return problems.length ? { id, action: 'rerun', reason: problems.join('; ') } : { id, action: 'carry-forward' };
   });
   reasons.sort((a, b) => compare(a.code, b.code) || compare(a.detail, b.detail));
-  return { status: reasons.length ? 'NOT READY' : 'READY', pr, head, base, baseRefName, reasons, reuse, proposed: plan.proposed, note };
+  return { status: reasons.length ? 'NOT READY' : 'READY', pr, head, base, baseRefName, reasons, warnings, reuse, proposed: plan.proposed, note };
 }
 
 function merge(report, flags) {
   if (report.status !== 'READY') return { status: 'refused', reason: { code: 'not-ready', detail: 'Readiness preflight did not pass' } };
   const expected = flags.get('--expect-head');
   const pr = report.pr;
-  const actual = view(pr, 'headRefOid')?.headRefOid;
-  if (!sha(actual)) throw new Error('gh pr view: invalid re-read head');
+  let actual;
+  try {
+    actual = view(pr, 'headRefOid')?.headRefOid;
+    if (!sha(actual)) throw new Error('gh pr view: invalid re-read head');
+  } catch (error) {
+    return { status: 'refused', reason: { code: 'head-reread-failed', detail: error.message } };
+  }
   if (actual !== expected || actual !== report.head) {
     return { status: 'refused', reason: { code: 'head-moved', detail: `Observed ${actual}; expected ${expected} with preflight at ${report.head}` } };
   }
@@ -228,11 +240,18 @@ function merge(report, flags) {
   if (flags.has('--subject')) args.push(`--subject=${flags.get('--subject')}`);
   const attempt = gh(...args);
   try {
-    const { state, mergedAt, mergeCommit } = view(pr, 'state,mergedAt,mergeCommit') ?? {};
-    const observed = { state, mergedAt, mergeCommit };
-    if (state === 'MERGED' && text(mergedAt) && sha(mergeCommit?.oid)) return { status: 'merged', ...observed };
-    if (state === 'OPEN' && attempt.ok) return { status: 'queued', ...observed, detail: 'Merge request accepted; PR is still open (queued or pending)' };
-    return { status: 'failed', ...observed, detail: attempt.ok ? 'GitHub did not confirm the merge' : attempt.detail };
+    const { state, mergedAt, mergeCommit, headRefOid, mergeStateStatus, autoMergeRequest } =
+      view(pr, 'state,mergedAt,mergeCommit,headRefOid,mergeStateStatus,autoMergeRequest') ?? {};
+    const observed = { state, mergedAt, mergeCommit, headRefOid, mergeStateStatus };
+    if (state === 'MERGED' && headRefOid === expected) {
+      return { status: 'merged', ...observed, ...(!attempt.ok && { warning: `gh pr merge failed: ${attempt.detail}` }) };
+    }
+    if (state === 'OPEN' && (object(autoMergeRequest) || ['QUEUED', 'IN_QUEUE', 'MERGE_QUEUE'].includes(mergeStateStatus))) {
+      return { status: 'queued', ...observed, detail: 'PR is still open with auto-merge enabled or in the merge queue' };
+    }
+    const detail = state === 'MERGED' ? `Merged PR head ${headRefOid ?? '(missing)'} does not match expected head ${expected}` :
+      attempt.ok ? 'GitHub did not confirm a merge or queue entry' : attempt.detail;
+    return { status: 'failed', ...observed, detail };
   } catch (error) {
     return { status: 'failed', detail: `Merge outcome not confirmed: ${error.message}` };
   }
@@ -242,7 +261,7 @@ function merge(report, flags) {
 export function runReadiness(args) {
   try {
     const { mode, flags } = parseArgs(args);
-    const report = check(flags);
+    const report = check(mode, flags);
     if (mode === 'check') return { exitCode: report.status === 'READY' ? 0 : 1, report };
     const outcome = merge(report, flags);
     return { exitCode: outcome.status === 'merged' ? 0 : 1, report: { ...report, merge: outcome } };

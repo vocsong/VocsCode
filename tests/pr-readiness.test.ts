@@ -14,8 +14,8 @@ const ts = '2026-11-30T00:00:00Z';
 const pr = { headRefOid: head, baseRefOid: base, baseRefName: 'develop', state: 'OPEN', isDraft: false };
 const preflight = ['pr', 'view', '12', '--json', 'headRefOid,baseRefOid,baseRefName,state,isDraft'];
 const reread = ['pr', 'view', '12', '--json', 'headRefOid'];
-const mergeCall = ['pr', 'merge', '12', '--squash', '--match-head-commit', head];
-const readback = ['pr', 'view', '12', '--json', 'state,mergedAt,mergeCommit'];
+const mergeCall = (expected: string) => ['pr', 'merge', '12', '--squash', '--match-head-commit', expected];
+const readback = ['pr', 'view', '12', '--json', 'state,mergedAt,mergeCommit,headRefOid,mergeStateStatus,autoMergeRequest'];
 
 function entry(criterion: string, sha256 = '1'.repeat(64)) {
   return { criterion, required: true, check: `npm run ${criterion}`, inputs: [{ id: 'file:config', sha256 }] };
@@ -37,7 +37,10 @@ function fixture() {
   };
 }
 
-type Fixture = ReturnType<typeof fixture> & { verdict?: { head: string; patchId: string; verdict: string } };
+type Fixture = Omit<ReturnType<typeof fixture>, 'record'> & {
+  record: Omit<ReturnType<typeof fixture>['record'], 'head' | 'patchId'> & { head?: string; patchId?: string };
+  verdict?: { head: string; patchId: string; verdict: string };
+};
 type Reply = [string[], unknown, number?];
 function run(data: Partial<Fixture>, replies: Reply[] = [[preflight, pr]], mode = ['check'],
   setup?: (cwd: string) => string[]) {
@@ -95,10 +98,32 @@ it.each([
   ['plan-stale', (f: Fixture) => ({ ...f, plan: { ...f.plan, candidate: moved } })],
   ['plan-stale', (f: Fixture) => ({ ...f, plan: { ...f.plan, base: moved } })],
   ['stale-inputs', (f: Fixture) => ({ ...f, current: { ...f.current, entries: [entry('lint', '2'.repeat(64))] } })],
+  ['stale-inputs', (f: Fixture) => ({ ...f, current: { ...f.current, entries: [entry('other')] } })],
+  ['verdict-stale', (f: Fixture) => ({ ...f, verdict: { head, patchId, verdict: 'NOT VERIFIED' } })],
 ] as const)('reports %s', (code, change) => {
   const actual = run(change(fixture()));
   expect(actual.status, actual.stderr).toBe(1);
   expect(actual.json).toMatchObject({ status: 'NOT READY', reasons: [{ code, detail: expect.any(String) }] });
+  expect(actual.calls).toEqual([preflight]);
+});
+
+it.each([
+  ['pr-not-open', { ...pr, state: 'CLOSED' }],
+  ['pr-draft', { ...pr, isDraft: true }],
+] as const)('reports %s from observed PR metadata', (code, remote) => {
+  const actual = run(fixture(), [[preflight, remote]]);
+  expect(actual.status).toBe(1);
+  expect(actual.json).toMatchObject({ status: 'NOT READY', reasons: [{ code }] });
+  expect(actual.calls).toEqual([preflight]);
+});
+
+it('warns about unbound proof in report-only check', () => {
+  const f: Fixture = fixture();
+  delete f.record.head;
+  delete f.record.patchId;
+  const actual = run(f);
+  expect(actual.status).toBe(0);
+  expect(actual.json).toMatchObject({ status: 'READY', reasons: [], warnings: [{ code: 'proof-unbound' }] });
   expect(actual.calls).toEqual([preflight]);
 });
 
@@ -139,31 +164,140 @@ it('returns a JSON input error for a malformed portable record or invalid CLI us
     .toMatchObject({ exitCode: 2, report: { status: 'ERROR', error: expect.stringContaining('Usage') } });
 });
 
-const merge = ['merge', '--expect-head', head];
+function testGit(cwd: string) {
+  return (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', '-c', 'core.hooksPath=.git/no-hooks', ...args], { cwd, encoding: 'utf8' }).trim();
+}
+
+function runMerge(prepare: (f: Fixture, remote: typeof pr) => Reply[], options: { expect?: string; flags?: string[] } = {}) {
+  const f: Fixture = fixture();
+  const replies: Reply[] = [];
+  const mode = ['merge'];
+  return run(f, replies, mode, (cwd) => {
+    const git = testGit(cwd);
+    git('init', '-b', 'develop');
+    mkdirSync(path.join(cwd, 'scripts'));
+    writeFileSync(path.join(cwd, 'scripts/check-plan.mjs'), readFileSync(path.resolve(import.meta.dirname, '../scripts/check-plan.mjs')));
+    writeFileSync(path.join(cwd, 'scripts/check-policy.json'), JSON.stringify({ rules: [], fallback: {
+      id: 'fallback', paths: [], checks: [planned('lint')],
+    } }));
+    git('add', '.');
+    git('commit', '-m', 'Base');
+    const baseRefOid = git('rev-parse', 'HEAD');
+    writeFileSync(path.join(cwd, 'feature.txt'), 'candidate');
+    git('add', '.');
+    git('commit', '-m', 'Candidate');
+    const headRefOid = git('rev-parse', 'HEAD');
+    f.record.head = f.review.head = f.plan.candidate = headRefOid;
+    f.plan.base = baseRefOid;
+    mode.push('--expect-head', options.expect ?? headRefOid);
+    replies.push(...prepare(f, { ...pr, headRefOid, baseRefOid }));
+    return options.flags ?? [];
+  });
+}
+
+it.each([
+  ['proof has no head', ['proof-unbound'], (f: Fixture) => { delete f.record.head; }],
+  ['record has no patch ID despite a VERIFIED verdict', ['proof-unbound'], (f: Fixture, remote: typeof pr) => {
+    delete f.record.patchId;
+    f.verdict = { head: remote.headRefOid, patchId, verdict: 'VERIFIED' };
+  }],
+  ['verdict head differs', ['head-moved', 'proof-unbound'], (f: Fixture) => {
+    delete f.record.head;
+    f.verdict = { head: moved, patchId, verdict: 'VERIFIED' };
+  }],
+  ['verdict is not VERIFIED', ['proof-unbound', 'verdict-stale'], (f: Fixture, remote: typeof pr) => {
+    delete f.record.head;
+    f.verdict = { head: remote.headRefOid, patchId, verdict: 'INCONCLUSIVE' };
+  }],
+  ['review patch ID differs', ['review-stale'], (f: Fixture) => { f.review.patchId = moved; }],
+] as const)('refuses merge when %s', (_name, codes, change) => {
+  const actual = runMerge((f, remote) => {
+    change(f, remote);
+    return [[preflight, remote], [reread, { headRefOid: remote.headRefOid }], [mergeCall(remote.headRefOid), null],
+      [readback, { state: 'MERGED', headRefOid: remote.headRefOid, mergedAt: ts, mergeCommit: { oid: moved } }]];
+  });
+  expect(actual.json).toMatchObject({ status: 'NOT READY', reasons: codes.map((code) => ({ code })), merge: { status: 'refused' } });
+  expect(actual.status, actual.stderr).toBe(1);
+  expect(actual.calls).toEqual([preflight]);
+});
+
+it('rejects --plan in merge mode before calling GitHub', () => {
+  const actual = run(fixture(), [[preflight, pr]], ['merge', '--expect-head', head]);
+  expect(actual.json).toMatchObject({ status: 'ERROR', error: expect.stringMatching(/merge.*--plan/) });
+  expect(actual.status).toBe(2);
+  expect(actual.calls).toEqual([]);
+});
+
 it('refuses merge if not ready without a second GitHub call', () => {
-  const actual = run({ ...fixture(), review: undefined }, [[preflight, pr]], merge);
+  const actual = runMerge((f, remote) => {
+    f.review.blocking = ['open finding'];
+    return [[preflight, remote]];
+  });
   expect(actual.status, actual.stderr).toBe(1);
   expect(actual.json.merge.status).toBe('refused');
   expect(actual.calls).toEqual([preflight]);
 });
 
-it.each([head, moved])('refuses merge if the head moves after check (expected %s)', (expected) => {
-  const actual = run(fixture(), [[preflight, pr], [reread, { headRefOid: moved }]], ['merge', '--expect-head', expected]);
+it.each([undefined, moved])('refuses merge if the head moves after check (expect-head override %s)', (expected) => {
+  const actual = runMerge((_f, remote) => [[preflight, remote], [reread, { headRefOid: moved }]], { expect: expected });
   expect(actual.status, actual.stderr).toBe(1);
   expect(actual.json.merge).toMatchObject({ status: 'refused', reason: { code: 'head-moved' } });
   expect(actual.calls).toEqual([preflight, reread]);
 });
 
 it.each([
-  ['OPEN', null, null, 0, 'queued', 1],
-  ['MERGED', ts, { oid: moved }, 0, 'merged', 0],
-  ['OPEN', null, null, 1, 'failed', 1],
-] as const)('reports merge readback %s with gh exit %i (%s, %i)', (state, mergedAt, mergeCommit, ghExit, status, exit) => {
-  const actual = run(fixture(), [[preflight, pr], [reread, { headRefOid: head }], [mergeCall, null, ghExit],
-    [readback, { state, mergedAt, mergeCommit }]], merge);
-  expect(actual.status, actual.stderr).toBe(exit);
-  expect(actual.json.merge).toMatchObject({ status, state, mergedAt, mergeCommit });
-  expect(actual.calls).toEqual([preflight, reread, mergeCall, readback]);
+  { name: 'open without queue evidence', state: 'OPEN', want: 'failed' },
+  { name: 'open with auto-merge enabled', state: 'OPEN', autoMergeRequest: { enabledAt: ts }, want: 'queued' },
+  { name: 'open in the merge queue', state: 'OPEN', mergeStateStatus: 'QUEUED', ghExit: 1, want: 'queued' },
+  { name: 'merged expected head', state: 'MERGED', want: 'merged' },
+  { name: 'merged different head', state: 'MERGED', readbackHead: moved, want: 'failed' },
+  { name: 'merged despite gh failure', state: 'MERGED', ghExit: 1, want: 'merged' },
+  { name: 'closed without merging', state: 'CLOSED', want: 'failed' },
+  { name: 'unreadable readback', state: 'MERGED', readbackExit: 1, want: 'failed' },
+])('reports $want when readback is $name', ({ state, readbackHead, ghExit, readbackExit, autoMergeRequest, mergeStateStatus, want }) => {
+  const mergedAt = state === 'MERGED' ? ts : null;
+  const mergeCommit = state === 'MERGED' ? { oid: moved } : null;
+  let call: string[] = [];
+  const actual = runMerge((_f, remote) => {
+    call = mergeCall(remote.headRefOid);
+    return [[preflight, remote], [reread, { headRefOid: remote.headRefOid }], [call, null, ghExit],
+      [readback, { state, mergedAt, mergeCommit, headRefOid: readbackHead ?? remote.headRefOid,
+        autoMergeRequest: autoMergeRequest ?? null, mergeStateStatus: mergeStateStatus ?? 'CLEAN' }, readbackExit]];
+  });
+  expect(actual.json.merge).toMatchObject(readbackExit ? { status: want } : { status: want, state, mergedAt, mergeCommit });
+  expect(actual.status, actual.stderr).toBe(want === 'merged' ? 0 : 1);
+  if (want === 'merged' && ghExit) expect(actual.json.merge.warning).toMatch(/gh pr merge failed/);
+  expect(actual.calls).toEqual([preflight, reread, call, readback]);
+});
+
+it('accepts a head-matched VERIFIED verdict as the head binding and passes --subject to gh', () => {
+  const subject = 'fix: Keep the checked head';
+  let call: string[] = [];
+  const actual = runMerge((f, remote) => {
+    delete f.record.head;
+    const { headRefOid } = remote;
+    f.verdict = { head: headRefOid, patchId, verdict: 'VERIFIED' };
+    call = [...mergeCall(headRefOid), `--subject=${subject}`];
+    return [[preflight, remote], [reread, { headRefOid }], [call, null],
+      [readback, { state: 'MERGED', headRefOid, mergedAt: ts, mergeCommit: { oid: moved } }]];
+  }, { flags: ['--plan-from-base', '--subject', subject] });
+  expect(actual.status).toBe(0);
+  expect(actual.json).toMatchObject({ status: 'READY', warnings: [], merge: { status: 'merged' } });
+  expect(actual.calls).toEqual([preflight, reread, call, readback]);
+});
+
+it('returns an input error when the first PR read fails without calling merge', () => {
+  const actual = runMerge(() => [[preflight, null, 1]]);
+  expect(actual).toMatchObject({ status: 2, json: { status: 'ERROR', error: expect.stringContaining('gh pr view') } });
+  expect(actual.calls).toEqual([preflight]);
+});
+
+it.each([[null, 1], [{ headRefOid: 'invalid' }, 0]] as const)('refuses merge when the PR re-read fails (%j, exit %i)', (reply, exit) => {
+  const actual = runMerge((_f, remote) => [[preflight, remote], [reread, reply, exit]]);
+  expect(actual.json).toMatchObject({ status: 'READY', merge: { status: 'refused', reason: { code: 'head-reread-failed' } } });
+  expect(actual.status).toBe(1);
+  expect(actual.calls).toEqual([preflight, reread]);
 });
 
 it.each([
@@ -174,8 +308,7 @@ it.each([
   const f = fixture();
   const replies: Reply[] = [];
   const actual = run(f, replies, ['check'], (cwd) => {
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-      '-c', 'commit.gpgSign=false', '-c', 'core.autocrlf=false', '-c', 'core.hooksPath=.git/no-hooks', ...args], { cwd, encoding: 'utf8' }).trim();
+    const git = testGit(cwd);
     git('init', '-b', 'develop');
     const source = path.resolve(import.meta.dirname, '../scripts');
     mkdirSync(path.join(cwd, 'scripts'));

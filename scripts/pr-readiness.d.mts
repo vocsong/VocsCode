@@ -9,11 +9,19 @@ export type CheckReuse =
   | { id: string; action: 'carry-forward' }
   | { id: string; action: 'rerun'; reason: string };
 
+interface MergeReadback {
+  state?: string;
+  mergedAt?: string | null;
+  mergeCommit?: { oid: string } | null;
+  headRefOid?: string;
+  mergeStateStatus?: string;
+}
+
 export type MergeOutcome =
   | { status: 'refused'; reason: ReadinessReason }
-  | { status: 'merged'; state: 'MERGED'; mergedAt: string; mergeCommit: { oid: string } }
-  | { status: 'queued'; state: 'OPEN'; mergedAt: null; mergeCommit: null; detail: string }
-  | { status: 'failed'; state?: string; mergedAt?: string | null; mergeCommit?: { oid: string } | null; detail: string };
+  | (MergeReadback & { status: 'merged'; state: 'MERGED'; headRefOid: string; warning?: string })
+  | (MergeReadback & { status: 'queued'; state: 'OPEN'; detail: string })
+  | (MergeReadback & { status: 'failed'; detail: string });
 
 export interface ReadinessReport {
   status: 'READY' | 'NOT READY';
@@ -22,6 +30,7 @@ export interface ReadinessReport {
   base: string;
   baseRefName: string;
   reasons: ReadinessReason[];
+  warnings: ReadinessReason[];
   reuse: CheckReuse[];
   proposed: PlannedCheck[];
   note: string;
