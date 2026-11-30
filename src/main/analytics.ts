@@ -832,6 +832,6 @@ export class AnalyticsStore {
     const reports: Record<string, SnapshotReports> = {};
     for (const range of SNAPSHOT_RANGES) reports[String(range)] = { reliability: this.reliability(range, now), codeOutput: this.codeOutput(range, now) };
     const d = this.data;
-    return buildAnalyticsSnapshot({ days: d.days, sessions: Object.values(d.sessions), tools: d.tools, modelTools: d.modelTools, harnessTools: d.harnessTools, harnessModelTools: d.harnessModelTools, reports }, { ...meta, generatedAt: now });
+    return buildAnalyticsSnapshot({ days: d.days, sessions: Object.values(d.sessions), tools: d.tools, modelTools: d.modelTools, harnessTools: d.harnessTools, harnessModelTools: d.harnessModelTools, reports, pullRequests: this.pullRequestRecords() }, { ...meta, generatedAt: now });
   }
 }
