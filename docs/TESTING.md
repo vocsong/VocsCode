@@ -150,12 +150,19 @@ remaining opt-in suites only when required:
 # Vox Bot uses a real installed Pi runtime and an offline scripted model. Reuse the desktop build.
 VOCS_CODE_PI_INTEGRATION=1 node scripts/e2e-guard.mjs tests/e2e.vesta.test.ts
 VOCS_CODE_E2E_UI=1 VOCS_CODE_PI_INTEGRATION=1 npx vitest run tests/pi-subagents.integration.test.ts tests/e2e.pi-tools.test.ts
-# Pi main chat: selected Pi 0.87.0 npm installation, temporary profile and authenticated loopback.
+# Pi main chat: same Pi 0.87.0 npm installation in SDK and CLI modes, fresh profiles, no live auth.
 VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts
 # Repeat with HARNESS_E2E_EXE pointing to the packaged app to check bundled Pi resources.
 # Windows auto-update: disposable unpacked app and a loopback feed (startup, manual check, handoff on quit).
 npm run dist:dir -- --publish never && HARNESS_E2E_EXE="dist/win-unpacked/Vocs Code.exe" node scripts/e2e-guard.mjs tests/e2e.update.test.ts
 ```
+
+`e2e.pi-sdk` verifies the actual CLI entry or SDK worker and checks write/edit aliases, a selected
+question answer and its context reaching Pi, foreground Explore run recording, and Composer Steer
+canceling a running shell without a late write in both modes. It also retains the separate
+loopback smoke for SDK defaults, streaming Interrupt, and opening SDK history in CLI mode.
+The CLI wrapper/argv audit stays in `e2e.pi-tools`; it is a separate tier pinned to Pi 0.85.1.
+On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for these runs.
 
 `npm run test:e2e:ci` runs twenty-nine no-provider suites (including `e2e.layout`, `e2e.split`, `e2e.processes`, `e2e.dictation`, `e2e.ui-modes`, `e2e.typography` and the
 seeded `e2e.subagents` panel tier) and fails if any of them reports *skipped*. The real-Pi test inside
