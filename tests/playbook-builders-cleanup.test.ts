@@ -211,6 +211,52 @@ it.each(['cleanup', 'sweep'])('%s keeps an unrelated folder named by an edited s
   expect(output).toContain(`partially removed (files in use): ${unrelated} — delete the remaining files by hand`);
 });
 
+it.each(['absolute path', 'parent segment', 'linked directory'])('keeps an expired log outside the state folder via %s', (route) => {
+  const { dir } = record('outside', path.join(root, 'gone'), 'old-run', old);
+  const neighbor = `${state}-neighbor`;
+  mkdirSync(neighbor);
+  const victim = path.join(neighbor, 'old-notes.txt');
+  writeFileSync(victim, 'keep these notes');
+  utimesSync(victim, old, old);
+  let log = victim;
+  if (route === 'parent segment') log = `${state}${path.sep}..${path.sep}${path.basename(neighbor)}${path.sep}old-notes.txt`;
+  if (route === 'linked directory') {
+    const link = path.join(state, 'linked');
+    symlinkSync(neighbor, link, isWin ? 'junction' : 'dir');
+    log = path.join(link, 'old-notes.txt');
+  }
+  const file = path.join(dir, 'outside.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), log }));
+
+  const output = cleanup('sweep');
+  expect(existsSync(victim)).toBe(true);
+  expect(readFileSync(victim, 'utf8')).toBe('keep these notes');
+  expect(output).toContain(`Kept log ${log}: log outside state folder; not removed`);
+});
+
+it.each([
+  ['develop', 'origin/develop'],
+  ['master', 'integration'],
+  ['main', 'integration'],
+  ['release/stable', 'origin/release/stable'],
+  ['in-use', 'integration'],
+])('keeps protected branch %s with base %s', (branch, base) => {
+  git('switch', '-c', 'integration');
+  if (branch !== 'main') git('branch', branch);
+  if (base.startsWith('origin/')) git('update-ref', `refs/remotes/${base}`, 'HEAD');
+  if (branch === 'in-use') git('worktree', 'add', path.join(root, 'other-worktree'), branch);
+  const { dir } = record('protected', path.join(root, 'gone'));
+  const file = path.join(dir, 'protected.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), branch, base }));
+  const ghScript = path.join(root, 'no-open-prs.cjs');
+  writeFileSync(ghScript, 'console.log("[]")');
+
+  const result = invoke('cleanup', [], ghScript);
+  expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+  expect(git('branch', '--format=%(refname:short)', '--list', branch).trim()).toBe(branch);
+  expect(result.stdout).toContain(`Kept branch ${branch}:`);
+});
+
 it('sweeps older runs only and prunes only expired records and their logs', () => {
   const stale = record('stale', path.join(root, 'gone'), 'old-run', old);
   const recent = record('recent', path.join(root, 'gone'), 'recent-run', new Date(Date.now() - 1000));

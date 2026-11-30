@@ -544,7 +544,16 @@ function removeTree(main, record, dryRun, cache) {
 }
 
 function removeBranch(main, record, dryRun, cache, removedTrees) {
-  const { branch } = record;
+  const { branch, base } = record;
+  const refKey = (name) => windows ? name.toLowerCase() : name;
+  const key = refKey(branch);
+  if (['develop', 'master', 'main'].includes(key)) throw new Keep('protected branch');
+  if (typeof base === 'string') {
+    const baseKey = refKey(base);
+    if (key === baseKey || key === baseKey.replace(/^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)/, '')) {
+      throw new Keep('branch is the base');
+    }
+  }
   const { merged, tip } = landed(main, record, cache);
   if (!merged) throw new Keep('not merged');
   // Never assume a failed query means no PRs.
@@ -553,7 +562,7 @@ function removeBranch(main, record, dryRun, cache, removedTrees) {
   const checkouts = gitChecked(main, 'worktree', 'list', '--porcelain', '-z').split('\0\0');
   const checkedOut = checkouts.some((checkout) => {
     const [location, ...fields] = checkout.split('\0');
-    return fields.includes(`branch refs/heads/${branch}`) &&
+    return fields.some((field) => refKey(field) === `branch refs/heads/${key}`) &&
       !(dryRun && removedTrees.some((tree) => samePath(tree, location.slice('worktree '.length))));
   });
   if (checkedOut) throw new Keep('branch is still checked out');
@@ -684,10 +693,16 @@ async function cleanup(input) {
     try {
       const stat = exists(record.log);
       if (!stat) continue;
+      const state = fs.realpathSync.native(input.state);
+      const log = fs.realpathSync.native(record.log);
+      const relative = path.relative(windows ? state.toLowerCase() : state, windows ? log.toLowerCase() : log);
+      if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Keep('log outside state folder; not removed');
+      }
       if (!stat.isFile() || stat.mtimeMs >= cutoff || [...blocked, ...others].some((other) => samePath(other.log, record.log))) {
         keep('log', record.log, 'not expired, not a regular file, or still in use');
       } else {
-        if (!dry) fs.unlinkSync(record.log);
+        if (!dry) fs.unlinkSync(log);
         remove('log', record.log);
       }
     } catch (error) { issue('log', record.log, error); }
