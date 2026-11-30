@@ -69,13 +69,15 @@ describe.runIf(enabled)('electron e2e: Pi tool compatibility', () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-first-prompt-'));
     const userData = path.join(tmp, 'userData');
     const home = path.join(tmp, 'home');
+    const appData = path.join(home, 'AppData', 'Roaming');
+    const localAppData = path.join(home, 'AppData', 'Local');
     const project = path.join(tmp, 'project');
     const agentDir = path.join(home, 'pi');
     const audit = path.join(tmp, 'turns.jsonl');
     const trace = path.join(tmp, 'trace.mjs');
     let app: ElectronApplication | undefined;
     try {
-      await Promise.all([userData, home, project, path.join(agentDir, 'prompts')].map((dir) => fs.mkdir(dir, { recursive: true })));
+      await Promise.all([userData, appData, localAppData, project, path.join(agentDir, 'prompts')].map((dir) => fs.mkdir(dir, { recursive: true })));
       await fs.writeFile(path.join(agentDir, 'prompts', 'review-tile.md'), '---\ndescription: Review a museum tile\n---\nReview this museum tile: $1.');
       await fs.writeFile(audit, '');
       await fs.writeFile(trace, `import { appendFileSync } from 'node:fs';
@@ -100,7 +102,11 @@ export default (pi) => {
       app = await electron.launch({
         executablePath: packaged || (require('electron') as string),
         args: packaged ? [dataArg] : [path.join(root, 'out', 'main', 'index.js'), dataArg],
-        env: isolatedEnv(userData, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' }),
+        env: isolatedEnv(userData, {
+          HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData,
+          CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
+          PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0'
+        }),
         timeout: 60_000
       });
       const win = await app.firstWindow();
