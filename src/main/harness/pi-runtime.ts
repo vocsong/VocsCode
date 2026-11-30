@@ -1,21 +1,14 @@
-import type { AppSettings, ModelInfo } from '../../shared/types';
+import type { AppSettings, ModelInfo, PiRuntime } from '../../shared/types';
 import { mergePiCatalog, piCatalogSupplement } from '../models/pi-catalog';
-import { resolvePiSdkLaunch, PI_SDK_EXTRA_ARGS_ERROR, piSdkEnv, piSdkStartupError, SDK_HINT, type PiSdkModelRef, type PiSdkRequest } from '../pi/sdk-runtime';
+import { resolvePiSdkLaunch, piSdkEnv, piSdkStartupError, SDK_HINT, type PiSdkModelRef, type PiSdkRequest } from '../pi/sdk-runtime';
 import { runCapture, type RuntimeResolver } from '../runtime';
-import { PI_ENV_KEYS, listPiModels, piModelToInfo, type PiModel } from './pi-models';
+import { PI_ENV_KEYS, piModelToInfo, type PiModel } from './pi-models';
 
-export function selectPiRuntime(settings: AppSettings['pi'], runtime: Pick<RuntimeResolver, 'resolve' | 'resource'>) {
-  if (settings.runtime === 'cli') {
-    const bin = runtime.resolve('pi');
-    if (!bin) throw new Error('Pi is not installed. Install Pi or set its path in Settings → Harnesses.');
-    return { mode: 'cli' as const, bin };
-  }
-  if (settings.extraArgs?.length) {
-    throw new Error(PI_SDK_EXTRA_ARGS_ERROR);
-  }
+export function selectPiRuntime(settings: Partial<AppSettings['pi']>, runtime: Pick<RuntimeResolver, 'resolve' | 'resource'>, choice?: PiRuntime) {
+  if (choice === 'sdk') return { mode: 'sdk' as const, launch: (request: PiSdkRequest) => resolvePiSdkLaunch(runtime, request, settings.sdkPath) };
   const bin = runtime.resolve('pi');
-  const selected = { resolve: () => bin, resource: runtime.resource.bind(runtime) };
-  return { mode: 'sdk' as const, launch: (request: PiSdkRequest) => resolvePiSdkLaunch(selected, request) };
+  if (!bin) throw new Error('pi is not installed. Run `npm install -g @earendil-works/pi-coding-agent` or set the path in Settings.');
+  return { mode: 'cli' as const, bin };
 }
 
 export async function piProviderEnv(getApiKey: (id: string) => Promise<string | undefined>): Promise<NodeJS.ProcessEnv> {
@@ -30,13 +23,11 @@ export async function piProviderEnv(getApiKey: (id: string) => Promise<string | 
   return env;
 }
 
-export async function discoverPiModels(
+export async function discoverPiSdkModels(
   settings: AppSettings, runtime: RuntimeResolver, getApiKey: (id: string) => Promise<string | undefined>
 ): Promise<ModelInfo[]> {
-  const selected = selectPiRuntime(settings.pi, runtime);
-  if (selected.mode === 'cli') return mergePiCatalog(await listPiModels(selected.bin.path, await piProviderEnv(getApiKey)), settings);
   const supplement = piCatalogSupplement(settings).map(({ provider, id }) => ({ provider, model: id }));
-  const { command, args } = selected.launch({ mode: 'catalog', supplement });
+  const { command, args } = resolvePiSdkLaunch(runtime, { mode: 'catalog', supplement }, settings.pi.sdkPath);
   const result = await runCapture(command, args, { env: piSdkEnv(await piProviderEnv(getApiKey)), timeoutMs: 45_000 });
   if (result.code !== 0 || result.truncated) throw piSdkStartupError(result.stderr);
   try {

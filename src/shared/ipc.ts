@@ -47,6 +47,7 @@ import type {
   PiPreferencesPatch,
   PiPromptName,
   PiResourceType,
+  PiRuntime,
   PiSetup,
   PiSubagentsPatch,
   ProviderConfig,
@@ -214,9 +215,9 @@ export interface IpcContract {
   'subscriptions:claudeObserved': [{ sessionId: string }, ObservedSubscriptionWindow[]];
   /** Desktop-owner action only. Opens a fixed vendor usage page or its interactive CLI. */
   'subscriptions:openUsage': [{ provider: SubscriptionProvider }, OpenSubscriptionUsageResult];
-  /** Served from a 7-day disk cache of the last clean discovery; `refresh` rediscovers now. */
+  /** The SDK opt-in probes Pi live. Other catalogs use a 7-day disk cache unless `refresh` is set. */
   'harness:models': [
-    { harness: HarnessId; acpAgent?: string; projectRoot?: string; refresh?: boolean },
+    { harness: HarnessId; piRuntime?: PiRuntime; acpAgent?: string; projectRoot?: string; refresh?: boolean },
     { models: ModelInfo[]; error?: string }
   ];
   'harness:install': [{ id: 'pi' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];

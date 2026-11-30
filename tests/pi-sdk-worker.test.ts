@@ -173,7 +173,7 @@ installed('uses the literal tilde profile override for the main-chat catalog wit
     const settings = defaultSettings();
     settings.binaries.pi = manifestCli();
     const runtime = new RuntimeResolver({ appRoot: f.root, resourcesDir: resources, appRuntimeDir: f.root }, () => settings);
-    const catalog = () => listHarnessModels({ harness: 'pi', settings, runtime, getApiKey: async () => undefined });
+    const catalog = () => listHarnessModels({ harness: 'pi', piRuntime: 'sdk', settings, runtime, getApiKey: async () => undefined });
     expect(await runtime.availability('pi')).toMatchObject({ available: true, version: '0.87.0', authenticated: true });
     const result = await catalog();
     expect(result.error).toBeUndefined();
@@ -296,8 +296,7 @@ installed('keeps the guarded CLI New Session supplement alongside SDK global pro
     settings.binaries.pi = manifestCli();
     const runtime = new RuntimeResolver({ appRoot: f.root, resourcesDir: resources, appRuntimeDir: f.root }, () => settings);
     const catalog = async (mode: 'sdk' | 'cli') => {
-      settings.pi.runtime = mode;
-      const result = await listHarnessModels({ harness: 'pi', settings, runtime, getApiKey: async () => undefined });
+      const result = await listHarnessModels({ harness: 'pi', piRuntime: mode, settings, runtime, getApiKey: async () => undefined });
       expect(result.error).toBeUndefined();
       return result.models;
     };
@@ -620,7 +619,7 @@ test.each([
   }
   const result = await capture([worker, root, '{"mode":"check"}'], f);
   expect(result.code).toBe(1);
-  expect(result.stderr).toMatch(/supported Pi 0\.87\.0 SDK.*switch Pi to CLI mode/);
+  expect(result.stderr).toMatch(/supported Pi 0\.87\.0 SDK.*Set Pi SDK path/);
   expect(result.stdout).toBe('');
 });
 
@@ -635,7 +634,7 @@ test('rejects an unverified installed version before importing any of its code',
   await writeFile(path.join(root, 'dist', 'index.js'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'loaded');`);
   const result = await capture([worker, root, '{"mode":"catalog"}'], f);
   expect(result.code).toBe(1);
-  expect(result.stderr).toMatch(/supported Pi.*SDK.*switch Pi to CLI mode/);
+  expect(result.stderr).toMatch(/supported Pi.*SDK.*Set Pi SDK path/);
   expect(result.stdout).toBe('');
   expect(existsSync(sentinel)).toBe(false);
 });

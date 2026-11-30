@@ -84,6 +84,7 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     meta.config = {
       ...src.config,
       harness: target,
+      piRuntime: undefined,
       model: s.defaultModelByHarness[target],
       acpAgent: undefined,
       codexModelProvider: undefined,

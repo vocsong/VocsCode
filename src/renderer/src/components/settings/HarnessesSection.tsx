@@ -89,14 +89,11 @@ export function HarnessesSection({ settings, update }: { settings: AppSettings; 
         {bin('codex', 'codex path override')}
       </SettingsGroup>
       <SettingsGroup title="Pi runtime" icon="puzzle">
-        {bin('pi', 'pi path override')}
-        <Field label="Pi runtime" hint="SDK mode uses the supported SDK from the selected Pi installation. CLI mode supports wrappers and extra arguments. Changes apply to the next main-chat launch; both modes use the same Pi profile and chat history. Vox Bot is unaffected.">
-          <select value={settings.pi.runtime} onChange={(e) => update({ pi: { ...settings.pi, runtime: e.target.value === 'cli' ? 'cli' : 'sdk' } })}>
-            <option value="sdk">SDK (default)</option>
-            <option value="cli">CLI compatibility</option>
-          </select>
+        {bin('pi', 'pi path override', 'Used for Pi CLI (RPC), the default for main chat.')}
+        <Field label="Pi SDK path" hint="Optional absolute path to a compatible Pi npm package or executable. Leave blank to reuse the selected Pi installation if compatible. This path is used only by Pi SDK sessions.">
+          <input aria-label="Pi SDK path" value={settings.pi.sdkPath ?? ''} onChange={(e) => update({ pi: { ...settings.pi, sdkPath: e.target.value } })} />
         </Field>
-        <Field label="Extra pi arguments" hint="CLI mode only. Clear these before using SDK mode. Space separated (e.g. --no-skills). Do not put secrets here.">
+        <Field label="Extra pi arguments" hint="Pi CLI (RPC) only. Space separated (e.g. --no-skills). Do not put secrets here.">
           <input value={settings.pi.extraArgs.join(' ')} onChange={(e) => update({ pi: { ...settings.pi, extraArgs: e.target.value.split(/\s+/).filter(Boolean) } })} />
         </Field>
       </SettingsGroup>

@@ -430,7 +430,6 @@ describe.runIf(enabled)('electron e2e: subagents panel', () => {
           ...JSON.parse(seedSettings(project)),
           binaries: { pi: shim },
           pi: {
-            runtime: 'cli',
             extraArgs: [
               '--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
               '-e', path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'),

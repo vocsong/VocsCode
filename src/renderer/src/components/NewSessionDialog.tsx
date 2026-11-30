@@ -1,6 +1,6 @@
 /** New session dialog: project directory, harness, model, permission mode and worktree isolation (with its branch prefix). */
 import React, { useEffect, useId, useRef, useState } from 'react';
-import type { AppSettings, EffortLevel, FileAttachment, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, SessionConfig } from '../../../shared/types';
+import type { AppSettings, EffortLevel, FileAttachment, HarnessDescriptor, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, PiRuntime, SessionConfig } from '@shared/types';
 import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../shared/branch-prefix';
 import { HARNESSES, PERMISSION_MODE_LABELS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
 import { harnessNeedsSetup, harnessStatus } from '../../../shared/harness-setup';
@@ -25,6 +25,11 @@ const CUSTOM_PREFIX = ':custom';
 /** How long typing must pause before the first prompt is sent to the background model for a branch name. */
 const NAME_SUGGEST_DELAY_MS = 700;
 
+const PI_RUNTIME_LABELS: Record<PiRuntime, string> = { cli: 'Pi CLI (RPC)', sdk: 'Pi SDK' };
+const HARNESS_CARDS = HARNESSES.flatMap<{ descriptor: HarnessDescriptor; runtime?: PiRuntime }>((descriptor) =>
+  descriptor.id === 'pi' ? [{ descriptor, runtime: 'cli' }, { descriptor, runtime: 'sdk' }] : [{ descriptor }]
+);
+
 export function NewSessionDialog() {
   const settings = useStore((s) => s.settings)!;
   const availability = useStore((s) => s.availability);
@@ -42,6 +47,9 @@ export function NewSessionDialog() {
   const sessions = useStore((s) => s.sessions);
   const initial = resolveNewSessionDefaults(settings, projectRoot);
   const [harness, setHarness] = useState<HarnessId>(initial.harness);
+  const [piRuntime, setPiRuntime] = useState<PiRuntime>('cli');
+  const sdk = harness === 'pi' && piRuntime === 'sdk';
+  const sdkPath = sdk ? settings.pi?.sdkPath : undefined;
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelsLoading, setModelsLoading] = useState(!!projectRoot);
   const [modelsError, setModelsError] = useState<string | undefined>();
@@ -201,20 +209,21 @@ export function NewSessionDialog() {
     setModels([]);
     setModelsError(undefined);
     setModelsLoading(!!projectRoot);
-    setModel(rememberedModel(settings, projectRoot, harness));
+    const remembered = rememberedModel(settings, projectRoot, harness);
+    setModel(sdk ? undefined : remembered);
     if (!projectRoot) return;
     // Publish the same discovery to existing sessions; opening this dialog must not leave their
     // composer pickers on an older, private snapshot.
-    // Main serves a cached catalog for a week; only the Recheck button rediscovers.
+    // The SDK probes live; CLI and other caches are bypassed only for an explicit recheck.
     const refresh = forceModelRefresh.current;
     forceModelRefresh.current = false;
-    useStore.getState().refreshModelCatalog(harness, { acpAgent, projectRoot, ...(refresh ? { refresh } : {}) })
+    useStore.getState().refreshModelCatalog(harness, { acpAgent, projectRoot, ...(sdk ? { piRuntime: 'sdk' } : {}), ...(refresh ? { refresh } : {}) })
       .then((r) => {
         if (cancelled) return;
         setModels(r.models);
         setModelsError(r.error);
-        if (!rememberedModel(settings, projectRoot, harness)) {
-          const def = r.models.find((m) => m.isDefault) ?? r.models[0];
+        if (sdk || !remembered) {
+          const def = r.models.find((m) => sdk && m.id === remembered?.model && m.provider === remembered.provider) ?? r.models.find((m) => m.isDefault) ?? r.models[0];
           if (def) setModel({ provider: def.provider, model: def.id });
         }
       })
@@ -223,7 +232,7 @@ export function NewSessionDialog() {
     return () => {
       cancelled = true;
     };
-  }, [harness, acpAgent, projectRoot, modelRefresh]);
+  }, [harness, acpAgent, projectRoot, modelRefresh, sdk, sdkPath]);
 
   const selectedModel = models.find((m) => model && m.id === model.model && m.provider === model.provider);
   const effortOptions = effortOptionsFor(descriptor, selectedModel);
@@ -286,6 +295,7 @@ export function NewSessionDialog() {
     try {
       const config: SessionConfig = {
         harness,
+        ...(harness === 'pi' ? { piRuntime } : {}),
         projectRoot,
         model,
         // undefined inherits the app preference in the main process; null explicitly omits it.
@@ -309,10 +319,10 @@ export function NewSessionDialog() {
         ...(newPrefix ? { customBranchPrefixes: [newPrefix, ...(settings.customBranchPrefixes ?? [])] } : {}),
         defaultHarness: harness,
         defaultPermissionMode: mode,
-        defaultModelByHarness: { ...settings.defaultModelByHarness, [harness]: model },
+        ...(sdk ? {} : { defaultModelByHarness: { ...settings.defaultModelByHarness, [harness]: model } }),
         folderSessionDefaults: withFolderSessionDefaults(settings, projectRoot, {
           harness,
-          modelByHarness: { ...(settings.folderSessionDefaults?.[projectRoot]?.modelByHarness ?? {}), [harness]: model },
+          ...(sdk ? {} : { modelByHarness: { ...(settings.folderSessionDefaults?.[projectRoot]?.modelByHarness ?? {}), [harness]: model } }),
           ...(noEffort ? {} : { effort: selectedEffort || undefined }),
           permissionMode: mode,
           useWorktree,
@@ -464,7 +474,7 @@ export function NewSessionDialog() {
       footer={
         <>
           <span className="muted small ns-summary">
-            {descriptor.name} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}
+            {harness === 'pi' ? PI_RUNTIME_LABELS[piRuntime] : descriptor.name} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}
             {isolate && branchPreview && <> · <code>{branchPreview}</code></>}
           </span>
           <span className="spacer" />
@@ -486,28 +496,41 @@ export function NewSessionDialog() {
             <span className="field-label">Harness</span>
             {availabilityError && <div className="field-hint">Could not check harnesses. <button type="button" className="link-btn" onClick={() => void refreshAvailability()}>Retry</button></div>}
             <div className="harness-cards">
-              {HARNESSES.map((h) => {
+              {HARNESS_CARDS.map(({ descriptor: h, runtime }) => {
+                const name = runtime ? PI_RUNTIME_LABELS[runtime] : h.name;
+                const selected = harness === h.id && (runtime === undefined || piRuntime === runtime);
                 const av = availability[h.id];
                 const status = harnessStatus(h.id, av);
+                const sdkCard = runtime === 'sdk';
                 return (
-                  // Two fixed lines, name over status, each cut with an ellipsis (full text on hover),
-                  // so every card has the same shape whatever its name or sign-in state says.
-                  <button key={h.id} type="button" className={`harness-card ${harness === h.id ? 'active' : ''}`} aria-pressed={harness === h.id} title={h.tagline} onClick={() => setHarness(h.id)}>
-                    <span className="harness-card-name" title={h.name}>{h.name}</span>
-                    <span className="harness-card-status">{av ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !availabilityError && <Spinner size={10} />}</span>
+                  <button
+                    key={runtime ? `pi-${runtime}` : h.id}
+                    type="button"
+                    className={`harness-card ${selected ? 'active' : ''}`}
+                    aria-pressed={selected}
+                    aria-label={runtime ? name : undefined}
+                    title={sdkCard ? 'Opt in to the Pi SDK for this chat' : h.tagline}
+                    disabled={runtime !== undefined && creating}
+                    onClick={() => { setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
+                  >
+                    <span className="harness-card-name" title={name}>{name}</span>
+                    <span className="harness-card-status">
+                      {sdkCard ? <Badge tone="info">Opt-in</Badge> : av ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !availabilityError && <Spinner size={10} />}
+                    </span>
                   </button>
                 );
               })}
             </div>
-            <div className="field-hint">{descriptor.description}</div>
-            {availability[harness] && !availability[harness]!.available && (
+            <div className="field-hint">
+              {sdk ? 'Uses the Pi SDK for this chat only, with the same Pi profile. CLI arguments do not apply.' : descriptor.description}
+            </div>
+            {!sdk && availability[harness] && !availability[harness]!.available && (
               <div className="callout warn">
                 {availability[harness]!.detail} {availability[harness]!.installHint && <code>{availability[harness]!.installHint}</code>}
               </div>
             )}
           </div>
-
-          {harnessNeedsSetup(harness, availability[harness], { loading: modelsLoading, count: models.length, error: modelsError }) && (
+          {!sdk && harnessNeedsSetup(harness, availability[harness], { loading: modelsLoading, count: models.length, error: modelsError }) && (
             <>
               <Button size="sm" onClick={() => useStore.getState().openOnboarding(harness)}>Set up / sign in</Button>
               <p className="muted small">Setup opens above this dialog and keeps your prompt and session options.</p>
@@ -533,10 +556,7 @@ export function NewSessionDialog() {
               <span className="field-label">Model</span>
               <Button size="sm" variant="ghost" icon="refresh" disabled={modelsLoading} onClick={() => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); void refreshAvailability(); }}>Recheck models and sign-in</Button>
             </div>
-            {modelsError && !modelsAfterStart && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. Use Set up / sign in to repair the connection.</p>}
-            {!modelsLoading && !modelsError && harness === 'pi' && settings.pi?.runtime !== 'cli' && model && !selectedModel && (
-              <p className="muted small ns-model-notice">The selected model is not listed in the Pi profile. Choose a listed model or keep this ID if your Pi provider supports it.</p>
-            )}
+            {modelsError && !modelsAfterStart && !sdk && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. Use Set up / sign in to repair the connection.</p>}
             <ModelPicker
               models={models}
               loading={modelsLoading}

@@ -2,14 +2,11 @@ import { accessSync, closeSync, constants, openSync, readFileSync, readSync, rea
 import path from 'node:path';
 import type { RuntimeResolver } from '../runtime';
 import { piAgentDir } from '../harness-homes';
-import { PI_SDK_COMPATIBLE_VERSION } from '../../../resources/pi/sdk-version.mjs';
+import { PI_SDK_COMPATIBLE_VERSION, SDK_HINT } from '../../../resources/pi/sdk-version.mjs';
 
-export { PI_SDK_COMPATIBLE_VERSION };
-
-export const PI_SDK_EXTRA_ARGS_ERROR = 'Pi SDK mode does not accept extra CLI arguments. Clear Extra pi arguments or select CLI mode in Settings → Harnesses.';
+export { PI_SDK_COMPATIBLE_VERSION, SDK_HINT };
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
-const MODE_HINT = 'Select a supported Pi installation or switch Pi to CLI mode in Settings → Harnesses.';
 
 export type PiSdkModelRef = { provider: string; model: string };
 
@@ -106,6 +103,7 @@ function nodeForPi(binary: string, cli: string): string | undefined {
 export function resolvePiSdkLaunch(
   runtime: Pick<RuntimeResolver, 'resolve' | 'resource'>,
   request: PiSdkRequest,
+  sdkPath?: string,
 ): { command: string; args: string[] } {
   const promptFiles = 'appendSystemPromptFiles' in request ? request.appendSystemPromptFiles : undefined;
   if ('appendSystemPrompt' in request || (promptFiles !== undefined &&
@@ -113,30 +111,39 @@ export function resolvePiSdkLaunch(
         !promptFiles.every((file) => typeof file === 'string' && path.isAbsolute(file))))) {
     throw new Error('Pi SDK system prompt files must be passed as absolute paths, not inline instructions.');
   }
-  const binary = runtime.resolve('pi')?.path;
-  if (!binary) throw new Error(`Pi is not installed. Install Pi from Settings → Harnesses. ${MODE_HINT}`);
+  const binary = sdkPath || runtime.resolve('pi')?.path;
+  if (!binary) throw new Error(`No Pi SDK installation was found. ${SDK_HINT}`);
+  const invalid = `Cannot locate the SDK behind the selected Pi executable or package. ${SDK_HINT}`;
   let cli: string;
   let root: string | undefined;
   try {
     if (!path.isAbsolute(binary)) throw new Error('Pi path must be absolute');
-    cli = realCli(binary);
-    root = owningPackage(cli);
+    if (sdkPath && statSync(binary).isDirectory()) {
+      const directory = realpathSync(binary);
+      const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
+      if (manifest.name !== PACKAGE || typeof manifest.bin?.pi !== 'string') throw new Error(invalid);
+      cli = realpathSync(path.resolve(directory, manifest.bin.pi));
+      root = owningPackage(cli);
+      if (root !== directory) throw new Error(invalid);
+    } else {
+      cli = realCli(binary);
+      root = owningPackage(cli);
+    }
   } catch {
-    throw new Error(`Cannot locate the SDK behind the selected Pi executable. ${MODE_HINT}`);
+    throw new Error(invalid);
   }
-  if (!root) throw new Error(`Cannot locate the SDK behind the selected Pi executable. ${MODE_HINT}`);
-  const nodeUnavailable = `Node.js is unavailable to the selected Pi installation. Install Node.js 22.19 or later and restart Vocs Code. ${MODE_HINT}`;
+  if (!root) throw new Error(invalid);
+  const nodeUnavailable = `Node.js is unavailable to the selected Pi installation. Install Node.js 22.19 or later and restart Vocs Code. ${SDK_HINT}`;
   let command: string | undefined;
   try { command = nodeForPi(binary, cli); } catch { throw new Error(nodeUnavailable); }
   if (!command) throw new Error(nodeUnavailable);
   const worker = runtime.resource('pi', 'sdk-worker.mjs');
   if (!path.isAbsolute(worker) || /(?:^|[\\/])[^\\/]+\.asar[\\/]/i.test(worker) || !file(worker)) {
-    throw new Error(`The packaged Pi SDK worker is missing. Reinstall Vocs Code or switch Pi to CLI mode in Settings → Harnesses.`);
+    throw new Error('The packaged Pi SDK worker is missing. Reinstall Vocs Code.');
   }
   return { command, args: [worker, root, JSON.stringify(request)] };
 }
 
-export const SDK_HINT = 'Select a supported Pi installation or switch Pi to CLI mode in Settings → Harnesses.';
 const SDK_FAILURE = `Pi SDK failed to start. Check Node.js (22.19 or later), the Pi profile and the selected Pi installation. ${SDK_HINT}`;
 // The standalone worker emits one of these fixed diagnostics as its final line on startup failure.
 // Stderr is also writable by Pi and its extensions. Never forward arbitrary text or even a matched
@@ -144,7 +151,7 @@ const SDK_FAILURE = `Pi SDK failed to start. Check Node.js (22.19 or later), the
 const SDK_DIAGNOSTICS = [
   `Pi SDK mode requires Node.js 22.19 or later. Update Node and restart Vocs Code. ${SDK_HINT}`,
   `The selected installation does not provide the supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK. ${SDK_HINT}`,
-  'Invalid Pi SDK launch request. Select CLI mode in Settings → Harnesses or update Vocs Code.',
+  'Invalid Pi SDK launch request. Update Vocs Code.',
   'A requested Pi system prompt file is missing, unreadable, or not a regular file. No prompt was accepted.',
   'Vocs Code’s required Pi approvals extension is missing. No prompt was accepted. Reinstall Vocs Code.',
   'Vocs Code’s required Pi approvals extension did not load. No prompt was accepted. Reinstall Vocs Code.',

@@ -26,7 +26,7 @@ function stubCtx(): { ctx: HarnessContext; events: SessionEvent[] } {
   const ctx = {
     sessionId: 's1',
     session: () => meta,
-    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { runtime: 'cli', extraArgs: [] } }) as never,
+    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] } }) as never,
     runtime: {} as never,
     sessionDir: '.',
     permissionMode: () => 'ask' as const,

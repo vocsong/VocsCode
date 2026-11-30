@@ -227,7 +227,7 @@ export function defaultSettings(): AppSettings {
     remote: { enabled: false },
     claude: { runtime: 'auto', useProviderKey: false, settingSources: ['user', 'project', 'local'] },
     codex: { runtime: 'auto' },
-    pi: { runtime: 'sdk', extraArgs: [] },
+    pi: { extraArgs: [] },
     acpAgents: BUILTIN_ACP_AGENTS.map((a) => ({ ...a })),
     mcpServers: [],
     cua: { enabled: true, mode: 'standard' },
@@ -497,7 +497,10 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
     binaries: { ...d.binaries, ...(stored.binaries ?? {}) },
     claude: { ...d.claude, ...(stored.claude ?? {}) },
     codex: { ...d.codex, ...(stored.codex ?? {}) },
-    pi: { ...d.pi, ...(stored.pi ?? {}), runtime: stored.pi?.runtime === 'cli' ? 'cli' : 'sdk' },
+    pi: {
+      extraArgs: stored.pi?.extraArgs ?? d.pi.extraArgs,
+      ...(typeof stored.pi?.sdkPath === 'string' && stored.pi.sdkPath.trim() ? { sdkPath: stored.pi.sdkPath.trim() } : {})
+    },
     goalDefaults: { ...d.goalDefaults, ...(stored.goalDefaults ?? {}) },
     terminal: { ...d.terminal, ...(stored.terminal ?? {}), customShellArgs: Array.isArray(stored.terminal?.customShellArgs) ? stored.terminal.customShellArgs.filter((a) => typeof a === 'string') : [] },
     defaultModelByHarness: { ...(stored.defaultModelByHarness ?? {}) },

@@ -85,7 +85,7 @@ export async function preparePiLaunch(
   const meta = ctx.session();
   const s = ctx.settings();
   const intendedEffort = ctx.effort();
-  const selected = selectPiRuntime(s.pi, ctx.runtime);
+  const selected = selectPiRuntime(s.pi, ctx.runtime, meta.config.piRuntime);
   const sessionDir = selected.mode === 'sdk' ? path.resolve(ctx.sessionDir, 'pi') : path.join(ctx.sessionDir, 'pi');
   await fs.mkdir(sessionDir, { recursive: true });
 

@@ -15,8 +15,7 @@ import {
   fetchLatestVersion,
   parseVersion
 } from '../src/main/runtime';
-import type { HarnessAvailability, HarnessId } from '../src/shared/types';
-import { defaultSettings } from '../src/main/settings';
+import type { AppSettings, HarnessAvailability, HarnessId } from '../src/shared/types';
 
 /** A registry stub: a version string answers 200, a number answers that status, a miss rejects. */
 function registry(answers: Record<string, string | number>) {
@@ -97,7 +96,7 @@ describe('fetchLatestVersion', () => {
 describe('checkHarnessUpdates', () => {
   it('offers the update for a CLI the app can replace in its runtime dir', async () => {
     const { fetchImpl } = registry({ '@earendil-works/pi-coding-agent': '0.87.1' });
-    const updates = await checkHarnessUpdates(installed('pi', '0.85.1', 'system'), { fetchImpl, piRuntime: 'cli' });
+    const updates = await checkHarnessUpdates(installed('pi', '0.85.1', 'system'), { fetchImpl });
     expect(updates.pi).toEqual({
       package: '@earendil-works/pi-coding-agent',
       current: '0.85.1',
@@ -130,7 +129,7 @@ describe('checkHarnessUpdates', () => {
 
   it('reports a registry failure as an error on the row, never as an available update', async () => {
     const { fetchImpl } = registry({});
-    const updates = await checkHarnessUpdates(installed('pi', '0.85.1', 'system'), { fetchImpl, piRuntime: 'cli' });
+    const updates = await checkHarnessUpdates(installed('pi', '0.85.1', 'system'), { fetchImpl });
     expect(updates.pi?.newer).toBe(false);
     expect(updates.pi?.error).toContain('ENOTFOUND');
   });
@@ -190,10 +189,11 @@ describe('an update reaches the version the card shows', () => {
         "import { mkdirSync, writeFileSync } from 'node:fs';",
         "import path from 'node:path';",
         'const prefix = process.env.FAKE_RUNTIME_DIR;',
+        'writeFileSync(path.join(prefix, "npm-argv.json"), JSON.stringify(process.argv.slice(2)));',
         `const cli = ${JSON.stringify(cliBody)};`,
         'for (const dir of [prefix, path.join(prefix, "bin")]) {',
         '  mkdirSync(dir, { recursive: true });',
-        "  writeFileSync(path.join(dir, 'pi-version.txt'), process.argv.at(-1).split('@').at(-1) + '\\n');",
+        "  writeFileSync(path.join(dir, 'pi-version.txt'), '0.87.1\\n');",
         `  writeFileSync(path.join(dir, ${JSON.stringify(cliName)}), cli, { mode: 0o755 });`,
         '}',
         ''
@@ -210,28 +210,16 @@ describe('an update reaches the version the card shows', () => {
     process.env.FAKE_RUNTIME_DIR = appRuntimeDir;
     clearWhichCache();
     try {
-      const settings = defaultSettings();
-      settings.pi.runtime = 'cli';
-      const runtime = new RuntimeResolver({ appRuntimeDir, resourcesDir: root, appRoot: root }, () => settings);
+      const runtime = new RuntimeResolver({ appRuntimeDir, resourcesDir: root, appRoot: root }, () => ({
+        binaries: {}, pi: { sdkPath: path.join(root, 'separate-sdk'), extraArgs: ['--no-skills'] },
+      } as AppSettings));
       expect((await runtime.availability('pi')).version).toBe('0.85.1');
 
-      settings.pi.runtime = 'sdk';
-      expect(await runtime.availability('pi')).toMatchObject({
-        available: false,
-        detail: expect.stringContaining('switch Pi to CLI mode'),
-        installHint: 'npm install -g @earendil-works/pi-coding-agent@0.87.0',
-      });
-      const { fetchImpl, calls } = registry({ '@earendil-works/pi-coding-agent': '99.0.0' });
-      expect((await runtime.checkUpdates(['pi'], { fetchImpl })).pi).toMatchObject({
-        latest: '0.87.0', newer: false, updatable: false, reason: expect.stringContaining('switch Pi to CLI mode'),
-      });
-      expect(calls).toEqual([]);
       const install = await runtime.install('pi');
       expect(install.ok).toBe(true);
-
-      // The fake npm only installs a wrapper. Inspect the chosen version in explicit CLI mode.
-      settings.pi.runtime = 'cli';
-      expect((await runtime.availability('pi')).version).toBe('0.87.0');
+      expect(JSON.parse(await fs.readFile(path.join(appRuntimeDir, 'npm-argv.json'), 'utf8')))
+        .toEqual(['install', '-g', '--prefix', appRuntimeDir, '@earendil-works/pi-coding-agent@latest']);
+      expect((await runtime.availability('pi')).version).toBe('0.87.1');
     } finally {
       process.env.PATH = previousPath;
       if (previousRuntime === undefined) delete process.env.FAKE_RUNTIME_DIR;

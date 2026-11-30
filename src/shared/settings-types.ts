@@ -117,8 +117,8 @@ export interface AppSettings {
     runtime: 'auto' | 'system' | 'bundled';
   };
   pi: {
-    /** Applies to the next main-chat launch, not Vox Bot. */
-    runtime: 'sdk' | 'cli';
+    /** Optional absolute package or npm executable path for sessions that opt into the SDK. */
+    sdkPath?: string;
     extraArgs: string[];
   };
   acpAgents: AcpAgentPreset[];

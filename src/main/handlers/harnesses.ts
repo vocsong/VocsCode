@@ -119,18 +119,23 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
     return out;
   });
 
-  handle('harness:models', async ({ harness, refresh }) => {
+  handle('harness:models', async ({ harness, refresh, piRuntime }) => {
     assertHarnessId(harness);
     const current = settings.get();
+    const getApiKey = providerSecrets((id) => secrets.get(id));
+    if (harness === 'pi' && piRuntime === 'sdk') {
+      // The SDK reads the live Pi profile. Do not read or overwrite the existing CLI disk cache.
+      const result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey });
+      return { ...result, models: enrichModelsFromProviders(result.models, current.providers) };
+    }
     // Discovery spawns the CLI or calls the vendor, so a clean catalog is reused for a week unless
     // the user asks for a recheck. The fingerprint is what discovery reads besides keys (a key
     // change clears the cache): a new endpoint, override or binary misses instead of going stale.
     const binary = HARNESS_BINARY[harness];
-    const discover = () => listHarnessModels({ harness, settings: current, runtime, getApiKey: providerSecrets((id) => secrets.get(id)) });
-    // Pi credentials, providers and the installed SDK can change outside Vocs Code and in place.
-    // Do not show stale rows (including persisted CLI results) after a Pi probe fails.
     const fingerprint = JSON.stringify([harness, current.modelOverrides, current.providers, current.binaries, current.claude, binary ? runtime.resolve(binary)?.path ?? null : null]);
-    const result = harness === 'pi' && current.pi.runtime !== 'cli' ? await discover() : await modelCatalog().get(harness, fingerprint, discover, { refresh: refresh === true });
+    const result = await modelCatalog().get(
+      harness, fingerprint, () => listHarnessModels({ harness, settings: current, runtime, getApiKey }), { refresh: refresh === true }
+    );
     return { ...result, models: enrichModelsFromProviders(result.models, current.providers) };
   });
 

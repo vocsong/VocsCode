@@ -6,7 +6,6 @@ import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, 
 import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
 import { killTree, spawnTool } from './harness/spawn';
-import { PI_SDK_COMPATIBLE_VERSION, PI_SDK_EXTRA_ARGS_ERROR, piSdkStartupError, resolvePiSdkLaunch } from './pi/sdk-runtime';
 import { exists } from './util/fs';
 import { claudeConfigDir, piAgentDir, userHome } from './harness-homes';
 
@@ -464,24 +463,8 @@ export class RuntimeResolver {
         };
       }
       case 'pi': {
-        const pi = this.getSettings().pi;
-        const sdk = pi.runtime !== 'cli';
         const bin = this.resolve('pi');
-        const installHint = `npm install -g ${HARNESS_PACKAGES.pi}@${sdk ? PI_SDK_COMPATIBLE_VERSION : 'latest'}`;
-        if (!bin) return { available: false, detail: 'Pi not found.', installHint };
-        if (sdk) {
-          const binary = { binaryPath: bin.path, source: bin.source };
-          if (pi.extraArgs?.length) return { ...binary, available: false, detail: PI_SDK_EXTRA_ARGS_ERROR };
-          try {
-            const { command, args } = resolvePiSdkLaunch(this, { mode: 'check' });
-            const check = await probeOnce(command, args, 20_000);
-            if (check.code !== 0 || check.truncated) return { ...binary, available: false, detail: piSdkStartupError(check.stderr).message, installHint };
-            // Keep setup's sign-in hint; the SDK catalog independently decides which models can run.
-            return { ...binary, available: true, version: PI_SDK_COMPATIBLE_VERSION, authenticated: await piHasCredentials() };
-          } catch (error) {
-            return { ...binary, available: false, detail: error instanceof Error ? error.message : piSdkStartupError('').message, installHint };
-          }
-        }
+        if (!bin) return { available: false, detail: 'pi not found on PATH.', installHint: 'npm install -g @earendil-works/pi-coding-agent' };
         const v = await probeOnce(bin.path, ['--version'], 20_000);
         const authenticated = await piHasCredentials();
         return { available: v.code === 0, version: v.stdout.trim() || undefined, binaryPath: bin.path, source: bin.source, authenticated };
@@ -552,11 +535,10 @@ export class RuntimeResolver {
   async install(id: InstallableHarness): Promise<{ ok: boolean; log: string }> {
     if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id)) throw new Error('Unsupported harness installer');
     const pkg = HARNESS_PACKAGES[id];
-    const version = id === 'pi' && this.getSettings().pi.runtime !== 'cli' ? PI_SDK_COMPATIBLE_VERSION : 'latest';
     await fs.mkdir(this.paths.appRuntimeDir, { recursive: true });
     const npm = which('npm');
     if (!npm) return { ok: false, log: 'Node.js/npm is not available. Install Node.js from https://nodejs.org, restart Vocs Code, then retry. Bundled Claude/Codex runtimes do not require this installer.' };
-    const r = await runCapture(npm, ['install', '-g', '--prefix', this.paths.appRuntimeDir, `${pkg}@${version}`], {
+    const r = await runCapture(npm, ['install', '-g', '--prefix', this.paths.appRuntimeDir, `${pkg}@latest`], {
       timeoutMs: 600_000
     });
     // The install put a new binary in the runtime dir; drop the memoized misses so it is found,
@@ -574,7 +556,7 @@ export class RuntimeResolver {
     // Only ids with a package behind them are probed: anything else has nothing to compare against.
     const wanted = ids.filter((id) => HARNESS_UPDATE_PACKAGES[id] !== undefined);
     await Promise.all(wanted.map(async (id) => (installed[id] = await this.availability(id))));
-    return checkHarnessUpdates(installed, { ...deps, piRuntime: this.getSettings().pi.runtime });
+    return checkHarnessUpdates(installed, deps);
   }
 }
 
@@ -682,24 +664,17 @@ function appRuntimeWins(av: HarnessAvailability): boolean {
  */
 export async function checkHarnessUpdates(
   installed: Partial<Record<HarnessId, HarnessAvailability>>,
-  deps: { fetchImpl?: FetchLike; piRuntime?: AppSettings['pi']['runtime'] } = {}
+  deps: { fetchImpl?: FetchLike } = {}
 ): Promise<Partial<Record<HarnessId, HarnessUpdate>>> {
   const out: Partial<Record<HarnessId, HarnessUpdate>> = {};
   await Promise.all(
     (Object.entries(installed) as [HarnessId, HarnessAvailability][]).map(async ([id, av]) => {
       const pkgKey = HARNESS_UPDATE_PACKAGES[id];
       const current = av?.version ? parseVersion(av.version) : null;
-      if (!pkgKey || !av) return;
+      if (!pkgKey || !av || !av.available || !current) return;
       const pkg = HARNESS_PACKAGES[pkgKey];
-      const sdk = id === 'pi' && deps.piRuntime !== 'cli';
-      if (sdk && !av.available && av.binaryPath) {
-        out[id] = { package: pkg, current: current ?? undefined, latest: PI_SDK_COMPATIBLE_VERSION, newer: false,
-          updatable: false, reason: av.detail };
-        return;
-      }
-      if (!av.available || !current) return;
       const updatable = appRuntimeWins(av);
-      const { version: latest, error } = sdk ? { version: PI_SDK_COMPATIBLE_VERSION } : await fetchLatestVersion(pkg, deps);
+      const { version: latest, error } = await fetchLatestVersion(pkg, deps);
       if (!latest) {
         out[id] = { package: pkg, current, newer: false, updatable, error };
         return;
@@ -711,9 +686,7 @@ export async function checkHarnessUpdates(
         latest,
         newer,
         updatable,
-        reason: sdk && compareVersions(latest, current) < 0
-          ? `Pi SDK mode requires ${latest}. Install the compatible release under Settings → Harnesses${av.source === 'settings' ? ', select it as the Pi path override,' : ''} or switch to CLI mode.`
-          : newer && !updatable ? (av.source === 'settings' ? 'its binary path is pinned under Settings → Harnesses' : 'it runs the runtime Vocs Code bundles, which moves with an app update') : undefined
+        reason: newer && !updatable ? (av.source === 'settings' ? 'its binary path is pinned under Settings → Harnesses' : 'it runs the runtime Vocs Code bundles, which moves with an app update') : undefined
       };
     })
   );
