@@ -252,7 +252,8 @@ describe('analytics dashboard', () => {
     const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
     expect(await ui.findByText('10d 0h', { selector: '.kpi-value' })).toBeTruthy();
     const chart = ui.getByRole('img', { name: 'Time to merge per day' });
-    expect(within(chart).getByText('10d 0h')).toBeTruthy();
+    // The scale extends past the measured sample to the next tick at 1,000,000,000 ms.
+    expect(within(chart).getByText('11d 13h')).toBeTruthy();
     fireEvent.keyDown(chart, { key: 'Home' });
     expect(ui.getAllByText('10d 0h', { selector: '.chart-tip-value' })).toHaveLength(2);
     const card = chart.closest('section')!;
