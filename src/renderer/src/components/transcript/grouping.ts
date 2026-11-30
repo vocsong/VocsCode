@@ -1,10 +1,8 @@
 /** Pure transcript grouping, chunk comparison, link-kind routing, and scroll-pinning helpers. */
 import { imageMimeType } from '../../../../shared/image-files';
-import { missionToolOf } from '../../../../shared/mission-mode';
 import type { SessionMeta, TranscriptItem } from '../../../../shared/types';
 import { isWeb, platform } from '../../api';
 import { workspaceRelativePath } from '../../file-refs';
-import { isHandoffTool } from '../../mission';
 import type { RenderChunk } from '../../transcript-window';
 
 export type ToolItem = Extract<TranscriptItem, { kind: 'tool' }>;
@@ -80,9 +78,6 @@ export const isStep = (item: TranscriptItem): boolean =>
  * its header, so a plan update does not split a stretch of work in two.
  */
 export function isWorkItem(item: TranscriptItem): boolean {
-  // A Mission handoff (a Builder started, a report filed, a branch landed) is the story of the
-  // mission, so it stays on screen; the Lead's read-only checks fold away like any other step.
-  if (item.kind === 'tool' && isHandoffTool(missionToolOf(item.name))) return false;
   if (isStep(item)) return true;
   // Warnings and errors are signals, not work: they stay on screen when the group is collapsed.
   if (item.kind === 'info') return item.level === 'info';

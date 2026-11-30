@@ -59,10 +59,6 @@ export interface IpcDeps {
   /** Every process the app started (the Processes panel), wired in index.ts. */
   processes?: HandlerDeps['processes'];
   skillPack?: HandlerDeps['skillPack'];
-  /** Mission mode, wired in index.ts (desktop owner only). */
-  mission?: HandlerDeps['mission'];
-  /** Every mission's Assignment, wired in index.ts (desktop owner only). */
-  assignments?: HandlerDeps['assignments'];
   /** Extra push sink for non-window clients (the localhost web server today, the relay later). */
   broadcast?: (channel: string, payload: unknown) => void;
   getWindow: () => BrowserWindow | null;
@@ -162,8 +158,6 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     updater: deps.updater,
     processes: deps.processes,
     skillPack: deps.skillPack,
-    mission: deps.mission,
-    assignments: deps.assignments,
     log: deps.log,
     push: (channel, payload) => {
       pushToRenderer(deps.getWindow(), channel, payload);
@@ -173,7 +167,6 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
   });
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
     const intelligenceOwner = isIntelligenceOwnerRequest(channel, req);
-    const missionOwner = channel.startsWith('mission:') || channel.startsWith('assignments:') || (channel === 'sessions:create' && !!req && typeof req === 'object' && (req as { mission?: unknown }).mission !== undefined && (req as { mission?: unknown }).mission !== false);
     const subscriptionOwner = channel.startsWith('subscriptions:');
     if (channel.startsWith('sharedSkills:')) {
       const contents = deps.getWindow()?.webContents;
@@ -183,11 +176,10 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
         throw new Error('Shared skills require the local desktop owner in the trusted desktop page.');
       }
     }
-    if (intelligenceOwner || missionOwner || subscriptionOwner || channel.startsWith('control:') || channel.startsWith('vocsAccount:') || channel.startsWith('housekeep:') || channel.startsWith('skillPack:') || channel === 'harness:login' || channel === 'fs:writeText' || channel === 'desktop:setFocus') {
+    if (intelligenceOwner || subscriptionOwner || channel.startsWith('control:') || channel.startsWith('vocsAccount:') || channel.startsWith('housekeep:') || channel.startsWith('skillPack:') || channel === 'harness:login' || channel === 'fs:writeText' || channel === 'desktop:setFocus') {
       const contents = deps.getWindow()?.webContents;
       if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame || subscriptionOwner && (!event.senderFrame || event.senderFrame.detached)) {
         if (intelligenceOwner) throw new Error('Intelligence settings and memory management require the local desktop owner.');
-        if (missionOwner) throw new Error('Mission mode requires the local desktop owner.');
         if (channel.startsWith('vocsAccount:')) throw new Error('Vocs account sign-in requires the local desktop owner.');
         if (channel.startsWith('housekeep:')) throw new Error('Housekeep requires the local desktop owner.');
         if (channel.startsWith('skillPack:')) throw new Error('Playbook skill sync requires the local desktop owner.');

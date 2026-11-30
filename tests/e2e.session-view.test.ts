@@ -897,6 +897,43 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await expect.poll(async () => (await overflowX(win, '.pane .composer-actions')).every((over) => over <= 1)).toBe(true);
     expect(await win.locator('.pane.active .header').getByRole('button', { name: 'Close pane' }).count()).toBe(1);
     await win.screenshot({ path: path.join(shots, 'session-view-04-split.png') });
+
+    // Drive the actual session-list push with a renderer fixture, without live GitHub or a turn.
+    const pr = { url: 'https://github.com/example/project/pull/42', number: 42, checks: 'running', merge: 'blocked' } as const;
+    const list = await win.evaluate(() => window.harness.invoke('sessions:list', undefined));
+    const publish = (pullRequest: NonNullable<SessionMeta['pullRequest']> | undefined) => app!.evaluate(({ BrowserWindow }, payload) => {
+      BrowserWindow.getAllWindows()[0]!.webContents.send('push:sessionsChanged', payload);
+    }, list.map((session) => session.id === SID ? { ...session, pullRequest } : session));
+    const prPane = win.getByTestId('session-pane').filter({ has: win.locator('.header-title').getByText(claude.name, { exact: true }) });
+    const prTranscript = prPane.locator('.transcript-wrap > .transcript');
+    const transcriptBefore = await prTranscript.innerText();
+    const status = prPane.getByRole('status', { name: 'Pull request status' });
+    const row = prPane.locator('.header + .pull-request-status');
+    await publish(pr);
+    await status.getByText('Checks running', { exact: true }).waitFor();
+    expect(await status.getByText('Blocked', { exact: true }).isVisible()).toBe(true);
+    expect(await row.getByRole('button', { name: 'Open PR #42 on GitHub' }).isVisible()).toBe(true);
+    expect(await win.getByRole('status', { name: 'Pull request status' }).count()).toBe(1);
+    await publish({ ...pr, checks: 'passed' });
+    await status.getByText('Checks passed', { exact: true }).waitFor();
+    expect(await status.getByText('Blocked', { exact: true }).isVisible()).toBe(true);
+    expect(await prTranscript.innerText()).toBe(transcriptBefore);
+
+    const settings = await win.evaluate(() => window.harness.invoke('settings:get', undefined));
+    const zen: PushPayloads['push:settingsChanged'] = { ...settings, uiMode: 'zen' };
+    await app!.evaluate(({ BrowserWindow }, payload) => {
+      BrowserWindow.getAllWindows()[0]!.webContents.send('push:settingsChanged', payload);
+    }, zen);
+    await expect.poll(() => win.locator('html').getAttribute('data-ui')).toBe('zen');
+    // Zen hides some transcript metadata; compare text before and after the push in the same mode.
+    const zenTranscriptBefore = await prTranscript.innerText();
+    await publish({ ...pr, checks: 'passed', merge: 'ready' });
+    await status.getByText('Ready to merge', { exact: true }).waitFor();
+    expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await prTranscript.innerText()).toBe(zenTranscriptBefore);
+    await publish(undefined);
+    await row.waitFor({ state: 'detached' });
+    expect(await prTranscript.innerText()).toBe(zenTranscriptBefore);
   }, 180_000);
 
   it('keeps a crowded busy composer on one row with every action reachable at wide and narrow widths', async () => {

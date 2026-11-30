@@ -130,9 +130,29 @@ describe('branchGitState', () => {
       return replies.get(`${cmd} ${JSON.stringify(args)}`) ?? { code: 1, stdout: '', stderr: '' };
     });
     expect(await branchGitState('/repo', 'work', { prRefs: [{ repo: 'local/repo', number: 7 }, explicitRef] }))
-      .toEqual({ pr: state === 'OPEN', merged: state === 'MERGED', ...(state === 'CLOSED' ? { closed: true } : {}) });
+      .toEqual({ pr: state === 'OPEN', merged: state === 'MERGED', ...(state === 'CLOSED' ? { closed: true } : {}),
+        ...(state === 'OPEN' ? { pullRequest: { number: 7, url: explicitUrl, checks: 'unknown', merge: 'unknown' } } : {}) });
     expect(runCapture.mock.calls.filter(([cmd]) => cmd === '/usr/bin/gh').map(([, args]) => args))
-      .toEqual([['pr', 'view', explicitUrl, '--json', 'number,state,url']]);
+      .toEqual([['pr', 'view', explicitUrl, '--json', 'number,state,url,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup']]);
+  });
+
+  const goodCheck = { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' };
+  const pendingCheck = { __typename: 'CheckRun', status: 'IN_PROGRESS', conclusion: '' };
+  it.each([
+    [[pendingCheck], 'CLEAN', false, 'running', 'unknown'],
+    [[goodCheck], 'CLEAN', false, 'passed', 'ready'],
+    [[goodCheck], 'BLOCKED', false, 'passed', 'blocked'],
+    [[goodCheck], 'CLEAN', true, 'passed', 'blocked'],
+    [[{ __typename: 'StatusContext', state: 'FAILURE' }, pendingCheck], 'BLOCKED', false, 'failed', 'blocked'],
+    [[], 'CLEAN', false, 'none', 'unknown'],
+    [[{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: '' }], 'CLEAN', false, 'unknown', 'unknown'],
+    [[goodCheck], 'UNKNOWN', false, 'passed', 'unknown']
+  ] as const)('separates check rollup %j from merge state %s (draft: %s)', async (statusCheckRollup, mergeStateStatus, isDraft, checks, merge) => {
+    which.mockImplementation((cmd: string) => cmd === 'gh' ? '/usr/bin/gh' : GIT);
+    const headRefOid = 'a'.repeat(40);
+    runCapture.mockResolvedValue({ code: 0, stdout: JSON.stringify({ number: 7, state: 'OPEN', url: explicitUrl, headRefOid, isDraft, mergeable: 'MERGEABLE', mergeStateStatus, statusCheckRollup }), stderr: '' });
+    expect((await branchGitState('/repo', 'work', { prRefs: [explicitRef] })).pullRequest)
+      .toEqual({ url: explicitUrl, number: 7, head: headRefOid, checks, merge });
   });
 
   it.each([
@@ -169,6 +189,21 @@ describe('branchGitState', () => {
       if (cmd === '/usr/bin/gh' && args[0] === 'pr') return Promise.resolve({ code: 0, stdout: JSON.stringify(prs), stderr: '' });
       return Promise.resolve(replies.get(`${cmd} ${JSON.stringify(args)}`) ?? { code: 1, stdout: '', stderr: 'unexpected call' });
     });
+
+  it('fetches the exact PR checks after discovering a worktree branch match', async () => {
+    const url = sameNumberLocal.url;
+    const headRefOid = 'a'.repeat(40);
+    which.mockImplementation((cmd: string) => cmd === 'gh' ? '/usr/bin/gh' : GIT);
+    gitReply(['rev-parse', '--show-toplevel'], { code: 0, stdout: 'C:/repo' });
+    const gitLookup = runCapture.getMockImplementation()!;
+    runCapture.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd !== '/usr/bin/gh') return gitLookup(cmd, args);
+      if (args[1] === 'list') return { code: 0, stdout: JSON.stringify([sameNumberLocal]), stderr: '' };
+      expect(args[2]).toBe(url);
+      return { code: 0, stdout: JSON.stringify({ ...sameNumberLocal, headRefOid, statusCheckRollup: [pendingCheck] }), stderr: '' };
+    });
+    expect(await branchGitState('/repo', 'work')).toEqual({ pr: true, merged: false, pullRequest: { url, number: 7, head: headRefOid, checks: 'running', merge: 'unknown' } });
+  });
 
   it('attributes a PR on the agent-owned branch to the session when unambiguous', async () => {
     which.mockImplementation((cmd: string) => (cmd === 'git' ? GIT : cmd === 'gh' ? '/usr/bin/gh' : null));

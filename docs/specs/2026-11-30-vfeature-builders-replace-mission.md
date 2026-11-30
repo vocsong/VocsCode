@@ -126,8 +126,12 @@ slices land one after another.
 
 Ready first: S1, S3, S4 in parallel. Then S2 (after S1) and S5 (after S3 and S4). S6 last.
 
-- [ ] S1 Builder config, always-delegate and harness expectations
-- [ ] S2 Launcher, watcher and cleanup scripts
+Landing: S3, S4 and S5 can be built in parallel but merge together as one PR. Merged alone, S3 leaves a
+former Lead able to restart its mission and misroutes Builder approvals, and S4 deletes data the live
+engine still writes.
+
+- [x] S1 Builder config, always-delegate and harness expectations
+- [x] S2 Launcher, watcher and cleanup scripts
 - [ ] S3 Remove Mission and Assignment UI
 - [ ] S4 One-time legacy data cleanup
 - [ ] S5 Remove the Mission and Assignment engine

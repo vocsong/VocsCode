@@ -4,7 +4,6 @@
  */
 import type { EffortLevel, FastModeStatus, HarnessId, HarnessRef, ModelInfo, ModelRef, PermissionMode } from './harness-types';
 import type { HarnessCommand } from './harness-commands';
-import type { SessionMission } from './mission-mode';
 import type { OngoingItem, OngoingSource } from './ongoing';
 import type { ApprovalDecision, ApprovalRequest, FileAttachment, ImageAttachment, SubagentCompletion, SubagentCost, SubagentRunUpdate, TranscriptItem } from './transcript-types';
 import type { UsageTotals } from './usage-types';
@@ -50,6 +49,15 @@ export interface GoalState {
   notes?: string;
 }
 
+export interface SessionPullRequest {
+  url: string;
+  number: number;
+  /** The GitHub head this observation belongs to, if available. */
+  head?: string;
+  checks: 'running' | 'passed' | 'failed' | 'none' | 'unknown';
+  merge: 'ready' | 'blocked' | 'unknown';
+}
+
 export interface SessionMeta {
   id: string;
   /** Stable provenance for local chat imports; also prevents importing the same conversation twice. */
@@ -77,8 +85,6 @@ export interface SessionMeta {
   forkedFrom?: string;
   /** Host-allocated controller creation receipt; never accepted from ordinary create/patch. */
   controlCreation?: { operationId: string; requestHash: string };
-  /** Mission mode identity: a Lead or one of its Builders. Host-owned; a renderer patch cannot set it. */
-  mission?: SessionMission;
   /** Effective working directory (worktree path if isolated). */
   cwd: string;
   /**
@@ -88,6 +94,8 @@ export interface SessionMeta {
   worktreeBranch?: string;
   status: SessionStatus;
   statusDetail?: string;
+  /** Live GitHub observation, separate from the harness status and never persisted. */
+  pullRequest?: SessionPullRequest;
   /** User-picked display label for the status badge; shown instead of the status name until cleared. */
   statusLabel?: string;
   /**
@@ -235,6 +243,4 @@ export interface CreateSessionRequest {
   worktreeName?: string;
   /** With `config.useWorktree`: the local branch the new branch starts from; absent is the repository's HEAD. */
   worktreeBase?: string;
-  /** Start the session as a Mission mode Lead (desktop owner only). The initial prompt is required. */
-  mission?: true;
 }

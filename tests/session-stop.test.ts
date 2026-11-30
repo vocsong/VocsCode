@@ -6,6 +6,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionManager } from '../src/main/session-manager';
 import { SessionStore } from '../src/main/store';
@@ -147,6 +148,67 @@ describe('session stop and disposal', () => {
     expect(manager.get(meta.id)?.title).toBe('Ordinary');
     expect(await fs.stat(path.join(store.sessionDir(meta.id), 'late.json')).catch(() => null)).toBeNull();
   });
+
+  it('L3: a superseded runtime cannot publish a turn completion', async () => {
+    const step = fc.constantFrom('send', 'stop', 'complete newest', 'complete previous', 'complete oldest');
+    await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
+      const { id } = await manager.create(request());
+      const firstRuntime = runtimes.length;
+      let newest = -1;
+      let running = false;
+      const completed: string[] = [];
+      const published: string[] = [];
+      const unsubscribe = manager.subscribe(({ sessionId, event }) => {
+        if (sessionId === id && event.type === 'item.upsert' && event.item.kind === 'turn') {
+          published.push(event.item.id);
+        }
+      });
+      const expectDurableCompletions = async () => {
+        const durable = (await store.readTranscript(id)).filter((item) => item.kind === 'turn');
+        expect(durable.map((item) => item.id)).toEqual(completed);
+      };
+      try {
+        for (const [index, action] of steps.entries()) {
+          if (action === 'send' && !running) {
+            await manager.send(id, { text: `Work ${index}` });
+            newest++;
+            running = true;
+            expect(runtimes.length - firstRuntime).toBe(newest + 1);
+          } else if (action === 'stop') {
+            await manager.stop(id);
+            running = false;
+          } else if (action !== 'send') {
+            const source = action === 'complete newest' ? newest : action === 'complete previous' ? newest - 1 : 0;
+            if (source >= 0 && source <= newest && (source !== newest || running)) {
+              const turn = `completion-${index}-runtime-${source}`;
+              runtimes[firstRuntime + source].ctx.emit({
+                type: 'item.upsert', item: { id: turn, kind: 'turn', ts: Date.now(), status: 'completed' },
+              });
+              if (source === newest) completed.push(turn);
+            }
+          }
+          expect(published, `after step ${index}: ${action}`).toEqual(completed);
+        }
+        await expectDurableCompletions();
+      } finally {
+        try {
+          await manager.stop(id);
+          await manager.flushPendingPersists();
+        } finally {
+          unsubscribe();
+        }
+      }
+      expect(published).toEqual(completed);
+      await expectDurableCompletions();
+    }), {
+      numRuns: 64,
+      seed: process.env.CI ? 20261129 : undefined,
+      examples: [[[
+        'send', 'complete newest', 'stop', 'send', 'complete previous', 'complete newest', 'stop',
+        'send', 'complete previous', 'complete oldest', 'complete newest',
+      ]]],
+    });
+  }, 15_000);
 
   it('reads the live permission mode while a runtime is being disposed', async () => {
     const meta = await manager.create(request());

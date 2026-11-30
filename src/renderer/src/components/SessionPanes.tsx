@@ -14,7 +14,7 @@ import { sortSessionRows } from '../sessionOrder';
 import { toastError, useStore } from '../store';
 import { Composer } from './Composer';
 import { Header } from './Header';
-import { MissionStrip } from './MissionStrip';
+import { PullRequestStatus } from './PullRequestStatus';
 import { SessionTitle } from './SessionTitle';
 import { Transcript } from './Transcript';
 import { Button, StatusDot } from './ui';
@@ -142,7 +142,7 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
       {session ? (
         <>
           <Header session={session} paneId={pane.id} />
-          {session.mission?.role === 'lead' && <MissionStrip session={session} />}
+          {!session.archived && session.pullRequest && <PullRequestStatus key={`pr:${session.id}`} pullRequest={session.pullRequest} />}
           <Transcript session={session} active={active} />
           <Composer key={session.id} session={session} attachRef={attach} />
         </>

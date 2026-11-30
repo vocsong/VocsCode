@@ -38,8 +38,10 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
   // folder the fork was running in. The new branch starts at the source checkout's HEAD, so
   // committed work carries over; uncommitted changes stay in the source worktree.
   const own = await forkWorktree(src, title, host.log);
+  // Old sessions still load with their retired role metadata. Carry the conversation, not the role.
+  const { mission: _mission, ...source }: SessionMeta & { mission?: unknown } = structuredClone(src);
   const meta: SessionMeta = {
-    ...structuredClone(src),
+    ...source,
     id: nid,
     title,
     // The fork suffix names which session this came from; a title model would drop that.
@@ -49,6 +51,7 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     updatedAt: Date.now(),
     status: 'idle',
     statusDetail: undefined,
+    pullRequest: undefined,
     fastModeStatus: { state: !cross && src.config.fastMode ? 'requested' : 'off' },
     queued: 0,
     // A fork carries the conversation, not the ledger. The source's totals describe work this
@@ -59,8 +62,6 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     forkedFrom: src.id,
     controlCreation: undefined,
     importedFrom: undefined,
-    // A fork of a mission session is an ordinary session: it carries the conversation, not the role.
-    mission: undefined,
     harnessRef: {},
     goal: undefined,
     // A fresh fork starts unpinned and active, never in the archive.

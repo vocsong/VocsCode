@@ -1,8 +1,8 @@
 # Vox Bot
 
-Status: **P0 shipped.** A floating in-app assistant that drives Vocs Code itself — setting up MCP servers, starting sessions and Assignments, tidying branches — through a fixed allowlist of app capabilities.
+Status: **P0 shipped.** A floating in-app assistant that drives Vocs Code itself — setting up MCP servers, starting sessions, tidying branches — through a fixed allowlist of app capabilities.
 
-Vox Bot was called Vesta until the Mission Control work (docs/ASSIGNMENTS.md). The rename is display-only:
+Vox Bot was formerly called Vesta. The rename is display-only:
 the code keeps its `Vesta` symbols, the `agent:*` channels and the `settings.agent` keys. It is not Voxy,
 the owner's external assistant (an OpenAI dot), which will reach Vox Bot through MCP later.
 
@@ -86,20 +86,6 @@ Rules of thumb:
 `tests/vesta-pi.integration.test.ts` (opt-in, `VOCS_CODE_PI_INTEGRATION=1`) runs the real installed
 pi with a scripted provider and proves the bridge itself: the extension registers the allowlist,
 pi dispatches the calls, and the gate answers them.
-
-## Assignments (the intake for Mission Control)
-
-Vox Bot is the conversational front door for [Assignments](ASSIGNMENTS.md):
-
-- `list_assignments` and `get_assignment` are reads: who acts next, status, stage, PR, review, checks
-  and the recent timeline. The list leaves each request's text out; one Assignment's read includes it.
-- `create_assignment` is a write: an Issue→PR assignment (project, request, kind, criteria, issue
-  link, the Lead's harness). It becomes a proposal like any other write, and nothing starts until the
-  owner approves it. The app picks the idempotency key per approved call and refuses a folder it does
-  not know, an unknown kind, a malformed issue link or a harness that cannot lead.
-- Vox Bot reaches the registry as the `agent` actor. `assignments:*` admits the desktop owner and,
-  for exactly these three channels, `agent`; a paired browser or the local web client (`user`) is
-  refused, and Mission mode's own channels (`mission:*`) stay the desktop owner's.
 
 ## Model
 
