@@ -77,6 +77,28 @@ describe('import rules on a throwaway tree', () => {
     ]);
   });
 
+  it.each(['src/renderer/src', 'src/web'])('rejects runtime Node and Electron imports in %s', (dir) => {
+    const file = `${dir}/page.ts`;
+    const root = tree({
+      [file]: [
+        "import 'node:fs';",
+        "export { resolve } from 'path';",
+        "const electron = import('electron/renderer');",
+        "import { type IpcRenderer } from 'electron';",
+        "import type { Stats } from 'node:fs';",
+        "export type { App } from 'electron';",
+        "type Path = typeof import('path');",
+        "import 'react';",
+      ].join('\n'),
+    });
+    expect(checkImports(root).violations.map(({ from, line, spec }) => [from, line, spec])).toEqual([
+      [file, 1, 'node:fs'],
+      [file, 2, 'path'],
+      [file, 3, 'electron/renderer'],
+      [file, 4, 'electron'],
+    ]);
+  });
+
   it('checks tsconfig aliases without confusing missing targets with packages', () => {
     const root = tree({
       'tsconfig.web.json': JSON.stringify({ compilerOptions: {
