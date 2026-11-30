@@ -53,7 +53,10 @@ overlay layer wins (see vcore). The announce line names the builder and where th
 
 ## Dispatch builders
 
-1. **Preflight.** From the existing checkout, probe the configured harness, model and thinking
+1. **Sweep and preflight.** At the start of the run, after writing its start record, run
+   `node <skills>/vcore/scripts/builders.mjs sweep --state <state> --run <run>` to clean up older
+   runs. Here `<skills>` is the absolute path to the installed skills directory and `<state>` is
+   `<main checkout>/.vocs-code/playbooks`. Then, from the existing checkout, probe the configured harness, model and thinking
    with a one-line prompt that requests no tools or edits. **Gate: builder unavailable.** If it
    can't start (CLI missing, signed out, model rejected), hold before creating any worktree or
    starting any builder. Show the error line and ask: fix the configuration (recommended), or use
@@ -65,21 +68,58 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    self-review only for trivial work). Use the isolated subagent for `same-as-lead` where
    available; otherwise create a worktree with
    `git worktree add --no-track -b <branch> <path> <base>` and launch the selected CLI there (see
-   `../vverify/independent.md`). At most 3 builders run at once unless the overlay says otherwise.
-   Builders commit only on their own branch and never push or publish. Refuse any builder branch
-   with an upstream the lead didn't create.
-3. **Monitor.** Dispatch in the background and return to the conversation. At the start of every
-   turn, re-read every builder's status, using the builders script in `../vcore/scripts/` when
-   present; otherwise check the launch tool, processes and logs. Report each new finish, failure or
-   stall once. On request, list each builder's state, elapsed time against estimate, branch and log.
-   On Claude, rely on native background notifications or scheduled wakeups. On Pi, use the bundled
-   wake extension when available. On any other lead harness, tell the owner at dispatch:
+   `../vverify/independent.md`). Use a fresh id and log path per attempt. At most 3 builders run at
+   once unless the overlay says otherwise. Builders commit only on their own branch and never push
+   or publish. Refuse any builder branch with an upstream the lead didn't create.
+
+   ```text
+   node <skills>/vcore/scripts/builders.mjs start --state <state> --run <run> --id <id> --slice <slice> --worktree <abs-worktree> --branch <branch> --base <base-ref> --harness <harness> --model <model> --thinking <level> --estimate <minutes> --brief <abs-brief> --log <abs-log> -- <command...>
+   ```
+
+   For Pi use `pi -p --model <model> --thinking <level>`. On Windows, for a CLI installed as an
+   npm `.cmd` shim, pass `node <absolute JS entry>` and the CLI flags instead of the shim. Keep
+   logs under `<state>/logs/`. Only register branches this run created (including repeat attempts
+   on the same branch). The launcher returns the absolute status path; see the JSON below.
+3. **Monitor.** Start `node <skills>/vcore/scripts/builders.mjs watch --state <state> --run <run>` in the background
+   and return to the conversation. It exits on a builder transition; use the exit notification
+   and re-arm it while builders are running or stalled but still alive. At the start of every turn,
+   run `node <skills>/vcore/scripts/builders.mjs status --state <state> --run <run>` to re-read every
+   builder's state, elapsed time against estimate, branch and log; use the harness's status tools
+   for isolated subagents. When the owner asks for status, run `status` and show every builder's
+   state, elapsed time against estimate, branch and log. Report each new finish, failure or stall
+   once. On Claude, rely on native
+   background notifications or scheduled wakeups. On Pi, use the bundled wake extension when
+   available. On any other lead harness, tell the owner at dispatch:
    "This harness can't wake me. Builders keep running; ask me for status and I'll check."
 4. **Re-dispatch.** After `NOT VERIFIED`, a blocking review finding or a builder question, start
    a fresh run with the same configured builder on the same branch and worktree. Resume a harness
    subagent instead if it supports resuming. In either case, give it the original brief path and
    the exact findings and failing commands with their output, or the question and its answer, as
-   applicable. The lead still does not edit the feature code.
+   applicable. Use a fresh builder id within the same playbook run so earlier attempts stay
+   visible. If the prior attempt is still alive, stop it with `builders.mjs stop --id <id>`
+   (also pass `--state <state> --run <run>`) before reusing its worktree. The lead still does not
+   edit the feature code.
+5. **Cleanup.** After a slice lands, run `node <skills>/vcore/scripts/builders.mjs cleanup --state <state> --run <run> --slice <slice>`
+   (also called by vmerge §6). At the end of every run, whatever the outcome, run the same command
+   without `--slice`. Report what was kept and why. Use the harness's cleanup tools for native
+   subagents that didn't register a status file; don't remove unregistered worktrees with the script.
+
+### Builder status JSON
+
+The launcher writes `<state>/builders/<run>/<id>.json` and sets `VOCS_BUILDER_STATUS` to its
+absolute path. The PID and start token identify the detached process-tree supervisor.
+
+```json
+{"id":"b1","slice":"S1","harness":"pi","model":"model","thinking":"medium","worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop","pid":123,"processStartTime":"opaque OS token","startedAt":"ISO timestamp","estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"","logBytes":0,"logGrewAt":"ISO timestamp"}
+```
+
+Before exiting, the builder must read the latest JSON and atomically replace it, preserving other
+fields, setting `status` to `done` or `failed`, `endedAt` to an ISO timestamp and `summary` to one
+line. The monitor marks a missing process `failed` if no final status was written. It marks a live
+builder `stalled` after 15 minutes without log growth or after more than twice its estimate. A stall
+is not a stop. The watcher may add `watchReportedStatus`; preserve it as well. The default poll
+interval is a quarter of the shortest pending estimate, clamped to 1–5 minutes. Each watch caps its
+wait at twice the largest pending estimate at launch; a timeout does not mean all builders settled.
 
 ## Done means
 
