@@ -58,7 +58,8 @@ describe('microphone startup', () => {
     expect(recorder.state).toBe('recording');
     recorder.dispatchEvent(new Event('start'));
     recorder.emitData(new Blob());
-    await Promise.resolve();
+    // Let both the async startup continuation and its readiness callback run, if queued.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ready).not.toHaveBeenCalled();
 
     recorder.emitData(new Blob(['encoded audio']));
@@ -68,6 +69,21 @@ describe('microphone startup', () => {
     expect(decodeAudioData).toHaveBeenCalledOnce();
     expect(new TextDecoder().decode(decodeAudioData.mock.calls[0][0])).toBe('encoded audio');
     expect(stopTrack).toHaveBeenCalledOnce();
+  });
+
+  it('releases a stream that arrives after cancellation without starting a recorder', async () => {
+    const stream = { getTracks: () => [{ stop: stopTrack }] };
+    let open!: (value: typeof stream) => void;
+    const acquisition = new Promise<typeof stream>((resolve) => { open = resolve; });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => acquisition } });
+    const controller = new AbortController();
+    const pending = startRecording(controller.signal);
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    controller.abort();
+    open(stream);
+    await rejected;
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(FakeRecorder.instances).toHaveLength(0);
   });
 
   it('releases the mic if startup is canceled before the first chunk', async () => {
