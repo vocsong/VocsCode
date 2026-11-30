@@ -23,6 +23,7 @@ import { Dropdown, Icon, MenuItem } from './ui';
 import { DictationControl, type DictationHandle, type DictationPhase } from './DictationControl';
 import { SessionControls, SessionMeter } from './SessionControls';
 import { FastModeElectric } from './FastModeElectric';
+import { PullRequestStatus } from './PullRequestStatus';
 import { canUseSharedSkills, sharedSkillSessionBlocker } from './SharedSkillsView';
 import { ComposerAttachments, fileToAttachment } from './composer/ComposerAttachments';
 import { MentionPopover, SlashPopover, type MentionState, type SlashState } from './composer/ComposerPopovers';
@@ -626,6 +627,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
         onRemoveImage={(i) => setImages((current) => current.filter((_, j) => j !== i))}
         onRemoveFile={(i) => setFiles((current) => current.filter((_, j) => j !== i))}
       />
+      {!session.archived && session.pullRequest && <PullRequestStatus pullRequest={session.pullRequest} />}
       <div className="composer-box">
         {session.config.fastMode && <FastModeElectric />}
         <textarea

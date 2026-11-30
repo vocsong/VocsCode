@@ -12,6 +12,7 @@ import { DEFAULT_DICTATION, DICTATION_IDLE_MINUTES, localModel, type DictationSe
 import { HARNESSES, PERMISSION_MODE_LABELS, isEffortLevel } from '../shared/harness-meta';
 import { DEFAULT_HOUSEKEEP_RECENT_DAYS, normalizeHousekeepRecentDays } from '../shared/housekeep';
 import { pruneModelOverrides } from '../shared/model-overrides';
+import { resolveNotificationSounds } from '../shared/notification-sounds';
 import { normalizeCustomShortcuts } from '../shared/shortcuts';
 import { DEFAULT_TERMINAL_SETTINGS } from '../shared/terminal';
 import { DEFAULT_PALETTE, migrateTheme } from '../shared/themes';
@@ -223,6 +224,7 @@ export function defaultSettings(): AppSettings {
     favoriteModels: [],
     notifications: true,
     soundOnApproval: false,
+    notificationSounds: resolveNotificationSounds(undefined),
     binaries: {},
     remote: { enabled: false },
     claude: { runtime: 'auto', useProviderKey: false, settingSources: ['user', 'project', 'local'] },
@@ -492,6 +494,7 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
     uiMode: isUiModeId(stored.uiMode) ? stored.uiMode : d.uiMode,
     autoCompactionThreshold: isAutoCompactionThreshold(stored.autoCompactionThreshold) ? stored.autoCompactionThreshold : undefined,
     housekeepRecentDays: normalizeHousekeepRecentDays(stored.housekeepRecentDays),
+    notificationSounds: resolveNotificationSounds(stored.notificationSounds, stored.soundOnApproval === true && stored.notifications !== false),
     // An effort level removed from the app (or a harness-specific value written by an older build) falls back to the harness default.
     defaultEffort: isEffortLevel(stored.defaultEffort) ? stored.defaultEffort : undefined,
     binaries: { ...d.binaries, ...(stored.binaries ?? {}) },

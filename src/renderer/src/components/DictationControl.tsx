@@ -50,7 +50,7 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   const [elapsed, setElapsed] = useState(0);
   const [level, setLevel] = useState(0);
   const recording = useRef<Recording | null>(null);
-  const mounted = useRef(true);
+  const startup = useRef<AbortController | null>(null);
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
   const phaseRef = useRef<DictationPhase>('idle');
@@ -93,25 +93,31 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
 
   const begin = async () => {
     if (disabledRef.current) return;
+    const controller = new AbortController();
+    startup.current = controller;
     setBoth('starting');
     try {
-      const rec = await startRecording();
-      // Switched sessions or the target field locked while the microphone was opening.
-      if (!mounted.current || disabledRef.current) {
+      const rec = await startRecording(controller.signal);
+      if (controller.signal.aborted || disabledRef.current) {
         rec.cancel();
-        if (mounted.current) setBoth('idle');
+        if (!controller.signal.aborted) setBoth('idle');
         return;
       }
       recording.current = rec;
       setElapsed(0);
+      setLevel(0);
       setBoth('recording');
     } catch (e) {
+      if (controller.signal.aborted) return;
       setBoth('idle');
       toast(e instanceof Error ? e.message : String(e), 'error');
+    } finally {
+      if (startup.current === controller) startup.current = null;
     }
   };
 
   const cancel = () => {
+    startup.current?.abort();
     recording.current?.cancel();
     recording.current = null;
     if (phaseRef.current !== 'idle') setBoth('idle');
@@ -130,7 +136,7 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
 
   // Locking the host field (e.g. submitting a question card) must never leave the microphone open.
   useEffect(() => {
-    if (disabled && recording.current) cancel();
+    if (disabled && (startup.current || recording.current)) cancel();
   }, [disabled]);
 
   // The timer, the level meter and the length cap only run while the microphone is open.
@@ -156,9 +162,8 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
 
   // Unmounting (switching sessions) must not leave the microphone open.
   useEffect(() => {
-    mounted.current = true;
     return () => {
-      mounted.current = false;
+      startup.current?.abort();
       recording.current?.cancel();
       recording.current = null;
     };
@@ -168,14 +173,16 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   const cloudLabel = providerName ?? dictation.cloud.provider;
   const localLabel = localModel(dictation.local.model)?.label ?? dictation.local.model;
   const modeLabel = local ? 'Local' : 'Cloud';
+  const starting = phase === 'starting';
+  const startupLabel = 'Starting mic…';
   const micTitle =
-    phase === 'recording'
+    starting ? startupLabel : phase === 'recording'
       ? `Stop and transcribe (${modeLabel} · ${local ? localLabel : cloudLabel}) · Ctrl+Shift+Space`
       : phase === 'transcribing'
         ? `Transcribing with ${local ? `${localLabel} on this computer` : `${cloudLabel} (Cloud)`}…`
         : `Dictate with ${local ? `${localLabel} (Local)` : `${cloudLabel} (Cloud)`} · Ctrl+Shift+Space`;
   const micAriaLabel =
-    phase === 'recording'
+    starting ? startupLabel : phase === 'recording'
       ? `Stop dictation (${modeLabel})`
       : phase === 'transcribing'
         ? `Transcribing dictation (${modeLabel})`
@@ -202,9 +209,11 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
             <Icon name={local ? 'cpu' : 'cloud'} size={compact ? 7 : 8} />
           </span>
         </span>
-        <span className="dictation-mode-label" data-testid="dictation-mode-label">
-          {modeLabel}
-        </span>
+        {starting ? (
+          <span className="dictation-startup-label">{startupLabel}</span>
+        ) : (
+          <span className="dictation-mode-label" data-testid="dictation-mode-label">{modeLabel}</span>
+        )}
       </button>
       {showCancel && phase === 'recording' && (
         <button

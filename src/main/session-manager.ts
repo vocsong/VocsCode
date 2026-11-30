@@ -167,13 +167,12 @@ export class SessionManager {
       getSession: (id) => this.get(id),
       isControlled: (id) => this.controlled.has(id),
       isViewing: (id) => this.deps.isViewing?.(id) ?? false,
-      settings: () => this.settings(),
       appendTranscript: (sessionId, item) => this.appendTranscript(sessionId, item),
       writeTranscriptItem: (sessionId, item) => this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)),
       publish: (sessionId, event) => this.publish(sessionId, event),
       schedulePersist: (meta) => this.schedulePersist(meta),
       pushSessions: () => this.pushSessions(),
-      notify: (sessionId, title, body) => this.deps.notify(sessionId, title, body),
+      notify: (sessionId, title, body, soundEvent) => this.deps.notify(sessionId, title, body, soundEvent),
       advanceGoalContinuation: (meta, active) => this.goals.advanceContinuation(meta, active)
     });
   }
@@ -1857,7 +1856,8 @@ export class SessionManager {
     this.emit(sessionId, { type: 'item.upsert', item: { id: request.id, kind: 'approval', ts: Date.now(), request } });
     this.emit(sessionId, { type: 'approval.request', request });
     this.pushSessions();
-    this.deps.notify(sessionId, `${meta.title}: approval needed`, request.command ?? request.title);
+    const question = request.kind === 'question';
+    this.deps.notify(sessionId, `${meta.title}: ${question ? 'question asked' : 'approval needed'}`, request.command ?? request.title, question ? 'question' : 'approval');
     return d.promise;
   }
 
@@ -2118,8 +2118,13 @@ export class SessionManager {
         this.schedulePersist(meta);
         this.pushSessions();
       }
-      if (this.settings().notifications && turn.status !== 'interrupted') {
-        this.deps.notify(meta.id, meta.title, turn.status === 'completed' ? 'Turn finished' : `Turn ${turn.status}${turn.error ? `: ${turn.error}` : ''}`);
+      if (turn.status !== 'interrupted') {
+        this.deps.notify(
+          meta.id,
+          meta.title,
+          turn.status === 'completed' ? 'Turn finished' : `Turn ${turn.status}${turn.error ? `: ${turn.error}` : ''}`,
+          turn.status === 'completed' ? 'turnCompleted' : 'turnFailed'
+        );
       }
     }
     // An answer belongs to one turn only. In particular, a pre-goal answer must not be

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -67,6 +67,38 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+function shortTempRoot() {
+  const shortRoot = execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${root.replaceAll("'", "''")}').ShortPath`]).trim();
+  expect(path.basename(shortRoot), `8.3 short names must be enabled in ${tmpdir()}`).toMatch(/~\d+(?:\.|$)/);
+  return shortRoot;
+}
+
+it.runIf(process.platform === 'win32')('removes a registered worktree recorded through a real 8.3 temp path', () => {
+  const longDir = tree('short-name', false);
+  const shortDir = path.join(shortTempRoot(), 'short-name');
+  expect(existsSync(shortDir)).toBe(true);
+  record('short-name', shortDir);
+
+  expect(cleanup('cleanup')).toMatch(/Removed worktree.*short-name/);
+  expect(existsSync(longDir)).toBe(false);
+});
+
+it.runIf(process.platform === 'win32')('keeps a worktree and log that another run references through a short path', () => {
+  const worktree = tree('shared', false);
+  const { log } = record('shared', worktree, run, old);
+  const shortRoot = shortTempRoot();
+  const { dir } = record('other', path.join(shortRoot, 'shared'), 'other-run');
+  const file = path.join(dir, 'other.json');
+  const aliasLog = path.join(shortRoot, path.relative(root, log)).replaceAll('\\', '/').toLowerCase();
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), log: aliasLog }));
+
+  const output = cleanup('cleanup');
+  expect(output).toMatch(/Kept worktree.*still referenced by another builder/);
+  expect(output).toMatch(/Kept log.*still in use/);
+  expect([worktree, log].map(existsSync)).toEqual([true, true]);
+});
 
 it('removes only safe run worktrees, without following ignored links or removing nested repositories', () => {
   const merged = tree('merged');
@@ -143,8 +175,9 @@ it.runIf(isWin)('cleanup reports the actual outcome of a Windows file lock even 
       child.once('exit', (code) => reject(new Error(`Lock holder exited: ${code}`)));
     });
     const output = cleanup('cleanup');
+    const longDir = realpathSync.native(dir);
     registered = git('worktree', 'list', '--porcelain', '-z').split('\0')
-      .some((field) => field.startsWith('worktree ') && path.relative(dir, field.slice(9)) === '');
+      .some((field) => field.startsWith('worktree ') && path.relative(longDir, field.slice(9)) === '');
     if (registered) {
       expect(output).toMatch(/Kept worktree.*locked.*files in use; not removed/);
       expect(readStatus()).not.toHaveProperty('leftover');

@@ -99,6 +99,24 @@ describe('import rules on a throwaway tree', () => {
     ]);
   });
 
+  it('flags parenthesized dynamic import literals but not computed specifiers', () => {
+    const file = 'src/renderer/src/page.ts';
+    const target = 'src/main/service.ts';
+    const spec = '../../main/service';
+    const root = tree({
+      [target]: 'export const service = 1;',
+      [file]: [
+        `const quoted = import(('${spec}'));`,
+        `const template = import(((\`${spec}\`)));`,
+        `const concatenated = import(('../../main/' + 'service'));`,
+        `const asserted = import(('${spec}' as string));`,
+      ].join('\n'),
+    });
+    expect(checkImports(root).violations).toEqual([1, 2].map((line) => ({
+      from: file, line, spec, to: target, rule: 'src/renderer never imports src/main or src/preload',
+    })));
+  });
+
   it('checks tsconfig aliases without confusing missing targets with packages', () => {
     const root = tree({
       'tsconfig.web.json': JSON.stringify({ compilerOptions: {

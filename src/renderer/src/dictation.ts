@@ -4,6 +4,9 @@
  * else without ffmpeg). Main does the transcription, so no key or model ever reaches this side.
  */
 
+import { isWeb } from './api';
+import { loadMicrophoneDeviceId } from './microphone-preference';
+
 export const DICTATION_SAMPLE_RATE = 16_000;
 /** A dictation is a prompt, not a meeting: stop on our own well inside every engine's upload limit. */
 export const MAX_DICTATION_SECONDS = 300;
@@ -96,54 +99,111 @@ async function toWav(blob: Blob): Promise<Uint8Array | null> {
   return encodeWav(samples, DICTATION_SAMPLE_RATE);
 }
 
-export async function startRecording(): Promise<Recording> {
+const AUDIO_CHUNK_MS = 100;
+const CAPTURE_START_TIMEOUT_MS = 5000;
+
+/** `start()` changes state synchronously, before the recorder has any encoded audio. */
+function waitForAudio(recorder: MediaRecorder, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timeout);
+      recorder.removeEventListener('dataavailable', onData);
+      recorder.removeEventListener('error', onFailure);
+      recorder.removeEventListener('stop', onFailure);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onData = (event: BlobEvent) => {
+      if (!event.data.size || recorder.state !== 'recording') return;
+      cleanup();
+      resolve();
+    };
+    const onFailure = () => {
+      cleanup();
+      reject(new Error('The microphone opened but did not start recording audio. Check the microphone and try again.'));
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('Microphone startup canceled.', 'AbortError'));
+    };
+    const timeout = setTimeout(onFailure, CAPTURE_START_TIMEOUT_MS);
+    recorder.addEventListener('dataavailable', onData);
+    recorder.addEventListener('error', onFailure);
+    recorder.addEventListener('stop', onFailure);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      recorder.start(AUDIO_CHUNK_MS);
+    } catch (e) {
+      cleanup();
+      reject(microphoneError(e));
+    }
+  });
+}
+
+export async function startRecording(signal: AbortSignal): Promise<Recording> {
+  signal.throwIfAborted();
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This window cannot use a microphone.');
+  const deviceId = isWeb ? '' : loadMicrophoneDeviceId();
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {})
+    } });
   } catch (e) {
+    const name = (e as { name?: string } | null)?.name;
+    if (deviceId && (name === 'NotFoundError' || name === 'OverconstrainedError')) {
+      throw new Error('The selected microphone is unavailable. Reconnect it or choose System default in Settings → Sound.');
+    }
     throw microphoneError(e);
   }
-  const recorder = new MediaRecorder(stream);
-  const chunks: Blob[] = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data.size) chunks.push(e.data);
-  };
-  const meter = new AudioContext();
-  const analyser = meter.createAnalyser();
-  analyser.fftSize = 1024;
-  meter.createMediaStreamSource(stream).connect(analyser);
-  const frame = new Float32Array(analyser.fftSize);
   let released = false;
+  let meter: AudioContext | undefined;
   const release = () => {
     if (released) return;
     released = true;
     for (const track of stream.getTracks()) track.stop();
-    void meter.close();
+    if (meter) void meter.close();
   };
-  recorder.start(250);
-  return {
-    level: () => {
-      if (released) return 0;
-      analyser.getFloatTimeDomainData(frame);
-      let sum = 0;
-      for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
-      // Speech RMS sits around 0.02–0.2; stretch it so a normal voice fills most of the meter.
-      return Math.min(1, Math.sqrt(sum / frame.length) * 6);
-    },
-    stop: () =>
-      new Promise<Uint8Array | null>((resolve, reject) => {
-        recorder.onstop = () => {
-          release();
-          toWav(new Blob(chunks, { type: recorder.mimeType })).then(resolve, reject);
-        };
-        if (recorder.state === 'inactive') recorder.onstop(new Event('stop'));
-        else recorder.stop();
-      }),
-    cancel: () => {
-      recorder.onstop = null;
-      if (recorder.state !== 'inactive') recorder.stop();
-      release();
-    }
-  };
+  try {
+    // getUserMedia cannot be aborted. Release a stream that arrives after cancellation.
+    signal.throwIfAborted();
+    const recorder = new MediaRecorder(stream);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data.size) chunks.push(e.data);
+    };
+    meter = new AudioContext();
+    const analyser = meter.createAnalyser();
+    analyser.fftSize = 1024;
+    meter.createMediaStreamSource(stream).connect(analyser);
+    const frame = new Float32Array(analyser.fftSize);
+    await waitForAudio(recorder, signal);
+    return {
+      level: () => {
+        if (released) return 0;
+        analyser.getFloatTimeDomainData(frame);
+        let sum = 0;
+        for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+        // Speech RMS sits around 0.02–0.2; stretch it so a normal voice fills most of the meter.
+        return Math.min(1, Math.sqrt(sum / frame.length) * 6);
+      },
+      stop: () =>
+        new Promise<Uint8Array | null>((resolve, reject) => {
+          recorder.onstop = () => {
+            release();
+            toWav(new Blob(chunks, { type: recorder.mimeType })).then(resolve, reject);
+          };
+          if (recorder.state === 'inactive') recorder.onstop(new Event('stop'));
+          else recorder.stop();
+        }),
+      cancel: () => {
+        recorder.onstop = null;
+        if (recorder.state !== 'inactive') recorder.stop();
+        release();
+      }
+    };
+  } catch (e) {
+    release();
+    throw e;
+  }
 }
