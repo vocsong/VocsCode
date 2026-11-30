@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { createCheckPlan, type CheckPlan } from '../scripts/check-plan.mjs';
+import { createCheckPlan, matchesPolicyGlob, type CheckPlan } from '../scripts/check-plan.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const policyPath = 'scripts/check-policy.json';
@@ -67,34 +67,41 @@ function withRepo(check: (repo: {
   }
 }
 
+const staticChecks = ['static.build', 'static.lint', 'static.typecheck'];
+const changedTests = ['offline.changed-tests'];
+const toolingChecks = ['offline.full', ...staticChecks];
+const rendererChecks = [...changedTests, 'review.e2e-coverage', ...staticChecks];
+
 it.each([
   ['docs/EXAMPLE.md', ['review.prose']],
   ['.vocs/playbooks/feature-map.md', ['offline.playbook-skills']],
-  ['resources/skills/vverify/SKILL.md', ['offline.playbook-skills']],
-  ['tests/fixtures/example.md', ['offline.changed-tests']],
-  ['package.json', ['offline.full']],
-  ['package-lock.json', ['offline.full']],
-  ['vitest.config.ts', ['offline.full']],
-  ['tsconfig.test.json', ['offline.full']],
-  ['scripts/test-pr.mjs', ['offline.full']],
-  ['resources/skills/vcore/scripts/builders.mjs', ['offline.playbook-skills', 'windows.builder']],
-  ['resources/skills/vfeature/pi/builder-wake.ts', ['windows.builder']],
-  ['tests/playbook-builders-cleanup.test.ts', ['windows.builder']],
-  ['src/main/process-tracker.ts', ['windows.offline', 'e2e.processes']],
-  ['src/main/store.ts', ['formal.session-completion-ownership']],
-  ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes']],
-  ['src/main/harness/pi.ts', ['live.harness', 'live.pi-integration', 'formal.session-completion-ownership']],
+  ['resources/skills/vverify/SKILL.md', [...changedTests, 'offline.playbook-skills']],
+  ['resources/skills/vverify/.x', [...changedTests, 'offline.playbook-skills']],
+  ['tests/fixtures/example.md', changedTests],
+  ['package.json', toolingChecks],
+  ['package-lock.json', toolingChecks],
+  ['vitest.config.ts', toolingChecks],
+  ['tsconfig.test.json', toolingChecks],
+  ['scripts/test-pr.mjs', ['offline.test-infrastructure', ...toolingChecks]],
+  ['resources/skills/vcore/scripts/builders.mjs', [...changedTests, 'offline.playbook-skills', ...staticChecks, 'windows.builder']],
+  ['resources/skills/vfeature/pi/builder-wake.ts', [...changedTests, 'offline.playbook-skills', ...staticChecks, 'windows.builder']],
+  ['tests/playbook-builders-cleanup.test.ts', [...changedTests, ...staticChecks, 'windows.builder']],
+  ['src/main/process-tracker.ts', ['e2e.processes', ...changedTests, 'offline.processes', ...staticChecks, 'windows.offline']],
+  ['src/main/store.ts', ['formal.session-completion-ownership', ...changedTests, ...staticChecks]],
+  ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
+  ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
+  ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
+  ['src/main/remote/relay-url.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
+  ['src/main/remote/project.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
+  ['src/main/remote/types.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
+  ['src/main/harness/pi.ts', ['live.harness', 'live.pi-integration', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
 ] as const)('routes %s according to the coverage map', (file, ids) => {
   withRepo(({ write, commit, run }) => {
     write(file, 'changed\n');
     const candidate = commit();
     const result = plan(run());
     expect(result).toMatchObject({ version: 1, candidate, policySource: 'base', policyChanged: false, changed: [file], uncovered: [] });
-    const selected = result.checks.map(({ id }) => id);
-    expect(selected).toEqual(expect.arrayContaining([...ids]));
-    if (file.startsWith('docs/')) expect(selected).toEqual(['review.prose']);
-    if (file.startsWith('.vocs/')) expect(selected).not.toContain('skill-pack.version');
-    if (file.startsWith('resources/skills/')) expect(selected).not.toContain('skill-pack.version');
+    expect(result.checks.map(({ id }) => id)).toEqual([...ids].sort((a, b) => a < b ? -1 : a > b ? 1 : 0));
   });
 });
 
@@ -165,13 +172,34 @@ it('never lets the candidate or the working tree remove a trusted requirement', 
   });
 });
 
+it('reports selected candidate additions separately, without changing trusted requirements', () => {
+  withRepo(({ write, commit, run }) => {
+    const policy = JSON.parse(readPolicy());
+    policy.rules.push({ id: 'new-docs', paths: ['docs/**'], checks: [
+      { id: 'review.new', kind: 'manual', required: true, procedure: 'Review additions', needs: ['extra'] },
+      { id: 'review.optional', kind: 'manual', required: false, procedure: 'Optional review' },
+    ] });
+    write(policyPath, JSON.stringify(policy));
+    write('docs/EXAMPLE.md', 'changed');
+    commit();
+    const result = plan(run());
+    expect(result).toMatchObject({ trusted: true, policyChanged: true, missingPrerequisites: [] });
+    expect(result.checks.map(({ id }) => id)).not.toContain('review.new');
+    expect(result.checks.map(({ id }) => id)).not.toContain('review.optional');
+    expect(result.proposed).toEqual([
+      { id: 'review.new', kind: 'manual', required: true, procedure: 'Review additions', status: 'blocked', blockedBy: ['extra'], reasons: [{ rule: 'new-docs', paths: ['docs/EXAMPLE.md'] }] },
+      { id: 'review.optional', kind: 'manual', required: false, procedure: 'Optional review', status: 'selected', reasons: [{ rule: 'new-docs', paths: ['docs/EXAMPLE.md'] }] },
+    ]);
+  });
+});
+
 it('only bootstraps when the base policy is absent and warns on stderr and in JSON', () => {
   withRepo(({ write, commit, run }) => {
     write(policyPath, readPolicy());
     write('README.md', 'changed');
     commit();
     const result = run();
-    expect(plan(result)).toMatchObject({ policySource: 'candidate-bootstrap', policyChanged: true, policyWarning: expect.stringContaining('BOOTSTRAP') });
+    expect(plan(result)).toMatchObject({ policySource: 'candidate-bootstrap', trusted: false, policyChanged: true, proposed: [], policyWarning: expect.stringContaining('BOOTSTRAP') });
     expect(result.stderr).toContain('BOOTSTRAP');
   }, true);
   withRepo(({ write, commit, run }) => {
@@ -230,7 +258,7 @@ it('reports unavailable discovery for a dirty checkout or a different HEAD witho
     write('untracked.txt', 'untracked');
     const dirty = plan(run(['--base', 'develop', '--candidate', candidate]));
     expect(dirty).toMatchObject({ changed: ['src/main/feature.ts'], offlineSuites: null, offlineSuitesUnavailable: expect.stringMatching(/dirty/i) });
-    expect(dirty.checks).toContainEqual(expect.objectContaining({ id: 'offline.changed-tests', required: true }));
+    expect(dirty.checks).toContainEqual(expect.objectContaining({ id: 'offline.changed-tests', required: true, offlineSuitesUnavailable: dirty.offlineSuitesUnavailable }));
     git(cwd, 'restore', '--source=HEAD', '--staged', '--worktree', '--', '.');
     rmSync(path.join(cwd, 'untracked.txt'));
     git(cwd, 'switch', 'develop');
@@ -253,6 +281,54 @@ it('blocks Windows and Electron checks unless their prerequisites are available'
   });
 });
 
+it.each(['src/main/terminal.ts', 'src/main/terminal/host.ts', 'src/main/harness/spawn.ts'])('does not require release-tier Windows offline for %s', (file) => {
+  withRepo(({ write, commit, run }) => {
+    write(file, 'changed');
+    commit();
+    const result = plan(run(['--base', 'develop', '--candidate', 'HEAD', '--available', '']));
+    expect(result.checks.find(({ id }) => id === 'windows.offline')?.required).not.toBe(true);
+    expect(result.missingPrerequisites.map(({ id }) => id)).not.toContain('windows.offline');
+  });
+});
+
+it('selects a runnable local Windows Builder check', () => {
+  withRepo(({ write, commit, run }) => {
+    write('tests/playbook-builders.test.ts', 'changed');
+    commit();
+    expect(plan(run(['--base', 'develop', '--candidate', 'HEAD', '--available', ''])).checks)
+      .toContainEqual(expect.objectContaining({ id: 'windows.builder', blockedBy: ['windows'], command: expect.stringContaining('tests/playbook-builders.test.ts') }));
+  });
+});
+
+it.each(['scripts/check-plan.mjs', 'scripts/test-changed-scope.mjs', 'vitest.config.ts', 'vitest.relay.config.ts'])('flags planner input changes to %s', (file) => {
+  withRepo(({ write, commit, run }) => {
+    write(file, 'changed');
+    write('src/main/feature.ts', 'changed');
+    commit();
+    expect(plan(run())).toMatchObject({ plannerChanged: true, offlineSuites: null, offlineSuitesUnavailable: expect.stringMatching(/planner/i) });
+  });
+});
+
+it('runs the base planner copied outside the repo with --repo', () => {
+  withRepo(({ cwd, write, commit }) => {
+    copyFileSync(path.join(root, 'scripts/check-plan.mjs'), path.join(cwd, 'scripts/check-plan.mjs'));
+    const base = commit();
+    write('scripts/check-plan.mjs', 'throw new Error("not the base planner");');
+    write('docs/EXAMPLE.md', 'changed');
+    const candidate = commit();
+    const outside = mkdtempSync(path.join(tmpdir(), 'vocs trusted planner-'));
+    try {
+      const copy = path.join(outside, 'base-planner.mjs');
+      writeFileSync(copy, git(cwd, 'show', `${base}:scripts/check-plan.mjs`));
+      expect(plan(spawnSync(process.execPath, [copy, '--repo', cwd, '--base', base, '--candidate', candidate], {
+        cwd: outside, encoding: 'utf8', timeout: 15_000,
+      }))).toMatchObject({ base, candidate, plannerChanged: true, trusted: true, changed: ['docs/EXAMPLE.md', 'scripts/check-plan.mjs'] });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
 it('returns exit 2 and no JSON for usage and Git errors', () => {
   withRepo(({ run }) => {
     for (const args of [[], ['--base', 'HEAD', '--candidate', 'no-such-commit'], ['--base', '--candidate', 'HEAD']]) {
@@ -263,10 +339,19 @@ it('returns exit 2 and no JSON for usage and Git errors', () => {
   });
 });
 
+it('matches tracked files for every rule glob in the real repo', () => {
+  const tracked = git(root, 'ls-files', '-z').split('\0').filter(Boolean);
+  const { rules } = JSON.parse(readPolicy()) as { rules: { id: string; paths: string[] }[] };
+  const dead = rules.flatMap(({ id, paths }) => paths.filter((glob) =>
+    !tracked.some((file) => matchesPolicyGlob(file, glob))).map((glob) => `${id}: ${glob}`));
+  expect(dead).toEqual([]);
+});
+
 it('plans real repo commits and checks maintained command references', () => {
   const head = git(root, 'rev-parse', 'HEAD');
   expect(createCheckPlan({ cwd: root, base: head, candidate: 'HEAD' })).toMatchObject({
-    base: head, candidate: head, policySource: 'base', policyChanged: false, changed: [], checks: [],
+    base: head, candidate: head, policySource: 'base', trusted: true, policyChanged: false, plannerChanged: false,
+    empty: true, note: 'no changed paths; nothing selected is not proof', changed: [], checks: [], proposed: [],
   });
   const { rules, fallback } = JSON.parse(readPolicy());
   const { scripts } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));

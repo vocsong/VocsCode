@@ -2,7 +2,7 @@
   "rules": [
     {
       "id": "prose",
-      "paths": ["docs/**/*.md", "*.md", ".github/**/*.md"],
+      "paths": ["docs/**/*.md", "*.md"],
       "checks": [
         { "id": "review.prose", "kind": "manual", "required": true, "procedure": "L0: Review the prose diff; no behavioral check for prose alone. Run any tests that read the edited docs (docs/TESTING.md, develop verification step 1)." }
       ]
@@ -30,7 +30,7 @@
     },
     {
       "id": "code-and-tooling",
-      "paths": ["src/**", "relay/src/**", "scripts/**", "tests/**/*.{ts,tsx,mjs}", "resources/skills/vcore/scripts/**", "resources/skills/vfeature/pi/**", "package.json", "package-lock.json", "npm-shrinkwrap.json", "tsconfig*", "relay/tsconfig*", "*vite*.config.*", ".github/workflows/**", ".oxlintrc.json"],
+      "paths": ["src/**", "relay/src/**", "scripts/**", "tests/**/*.{ts,tsx,mjs}", "resources/skills/vcore/scripts/**", "resources/skills/vfeature/pi/**", "{package,package-lock,npm-shrinkwrap}.json", "tsconfig*", "relay/tsconfig*", "*vite*.config.*", ".github/workflows/**", ".oxlintrc.json"],
       "checks": [
         { "id": "static.build", "kind": "command", "required": true, "command": "npm run build" },
         { "id": "static.lint", "kind": "command", "required": true, "command": "npm run lint" },
@@ -46,7 +46,7 @@
     },
     {
       "id": "toolchain",
-      "paths": ["package.json", "package-lock.json", "npm-shrinkwrap.json", "vitest*.config.*", "vite.config.*", "electron.vite.config.*", "tsconfig*", "relay/tsconfig*", "scripts/test-*.mjs"],
+      "paths": ["{package,package-lock,npm-shrinkwrap}.json", "vitest*.config.*", "vite.config.*", "electron.vite.config.*", "tsconfig*", "relay/tsconfig*", "scripts/test-*.mjs"],
       "checks": [
         { "id": "offline.full", "kind": "suite", "required": true, "command": "npm test" }
       ]
@@ -69,14 +69,22 @@
       "id": "builder-lifecycle",
       "paths": ["resources/skills/vcore/scripts/**", "resources/skills/vfeature/pi/builder-wake.ts", "tests/playbook-builders*.test.ts", "tests/pi-builder-wake.test.ts"],
       "checks": [
-        { "id": "windows.builder", "kind": "manual", "required": true, "procedure": "Check the focused Windows Builder job on windows-latest in .github/workflows/ci.yml for the pinned develop PR candidate.", "needs": ["windows"] }
+        { "id": "windows.builder", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/playbook-builders.test.ts tests/playbook-builders-cleanup.test.ts tests/pi-builder-wake.test.ts", "needs": ["windows"] }
       ]
     },
     {
       "id": "windows-runtime",
-      "paths": ["src/main/**/process*.ts", "src/main/terminal.ts", "src/main/terminal/**", "src/main/runtime.ts", "src/main/harness/spawn.ts", "resources/processes/**", "src/main/control/local.ts", "src/main/**/windows-pipe.*", "scripts/vocs-code.mjs", "src/renderer/**/LocalControlSettings.tsx", "tests/process-snapshot.test.ts", "tests/local-control-windows.test.ts"],
+      "paths": ["src/main/**/process*.ts", "src/main/runtime.ts", "resources/processes/**", "src/main/control/local.ts", "src/main/**/windows-pipe.*", "scripts/vocs-code.mjs", "src/renderer/**/LocalControlSettings.tsx", "tests/process-snapshot.test.ts", "tests/local-control-windows.test.ts"],
       "checks": [
         { "id": "windows.offline", "kind": "suite", "required": true, "command": "node scripts/test-windows-offline.mjs", "needs": ["windows"] }
+      ]
+    },
+    {
+      "id": "windows-runtime-release",
+      "note": "docs/TESTING.md:57 lists Windows ownership/recovery in the Release tier; the Terminal panel coverage row (line 224) calls for e2e.terminal, not a Windows offline gate.",
+      "paths": ["src/main/terminal.ts", "src/main/harness/spawn.ts"],
+      "checks": [
+        { "id": "windows.offline", "kind": "suite", "required": false, "command": "node scripts/test-windows-offline.mjs", "needs": ["windows"] }
       ]
     },
     {
@@ -111,7 +119,7 @@
     },
     {
       "id": "session-and-terminal",
-      "paths": ["src/renderer/**/{Sidebar,NewSessionDialog,TerminalPanel}.tsx", "src/main/session-manager.ts", "src/main/terminal.ts", "src/main/terminal/**", "tests/e2e.terminal.test.ts"],
+      "paths": ["src/renderer/**/{Sidebar,NewSessionDialog,TerminalPanel}.tsx", "src/main/session-manager.ts", "src/main/terminal.ts", "tests/e2e.terminal.test.ts"],
       "checks": [
         { "id": "e2e.terminal", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.terminal.test.ts", "needs": ["electron-build"] }
       ]
@@ -146,7 +154,7 @@
     },
     {
       "id": "packaged-update",
-      "paths": ["src/main/updater*.ts", "src/renderer/**/Update*.tsx", "tests/e2e.update.test.ts"],
+      "paths": ["src/main/updater*.ts", "src/renderer/**/sidebar/SidebarPickers.tsx", "src/renderer/**/settings/AboutSection.tsx", "tests/e2e.update.test.ts"],
       "checks": [
         { "id": "live.packaged-update", "kind": "live", "required": true, "procedure": "Run the Windows auto-update smoke using npm run dist:dir -- --publish never and node scripts/e2e-guard.mjs tests/e2e.update.test.ts with HARNESS_E2E_EXE and a loopback feed (docs/TESTING.md).", "needs": ["windows", "packaged-app"] }
       ]
@@ -167,7 +175,7 @@
     },
     {
       "id": "remote-access",
-      "paths": ["relay/src/{account,core,routes,edge,rate,worker,hub,web-client}.ts", "src/main/remote/{audit,host,host-control,host-pairing,host-session-bridge,relay-client,mirror,mirror-transport}.ts", "src/renderer/**/{RemoteSettings,PairingQr,LocalControlSettings}.tsx", "tests/e2e.remote.test.ts"],
+      "paths": ["src/main/remote/**", "relay/src/{account,core,routes,edge,rate}.ts", "relay/src/devices.ts", "relay/src/web-client.ts", "relay/src/control-*.ts", "relay/src/entry.ts", "src/main/control/**", "src/shared/control.ts", "src/shared/qr.ts", "src/renderer/**/settings/RemoteSection.tsx", "src/renderer/**/PairingQr.tsx", "src/renderer/**/ControlSettings.tsx", "src/renderer/**/LocalControlSettings.tsx", "scripts/vocs-code.mjs", "tests/e2e.remote.test.ts"],
       "checks": [
         { "id": "e2e.remote", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.remote.test.ts", "needs": ["electron-build"] }
       ]

@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 /**
- * node scripts/check-plan.mjs --base <sha|ref> --candidate <sha|ref> [--available <id,...>]
- * Plan verification for a committed merge-base diff in the current repo (Node 22).
- * Requirements come from the pinned base policy, except on first adoption. Policy
- * globs match repo-relative POSIX paths; ifPresent gates a not-yet-landed runner
- * on file presence at either pinned commit (never the worktree). For discovery,
- * use a trusted checkout: Vitest can load config code at the candidate.
+ * node scripts/check-plan.mjs --base <sha|ref> --candidate <sha|ref> [--repo <path>] [--available <id,...>]
+ * Plan verification for a committed merge-base diff (Node 22; --repo defaults to cwd).
+ * Readiness must execute the base copy: git show <base>:scripts/check-plan.mjs > tmp.mjs
+ * then node tmp.mjs --repo <path> --base <base> --candidate <candidate>. `trusted` means
+ * policySource is base; bootstrap always has policyChanged: true and trusted: false.
+ * `proposed` lists candidate additions only; they never change trusted requirements.
+ * Treat offlineSuites as advisory when plannerChanged is true; discovery is withheld
+ * in that case. Only use discovery in a trusted checkout: Vitest can load candidate code.
+ * Globs match repo-relative POSIX paths (including dotfiles); ifPresent gates a runner
+ * on file presence at either pinned commit (never the worktree).
  * --available replaces the platform-only default (windows on win32, otherwise none).
  * Outputs one JSON plan (not proof); exits 0 even if blocked, 2 on input/Git errors.
  */
@@ -15,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const policyFile = 'scripts/check-policy.json';
 const offlineId = 'offline.changed-tests';
-const usage = 'Usage: node scripts/check-plan.mjs --base <sha|ref> --candidate <sha|ref> [--available <id,...>]';
+const usage = 'Usage: node scripts/check-plan.mjs --base <sha|ref> --candidate <sha|ref> [--repo <path>] [--available <id,...>]';
 const gitEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
 
 function git(cwd, ...args) {
@@ -64,6 +68,20 @@ function parsePolicy(cwd, sha, entry) {
   return policy;
 }
 
+/** Match policy globs, with ** spanning segments and other glob syntax within a segment. */
+export function matchesPolicyGlob(file, glob) {
+  if (!file.split('/').some((segment) => segment.startsWith('.'))) return path.posix.matchesGlob(file, glob);
+  const parts = file.split('/');
+  const pattern = glob.split('/');
+  function match(i, j) {
+    if (j === pattern.length) return i === parts.length;
+    if (pattern[j] === '**') return match(i, j + 1) || (i < parts.length && match(i + 1, j));
+    // Hide the leading dot from Node's matcher without changing what the glob sees.
+    return i < parts.length && path.posix.matchesGlob(`_${parts[i]}`, `_${pattern[j]}`) && match(i + 1, j + 1);
+  }
+  return match(0, 0);
+}
+
 function selectChecks(policy, changed, available, filePresent) {
   const covered = new Set();
   const selected = new Map();
@@ -84,7 +102,7 @@ function selectChecks(policy, changed, available, filePresent) {
     }
   }
   for (const rule of policy.rules) {
-    const paths = changed.filter((file) => rule.paths.some((glob) => path.posix.matchesGlob(file, glob)));
+    const paths = changed.filter((file) => rule.paths.some((glob) => matchesPolicyGlob(file, glob)));
     for (const file of paths) covered.add(file);
     add(rule, paths);
   }
@@ -139,20 +157,46 @@ export function createCheckPlan({ cwd = process.cwd(), base: baseRef, candidate:
   const candidateEntry = treeEntry(root, candidate, policyFile);
   if (!baseEntry && !candidateEntry) throw new Error(`Neither pinned commit has ${policyFile}`);
   const policy = parsePolicy(root, baseEntry ? base : candidate, baseEntry || candidateEntry);
-  const policyWarning = baseEntry ? undefined : 'BOOTSTRAP: base has no check policy; using the candidate policy, which is not yet trusted';
+  const trusted = Boolean(baseEntry);
+  const policyChanged = baseEntry !== candidateEntry;
+  const policyWarning = trusted ? undefined : 'BOOTSTRAP: base has no check policy; using the candidate policy, which is not yet trusted';
+  // Compare the pinned tips, not the merge base: divergence in either direction affects trust.
+  const plannerChanged = git(root, 'diff', '--no-renames', '--name-only', '-z', base, candidate, '--',
+    ':(top,literal)scripts/check-plan.mjs', ':(top,glob)scripts/test-changed*.mjs', ':(top,glob)vitest*.config.*') !== '';
   // Include both sides of a rename: deleting or moving a covered file still affects its old area.
   const changed = [...new Set(git(root, 'diff', '--no-renames', '--name-only', '-z', `${base}...${candidate}`, '--').split('\0').filter(Boolean))].sort(compare);
-  const { checks, uncovered } = selectChecks(policy, changed,
-    new Set(available ?? (process.platform === 'win32' ? ['windows'] : [])),
-    (file) => Boolean(treeEntry(root, base, file) || treeEntry(root, candidate, file)));
+  const prerequisites = new Set(available ?? (process.platform === 'win32' ? ['windows'] : []));
+  const filePresent = (file) => Boolean(treeEntry(root, base, file) || treeEntry(root, candidate, file));
+  const { checks, uncovered } = selectChecks(policy, changed, prerequisites, filePresent);
+  let proposed = [];
+  let proposedUnavailable;
+  if (trusted && policyChanged && candidateEntry) {
+    const selectedIds = new Set(checks.map(({ id }) => id));
+    try {
+      const candidatePolicy = parsePolicy(root, candidate, candidateEntry);
+      proposed = selectChecks(candidatePolicy, changed, prerequisites, filePresent).checks.filter(({ id }) => !selectedIds.has(id));
+    } catch {
+      proposedUnavailable = 'Could not evaluate candidate policy; base requirements are unchanged';
+    }
+  }
   const missingPrerequisites = checks.filter(({ required, status }) => required && status === 'blocked')
     .map(({ id, blockedBy }) => ({ id, blockedBy }));
-  const offline = checks.some(({ id }) => id === offlineId)
-    ? offlinePlan(root, base, candidate) : { offlineSuites: null };
+  const offlineCheck = checks.find(({ id }) => id === offlineId);
+  const proposedOfflineCheck = proposed.find(({ id }) => id === offlineId);
+  let offline = { offlineSuites: null };
+  if (offlineCheck) {
+    offline = plannerChanged
+      ? { offlineSuites: null, offlineSuitesUnavailable: 'Planner inputs differ between base and candidate' }
+      : offlinePlan(root, base, candidate);
+    if (offline.offlineSuitesUnavailable) offlineCheck.offlineSuitesUnavailable = offline.offlineSuitesUnavailable;
+  } else if (proposedOfflineCheck) {
+    proposedOfflineCheck.offlineSuitesUnavailable = 'Discovery is not run for proposed checks';
+  }
   return {
-    version: 1, base, candidate, policySource: baseEntry ? 'base' : 'candidate-bootstrap',
-    policyChanged: baseEntry !== candidateEntry, ...(policyWarning ? { policyWarning } : {}),
-    missingPrerequisites, changed, checks, ...offline, uncovered,
+    version: 1, base, candidate, policySource: trusted ? 'base' : 'candidate-bootstrap',
+    trusted, policyChanged, plannerChanged, ...(policyWarning ? { policyWarning } : {}),
+    ...(!changed.length ? { empty: true, note: 'no changed paths; nothing selected is not proof' } : {}),
+    missingPrerequisites, changed, checks, proposed, ...(proposedUnavailable ? { proposedUnavailable } : {}), ...offline, uncovered,
   };
 }
 
@@ -161,7 +205,7 @@ function parseArgs(args) {
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i];
     const value = args[i + 1];
-    if (!['--base', '--candidate', '--available'].includes(flag) || options.has(flag) ||
+    if (!['--base', '--candidate', '--available', '--repo'].includes(flag) || options.has(flag) ||
       value === undefined || value.startsWith('--') || (!value && flag !== '--available')) throw new Error(usage);
     options.set(flag, value);
   }
@@ -171,7 +215,7 @@ function parseArgs(args) {
   const list = options.get('--available');
   const available = list === undefined ? undefined : list ? list.split(',') : [];
   if (available?.some((id) => !/^[\w.-]+$/.test(id))) throw new Error(usage);
-  return { base, candidate, available };
+  return { base, candidate, available, cwd: options.get('--repo') };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
