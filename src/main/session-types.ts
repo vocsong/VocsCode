@@ -15,6 +15,7 @@ import type {
   TranscriptItem
 } from '../shared/types';
 import { modelName } from '../shared/model-names';
+import type { NotificationSoundEvent } from '../shared/notification-sounds';
 import type { AnalyticsStore } from './analytics';
 import type { HarnessAdapter } from './harness/types';
 import type { ResolvedServer } from './mcp/effective';
@@ -34,7 +35,7 @@ export interface SessionManagerDeps {
   getSecret: (providerId: string) => Promise<string | undefined>;
   pushEvent: (env: SessionEventEnvelope) => void;
   pushSessions: (sessions: SessionMeta[]) => void;
-  notify: (sessionId: string, title: string, body: string) => void;
+  notify: (sessionId: string, title: string, body: string, soundEvent?: NotificationSoundEvent) => void;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Whether this session is on screen in the focused desktop window (DesktopFocusTracker). A turn
    *  that ends while it is not is marked "done · not viewed"; absent counts as nobody looking. */
