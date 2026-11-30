@@ -78,6 +78,7 @@ it('marks a builder that exits without final status failed', async () => {
   start('dead', 'process.exit(0)');
   await expect.poll(() => cli('status'), { timeout: 6000 }).toMatch(/dead\s+failed/);
   expect(read('dead')).toMatchObject({ endedAt: expect.any(String), summary: expect.stringContaining('exited') });
+  expect(cli('watch')).toBe('all settled');
 }, 10_000);
 
 it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (reason) => {
@@ -87,6 +88,7 @@ it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (rea
   utimesSync(log, old, old);
   expect(cli('status')).toMatch(/hang\s+stalled/);
   expect(read('hang').summary).toContain(reason === 'quiet' ? '15 minutes' : 'twice its estimate');
+  expect(read('hang').watchReportedStatus).toBe('stalled');
 }, 10_000);
 
 it('does not stop a reused PID and can still stop the original tree', () => {
@@ -102,6 +104,7 @@ it('does not stop a reused PID and can still stop the original tree', () => {
   expect(cli('status')).toMatch(/hang\s+running/);
   expect(cli('stop', '--id', 'hang')).toContain('stopped');
   expect(read('hang').status).toBe('stopped');
+  expect(cli('watch')).toBe('all settled');
 }, 12_000);
 
 it('watches the first transition, using the minimum estimate then clamping the poll interval', async () => {

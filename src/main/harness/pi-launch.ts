@@ -101,7 +101,8 @@ export async function preparePiLaunch(
   const ephemeral = gatewayServers;
   const persisted = mcpServers.filter((server) => !gatewayServers.includes(server));
   const args = ['--mode', 'rpc',
-    '-e', ext, '-e', toolsExt, '-e', ctx.runtime.resource('pi', 'vocs-code-fast-mode.ts'), '-e', subagentsExt, '--session-dir', sessionDir];
+    '-e', ext, '-e', toolsExt, '-e', ctx.runtime.resource('pi', 'vocs-code-fast-mode.ts'), '-e', subagentsExt,
+    '-e', ctx.runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts'), '--session-dir', sessionDir];
   if (persisted.length || ephemeral.length) args.push('-e', mcpExt);
   const mcpConfigFile = path.join(sessionDir, 'mcp.json');
   if (persisted.length) await fs.writeFile(mcpConfigFile, JSON.stringify({ servers: persisted }, null, 2) + '\n', 'utf8');

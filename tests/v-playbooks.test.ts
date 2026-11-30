@@ -92,6 +92,9 @@ describe('bundled v* playbook skills', () => {
     expect(text).toContain('`Builder: <harness> · <model> · <thinking>`');
     expect(text).toContain('the later overlay layer wins');
     expect(text).toContain('hold before creating any worktree or starting any builder');
+    expect(text).toContain('On Pi, call `builder_watch` with the state folder and run id after dispatch');
+    expect(text).toContain('copy `vfeature/pi/builder-wake.ts` into `~/.pi/agent/extensions/` once');
+    expect(text).toContain('On Claude, rely on native background notifications or scheduled wakeups');
     expect(text).toContain("This harness can't wake me. Builders keep running; ask me for status and I'll check.");
   });
 

@@ -343,6 +343,20 @@ describe('Pi adapter turn-state tracking', () => {
   });
 });
 
+it('renders the builder wake as one transcript notice without a subagent event', () => {
+  const { ctx, events } = stubCtx();
+  const adapter = new PiAdapter(ctx);
+  const content = 'Builder run feature-run:\nslice\tdone';
+  const message = { role: 'custom', customType: 'builder-wake', display: true, content };
+  feed(adapter, { type: 'message_start', message });
+  feed(adapter, { type: 'message_end', message });
+  feed(adapter, { type: 'message_end', message: { ...message, display: false } });
+  feed(adapter, { type: 'message_end', message: { ...message, customType: 'other' } });
+  expect(events).toEqual([expect.objectContaining({
+    type: 'item.upsert', item: expect.objectContaining({ kind: 'info', text: content }),
+  })]);
+});
+
 describe('Pi adapter subagent reporting', () => {
   it('records a background completion once, as an analytics event and a transcript note', () => {
     const { ctx, events } = stubCtx();
