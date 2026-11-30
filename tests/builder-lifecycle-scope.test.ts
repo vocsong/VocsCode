@@ -16,7 +16,8 @@ describe('Builder lifecycle scope', () => {
     ['resources/skills/vcore/scripts/.helpers/config.json', true],
     ['resources/skills/vfeature/pi/builder-wake.ts', true],
     ['resources/skills/vfeature/pi/nested/extension.ts', true],
-    // These three suites invoke builders.mjs; v-playbooks only checks prose/file presence.
+    // These suites invoke builders.mjs; v-playbooks only checks prose/file presence.
+    ['tests/playbook-acceptance.test.ts', true],
     ['tests/playbook-builders.test.ts', true],
     ['tests/playbook-builders-cleanup.test.ts', true],
     ['tests/pi-builder-wake.test.ts', true],
@@ -52,7 +53,8 @@ describe('Builder lifecycle scope', () => {
     expect(result.status, result.stderr).toBe(0);
     const files = result.stdout.trimEnd().split('\n');
     expect(files).toEqual(expect.arrayContaining([
-      'tests/pi-builder-wake.test.ts', 'tests/playbook-builders-cleanup.test.ts', 'tests/playbook-builders.test.ts'
+      'tests/pi-builder-wake.test.ts', 'tests/playbook-builders-cleanup.test.ts', 'tests/playbook-builders.test.ts',
+      'tests/playbook-acceptance.test.ts'
     ]));
     expect(new Set(files).size).toBe(files.length);
     expect(files.every(matchesBuilderLifecyclePath)).toBe(true);

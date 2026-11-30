@@ -48,8 +48,8 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    dependency order; rebase the next ready slices on the new base.
 6. Tick each slice in the spec's checklist as it lands; the last slice's tick gets its own small
    follow-up if needed.
-7. When all slices are in, run the spec's end-to-end acceptance check once on the base branch and
-   report.
+7. Assign the spec-wide integrated acceptance check and its owner to the final slice. Once all
+   slices land, run the check on the base branch and record its result.
 
 ## Dispatch builders
 
@@ -130,4 +130,9 @@ wait at twice the largest pending estimate at launch; a timeout does not mean al
 
 - Every slice merged (or held per `merge.md`) with a verdict and a clean review.
 - The spec checklist matches reality.
-- The run record is written.
+- The integrated acceptance check has a recorded **passing** result or an explicit rollout gate
+  naming what is pending and who owns it. Use the Spec's check or the one named in the Feature map.
+  On the small path with no spec-wide check, run the check if the Feature map names one for the area.
+  Otherwise record `"acceptance":"pending"` or `"gated"` with the reason.
+- The run record keeps slice merge state separate from feature acceptance. Write
+  `"acceptance":"passed|failed|pending|gated"` on the end line (see `../vcore/SKILL.md`).
