@@ -103,7 +103,7 @@ export function GitSetup({
     setIdentityFallback(false);
     setEditIdentity(false);
     void load();
-  }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session.id]);
 
   // The identity is machine/repo state that arrives with the status; keep whatever the user typed.
   useEffect(() => {

@@ -20,4 +20,7 @@ Specs live in `docs/specs/<YYYY-MM-DD>-<slug>.md`.
 Repo-specific review flags (always report by name):
 - a new runtime dependency (needs the user's approval per AGENTS.md);
 - any change to permission gating or secrets handling (also a [merge hold](../../docs/RELEASING.md#merging-integration-prs));
-- a `#` followed by digits in a commit message or PR text that doesn't mean that issue/PR.
+- a `#` followed by digits in a commit message or PR text that doesn't mean that issue/PR;
+- a repeatable consistency or determinism issue that tooling didn't catch — end the finding with
+  `Lint candidate: <oxlint rule, static-budget metric, or lint-suggest check>` (or `Lint candidate: none`)
+  so recurring manual review comments graduate into automated checks.

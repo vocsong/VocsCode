@@ -83,7 +83,7 @@ function scalar(raw: string): string {
   const comment = raw.search(/[ \t]#/);
   const plain = (comment === -1 ? raw : raw.slice(0, comment)).trimEnd();
   // No collection, directive, tag, anchor, alias, or embedded mapping syntax.
-  if (/^(?:[!&*|>{}\[\],%@`#]|[?:-](?:[ \t]|$))|:[ \t]|:$/.test(plain)) refuse(INVALID_DOC);
+  if (/^(?:[!&*|>{}[\],%@`#]|[?:-](?:[ \t]|$))|:[ \t]|:$/.test(plain)) refuse(INVALID_DOC);
   return plain;
 }
 

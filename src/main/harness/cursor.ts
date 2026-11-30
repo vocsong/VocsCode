@@ -66,7 +66,7 @@ function toolSummary(name: string, args: unknown): string | undefined {
 
 /** Pull human-readable text out of a tool result of arbitrary shape (string, {content:[{type:'text',text}]}, {status,value:{stdout,…}}, JSON…). */
 function toolOutput(result: unknown): string | undefined {
-  if (result == null) return undefined;
+  if (result === null || result === undefined) return undefined;
   if (typeof result === 'string') return result.length ? result : undefined;
   if (Array.isArray(result)) {
     const parts = result.map((x) => toolOutput(x)).filter((x): x is string => !!x);

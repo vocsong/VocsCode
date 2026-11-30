@@ -1,8 +1,7 @@
 /** The analytics snapshot uploaded for the code.vocs.io dashboard: privacy projection, parts, and combining computers. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AnalyticsStore } from '../src/main/analytics';
 import { buildAnalyticsSnapshot, assembleSnapshot, projectFolderName, redactPaths, SnapshotAssemblyError, type AnalyticsSnapshot, type AnalyticsSnapshotSource, type SnapshotPartRef } from '../src/shared/analytics/snapshot';
@@ -64,7 +63,7 @@ describe('the desktop snapshot leaves paths and receipts behind', () => {
     expect(Object.keys(snapshot)).not.toContain('files');
     expect(Object.keys(snapshot)).not.toContain('recorded');
 
-    expect(snapshot.sessions.map((s) => [s.id, s.title, s.projectRoot]).sort()).toEqual([
+    expect(snapshot.sessions.map((s) => [s.id, s.title, s.projectRoot]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))).toEqual([
       ['s-mac', 'Session s-mac', 'Vocs-Code'],
       ['s-win', 'Session s-win', 'funCentral']
     ]);

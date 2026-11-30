@@ -236,6 +236,9 @@ async function runSharedSkillSmoke(harness: SharedSmokeHarness): Promise<void> {
   const { AnalyticsStore } = await import('../src/main/analytics');
   const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'vocs-shared-smoke-'));
   const teardown: (() => Promise<void>)[] = [];
+  let testError: unknown;
+  let hasTestError = false;
+  let teardownResults: PromiseSettledResult<void>[] = [];
   try {
     const cwd = path.join(dir, 'workspace');
     const userData = path.join(dir, 'app');
@@ -335,15 +338,19 @@ async function runSharedSkillSmoke(harness: SharedSmokeHarness): Promise<void> {
     } finally {
       unsubscribe();
     }
+  } catch (error) {
+    testError = error;
+    hasTestError = true;
   } finally {
     try {
-      const results = await Promise.allSettled(teardown.map((dispose) => dispose()));
-      for (const result of results) if (result.status === 'rejected') throw result.reason;
+      teardownResults = await Promise.allSettled(teardown.map((dispose) => dispose()));
     } finally {
       vi.unstubAllEnvs();
       await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
     }
   }
+  if (hasTestError) throw testError;
+  for (const result of teardownResults) if (result.status === 'rejected') throw result.reason;
 }
 
 describe.sequential('Shared skill live smoke', () => {

@@ -3,8 +3,7 @@
  *  token gate). Runs in plain Node — no Electron. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket, type WebSocket as WsClient } from 'ws';

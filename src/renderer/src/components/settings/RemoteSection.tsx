@@ -25,6 +25,7 @@ export function RemoteSection({ settings }: { settings: AppSettings; update?: (p
   const [signInAvailable, setSignInAvailable] = useState(false);
   const [enroll, setEnroll] = useState('');
   const [pairing, setPairing] = useState<{ code: string; expiresAt: number } | null>(null);
+  const [now, setNow] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
@@ -32,6 +33,7 @@ export function RemoteSection({ settings }: { settings: AppSettings; update?: (p
     setState(r.state);
     setDevices(r.devices);
     setPairing(r.state.pairing ?? null);
+    setNow(Date.now());
     setAudit(r.audit ?? []);
     setRelay(r.relayUrl);
     setRegistered(r.registered === true);
@@ -55,7 +57,10 @@ export function RemoteSection({ settings }: { settings: AppSettings; update?: (p
         .catch(() => undefined);
     };
     refresh();
-    const un = on('push:remoteState', (s) => setState(s));
+    const un = on('push:remoteState', (s) => {
+      setState(s);
+      setNow(Date.now());
+    });
     const tick = setInterval(refresh, 5000);
     return () => {
       un();
@@ -76,7 +81,7 @@ export function RemoteSection({ settings }: { settings: AppSettings; update?: (p
     }
   };
 
-  const secondsLeft = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - Date.now()) / 1000)) : 0;
+  const secondsLeft = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1000)) : 0;
   // The browser claims the code against the origin it opened, so the link must be this relay's.
   const pairingLink = pairing && secondsLeft > 0 ? pairingLinkFor(relay, pairing.code) : null;
   const webHost = new URL(remoteOrigin(relay)).host;

@@ -278,7 +278,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth), { timeout: 10_000 }).toBe(naturalWidth);
     const box = async (locator: Locator) => {
       const bounds = await locator.boundingBox({ timeout: 1_000 });
-      if (!bounds) throw new Error(`No rendered box for ${locator}`);
+      if (!bounds) throw new Error(`No rendered box for ${String(locator)}`);
       return bounds;
     };
     const imageBox = () => box(image);

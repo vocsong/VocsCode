@@ -132,7 +132,7 @@ describe('Housekeep review and apply', () => {
     const again = await service.preview([]);
     await store.appendTranscript('s_changed', { id: 'last', kind: 'user', ts: NOW, text: 'Actually, finish this too.' });
     const outcomes = await service.apply(again.id, ['s_draft', 's_changed'], ['s_draft']);
-    expect(outcomes.map(r => [r.sessionId, r.state]).sort()).toEqual([['s_changed', 'skipped'], ['s_draft', 'skipped']]);
+    expect(outcomes.map((r): [string, string] => [r.sessionId, r.state]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))).toEqual([['s_changed', 'skipped'], ['s_draft', 'skipped']]);
     expect(manager.list().some(r => r.archived)).toBe(false);
     expect(remove).not.toHaveBeenCalled();
   });

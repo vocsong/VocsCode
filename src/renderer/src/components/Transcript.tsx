@@ -144,7 +144,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   useEffect(() => () => rowObserver.current?.disconnect(), []);
 
   const tops = useMemo(() => {
-    const list = new Array<number>(chunks.length + 1);
+    const list = Array.from({ length: chunks.length + 1 }, () => 0);
     let acc = 0;
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
@@ -310,7 +310,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     setScrollTop(el.scrollTop);
     const target = row.querySelector<HTMLElement>('.msg-bubble') ?? row;
     target.classList.remove('prompt-jump-hl');
-    void target.offsetWidth; // restart the flash when the same message is reached twice
+    target.getBoundingClientRect(); // restart the flash when the same message is reached twice
     target.classList.add('prompt-jump-hl');
     clearTimeout(flashTimer.current);
     flashTimer.current = setTimeout(() => target.classList.remove('prompt-jump-hl'), 1600);
@@ -320,7 +320,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // Count what arrived since the reader left the bottom; switching sessions in this pane starts over.
   // Anchored on the last item seen rather than a length, so `loadEarlier` prepending a page of
   // history does not read as new arrivals.
-  useEffect(() => setUnseenAfter(stick ? null : (id) => id ?? items[items.length - 1]?.id ?? null), [stick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setUnseenAfter(stick ? null : (id) => id ?? items[items.length - 1]?.id ?? null), [stick]);
   useEffect(() => setUnseenAfter(null), [session.id]);
   const unseen = useMemo(() => {
     if (unseenAfter === null) return 0;

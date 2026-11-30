@@ -762,7 +762,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       const { color, backgroundColor } = getComputedStyle(pill);
       return { harness: pill.getAttribute('data-harness'), color, backgroundColor };
     }));
-    expect(palette.map((pill) => pill.harness).sort()).toEqual(HARNESSES.map((harness) => harness.id).sort());
+    expect(palette.map((pill) => pill.harness).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual(HARNESSES.map((harness) => harness.id).sort());
     expect(new Set(palette.map((pill) => pill.backgroundColor)).size).toBe(HARNESSES.length);
     expect(new Set(palette.map((pill) => pill.color)).size).toBe(HARNESSES.length);
 

@@ -151,7 +151,7 @@ export class PiAdapter implements HarnessAdapter {
 
     try {
       const state = await withTimeout(this.request<{ model?: PiModel; thinkingLevel?: string; sessionFile?: string }>('get_state'), 60_000, 'pi get_state');
-      if (this.transportError) throw this.transportError;
+      this.throwTransportError();
       // session_start notifications are emitted before get_state is handled in RPC mode.
       this.assertExtensionsReady();
       if (state.sessionFile) this.ctx.updateRef({ piSessionFile: state.sessionFile });
@@ -162,7 +162,7 @@ export class PiAdapter implements HarnessAdapter {
       // A resumed session can report a different model than the one on the session config; keep the
       // effort file pointed at whatever pi actually loaded.
       await writePiEffortConfig(this.ctx, this.effortFile, launch.intendedEffort, state.model ? { provider: state.model.provider, model: state.model.id } : meta.config.model);
-      if (this.transportError) throw this.transportError;
+      this.throwTransportError();
       if (this.child !== child || this.exited || this.stopping) throw new Error('Pi startup was canceled.');
       this.refreshCommands();
     } catch (error) {
@@ -193,8 +193,12 @@ export class PiAdapter implements HarnessAdapter {
     this.usage.rejectFastModeChange(error);
   }
 
-  private write(cmd: Record<string, unknown>): void {
+  private throwTransportError(): void {
     if (this.transportError) throw this.transportError;
+  }
+
+  private write(cmd: Record<string, unknown>): void {
+    this.throwTransportError();
     if (!this.child?.stdin?.writable || this.exited || this.stopping) throw new Error('pi process is not running');
     this.child.stdin.write(JSON.stringify(cmd) + '\n');
   }
@@ -207,7 +211,7 @@ export class PiAdapter implements HarnessAdapter {
       this.write({ id, type, ...extra });
     } catch (e) {
       this.pending.delete(id);
-      return Promise.reject(e);
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }
     return d.promise as Promise<T>;
   }
@@ -228,8 +232,8 @@ export class PiAdapter implements HarnessAdapter {
       if (d && id) {
         this.pending.delete(id);
         if (ev.success) d.resolve(ev.data);
-        else d.reject(new Error(String(ev.error ?? `${ev.command} failed`)));
-      } else if (ev.success === false) this.ctx.log('warn', `[pi] ${ev.command}: ${ev.error}`);
+        else d.reject(new Error(formatEventValue(ev.error ?? `${formatEventValue(ev.command)} failed`)));
+      } else if (ev.success === false) this.ctx.log('warn', `[pi] ${formatEventValue(ev.command)}: ${formatEventValue(ev.error)}`);
       return;
     }
     if (this.stopping) return;
@@ -886,4 +890,10 @@ export class PiAdapter implements HarnessAdapter {
     this.disposal = operation;
     try { await operation; } finally { this.disposal = null; }
   }
+}
+
+function formatEventValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) return String(value);
+  return JSON.stringify(value);
 }

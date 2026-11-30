@@ -339,7 +339,7 @@ interface TranscriptRecord {
 
 function claudeChainEntry(record: RecordValue): boolean {
   return (record.type === 'user' || record.type === 'assistant')
-    && record.isSidechain !== true && record.isMeta !== true && record.parent_tool_use_id == null;
+    && record.isSidechain !== true && record.isMeta !== true && (record.parent_tool_use_id === null || record.parent_tool_use_id === undefined);
 }
 
 function claudeClearReset(record: RecordValue): boolean {
@@ -576,7 +576,7 @@ function parseTranscript(source: ChatImportSource, contents: string, filename: s
       }
       claudeTimestamps.set(entry, ts ?? updatedAt ?? 0);
       if (record.type === 'agent-setting') subagent = true;
-      if (record.isSidechain === true || record.isMeta === true || record.parent_tool_use_id != null) {
+      if (record.isSidechain === true || record.isMeta === true || (record.parent_tool_use_id !== null && record.parent_tool_use_id !== undefined)) {
         recognizedHistory = true;
         continue;
       }
@@ -592,7 +592,7 @@ function parseTranscript(source: ChatImportSource, contents: string, filename: s
     }
     if (source === 'claude') {
       if (record.type === 'agent-setting') subagent = true;
-      if (record.isSidechain === true || record.isMeta === true || record.parent_tool_use_id != null) {
+      if (record.isSidechain === true || record.isMeta === true || (record.parent_tool_use_id !== null && record.parent_tool_use_id !== undefined)) {
         recognizedHistory = true;
         continue;
       }
@@ -631,7 +631,7 @@ function parseTranscript(source: ChatImportSource, contents: string, filename: s
         // https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/thread-store/src/local/rollout_lineage.rs
         const historyMode = payload.history_mode === undefined ? 'legacy' : payload.history_mode;
         if (historyMode !== 'legacy' && historyMode !== 'paginated') return { skipReason: 'invalidHistory', malformedLines, refusedSourceSessionId: string(payload.id) };
-        if (payload.history_base != null) {
+        if (payload.history_base !== null && payload.history_base !== undefined) {
           const base = object(payload.history_base);
           const validBase = historyMode === 'paginated' && base
             && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(string(base.thread_id))

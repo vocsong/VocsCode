@@ -198,7 +198,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mention?.query, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mention?.query, session.id]);
 
   const reportedCommands = useHarnessCommandList(session);
   const harnessCommands = reportedCommands ?? NO_HARNESS_COMMANDS;

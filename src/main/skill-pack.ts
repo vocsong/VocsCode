@@ -361,7 +361,7 @@ export class SkillPackService {
     const plans = await planRoot(root, manifest, this.bundle, this.version);
     let changed = false;
     let done = 0;
-    let failure: unknown = null;
+    let failure: Error | null = null;
     await ensureDir(root);
     // Each skill is recorded as soon as it lands, and the manifest is written even when a later one
     // fails, so a copy this sync already replaced is never mistaken for a local edit.
@@ -388,7 +388,7 @@ export class SkillPackService {
             changed = true;
           }
         } catch (e) {
-          if (!(e instanceof ChangedOnDisk)) failure ??= e;
+          if (!(e instanceof ChangedOnDisk)) failure ??= e instanceof Error ? e : new Error(String(e));
         }
       }
       // Skills a newer pack dropped: remove the untouched ones, hand edited ones back to the user.
@@ -430,7 +430,7 @@ export class SkillPackService {
     if (!Object.keys(manifest.skills).length) return;
     const inFlight = new Set((await fs.readdir(root).catch(() => [] as string[])).map((n) => STAGING.exec(n)).filter((m) => m?.[1] === 'old').map((m) => m![2]));
     let removed = 0;
-    let failure: unknown = null;
+    let failure: Error | null = null;
     try {
       for (const [name, entry] of Object.entries(manifest.skills)) {
         if ('removed' in entry) {
@@ -450,7 +450,7 @@ export class SkillPackService {
             delete manifest.skills[name];
             removed++;
           } catch (e) {
-            if (!(e instanceof ChangedOnDisk)) failure ??= e;
+            if (!(e instanceof ChangedOnDisk)) failure ??= e instanceof Error ? e : new Error(String(e));
           }
         }
         // Edited copies stay, and stay recorded as Vocs Code's so they keep showing as modified.

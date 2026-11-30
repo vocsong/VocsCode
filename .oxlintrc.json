@@ -1,0 +1,104 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": [
+    "out/**",
+    "dist/**",
+    "node_modules/**",
+    "relay/public/**",
+    "tests/artifacts/**",
+    "resources/**"
+  ],
+  "rules": {
+    "eqeqeq": ["error", "always"],
+    "prefer-const": "error",
+    "no-var": "error",
+    "no-debugger": "error",
+    "no-eval": "error",
+    "no-unsafe-finally": "error",
+    "no-useless-escape": "error",
+    "no-unused-vars": "off",
+    "no-control-regex": "off",
+    "import/no-duplicates": "error",
+    "import/no-default-export": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/no-new-array": "error",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "typescript/no-floating-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/only-throw-error": "error",
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/return-await": ["error", "in-try-catch"],
+    "typescript/no-meaningless-void-operator": "error",
+    "typescript/switch-exhaustiveness-check": [
+      "error",
+      { "considerDefaultExhaustiveForUnions": true }
+    ],
+    "typescript/require-array-sort-compare": [
+      "error",
+      { "ignoreStringArrays": true }
+    ],
+    "typescript/no-for-in-array": "error",
+    "typescript/no-implied-eval": "error",
+    "typescript/no-redundant-type-constituents": "error",
+    "typescript/restrict-template-expressions": "error",
+    "typescript/unbound-method": "off",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-misused-promises": "off",
+    "typescript/no-unsafe-type-assertion": "off"
+  },
+  "overrides": [
+    {
+      "files": ["src/renderer/**/*.{ts,tsx}", "src/web/**/*.{ts,tsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/jsx-key": "error",
+        "react/purity": "error",
+        "react/immutability": "error",
+        "react/use-memo": "error",
+        "react/exhaustive-deps": "off",
+        "react/set-state-in-effect": "off",
+        "react/refs": "off",
+        "react/preserve-manual-memoization": "off"
+      }
+    },
+    {
+      "files": [
+        "relay/src/worker.ts",
+        "relay/src/entry.ts",
+        "*.config.{ts,mts,mjs,js}"
+      ],
+      "rules": {
+        "import/no-default-export": "off"
+      }
+    },
+    {
+      "files": ["tests/**/*.{ts,tsx,mjs}", "relay/tests/**/*.ts"],
+      "plugins": ["vitest"],
+      "rules": {
+        "vitest/no-focused-tests": "error",
+        "vitest/require-awaited-expect-poll": "error",
+        "vitest/valid-title": "error",
+        "vitest/no-conditional-tests": "off",
+        "vitest/no-conditional-expect": "off",
+        "vitest/require-mock-type-parameters": "off",
+        "vitest/require-to-throw-message": "off",
+        "vitest/no-standalone-expect": "off",
+        "vitest/valid-expect": "off",
+        "vitest/expect-expect": "off",
+        "import/no-default-export": "off"
+      }
+    },
+    {
+      "files": ["scripts/**/*.{mjs,mts,ts}"],
+      "rules": {
+        "import/no-default-export": "off"
+      }
+    }
+  ]
+}

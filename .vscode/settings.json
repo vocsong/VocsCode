@@ -1,0 +1,5 @@
+{
+  "oxc.enable": true,
+  "oxc.typeAware": true,
+  "oxc.configPath": ".oxlintrc.json"
+}

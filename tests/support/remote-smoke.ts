@@ -295,13 +295,13 @@ export async function remoteSmoke(options: {
       if (approvalSent && (!hostId || !webId)) cleanupFailures.push('could not identify all minted devices');
       if (mirrorTouched) {
         try {
-          if (!hostAuth) throw new Error('no host credential');
-          const access = await accessFor(origin, hostAuth);
-          if (!access.token) throw new Error('no host access');
-          const res = await fetch(`${origin}/v1/mirror?device=${encodeURIComponent(hostAuth.deviceId)}`, {
-            method: 'DELETE', headers: { authorization: `Bearer ${access.token}` }
-          });
-          if (!res.ok) throw new Error('mirror cleanup refused');
+          const access = hostAuth ? await accessFor(origin, hostAuth) : null;
+          const res = hostAuth && access?.token
+            ? await fetch(`${origin}/v1/mirror?device=${encodeURIComponent(hostAuth.deviceId)}`, {
+              method: 'DELETE', headers: { authorization: `Bearer ${access.token}` }
+            })
+            : null;
+          if (!res?.ok) cleanupFailures.push('mirror cleanup failed');
         } catch { cleanupFailures.push('mirror cleanup failed'); }
       }
       if (webId) {

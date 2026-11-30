@@ -131,7 +131,7 @@ export function NewSessionDialog() {
     if (next.acpAgent) setAcpAgent(next.acpAgent);
     setFolderBranches({ branches: [] });
     setBase('');
-  }, [projectRoot]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectRoot]);
 
   // Every folder the sidebar knows, once each and most recently worked in first, whichever layout the
   // sidebar is in; the current one is listed even before it has a session.
@@ -194,7 +194,7 @@ export function NewSessionDialog() {
 
   useEffect(() => {
     if (!modes.includes(mode)) setMode(closestPermissionMode(harness, mode));
-  }, [harness]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [harness]);
 
   useEffect(() => {
     let cancelled = false;
@@ -223,7 +223,7 @@ export function NewSessionDialog() {
     return () => {
       cancelled = true;
     };
-  }, [harness, acpAgent, projectRoot, modelRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [harness, acpAgent, projectRoot, modelRefresh]);
 
   const selectedModel = models.find((m) => model && m.id === model.model && m.provider === model.provider);
   const effortOptions = effortOptionsFor(descriptor, selectedModel);
@@ -273,7 +273,7 @@ export function NewSessionDialog() {
       clearTimeout(timer);
       setSuggesting(false);
     };
-  }, [wantsSuggestion, promptText]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [wantsSuggestion, promptText]);
   const ready = !!projectRoot && !modelsLoading && folderIsRepo !== undefined && (!isolate || !!branchPrefix);
 
   const create = async () => {
