@@ -151,7 +151,11 @@ export function registerAccountRemoteHandlers(ctx: HandlerContext): void {
   }
 
   // `days: 0` is all time; only an absent request falls back to the 30-day default.
-  handle('analytics:summary', (req) => deps.analytics.summary(req && typeof req === 'object' && typeof req.days === 'number' ? Math.max(0, req.days) : 30));
+  handle('analytics:summary', (req) => deps.analytics.summary(req && typeof req === 'object' && typeof req.days === 'number' && Number.isFinite(req.days) ? Math.min(3650, Math.max(0, req.days)) : 30));
+  handle('analytics:refreshPullRequests', (req) => {
+    if (req !== undefined && req !== null) throw new Error('PR analytics refresh does not take arguments');
+    return deps.pullRequests?.refresh({ ifStale: true }) ?? deps.analytics.pullRequestStatus();
+  });
   handle('analytics:executions', (req) => {
     const q = req && typeof req === 'object' ? req : {};
     const ids = Array.isArray(q.ids) ? q.ids.filter((x): x is string => typeof x === 'string').slice(0, 200) : undefined;

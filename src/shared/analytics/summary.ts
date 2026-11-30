@@ -19,6 +19,7 @@ import type {
 } from '../usage-types';
 import type { CodeOutputReport } from './code-output';
 import type { ReliabilityReport } from './reliability';
+import type { PullRequestReport } from './pull-requests';
 
 export interface AnalyticsSummary {
   /** All-time totals across every recorded session, including deleted ones. */
@@ -55,4 +56,5 @@ export interface AnalyticsSummary {
   reliability: ReliabilityReport;
   /** Lines written per token spent, over the same execution log and range. */
   codeOutput: CodeOutputReport;
+  pullRequests: PullRequestReport;
 }

@@ -32,6 +32,7 @@ export interface IpcDeps {
   terminals: TerminalManager;
   runtime: RuntimeResolver;
   analytics: AnalyticsStore;
+  pullRequests?: HandlerDeps['pullRequests'];
   search: SearchIndex;
   /** Layer 2 project knowledge; absent in tests that do not exercise it. */
   knowledge?: KnowledgeService;
@@ -142,6 +143,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     terminals: deps.terminals,
     runtime: deps.runtime,
     analytics: deps.analytics,
+    pullRequests: deps.pullRequests,
     search: deps.search,
     knowledge: deps.knowledge,
     intelligence: deps.intelligence,
