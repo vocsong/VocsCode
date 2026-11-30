@@ -219,7 +219,10 @@ async function start() {
         model = selected.model;
         thinkingLevel ??= selected.thinkingLevel;
       }
-      if (!model || !modelRuntime.hasConfiguredAuth(model.provider)) {
+      // Pi's prompt preflight also checks the provider directly if the auth snapshot is stale
+      // after an extension registers it (including the built-in llama.cpp provider).
+      if (!model || (!modelRuntime.hasConfiguredAuth(model.provider) &&
+          !(await modelRuntime.checkAuth(model.provider, { signal: deadline() })))) {
         throw new StartupError('The selected Pi model is unavailable under its provider. Check Pi sign-in or choose another model.');
       }
     }
