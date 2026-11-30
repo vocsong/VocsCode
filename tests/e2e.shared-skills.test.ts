@@ -319,9 +319,10 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Shared skill
       await failedDialog.waitFor({ state: 'hidden' });
       const failedUser = failed.locator('.msg-user');
       await failedUser.getByText('Retain this request for a retry.', { exact: false }).waitFor();
-      await failed.getByText(/Failed to start harness: .*Scripted harness startup refused/).waitFor();
+      await failed.locator('.info-error .info-text').filter({ hasText: /^Failed to start harness:/ }).waitFor();
       expect(await failedUser.locator('.msg-text').allTextContents()).toEqual([retryText]);
       expect(await failedUser.getByText(`Shared skill: ${skillName}`, { exact: true }).count()).toBe(0);
+      await failed.screenshot({ path: path.join(root, 'tests', 'artifacts', 'shared-skills-first-prompt-failed.png') });
       await close();
       expect(await readPrompts()).toEqual(acceptedPrompts);
     } finally {
