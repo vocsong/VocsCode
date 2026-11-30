@@ -224,7 +224,7 @@ function ChangesTab({ session }: { session: SessionMeta }) {
     setSelected(null);
     setCommitMsg('');
     return () => { visit.current++; };
-  }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session.id]);
   useEffect(() => {
     if (summaryRead.error) toast(summaryRead.error.message, 'error');
   }, [summaryRead.error, toast]);
@@ -232,7 +232,7 @@ function ChangesTab({ session }: { session: SessionMeta }) {
     if (diffRead.error) toast(diffRead.error.message, 'error');
   }, [diffRead.error, toast]);
 
-  if (summary && !summary.isRepo) return <GitSetup variant="page" session={session} onChanged={() => void refresh()} />;
+  if (summary && !summary.isRepo) return <GitSetup variant="page" session={session} onChanged={() => refresh()} />;
   const files = summary?.files ?? [];
   return (
     <div className="changes">
@@ -244,7 +244,7 @@ function ChangesTab({ session }: { session: SessionMeta }) {
           {summary?.behind ? ` ↓${summary.behind}` : ''}
         </span>
         <span className="spacer" />
-        <Button variant="ghost" size="sm" icon="refresh" onClick={() => void refresh()} title="Refresh" />
+        <Button variant="ghost" size="sm" icon="refresh" onClick={() => refresh()} title="Refresh" />
         <Button variant="ghost" size="sm" icon="external" onClick={() => void invoke('app:openInEditor', { path: session.cwd, sessionId: session.id })} title="Open in editor" />
       </div>
       {summary?.error && (
@@ -312,7 +312,7 @@ function ChangesTab({ session }: { session: SessionMeta }) {
       toast(r.ok ? 'Committed' : r.output, r.ok ? 'success' : 'error');
       if (r.ok) {
         setCommitMsg('');
-        void refresh();
+        refresh();
       }
     } catch (e) {
       // Keep the typed message so the user can retry after the IPC failure.
@@ -354,7 +354,7 @@ function FilesTab({ session }: { session: SessionMeta }) {
     useStore.getState().consumeFileReveal();
     const rel = workspaceRelativePath(session.cwd, reveal.path);
     if (rel !== null) navigate(rel.replace(/\/+$/, ''));
-  }, [reveal, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reveal, session.id]);
   useEffect(() => {
     const sid = session.id;
     let stale = false;
@@ -368,7 +368,7 @@ function FilesTab({ session }: { session: SessionMeta }) {
     return () => {
       stale = true;
     };
-  }, [session.id, path]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session.id, path]);
   const crumbs = path.split(/[\\/]/).filter(Boolean);
   return (
     <div className="files">

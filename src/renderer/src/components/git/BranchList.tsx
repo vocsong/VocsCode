@@ -1,5 +1,5 @@
 /** Git panel Branches view: search/filter toolbar and per-branch row actions. */
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { GitBranchOverview, GitBranchOverviewItem } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { basename, relTime } from '../../format';
@@ -48,7 +48,10 @@ export function BranchList({
   onAskAgent: (b: GitBranchOverviewItem) => void;
 }) {
   // Anchor the stale cutoff to the snapshot rather than recomputing Date.now() every render.
-  const staleAt = useMemo(() => Date.now() - STALE_DAYS * 86_400_000, [data]);
+  const [staleAt, setStaleAt] = useState(() => Date.now() - STALE_DAYS * 86_400_000);
+  useEffect(() => {
+    setStaleAt(Date.now() - STALE_DAYS * 86_400_000);
+  }, [data]);
   const { staleCount, mergedCount } = useMemo(() => {
     let stale = 0;
     let merged = 0;
@@ -268,7 +271,7 @@ function BranchRow({
                 disabled={!hasOpenPr}
                 onClick={() => {
                   close();
-                  void onMergePr();
+                  onMergePr();
                 }}
               >
                 Merge PR
@@ -293,7 +296,7 @@ function BranchRow({
               <MenuItem
                 onClick={() => {
                   close();
-                  void onNewSession();
+                  onNewSession();
                 }}
                 hint="isolated worktree"
               >

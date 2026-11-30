@@ -27,7 +27,8 @@ import { DashboardLoader, type DashboardData, type LoadedComputer } from './data
 export const STALE_MS = 24 * 60 * 60_000;
 const REFRESH_MS = 60_000;
 
-type Selection = 'all' | string;
+/** `'all'` or a computer hostId. */
+type Selection = string;
 
 function computerColor(index: number): string {
   return `var(--chart-${(index % 6) + 1})`;
@@ -157,7 +158,7 @@ export function Dashboard({ loader = new DashboardLoader(), now: nowFn = Date.no
   // Every computer is summarized once per data/range change; the selection only picks from it.
   const combined = useMemo(
     () => (data ? combineSnapshots(shared.map((c) => ({ hostId: c.host.hostId, name: c.host.name, snapshot: c.snapshot })), range, now) : null),
-    [data, shared, range] // eslint-disable-line react-hooks/exhaustive-deps
+    [data, shared, range]
   );
   const perComputer = useMemo(() => new Map((combined?.computers ?? []).map((c) => [c.hostId, c])), [combined]);
   const view = useMemo(() => {
@@ -168,8 +169,8 @@ export function Dashboard({ loader = new DashboardLoader(), now: nowFn = Date.no
     }
     const summary: AnalyticsSummary = { ...combined.summary, reliability: emptyReliabilityReport(now, range), codeOutput: emptyCodeOutputReport(now, range) };
     return { summary, computers: combined.computers, combined: true };
-  }, [combined, perComputer, selection]); // eslint-disable-line react-hooks/exhaustive-deps
-  const scope = useMemo(() => (view ? buildScope(view.summary, range, now) : null), [view, range]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [combined, perComputer, selection]);
+  const scope = useMemo(() => (view ? buildScope(view.summary, range, now) : null), [view, range]);
 
   const names = useMemo(() => new Map((data?.computers ?? []).map((c) => [c.host.hostId, c.host.name])), [data]);
   const env: AnalyticsEnv = useMemo(
@@ -193,7 +194,7 @@ export function Dashboard({ loader = new DashboardLoader(), now: nowFn = Date.no
       reliability: <PerComputer computers={view.computers} range={range} now={now} render={(s, summary) => <ReliabilityTab scope={s} summary={summary} />} />,
       code: <PerComputer computers={view.computers} range={range} now={now} render={(s, summary) => <CodeTab scope={s} summary={summary} />} />
     };
-  }, [view, scope, order, range]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [view, scope, order, range]);
 
   const switcher = [{ value: 'all', label: 'All computers' }, ...shared.map((c) => ({ value: c.host.hostId, label: c.host.name }))];
 

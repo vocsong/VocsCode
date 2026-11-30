@@ -94,7 +94,9 @@ class GitHub {
     } else if (method === 'POST' && endpoint === '/releases/10/assets') {
       expect(url.hostname).toBe('uploads.github.com');
       const chunks: Buffer[] = [];
-      for await (const chunk of init?.body as any) chunks.push(Buffer.from(chunk));
+      const body = init?.body;
+      if (!body) throw new Error('Expected upload request body');
+      for await (const chunk of body as any) chunks.push(Buffer.from(chunk));
       const bytes = Buffer.concat(chunks);
       expect(new Headers(init?.headers).get('Content-Length')).toBe(String(bytes.length));
       result = this.add(url.searchParams.get('name')!, bytes);

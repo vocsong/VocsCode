@@ -1,8 +1,7 @@
 /** The knowledge jobs: the recursive incremental docs scan, distillation and PR reflection. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { KnowledgeStore } from '../src/main/knowledge/store';
 import { parseJsonReply, salvageArrayEntries } from '../src/main/knowledge/llm';

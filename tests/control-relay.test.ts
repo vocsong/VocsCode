@@ -370,7 +370,7 @@ describe('controller Worker and Hub dispatch', () => {
     a.auto(ws, () => ({ ok: true, result: 'once' }));
     const request = signed(tool('capabilities', { hostId: HOST }));
     const replies = await Promise.all([h.dispatch(request.clone()), h.dispatch(request)]);
-    expect(replies.map((reply) => reply.status).sort()).toEqual([200, 401]);
+    expect(replies.map((reply) => reply.status).sort((a, b) => a - b)).toEqual([200, 401]);
     expect(ws.frames).toHaveLength(1);
     expect(await content(replies.find((reply) => reply.status === 200)!)).toBe('once');
   });

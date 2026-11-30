@@ -141,10 +141,17 @@ export function defaultGraphifyRun(command: string, args: string[], opts: Graphi
     if (opts.signal?.aborted) return resolve({ code: null, stdout: '', stderr: '' });
     const stdout = tailBuffer();
     const stderr = tailBuffer();
+    let child: ChildProcess;
+    try {
+      child = spawnTool(command, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
+    } catch (error) {
+      stderr.push(errorMessage(error));
+      resolve({ code: null, stdout: stdout.text(), stderr: stderr.text() });
+      return;
+    }
     let settled = false;
     let timedOut = false;
     let stoppedBecause: string | undefined;
-    let timer: NodeJS.Timeout | undefined;
     const abort = (): void => stop('Graphify indexing was cancelled.');
     const settle = (code: number | null, note?: string): void => {
       if (settled) return;
@@ -155,20 +162,13 @@ export function defaultGraphifyRun(command: string, args: string[], opts: Graphi
       // A killed run's exit code describes the kill, not the build.
       resolve({ code: timedOut ? null : code, stdout: stdout.text(), stderr: stderr.text(), ...(timedOut ? { timedOut: true } : {}) });
     };
-    let child: ChildProcess;
-    try {
-      child = spawnTool(command, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
-    } catch (error) {
-      settle(null, errorMessage(error));
-      return;
-    }
     child.stdout?.on('data', (data) => stdout.push(data));
     child.stderr?.on('data', (data) => stderr.push(data));
     child.on('error', (error) => { if (!stoppedBecause) settle(null, errorMessage(error)); });
     child.on('close', (code) => {
       if (!stoppedBecause || opts.direct) settle(stoppedBecause ? null : code, stoppedBecause);
     });
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       timedOut = true;
       stop(`\ntimed out after ${opts.timeoutMs} ms`);
     }, opts.timeoutMs);

@@ -282,63 +282,64 @@ export class SessionManager {
       const imported: SessionMeta[] = [];
       const roots = new Set<string>();
       let skipped = 0;
-      let importFailed = false;
-      try {
-        for (const { candidate, items } of chats) {
-          const existing = this.deps.store.list().find((session) => representsChatImport(session, candidate));
-          if (existing) {
-            // A previous batch may have saved the session but failed to register its project.
-            if (existing.config?.projectRoot) roots.add(existing.config.projectRoot);
-            skipped++;
-            continue;
-          }
-          // Repair must never recreate a chat deleted since its preview was shown.
-          if (options.repairOnly) throw new Error('This conversation is no longer in Vocs Code. Scan again before repairing registration.');
-          const id = `import_${createHash('sha256').update(`${candidate.source}\0${candidate.sourceSessionId}`).digest('hex').slice(0, 32)}`;
-          if (this.deps.store.get(id)) throw new Error('Imported session identifier is already in use');
-          const harness = candidate.source;
-          const model = this.settings().defaultModelByHarness[harness];
-          const meta: SessionMeta = {
-            id,
-            importedFrom: { source: candidate.source, sessionId: candidate.sourceSessionId },
-            title: candidate.title,
-            createdAt: candidate.createdAt,
-            updatedAt: candidate.updatedAt,
-            lastUserMessageAt: items.filter((item) => item.kind === 'user').at(-1)?.ts,
-            config: { harness, projectRoot: candidate.projectRoot, permissionMode: 'ask', useWorktree: false, model },
-            cwd: candidate.projectRoot,
-            status: 'idle',
-            queued: 0,
-            harnessRef: {},
-            usage: emptyUsage(),
-            activeModel: model
-          };
-          seedSessionPreamble(meta, 'import');
-          await this.deps.store.importSession(meta, items, renderForkContext(items, harness, harness));
-          imported.push(meta);
-          roots.add(meta.config.projectRoot);
+      const registerRoots = async (): Promise<void> => {
+        if (!roots.size) return;
+        const settings = this.settings();
+        const folders = [...new Set([...settings.folders, ...roots])];
+        const recentProjects = [...new Set([...roots, ...settings.recentProjects])].slice(0, 12);
+        if (!isDeepStrictEqual(folders, settings.folders) || !isDeepStrictEqual(recentProjects, settings.recentProjects)) {
+          await this.deps.settings.update({ folders, recentProjects });
         }
-        return { imported, skipped };
-      } catch (error) {
-        importFailed = true;
-        throw error;
-      } finally {
+      };
+      try {
         try {
-          if (roots.size) {
-            const settings = this.settings();
-            const folders = [...new Set([...settings.folders, ...roots])];
-            const recentProjects = [...new Set([...roots, ...settings.recentProjects])].slice(0, 12);
-            if (!isDeepStrictEqual(folders, settings.folders) || !isDeepStrictEqual(recentProjects, settings.recentProjects)) {
-              await this.deps.settings.update({ folders, recentProjects });
+          for (const { candidate, items } of chats) {
+            const existing = this.deps.store.list().find((session) => representsChatImport(session, candidate));
+            if (existing) {
+              // A previous batch may have saved the session but failed to register its project.
+              if (existing.config?.projectRoot) roots.add(existing.config.projectRoot);
+              skipped++;
+              continue;
             }
+            // Repair must never recreate a chat deleted since its preview was shown.
+            if (options.repairOnly) throw new Error('This conversation is no longer in Vocs Code. Scan again before repairing registration.');
+            const id = `import_${createHash('sha256').update(`${candidate.source}\0${candidate.sourceSessionId}`).digest('hex').slice(0, 32)}`;
+            if (this.deps.store.get(id)) throw new Error('Imported session identifier is already in use');
+            const harness = candidate.source;
+            const model = this.settings().defaultModelByHarness[harness];
+            const meta: SessionMeta = {
+              id,
+              importedFrom: { source: candidate.source, sessionId: candidate.sourceSessionId },
+              title: candidate.title,
+              createdAt: candidate.createdAt,
+              updatedAt: candidate.updatedAt,
+              lastUserMessageAt: items.filter((item) => item.kind === 'user').at(-1)?.ts,
+              config: { harness, projectRoot: candidate.projectRoot, permissionMode: 'ask', useWorktree: false, model },
+              cwd: candidate.projectRoot,
+              status: 'idle',
+              queued: 0,
+              harnessRef: {},
+              usage: emptyUsage(),
+              activeModel: model
+            };
+            seedSessionPreamble(meta, 'import');
+            await this.deps.store.importSession(meta, items, renderForkContext(items, harness, harness));
+            imported.push(meta);
+            roots.add(meta.config.projectRoot);
           }
         } catch (error) {
-          // Preserve the original import error; a retry still repairs registration for committed rows.
-          if (!importFailed) throw error;
-          this.deps.log('warn', `Imported project registration failed: ${errorMessage(error)}`);
-        } finally {
-          if (imported.length) this.pushSessions();
+          try {
+            await registerRoots();
+          } catch (registrationError) {
+            // Preserve the original import error; a retry still repairs registration for committed rows.
+            this.deps.log('warn', `Imported project registration failed: ${errorMessage(registrationError)}`);
+          }
+          throw error;
         }
+        await registerRoots();
+        return { imported, skipped };
+      } finally {
+        if (imported.length) this.pushSessions();
       }
     });
     this.importQueue = run.then(() => undefined, () => undefined);
@@ -926,7 +927,6 @@ export class SessionManager {
     meta.fastModeStatus = { state: meta.config.fastMode ? 'requested' : 'off' };
     const seq = (this.runtimeSeq.get(id) ?? 0) + 1;
     this.runtimeSeq.set(id, seq);
-    let active: ActiveSession;
     // A runtime keeps recording its own events and writes while it disposes (its interrupted turn,
     // final usage, history), and is fenced only once a newer runtime supersedes it.
     const current = () => this.runtimeSeq.get(id) === seq && !this.fencedRuntimes.has(active);
@@ -935,7 +935,7 @@ export class SessionManager {
     // Every adapter call runs as this session, so whatever the harness spawns (its CLI, MCP servers,
     // tool shells) is attributed to it in the Processes panel.
     const adapter = ownedAdapter(createAdapter(meta.config.harness, ctx), { sessionId: id });
-    active = {
+    const active: ActiveSession = {
       adapter,
       startupDispatched: false,
       tearingDown: false,

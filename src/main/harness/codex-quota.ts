@@ -107,7 +107,7 @@ function requireChatGpt(result: unknown): void {
   if (isRecord(account) && account.type === 'apiKey') {
     throw new QuotaError('This Codex account uses an API key. ChatGPT sign-in is required for subscription limits.');
   }
-  if (account == null && requiresOpenaiAuth !== false && (account === null || requiresOpenaiAuth === true)) throw new QuotaError(SIGN_IN);
+  if ((account === null || account === undefined) && requiresOpenaiAuth !== false && (account === null || requiresOpenaiAuth === true)) throw new QuotaError(SIGN_IN);
   if (requiresOpenaiAuth === false || (isRecord(account) && typeof account.type === 'string')) {
     throw new QuotaError(OTHER_ACCOUNT);
   }
@@ -174,15 +174,18 @@ async function readAccountOverStdio(child: ChildProcess): Promise<SubscriptionLi
     try { stdin.write(JSON.stringify({ id, method, params }) + '\n'); } catch { fail(); }
     return reply.promise;
   };
+  const checkFailure = (): void => {
+    if (failure) throw failure;
+  };
   const deadline = setTimeout(() => fail(new QuotaError('Reading Codex account limits timed out. Try again.')), TIMEOUT_MS);
   try {
     const initialized = await request('initialize', { clientInfo: { name: 'vocs-code-quota', title: 'Vocs Code Usage', version: '0.1.0' } });
-    if (failure) throw failure;
+    checkFailure();
     if (!isRecord(initialized)) throw new QuotaError(READ_FAILED);
     stdin.write('{"method":"initialized"}\n');
     requireChatGpt(await request('account/read', { refreshToken: false }));
     const quota = parseCodexQuota(await request('account/rateLimits/read'));
-    if (failure) throw failure;
+    checkFailure();
     if (!quota) throw new QuotaError('Codex did not return any ChatGPT rate-limit windows for this account.');
     return quota;
   } finally {

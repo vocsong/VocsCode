@@ -78,7 +78,7 @@ describe('relay web client (browser-side protocol)', () => {
     await pairing;
     await sleep(500); // the desktop reconnects under its new device token after enrolling
     let dropped = 0;
-    await client.connect(() => void dropped++);
+    await client.connect(() => { dropped++; });
     expect(await client.invoke('sessions:list', undefined)).toEqual([]);
 
     // The desktop quits: the relay says so, and the browser drops the session right away instead of
@@ -133,7 +133,7 @@ describe('relay web client (browser-side protocol)', () => {
 
     // The desktop sees the request; the human approves while the browser polls.
     for (let i = 0; i < 40 && !host.state().pendingRequest; i++) await sleep(100);
-    host.respondPairing('approve');
+    await host.respondPairing('approve');
     const creds = await pairing;
     expect(creds.webToken).toBeTruthy();
     expect(client.hasCredentials()).toBe(true);
@@ -522,7 +522,7 @@ describe('relay web client (browser-side protocol)', () => {
       });
       const pairing = client.pair({ relayBase: `http://127.0.0.1:${port}`, code, deviceName: 'Test Browser' });
       for (let i = 0; i < 40 && !host.state().pendingRequest; i++) await sleep(100);
-      host.respondPairing('approve');
+      await host.respondPairing('approve');
       const creds = await pairing;
       // Wait until the host has reconnected under the real device token it was just granted.
       for (let i = 0; i < 40 && host.state().status !== 'online'; i++) await sleep(100);

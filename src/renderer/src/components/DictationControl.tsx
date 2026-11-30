@@ -131,7 +131,7 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
   // Locking the host field (e.g. submitting a question card) must never leave the microphone open.
   useEffect(() => {
     if (disabled && recording.current) cancel();
-  }, [disabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [disabled]);
 
   // The timer, the level meter and the length cap only run while the microphone is open.
   useEffect(() => {
@@ -152,7 +152,7 @@ export const DictationButton = forwardRef<DictationHandle, DictationButtonProps>
       clearInterval(tick);
       cancelAnimationFrame(raf);
     };
-  }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   // Unmounting (switching sessions) must not leave the microphone open.
   useEffect(() => {

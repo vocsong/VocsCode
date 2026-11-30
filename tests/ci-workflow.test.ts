@@ -34,6 +34,7 @@ function evaluate(condition: string, run: Run): boolean {
     .replace(/always\(\)/g, 'true')
     .replace(/([!=])=/g, '$1==');
   expect(js, `only github.* comparisons in: ${condition}`).toMatch(/^[\s"'\w/.!&|()=-]*$/);
+  // oxlint-disable-next-line typescript/no-implied-eval -- sandboxed allowlisted GitHub Actions expression evaluator
   return Boolean(new Function(`return (${js});`)());
 }
 
@@ -81,6 +82,7 @@ describe('CI tier boundaries', () => {
   it('keeps the develop gate on typecheck, build, and a bounded allowlist with no-skip evidence', () => {
     const gate = job('gate');
     expect(gate).toContain('npm run typecheck');
+    expect(gate).toContain('npm run lint');
     expect(gate).toContain('npm run test:pr');
     expect(readFileSync(path.join(root, 'scripts/test-pr.mjs'), 'utf8')).toContain('test-report-check.mjs');
     expect(gate).toContain('npm run build');

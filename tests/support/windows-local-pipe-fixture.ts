@@ -19,7 +19,7 @@ export function powershell(script: string, args: string[], timeout = 30_000) {
         env: { SystemRoot: root, WINDIR: root, TEMP: process.env.TEMP, TMP: process.env.TMP },
       }, (error, stdout, stderr) => {
         const code = error ? error.code : 0;
-        if (typeof code !== 'number' || error?.killed) reject(error);
+        if (typeof code !== 'number' || error?.killed) reject(error instanceof Error ? error : new Error(String(error ?? 'PowerShell helper failed')));
         else resolve({ code, stdout: stdout.replaceAll('\r\n', '\n'), stderr });
       });
     // An early exit may close the input pipe before a write. Tests still check the actual outcome.

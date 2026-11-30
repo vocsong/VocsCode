@@ -28,9 +28,9 @@ class GitRead<T extends { error?: string }> {
     clearTimeout(this.timer);
     this.timer = undefined;
     // Let StrictMode finish its setup/cleanup replay before issuing the first IPC.
-    if (first) queueMicrotask(() => this.run());
-    else if (immediate) this.run();
-    else this.timer = setTimeout(() => { this.timer = undefined; this.run(); }, DEBOUNCE_MS);
+    if (first) queueMicrotask(() => void this.run());
+    else if (immediate) void this.run();
+    else this.timer = setTimeout(() => { this.timer = undefined; void this.run(); }, DEBOUNCE_MS);
   }
 
   refresh(key = this.key) {
@@ -63,7 +63,7 @@ class GitRead<T extends { error?: string }> {
     } finally {
       this.running = false;
       // A timer may already have elapsed during IPC; only the latest request survives.
-      this.run();
+      void this.run();
     }
   }
 }

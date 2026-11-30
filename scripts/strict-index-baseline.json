@@ -49,8 +49,6 @@
       "src/main/git/github.ts|TS18048|if (base && pr.baseRefName && pr.baseRefName !== base) {": 2,
       "src/main/git/github.ts|TS18048|return { ok: false, output: `That PR targets ${pr.baseRefName}, not ${base}: ${pr.url ?? ''}`.trim() };": 2,
       "src/main/git/github.ts|TS18048|return { ok: true, url: pr.url, output: (merge.stdout + merge.stderr).trim() || `Merged PR #${pr.number}${headNote} into ${pr.baseRefName ?? base ?? 'base'}` };": 3,
-      "src/main/git/github.ts|TS2532|if (all[0].state === 'MERGED') return { pr: false, merged: true };": 1,
-      "src/main/git/github.ts|TS2532|if (all[0].state === 'OPEN') return { pr: true, merged: false };": 1,
       "src/main/git/working-tree.ts|TS2532|if (m) counts.set(m[3].trim(), { additions: m[1] === '-' ? 0 : Number(m[1]), deletions: m[2] === '-' ? 0 : Number(m[2]) });": 1,
       "src/main/handlers/git-fs.ts|TS2532|summary: message.trim().split('\\n')[0].slice(0, 200),": 1,
       "src/main/harness/claude-usage.ts|TS2532|if (withWindow.length === 1) return withWindow[0].contextWindow;": 1,

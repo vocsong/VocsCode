@@ -20,11 +20,13 @@
     "noImplicitOverride": true,
     "verbatimModuleSyntax": true,
     "noFallthroughCasesInSwitch": true,
-    "baseUrl": ".",
+    "noUncheckedSideEffectImports": true,
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
     "paths": {
-      "@web/*": ["src/web/*"],
-      "@renderer/*": ["src/renderer/src/*"],
-      "@shared/*": ["src/shared/*"]
+      "@web/*": ["./src/web/*"],
+      "@renderer/*": ["./src/renderer/src/*"],
+      "@shared/*": ["./src/shared/*"]
     }
   },
   "include": ["tests/**/*.ts", "tests/**/*.tsx", "src/renderer/src/global.d.ts"]

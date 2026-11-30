@@ -44,14 +44,12 @@ const WIN: Row[] = [
 ];
 
 describe('isWithin', () => {
-  for (const [platform, rows] of [['linux', POSIX], ['win32', WIN]] as const) {
-    describe(platform === 'win32' ? 'Windows paths' : 'POSIX paths', () => {
-      it.each(rows)('%s contains %s: %s / %s (%s)', (root, target, withRoot, withoutRoot) => {
-        expect(isWithin(root, target, { allowRoot: true, platform })).toBe(withRoot);
-        expect(isWithin(root, target, { allowRoot: false, platform })).toBe(withoutRoot);
-      });
+  describe.each([['POSIX paths', 'linux', POSIX], ['Windows paths', 'win32', WIN]] as const)('%s', (_label, platform, rows) => {
+    it.each(rows)('%s contains %s: %s / %s (%s)', (root, target, withRoot, withoutRoot) => {
+      expect(isWithin(root, target, { allowRoot: true, platform })).toBe(withRoot);
+      expect(isWithin(root, target, { allowRoot: false, platform })).toBe(withoutRoot);
     });
-  }
+  });
 
   it('uses the running platform by default', () => {
     const root = path.join(os.tmpdir(), 'vocs-root');

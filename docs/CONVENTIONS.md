@@ -5,11 +5,17 @@ agreements stay there.
 
 ## Language and formatting
 
-- TypeScript strict, ESM, 2-space indent, single quotes, semicolons, trailing commas.
+- TypeScript strict, ESM, 2-space indent, single quotes, semicolons; trailing commas are optional
+  (most existing multi-line blocks omit them—match surrounding code rather than reformatting).
+- Type-aware linting is enforced by Oxlint (`.oxlintrc.json`, `npm run lint`), alongside the
+  per-file escape-hatch budget (`scripts/static-budget.mjs`) and import-graph guard
+  (`scripts/check-imports.mjs`). Run `npm run lint:suggest` for diff-scoped determinism and ratchet
+  suggestions on touched files.
 - Text files are UTF-8 with LF endings and a final newline on every platform: `.gitattributes`
   (`* text=auto eol=lf`) overrides `core.autocrlf`, and `.editorconfig` carries the editor settings.
-- `@shared/*` (main) and `@renderer/*` (renderer) aliases are configured in `electron.vite.config.ts`
-  and the tsconfigs.
+- `@shared/*` (main/renderer/web) and `@renderer/*` (renderer/web) aliases are configured in
+  `electron.vite.config.ts` and the tsconfigs; prefer `@shared/*` over deep `../../../..` imports in
+  new or edited renderer code.
 - Comments and file headers are short and explanatory; match the existing terse style rather than
   narrating every line.
 - Keep platform-specific behavior tested on Windows and POSIX paths; the test suites branch on

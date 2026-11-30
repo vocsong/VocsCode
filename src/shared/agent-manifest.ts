@@ -32,7 +32,7 @@ export interface AgentCapability {
   summarize(args: Record<string, unknown>): string;
   /** Maps tool args onto the channel's request shape. May consult the context asynchronously; a throw
    *  is reported to the model as invalid arguments and the channel is never invoked. */
-  request(args: Record<string, unknown>, ctx: CapabilityContext): unknown | Promise<unknown>;
+  request(args: Record<string, unknown>, ctx: CapabilityContext): unknown;
   /** Trims the channel reply before the model sees it; also keeps bulky payloads out of history. */
   project?(result: unknown): unknown;
 }

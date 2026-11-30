@@ -181,7 +181,7 @@ export function testFiles(root) {
     }
   };
   walk('tests');
-  return out.sort();
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** The Windows offline job's files: every offline file with a Windows-only case, plus WINDOWS_ALSO. */
