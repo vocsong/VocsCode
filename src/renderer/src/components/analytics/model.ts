@@ -379,6 +379,11 @@ export function fmtDuration(ms: number | null): string {
   return hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : fmtMs(ms);
 }
 
+/** Compact labels for ticks; the tooltip and table keep the full duration. */
+export function fmtDurationAxis(ms: number): string {
+  return fmtDuration(ms).replace(/ 0[smh]$/, '').replace(/\.0s$/, 's');
+}
+
 function fmtMsAxis(ms: number): string {
   if (!(ms > 0)) return '0';
   if (ms < 60_000) return `${Math.round(ms / 1000)}s`;

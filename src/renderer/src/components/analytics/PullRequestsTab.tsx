@@ -75,7 +75,7 @@ export function PullRequestsTab({ report, scope }: { report: PullRequestReport; 
         <ColumnChart dates={dates} series={activity} format={fmtCompact} integer ariaLabel={ACTIVITY} />
       </ChartCard>
       <ChartCard title={TREND} subtitle={`By merge date · ${scope.label}`} table={seriesTable(mergeDates, durations, fmtDuration)} wide>
-        <LineChart dates={mergeDates} series={durations} format={fmtDuration} ariaLabel={TREND} sparse />
+        <LineChart dates={mergeDates} series={durations} format={fmtDuration} ariaLabel={TREND} duration sparse />
       </ChartCard>
       <div className="agrid">
         <ChartCard title="PR size" subtitle="PRs created in range · additions + deletions">

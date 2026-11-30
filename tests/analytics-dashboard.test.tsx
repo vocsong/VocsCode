@@ -252,13 +252,20 @@ describe('analytics dashboard', () => {
     const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
     expect(await ui.findByText('10d 0h', { selector: '.kpi-value' })).toBeTruthy();
     const chart = ui.getByRole('img', { name: 'Time to merge per day' });
-    // The scale extends past the measured sample to the next tick at 1,000,000,000 ms.
-    expect(within(chart).getByText('11d 13h')).toBeTruthy();
+    // A ten-day sample fits beneath four three-day intervals.
+    expect([...chart.querySelectorAll('text[text-anchor="end"]')].map((tick) => tick.textContent)).toEqual(['0s', '3d', '6d', '9d', '12d']);
     fireEvent.keyDown(chart, { key: 'Home' });
     expect(ui.getAllByText('10d 0h', { selector: '.chart-tip-value' })).toHaveLength(2);
     const card = chart.closest('section')!;
     fireEvent.click(within(card).getByTitle('Show as table'));
     expect(within(card).getAllByRole('cell').slice(1).map((cell) => cell.textContent)).toEqual(['10d 0h', '10d 0h']);
+  });
+
+  it('uses whole-hour trend ticks for a merge just under four hours', async () => {
+    const sample = { count: 1, medianMs: 13_200_000, p90Ms: 13_200_000 };
+    const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
+    const chart = await ui.findByRole('img', { name: 'Time to merge per day' });
+    expect([...chart.querySelectorAll('text[text-anchor="end"]')].map((tick) => tick.textContent)).toEqual(['0s', '1h', '2h', '3h', '4h']);
   });
 
   it('lists the longest merges first and expands the capped size table', async () => {

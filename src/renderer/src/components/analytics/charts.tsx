@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../ui';
-import { fmtDay, fmtDayLong, fmtPct, type ChartSeries } from './model';
+import { fmtDay, fmtDayLong, fmtDurationAxis, fmtPct, type ChartSeries } from './model';
 
 const M = { top: 10, right: 12, bottom: 24, left: 48 };
 
@@ -28,17 +28,36 @@ function useWidth<T extends HTMLElement>(fallback = 640): [React.RefObject<T | n
   return [ref, width];
 }
 
-/** Clean axis ticks (1, 2, 5 × 10ⁿ steps) from zero to the first tick at or above `max`. */
-export function niceTicks(max: number, count = 4, integer = false): number[] {
-  if (!(max > 0)) return [0];
-  const rough = max / count;
+function niceStep(rough: number): number {
   const pow = Math.pow(10, Math.floor(Math.log10(rough)));
-  let step = [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= rough) ?? pow * 10;
-  if (integer) step = Math.max(1, Math.ceil(step));
+  return [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= rough) ?? pow * 10;
+}
+
+function ticksThrough(max: number, step: number): number[] {
   const ticks: number[] = [];
   for (let i = 0; i * step < max; i++) ticks.push(i * step);
   ticks.push(ticks.length * step);
   return ticks;
+}
+
+/** Clean axis ticks (1, 2, 5 × 10ⁿ steps) from zero to the first tick at or above `max`. */
+export function niceTicks(max: number, count = 4, integer = false): number[] {
+  if (!(max > 0)) return [0];
+  const step = niceStep(max / count);
+  return ticksThrough(max, integer ? Math.max(1, Math.ceil(step)) : step);
+}
+
+const DURATION_STEPS_SECONDS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
+const DURATION_STEPS_HOURS = [1, 2, 3, 6, 12, 24, 48, 72, 168];
+const DURATION_STEPS_MS = [...DURATION_STEPS_SECONDS.map((s) => s * 1000), ...DURATION_STEPS_HOURS.map((h) => h * 3_600_000)];
+
+/** Align duration ticks to elapsed-time units instead of decimal milliseconds. */
+function durationTicks(max: number): number[] {
+  if (max < 4000) return niceTicks(max, 4, true);
+  const rough = max / 4;
+  const day = 86_400_000;
+  const step = DURATION_STEPS_MS.find((s) => s >= rough) ?? niceStep(rough / day) * day;
+  return ticksThrough(max, step);
 }
 
 /** A rect with 4px rounded top corners, square at the baseline. */
@@ -237,6 +256,8 @@ export interface LineChartProps {
   height?: number;
   ariaLabel: string;
   emptyText?: string;
+  /** Use elapsed-time tick intervals and labels for millisecond samples. */
+  duration?: boolean;
   /** Fill the area under a single series with a wash of its colour. */
   area?: boolean;
   /** For sampled data: show zero as a valid sample and mark isolated points between gaps. */
@@ -244,7 +265,7 @@ export interface LineChartProps {
 }
 
 /** 2px lines with ≥ 8px ringed markers; a crosshair snaps to the nearest day and lists every series. */
-export function LineChart({ dates, series, format, axis = format, integer, height = 210, ariaLabel, emptyText = 'No samples in this range yet.', area, sparse }: LineChartProps) {
+export function LineChart({ dates, series, format, duration, axis = duration ? fmtDurationAxis : format, integer, height = 210, ariaLabel, emptyText = 'No samples in this range yet.', area, sparse }: LineChartProps) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hidden, toggle] = useHidden();
   const [hover, setHover] = useState<number | null>(null);
@@ -254,7 +275,8 @@ export function LineChart({ dates, series, format, axis = format, integer, heigh
   if (n === 0 || !hasData) return <div className="chart-empty">{emptyText}</div>;
 
   const all = visible.flatMap((s) => s.values.filter((v): v is number => v !== null));
-  const ticks = niceTicks(Math.max(0, ...all), 4, integer);
+  const max = Math.max(0, ...all);
+  const ticks = duration ? durationTicks(max) : niceTicks(max, 4, integer);
   const top = ticks[ticks.length - 1] || 1;
   const plotW = Math.max(10, width - M.left - M.right);
   const plotH = height - M.top - M.bottom;
