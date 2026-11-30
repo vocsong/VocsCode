@@ -307,6 +307,19 @@ describe('SessionManager ongoing lifecycle integration', () => {
     return { dir, store, manager, ctx, awake, live, notify, sends, get: () => manager.get('s1')! };
   }
 
+  it('distinguishes live questions from approvals even with desktop banners disabled', async () => {
+    const f = await managerFixture({ notifications: false });
+    const question = f.ctx.requestApproval({ kind: 'question', title: 'Which option?', options: [] });
+    const approval = f.ctx.requestApproval({ kind: 'command', title: 'Run it?', options: [] });
+    expect(f.notify.mock.calls).toEqual([
+      ['s1', 'PR 636: question asked', 'Which option?', 'question'],
+      ['s1', 'PR 636: approval needed', 'Run it?', 'approval']
+    ]);
+    await f.manager.stopAll();
+    await Promise.all([question, approval]);
+    expect(f.notify).toHaveBeenCalledTimes(2);
+  });
+
   it('projects subagent.run onto meta.ongoing, never persists it across restart, keeps KeepAwake alive, and defers unseen/notify until settled', async () => {
     vi.useFakeTimers();
     const f = await managerFixture({ viewing: false, notifications: true });
@@ -339,7 +352,7 @@ describe('SessionManager ongoing lifecycle integration', () => {
     expect(f.live.size).toBe(0);
     await vi.advanceTimersByTimeAsync(200);
     expect(f.get().unseenAt).toBeTypeOf('number');
-    expect(f.notify).toHaveBeenCalledWith('s1', 'PR 636', 'Background work finished');
+    expect(f.notify).toHaveBeenCalledExactlyOnceWith('s1', 'PR 636', 'Background work finished', 'turnCompleted');
 
     await f.manager.stopAll();
     f.awake.quit();
