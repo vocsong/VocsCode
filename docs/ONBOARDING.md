@@ -15,7 +15,9 @@ sign-in failure.
    under advanced choices. A consumer subscription and an API account are different products.
 2. **Connect.** Inspect the selected executable, app SDK and prerequisites. Install only what is
    missing, sign in through the vendor's flow, or explicitly save an API key. After terminal sign-in,
-   select **Recheck setup**. Cursor browser sign-in rechecks automatically.
+   select **Recheck setup**. Cursor browser sign-in rechecks automatically if the guide is still
+   open. If you closed it while sign-in was pending, reopen the guide or select **Refresh logins**
+   after completing sign-in.
 3. **Models.** Check the catalog and select a model, or let a subscription-backed agent choose its
    default. Failed requests can show fallback suggestions, but those are not verified access.
    An explicit unverified bypass permits exploration without labelling setup ready.
@@ -60,8 +62,10 @@ visits to Import within the guide; dismissing the guide does not persist those d
   select **Sign in with Cursor** from the desktop app. Finish on the official Cursor website while
   the guide waits. The bundled SDK saves an expiring API key in `~/.cursor/sdk/auth.json`. No
   Cursor CLI is required. If the browser flow fails or times out, retry or enter your own Cursor
-  API key. An existing configured key still takes precedence over the SDK account key. Neither
-  sign-in nor a returned catalog guarantees plan inclusion, quota, or billing terms.
+  API key. Browser sign-in requires the default Cursor backend. If you set `CURSOR_BACKEND_URL`
+  to a different backend, remove the override and restart Vocs Code before signing in, or use a
+  configured Cursor API key. An existing configured key still takes precedence over the SDK account
+  key. Neither sign-in nor a returned catalog guarantees plan inclusion, quota, or billing terms.
 - **ACP:** Select and configure an ACP agent and follow that agent’s own provider instructions.
 
 A successful terminal launcher is **not** successful authentication. Executable availability, configured

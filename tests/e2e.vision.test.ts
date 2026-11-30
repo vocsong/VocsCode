@@ -38,7 +38,7 @@ function isolatedEnv(userData: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (k === 'ELECTRON_RUN_AS_NODE' || k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue;
+    if (k === 'ELECTRON_RUN_AS_NODE' || k === 'CURSOR_BACKEND_URL' || k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue;
     if (/^(ANTHROPIC|OPENAI|DEEPSEEK|OPENROUTER|OPENCODE|GEMINI|GROQ|XAI|MISTRAL)_API_KEY$/.test(k)) continue;
     env[k] = v;
   }
@@ -181,6 +181,12 @@ describe.runIf(enabled)('vision capability UI', () => {
     await setup.getByRole('alert').filter({ hasText: 'Cursor sign-in did not complete.' }).waitFor({ timeout: 15_000 });
     expect(await cursorSignIn.isEnabled()).toBe(true);
     expect(await setup.getByText('offline fixture').count()).toBe(0);
+
+    await app.evaluate(() => { process.env.CURSOR_BACKEND_URL = 'https://private-backend.example.invalid'; });
+    await cursorSignIn.click();
+    await setup.getByRole('alert').filter({ hasText: 'Remove the CURSOR_BACKEND_URL override and restart Vocs Code' }).waitFor({ timeout: 15_000 });
+    expect(await app.evaluate(() => Reflect.get(globalThis, '__offlineCursorOpens'))).toBe(1);
+    await app.evaluate(() => { delete process.env.CURSOR_BACKEND_URL; });
     await setup.getByRole('button', { name: 'Close', exact: true }).click();
 
     await win.locator(card).locator('button', { hasText: 'Check for updates' }).click();

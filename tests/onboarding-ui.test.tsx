@@ -9,6 +9,12 @@ const invokeMock = vi.fn();
 (window as unknown as { harness: unknown }).harness = { platform: 'win32', invoke: invokeMock, on: vi.fn(() => () => undefined) };
 window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
 vi.mock('../src/renderer/src/terminal/host', () => ({ createTerminal: vi.fn().mockResolvedValue(null) }));
+const transport = vi.hoisted(() => ({ browser: false }));
+vi.mock('../src/renderer/src/api', async (original) => {
+  const api = await original<typeof import('../src/renderer/src/api')>();
+  return { ...api, get isWeb() { return transport.browser; }, canInvoke: (channel: Parameters<typeof api.canInvoke>[0]) =>
+    !(transport.browser && channel === 'harness:login') && api.canInvoke(channel) };
+});
 import { OnboardingWizard } from '../src/renderer/src/components/OnboardingWizard';
 import { OnboardingProvider } from '../src/renderer/src/components/OnboardingProvider';
 import { HarnessSetup } from '../src/renderer/src/components/HarnessSetup';
@@ -34,6 +40,7 @@ function baseInvoke(channel: string, req?: unknown): Promise<unknown> {
   return Promise.resolve(undefined);
 }
 beforeEach(() => {
+  transport.browser = false;
   providers = [{ id: 'anthropic', name: 'Anthropic', kind: 'anthropic', enabled: true, hasApiKey: false, models: [model] }];
   status = setupStatus();
   invokeMock.mockReset().mockImplementation(baseInvoke);
@@ -145,6 +152,19 @@ describe('first-run connection guide', () => {
 });
 
 describe('installation and login recovery', () => {
+  it('hides Cursor browser sign-in on the web without changing the existing Codex controls', async () => {
+    transport.browser = true;
+    status = { ...setupStatus('cursor'), loginId: 'cursor', availability: { available: true, authenticated: false } };
+    const view = render(<HarnessSetup harness="cursor" onChange={vi.fn()} />);
+    await screen.findByText('Use the desktop app on the host computer to sign in to Cursor.');
+    expect(screen.queryByRole('button', { name: 'Sign in with Cursor' })).toBeNull();
+
+    status = setupStatus('codex');
+    view.rerender(<HarnessSetup harness="codex" onChange={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Sign in with ChatGPT' });
+    expect(screen.getByRole('button', { name: 'Use device sign-in' })).toBeTruthy();
+    expect(invokeMock).not.toHaveBeenCalledWith('harness:login', expect.anything());
+  });
   it('waits for Cursor browser sign-in, rechecks automatically and lets the guide use the SDK catalog without an API key', async () => {
     const pending = deferred<{ ok: true; kind: 'completed' }>();
     providers = [{ id: 'cursor', name: 'Cursor', kind: 'cursor', enabled: true, hasApiKey: false, models: [] }];
