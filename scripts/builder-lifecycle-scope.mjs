@@ -13,12 +13,14 @@ import { pathToFileURL } from 'node:url';
 // so Vitest and the report check cannot silently accept a partial run.
 const requiredSuites = [
   'tests/pi-builder-wake.test.ts',
+  'tests/playbook-acceptance.test.ts',
   'tests/playbook-builders-cleanup.test.ts',
   'tests/playbook-builders.test.ts'
 ];
 export const builderLifecyclePatterns = Object.freeze([
   /^resources\/skills\/vcore\/scripts\//,
   /^resources\/skills\/vfeature\/pi\//,
+  /^tests\/playbook-acceptance\.test\.ts$/,
   /^tests\/playbook-builders[^/]*\.test\.ts$/,
   /^tests\/pi-builder-wake\.test\.ts$/
 ]);

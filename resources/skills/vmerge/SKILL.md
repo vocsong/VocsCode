@@ -13,13 +13,17 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vmerge.md`).
 ## 1. Preconditions
 
 - The verdict file (`verdicts/<branch-key>.json`, see `../vverify/SKILL.md`) says **VERIFIED** and
-  its patch-id still matches. **INCONCLUSIVE** → continue, but the PR is held (§4) with the gap
+  its proof is current under `vverify`'s staleness rules. **INCONCLUSIVE** → continue, but the PR is held (§4) with the gap
   named. **NOT VERIFIED** → back to the builder.
 - Review passed under [vreview](../vreview/SKILL.md#rounds-and-convergence). An incomplete review
   holds the PR (§4). A light-path verdict (`"path":"light"`) needs only the builder's self-review
   against `standards.md`.
-- Rebased on the current base. A changed patch-id needs re-verify; a base that changed files this
-  patch touches or calls needs L0 and the focused tests re-run on the rebased result.
+- Rebased on the current base, with proof refreshed as required by `vverify`.
+- Before merging, the observed remote head must equal both the verified head and the reviewed head.
+  If the overlay names a readiness command, run it and record its result. Merge through its
+  head-matched merge only when the overlay makes it the merge path; otherwise re-read the remote head
+  right before issuing the head-matched squash (`--match-head-commit`).
+- Human approvals, review and GitHub checks are separate requirements; none turns missing proof into a pass.
 
 ## 2. Policy
 
@@ -60,7 +64,7 @@ Then:
 - otherwise leave the PR open, say why in the report, and write the run record's end line with
   `"outcome":"held"`.
 
-**Resuming after a hold:** when the user says go, re-check §1 (verdict, patch-id, base) before
+**Resuming after a hold:** when the user says go, re-check §1 (verdict, review, base and head) before
 merging; don't merge a stale verdict.
 
 ## 5. Read back
