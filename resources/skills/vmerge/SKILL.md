@@ -15,8 +15,9 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vmerge.md`).
 - The verdict file (`verdicts/<branch-key>.json`, see `../vverify/SKILL.md`) says **VERIFIED** and
   its patch-id still matches. **INCONCLUSIVE** → continue, but the PR is held (§4) with the gap
   named. **NOT VERIFIED** → back to the builder.
-- Review passed: no surviving blocker or major finding. A light-path verdict (`"path":"light"`)
-  needs only the builder's self-review against `standards.md`.
+- Review passed under [vreview](../vreview/SKILL.md#rounds-and-convergence). An incomplete review
+  holds the PR (§4). A light-path verdict (`"path":"light"`) needs only the builder's self-review
+  against `standards.md`.
 - Rebased on the current base. A changed patch-id needs re-verify; a base that changed files this
   patch touches or calls needs L0 and the focused tests re-run on the rebased result.
 
