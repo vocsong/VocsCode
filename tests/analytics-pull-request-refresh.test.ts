@@ -18,7 +18,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await fs.rm(dir, { recursive: true, force: true });
 });
 
-async function fixture() {
+async function fixture(folders = [origin, 'Me/Fork', 'local', quarantined]) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pr-refresh-'));
   dirs.push(dir);
   const log = vi.fn();
@@ -29,13 +29,13 @@ async function fixture() {
   const hasGh = vi.fn(() => true);
   const resolveOrigin = vi.fn(async (folder: string) => folder === 'local' ? undefined : folder.toLowerCase());
   const gh = vi.fn<(cwd: string | undefined, args: string[], timeout?: number, input?: string) => Promise<ReturnType<typeof success>>>().mockResolvedValue(error(1));
-  const service = new PullRequestService({ store, log, now, changed, gh, hasGh, resolveOrigin, projectFolders: () => [origin, 'Me/Fork', 'local', quarantined] });
+  const service = new PullRequestService({ store, log, now, changed, gh, hasGh, resolveOrigin, projectFolders: () => folders });
   return { dir, store, service, gh, now, changed, hasGh, log };
 }
 
 it('pages backfill, includes the fork parent once, and only loads recent authored details incrementally', async () => {
   const { store, service, gh, now, changed } = await fixture();
-  const queries: Array<{ owner?: string; name?: string; after?: string; ids?: string[] }> = [];
+  const queries: Array<{ term?: string; after?: string; ids?: string[] }> = [];
   let merged = false;
   gh.mockImplementation(async (_cwd, args, _timeout, input) => {
     if (args.includes('user')) return success({ id: 1, login: 'me' });
@@ -47,12 +47,12 @@ it('pages backfill, includes the fork parent once, and only loads recent authore
       return success({ data: { repository } });
     }
     queries.push(variables);
-    if (query.includes('pullRequests(')) {
-      if (variables.name === 'unavailable') return error(1);
-      const mine = { id: variables.name, author: { login: 'me' }, updatedAt: iso(merged ? initial + 30_000 : initial - 86_400_000) };
-      const old = { id: 'old', author: { login: 'me' }, updatedAt: iso(initial - 2 * 86_400_000) };
-      const nodes = variables.after ? [old] : [mine, { ...mine, id: 'stranger', author: { login: 'other' } }, ...(merged ? [old] : [])];
-      return success({ data: { repository: { pullRequests: { nodes, pageInfo: { hasNextPage: variables.name === 'fork' && !variables.after, endCursor: 'page2' } } } } });
+    if (query.includes('search(')) {
+      if (variables.term.includes(`repo:${quarantined}`)) return error(1);
+      const isFork = variables.term.includes(`repo:${origin}`);
+      const hasNextPage = isFork && !variables.after && !variables.term.includes('updated:');
+      const nodes = [{ id: variables.after ? 'old' : isFork ? 'fork' : 'upstream', createdAt: iso(initial - 3 * 86_400_000) }];
+      return success({ data: { search: { nodes, issueCount: isFork && !merged ? 2 : 1, pageInfo: { hasNextPage, endCursor: 'page2' } } } });
     }
     expect(store.pullRequestStatus().backfillInProgress).toBe(true); // unavailable repo never completed backfill
     return success({ data: { nodes: variables.ids.map((id: string) => {
@@ -68,7 +68,7 @@ it('pages backfill, includes the fork parent once, and only loads recent authore
     }) } });
   });
   expect(await service.refresh()).toEqual({ state: 'partial', failedRepos: 1, lastRefreshedAt: initial, backfillInProgress: false });
-  expect(queries.filter((q) => q.ids).map((q) => q.ids)).toEqual([['fork'], ['old'], ['upstream']]);
+  expect(queries.filter((q) => q.ids).map((q) => q.ids)).toEqual([['fork', 'old'], ['upstream']]);
   expect(queries.find((q) => q.after)?.after).toBe('page2');
   expect(store.pullRequestCursor(quarantined)).toBeUndefined();
   expect(store.pullRequestRecords().map((p) => [p.repo, p.number])).toEqual([[origin, 1], [origin, 2], [parent, 1]]);
@@ -87,6 +87,7 @@ it('pages backfill, includes the fork parent once, and only loads recent authore
   await service.refresh({ ifStale: true });
   expect(queries.filter((q) => q.ids).map((q) => q.ids)).toEqual([['fork'], ['upstream']]);
   expect(queries.some((q) => q.after)).toBe(false);
+  expect(queries.find((q) => q.term?.includes(`repo:${origin}`))?.term).toContain('updated:>=2026-04-30T11:58:00Z');
   expect(store.pullRequestRecords().map((p) => p.state)).toEqual(['merged', 'open', 'merged']);
   expect(store.pullRequestRecords()[0]?.closedAt).toBe(initial + 30_000);
 
@@ -94,18 +95,99 @@ it('pages backfill, includes the fork parent once, and only loads recent authore
   gh.mockImplementation(async (_cwd, args, _timeout, input) => {
     if (args.includes('user')) return success({ id: 2, login: 'someone-else' });
     const { query, variables } = JSON.parse(input ?? '{}');
-    const repository = query.includes('parent {')
-      ? { nameWithOwner: `${variables.owner}/${variables.name}`, parent: null }
-      : { pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } };
-    return success({ data: { repository } });
+    return query.includes('parent {')
+      ? success({ data: { repository: { nameWithOwner: `${variables.owner}/${variables.name}`, parent: null } } })
+      : success({ data: { search: { issueCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } });
   });
   const switchedAt = initial + 10 * 60_000;
   now.mockReturnValue(switchedAt);
   expect((await service.refresh()).state).toBe('ok');
   expect(store.pullRequestRecords()).toEqual([]);
-  expect(store.pullRequestCursor(origin)).toBe(switchedAt);
+  expect(store.pullRequestCursor(origin)).toBeNull();
   expect(store.pullRequestCursor(parent)).toBeUndefined();
   await store.flush();
+});
+
+it('uses GitHub update times for the cursor despite local clock skew and retains it on empty results', async () => {
+  const { store, service, gh, now } = await fixture();
+  now.mockReturnValue(initial + 60 * 60_000);
+  let updatedAt = initial;
+  let empty = false;
+  gh.mockImplementation(async (_cwd, args, _timeout, input) => {
+    if (args.includes('user')) return success({ id: 1, login: 'me' });
+    const { query, variables } = JSON.parse(input ?? '{}');
+    if (query.includes('parent {')) return success({ data: { repository: { nameWithOwner: `${variables.owner}/${variables.name}`, parent: null } } });
+    const id = 'authored';
+    if (query.includes('nodes(ids:')) return success({ data: { nodes: [{
+      id, url: `https://github.com/${origin}/pull/1`, number: 1, title: 'One', state: 'OPEN', isDraft: false,
+      createdAt: iso(initial - 1000), updatedAt: iso(updatedAt), additions: 1, deletions: 0, commits: { nodes: [] }
+    }] } });
+    const nodes = empty ? [] : [{ id, createdAt: iso(initial - 1000), updatedAt: iso(updatedAt), author: { login: 'me' } }];
+    const page = { nodes, issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null } };
+    return success({ data: { search: page, repository: { pullRequests: page } } });
+  });
+  expect((await service.refresh()).state).toBe('ok');
+  expect(store.pullRequestCursor(origin)).toBe(initial);
+  updatedAt += 30_000;
+  expect((await service.refresh()).state).toBe('ok');
+  expect(store.pullRequestCursor(origin)).toBe(updatedAt);
+  empty = true;
+  now.mockReturnValue(initial + 2 * 60 * 60_000);
+  expect((await service.refresh()).lastRefreshedAt).toBe(now());
+  expect(store.pullRequestCursor(origin)).toBe(updatedAt);
+  await store.flush();
+});
+
+it('gates tab-open refresh by successful data age and retries a failure after one minute', async () => {
+  const { store, service, gh, now, hasGh } = await fixture();
+  gh.mockImplementation(async (_cwd, args, _timeout, input) => {
+    if (args.includes('user')) return success({ id: 1, login: 'me' });
+    const { query, variables } = JSON.parse(input ?? '{}');
+    if (query.includes('parent {')) return success({ data: { repository: { nameWithOwner: `${variables.owner}/${variables.name}`, parent: null } } });
+    const page = { nodes: [], issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null } };
+    return success({ data: { search: page, repository: { pullRequests: page } } });
+  });
+  expect((await service.refresh()).lastRefreshedAt).toBe(initial);
+  const authCalls = () => gh.mock.calls.filter(([, args]) => args.includes('user')).length;
+  now.mockReturnValue(initial + 5 * 60_000);
+  await service.refresh({ ifStale: true });
+  expect(authCalls()).toBe(1);
+  now.mockReturnValue(initial + 5 * 60_000 + 1);
+  hasGh.mockReturnValue(false);
+  expect(await service.refresh({ ifStale: true })).toMatchObject({ state: 'gh-missing', lastRefreshedAt: initial });
+  hasGh.mockReturnValue(true);
+  now.mockReturnValue(initial + 6 * 60_000);
+  expect((await service.refresh({ ifStale: true })).state).toBe('gh-missing');
+  expect(authCalls()).toBe(1);
+  now.mockReturnValue(initial + 6 * 60_000 + 1);
+  expect(await service.refresh({ ifStale: true })).toMatchObject({ state: 'ok', lastRefreshedAt: now() });
+  expect(authCalls()).toBe(2);
+  await store.flush();
+});
+
+it('keeps recently refreshed empty data fresh across a restart', async () => {
+  const { dir, store, service, gh, now, log, changed, hasGh } = await fixture([]);
+  gh.mockResolvedValue(success({ id: 1, login: 'me' }));
+  expect((await service.refresh()).lastRefreshedAt).toBe(initial);
+  await store.flush();
+
+  const reloaded = new AnalyticsStore(dir, { log });
+  await reloaded.load([]);
+  const restarted = new PullRequestService({ store: reloaded, now, log, changed, hasGh, gh, projectFolders: () => [] });
+  now.mockReturnValue(initial + 60_000);
+  gh.mockClear();
+  expect((await restarted.refresh({ ifStale: true })).lastRefreshedAt).toBe(initial);
+  expect(gh).not.toHaveBeenCalled();
+  await reloaded.flush();
+});
+
+it('reports a failed account probe as an error rather than a zero-repo partial refresh', async () => {
+  const { store, service, gh, log } = await fixture();
+  gh.mockResolvedValue(error(1));
+  const status = await service.refresh();
+  expect(status).toEqual({ state: 'error', reason: 'Could not refresh GitHub pull requests.', failedRepos: 0, lastRefreshedAt: null, backfillInProgress: false });
+  expect(store.summary(30).pullRequests.status).toEqual(status);
+  expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('GitHub account check failed'));
 });
 
 it('reports missing gh and signed out, and shares one refresh among concurrent callers', async () => {
@@ -124,6 +206,54 @@ it('reports missing gh and signed out, and shares one refresh among concurrent c
   expect(gh).toHaveBeenCalledTimes(1);
 });
 
+it('recursively splits capped authored search windows and fetches every PR in small detail batches', async () => {
+  const { store, service, gh } = await fixture([origin]);
+  const prs = Array.from({ length: 2002 }, (_, i) => ({
+    id: `pr${i + 1}`, number: i + 1, createdAt: iso(i < 1000 ? Date.UTC(2010, 3, 1) : initial - (i < 1501 ? 3600_000 : 0))
+  })).reverse();
+  const byId = new Map(prs.map((pr) => [pr.id, pr]));
+  const searches: Array<{ term: string; count: number; offset: number }> = [];
+  const detailIds: string[][] = [];
+  gh.mockImplementation(async (_cwd, args, _timeout, input) => {
+    if (args.includes('user')) return success({ id: 1, login: 'me' });
+    const { query, variables } = JSON.parse(input ?? '{}');
+    if (query.includes('parent {')) return success({ data: { repository: { nameWithOwner: origin, parent: null } } });
+    if (query.includes('search(')) {
+      const term: string = variables.term;
+      const window = /created:(\S+)\.\.(\S+)/.exec(term);
+      const matching = window ? prs.filter((p) => Date.parse(p.createdAt) >= Date.parse(window[1]!) && Date.parse(p.createdAt) <= Date.parse(window[2]!)) : prs;
+      const offset = Number(variables.after ?? 0);
+      searches.push({ term, count: matching.length, offset });
+      const cap = Math.min(1000, matching.length);
+      return success({ data: { search: {
+        issueCount: matching.length, nodes: matching.slice(offset, Math.min(offset + 100, cap)),
+        pageInfo: { hasNextPage: offset + 100 < cap, endCursor: String(offset + 100) }
+      } } });
+    }
+    if (query.includes('nodes(ids:')) {
+      const ids: string[] = variables.ids;
+      detailIds.push(ids);
+      return success({ data: { nodes: ids.map((id) => {
+        const pr = byId.get(id)!;
+        return { ...pr, url: `https://github.com/${origin}/pull/${pr.number}`, title: 'PR', state: 'OPEN', isDraft: false,
+          updatedAt: pr.createdAt, additions: 0, deletions: 0, commits: { nodes: [] } };
+      }) } });
+    }
+    // The old unfiltered connection never asks the server to restrict results to this author.
+    return success({ data: { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } } });
+  });
+  const status = await service.refresh();
+  expect(searches[0]?.term ?? '').toContain(`is:pr repo:${origin} author:me`);
+  expect(status.state).toBe('ok');
+  expect(searches.filter(({ count }) => count > 1000).length).toBeGreaterThan(1);
+  expect(searches.some(({ count, offset }) => count > 1000 && offset !== 0)).toBe(false);
+  expect(searches.every(({ term }) => term.includes(`is:pr repo:${origin} author:me`))).toBe(true);
+  expect(detailIds.every((batch) => batch.length <= 20)).toBe(true);
+  expect(detailIds.flat().sort()).toEqual(prs.map((pr) => pr.id).sort());
+  expect(store.pullRequestRecords()).toHaveLength(2002);
+  await store.flush();
+});
+
 it('resolves nested project folders to GitHub origins and ignores other Git hosts', async () => {
   const { dir, store, gh, log, changed, hasGh, now } = await fixture();
   const project = path.join(dir, 'project');
@@ -137,7 +267,7 @@ it('resolves nested project folders to GitHub origins and ignores other Git host
   }
   gh.mockResolvedValueOnce(success({ id: 1, login: 'me' }))
     .mockResolvedValueOnce(success({ data: { repository: { nameWithOwner: 'Me/Fork', parent: null } } }))
-    .mockResolvedValueOnce(success({ data: { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } } }));
+    .mockResolvedValueOnce(success({ data: { search: { issueCount: 0, nodes: [], pageInfo: { hasNextPage: false } } } }));
   const service = new PullRequestService({ store, projectFolders: () => [nested, project, nonGitHub], log, now, changed, hasGh, gh });
   expect((await service.refresh()).state).toBe('ok');
   expect(gh).toHaveBeenCalledTimes(3);

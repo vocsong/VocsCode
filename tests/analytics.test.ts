@@ -59,9 +59,9 @@ it('loads a legacy store, persists PRs with their cursor, and recovers from a fa
   };
   const merged: PullRequestRecord = { ...open, state: 'merged', isDraft: false, updatedAt: open.updatedAt + 1000, mergedAt: open.updatedAt + 1000 };
   store.setPullRequestScope('1', { [repo]: [repo] });
-  store.upsertPullRequests(repo, [open], open.updatedAt);
+  store.upsertPullRequests(repo, [open]);
   await store.flush(true);
-  store.upsertPullRequests(repo, [merged, open], merged.updatedAt);
+  store.upsertPullRequests(repo, [merged, open]);
   const restore = await injectDiskFull();
   try {
     await expect(store.flush(true)).rejects.toThrow('injected disk full');
@@ -78,6 +78,36 @@ it('loads a legacy store, persists PRs with their cursor, and recovers from a fa
   expect(recovered.pullRequestRecords()).toEqual([merged]);
   expect(recovered.pullRequestCursor(repo)).toBe(merged.updatedAt);
   expect(recovered.summary(0).pullRequests.counts).toEqual({ created: 1, merged: 1, closedUnmerged: 0, openNow: 0, draftsOpen: 0 });
+});
+
+it.each([{}, { accountId: '1', cursors: [], reposByOrigin: 'wrong', records: {} }])('ignores a malformed stored PR section (%j)', async (pullRequests) => {
+  const dir = tmpDir();
+  await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 3, pullRequests }));
+  const store = new AnalyticsStore(dir, { log });
+  await store.load([]);
+  expect(store.summary(30).pullRequests.counts.created).toBe(0);
+  expect(store.pullRequestScope('1')).toEqual({});
+});
+
+it('discards malformed PR records and never resumes from legacy local-clock cursors', async () => {
+  const dir = tmpDir();
+  const repo = 'owner/project';
+  const record: PullRequestRecord = {
+    url: `https://github.com/${repo}/pull/1`, repo, number: 1, title: 'One', state: 'open',
+    isDraft: true, additions: 1, deletions: 2, checks: 'none', reviewDecision: 'none',
+    createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000
+  };
+  await fs.writeFile(path.join(dir, 'analytics.json'), JSON.stringify({ version: 3, pullRequests: {
+    accountId: '1', reposByOrigin: { [repo]: [repo] }, cursors: { [repo]: 1_900_000_000_000 },
+    records: [null, { ...record, number: '1' }, { ...record, state: 'broken' }, { ...record, updatedAt: 'yesterday' },
+      { ...record, closedAt: {} }, { ...record, body: 'discard this extra field' }]
+  } }));
+  const store = new AnalyticsStore(dir, { log });
+  await store.load([]);
+  expect(store.summary(0).pullRequests.counts.openNow).toBe(1);
+  expect(store.pullRequestRecords()).toEqual([record]);
+  expect(store.pullRequestCursor(repo)).toBeUndefined();
+  expect(store.pullRequestStatus().lastRefreshedAt).toBeNull();
 });
 
 function turn(overrides: Partial<Extract<TranscriptItem, { kind: 'turn' }>> = {}): Extract<TranscriptItem, { kind: 'turn' }> {

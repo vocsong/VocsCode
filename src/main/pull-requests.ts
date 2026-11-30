@@ -3,22 +3,22 @@ import type { AnalyticsStore } from './analytics';
 import type { PullRequestRecord, PullRequestRefreshStatus } from '../shared/analytics/pull-requests';
 
 const STALE_MS = 5 * 60_000;
+const RETRY_MS = 60_000;
 const OVERLAP_MS = 2 * 60_000;
 const DETAIL_BATCH = 20;
+const SEARCH_PAGE_SIZE = 100;
+const SEARCH_CAP = 1000;
 const SLUG = /^[\w.-]+\/[\w.-]+$/;
 
 const REPO_QUERY = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { nameWithOwner parent { nameWithOwner } }
 }`;
 
-// Search caps results at 1,000. Walk the unfiltered connection instead, with a cheap page of
-// identities, and only read authored PR details. An incremental walk stops at the cursor boundary.
-const PAGE_QUERY = `query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(first: 100, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes { id updatedAt author { login } }
-    }
+const SEARCH_QUERY = `query($term: String!, $after: String) {
+  search(query: $term, type: ISSUE, first: ${SEARCH_PAGE_SIZE}, after: $after) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { id createdAt } }
   }
 }`;
 
@@ -37,8 +37,9 @@ interface RepoDetails {
   parent: { nameWithOwner: string } | null;
 }
 
-interface Page {
-  nodes: Array<{ id: string; updatedAt: string; author: { login: string } | null }>;
+interface SearchPage {
+  issueCount: number;
+  nodes: Array<{ id: string; createdAt: string }>;
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
 }
 
@@ -88,6 +89,12 @@ function timestamp(value: string): number {
   return ts;
 }
 
+function searchDate(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace('.000Z', 'Z');
+}
+
+type CreatedWindow = readonly [first: number, last: number];
+
 function recordOf(repo: string, pr: PullRequestDetails): PullRequestRecord {
   if (pr.state !== 'OPEN' && pr.state !== 'MERGED' && pr.state !== 'CLOSED') throw new Error('Unknown GitHub PR state');
   const state = pr.state === 'OPEN' ? 'open' : pr.state === 'MERGED' ? 'merged' : 'closed';
@@ -108,7 +115,7 @@ function recordOf(repo: string, pr: PullRequestDetails): PullRequestRecord {
 
 export class PullRequestService {
   private running?: Promise<PullRequestRefreshStatus>;
-  private lastAttemptAt?: number;
+  private lastFailureAt?: number;
   private readonly runGh: typeof gh;
   private readonly now: () => number;
 
@@ -120,18 +127,23 @@ export class PullRequestService {
   refresh({ ifStale = false }: { ifStale?: boolean } = {}): Promise<PullRequestRefreshStatus> {
     if (this.running) return this.running;
     const now = this.now();
-    if (ifStale && this.lastAttemptAt !== undefined && now - this.lastAttemptAt <= STALE_MS) {
-      return Promise.resolve(this.deps.store.pullRequestStatus());
+    const status = this.deps.store.pullRequestStatus();
+    const age = status.lastRefreshedAt === null ? Infinity : now - status.lastRefreshedAt;
+    const sinceFailure = this.lastFailureAt === undefined ? Infinity : now - this.lastFailureAt;
+    if (ifStale && ((age >= 0 && age <= STALE_MS) || (sinceFailure >= 0 && sinceFailure < RETRY_MS))) {
+      return Promise.resolve(status);
     }
-    this.running = this.run(now).finally(() => {
-      this.lastAttemptAt = this.now();
+    this.running = this.run().then((result) => {
+      this.lastFailureAt = result.state === 'ok' ? undefined : this.now();
+      return result;
+    }).finally(() => {
       this.running = undefined;
     });
     return this.running;
   }
 
-  private publish(state: PullRequestRefreshStatus['state'], failedRepos = 0, backfillInProgress = false, lastRefreshedAt = this.deps.store.pullRequestStatus().lastRefreshedAt): PullRequestRefreshStatus {
-    const status = { state, failedRepos, backfillInProgress, lastRefreshedAt };
+  private publish(state: PullRequestRefreshStatus['state'], failedRepos = 0, backfillInProgress = false, lastRefreshedAt = this.deps.store.pullRequestStatus().lastRefreshedAt, reason?: string): PullRequestRefreshStatus {
+    const status = { state, failedRepos, backfillInProgress, lastRefreshedAt, ...(reason ? { reason } : {}) };
     this.deps.store.setPullRequestStatus(status);
     this.deps.changed();
     return status;
@@ -145,22 +157,22 @@ export class PullRequestService {
     return body.data;
   }
 
-  private async run(startedAt: number): Promise<PullRequestRefreshStatus> {
+  private async run(): Promise<PullRequestRefreshStatus> {
     try {
       if (!(this.deps.hasGh ?? ghBin)()) return this.publish('gh-missing');
       const auth = await this.runGh(undefined, ['api', '--hostname', 'github.com', 'user'], 15_000);
       if (auth.code === 4 || /HTTP 401|gh auth login/i.test(auth.stderr)) return this.publish('signed-out');
       if (auth.code !== 0 || auth.truncated) throw new Error('GitHub account check failed');
       const { id, login } = JSON.parse(auth.stdout) as { id?: number; login?: string };
-      if (typeof id !== 'number' || typeof login !== 'string' || !login) throw new Error('GitHub account response is incomplete');
-      return await this.refreshRepos(String(id), login, startedAt);
+      if (typeof id !== 'number' || typeof login !== 'string' || !/^[\w-]+$/.test(login)) throw new Error('GitHub account response is incomplete');
+      return await this.refreshRepos(String(id), login);
     } catch (e) {
       this.deps.log('warn', `pull request refresh failed: ${String(e)}`);
-      return this.publish('partial');
+      return this.publish('error', 0, false, undefined, 'Could not refresh GitHub pull requests.');
     }
   }
 
-  private async refreshRepos(accountId: string, login: string, startedAt: number): Promise<PullRequestRefreshStatus> {
+  private async refreshRepos(accountId: string, login: string): Promise<PullRequestRefreshStatus> {
     const { store } = this.deps;
     const origins = new Set<string>();
     for (const folder of new Set(this.deps.projectFolders())) {
@@ -194,7 +206,7 @@ export class PullRequestService {
     for (const [key, repo] of repos) {
       try {
         const records = await this.fetchRepo(repo, login, store.pullRequestCursor(key));
-        store.upsertPullRequests(key, records, startedAt);
+        store.upsertPullRequests(key, records);
         refreshed = true;
       } catch (e) {
         failed.add(key);
@@ -202,38 +214,52 @@ export class PullRequestService {
       }
     }
     return this.publish(failed.size ? 'partial' : 'ok', failed.size, false,
-      refreshed ? startedAt : store.pullRequestStatus().lastRefreshedAt);
+      refreshed ? this.now() : store.pullRequestStatus().lastRefreshedAt);
   }
 
-  private async fetchRepo(repo: string, login: string, cursor: number | undefined): Promise<PullRequestRecord[]> {
-    const [owner, name] = repo.split('/');
+  private async fetchRepo(repo: string, login: string, cursor: number | null | undefined): Promise<PullRequestRecord[]> {
+    const since = cursor == null ? '' : ` updated:>=${searchDate(Math.floor((cursor - OVERLAP_MS) / 1000))}`;
+    const ids = new Set<string>();
+    await this.searchIds(`is:pr repo:${repo} author:${login}${since} sort:created-desc`, ids);
     const records: PullRequestRecord[] = [];
-    const since = cursor === undefined ? -Infinity : cursor - OVERLAP_MS;
-    const author = login.toLowerCase();
-    let after: string | null = null;
-    while (true) {
-      const result: { repository: { pullRequests: Page } } = await this.graphql(PAGE_QUERY, { owner, name, after });
-      const { nodes, pageInfo } = result.repository.pullRequests;
-      const ids: string[] = [];
-      let reachedCursor = false;
-      for (const pr of nodes) {
-        if (timestamp(pr.updatedAt) < since) {
-          reachedCursor = true;
-          break;
-        }
-        if (pr.author?.login.toLowerCase() === author) ids.push(pr.id);
+    const found = [...ids];
+    for (let i = 0; i < found.length; i += DETAIL_BATCH) {
+      const batch = found.slice(i, i + DETAIL_BATCH);
+      const details = await this.graphql<{ nodes: PullRequestDetails[] }>(DETAILS_QUERY, { ids: batch });
+      if (details.nodes.length !== batch.length || details.nodes.some((pr, j) => pr?.id !== batch[j])) {
+        throw new Error('Incomplete GitHub PR details');
       }
-      for (let i = 0; i < ids.length; i += DETAIL_BATCH) {
-        const batch = ids.slice(i, i + DETAIL_BATCH);
-        const details = await this.graphql<{ nodes: PullRequestDetails[] }>(DETAILS_QUERY, { ids: batch });
-        if (details.nodes.length !== batch.length || details.nodes.some((pr, j) => pr?.id !== batch[j])) {
-          throw new Error('Incomplete GitHub PR details');
-        }
-        records.push(...details.nodes.map((pr) => recordOf(repo, pr)));
-      }
-      if (reachedCursor || !pageInfo.hasNextPage) return records;
-      if (!pageInfo.endCursor || pageInfo.endCursor === after) throw new Error('GitHub PR pagination did not advance');
-      after = pageInfo.endCursor;
+      records.push(...details.nodes.map((pr) => recordOf(repo, pr)));
     }
+    return records;
+  }
+
+  private async searchIds(base: string, ids: Set<string>, window?: CreatedWindow): Promise<void> {
+    const term = window ? `${base} created:${searchDate(window[0])}..${searchDate(window[1])}` : base;
+    let after: string | null = null;
+    let newestCreatedAt: string | undefined;
+    for (let page = 0; page < SEARCH_CAP / SEARCH_PAGE_SIZE; page++) {
+      const { search }: { search: SearchPage } = await this.graphql(SEARCH_QUERY, { term, after });
+      if (!Number.isSafeInteger(search.issueCount) || search.issueCount < 0) throw new Error('Invalid GitHub PR search count');
+      if (page === 0) newestCreatedAt = search.nodes[0]?.createdAt;
+      if (search.issueCount > SEARCH_CAP) {
+        // The first result is the newest created PR, so no client clock is needed to bound history.
+        const [first, last] = window ?? [0, Math.floor(timestamp(newestCreatedAt ?? '') / 1000)];
+        if (first >= last) throw new Error('GitHub PR search exceeds its cap in a single second');
+        const mid = Math.floor((first + last) / 2);
+        await this.searchIds(base, ids, [first, mid]);
+        await this.searchIds(base, ids, [mid + 1, last]);
+        return;
+      }
+      for (const pr of search.nodes) {
+        if (!pr?.id) throw new Error('Incomplete GitHub PR search results');
+        ids.add(pr.id);
+      }
+      if (!search.pageInfo.hasNextPage) return;
+      const next = search.pageInfo.endCursor;
+      if (!next || next === after) throw new Error('GitHub PR pagination did not advance');
+      after = next;
+    }
+    throw new Error('GitHub PR search exceeded its pagination limit');
   }
 }

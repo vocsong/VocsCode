@@ -51,7 +51,9 @@ export interface StoredPullRequests {
   accountId: string;
   reposByOrigin: Record<string, string[]>;
   records: PullRequestRecord[];
-  cursors: Record<string, number>;
+  /** GitHub's latest updatedAt per repo; null means a completed search with no PRs. */
+  cursors: Record<string, number | null>;
+  lastRefreshedAt: number | null;
 }
 
 export interface AnalyticsFile {

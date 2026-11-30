@@ -1,5 +1,6 @@
 /** Collects usage data into daily buckets and per-session records, powering the analytics dashboard. */
 import path from 'node:path';
+import { z } from 'zod';
 import type {
   AnalyticsSummary,
   FileUsage,
@@ -37,7 +38,8 @@ import {
   recoverHarnessModelDays,
   usageDelta,
   type AnalyticsFile,
-  type Attribution
+  type Attribution,
+  type StoredPullRequests
 } from './analytics-migrations';
 import type { ForkInheritance } from './util/usage-repair';
 import { readJson, writeJson } from './util/fs';
@@ -70,6 +72,37 @@ const EMPTY_FILE: AnalyticsFile = {
   scannedTranscripts: {},
   files: {}
 };
+
+const prRepo = z.string().regex(/^[\w.-]+\/[\w.-]+$/);
+const prTime = z.number().int().min(0).max(8_640_000_000_000_000);
+const prRecord = z.object({
+  url: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/i),
+  repo: prRepo, number: z.number().int().positive(), title: z.string(),
+  state: z.enum(['open', 'merged', 'closed']), isDraft: z.boolean(),
+  createdAt: prTime, updatedAt: prTime, mergedAt: prTime.optional(), closedAt: prTime.optional(),
+  additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative(),
+  reviewDecision: z.enum(['approved', 'changes_requested', 'review_required', 'none']),
+  checks: z.enum(['passed', 'failed', 'running', 'none'])
+}).refine((r) => r.url.toLowerCase() === `https://github.com/${r.repo.toLowerCase()}/pull/${r.number}`);
+const storedPrs = z.object({
+  accountId: z.string().min(1), reposByOrigin: z.record(prRepo, z.array(prRepo)), records: z.array(z.unknown()),
+  cursors: z.record(prRepo, prTime.nullable()), lastRefreshedAt: prTime.nullable().optional()
+});
+
+function loadPullRequests(value: unknown): StoredPullRequests | undefined {
+  const parsed = storedPrs.safeParse(value);
+  if (!parsed.success) return undefined;
+  const { accountId, reposByOrigin, records, cursors, lastRefreshedAt } = parsed.data;
+  const valid = records.flatMap((record) => {
+    const result = prRecord.safeParse(record);
+    return result.success ? [result.data] : [];
+  });
+  // A missing refresh timestamp identifies the old wall-clock cursors. Rebuild them, also
+  // allowing a backfill to recover any records discarded due to corruption.
+  const trustCursors = lastRefreshedAt !== undefined && valid.length === records.length;
+  return { accountId, reposByOrigin, records: valid, cursors: trustCursors ? cursors : {},
+    lastRefreshedAt: trustCursors ? lastRefreshedAt : null };
+}
 
 /** Older calls remain deduped in memory; only this recent window survives restart. */
 const RECENT_TOOL_LIMIT = 10_000;
@@ -244,12 +277,10 @@ export class AnalyticsStore {
       harnessModelTools: stored?.harnessModelTools && typeof stored.harnessModelTools === 'object' ? stored.harnessModelTools : {},
       files: stored?.files && typeof stored.files === 'object' ? stored.files : {},
       harnessVersions: stored?.harnessVersions && typeof stored.harnessVersions === 'object' ? stored.harnessVersions : {},
-      pullRequests: stored?.pullRequests
+      pullRequests: loadPullRequests(stored?.pullRequests)
     };
     this.prStatus = emptyPullRequestStatus();
-    for (const cursor of Object.values(this.data.pullRequests?.cursors ?? {})) {
-      this.prStatus.lastRefreshedAt = Math.max(this.prStatus.lastRefreshedAt ?? 0, cursor);
-    };
+    this.prStatus.lastRefreshedAt = this.data.pullRequests?.lastRefreshedAt ?? null;
     this.recordedTools = new Set(this.data.recordedTools);
     this.recordedUserInputs = new Set(this.data.recordedUserInputs);
     await this.executions.load();
@@ -717,7 +748,7 @@ export class AnalyticsStore {
   setPullRequestScope(accountId: string, reposByOrigin: Record<string, string[]>): void {
     const stored = this.data.pullRequests;
     if (stored?.accountId !== accountId) {
-      this.data.pullRequests = { accountId, reposByOrigin, records: [], cursors: {} };
+      this.data.pullRequests = { accountId, reposByOrigin, records: [], cursors: {}, lastRefreshedAt: null };
       this.prStatus = { ...this.prStatus, lastRefreshedAt: null };
     } else if (JSON.stringify(stored.reposByOrigin) !== JSON.stringify(reposByOrigin)) {
       stored.reposByOrigin = reposByOrigin;
@@ -725,15 +756,20 @@ export class AnalyticsStore {
     this.scheduleWrite();
   }
 
-  pullRequestCursor(repo: string): number | undefined {
+  pullRequestCursor(repo: string): number | null | undefined {
     return this.data.pullRequests?.cursors[repo];
   }
 
-  upsertPullRequests(repo: string, records: readonly PullRequestRecord[], cursor: number): void {
+  upsertPullRequests(repo: string, records: readonly PullRequestRecord[]): void {
     const stored = this.data.pullRequests;
     if (!stored) throw new Error('Set the PR scope before refreshing a repo');
-    if (records.length) stored.records = mergePullRequestRecords(stored.records, records);
-    stored.cursors[repo] = Math.max(stored.cursors[repo] ?? 0, cursor);
+    const previous = stored.cursors[repo];
+    if (records.length) {
+      stored.records = mergePullRequestRecords(stored.records, records);
+      stored.cursors[repo] = records.reduce((latest, record) => Math.max(latest, record.updatedAt), previous ?? 0);
+    } else if (previous === undefined) {
+      stored.cursors[repo] = null;
+    } else return;
     this.scheduleWrite();
   }
 
@@ -750,6 +786,11 @@ export class AnalyticsStore {
 
   setPullRequestStatus(status: PullRequestRefreshStatus): void {
     this.prStatus = status;
+    const stored = this.data.pullRequests;
+    if (stored && stored.lastRefreshedAt !== status.lastRefreshedAt) {
+      stored.lastRefreshedAt = status.lastRefreshedAt;
+      this.scheduleWrite();
+    }
   }
 
   /** Summary over the last `dayLimit` days (0 = all time), with the preceding window for comparison. */

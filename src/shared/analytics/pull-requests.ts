@@ -16,7 +16,8 @@ export interface PullRequestRecord {
 }
 
 export interface PullRequestRefreshStatus {
-  state: 'gh-missing' | 'signed-out' | 'ok' | 'partial';
+  state: 'gh-missing' | 'signed-out' | 'ok' | 'partial' | 'error';
+  reason?: string;
   failedRepos: number;
   lastRefreshedAt: number | null;
   backfillInProgress: boolean;
