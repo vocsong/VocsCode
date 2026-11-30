@@ -95,7 +95,8 @@ function basePlan(base, head, available) {
   const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0' };
   const source = stdout(run('git', ['show', `${base}:scripts/check-plan.mjs`], { env }), 'read base planner');
   const gitDir = stdout(run('git', ['rev-parse', '--absolute-git-dir'], { env }), 'locate repository').trimEnd();
-  const temp = mkdtempSync(join(tmpdir(), 'vocs readiness planner-'));
+  // Node resolves the planner entry point before the planner compares it to argv[1].
+  const temp = mkdtempSync(join(realpathSync.native(tmpdir()), 'vocs readiness planner-'));
   try {
     const planner = join(temp, 'base-planner.mjs');
     writeFileSync(planner, source);

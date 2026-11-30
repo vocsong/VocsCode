@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -43,10 +43,18 @@ type Fixture = Omit<ReturnType<typeof fixture>, 'record'> & {
 };
 type Reply = [string[], unknown, number?];
 function run(data: Partial<Fixture>, replies: Reply[] = [[preflight, pr]], mode = ['check'],
-  setup?: (cwd: string) => string[]) {
+  setup?: (cwd: string) => string[], linkedTemp = false) {
   const cwd = mkdtempSync(path.join(tmpdir(), 'vocs readiness-'));
   try {
     const extra = setup?.(cwd) ?? ['--plan', 'plan.json'];
+    const env = { ...process.env };
+    if (linkedTemp) {
+      const target = path.join(cwd, 'temp');
+      const alias = path.join(cwd, 'temp-alias');
+      mkdirSync(target);
+      symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      env.TMPDIR = env.TMP = env.TEMP = alias;
+    }
     for (const [name, value] of Object.entries(data)) {
       if (value !== undefined) writeFileSync(path.join(cwd, `${name}.json`), JSON.stringify(value));
     }
@@ -58,7 +66,7 @@ function run(data: Partial<Fixture>, replies: Reply[] = [[preflight, pr]], mode 
     const proc = spawnSync(process.execPath, [script, ...mode, '--pr', '12', ...extra,
       '--record', 'record.json', '--current', 'current.json', ...(data.review ? ['--review', 'review.json'] : []),
       ...(data.verdict ? ['--verdict', 'verdict.json'] : [])], {
-      cwd, env: { ...process.env, VOCS_READINESS_GH: fake, TEST_GH_CALLS: calls, TEST_GH_REPLIES: queue,
+      cwd, env: { ...env, VOCS_READINESS_GH: fake, TEST_GH_CALLS: calls, TEST_GH_REPLIES: queue,
         TEST_GH_HANDLER: '' }, encoding: 'utf8', timeout: 15_000,
     });
     return { status: proc.status, stderr: proc.stderr, discoveryRan: existsSync(path.join(cwd, 'discovery-ran')),
@@ -299,7 +307,8 @@ it.each([
   { flags: [], plannerChanged: true },
   { flags: ['--plan-from-base'], plannerChanged: true },
   { flags: [], plannerChanged: false },
-])('plans from the base without running candidate discovery (%j)', ({ flags, plannerChanged }) => {
+  { flags: ['--plan-from-base'], plannerChanged: false, linkedTemp: true },
+])('plans from the base without running candidate discovery (%j)', ({ flags, plannerChanged, linkedTemp }) => {
   const f = fixture();
   const replies: Reply[] = [];
   const actual = run(f, replies, ['check'], (cwd) => {
@@ -330,8 +339,8 @@ it.each([
     f.record.head = f.review.head = headRefOid;
     replies.push([preflight, { ...pr, baseRefOid, headRefOid }]);
     return flags;
-  });
-  expect(actual.status, actual.stderr).toBe(plannerChanged ? 1 : 0);
+  }, linkedTemp);
+  expect(actual.status, JSON.stringify(actual.json)).toBe(plannerChanged ? 1 : 0);
   expect(actual.discoveryRan).toBe(false);
   expect(actual.json).toMatchObject({ reasons: plannerChanged ? [{ code: 'planner-changed' }] : [],
     reuse: [{ id: plannerChanged ? 'lint' : 'offline.changed-tests', action: 'carry-forward' }] });
