@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { listHarnessModels } from '../src/main/harness/registry';
 import { RuntimeResolver } from '../src/main/runtime';
@@ -21,9 +23,9 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-async function fixture() {
-  await mkdir('.vocs-code', { recursive: true });
-  const root = await mkdtemp(path.resolve('.vocs-code/pi-sdk-test-'));
+async function fixture(parent = path.resolve('.vocs-code')) {
+  await mkdir(parent, { recursive: true });
+  const root = await mkdtemp(path.join(await realpath(parent), 'pi-sdk-test-'));
   tempDirs.push(root);
   const cwd = path.join(root, 'project');
   const home = path.join(root, 'home');
@@ -119,7 +121,7 @@ async function loopbackProvider(f: Fixture) {
 
 // Pi's external JSON protocol is exercised as emitted, without a mock SDK or transport.
 type Frame = Record<string, any>;
-function rpc(f: Fixture, command: string, args: string[]) {
+function rpc(f: { cwd: string; env: NodeJS.ProcessEnv }, command: string, args: string[]) {
   const child = spawn(command, args, { cwd: f.cwd, env: f.env, stdio: 'pipe', windowsHide: true });
   const events: Frame[] = [];
   const badLines: string[] = [];
@@ -408,6 +410,142 @@ test.runIf(Boolean(packageDir))('streams authenticated replies and resumes the s
   expect(JSON.stringify(await resumed.request('get_messages'))).toContain('from SDK before CLI');
   expect(provider.counts()).toEqual({ authorized: 2, rejected: 0 });
 });
+
+// Keep the first-party URL visible to Pi's shipped endpoint gate. Route only the already
+// serialized request to loopback, after the real Pi and OpenAI clients build it.
+async function fastModeTransport(f: Fixture, port: number) {
+  const file = path.join(f.root, 'loopback-only.mjs');
+  await writeFile(file, `
+    import { Socket } from 'node:net';
+    const connect = Socket.prototype.connect;
+    Socket.prototype.connect = function (...args) {
+      const options = Array.isArray(args[0]) ? args[0][0] : args[0];
+      if (options?.host !== '127.0.0.1' || Number(options.port) !== ${port}) {
+        throw new Error('Unexpected socket in Pi Fast mode fixture');
+      }
+      return connect.apply(this, args);
+    };
+    let fetch = globalThis.fetch;
+    const loopbackFetch = (url, init) => {
+      if (String(url) !== 'https://api.openai.com/v1/responses' || init?.method !== 'POST') {
+        throw new Error('Unexpected fetch in Pi Fast mode fixture');
+      }
+      return fetch('http://127.0.0.1:${port}/v1/responses', { ...init, redirect: 'error' });
+    };
+    // Pi installs its own undici fetch during startup; keep its transport under the wrapper.
+    Object.defineProperty(globalThis, 'fetch', { get: () => loopbackFetch, set: (next) => { fetch = next; } });
+  `);
+  return pathToFileURL(file).href;
+}
+
+const FAST_MODEL = { provider: 'openai', model: 'gpt-5.4' };
+const FAST_REPLY = 'reply from the Pi Fast mode fixture';
+
+async function fastModeProvider() {
+  const requests: { body: unknown; authorization?: string; profileHeader?: string | string[] }[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    try {
+      for await (const chunk of req) chunks.push(chunk);
+      requests.push({ body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+        authorization: req.headers.authorization, profileHeader: req.headers['x-fixture'] });
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    if (req.method !== 'POST' || req.url !== '/v1/responses') {
+      res.writeHead(404).end();
+      return;
+    }
+    const item = { id: `msg_fixture_${requests.length}`, type: 'message', role: 'assistant', content: [
+      { type: 'output_text', text: FAST_REPLY, annotations: [] },
+    ] };
+    // The server returns its own tier, not an echo of the requested tier. The first priority
+    // request is served at default; only the second priority request is served at priority.
+    const service_tier = requests.length === 3 ? 'priority' : 'default';
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: FAST_REPLY },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { status: 'completed', service_tier, output: [item],
+        usage: { input_tokens: 1000, output_tokens: 1000, total_tokens: 2000 } } },
+    ];
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  });
+  await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
+  cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No loopback address');
+  return { requests, port: address.port };
+}
+
+const fastStatuses = (events: Frame[]) => events
+  .filter((e) => e.type === 'extension_ui_request' && e.method === 'notify' && e.message?.startsWith('VCODE_PI_FAST_MODE::'))
+  .map((e) => JSON.parse(e.message.slice('VCODE_PI_FAST_MODE::'.length)));
+
+test.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('sends Fast mode on/off on the wire using Pi 0.87.0 %s', async (mode) => {
+  const f = await fixture(tmpdir());
+  const root = await realpath(packageDir!);
+  const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  expect(manifest).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: '0.87.0', bin: { pi: expect.any(String) } });
+  const cli = path.join(root, manifest.bin.pi);
+  const provider = await fastModeProvider();
+  const preload = await fastModeTransport(f, provider.port);
+  // Give each runtime a fresh copy of the same synthetic profile. Keep Pi's built-in
+  // OpenAI Responses model and use documented per-model overrides. Seed a non-default tier
+  // to catch regressions where turning Fast off leaves an inherited tier in the payload.
+  await Promise.all(Object.entries({
+    'auth.json': { openai: { type: 'api_key', key: FAKE_KEY } },
+    'models.json': { providers: { openai: { headers: { 'X-Fixture': PRIVATE_HEADER }, modelOverrides: {
+      [FAST_MODEL.model]: { samplingParams: { service_tier: 'flex' }, cost: { input: 1, output: 2 } },
+    } } } },
+    'settings.json': { retry: { enabled: false } },
+  }).map(([file, contents]) => writeFile(path.join(f.profile, file), JSON.stringify(contents))));
+  const extension = path.join(resources, 'pi', 'vocs-code-fast-mode.ts');
+  const args = mode === 'cli'
+    ? [cli, '--mode', 'rpc', '--no-session', '--offline', '--provider', FAST_MODEL.provider, '--model', FAST_MODEL.model,
+      '--thinking', 'high', '--extension', extension]
+    : [worker, root, JSON.stringify({ mode: 'session', sessionDir: f.sessionDir, model: FAST_MODEL,
+      thinkingLevel: 'high', extensionPaths: [extension] } satisfies PiSdkRequest)];
+  const child = rpc({ ...f, env: { ...f.env, VOCS_CODE_FAST_MODE: '0' } }, process.execPath, ['--import', preload, ...args]);
+  expect(await child.request('get_state')).toMatchObject({ model: {
+    provider: FAST_MODEL.provider, id: FAST_MODEL.model, api: 'openai-responses', baseUrl: 'https://api.openai.com/v1',
+  }, thinkingLevel: 'high', isStreaming: false });
+  const nonce = f.env.VOCS_CODE_PI_NONCE;
+  const toggle = async (enabled: boolean, revision: number) => {
+    const from = child.events.length;
+    const requestId = `fast-${revision}`;
+    await child.request('prompt', { message: `/vocs-code-fast-mode ${JSON.stringify({ nonce, enabled, revision, requestId })}` });
+    const turnAcks = fastStatuses(child.events.slice(from)).filter((event) => event.requestId === requestId);
+    expect(turnAcks).toMatchObject([{ version: 1, nonce, enabled, revision, state: enabled ? 'requested' : 'off' }]);
+  };
+  for (const [index, expectedTier, expectedCost] of [
+    [1, 'default', 0.003], [2, 'priority', 0.003], [3, 'priority', 0.006], [4, 'default', 0.003],
+  ] as const) {
+    if (index === 2) await toggle(true, 1);
+    if (index === 4) await toggle(false, 2);
+    const from = child.events.length;
+    const prompt = `fixture turn ${index}`;
+    await child.request('prompt', { message: prompt });
+    await child.wait((e) => e.type === 'agent_settled', from);
+    expect(provider.requests).toHaveLength(index); // One POST per user turn; none for the slash commands.
+    expect(provider.requests.at(-1)).toMatchObject({ authorization: `Bearer ${FAKE_KEY}`, profileHeader: PRIVATE_HEADER, body: {
+      model: FAST_MODEL.model, service_tier: expectedTier, reasoning: { effort: 'high' }, stream: true,
+      input: expect.arrayContaining([{ role: 'user', content: [{ type: 'input_text', text: prompt }] }]),
+    } });
+    const turnEvents = child.events.slice(from);
+    expect(turnEvents.filter((e) => e.type === 'message_end' && e.message?.role === 'assistant').map((e) => e.message))
+      .toMatchObject([{ stopReason: 'stop', content: [{ type: 'text', text: FAST_REPLY }],
+        usage: { totalTokens: 2000, cost: { total: expect.closeTo(expectedCost, 8) } } }]);
+    expect(fastStatuses(turnEvents).map((event) => event.state)).toEqual([expectedTier === 'priority' ? 'requested' : 'off']);
+  }
+  expect(await child.request('get_session_stats')).toMatchObject({ userMessages: 4, assistantMessages: 4 });
+  expect(await child.request('get_state')).toMatchObject({ isStreaming: false });
+  expect(child.events.filter((e) => e.type === 'extension_error')).toEqual([]);
+  expect(child.badLines).toEqual([]);
+  expect(await child.close()).toBe(0);
+}, 20_000);
 
 test.runIf(Boolean(packageDir))('delivers long multiline prompt files as literal text without a prompt argv payload', async () => {
   const f = await fixture();
