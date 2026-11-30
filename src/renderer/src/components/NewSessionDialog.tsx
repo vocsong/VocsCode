@@ -548,6 +548,9 @@ export function NewSessionDialog() {
               <Button size="sm" variant="ghost" icon="refresh" disabled={modelsLoading} onClick={() => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); void refreshAvailability(); }}>Recheck models and sign-in</Button>
             </div>
             {modelsError && !modelsAfterStart && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. Use Set up / sign in to repair the connection.</p>}
+            {!modelsLoading && !modelsError && harness === 'pi' && settings.pi?.runtime !== 'cli' && model && !selectedModel && (
+              <p className="muted small ns-model-notice">The selected model is not listed in the Pi profile. Choose a listed model or keep this ID if your Pi provider supports it.</p>
+            )}
             <ModelPicker
               models={models}
               loading={modelsLoading}

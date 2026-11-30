@@ -253,7 +253,7 @@ async function runSharedSkillSmoke(harness: SharedSmokeHarness): Promise<void> {
     await settings.update({
       binaries: { [tool]: binary.path }, mcpDisabledBuiltins: [...MCP_BUILTIN_IDS], notifications: false,
       claude: { ...settings.get().claude, settingSources: [] },
-      pi: { extraArgs: ['--no-tools', '--no-extensions', '--no-skills', '--no-context-files', '--offline'] }
+      pi: { runtime: 'cli', extraArgs: ['--no-tools', '--no-extensions', '--no-skills', '--no-context-files', '--offline'] }
     });
     await isolateSharedProfile(dir, harness);
 

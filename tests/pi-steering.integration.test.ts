@@ -9,6 +9,7 @@ import { LineSplitter } from '../src/main/util/async';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { emptyUsage } from '../src/main/models/static-models';
 import { PiOfflineRunner, type PiEvent } from './pi-offline-runner';
+import { defaultSettings } from '../src/main/settings';
 
 const enabled = process.env.VOCS_CODE_PI_INTEGRATION === '1';
 const roots: string[] = [];
@@ -36,6 +37,7 @@ async function fixture() {
     session: () => meta, permissionMode: () => 'full-auto', emit: (event: SessionEvent) => events.push(event),
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch), updateRef: () => {}, log: () => {},
     requestApproval: async () => ({ optionId: 'deny' }),
+    settings: defaultSettings,
   } as unknown as HarnessContext;
   const adapter = new PiAdapter(ctx);
   // Startup is exercised by PiOfflineRunner; everything after admission uses the production RPC

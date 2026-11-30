@@ -6,8 +6,9 @@ import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, VOCS_MEMORY_SERVER_ID
 import { MISSION_GATEWAY_TOKEN_ENV, MISSION_GATEWAY_URL_ENV, isMissionGatewayDef } from '../mcp/mission';
 import { installPiAgentOverrides } from '../pi-agents';
 import { errorMessage, withTimeout } from '../util/async';
-import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
-import { usesWindowsCommandShim } from './spawn';
+import { piThinkingLevel } from './pi-models';
+import { piProviderEnv, selectPiRuntime } from './pi-runtime';
+import { piSdkEnv } from '../pi/sdk-runtime';
 import { missionPrompt, sessionAppendPrompt } from './system-prompt';
 import type { HarnessContext } from './types';
 
@@ -37,14 +38,11 @@ function withDelegationExcluded(extraArgs: readonly string[]): string[] {
   return [...rest, '--exclude-tools', [...new Set([...excluded, ...PI_DELEGATION_TOOLS])].join(',')];
 }
 
-async function appendSystemPrompt(args: string[], value: string, command: string, fallbackFile: string): Promise<void> {
-  let argument = value;
-  if (usesWindowsCommandShim(command) && /[%\r\n]/.test(value)) {
-    // Pi accepts prompt-file paths. This crosses cmd.exe without changing the prompt text.
-    await fs.writeFile(fallbackFile, value, 'utf8');
-    argument = fallbackFile;
-  }
-  args.push('--append-system-prompt', argument);
+async function writePrivatePrompt(dir: string, name: string, text: string): Promise<string> {
+  const file = path.join(dir, name);
+  const handle = await fs.open(file, 'wx', 0o600);
+  try { await handle.writeFile(text, 'utf8'); } finally { await handle.close(); }
+  return file;
 }
 
 /**
@@ -84,8 +82,10 @@ export async function writePiPermissionMode(ctx: HarnessContext, modeFile: strin
 }
 
 export interface PreparedPiLaunch {
-  bin: { path: string; source: string };
+  mode: 'sdk' | 'cli';
+  command: string;
   args: string[];
+  removePromptFiles: () => Promise<void>;
   env: NodeJS.ProcessEnv;
   modeFile: string;
   effortFile: string;
@@ -101,13 +101,8 @@ export async function preparePiLaunch(
   const s = ctx.settings();
   const intendedEffort = ctx.effort();
   const extraArgs = s.pi.extraArgs ?? [];
-  const bin = ctx.runtime.resolve('pi');
-  if (!bin) throw new Error('pi is not installed. Run `npm install -g @earendil-works/pi-coding-agent` or set the path in Settings.');
-  const ext = ctx.runtime.resource('pi', 'vocs-code-approvals.ts');
-  const toolsExt = ctx.runtime.resource('pi', 'vocs-code-tools.ts');
-  const mcpExt = ctx.runtime.resource('pi', 'vocs-code-mcp.ts');
-  const subagentsExt = ctx.runtime.resource('pi', 'vocs-code-subagents.ts');
-  const sessionDir = path.join(ctx.sessionDir, 'pi');
+  const selected = selectPiRuntime(s.pi, ctx.runtime);
+  const sessionDir = path.resolve(ctx.sessionDir, 'pi');
   await fs.mkdir(sessionDir, { recursive: true });
 
   // Subagents inherit the session model: override pi-subagents' pinned Explore agent in pi's
@@ -129,32 +124,22 @@ export async function preparePiLaunch(
   // A mission session delegates through its Builders: no subagent extension of ours, and none of
   // pi-subagents' tools either.
   const missionLaunch = !!meta.mission;
-  const args = ['--mode', 'rpc',
-    '-e', ext, '-e', toolsExt, '-e', ctx.runtime.resource('pi', 'vocs-code-fast-mode.ts'), ...(missionLaunch ? [] : ['-e', subagentsExt]), '--session-dir', sessionDir];
-  if (persisted.length || ephemeral.length) args.push('-e', mcpExt);
+  const extensionPaths = ['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts',
+    ...(missionLaunch ? [] : ['vocs-code-subagents.ts']), ...(mcpServers.length ? ['vocs-code-mcp.ts'] : [])
+  ].map((name) => path.resolve(ctx.runtime.resource('pi', name)));
   const mcpConfigFile = path.join(sessionDir, 'mcp.json');
   if (persisted.length) await fs.writeFile(mcpConfigFile, JSON.stringify({ servers: persisted }, null, 2) + '\n', 'utf8');
   else await fs.rm(mcpConfigFile, { force: true }); // A resumed/disabled session may still have the older generated file.
-  if (meta.harnessRef.piSessionFile) args.push('--session', meta.harnessRef.piSessionFile);
-  if (meta.config.model) {
-    if (meta.config.model.provider) args.push('--provider', meta.config.model.provider);
-    args.push('--model', meta.config.model.model);
-  }
   const level = piThinkingLevel(intendedEffort);
-  if (level) args.push('--thinking', level);
   const append = sessionAppendPrompt(meta, await ctx.appInstructions?.(), await missionPrompt(ctx));
-  if (append) {
-    await appendSystemPrompt(args, append, bin.path, path.join(sessionDir, 'append-system-prompt.txt'));
-  }
-  await appendSystemPrompt(args, PI_TOOL_PROMPT, bin.path, path.join(sessionDir, 'tool-system-prompt.txt'));
-  args.push(...(missionLaunch ? withDelegationExcluded(extraArgs) : extraArgs));
 
   const modeFile = path.join(sessionDir, 'permission-mode.txt');
   await fs.writeFile(modeFile, ctx.permissionMode(), 'utf8');
   const effortFile = path.join(sessionDir, 'reasoning-effort.json');
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
 
-  const env: NodeJS.ProcessEnv = { ...process.env, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
+  const providerEnv = await piProviderEnv(ctx.getApiKey);
+  const env: NodeJS.ProcessEnv = { ...(selected.mode === 'sdk' ? piSdkEnv(providerEnv) : providerEnv), VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
   // Never inherit another session's MCP config, gateway capabilities or Mission role.
@@ -165,14 +150,34 @@ export async function preparePiLaunch(
   if (meta.mission?.role === 'builder') env[MISSION_BUILDER_ENV] = '1';
   if (ephemeral.length) env.VOCS_CODE_MCP_EPHEMERAL = JSON.stringify({ servers: ephemeral });
   if (persisted.length) env.VOCS_CODE_MCP_CONFIG = mcpConfigFile;
-  for (const [pid, envKey] of Object.entries(PI_ENV_KEYS)) {
-    if (!env[envKey]) {
-      const key = await ctx.getApiKey(pid);
-      if (key) env[envKey] = key;
+  // Both launch routes take prompt files. Never expose generated instructions in process argv.
+  const promptDir = await fs.mkdtemp(path.join(sessionDir, 'prompt-'));
+  const removePromptFiles = () => fs.rm(promptDir, { recursive: true, force: true }).catch(() => {
+    ctx.log('warn', 'Could not remove private Pi launch prompt files.');
+  });
+  const common = { env, modeFile, effortFile, missionLaunch, intendedEffort, removePromptFiles };
+  try {
+    const promptFiles = append ? [await writePrivatePrompt(promptDir, 'append-system-prompt.txt', append)] : [];
+    promptFiles.push(await writePrivatePrompt(promptDir, 'tool-system-prompt.txt', PI_TOOL_PROMPT));
+    const { model } = meta.config;
+    const { piSessionFile } = meta.harnessRef;
+    if (selected.mode === 'sdk') {
+      return { ...common, mode: 'sdk', ...selected.launch({ mode: 'session', sessionDir, sessionFile: piSessionFile,
+        model, thinkingLevel: level, extensionPaths, appendSystemPromptFiles: promptFiles,
+        excludeTools: missionLaunch ? PI_DELEGATION_TOOLS : undefined }) };
     }
+    const args = ['--mode', 'rpc', ...extensionPaths.flatMap((ext) => ['-e', ext]), '--session-dir', sessionDir];
+    if (piSessionFile) args.push('--session', piSessionFile);
+    if (model?.provider) args.push('--provider', model.provider);
+    if (model) args.push('--model', model.model);
+    if (level) args.push('--thinking', level);
+    args.push(...promptFiles.flatMap((file) => ['--append-system-prompt', file]));
+    args.push(...(missionLaunch ? withDelegationExcluded(extraArgs) : extraArgs));
+    return { ...common, mode: 'cli', command: selected.bin.path, args };
+  } catch (error) {
+    await removePromptFiles();
+    throw error;
   }
-
-  return { bin, args, env, modeFile, effortFile, missionLaunch, intendedEffort };
 }
 
 /** Windows names cmd.exe in ENOENT even if the saved working directory is missing; check the folder. */

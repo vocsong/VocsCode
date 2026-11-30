@@ -1,0 +1,464 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { afterEach, expect, test, vi } from 'vitest';
+import { listHarnessModels } from '../src/main/harness/registry';
+import { RuntimeResolver } from '../src/main/runtime';
+import { defaultSettings } from '../src/main/settings';
+import { LineSplitter } from '../src/main/util/async';
+import { resolvePiSdkLaunch, type PiSdkRequest } from '../src/main/pi/sdk-runtime';
+
+const packageDir = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR;
+const installed = test.runIf(Boolean(packageDir));
+// Point at a packaged app's Resources directory to run the same real-child proof there.
+const resources = path.resolve(process.env.VOCS_CODE_PI_SDK_RESOURCES_DIR ?? 'resources');
+const worker = path.join(resources, 'pi', 'sdk-worker.mjs');
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+async function fixture() {
+  await mkdir('.vocs-code', { recursive: true });
+  const root = await mkdtemp(path.resolve('.vocs-code/pi-sdk-test-'));
+  tempDirs.push(root);
+  const cwd = path.join(root, 'project');
+  const home = path.join(root, 'home');
+  const profile = path.join(root, 'pi-profile-override');
+  await Promise.all([cwd, home, profile].map((dir) => mkdir(dir)));
+  const env = {
+    // Do not inherit provider credentials, proxy settings, user profiles or Node preloads.
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+    PI_CODING_AGENT_DIR: profile, PI_OFFLINE: '1', PI_TELEMETRY: '0',
+    VOCS_CODE_PI_NONCE: 'sdk-worker-fixture', VOCS_CODE_PERMISSION_MODE: 'ask',
+  };
+  return { cwd, profile, env, root, sessionDir: path.join(root, 'sessions') };
+}
+
+function capture(args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+  return new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
+    const child = spawn(process.execPath, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const timeout = setTimeout(() => child.kill(), 10_000);
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => { clearTimeout(timeout); resolve({ stdout, stderr, code }); });
+  });
+}
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+const FAKE_KEY = 'sdk-fixture-credential';
+const PRIVATE_HEADER = 'sdk-fixture-private-header';
+const PROVIDER = 'sdk-loopback';
+const MODEL = 'fixture-model';
+const MODEL_REF = { model: MODEL, provider: PROVIDER };
+const loopbackConfig = (baseUrl: string) => ({
+  baseUrl, api: 'openai-completions',
+  models: [{ id: MODEL, name: 'Fixture Model', input: ['text'], contextWindow: 65536 }],
+});
+const manifestCli = () => path.join(packageDir!, 'dist', 'bundle', 'cli.js');
+const workerArgs = (request: PiSdkRequest) => [worker, packageDir!, JSON.stringify(request)];
+
+async function configureProfile(f: Fixture, url: string, providers = [PROVIDER]) {
+  await writeFile(path.join(f.profile, 'models.json'), JSON.stringify({ providers: {
+    [PROVIDER]: { ...loopbackConfig(url), headers: { 'X-Fixture': PRIVATE_HEADER } },
+  } }));
+  await writeFile(path.join(f.profile, 'auth.json'), JSON.stringify(Object.fromEntries(
+    providers.map((p) => [p, { type: 'api_key', key: FAKE_KEY }]),
+  )));
+}
+
+async function loopbackProvider(f: Fixture) {
+  let authorized = 0;
+  let rejected = 0;
+  const systemPrompts: string[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.url !== '/v1/chat/completions' || req.headers.authorization !== `Bearer ${FAKE_KEY}` || req.headers['x-fixture'] !== PRIVATE_HEADER) {
+      rejected++;
+      res.writeHead(401).end();
+      return;
+    }
+    authorized++;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    systemPrompts.push(body.messages.filter((m: { role: string }) => m.role === 'system' || m.role === 'developer')
+      .map((m: { content: string }) => m.content).join('\n'));
+    const last = body.messages.findLast((m: { role: string }) => ['user', 'assistant', 'tool'].includes(m.role));
+    const turn = typeof last?.content === 'string' ? last.content : last?.content?.map((part: { text?: string }) => part.text ?? '').join('');
+    const call = last?.role === 'user' && turn?.startsWith('write ');
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const chunk = (delta: object, finish: string | null = null) => res.write(`data: ${JSON.stringify({
+      id: 'fixture', object: 'chat.completion.chunk', model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }],
+    })}\n\n`);
+    if (call) {
+      chunk({ tool_calls: [{ index: 0, id: 'call_write', type: 'function', function: {
+        name: 'write', arguments: JSON.stringify({ path: turn.slice(6), content: 'approved fixture write' }),
+      } }] });
+      chunk({}, 'tool_calls');
+    } else {
+      chunk({ content: 'authenticated ' });
+      chunk({ content: 'loopback reply' });
+      chunk({}, 'stop');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
+  cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No loopback address');
+  await configureProfile(f, `http://127.0.0.1:${address.port}/v1`);
+  return { counts: () => ({ authorized, rejected }), systemPrompts };
+}
+
+// Pi's external JSON protocol is exercised as emitted, without a mock SDK or transport.
+type Frame = Record<string, any>;
+function rpc(f: Fixture, command: string, args: string[]) {
+  const child = spawn(command, args, { cwd: f.cwd, env: f.env, stdio: 'pipe', windowsHide: true });
+  const events: Frame[] = [];
+  const badLines: string[] = [];
+  let stderr = '';
+  let closed = false;
+  let nextId = 0;
+  const closedPromise = new Promise<number | null>((resolve) => child.once('close', (code) => { closed = true; resolve(code); }));
+  child.on('error', (error) => { stderr += error.message; });
+  child.stdin.on('error', () => {});
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  const splitter = new LineSplitter((line) => {
+    try { events.push(JSON.parse(line)); } catch { badLines.push(line); }
+  });
+  child.stdout.on('data', (chunk: Buffer) => splitter.push(chunk));
+  const close = async () => {
+    if (closed) return closedPromise;
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill('SIGKILL'), 2_000);
+    try { return await closedPromise; } finally { clearTimeout(timer); }
+  };
+  cleanups.push(async () => { await close(); });
+  const send = (frame: Frame) => child.stdin.write(JSON.stringify(frame) + '\n');
+  const wait = async (match: (frame: Frame) => boolean, from = 0) => {
+    const timeout = Date.now() + 5_000;
+    while (Date.now() < timeout) {
+      const found = events.slice(from).find(match);
+      if (found) return found;
+      if (closed) throw new Error(`Pi exited before replying: ${stderr}`);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    throw new Error(`Pi RPC timed out: ${stderr}\nFrame types: ${events.slice(from).map((e) => `${e.type}/${e.method ?? e.assistantMessageEvent?.type ?? ''}`).join(', ')}`);
+  };
+  const request = async (type: string, fields: Frame = {}) => {
+    const id = `r${++nextId}`;
+    send({ id, type, ...fields });
+    const response = await wait((e) => e.type === 'response' && e.id === id);
+    expect(response.success, response.error).toBe(true);
+    return response.data;
+  };
+  return { events, badLines, wait, send, request, close, closed: closedPromise, stderr: () => stderr };
+}
+
+installed('uses the literal tilde profile override for the main-chat catalog without exposing credentials', async () => {
+  const f = await fixture();
+  const profile = path.join(f.env.HOME, 'custom-pi');
+  await mkdir(profile);
+  await configureProfile({ ...f, profile }, 'http://127.0.0.1:1/v1');
+  for (const [key, value] of Object.entries({ ...f.env, PI_CODING_AGENT_DIR: '~/custom-pi' })) vi.stubEnv(key, value);
+  try {
+    const settings = defaultSettings();
+    settings.binaries.pi = manifestCli();
+    const runtime = new RuntimeResolver({ appRoot: f.root, resourcesDir: resources, appRuntimeDir: f.root }, () => settings);
+    const catalog = () => listHarnessModels({ harness: 'pi', settings, runtime, getApiKey: async () => undefined });
+    expect(await runtime.availability('pi')).toMatchObject({ available: true, version: '0.87.0', authenticated: true });
+    const result = await catalog();
+    expect(result.error).toBeUndefined();
+    expect(result.models).toEqual(expect.arrayContaining([expect.objectContaining({ provider: PROVIDER, id: MODEL })]));
+    expect(JSON.stringify(result)).not.toContain(FAKE_KEY);
+    expect(JSON.stringify(result)).not.toContain(PRIVATE_HEADER);
+    await rm(path.join(profile, 'auth.json'));
+    expect((await catalog()).models.some((model) => model.provider === PROVIDER)).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+installed('catalog shares the CLI-format profile and excludes even trusted project extensions', async () => {
+  const f = await fixture();
+  const sentinel = path.join(f.root, 'project-loaded');
+  await mkdir(path.join(f.cwd, '.pi', 'extensions'), { recursive: true });
+  await writeFile(path.join(f.cwd, '.pi', 'extensions', 'project.ts'), `
+    import { writeFileSync } from 'node:fs';
+    export default () => writeFileSync(${JSON.stringify(sentinel)}, 'executed');`);
+  await writeFile(path.join(f.profile, 'settings.json'), JSON.stringify({ defaultProjectTrust: 'always' }));
+  await loopbackProvider(f);
+  const output = await capture(workerArgs({ mode: 'catalog' }), f);
+  expect(output.code).toBe(0);
+  expect(existsSync(sentinel)).toBe(false);
+  expect(JSON.parse(output.stdout)).toMatchObject({ models: [{ provider: PROVIDER, id: MODEL, contextWindow: 65536 }] });
+  expect(output.stdout).not.toContain(FAKE_KEY);
+  expect(output.stdout).not.toContain(PRIVATE_HEADER);
+  expect(output.stderr).not.toContain(FAKE_KEY);
+  expect(output.stderr).not.toContain(PRIVATE_HEADER);
+  const cli = await capture([manifestCli(), '--list-models', '--offline'], f);
+  expect(cli.code).toBe(0);
+  expect(cli.stdout).toMatch(/sdk-loopback\s+fixture-model/);
+  await rm(path.join(f.profile, 'auth.json'));
+  const anonymous = await capture(workerArgs({ mode: 'catalog' }), f);
+  expect(anonymous.code).toBe(0);
+  expect(JSON.parse(anonymous.stdout)).toEqual({ models: [] });
+});
+
+installed('streams authenticated replies and resumes the same Pi JSONL in SDK and CLI', async () => {
+  const f = await fixture();
+  const provider = await loopbackProvider(f);
+  const cliArgs = [manifestCli(), '--mode', 'rpc', '--offline', '--session-dir', f.sessionDir, '--provider', PROVIDER, '--model', MODEL];
+  const cli = rpc(f, process.execPath, cliArgs);
+  const state = await cli.request('get_state');
+  await cli.request('prompt', { message: 'from CLI before SDK' });
+  await cli.wait((e) => e.type === 'agent_settled');
+  expect(await cli.close()).toBe(0);
+
+  const launch = resolvePiSdkLaunch({
+    resolve: () => ({ path: manifestCli(), source: 'settings' }),
+    resource: (...segments) => path.join(resources, ...segments),
+  }, { mode: 'session', sessionDir: f.sessionDir, sessionFile: state.sessionFile, model: MODEL_REF });
+  expect(launch.args.join(' ')).not.toContain(FAKE_KEY);
+  const sdk = rpc(f, launch.command, launch.args);
+  expect(await sdk.request('get_state')).toMatchObject({ sessionId: state.sessionId, sessionFile: state.sessionFile });
+  expect((await sdk.request('get_messages')).messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'user', content: expect.arrayContaining([expect.objectContaining({ text: 'from CLI before SDK' })]) })]));
+  await sdk.request('prompt', { message: 'from SDK before CLI' });
+  const delta = await sdk.wait((e) => e.type === 'message_update' && e.assistantMessageEvent?.type === 'text_delta');
+  expect(delta.assistantMessageEvent.delta).toContain('authenticated');
+  await sdk.wait((e) => e.type === 'agent_settled');
+  expect(sdk.badLines).toEqual([]);
+  expect(JSON.stringify(sdk.events)).not.toContain(FAKE_KEY);
+  expect(sdk.stderr()).not.toContain(FAKE_KEY);
+  expect(await sdk.close()).toBe(0);
+  expect(JSON.parse((await readFile(state.sessionFile, 'utf8')).split('\n')[0]!).cwd).toBe(f.cwd);
+
+  const resumed = rpc(f, process.execPath, [...cliArgs, '--session', state.sessionFile]);
+  expect(await resumed.request('get_state')).toMatchObject({ sessionId: state.sessionId });
+  expect(JSON.stringify(await resumed.request('get_messages'))).toContain('from SDK before CLI');
+  expect(provider.counts()).toEqual({ authorized: 2, rejected: 0 });
+});
+
+installed('delivers long multiline prompt files as literal text without a prompt argv payload', async () => {
+  const f = await fixture();
+  const provider = await loopbackProvider(f);
+  const firstFile = path.join(f.root, 'app instructions.txt');
+  const secondFile = path.join(f.root, 'mission instructions.txt');
+  const pathAsText = path.join(f.cwd, 'do-not-expand.txt');
+  const marker = 'PRIVATE_INSTRUCTION_START';
+  const contents = `${marker}\r\n${'Preserve this line: π.\n'.repeat(7_000)}PRIVATE_INSTRUCTION_END`;
+  expect(contents.length).toBeGreaterThan(32_767);
+  expect(Buffer.byteLength(contents)).toBeGreaterThan(128 * 1024);
+  await Promise.all([
+    writeFile(firstFile, contents, { encoding: 'utf8', mode: 0o600 }),
+    writeFile(secondFile, pathAsText, { encoding: 'utf8', mode: 0o600 }),
+    writeFile(pathAsText, 'THIS_FILE_MUST_NOT_BE_EXPANDED'),
+  ]);
+  const request = {
+    mode: 'session' as const, sessionDir: f.sessionDir, model: MODEL_REF, appendSystemPromptFiles: [firstFile, secondFile],
+  };
+  const launch = resolvePiSdkLaunch({
+    resolve: () => ({ path: manifestCli(), source: 'settings' }),
+    resource: (...segments) => path.join(resources, ...segments),
+  }, request);
+  expect(JSON.parse(launch.args[2]!)).toEqual(request);
+  expect(launch.args.join(' ')).not.toContain(marker);
+  expect(Buffer.byteLength([launch.command, ...launch.args].join(' '))).toBeLessThan(32_767);
+
+  const session = rpc(f, launch.command, launch.args);
+  await session.request('prompt', { message: 'check appended instructions' });
+  await session.wait((e) => e.type === 'agent_settled');
+  expect(await session.close()).toBe(0);
+  expect(provider.counts()).toEqual({ authorized: 1, rejected: 0 });
+  const prompt = provider.systemPrompts[0] ?? '';
+  expect(prompt.includes(`${contents}\n\n${pathAsText}`), 'provider received both complete literal appends in order').toBe(true);
+  expect(prompt.split(marker)).toHaveLength(2);
+  expect(prompt).not.toContain('THIS_FILE_MUST_NOT_BE_EXPANDED');
+});
+
+installed.each([
+  ['a missing file', (f: Fixture) => path.join(f.root, 'missing instructions.txt'), /prompt file is missing, unreadable, or not a regular file/],
+  ['a directory', (f: Fixture) => f.root, /prompt file is missing, unreadable, or not a regular file/],
+  ['a relative path', () => 'relative.txt', /Invalid Pi SDK launch request/],
+] as const)('blocks a buffered first prompt when an append path is %s', async (_description, invalidPath, error) => {
+  const f = await fixture();
+  const provider = await loopbackProvider(f);
+  const present = path.join(f.root, 'present instructions.txt');
+  const marker = 'PRIVATE_PARTIAL_INSTRUCTIONS';
+  await writeFile(present, marker, { encoding: 'utf8', mode: 0o600 });
+  const request = {
+    mode: 'session' as const, sessionDir: f.sessionDir, model: MODEL_REF, appendSystemPromptFiles: [present, invalidPath(f)],
+  };
+  // Bypass the host guard to exercise the worker's own checks.
+  const session = rpc(f, process.execPath, workerArgs(request));
+  session.send({ type: 'prompt', message: 'must not reach the provider', id: 'first' });
+  const result = await Promise.race([
+    session.closed,
+    session.wait((e) => e.type === 'response').then(() => 'replied', () => session.closed),
+  ]);
+  expect(result).toBe(1);
+  expect(session.stderr()).toMatch(error);
+  expect(session.stderr()).not.toContain(marker);
+  expect(session.events).toEqual([]);
+  expect(session.badLines).toEqual([]);
+  expect(provider.counts()).toEqual({ authorized: 0, rejected: 0 });
+});
+
+installed('uses headless project trust precedence and includes only trusted providers in each catalog', async () => {
+  const f = await fixture();
+  const url = 'http://127.0.0.1:1/v1'; // Availability checks local configuration, not the endpoint.
+  const projectProvider = 'project-fixture';
+  const globalProvider = 'global-fixture';
+  await configureProfile(f, url, [PROVIDER, projectProvider, globalProvider]);
+  const projectDir = path.join(f.cwd, '.pi', 'extensions');
+  const globalDir = path.join(f.profile, 'extensions');
+  await Promise.all([projectDir, globalDir].map((dir) => mkdir(dir, { recursive: true })));
+  const sentinel = path.join(f.root, 'executed-project-extension');
+  await writeFile(path.join(projectDir, 'project.ts'), `
+    import { writeFileSync } from 'node:fs';
+    export default (pi) => {
+      writeFileSync(${JSON.stringify(sentinel)}, 'project provider loaded');
+      pi.registerProvider(${JSON.stringify(projectProvider)}, ${JSON.stringify({ ...loopbackConfig(url), apiKey: FAKE_KEY })});
+    };`);
+  await writeFile(path.join(globalDir, 'global.ts'), `
+    export default (pi) => {
+      console.log('global-extension-startup-noise');
+      process.stdout.write('direct-startup-write\\n');
+      pi.registerProvider(${JSON.stringify(globalProvider)}, ${JSON.stringify({ ...loopbackConfig(url), apiKey: FAKE_KEY })});
+    };`);
+  // A project is not allowed to set the global default or change the selected model before trust.
+  await writeFile(path.join(f.cwd, '.pi', 'settings.json'), JSON.stringify({ defaultProjectTrust: 'always' }));
+  const start = () => rpc(f, process.execPath, workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF }));
+  const providers = (data: Frame) => data.models.map((m: Frame) => m.provider).sort();
+  const denied = start();
+  expect(providers(await denied.request('get_available_models'))).toEqual([globalProvider, PROVIDER]);
+  expect(denied.badLines).toEqual([]);
+  expect(denied.stderr()).toContain('direct-startup-write');
+  expect(existsSync(sentinel)).toBe(false);
+  await denied.close();
+
+  const trustFile = path.join(f.profile, 'trust.json');
+  const trustCwd = await realpath(f.cwd);
+  await writeFile(trustFile, JSON.stringify({ [path.dirname(trustCwd)]: true }));
+  const trusted = start();
+  expect(providers(await trusted.request('get_available_models'))).toEqual([globalProvider, projectProvider, PROVIDER]);
+  expect(existsSync(sentinel)).toBe(true);
+  await trusted.close();
+
+  const catalog = await capture(workerArgs({ mode: 'catalog' }), f);
+  expect(catalog.code).toBe(0);
+  expect(providers(JSON.parse(catalog.stdout))).toEqual([globalProvider, PROVIDER]);
+  await rm(sentinel);
+  await writeFile(trustFile, JSON.stringify({ [path.dirname(trustCwd)]: true, [trustCwd]: false }));
+  await writeFile(path.join(f.profile, 'settings.json'), JSON.stringify({ defaultProjectTrust: 'always' }));
+  const nearest = start();
+  expect(providers(await nearest.request('get_available_models'))).toEqual([globalProvider, PROVIDER]);
+  expect(existsSync(sentinel)).toBe(false);
+  await nearest.close();
+
+  await writeFile(path.join(globalDir, 'trust-hook.ts'), `
+    export default (pi) => pi.on('project_trust', (_event, ctx) => ({
+      trusted: ctx.mode === 'rpc' && !ctx.hasUI ? 'yes' : 'no', remember: true,
+    }));`);
+  await writeFile(path.join(globalDir, 'zz-trust-veto.ts'), `
+    export default (pi) => pi.on('project_trust', () => ({ trusted: 'no', remember: true }));`);
+  const hook = start();
+  expect(providers(await hook.request('get_available_models'))).toEqual([globalProvider, projectProvider, PROVIDER]);
+  expect(JSON.parse(await readFile(trustFile, 'utf8'))[trustCwd]).toBe(true);
+});
+
+installed('runs bundled approval and tool extensions through RPC; denial and cancellation never write', async () => {
+  const f = await fixture();
+  const provider = await loopbackProvider(f);
+  const session = rpc(f, process.execPath, workerArgs({
+    mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF,
+    extensionPaths: ['tools', 'fast-mode', 'subagents'].map((name) => path.join(resources, 'pi', `vocs-code-${name}.ts`)),
+  }));
+  await session.request('get_state');
+  const ready = session.events.filter((e) => e.type === 'extension_ui_request' && e.method === 'notify' && e.message?.startsWith('VCODE_PI_READY::'))
+    .map((e) => JSON.parse(e.message.slice('VCODE_PI_READY::'.length)));
+  expect(ready).toEqual(expect.arrayContaining([
+    { capability: 'approvals', version: 1, nonce: 'sdk-worker-fixture', ready: true },
+    expect.objectContaining({ capability: 'tools', version: 1, nonce: 'sdk-worker-fixture', tools: expect.arrayContaining(['write']) }),
+    { capability: 'fast-mode', version: 1, nonce: 'sdk-worker-fixture', ready: false }, // This custom endpoint does not support Fast mode.
+    { capability: 'subagents', version: 1, nonce: 'sdk-worker-fixture', ready: true },
+  ]));
+  for (const [name, response] of [
+    ['denied.txt', { value: 'Deny' }], ['cancelled.txt', { cancelled: true }], ['approved.txt', { value: 'Allow once' }],
+  ] as const) {
+    const from = session.events.length;
+    await session.request('prompt', { message: `write ${name}` });
+    const dialog = await session.wait((e) => e.type === 'extension_ui_request' && e.method === 'select' && e.title?.startsWith('VCODE_APPROVAL::'), from);
+    expect(existsSync(path.join(f.cwd, name))).toBe(false);
+    session.send({ type: 'extension_ui_response', id: dialog.id, ...response });
+    if ('cancelled' in response) await session.request('abort');
+    await session.wait((e) => e.type === 'agent_settled', from);
+    expect(existsSync(path.join(f.cwd, name))).toBe(name === 'approved.txt');
+  }
+  expect(await readFile(path.join(f.cwd, 'approved.txt'), 'utf8')).toBe('approved fixture write');
+  expect(session.badLines).toEqual([]);
+  expect(provider.counts().rejected).toBe(0);
+});
+
+installed('rejects a buffered first prompt when the packaged approvals extension is missing', async () => {
+  const f = await fixture();
+  const provider = await loopbackProvider(f);
+  const incompleteWorker = path.join(f.root, 'sdk-worker.mjs');
+  await Promise.all([
+    copyFile(worker, incompleteWorker),
+    copyFile(path.join(path.dirname(worker), 'sdk-version.mjs'), path.join(f.root, 'sdk-version.mjs')),
+  ]);
+  const session = rpc(f, process.execPath, [incompleteWorker, packageDir!, JSON.stringify({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF })]);
+  session.send({ type: 'prompt', message: 'write unsafe.txt', id: 'first' });
+  expect(await session.closed).toBe(1);
+  expect(session.stderr()).toMatch(/required Pi approvals extension is missing.*No prompt was accepted/);
+  expect(session.events).toEqual([]);
+  expect(existsSync(path.join(f.cwd, 'unsafe.txt'))).toBe(false);
+  expect(provider.counts()).toEqual({ authorized: 0, rejected: 0 });
+});
+
+installed('runs an exact unlisted model ID on its saved provider, without advertising it in the catalog', async () => {
+  const f = await fixture();
+  const provider = await loopbackProvider(f);
+  const unlisted = { provider: PROVIDER, model: 'saved-custom-id' };
+  const catalog = await capture(workerArgs({ mode: 'catalog' }), f);
+  expect(catalog.code).toBe(0);
+  expect(catalog.stdout).not.toContain(unlisted.model);
+  const session = rpc(f, process.execPath, workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: unlisted }));
+  expect(await session.request('get_state')).toMatchObject({ model: { provider: PROVIDER, id: unlisted.model } });
+  await session.request('prompt', { message: 'run saved custom ID' });
+  await session.wait((e) => e.type === 'agent_settled');
+  expect(provider.counts()).toEqual({ authorized: 1, rejected: 0 });
+});
+
+installed('does not fall back to a different provider when a qualified model cannot be resolved', async () => {
+  const f = await fixture();
+  await loopbackProvider(f);
+  const result = await capture(workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: { provider: 'not-configured', model: MODEL } }), f);
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe('');
+  expect(result.stderr).toMatch(/selected Pi model is unavailable under its provider/);
+});
+
+test('rejects an unverified installed version before importing any of its code', async () => {
+  const f = await fixture();
+  const root = path.join(f.root, 'unknown-sdk');
+  await mkdir(path.join(root, 'dist'), { recursive: true });
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({
+    name: '@earendil-works/pi-coding-agent', type: 'module', version: '0.87.1', exports: { '.': { import: './dist/index.js' } },
+  }));
+  const sentinel = path.join(root, 'imported');
+  await writeFile(path.join(root, 'dist', 'index.js'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'loaded');`);
+  const result = await capture([worker, root, '{"mode":"catalog"}'], f);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toMatch(/supported Pi.*SDK.*switch Pi to CLI mode/);
+  expect(result.stdout).toBe('');
+  expect(existsSync(sentinel)).toBe(false);
+});

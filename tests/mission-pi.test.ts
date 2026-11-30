@@ -79,7 +79,7 @@ async function setup(opts: { mission?: SessionMission; capabilities?: string[]; 
   const instructions = vi.fn(async () => ROLE_PROMPT);
   const ctx = {
     session: () => meta,
-    settings: () => ({ pi: { extraArgs: ['--exclude-tools', 'bash'] } }),
+    settings: () => ({ pi: { runtime: 'cli', extraArgs: ['--exclude-tools', 'bash'] } }),
     runtime: { resolve: () => ({ path: '/fake/pi' }), resource: (...segments: string[]) => path.join(root, 'resources', ...segments) },
     sessionDir: root, permissionMode: () => 'auto', effort: () => undefined, getApiKey: async () => undefined,
     mcpServers: async () => (opts.servers ?? []).map((def) => ({ def, missing: [], secretEnvKeys: [MISSION_GATEWAY_TOKEN_ENV], secretHeaderKeys: [] })),
@@ -89,10 +89,10 @@ async function setup(opts: { mission?: SessionMission; capabilities?: string[]; 
   return { adapter: new PiAdapter(ctx), instructions };
 }
 
-function launched() {
+async function launched() {
   const [, args, { env }] = spawn.spawnTool.mock.calls.at(-1)! as [string, string[], { env: NodeJS.ProcessEnv }];
   const appends = args.flatMap((arg, index) => arg === '--append-system-prompt' ? [args[index + 1]!] : []);
-  return { args, env, appends };
+  return { args, env, appends: await Promise.all(appends.map((file) => fs.readFile(file, 'utf8'))) };
 }
 
 describe('Pi Mission launch', () => {
@@ -102,7 +102,7 @@ describe('Pi Mission launch', () => {
     const { adapter } = await setup({ mission, capabilities: ['approvals', 'tools'], servers: [missionDef(), memoryDef()] });
     try {
       await adapter.start();
-      const { args, env, appends } = launched();
+      const { args, env, appends } = await launched();
       expect(args.some((arg) => arg.endsWith('vocs-code-subagents.ts'))).toBe(false);
       // Pi keeps only the last --exclude-tools: the user's own exclusion is folded into one flag, not lost.
       expect(args.filter((arg) => arg === '--exclude-tools')).toHaveLength(1);
@@ -124,7 +124,7 @@ describe('Pi Mission launch', () => {
     const { adapter, instructions } = await setup();
     try {
       await adapter.start();
-      const { args, env, appends } = launched();
+      const { args, env, appends } = await launched();
       expect(args.some((arg) => arg.endsWith('vocs-code-subagents.ts'))).toBe(true);
       expect(args.filter((arg) => arg === '--exclude-tools')).toHaveLength(1);
       expect(appends[0]).not.toContain('MISSION');

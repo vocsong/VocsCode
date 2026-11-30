@@ -86,7 +86,7 @@ describe.runIf(enabled)('electron e2e: Pi tool compatibility', () => {
       await fs.writeFile(path.join(userData, 'settings.json'), JSON.stringify({
         ...JSON.parse(seedSettings(project)),
         binaries: { pi: shim },
-        pi: { extraArgs: ['--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
+        pi: { runtime: 'cli', extraArgs: ['--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
           '-e', path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'] },
       }));
       const env: Record<string, string> = {};
@@ -209,7 +209,7 @@ describe.runIf(enabled)('electron e2e: Pi tool compatibility', () => {
       if (process.platform !== 'win32') await fs.chmod(shim, 0o755);
       await fs.writeFile(path.join(userData, 'settings.json'), JSON.stringify({
         ...JSON.parse(seedSettings(project)), binaries: { pi: shim },
-        pi: { extraArgs: ['--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
+        pi: { runtime: 'cli', extraArgs: ['--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
           '-e', path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'] },
       }));
       const env: Record<string, string> = {};
@@ -284,7 +284,7 @@ describe.runIf(enabled)('electron e2e: Pi tool compatibility', () => {
       if (process.platform !== 'win32') await fs.chmod(shim, 0o755);
       await fs.writeFile(path.join(userData, 'settings.json'), JSON.stringify({
         ...JSON.parse(seedSettings(project)), binaries: { pi: shim },
-        pi: { extraArgs: ['--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
+        pi: { runtime: 'cli', extraArgs: ['--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
           '-e', path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'] },
       }));
       const env: Record<string, string> = {};

@@ -27,7 +27,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
-async function setup(capabilities: string[], extensionError = false, options: { appendSystemPrompt?: string; piPath?: string; appInstructions?: string; mcpServers?: ResolvedServer[]; commands?: unknown[] } = {}) {
+async function setup(capabilities: string[], extensionError = false, options: { appendSystemPrompt?: string; piPath?: string; appInstructions?: string; mcpServers?: ResolvedServer[]; commands?: unknown[]; sdkDefault?: boolean } = {}) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'vocs-pi-startup-'));
   roots.push(root);
   const events: SessionEvent[] = [];
@@ -65,7 +65,7 @@ async function setup(capabilities: string[], extensionError = false, options: { 
   spawn.shutdownChild.mockImplementation(async (child) => { child.emit('close', 0); });
   const ctx = {
     session: () => meta,
-    settings: () => ({ pi: { extraArgs: ['--no-skills'] } }),
+    settings: () => ({ pi: options.sdkDefault ? { extraArgs: [] } : { runtime: 'cli', extraArgs: ['--no-skills'] } }),
     runtime: { resolve: () => ({ path: options.piPath ?? '/fake/pi' }), resource: (...segments: string[]) => path.join(root, 'resources', ...segments) },
     sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey: async () => undefined, mcpServers: async () => options.mcpServers ?? [], ownedMcpIds: () => [],
     ...(options.appInstructions ? { appInstructions: async () => options.appInstructions } : {}),
@@ -73,6 +73,15 @@ async function setup(capabilities: string[], extensionError = false, options: { 
   } as unknown as HarnessContext;
   return { adapter: new PiAdapter(ctx), events, commands, children, root, meta };
 }
+
+describe('Pi runtime selection', () => {
+  it('does not launch a CLI wrapper or send input when the default SDK cannot be resolved', async () => {
+    const { adapter, commands } = await setup(['approvals', 'tools', 'subagents'], false, { sdkDefault: true });
+    await expect(adapter.send({ text: 'must not reach the wrapper' })).rejects.toThrow(/SDK.*selected Pi executable.*CLI mode/);
+    expect(spawn.spawnTool).not.toHaveBeenCalled();
+    expect(commands).toEqual([]);
+  });
+});
 
 describe('Pi MCP credential handoff', () => {
   const gatewayEnv = { [MEMORY_GATEWAY_URL_ENV]: 'http://127.0.0.1:9/tools', [MEMORY_GATEWAY_TOKEN_ENV]: 'test-pi-gateway-capability' };
@@ -164,8 +173,9 @@ describe('Pi adapter startup capability boundary', () => {
     expect(spawn.spawnTool.mock.calls[0][2].env.VOCS_CODE_SUBAGENT_DIR).toContain(path.join('pi', 'subagents'));
     const appends = args.flatMap((arg, index) => arg === '--append-system-prompt' ? [args[index + 1]] : []);
     expect(appends).toHaveLength(2);
-    expect(appends[0]).toBe('Keep my custom instructions.');
-    expect(appends[1]).toContain('timeout_ms explicitly means milliseconds');
+    expect(args.join(' ')).not.toContain('Keep my custom instructions.');
+    expect(await fs.readFile(appends[0]!, 'utf8')).toBe('Keep my custom instructions.');
+    expect(await fs.readFile(appends[1]!, 'utf8')).toContain('timeout_ms explicitly means milliseconds');
     await adapter.dispose();
   });
   it('puts the app instruction layer ahead of the session prompt', async () => {
@@ -173,9 +183,10 @@ describe('Pi adapter startup capability boundary', () => {
     await adapter.send({ text: 'accepted' });
     const args = spawn.spawnTool.mock.calls[0][1] as string[];
     const appends = args.flatMap((arg, index) => arg === '--append-system-prompt' ? [args[index + 1]] : []);
-    expect(appends[0]).toContain('App layer: be proactive.');
-    expect(appends[0]).toContain('Keep my custom instructions.');
-    expect(appends[0]!.indexOf('App layer: be proactive.')).toBeLessThan(appends[0]!.indexOf('Keep my custom instructions.'));
+    const text = await fs.readFile(appends[0]!, 'utf8');
+    expect(text).toContain('App layer: be proactive.');
+    expect(text).toContain('Keep my custom instructions.');
+    expect(text.indexOf('App layer: be proactive.')).toBeLessThan(text.indexOf('Keep my custom instructions.'));
     await adapter.dispose();
   });
   it.runIf(process.platform === 'win32')('passes command-unsafe append text through a prompt file without changing it', async () => {
@@ -190,9 +201,10 @@ describe('Pi adapter startup capability boundary', () => {
     expect(args.every((arg) => !/[%\r\n]/.test(arg))).toBe(true);
     const appends = args.flatMap((arg, index) => arg === '--append-system-prompt' ? [args[index + 1]] : []);
     expect(appends).toHaveLength(2);
-    expect(appends[0]).toBe(path.join(root, 'pi', 'append-system-prompt.txt'));
+    expect(path.dirname(path.dirname(appends[0]!))).toBe(path.join(root, 'pi'));
+    expect(path.basename(appends[0]!)).toBe('append-system-prompt.txt');
     expect(await fs.readFile(appends[0], 'utf8')).toBe(prompt);
-    expect(appends[1]).toContain('timeout_ms explicitly means milliseconds');
+    expect(await fs.readFile(appends[1]!, 'utf8')).toContain('timeout_ms explicitly means milliseconds');
     await adapter.dispose();
   });
   it('runs Pi as a plain child, stops it with a graceful stdin-EOF shutdown, and starts a fresh runtime after Stop', async () => {

@@ -7,7 +7,6 @@ import { spawnableCodex, type RuntimeResolver } from '../runtime';
 import { CODEX_STATIC_MODELS, CURSOR_STATIC_MODELS, STATIC_MODELS_BY_PROVIDER } from '../models/static-models';
 import { claudeNativeModels, mergeClaudeCatalog, withSavedClaudeModels } from '../models/claude-catalog';
 import { mergeCodexCatalog } from '../models/codex-catalog';
-import { mergePiCatalog } from '../models/pi-catalog';
 import { AcpAdapter } from './acp';
 import { listAntigravityModels } from './antigravity';
 import { ClaudeAdapter, listClaudeModels, resolveClaudeProviderEnv } from './claude';
@@ -15,8 +14,8 @@ import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
 import { CursorAdapter, listCursorModels } from './cursor';
 import { CodexExecAdapter } from './codex-exec';
 import { NativeAdapter } from './native';
-import { PiAdapter, listPiModels } from './pi';
-import { PROVIDER_ENV_KEYS } from './provider-env';
+import { PiAdapter } from './pi';
+import { discoverPiModels } from './pi-runtime';
 import type { HarnessAdapter, HarnessContext } from './types';
 
 export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapter {
@@ -94,16 +93,8 @@ async function listHarnessModelsRaw(opts: {
         }
       }
       case 'pi': {
-        const bin = runtime.resolve('pi');
-        if (!bin) return { models: [], error: 'pi is not installed.' };
-        const env: NodeJS.ProcessEnv = {};
-        for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
-          if (!process.env[envKey]) {
-            const k = await opts.getApiKey(pid);
-            if (k) env[envKey] = k;
-          }
-        }
-        return { models: mergePiCatalog(await listPiModels(bin.path, env), settings) };
+        const models = await discoverPiModels(settings, runtime, opts.getApiKey);
+        return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
       }
       case 'acp':
         return { models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' };

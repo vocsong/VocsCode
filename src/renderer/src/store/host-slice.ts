@@ -205,7 +205,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       set((s) => {
         // Discovery and its last-good fallback belong to this configuration. Do not resurrect a
         // removed endpoint or an old runtime's catalog after a settings change or in-flight probe.
-        const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude];
+        const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude, value.pi];
         const stale = !!s.settings && JSON.stringify(catalogInputs(s.settings)) !== JSON.stringify(catalogInputs(settings));
         return stale ? { settings, modelCatalog: {} } : { settings };
       });
@@ -272,12 +272,14 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       const pending: ModelCatalogEntry = { models: previous?.models ?? [], loading: true };
       put(pending);
       let result: ModelCatalogEntry;
+      // SDK mode uses Pi's live profile; a failed probe must not resurrect rows for removed credentials.
+      const cacheFallback = harness !== 'pi' || get().settings?.pi?.runtime === 'cli';
       try {
         const r = await invoke('harness:models', { harness, ...context });
         if (!Array.isArray(r?.models)) throw new Error('Harness model discovery returned an invalid catalog.');
-        result = { models: r.error && previous?.models.length ? previous.models : r.models, error: r.error, loading: false };
+        result = { models: cacheFallback && r.error && previous?.models.length ? previous.models : r.models, error: r.error, loading: false };
       } catch (e) {
-        result = { models: previous?.models ?? [], error: e instanceof Error ? e.message : String(e), loading: false };
+        result = { models: cacheFallback ? previous?.models ?? [] : [], error: e instanceof Error ? e.message : String(e), loading: false };
       }
       // Settings invalidation or a newer refresh owns the catalog now; never resurrect an old request.
       if (get().modelCatalog[harness] === pending) put(result);

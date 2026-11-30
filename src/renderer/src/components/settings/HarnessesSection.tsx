@@ -90,8 +90,14 @@ export function HarnessesSection({ settings, update }: { settings: AppSettings; 
       </SettingsGroup>
       <SettingsGroup title="Pi runtime" icon="puzzle">
         {bin('pi', 'pi path override')}
-        <Field label="Extra pi arguments" hint="Space separated, appended to every pi session launch (e.g. --no-skills). Vox Bot's own pi run is hermetic and ignores these.">
-          <input value={settings.pi.extraArgs.join(' ')} onChange={(e) => update({ pi: { extraArgs: e.target.value.split(/\s+/).filter(Boolean) } })} />
+        <Field label="Pi runtime" hint="SDK mode uses the supported SDK from the selected Pi installation. CLI mode supports wrappers and extra arguments. Changes apply to the next main-chat launch; both modes use the same Pi profile and chat history. Vox Bot is unaffected.">
+          <select value={settings.pi.runtime} onChange={(e) => update({ pi: { ...settings.pi, runtime: e.target.value === 'cli' ? 'cli' : 'sdk' } })}>
+            <option value="sdk">SDK (default)</option>
+            <option value="cli">CLI compatibility</option>
+          </select>
+        </Field>
+        <Field label="Extra pi arguments" hint="CLI mode only. Clear these before using SDK mode. Space separated (e.g. --no-skills). Do not put secrets here.">
+          <input value={settings.pi.extraArgs.join(' ')} onChange={(e) => update({ pi: { ...settings.pi, extraArgs: e.target.value.split(/\s+/).filter(Boolean) } })} />
         </Field>
       </SettingsGroup>
       <SettingsGroup title="Other runtime paths" icon="folder" description="Leave blank to use automatic detection.">

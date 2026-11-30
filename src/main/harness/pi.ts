@@ -12,6 +12,7 @@ import { reportHarnessCommands } from './commands';
 import { OPTIONS_ALLOW_DENY } from './permissions';
 import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode } from './pi-launch';
 import { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo, piThinkingLevel, type PiModel } from './pi-models';
+import { piSdkStartupError } from '../pi/sdk-runtime';
 import { PI_SUBAGENT_MARKER, PiSubagentTracker, SUBAGENT_TOOLS } from './pi-subagents';
 import { PiUsageAndFastMode } from './pi-usage';
 import { shutdownChild, spawnTool } from './spawn';
@@ -55,6 +56,8 @@ export class PiAdapter implements HarnessAdapter {
   private extensionNonce = '';
   private extensionCapabilities = new Set<string>();
   private extensionFailure: string | null = null;
+  private runtimeMode: 'sdk' | 'cli' = 'cli';
+  private removePromptFiles?: () => Promise<void>;
   private effortFile: string | null = null;
   private settling = false;
   private turnFinishing: Promise<void> | null = null;
@@ -115,29 +118,45 @@ export class PiAdapter implements HarnessAdapter {
     this.modeFile = launch.modeFile;
     this.effortFile = launch.effortFile;
 
-    // Which binary answered is the first question when pi misbehaves; the args carry no secrets (env does).
-    this.ctx.log('info', `spawning pi: ${launch.bin.path} (${launch.bin.source} runtime) in ${meta.cwd}`);
-    if (this.stopping) throw new Error('Pi startup was canceled before launch.');
-    const child = spawnTool(launch.bin.path, launch.args, { cwd: meta.cwd, env: launch.env });
+    if (this.stopping) {
+      await launch.removePromptFiles();
+      throw new Error('Pi startup was canceled before launch.');
+    }
+    this.runtimeMode = launch.mode;
+    this.removePromptFiles = launch.removePromptFiles;
+    this.ctx.log('info', `spawning Pi (${launch.mode.toUpperCase()} mode) in ${meta.cwd}`);
+    let child: ChildProcess;
+    try {
+      child = spawnTool(launch.command, launch.args, { cwd: meta.cwd, env: launch.env });
+    } catch (error) {
+      await this.dispose();
+      if (launch.mode === 'sdk') throw piSdkStartupError('');
+      throw error;
+    }
     this.child = child;
     let ready = false;
     let startupErrno: string | undefined;
     const splitter = new LineSplitter((line) => { if (this.child === child) this.handleLine(line); });
     child.stdout?.on('data', (d: Buffer) => splitter.push(d));
-    const err = new LineSplitter((line) => this.ctx.log('debug', `[pi] ${line}`));
-    child.stderr?.on('data', (d: Buffer) => err.push(d));
+    let sdkStderrTail = Buffer.alloc(0);
+    const cliStderr = new LineSplitter((line) => this.ctx.log('debug', `[pi] ${line}`));
+    child.stderr?.on('data', (d: Buffer) => {
+      if (launch.mode === 'cli') cliStderr.push(d);
+      else if (!ready) sdkStderrTail = Buffer.concat([sdkStderrTail, d.subarray(-2048)]).subarray(-2048);
+    });
     child.on('close', (code) => {
       if (this.child !== child) return;
       this.exited = true;
       this.extensionCapabilities.clear();
       this._busy = false;
       const detail = `pi exited (${code})`;
-      this.rejectPending(new Error(detail));
+      this.rejectPending(!ready && launch.mode === 'sdk' ? piSdkStartupError(sdkStderrTail.toString('utf8')) : new Error(detail));
       if (ready && !this.transportError) this.ctx.emit({ type: 'status', status: 'stopped', detail });
     });
     const onTransportError = (e: NodeJS.ErrnoException) => {
       if (this.child !== child || this.exited || this.transportError) return;
-      const message = `${ready ? 'pi process failed' : 'pi failed to start'}: ${errorMessage(e)}`;
+      const message = !ready && launch.mode === 'sdk' ? piSdkStartupError('').message
+        : `${ready ? 'pi process failed' : 'pi failed to start'}: ${errorMessage(e)}`;
       this.transportError = new Error(message);
       this.extensionCapabilities.clear();
       this._busy = false;
@@ -177,6 +196,7 @@ export class PiAdapter implements HarnessAdapter {
       throw error;
     }
     ready = true;
+    sdkStderrTail = Buffer.alloc(0);
     this.ctx.emit({ type: 'status', status: 'idle' });
     void this.listModels().then((models) => models.length && this.ctx.emit({ type: 'models', models }));
   }
@@ -186,7 +206,10 @@ export class PiAdapter implements HarnessAdapter {
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {
-      throw new Error(`Incompatible Pi runtime: Vocs Code requires working approvals and tool compatibility extensions (Pi 0.85.1 APIs). ${this.extensionFailure ?? `Missing readiness: ${missing.join(', ')}.`} Update Pi or disable conflicting extensions; no prompt was sent.`);
+      const detail = this.extensionFailure
+        ? (this.runtimeMode === 'cli' ? this.extensionFailure : 'A required extension failed.')
+        : `Missing readiness: ${missing.join(', ')}.`;
+      throw new Error(`Incompatible Pi runtime: Vocs Code requires working approvals and tool compatibility extensions. ${detail} Check the Pi profile and installation in Settings → Harnesses; no prompt was sent.`);
     }
   }
 
@@ -221,7 +244,7 @@ export class PiAdapter implements HarnessAdapter {
     try {
       ev = JSON.parse(line) as Record<string, unknown>;
     } catch {
-      this.ctx.log('debug', `[pi stdout] ${line}`);
+      if (this.runtimeMode === 'cli') this.ctx.log('debug', `[pi stdout] ${line}`);
       return;
     }
     const type = ev.type as string;
@@ -854,7 +877,8 @@ export class PiAdapter implements HarnessAdapter {
     if (!this.child) return [];
     try {
       const res = await withTimeout(this.request<{ models: PiModel[] }>('get_available_models'), 20_000, 'get_available_models');
-      this.models = mergePiCatalog(res.models.map(piModelToInfo), this.ctx.settings());
+      const models = res.models.map(piModelToInfo);
+      this.models = this.runtimeMode === 'sdk' ? models : mergePiCatalog(models, this.ctx.settings());
       return this.models;
     } catch (e) {
       this.ctx.log('warn', `get_available_models failed: ${errorMessage(e)}`);
@@ -879,7 +903,12 @@ export class PiAdapter implements HarnessAdapter {
     if (this.disposal) return this.disposal;
     const operation = Promise.resolve().then(async () => {
       // The graceful stdin-EOF shutdown.
-      if (child) await shutdownChild(child, 1500);
+      try {
+        if (child) await shutdownChild(child, 1500);
+      } finally {
+        await this.removePromptFiles?.();
+        this.removePromptFiles = undefined;
+      }
       this.child = null;
       this.exited = true;
       this._busy = false;

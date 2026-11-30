@@ -187,7 +187,7 @@ async function host(options: { enabled?: boolean; model?: Ctx['model']; noExtens
   });
   spawn.shutdownChild.mockImplementation(async (child) => { child.emit('close', 0); });
   const ctx = {
-    session: () => meta, settings: () => ({ pi: {}, providers: [] }),
+    session: () => meta, settings: () => ({ pi: { runtime: 'cli', extraArgs: [] }, providers: [] }),
     runtime: { resolve: () => ({ path: '/fake/pi' }), resource: (...parts: string[]) => path.join(root, 'resources', ...parts) },
     sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey: async () => undefined, mcpServers: async () => [],
     emit: (event: SessionEvent) => events.push(event), log: () => {}, updateRef: () => {}, updateMeta: (patch: unknown) => Object.assign(meta, patch),

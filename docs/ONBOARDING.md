@@ -42,7 +42,13 @@ visits to Import within the guide; dismissing the guide does not persist those d
   sending a prompt.
 - **Pi:** The guide launches Pi without sessions, extensions, skills, prompt templates or themes.
   Run `/login` there, finish the provider flow, then return and recheck. A Pi installation currently
-  requires Node.js 22.19+ and npm. Its provider/model availability depends on that installation.
+  requires Node.js 22.19+ and npm. Main chat uses the installed Pi SDK by default. Under
+  **Settings → Harnesses → Pi runtime**, choose **CLI compatibility** for wrappers or extra CLI
+  arguments. The change applies on the next chat launch, not to running chats or Vox Bot. Both
+  modes use the Pi profile (`~/.pi/agent` or `PI_CODING_AGENT_DIR`) and can open the same Pi chat
+  history. Vocs Code installs the supported Pi release in SDK mode. If you pinned a different
+  executable, clear or change the path override to use that release. The app never switches
+  to CLI mode on its own.
 - **Google Antigravity.** Install Antigravity CLI (`agy`) 1.5.12 or newer. Open **Sign in with
   Google** to run `agy acp --login` in the vendor's terminal flow, then select **Recheck setup**.
   A saved CLI login is detected automatically. Select **Open Antigravity usage**, then type `/usage`

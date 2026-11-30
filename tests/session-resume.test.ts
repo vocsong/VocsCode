@@ -232,7 +232,7 @@ function makeAdapterCtx(opts: { harness: HarnessId; ref?: HarnessRef; permission
   const ctx = {
     sessionId: meta.id,
     session: () => meta,
-    settings: () => defaultSettings(),
+    settings: () => ({ ...defaultSettings(), pi: { runtime: 'cli', extraArgs: [] } }),
     runtime: opts.runtime ?? (opts.harness === 'claude'
       ? { resolve: () => ({ path: process.execPath, source: 'system' }) }
       : { resolve: () => null, resource: () => '/tmp/resource' }) as never,
@@ -293,7 +293,7 @@ function persistedMeta(harness: HarnessId, ref: HarnessRef): SessionMeta {
 function makeManagerDeps(store: SessionStore): SessionManagerDeps {
   return {
     store,
-    settings: { get: () => defaultSettings() } as never,
+    settings: { get: () => ({ ...defaultSettings(), pi: { runtime: 'cli', extraArgs: [] } }) } as never,
     runtime: {} as never,
     analytics: { touchSession: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordTurn: vi.fn(), recordUserMessage: vi.fn() } as never,
     getSecret: async () => undefined,

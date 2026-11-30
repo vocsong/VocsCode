@@ -150,6 +150,9 @@ remaining opt-in suites only when required:
 # Vox Bot uses a real installed Pi runtime and an offline scripted model. Reuse the desktop build.
 VOCS_CODE_PI_INTEGRATION=1 node scripts/e2e-guard.mjs tests/e2e.vesta.test.ts
 VOCS_CODE_E2E_UI=1 VOCS_CODE_PI_INTEGRATION=1 npx vitest run tests/pi-subagents.integration.test.ts tests/e2e.pi-tools.test.ts
+# Pi main chat: selected Pi 0.87.0 npm installation, temporary profile and authenticated loopback.
+VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts
+# Repeat with HARNESS_E2E_EXE pointing to the packaged app to check bundled Pi resources.
 # Windows auto-update: disposable unpacked app and a loopback feed (startup, manual check, handoff on quit).
 npm run dist:dir -- --publish never && HARNESS_E2E_EXE="dist/win-unpacked/Vocs Code.exe" node scripts/e2e-guard.mjs tests/e2e.update.test.ts
 ```

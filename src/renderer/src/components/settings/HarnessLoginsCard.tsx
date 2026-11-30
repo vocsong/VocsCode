@@ -20,7 +20,9 @@ export function HarnessLoginsCard() {
   const toast = useStore((s) => s.toast);
   const [refreshing, setRefreshing] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [updates, setUpdates] = useState<Partial<Record<HarnessId, HarnessUpdate>> | null>(null);
+  const piRuntime = useStore((s) => s.settings?.pi?.runtime ?? 'sdk');
+  const [checked, setChecked] = useState<{ piRuntime: typeof piRuntime; updates: Partial<Record<HarnessId, HarnessUpdate>> }>();
+  const updates = checked?.piRuntime === piRuntime ? checked?.updates : undefined;
   const [updating, setUpdating] = useState<NpmLoginHarness | null>(null);
   const refreshModels = useStore((s) => s.refreshModelCatalog);
   const modelRefreshPending = useRef(new Set<NpmLoginHarness>());
@@ -30,7 +32,7 @@ export function HarnessLoginsCard() {
   const checkUpdates = async () => {
     setChecking(true);
     try {
-      setUpdates((await invoke('harness:checkUpdates', { ids: [...NPM_LOGIN_HARNESSES] })) ?? {});
+      setChecked({ piRuntime, updates: (await invoke('harness:checkUpdates', { ids: [...NPM_LOGIN_HARNESSES] })) ?? {} });
     } catch (e) {
       toast(`Could not check for harness updates: ${(e as Error).message}`, 'error');
     } finally {
@@ -149,6 +151,8 @@ function updateSummary(updates: Partial<Record<HarnessId, HarnessUpdate>>): { te
   const rows = Object.entries(updates) as [HarnessId, HarnessUpdate][];
   const failed = rows.filter(([, u]) => u.error);
   if (failed.length) return { text: `Could not reach npm for ${failed.map(([id]) => nameOf(id)).join(', ')}: ${failed[0][1].error}`, error: true };
+  const incompatible = rows.find(([id, u]) => id === 'pi' && !u.newer && u.reason);
+  if (incompatible) return { text: incompatible[1].reason ?? '' };
   const held = rows.filter(([, u]) => u.newer && !u.updatable);
   if (held.length) return { text: held.map(([id, u]) => `${nameOf(id)} ${u.latest} is newer, but ${u.reason}.`).join(' ') };
   return rows.length ? { text: 'The harness CLIs are up to date.' } : null;

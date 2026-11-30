@@ -118,6 +118,8 @@ export interface AppSettings {
     runtime: 'auto' | 'system' | 'bundled';
   };
   pi: {
+    /** Applies to the next main-chat launch, not Vox Bot. */
+    runtime: 'sdk' | 'cli';
     extraArgs: string[];
   };
   acpAgents: AcpAgentPreset[];
