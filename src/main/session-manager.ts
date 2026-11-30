@@ -83,6 +83,8 @@ interface SharedSkillAdmission {
 /** Title calls per session per run: one on the first message, one more if that one came back empty. */
 const MAX_TITLE_ATTEMPTS = 2;
 
+type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillReceipt; content: string }>;
+
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
   /** Reserved synchronously, including preparation and the terminal persistence barrier. */
@@ -350,6 +352,20 @@ export class SessionManager {
     return this.createWithId(req, shortId('s_'));
   }
 
+  /** Desktop-owner entry point; reject invalid or stale selections before worktree/session effects. */
+  async createWithSharedSkill(req: CreateSessionRequest, resolve: SharedSkillResolver, expected?: string): Promise<SessionMeta> {
+    const text = req.initialPrompt ?? '';
+    const command = parseSharedSkillCommand(text);
+    if (!command) throw new Error('Use /skill <name> [task].');
+    if (!sharedSkillSupported(req.config.harness)) throw new Error('This harness does not support Shared skills.');
+    if (req.goal?.trim() || req.initialImages?.length || req.initialFiles?.length) {
+      throw new Error('A Shared skill first prompt cannot include attachments or a Goal.');
+    }
+    const { receipt } = await resolve(command.name);
+    if (expected && expected !== receipt.revision) throw new Error('The selected Shared skill revision changed. Select it again before sending.');
+    return this.createWithId(req, shortId('s_'), undefined, undefined, { text, resolve, revision: receipt.revision });
+  }
+
   /** Host-only identity, allocated before worktree effects. The journal owns crash reconciliation;
    * an absent session after a crash is not permission to replay an uncertain creation. A worktree is
    * created only with every write confined to `confineTo`, the enrolled project. */
@@ -377,7 +393,10 @@ export class SessionManager {
     return promise;
   }
 
-  private async createWithId(req: CreateSessionRequest, id: string, controlCreation?: SessionMeta['controlCreation'], confineTo?: string): Promise<SessionMeta> {
+  private async createWithId(
+    req: CreateSessionRequest, id: string, controlCreation?: SessionMeta['controlCreation'], confineTo?: string,
+    shared?: { text: string; resolve: SharedSkillResolver; revision: string }
+  ): Promise<SessionMeta> {
     if (req.config.fastMode !== undefined && typeof req.config.fastMode !== 'boolean') throw new Error('Fast mode must be a boolean');
     const settings = this.settings();
     let cfg = { ...req.config, fastMode: req.config.fastMode === true };
@@ -485,6 +504,14 @@ export class SessionManager {
     // The folder keeps its sidebar entry even after its last session is archived or deleted.
     const folders = s.folders.includes(cfg.projectRoot) ? s.folders : [...s.folders, cfg.projectRoot];
     await this.deps.settings.update({ recentProjects: recent, folders });
+    if (shared) {
+      // Like a regular first prompt, Start returns the created session while its first turn starts.
+      // Reserve through the same admission path before exposing the session to the renderer.
+      void this.sendSharedSkill(id, shared.text, shared.resolve, shared.revision)
+        .catch((e) => this.emit(id, { type: 'error', message: errorMessage(e) }));
+      this.pushSessions();
+      return meta;
+    }
     this.pushSessions();
     const promptText = req.initialPrompt?.trim() ?? '';
     const initialImages = req.initialImages?.length ? req.initialImages : undefined;
@@ -1039,7 +1066,7 @@ export class SessionManager {
 
   /** Explicit desktop-owner invocation. Reserve the turn before any filesystem wait. */
   async sendSharedSkill(
-    id: string, text: string, resolve: (name: string) => Promise<{ receipt: SharedSkillReceipt; content: string }>, expected?: string
+    id: string, text: string, resolve: SharedSkillResolver, expected?: string
   ): Promise<void> {
     const command = parseSharedSkillCommand(text);
     if (!command) throw new Error('Use /skill <name> [task].');

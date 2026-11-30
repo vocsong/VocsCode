@@ -247,6 +247,7 @@ export interface IpcContract {
   'sharedSkills:review': [{ name: string; revision: string; enabled: boolean }, SharedSkillInfo];
   /** `sent` acknowledges dispatch, not a completed or successful turn. */
   'sharedSkills:invoke': [{ id: string; text: string; revision?: string }, { sent: true }];
+  'sharedSkills:startSession': [Pick<CreateSessionRequest, 'config' | 'title' | 'worktreeName' | 'worktreeBase'> & { initialPrompt: string; revision?: string }, SessionMeta];
 
   /** Base-pi global config for Settings → Pi: agent dir resources, prompt files, curated settings.json keys. */
   'pi:setup': [void, PiSetup];
@@ -470,6 +471,7 @@ export interface IpcContract {
 
   'fs:list': [{ sessionId: string; relPath?: string }, FsEntry[]];
   'fs:search': [{ sessionId: string; query: string; limit?: number }, string[]];
+  'fs:searchProject': [{ projectRoot: string; query: string; limit?: number }, string[]];
   /** Exact file first, then a bounded component-suffix search within the session's workspace. */
   'fs:resolve': [{ sessionId: string; path: string }, WorkspaceFileResolution];
   /** `binary` comes with empty content. `readOnly` excludes placeholders and protected files from editing. */
