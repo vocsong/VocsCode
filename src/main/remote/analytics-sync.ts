@@ -25,6 +25,8 @@ export interface AnalyticsSyncDeps {
   request: (path: string, init?: RequestInit) => Promise<Response | null>;
   /** Whether sharing is on (the setting, default true). */
   sharing: () => boolean;
+  /** Local PR analytics refresh, independent of whether a relay upload can run. */
+  onHeartbeat?: () => void;
   log: (level: 'debug' | 'info' | 'warn', message: string) => void;
   /** Test hooks. */
   timers?: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout; setInterval: typeof setInterval; clearInterval: typeof clearInterval };
@@ -53,7 +55,10 @@ export class AnalyticsSync {
 
   /** Starts the heartbeat and schedules a first sync (or, with sharing off, a clear). */
   start(): void {
-    if (!this.heartbeat) this.heartbeat = this.timers.setInterval(() => void this.sync(), ANALYTICS_HEARTBEAT_MS);
+    if (!this.heartbeat) this.heartbeat = this.timers.setInterval(() => {
+      this.deps.onHeartbeat?.();
+      void this.sync();
+    }, ANALYTICS_HEARTBEAT_MS);
     // With sharing off at start, a copy left by an earlier run (or a clear that never landed) goes.
     if (!this.deps.sharing()) this.clearOwed = true;
     this.schedule(ANALYTICS_FIRST_SYNC_MS);

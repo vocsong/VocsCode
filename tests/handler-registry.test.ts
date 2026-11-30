@@ -123,6 +123,30 @@ function stubDeps(overrides: Partial<Deps> = {}): { registry: HandlerRegistry; d
   return { registry: createHandlerRegistry(deps), deps, calls, pushes, logs };
 }
 
+it('dispatches a local-only staleness-gated PR refresh without accepting caller-supplied repos or paths', async () => {
+  const status = { state: 'ok' as const, failedRepos: 0, lastRefreshedAt: 1, backfillInProgress: false };
+  const refresh = vi.fn(async () => status);
+  const { registry } = stubDeps({ pullRequests: { refresh } });
+  const channel = 'analytics:refreshPullRequests';
+  expect(isRemoteChannel('analytics:summary')).toBe(true);
+  expect(isRemoteChannel(channel)).toBe(false);
+  await expect(registry.invoke(channel, undefined, 'user')).rejects.toThrow(/desktop owner/);
+  await expect(registry.invoke(channel, undefined, 'agent')).rejects.toThrow(/desktop owner/);
+  await expect(registry.invoke(channel, { folder: '/unexpected' }, 'desktop')).rejects.toThrow('does not take arguments');
+  expect(refresh).not.toHaveBeenCalled();
+  await expect(registry.invoke(channel, undefined, 'desktop')).resolves.toEqual(status);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith({ ifStale: true });
+});
+
+it('defaults non-finite analytics summary days and clamps finite extremes before dispatch to the store', async () => {
+  const { registry, deps } = stubDeps();
+  const summary = vi.spyOn(deps.analytics, 'summary');
+  for (const days of [NaN, Infinity, -Infinity, Number.MAX_VALUE, -Number.MAX_VALUE, 0, 7]) {
+    await registry.invoke('analytics:summary', { days });
+  }
+  expect(summary.mock.calls).toEqual([[30], [30], [30], [3650], [0], [0], [7]]);
+});
+
 async function fileResolveRig() {
   const dir = tmpDir('resolve');
   const cwd = path.join(dir, 'current');

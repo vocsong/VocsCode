@@ -5,6 +5,7 @@ import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
+import type { PullRequestRefreshStatus } from './analytics/pull-requests';
 import type { HarnessSetupStatus, LoginHarnessId } from './harness-setup';
 import type { InlineSubscriptionProvider, ObservedSubscriptionWindow, OpenSubscriptionUsageResult, SubscriptionLimits, SubscriptionProvider } from './subscription-usage';
 import type {
@@ -378,6 +379,7 @@ export interface IpcContract {
   'agent:reset': [void, void];
 
   'analytics:summary': [{ days?: number } | void, AnalyticsSummary];
+  'analytics:refreshPullRequests': [void, PullRequestRefreshStatus];
   /** Representative executions for a drill-down: by id, by failure signature or by session; redacted at ingest. */
   'analytics:executions': [{ ids?: string[]; signature?: string; sessionId?: string; days?: number; limit?: number }, ExecutionRecord[]];
 
