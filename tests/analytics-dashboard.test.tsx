@@ -323,6 +323,19 @@ describe('analytics dashboard', () => {
     expect(invokeMock.mock.calls.filter(([name]) => name === channel)).toHaveLength(1);
   });
 
+  it('shows a rejected Pull requests refresh without hiding the cached report', async () => {
+    reset();
+    const ui = within(render(<AnalyticsDashboard />).container);
+    expect(await ui.findByText('$6.50')).toBeTruthy();
+    const reason = 'PR analytics refresh requires the local desktop owner.';
+    invokeMock.mockRejectedValueOnce(new Error(reason));
+    fireEvent.click(ui.getByRole('tab', { name: 'Pull requests' }));
+    expect(await ui.findByRole('alert')).toHaveProperty('textContent', `Couldn't refresh pull requests: ${reason}`);
+    expect(ui.getByText('No pull requests to show.')).toBeTruthy();
+    fireEvent.click(ui.getByRole('tab', { name: 'Overview' }));
+    expect(ui.queryByRole('alert')).toBeNull();
+  });
+
   it('loads the selected range, shows its totals and re-requests when the range changes', async () => {
     reset();
     const { container } = render(<AnalyticsDashboard />);

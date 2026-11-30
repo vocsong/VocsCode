@@ -20,6 +20,7 @@ export function AnalyticsDashboard() {
   const setAnalyticsView = useStore((s) => s.setAnalyticsView);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pullRequestRefreshError, setPullRequestRefreshError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
 
@@ -58,9 +59,14 @@ export function AnalyticsDashboard() {
   }, [load]);
 
   useEffect(() => {
+    setPullRequestRefreshError(null);
     if (tab !== 'pullRequests' || isWeb || !canInvoke('analytics:refreshPullRequests')) return;
+    let active = true;
     // Refresh publishes status and data changes through sessionsChanged. Keep the same throttle.
-    void invoke('analytics:refreshPullRequests', undefined).catch(() => { /* A refusal can leave the cached report on screen. */ });
+    void invoke('analytics:refreshPullRequests', undefined).catch((e: unknown) => {
+      if (active) setPullRequestRefreshError(e instanceof Error ? e.message : String(e));
+    });
+    return () => { active = false; };
   }, [tab]);
 
   const scope = useMemo(() => (summary ? buildScope(summary, range) : null), [summary, range]);
@@ -87,6 +93,9 @@ export function AnalyticsDashboard() {
       <AnalyticsTabs tab={tab} onTab={(next) => setAnalyticsView({ tab: next })} />
       <div className={`analytics-body ${loading && summary ? 'refetching' : ''}`} role="tabpanel">
         {error && <div className="callout warn">{error}</div>}
+        {tab === 'pullRequests' && pullRequestRefreshError !== null && (
+          <div className="callout warn" role="alert">Couldn't refresh pull requests: {pullRequestRefreshError}</div>
+        )}
         {!summary && !error && (
           <div className="boot">
             <Spinner size={20} /> Loading usage data…
