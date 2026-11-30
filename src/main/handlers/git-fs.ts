@@ -77,7 +77,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:commit', async ({ sessionId, message }) => {
     const r = await gitCommit(cwdOf(sessionId), message);
     if (r.ok) {
-      deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
+      void deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
         kind: 'commit',
         sessionId,
         summary: message.trim().split('\n')[0].slice(0, 200),
@@ -145,7 +145,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       sessions.refreshGitState(sessionId);
       const session = sessions.get(sessionId);
       if (session) scheduleGitnexus(session, 'merge');
-      deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
+      void deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
         kind: 'merge',
         sessionId,
         summary: `Merged${head ? ` ${head}` : ''}${base ? ` into ${base}` : ''}`,

@@ -1,8 +1,7 @@
 /** Regression test: a transcript read must wait for in-flight appends, or the first prompt is dropped. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { SessionStore } from '../src/main/store';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';

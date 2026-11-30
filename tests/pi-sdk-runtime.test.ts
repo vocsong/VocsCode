@@ -73,7 +73,18 @@ test('refuses a selected wrapper even if an unrelated SDK is installed locally',
   const { dir, runtime } = fixture();
   const wrapper = path.join(dir, 'pi-wrapper');
   writeFileSync(wrapper, '#!/bin/sh\nexec pi "$@"\n');
-  expect(() => resolvePiSdkLaunch(runtime(wrapper), { mode: 'catalog' })).toThrow(/selected Pi executable.*switch Pi to CLI mode/);
+  expect(() => resolvePiSdkLaunch(runtime(wrapper), { mode: 'catalog' })).toThrow(/selected Pi executable.*Set Pi SDK path/);
+});
+
+test('an explicit SDK package or executable works beside a CLI wrapper, but a bad override never falls back', () => {
+  const { dir, pi, worker, runtime } = fixture();
+  const cli = path.join(pi, 'dist', 'bundle', 'cli.js');
+  const wrapper = path.join(dir, 'pi-wrapper');
+  writeFileSync(wrapper, '#!/bin/sh\nexec pi "$@"\n');
+  for (const sdkPath of [pi, cli]) {
+    expect(resolvePiSdkLaunch(runtime(wrapper), { mode: 'catalog' }, sdkPath).args).toEqual([worker, pi, '{"mode":"catalog"}']);
+  }
+  expect(() => resolvePiSdkLaunch(runtime(cli), { mode: 'catalog' }, wrapper)).toThrow(/Set Pi SDK path/);
 });
 
 test('refuses legacy inline prompt text before constructing argv', () => {

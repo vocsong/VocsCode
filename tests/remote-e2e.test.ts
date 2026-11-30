@@ -125,7 +125,7 @@ describe('remote host end-to-end (fake relay, real core)', () => {
 
     // The desktop (enrolling socket) sees the request; the human approves.
     for (let i = 0; i < 40 && !host.state().pendingRequest; i++) await sleep(100);
-    host.respondPairing('approve');
+    await host.respondPairing('approve');
 
     // The web client polls until approved, learning its token and the host identity.
     let approved: Extract<Awaited<ReturnType<typeof pollPairing>>, { status: 'approved' }> | null = null;
@@ -178,15 +178,17 @@ describe('remote host end-to-end (fake relay, real core)', () => {
     };
 
     // Allowed channel: an e2e invoke reaches the real registry.
-    send({ type: 'invoke', id: 1, channel: 'sessions:list', request: null });
-    const result1 = await openFrame<{ type: string; id: number; ok: boolean; value: unknown }>(session.key, ((await waitFrame(ws, (m) => m.t === 'd')) as { payload: never }).payload);
+    const reply1 = waitFrame(ws, (m) => m.t === 'd');
+    await send({ type: 'invoke', id: 1, channel: 'sessions:list', request: null });
+    const result1 = await openFrame<{ type: string; id: number; ok: boolean; value: unknown }>(session.key, ((await reply1) as { payload: never }).payload);
     expect(result1.ok).toBe(true);
     expect(result1.value).toEqual([{ id: 's1', title: 'T' }]);
     expect(calls).toEqual(['sessions:list']);
 
     // Disallowed channel: refused before the registry is ever consulted.
-    send({ type: 'invoke', id: 2, channel: 'secrets:has', request: { providerId: 'anthropic' } });
-    const result2 = await openFrame<{ ok: boolean; error?: string }>(session.key, ((await waitFrame(ws, (m) => m.t === 'd')) as { payload: never }).payload);
+    const reply2 = waitFrame(ws, (m) => m.t === 'd');
+    await send({ type: 'invoke', id: 2, channel: 'secrets:has', request: { providerId: 'anthropic' } });
+    const result2 = await openFrame<{ ok: boolean; error?: string }>(session.key, ((await reply2) as { payload: never }).payload);
     expect(result2.ok).toBe(false);
     expect(calls).toEqual(['sessions:list']); // no leak call reached the registry
 

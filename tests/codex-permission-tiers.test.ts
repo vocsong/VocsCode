@@ -117,6 +117,13 @@ describe('codex turn/start policy per tier', () => {
 });
 
 describe('codex command approvals through the tier gate', () => {
+  it.each(['plan', 'ask', 'accept-edits', 'auto', 'full-auto'] as const)('declines unsupported MCP elicitation in %s without prompting', async (mode) => {
+    const h = harness(mode);
+    await expect(h.call('mcpServer/elicitation/request', {
+      serverName: 'notes', _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'write' }
+    })).resolves.toEqual({ action: 'decline', content: null, _meta: null });
+    expect(h.requestApproval).not.toHaveBeenCalled();
+  });
   it('accepts an ordinary command in Auto without prompting', async () => {
     const h = harness('auto');
     await expect(h.command('npm run lint')).resolves.toEqual({ decision: 'accept' });

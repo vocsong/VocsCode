@@ -1,4 +1,4 @@
-/** Session lifecycle, chat import, mission mode, subagents/agents, housekeep, approvals, and Vesta handlers. */
+/** Session lifecycle, chat import, subagents/agents, housekeep, approvals, and Vesta handlers. */
 import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -16,20 +16,11 @@ import { scanHousekeepInventory } from '../housekeep-inventory';
 import { providerSecrets } from '../secret-ids';
 import { errorMessage } from '../util/async';
 import {
-  isMissionCreate,
   normalizeAgentImages,
   sessionIdSchema,
   SLOW_HANDLER_MS,
   type HandlerContext
 } from './context';
-
-/** The first message of a mission, as the composer sends it. */
-const missionInputSchema = z.strictObject({
-  text: z.string().max(200_000),
-  images: z.array(z.unknown()).max(20).optional(),
-  files: z.array(z.strictObject({ name: z.string().min(1).max(500), mimeType: z.string().max(200), data: z.string() })).max(20).optional(),
-  mode: z.enum(['now', 'steer', 'queue']).optional()
-});
 
 export function registerSessionHandlers(ctx: HandlerContext): void {
   const { deps, handle, invokeChannel, sessionFor, scheduleGitnexus, isHousekeepWriting, onShutdown } = ctx;
@@ -101,32 +92,11 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     }
   });
 
-  const mission = () => {
-    if (!deps.mission) throw new Error('Mission mode is not available here.');
-    return deps.mission;
-  };
   handle('sessions:create', async (req) => {
-    if (isMissionCreate('sessions:create', req) && req.mission !== true) throw new Error('Invalid mission flag.');
-    // A Lead is created without its prompt and adopted before its first runtime starts.
-    const session = req.mission === true ? await mission().createLead(req) : await sessions.create(req);
+    const session = await sessions.create(req);
     scheduleGitnexus(session, 'session-start');
     return session;
   });
-  handle('mission:start', (input) => {
-    const { sessionId, input: message } = z.strictObject({ sessionId: sessionIdSchema, input: missionInputSchema }).parse(input);
-    const images = normalizeAgentImages(message.images);
-    return mission().start({
-      sessionId,
-      input: { text: message.text, ...(images ? { images } : {}), ...(message.files?.length ? { files: message.files } : {}) }
-    });
-  });
-  handle('mission:get', (input) => {
-    const { sessionId } = z.strictObject({ sessionId: sessionIdSchema }).parse(input);
-    return deps.mission?.get(sessionId) ?? null;
-  });
-  handle('mission:stop', (input) => mission().stop(z.strictObject({ leadId: sessionIdSchema }).parse(input).leadId));
-  handle('mission:resume', (input) => mission().resume(z.strictObject({ leadId: sessionIdSchema }).parse(input).leadId));
-
   handle('sessions:get', ({ id }) => sessions.get(id) ?? null);
   handle('sessions:transcript', ({ id }) => sessions.transcript(id));
   handle('sessions:transcriptPage', async (req) => {

@@ -17,7 +17,6 @@ import type { AppSettings, HarnessAvailability, HarnessId, HarnessUpdate, ModelI
 import { searchSettings } from '../src/renderer/src/settings-catalog';
 
 const baseSettings = {
-  pi: { runtime: 'sdk', extraArgs: [] },
   theme: 'system',
   defaultHarness: 'claude',
   defaultPermissionMode: 'ask',
@@ -152,12 +151,8 @@ describe('harness model catalog refresh', () => {
     expect(invokeMock.mock.calls.filter(([channel]) => channel === 'harness:install' || channel === 'harness:checkUpdates' || channel.startsWith('session:'))).toHaveLength(0);
   });
 
-  it.each([
-    ['cli', 'rejection', oldModels], ['cli', 'response', oldModels],
-    ['sdk', 'rejection', []], ['sdk', 'response', []],
-  ] as const)('reports a %s %s in the row and toast, handles last-good rows, then retries', async (runtime, failure, afterFailure) => {
-    useStore.setState({ settings: { ...baseSettings, pi: { runtime, extraArgs: [] } } as AppSettings,
-      modelCatalog: { pi: { models: oldModels, loading: false } } });
+  it.each(['rejection', 'response'] as const)('reports a %s failure in the row and toast, preserves the cache, then retries', async (failure) => {
+    useStore.setState({ modelCatalog: { pi: { models: oldModels, loading: false } } });
     let attempts = 0;
     respondModels(async () => {
       attempts++;
@@ -172,7 +167,7 @@ describe('harness model catalog refresh', () => {
     await act(async () => fireEvent.click(button));
     expect(screen.getByText(/Could not refresh.*Pi.*catalog offline/)).toBeTruthy();
     expect(useStore.getState().toasts.at(-1)).toMatchObject({ kind: 'error', text: expect.stringContaining('catalog offline') });
-    expect(useStore.getState().modelCatalog.pi).toMatchObject({ models: afterFailure, loading: false, error: 'catalog offline' });
+    expect(useStore.getState().modelCatalog.pi).toMatchObject({ models: oldModels, loading: false, error: 'catalog offline' });
     expect((button as HTMLButtonElement).disabled).toBe(false);
     await act(async () => fireEvent.click(button));
     expect(modelCalls()).toHaveLength(2);

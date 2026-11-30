@@ -20,7 +20,6 @@ import { DEFAULT_UI_MODE, isUiModeId } from '../shared/ui-modes';
 import type { Logger } from './log';
 import { isValidServerId } from './mcp/file';
 import { mcpIdIssues } from '../shared/mcp-ids';
-import { DEFAULT_MISSION_DEFAULTS, type MissionDefaults } from '../shared/mission-mode';
 import { readJson, writeJson } from './util/fs';
 
 export const BUILTIN_ACP_AGENTS: AcpAgentPreset[] = [
@@ -228,7 +227,7 @@ export function defaultSettings(): AppSettings {
     remote: { enabled: false },
     claude: { runtime: 'auto', useProviderKey: false, settingSources: ['user', 'project', 'local'] },
     codex: { runtime: 'auto' },
-    pi: { runtime: 'sdk', extraArgs: [] },
+    pi: { extraArgs: [] },
     acpAgents: BUILTIN_ACP_AGENTS.map((a) => ({ ...a })),
     mcpServers: [],
     cua: { enabled: true, mode: 'standard' },
@@ -251,7 +250,6 @@ export function defaultSettings(): AppSettings {
     sidebarView: 'folders',
     customShortcuts: {},
     goalDefaults: { autoContinue: true, maxIterations: 25, preferHarness: true },
-    missionDefaults: structuredClone(DEFAULT_MISSION_DEFAULTS),
     terminal: { ...DEFAULT_TERMINAL_SETTINGS, customShellArgs: [] },
     agent: { enabled: true },
     gitSetupSkipped: []
@@ -261,18 +259,6 @@ export function defaultSettings(): AppSettings {
 function normalizeModelRef(stored: unknown): ModelRef | undefined {
   const m = stored as Partial<ModelRef> | undefined;
   return m && typeof m.provider === 'string' && typeof m.model === 'string' ? { provider: m.provider, model: m.model } : undefined;
-}
-
-/** Mission mode Builder defaults, field by field: an unknown harness, tier or effort falls back. */
-export function normalizeMissionDefaults(stored: unknown): MissionDefaults {
-  const raw = (stored && typeof stored === 'object' ? (stored as Partial<MissionDefaults>).builder : undefined) as Partial<MissionDefaults['builder']> | undefined;
-  const fallback = DEFAULT_MISSION_DEFAULTS.builder;
-  if (!raw || typeof raw !== 'object') return structuredClone(DEFAULT_MISSION_DEFAULTS);
-  const harness = raw.harness === 'same' || HARNESSES.some((h) => h.id === raw.harness) ? raw.harness! : fallback.harness;
-  const model = harness === 'same' ? undefined : normalizeModelRef(raw.model);
-  const effort = raw.effort === null ? null : isEffortLevel(raw.effort) ? raw.effort : undefined;
-  const permissionMode = typeof raw.permissionMode === 'string' && raw.permissionMode in PERMISSION_MODE_LABELS ? raw.permissionMode as PermissionMode : fallback.permissionMode;
-  return { builder: { harness, ...(model ? { model } : {}), ...(effort !== undefined ? { effort } : {}), permissionMode } };
 }
 
 /** A `provider/model` map keyed by harness; unknown harness keys and malformed refs are dropped. */
@@ -511,9 +497,11 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
     binaries: { ...d.binaries, ...(stored.binaries ?? {}) },
     claude: { ...d.claude, ...(stored.claude ?? {}) },
     codex: { ...d.codex, ...(stored.codex ?? {}) },
-    pi: { ...d.pi, ...(stored.pi ?? {}), runtime: stored.pi?.runtime === 'cli' ? 'cli' : 'sdk' },
+    pi: {
+      extraArgs: stored.pi?.extraArgs ?? d.pi.extraArgs,
+      ...(typeof stored.pi?.sdkPath === 'string' && stored.pi.sdkPath.trim() ? { sdkPath: stored.pi.sdkPath.trim() } : {})
+    },
     goalDefaults: { ...d.goalDefaults, ...(stored.goalDefaults ?? {}) },
-    missionDefaults: normalizeMissionDefaults(stored.missionDefaults),
     terminal: { ...d.terminal, ...(stored.terminal ?? {}), customShellArgs: Array.isArray(stored.terminal?.customShellArgs) ? stored.terminal.customShellArgs.filter((a) => typeof a === 'string') : [] },
     defaultModelByHarness: { ...(stored.defaultModelByHarness ?? {}) },
     folderSessionDefaults: normalizeFolderSessionDefaults(stored.folderSessionDefaults),
@@ -552,9 +540,10 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
   // Worktree isolation is remembered per folder now (FolderSessionDefaults); the app-wide answer
   // would only make a new folder inherit another project's choice.
   delete (merged as AppSettings & { defaultUseWorktree?: unknown }).defaultUseWorktree;
-  // The old Mission feature and its execution presets are retired; drop both keys on the next save.
+  // Drop retired settings keys on the next save, without rewriting settings at load.
   delete (merged as AppSettings & { mission?: unknown }).mission;
   delete (merged as AppSettings & { missionProjects?: unknown }).missionProjects;
+  delete (merged as AppSettings & { missionDefaults?: unknown }).missionDefaults;
   // Wrong-shaped arrays in settings.json must not break boot: coerce to arrays before use.
   const storedProviders = Array.isArray(stored.providers) ? stored.providers : [];
   for (const bp of BUILTIN_PROVIDERS) {

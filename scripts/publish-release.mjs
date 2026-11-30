@@ -1,7 +1,6 @@
 /** The only release writer: validate everything, resume a draft, then expose the complete set. */
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { promises as fs } from 'node:fs';
+import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { validateCompleteSet, validateIdentity, hashFile } from './release-artifacts.mjs';

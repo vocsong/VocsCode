@@ -95,7 +95,7 @@ function gfMultiply(x: number, y: number): number {
 
 /** Generator polynomial coefficients (highest degree first, leading 1 omitted) for `degree`. */
 function rsDivisor(degree: number): number[] {
-  const result = new Array<number>(degree).fill(0);
+  const result = Array.from<number>({ length: degree }).fill(0);
   result[degree - 1] = 1;
   let root = 1;
   for (let i = 0; i < degree; i++) {
@@ -152,7 +152,7 @@ function interleaveWithEcc(data: number[], version: number, level: QrErrorCorrec
  *  version areas) for a version: everything the data zigzag must skip. */
 export function functionModules(version: number): boolean[][] {
   const size = qrSize(version);
-  const fn = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
+  const fn = Array.from({ length: size }, () => Array.from<boolean>({ length: size }).fill(false));
   const mark = (x: number, y: number) => {
     if (x >= 0 && x < size && y >= 0 && y < size) fn[y][x] = true;
   };
@@ -345,7 +345,7 @@ export function encodeQr(text: string, options: { errorCorrection?: QrErrorCorre
   const codewords = interleaveWithEcc(data, version, level);
   const size = qrSize(version);
   const fn = functionModules(version);
-  const base = Array.from({ length: size }, () => new Array<boolean>(size).fill(false));
+  const base = Array.from({ length: size }, () => Array.from<boolean>({ length: size }).fill(false));
   drawFunctionPatterns(base, version);
   let bit = 0;
   forEachDataModule(version, fn, (x, y) => {

@@ -23,10 +23,11 @@ export function ControlSettings() {
   const [harness, setHarness] = useState<typeof CONTROL_HARNESSES[number]>('pi');
   const [mode, setMode] = useState<PermissionMode>('ask');
   const [ack, setAck] = useState(false);
-  useEffect(() => { let live = true; void invoke('control:get', undefined).then((value) => { if (live) setState(value); }).catch(() => { if (live) setError('External control settings are available only on the local desktop.'); }); return () => { live = false; }; }, []);
+  const [now, setNow] = useState(0);
+  useEffect(() => { let live = true; void invoke('control:get', undefined).then((value) => { if (live) { setState(value); setNow(Date.now()); } }).catch(() => { if (live) setError('External control settings are available only on the local desktop.'); }); return () => { live = false; }; }, []);
   async function update(action: () => Promise<ControlOwnerState>) {
     setBusy(true); setError('');
-    try { setState(await action()); } catch { setError('The change was not saved. Check the identifiers, selected projects and local control storage.'); }
+    try { setState(await action()); setNow(Date.now()); } catch { setError('The change was not saved. Check the identifiers, selected projects and local control storage.'); }
     finally { setBusy(false); }
   }
   function toggle<T extends string>(values: T[], value: T): T[] { return values.includes(value) ? values.filter((v) => v !== value) : [...values, value]; }
@@ -60,7 +61,7 @@ export function ControlSettings() {
       </form>
       <h3>Controller grants</h3>
       {state.grants.map((grant) => <div key={grant.id} data-testid="control-grant">
-        <strong>{grant.name}</strong> — {grant.revokedAt ? 'Revoked' : grant.expiresAt <= Date.now() ? 'Expired' : 'Active'}
+        <strong>{grant.name}</strong> — {grant.revokedAt ? 'Revoked' : grant.expiresAt <= now ? 'Expired' : 'Active'}
         <p className="muted">{grant.accountId} · {grant.controllerId} · {grant.projectIds.length} project(s)</p>
         {!grant.revokedAt && <Button disabled={busy} onClick={() => void update(() => invoke('control:revoke', { grantId: grant.id }))}>Revoke {grant.name}</Button>}
       </div>)}

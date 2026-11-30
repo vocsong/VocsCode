@@ -97,7 +97,7 @@ export class SessionGoalController {
     }
   }
 
-  advanceContinuation(meta: SessionMeta, active: ActiveSession): void {
+  advanceContinuation(meta: SessionMeta, _active: ActiveSession): void {
     const goal = meta.goal;
     if (!goal || goal.status !== 'active' || !goal.autoContinue) return;
     if (goal.iterations >= goal.maxIterations) {
@@ -123,7 +123,6 @@ export class SessionGoalController {
     this.host.log('info', `[${meta.id}] goal continuation ${goal.iterations}/${goal.maxIterations} scheduled`);
     this.host.schedulePersist(meta);
     const prompt = `Goal check-in ${goal.iterations}/${goal.maxIterations}.\n\n<goal>\n${goal.objective}\n</goal>\n\n<execution_instructions>\nContinue executing the goal above. Use prior results as context and avoid repeating completed work; prioritize concrete progress.\nOnly when the goal is fully achieved and verified, provide a brief completion audit and end your reply with the exact token ${GOAL_COMPLETE_TOKEN} on its own line. Otherwise keep working without asking for permission to continue.\n</execution_instructions>`;
-    void active;
     this.scheduleContinuation(meta.id, prompt);
   }
 
@@ -180,8 +179,6 @@ export class SessionGoalController {
     const meta = this.host.getSession(id);
     if (!meta) throw new Error('Session not found');
     if (meta.config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
-    // Mission mode drives its own continuation: a goal loop beside the Lead would bypass it.
-    if (meta.mission && action !== 'clear') throw new Error('Mission sessions cannot run a goal; the Lead drives the work.');
     const s = this.host.settings();
     const active = this.host.getActive(id);
     if (action !== 'update' && active) {

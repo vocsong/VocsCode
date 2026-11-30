@@ -1,6 +1,6 @@
 /** Maps a harness id to its adapter factory and to the model list that harness can reach. */
 import { promises as fs } from 'node:fs';
-import type { AppSettings, HarnessId, ModelInfo } from '../../shared/types';
+import type { AppSettings, HarnessId, ModelInfo, PiRuntime } from '../../shared/types';
 import { applyModelOverrides } from '../../shared/model-overrides';
 import { errorMessage } from '../util/async';
 import { spawnableCodex, type RuntimeResolver } from '../runtime';
@@ -14,8 +14,10 @@ import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
 import { CursorAdapter, listCursorModels } from './cursor';
 import { CodexExecAdapter } from './codex-exec';
 import { NativeAdapter } from './native';
-import { PiAdapter } from './pi';
-import { discoverPiModels } from './pi-runtime';
+import { mergePiCatalog } from '../models/pi-catalog';
+import { PiAdapter, listPiModels } from './pi';
+import { discoverPiSdkModels } from './pi-runtime';
+import { PROVIDER_ENV_KEYS } from './provider-env';
 import type { HarnessAdapter, HarnessContext } from './types';
 
 export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapter {
@@ -42,6 +44,7 @@ export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapte
 /** Models offered before a session process exists; some harnesses use a short-lived catalog probe. */
 export async function listHarnessModels(opts: {
   harness: HarnessId;
+  piRuntime?: PiRuntime;
   settings: AppSettings;
   runtime: RuntimeResolver;
   getApiKey: (id: string) => Promise<string | undefined>;
@@ -51,13 +54,7 @@ export async function listHarnessModels(opts: {
   return { ...res, models: applyModelOverrides(res.models, opts.settings.modelOverrides) };
 }
 
-async function listHarnessModelsRaw(opts: {
-  harness: HarnessId;
-  settings: AppSettings;
-  runtime: RuntimeResolver;
-  getApiKey: (id: string) => Promise<string | undefined>;
-  log?: (m: string) => void;
-}): Promise<{ models: ModelInfo[]; error?: string }> {
+async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0]): Promise<{ models: ModelInfo[]; error?: string }> {
   const { harness, settings, runtime } = opts;
   try {
     switch (harness) {
@@ -93,8 +90,20 @@ async function listHarnessModelsRaw(opts: {
         }
       }
       case 'pi': {
-        const models = await discoverPiModels(settings, runtime, opts.getApiKey);
-        return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
+        if (opts.piRuntime === 'sdk') {
+          const models = await discoverPiSdkModels(settings, runtime, opts.getApiKey);
+          return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
+        }
+        const bin = runtime.resolve('pi');
+        if (!bin) return { models: [], error: 'pi is not installed.' };
+        const env: NodeJS.ProcessEnv = {};
+        for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
+          if (!process.env[envKey]) {
+            const k = await opts.getApiKey(pid);
+            if (k) env[envKey] = k;
+          }
+        }
+        return { models: mergePiCatalog(await listPiModels(bin.path, env), settings) };
       }
       case 'acp':
         return { models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' };

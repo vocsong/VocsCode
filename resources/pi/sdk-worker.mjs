@@ -2,10 +2,9 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PI_SDK_COMPATIBLE_VERSION } from './sdk-version.mjs';
+import { PI_SDK_COMPATIBLE_VERSION, SDK_HINT as MODE_HINT } from './sdk-version.mjs';
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
-const MODE_HINT = 'Select a supported Pi installation or switch Pi to CLI mode in Settings → Harnesses.';
 const approvalsPath = fileURLToPath(new URL('./vocs-code-approvals.ts', import.meta.url));
 const deadline = () => AbortSignal.timeout(15_000);
 
@@ -66,7 +65,7 @@ function launchRequest(text) {
       return request;
     }
   } catch { /* Invalid host request. */ }
-  throw new StartupError('Invalid Pi SDK launch request. Select CLI mode in Settings → Harnesses or update Vocs Code.');
+  throw new StartupError('Invalid Pi SDK launch request. Update Vocs Code.');
 }
 
 async function readAppendSystemPromptFiles(files) {

@@ -8,7 +8,8 @@
  *     `import { type A }` still loads the module under verbatimModuleSyntax, so it counts);
  *   - src/shared imports only src/shared and packages, and never `node:*`, a Node built-in or
  *     `electron` at runtime;
- *   - src/renderer and src/web never import src/main or src/preload;
+ *   - src/renderer and src/web never import src/main or src/preload, or load Node built-ins or
+ *     Electron at runtime;
  *   - adapters under src/main/harness never import `electron`;
  *   - src/web imports from src/renderer only the modules in WEB_RENDERER_ALLOWLIST.
  *
@@ -47,6 +48,7 @@ const SOURCE_EXT = /\.(ts|tsx|mts|cts)$/;
 const isTestFile = (rel) => /\.test\.(ts|tsx)$/.test(rel);
 const NODE_BUILTINS = new Set(builtinModules.flatMap((m) => [m, m.split('/')[0]]));
 const toPosix = (p) => p.split(path.sep).join('/');
+const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function listFiles(root) {
   const out = [];
@@ -60,7 +62,7 @@ function listFiles(root) {
     }
   };
   for (const dir of SCOPE) walk(dir);
-  return out.sort();
+  return out.sort(compareStrings);
 }
 
 /** The tsconfig whose compiler options (paths, resolution) apply to a source file. */
@@ -166,16 +168,17 @@ export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST) {
   const flag = (edge, rule) => out.push({ rule, from: edge.from, line: edge.line, spec: edge.spec, to: edge.to });
   for (const edge of edges) {
     const { from, to, spec, typeOnly } = edge;
-    if (under(from, 'src/shared')) {
-      if (to && !under(to, 'src/shared') && SOURCE_EXT.test(to)) flag(edge, 'src/shared imports only src/shared');
-      if (!typeOnly && edge.external && (spec.startsWith('node:') || NODE_BUILTINS.has(bare(spec).split('/')[0]) || spec === 'electron' || spec.startsWith('electron/'))) {
-        flag(edge, 'src/shared never loads node:*, a Node built-in or electron at runtime');
-      }
+    const layer = ['src/shared', 'src/renderer', 'src/web'].find((dir) => under(from, dir));
+    const moduleId = spec.split('?')[0];
+    const electron = moduleId === 'electron' || moduleId.startsWith('electron/');
+    if (layer === 'src/shared' && to && !under(to, 'src/shared') && SOURCE_EXT.test(to)) flag(edge, 'src/shared imports only src/shared');
+    if (layer && !typeOnly && edge.external && (moduleId.startsWith('node:') || NODE_BUILTINS.has(bare(moduleId).split('/')[0]) || electron)) {
+      flag(edge, `${layer} never loads node:*, a Node built-in or electron at runtime`);
     }
-    if ((under(from, 'src/renderer') || under(from, 'src/web')) && to && (under(to, 'src/main') || under(to, 'src/preload'))) {
-      flag(edge, `${from.startsWith('src/web') ? 'src/web' : 'src/renderer'} never imports src/main or src/preload`);
+    if ((layer === 'src/renderer' || layer === 'src/web') && to && (under(to, 'src/main') || under(to, 'src/preload'))) {
+      flag(edge, `${layer} never imports src/main or src/preload`);
     }
-    if (under(from, 'src/main/harness') && (spec === 'electron' || spec.startsWith('electron/'))) flag(edge, 'harness adapters never import electron');
+    if (under(from, 'src/main/harness') && electron) flag(edge, 'harness adapters never import electron');
     if (under(from, 'src/web') && to && under(to, 'src/renderer') && !allowed.has(to)) flag(edge, 'src/web imports only allowlisted src/renderer modules');
     if (edge.unresolved) flag(edge, 'import does not resolve');
   }
@@ -221,13 +224,13 @@ export function cycles(edges) {
   // One concrete loop per component (the shortest from its first file back to itself), for a readable message.
   return sccs.map((scc) => {
     const members = new Set(scc);
-    const first = [...scc].sort()[0];
+    const first = [...scc].sort(compareStrings)[0];
     const prev = new Map();
     const queue = [first];
     let loop = [first, first];
     search: while (queue.length) {
       const cur = queue.shift();
-      for (const next of [...(graph.get(cur) ?? [])].filter((n) => members.has(n)).sort()) {
+      for (const next of [...(graph.get(cur) ?? [])].filter((n) => members.has(n)).sort(compareStrings)) {
         if (next === first) {
           loop = [first];
           for (let at = cur; at !== first; at = prev.get(at)) loop.splice(1, 0, at);
@@ -237,7 +240,7 @@ export function cycles(edges) {
         if (!prev.has(next)) { prev.set(next, cur); queue.push(next); }
       }
     }
-    return { members: [...scc].sort(), loop };
+    return { members: [...scc].sort(compareStrings), loop };
   });
 }
 

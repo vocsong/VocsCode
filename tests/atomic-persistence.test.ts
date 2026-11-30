@@ -189,7 +189,7 @@ const RAW_WRITE_ALLOWLIST: Record<string, { count: number; why: string }> = {
   'harness-setup.ts': { count: 1, why: 'generated install script, rewritten before each run' },
   'harness/acp.ts': { count: 1, why: 'the agent\'s own fs/write_text_file request, written as asked' },
   'harness/codex-provider.ts': { count: 1, why: 'temporary image attachment for one turn' },
-  'harness/pi-launch.ts': { count: 4, why: 'per-launch runtime state files regenerated on every start' },
+  'harness/pi-launch.ts': { count: 5, why: 'per-launch runtime state files regenerated on every start' },
   'intelligence/graph-snapshot.ts': { count: 3, why: 'scratch repository and exclusive (wx) object writes' },
   'intelligence/graphify.ts': { count: 1, why: 'exclusive (wx) write to a fresh name, renamed into place' },
   'message-files.ts': { count: 1, why: 'exclusive (wx) attachment copy to a fresh name' },

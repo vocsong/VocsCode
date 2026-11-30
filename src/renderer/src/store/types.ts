@@ -2,8 +2,7 @@
  * Shared types and constants for the renderer Zustand store and its slices.
  */
 import type { AgentState } from '../../../shared/agent';
-import type { AssignmentView } from '../../../shared/assignments';
-import type { MissionView } from '../../../shared/mission-mode';
+import type { IpcRequest } from '../../../shared/ipc';
 import type { ProcessSummary } from '../../../shared/processes';
 import type { SharedSkillReceipt } from '../../../shared/shared-skills';
 import type { TerminalInfo } from '../../../shared/terminal';
@@ -14,6 +13,7 @@ import type {
   HarnessAvailability,
   HarnessId,
   ModelInfo,
+  PiRuntime,
   SessionEventEnvelope,
   SessionMeta,
   TranscriptItem,
@@ -27,7 +27,7 @@ export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'usage' | 'te
 export type GitPanelView = 'branches' | 'worktrees' | 'prs' | 'issues';
 /** The panel's lower half: live session services rather than workspace views. */
 export type PanelBottomTab = 'mcp' | 'subagents' | 'knowledge' | 'desktop' | 'processes';
-export type View = 'chat' | 'settings' | 'analytics' | 'skills' | 'mcp' | 'missions';
+export type View = 'chat' | 'settings' | 'analytics' | 'skills' | 'mcp';
 export type AnalyticsTab = 'overview' | 'spend' | 'tokens' | 'activity' | 'tools' | 'code' | 'reliability' | 'sessions';
 /** Days in the analytics range; 0 is all time. */
 export type AnalyticsRange = 7 | 30 | 90 | 0;
@@ -44,7 +44,13 @@ export interface FileReveal {
   path: string;
 }
 
-/** A harness's shared model catalog, discovered independently of any session process. */
+type ModelCatalogKey = HarnessId | 'pi-sdk';
+
+export function modelCatalogKey(harness: HarnessId, piRuntime?: PiRuntime): ModelCatalogKey {
+  return harness === 'pi' && piRuntime === 'sdk' ? 'pi-sdk' : harness;
+}
+
+/** A shared model catalog, discovered independently of any session process. */
 export interface ModelCatalogEntry {
   models: ModelInfo[];
   loading: boolean;
@@ -91,8 +97,8 @@ export interface State {
   /** First item index of each paged transcript; greater than zero means earlier items exist. */
   transcriptStarts: Record<string, number>;
   models: Record<string, ModelInfo[]>;
-  /** Per-harness catalog shared by New Session, settings and existing session model pickers. */
-  modelCatalog: Partial<Record<HarnessId, ModelCatalogEntry>>;
+  /** Shared by all model pickers using the same harness and (for Pi) runtime. */
+  modelCatalog: Partial<Record<ModelCatalogKey, ModelCatalogEntry>>;
   availability: Partial<Record<HarnessId, HarnessAvailability>>;
   /** Set when the last availability check failed; setup surfaces a retry instead of an endless spinner. */
   availabilityError: string | null;
@@ -107,12 +113,6 @@ export interface State {
   draftSharedSkills: Record<string, SharedSkillReceipt>;
   /** Prompts already sent per session, newest first, so ArrowUp can recall them after a remount. */
   composerHistory: Record<string, string[]>;
-  /** Sessions whose composer Mission switch is on: the next message starts Mission mode. Renderer-local. */
-  missionArmed: Record<string, true>;
-  /** The last `mission:get` view per Lead session id, for the status strip and the transcript cards. */
-  missionViews: Record<string, MissionView>;
-  /** Mission Control's queue (`assignments:list`, newest first); null until first read or where it is unavailable. */
-  assignments: AssignmentView[] | null;
   /** Bumped to move keyboard focus into the active terminal. */
   terminalFocusNonce: number;
   /** Sessions with an archive request in flight; rows show a blinking Archiving pill meanwhile. */
@@ -252,11 +252,10 @@ export interface State {
   dismissToast(id: string): void;
   refreshAvailability(): Promise<void>;
   recordHarnessAvailability(harness: HarnessId, availability: HarnessAvailability): void;
-  /** Fetches one harness's model catalog only when it has no cached or pending entry. */
-  ensureModelCatalog(harness: HarnessId): Promise<void>;
-  /** Re-probes the selected runtime; preserves usable models on failure and fences stale responses. */
+  /** Fetches a model catalog only when that lane has no cached or pending entry. */
+  ensureModelCatalog(harness: HarnessId, piRuntime?: PiRuntime): Promise<void>;
   /** `refresh` skips main's 7-day catalog cache: the user's explicit recheck. */
-  refreshModelCatalog(harness: HarnessId, context?: { acpAgent?: string; projectRoot?: string; refresh?: boolean }): Promise<ModelCatalogEntry>;
+  refreshModelCatalog(harness: HarnessId, context?: Omit<IpcRequest<'harness:models'>, 'harness'>): Promise<ModelCatalogEntry>;
   clearTranscriptLocal(id: string): void;
   /** Replaces a loaded transcript after a server-side rewrite (for example, editing a past prompt). */
   replaceTranscript(id: string, items: TranscriptItem[]): void;
@@ -265,14 +264,6 @@ export interface State {
   setDraft(sessionId: string, text: string, skill?: SharedSkillReceipt): void;
   /** Records a sent prompt as the session's most recent history entry; re-sending an old prompt moves it back to the front. */
   pushComposerHistory(sessionId: string, text: string): void;
-  /** Turns a session's composer Mission switch on or off. */
-  setMissionArmed(sessionId: string, on: boolean): void;
-  /** Re-reads the mission a Lead or Builder belongs to (`mission:get`); a failed read keeps the last view. */
-  refreshMission(sessionId: string): Promise<MissionView | null>;
-  /** Records a view the host returned (`mission:stop`, `mission:resume`). */
-  putMissionView(view: MissionView): void;
-  /** Re-reads Mission Control's queue; desktop only, a failed read keeps the last one. */
-  loadAssignments(): Promise<void>;
   setArchiving(id: string, on: boolean): void;
   setTerminals(list: TerminalInfo[]): void;
   setActiveTerminal(sessionId: string, terminalId: string): void;

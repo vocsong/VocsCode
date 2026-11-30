@@ -26,7 +26,7 @@ function stubCtx(): { ctx: HarnessContext; events: SessionEvent[] } {
   const ctx = {
     sessionId: 's1',
     session: () => meta,
-    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { runtime: 'cli', extraArgs: [] } }) as never,
+    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] } }) as never,
     runtime: {} as never,
     sessionDir: '.',
     permissionMode: () => 'ask' as const,
@@ -341,6 +341,20 @@ describe('Pi adapter turn-state tracking', () => {
     feed(a, { type: 'compaction_end', aborted: false, result: { tokensBefore: 202_000, estimatedTokensAfter: 35_000 } });
     expect(lastTotals()).toMatchObject({ contextTokens: 35_000, contextWindow: 1_000_000 });
   });
+});
+
+it('renders the builder wake as one transcript notice without a subagent event', () => {
+  const { ctx, events } = stubCtx();
+  const adapter = new PiAdapter(ctx);
+  const content = 'Builder run feature-run:\nslice\tdone';
+  const message = { role: 'custom', customType: 'builder-wake', display: true, content };
+  feed(adapter, { type: 'message_start', message });
+  feed(adapter, { type: 'message_end', message });
+  feed(adapter, { type: 'message_end', message: { ...message, display: false } });
+  feed(adapter, { type: 'message_end', message: { ...message, customType: 'other' } });
+  expect(events).toEqual([expect.objectContaining({
+    type: 'item.upsert', item: expect.objectContaining({ kind: 'info', text: content }),
+  })]);
 });
 
 describe('Pi adapter subagent reporting', () => {

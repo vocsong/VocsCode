@@ -4,7 +4,7 @@
  */
 import type { AppSettings, SessionMeta, SidebarView } from '../../../../shared/types';
 import { basename } from '../../format';
-import { nestMissionRows, sortSessionRows } from '../../sessionOrder';
+import { sortSessionRows } from '../../sessionOrder';
 
 export { sortSessionRows };
 
@@ -39,7 +39,7 @@ export function groupSidebarFolders(
   }
   const groups: SidebarFolderGroup[] = [...byProject.entries()].map(([root, list]) => ({
     root,
-    list: nestMissionRows(sortSessionRows(list))
+    list: sortSessionRows(list)
   }));
   if (opts.includeEmptyFolders) {
     // A folder whose last active session was archived or deleted stays listed so a new
@@ -67,7 +67,7 @@ export function groupSidebarFolders(
  */
 function recentNavModel(visible: SessionMeta[]): SidebarNavFolder[] {
   const runs: SidebarNavFolder[] = [];
-  for (const s of nestMissionRows(sortSessionRows(visible))) {
+  for (const s of sortSessionRows(visible)) {
     const last = runs[runs.length - 1];
     if (last?.root === s.config.projectRoot) last.sessionIds.push(s.id);
     else runs.push({ root: s.config.projectRoot, sessionIds: [s.id] });

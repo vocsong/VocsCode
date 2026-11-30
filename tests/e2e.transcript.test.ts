@@ -29,8 +29,9 @@ const T = Date.now() - 600_000;
 
 /** A finished turn that worked in two stretches around a message, then a turn with a reply and a background follow-up. */
 function transcript(): TranscriptItem[] {
+  const historical = { id: 'u1', kind: 'user' as const, ts: T, text: 'Resolve the npm run update EBUSY failure.', origin: 'mission', mission: { kind: 'kickoff' } };
   return [
-    { id: 'u1', kind: 'user', ts: T, text: 'Resolve the npm run update EBUSY failure.' },
+    historical,
     {
       id: 'a1',
       kind: 'assistant',
@@ -72,7 +73,7 @@ function transcript(): TranscriptItem[] {
       status: 'done',
       durationMs: 640
     },
-    { id: 'r1', kind: 'tool', ts: T + 6, name: 'read_file', hint: 'read', summary: 'package.json', status: 'done', durationMs: 40, output: '{ "name": "vocs-code" }' },
+    { id: 'r1', kind: 'tool', ts: T + 6, name: 'mcp__vocs_mission__mission_status', hint: 'read', summary: 'Historical tool result', status: 'done', durationMs: 40, output: 'Previously saved status'  },
     {
       id: 'f1',
       kind: 'assistant',
@@ -204,6 +205,11 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     // The command run opens into its two rows, and one row opens into the shell panel.
     await win.locator('.tool-group-head').click();
     expect(await win.locator('.tool-card').count()).toBe(4);
+    expect(await win.locator('.msg-user .msg-bubble').filter({ hasText: 'Resolve the npm run update EBUSY failure.' }).isVisible()).toBe(true);
+    const historicalTool = win.locator('.tool-card').filter({ hasText: 'Historical tool result' });
+    expect(await historicalTool.count()).toBe(1);
+    await historicalTool.locator('.tool-head').click();
+    expect(await historicalTool.locator('.tool-output').innerText()).toContain('Previously saved status');
     await win.locator('.tool-card').filter({ hasText: 'Get-Process electron,node' }).locator('.tool-head').click();
     const shell = win.locator('.shell-card');
     await shell.waitFor({ timeout: 10_000 });

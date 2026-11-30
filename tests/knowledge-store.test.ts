@@ -1,8 +1,7 @@
 /** Layer 2 store + service: scoping, automated ingestion, the evidence rule, search and publish. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createKnowledgeCompleter } from '../src/main/knowledge/llm';
 import { KnowledgeStore } from '../src/main/knowledge/store';
@@ -267,7 +266,7 @@ describe('knowledge service ingestion', () => {
     const first = await service().propose(scope, { title: 'First name', claim: 'The main process owns state.', body: 'original' }, 'agent', 's0');
     const results = await Promise.all(Array.from({ length: 3 }, (_, index) => service().propose(scope, { title: `New name ${index}`, claim: 'The main  process  owns state.', body: `body ${index}`, labels: [`label-${index}`] }, 'agent', `s${index + 1}`)));
     expect(results.map((r) => r.id)).toEqual([first.id, first.id, first.id]);
-    expect(results.map((r) => r.evidenceCount).sort()).toEqual([2, 3, 4]);
+    expect(results.map((r) => r.evidenceCount).sort((a, b) => a - b)).toEqual([2, 3, 4]);
     const pages = await new KnowledgeStore().load(scope);
     expect(pages).toHaveLength(1);
     expect(pages[0].meta.evidenceCount).toBe(4);

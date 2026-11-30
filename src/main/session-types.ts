@@ -18,7 +18,6 @@ import { modelName } from '../shared/model-names';
 import type { AnalyticsStore } from './analytics';
 import type { HarnessAdapter } from './harness/types';
 import type { ResolvedServer } from './mcp/effective';
-import type { MissionHooks } from './mission-mode/hooks';
 import type { RuntimeResolver } from './runtime';
 import type { SettingsStore } from './settings';
 import type { SessionStore } from './store';
@@ -50,10 +49,6 @@ export interface SessionManagerDeps {
   memoryUserData?: string;
   /** Mints a session's intelligence-gateway endpoint and token; null when the gateway is off. */
   memoryGateway?: (sessionId: string) => { url: string; token: string } | null;
-  /** Mission mode (Lead/Builder sessions); absent in hosts and tests that do not run it. */
-  mission?: () => MissionHooks | undefined;
-  /** Path to resources/mcp/vocs-mission.mjs, the Mission tools' stdio client. */
-  missionServerPath?: string;
   /** Connected Vocs MCP Hub connections, as loopback proxy servers (`vocs-hub.ts`); absent: none. */
   hubServers?: () => Promise<ResolvedServer[]>;
   /** A stopping runtime loses its memory capability before disposal settles. */
@@ -173,14 +168,6 @@ export interface ActiveSession {
  */
 export function isPlaceholderTitle(meta: SessionMeta): boolean {
   return meta.titleIsAutomatic !== false && (meta.titleIsPlaceholder === true || (meta.titleIsAutomatic === undefined && meta.title === 'New session'));
-}
-
-/** A mission session still doing or owning work: Housekeep must leave it alone. */
-export function missionLive(meta: SessionMeta): boolean {
-  const m = meta.mission;
-  if (!m) return false;
-  if (m.role === 'lead') return !['ended', 'stopped', 'done_local'].includes(m.state ?? 'running');
-  return !['done', 'failed', 'stopped'].includes(m.builderState ?? 'working');
 }
 
 /** Model-independent estimate: Unicode code points / 4, not a provider tokenizer or bill. */

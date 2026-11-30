@@ -1,8 +1,7 @@
 /** Unit tests for atomic JSON persistence: round-trip, overwrite, serialization and corruption quarantine. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { readJson, writeJson } from '../src/main/util/fs';
 

@@ -4,8 +4,7 @@ import type { ModelInfo, ProviderConfig } from '../../shared/types';
 import { isEffortLevel } from '../../shared/harness-meta';
 import { assertEndpointUrl, credentialFetch } from '../../shared/endpoint-policy';
 import { errorMessage } from '../util/async';
-import { cursorModelToInfo } from './static-models';
-import { STATIC_MODELS_BY_PROVIDER, findPricing } from './static-models';
+import { STATIC_MODELS_BY_PROVIDER, cursorModelToInfo, findPricing } from './static-models';
 import { isReservedSecretId } from '../secret-ids';
 
 /** Validate configured endpoints and the SDK's environment fallback before resolving secrets. */

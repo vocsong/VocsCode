@@ -19,8 +19,10 @@
     "noImplicitOverride": true,
     "verbatimModuleSyntax": true,
     "noFallthroughCasesInSwitch": true,
-    "baseUrl": ".",
-    "paths": { "@shared/*": ["src/shared/*"] }
+    "noUncheckedSideEffectImports": true,
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
+    "paths": { "@shared/*": ["./src/shared/*"] }
   },
   "include": ["src/main/**/*.ts", "src/preload/**/*.ts", "src/shared/**/*.ts", "src/renderer/src/global.d.ts", "electron.vite.config.ts", "vite.config.web.ts", "vitest.config.ts"]
 }

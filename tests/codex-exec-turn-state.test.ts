@@ -184,6 +184,17 @@ describe('codex-exec adapter', () => {
     (globalThis as AnyRecord).__nextCodexThread = undefined;
   });
 
+  it.each([
+    ['plan', 'read-only'], ['auto', 'workspace-write'], ['full-auto', 'danger-full-access']
+  ] as const)('hands Codex exec %s confinement at SDK dispatch', async (permissionMode, sandboxMode) => {
+    const { ctx } = makeCtx({ config: { harness: 'codex-exec', projectRoot: '.', permissionMode } });
+    scriptThreads([{ id: 'policy-thread', events: [] }]);
+    const a = new CodexExecAdapter(ctx);
+    await a.start();
+    expect(sdk.startCalls).toEqual([expect.objectContaining({ sandboxMode, approvalPolicy: 'never' })]);
+    await a.dispose();
+  });
+
   it('starts a fresh thread and normalizes items, ref and usage', async () => {
     const { ctx, meta, events, items } = makeCtx();
     scriptThreads([

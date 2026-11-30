@@ -8,6 +8,7 @@ import { canInvoke, invoke, on } from '../api';
 import * as panes from '../panes';
 import { applyLayout, bootErrorMessage } from './helpers';
 import { getStoreOptions, resetStoreRuntime } from './runtime';
+import { modelCatalogKey } from './types';
 import type { Getter, ModelCatalogEntry, Setter, State, StoreRuntime } from './types';
 
 type HostSliceKeys =
@@ -96,10 +97,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:processSummary', (summary) => set({ processSummary: summary }));
             on('push:desktopFocus', (focus) => set({ desktopFocus: focus }));
             on('push:remotePolicy', ({ viewOnly }) => set({ remoteAccess: { viewOnly } }));
-            // Desktop window only: an invalidation, so Mission Control and its sidebar count re-read.
-            on('push:assignmentsChanged', () => void get().loadAssignments());
             rt.subscribed = true;
-            void get().loadAssignments();
           } catch {
             // No usable bridge (a torn-down test window, a failed preload): the invoke below reports
             // the failure; a later boot retries the subscriptions.
@@ -186,8 +184,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         drafts: {},
         draftSharedSkills: {},
         composerHistory: {},
-        missionArmed: {},
-        missionViews: {},
         archiving: {},
         gitPullRequestPreview: null,
         fileReveal: null,
@@ -205,9 +201,11 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       set((s) => {
         // Discovery and its last-good fallback belong to this configuration. Do not resurrect a
         // removed endpoint or an old runtime's catalog after a settings change or in-flight probe.
-        const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude, value.pi];
+        const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude];
         const stale = !!s.settings && JSON.stringify(catalogInputs(s.settings)) !== JSON.stringify(catalogInputs(settings));
-        return stale ? { settings, modelCatalog: {} } : { settings };
+        if (stale) return { settings, modelCatalog: {} };
+        if (s.settings?.pi?.sdkPath !== settings.pi?.sdkPath) return { settings, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
+        return { settings };
       });
     },
 
@@ -260,20 +258,21 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       }
     },
 
-    async ensureModelCatalog(harness) {
-      // Present means fetched, failed or in flight: one round trip per harness, not per session.
-      if (get().modelCatalog[harness]) return;
-      await get().refreshModelCatalog(harness);
+    async ensureModelCatalog(harness, piRuntime) {
+      // Present means fetched, failed or in flight: one round trip per lane, not per session.
+      if (get().modelCatalog[modelCatalogKey(harness, piRuntime)]) return;
+      await get().refreshModelCatalog(harness, piRuntime === 'sdk' ? { piRuntime } : undefined);
     },
 
     async refreshModelCatalog(harness, context) {
-      const previous = get().modelCatalog[harness];
-      const put = (entry: ModelCatalogEntry) => set((s) => ({ modelCatalog: { ...s.modelCatalog, [harness]: entry } }));
-      const pending: ModelCatalogEntry = { models: previous?.models ?? [], loading: true };
+      const key = modelCatalogKey(harness, context?.piRuntime);
+      const previous = get().modelCatalog[key];
+      const put = (entry: ModelCatalogEntry) => set((s) => ({ modelCatalog: { ...s.modelCatalog, [key]: entry } }));
+      // SDK probes use the live Pi profile. Never keep old SDK rows on a failed probe.
+      const cacheFallback = key !== 'pi-sdk';
+      const pending: ModelCatalogEntry = { models: cacheFallback ? previous?.models ?? [] : [], loading: true };
       put(pending);
       let result: ModelCatalogEntry;
-      // SDK mode uses Pi's live profile; a failed probe must not resurrect rows for removed credentials.
-      const cacheFallback = harness !== 'pi' || get().settings?.pi?.runtime === 'cli';
       try {
         const r = await invoke('harness:models', { harness, ...context });
         if (!Array.isArray(r?.models)) throw new Error('Harness model discovery returned an invalid catalog.');
@@ -282,7 +281,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         result = { models: cacheFallback ? previous?.models ?? [] : [], error: e instanceof Error ? e.message : String(e), loading: false };
       }
       // Settings invalidation or a newer refresh owns the catalog now; never resurrect an old request.
-      if (get().modelCatalog[harness] === pending) put(result);
+      if (get().modelCatalog[key] === pending) put(result);
       return result;
     },
 

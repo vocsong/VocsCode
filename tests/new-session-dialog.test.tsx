@@ -105,10 +105,46 @@ describe('NewSessionDialog', () => {
 
     // The recheck was for that harness only: the next switch is served from the cache again.
     await waitFor(() => expect(recheck.disabled).toBe(false));
-    fireEvent.click([...document.querySelectorAll('.harness-card')].find((card) => card.textContent?.startsWith('Pi'))!);
+    fireEvent.click(screen.getByRole('button', { name: 'Pi CLI (RPC)', exact: true }));
     await waitFor(() => expect(modelCalls()).toHaveLength(3));
     expect(modelCalls()[2]).toMatchObject({ harness: 'pi' });
     expect(modelCalls()[2].refresh).toBeUndefined();
+  });
+
+  it('shows separate Pi cards, defaults to CLI, and sends the selected runtime only for this chat', async () => {
+    useStore.setState({
+      settings: { ...settings, defaultHarness: 'pi' },
+      availability: { pi: { available: true, authenticated: true, authMethod: 'subscription' } },
+    });
+    const dialog = render(<NewSessionDialog />);
+    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)', exact: true });
+    const sdk = () => screen.getByRole('button', { name: 'Pi SDK', exact: true });
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Start session/ });
+    expect(cli().nextElementSibling).toBe(sdk());
+    expect(cli().getAttribute('aria-pressed')).toBe('true');
+    expect(sdk().getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => expect(start().disabled).toBe(false));
+
+    fireEvent.click(sdk());
+    expect(cli().getAttribute('aria-pressed')).toBe('false');
+    expect(sdk().getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(start().disabled).toBe(false));
+    expect(invoke).toHaveBeenLastCalledWith('harness:models', expect.objectContaining({ harness: 'pi', piRuntime: 'sdk' }));
+    fireEvent.click(start());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({
+      config: expect.objectContaining({ harness: 'pi', piRuntime: 'sdk' }),
+    })));
+    expect(invoke).not.toHaveBeenCalledWith('settings:update', expect.objectContaining({ pi: expect.anything() }));
+
+    dialog.unmount();
+    render(<NewSessionDialog />);
+    expect(cli().getAttribute('aria-pressed')).toBe('true');
+    expect(sdk().getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => expect(start().disabled).toBe(false));
+    fireEvent.click(start());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({
+      config: expect.objectContaining({ harness: 'pi', piRuntime: 'cli' }),
+    })));
   });
 
   it.each(['codex', 'codex-exec', 'cursor', 'acp'] as const)('labels %s additions as first-message session instructions and submits them', async (harness) => {
@@ -319,7 +355,7 @@ describe('NewSessionDialog', () => {
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.anything()));
     const createCall = invoke.mock.calls.find(([channel]) => channel === 'sessions:create');
-    expect((createCall?.[1] as { config: { model?: unknown } }).config.model).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5' });
+    expect((createCall?.[1] as { config?: { model?: unknown } } | undefined)?.config?.model).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5' });
   });
 
   it('offers worktree isolation for a folder that is a git repository', async () => {
@@ -332,7 +368,7 @@ describe('NewSessionDialog', () => {
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.anything()));
     const call = invoke.mock.calls.find(([channel]) => channel === 'sessions:create');
-    expect((call?.[1] as { config: { useWorktree?: boolean } }).config.useWorktree).toBe(true);
+    expect((call?.[1] as { config?: { useWorktree?: boolean } } | undefined)?.config?.useWorktree).toBe(true);
   });
 
   // A plain folder cannot host a worktree: `git worktree add` fails there, so creation died with
@@ -356,7 +392,7 @@ describe('NewSessionDialog', () => {
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.anything()));
     const call = invoke.mock.calls.find(([channel]) => channel === 'sessions:create');
-    expect((call?.[1] as { config: { useWorktree?: boolean } }).config.useWorktree).toBe(false);
+    expect((call?.[1] as { config?: { useWorktree?: boolean } } | undefined)?.config?.useWorktree).toBe(false);
   });
 
   // The setup entry point is for a harness that is not ready; a signed-in harness with a catalog hides it.

@@ -51,8 +51,6 @@ export class PiAdapter implements HarnessAdapter {
   private exited = false;
   private transportError: Error | null = null;
   private modeFile: string | null = null;
-  /** This launch is a Mission session's: no subagent extension, so its readiness is not required. */
-  private missionLaunch = false;
   private extensionNonce = '';
   private extensionCapabilities = new Set<string>();
   private extensionFailure: string | null = null;
@@ -114,12 +112,11 @@ export class PiAdapter implements HarnessAdapter {
       extensionNonce: this.extensionNonce,
       fastModeRequested: this.usage.requested
     });
-    this.missionLaunch = launch.missionLaunch;
     this.modeFile = launch.modeFile;
     this.effortFile = launch.effortFile;
 
     if (this.stopping) {
-      await launch.removePromptFiles();
+      await launch.removePromptFiles?.();
       throw new Error('Pi startup was canceled before launch.');
     }
     this.runtimeMode = launch.mode;
@@ -173,7 +170,7 @@ export class PiAdapter implements HarnessAdapter {
 
     try {
       const state = await withTimeout(this.request<{ model?: PiModel; thinkingLevel?: string; sessionFile?: string }>('get_state'), 60_000, 'pi get_state');
-      if (this.transportError) throw this.transportError;
+      this.throwTransportError();
       // session_start notifications are emitted before get_state is handled in RPC mode.
       this.assertExtensionsReady();
       if (state.sessionFile) this.ctx.updateRef({ piSessionFile: state.sessionFile });
@@ -184,7 +181,7 @@ export class PiAdapter implements HarnessAdapter {
       // A resumed session can report a different model than the one on the session config; keep the
       // effort file pointed at whatever pi actually loaded.
       await writePiEffortConfig(this.ctx, this.effortFile, launch.intendedEffort, state.model ? { provider: state.model.provider, model: state.model.id } : meta.config.model);
-      if (this.transportError) throw this.transportError;
+      this.throwTransportError();
       if (this.child !== child || this.exited || this.stopping) throw new Error('Pi startup was canceled.');
       this.refreshCommands();
     } catch (error) {
@@ -202,7 +199,7 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   private assertExtensionsReady(): void {
-    const required = this.missionLaunch ? ['approvals', 'tools'] : ['approvals', 'tools', 'subagents'];
+    const required = ['approvals', 'tools', 'subagents'];
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {
@@ -219,8 +216,12 @@ export class PiAdapter implements HarnessAdapter {
     this.usage.rejectFastModeChange(error);
   }
 
-  private write(cmd: Record<string, unknown>): void {
+  private throwTransportError(): void {
     if (this.transportError) throw this.transportError;
+  }
+
+  private write(cmd: Record<string, unknown>): void {
+    this.throwTransportError();
     if (!this.child?.stdin?.writable || this.exited || this.stopping) throw new Error('pi process is not running');
     this.child.stdin.write(JSON.stringify(cmd) + '\n');
   }
@@ -233,7 +234,7 @@ export class PiAdapter implements HarnessAdapter {
       this.write({ id, type, ...extra });
     } catch (e) {
       this.pending.delete(id);
-      return Promise.reject(e);
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }
     return d.promise as Promise<T>;
   }
@@ -254,8 +255,8 @@ export class PiAdapter implements HarnessAdapter {
       if (d && id) {
         this.pending.delete(id);
         if (ev.success) d.resolve(ev.data);
-        else d.reject(new Error(String(ev.error ?? `${ev.command} failed`)));
-      } else if (ev.success === false) this.ctx.log('warn', `[pi] ${ev.command}: ${ev.error}`);
+        else d.reject(new Error(formatEventValue(ev.error ?? `${formatEventValue(ev.command)} failed`)));
+      } else if (ev.success === false) this.ctx.log('warn', `[pi] ${formatEventValue(ev.command)}: ${formatEventValue(ev.error)}`);
       return;
     }
     if (this.stopping) return;
@@ -331,11 +332,12 @@ export class PiAdapter implements HarnessAdapter {
         return;
       }
       case 'message_end': {
-        const msg = ev.message as { role?: string; customType?: string; details?: unknown; content?: { type: string; text?: string; thinking?: string }[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
+        const msg = ev.message as { role?: string; customType?: string; details?: unknown; display?: boolean; content?: string | { type: string; text?: string; thinking?: string }[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
         if (msg?.role === 'custom') {
           // pi-subagents reports each finished background run as a custom message; without this the
           // run's spend and tool uses were dropped on the floor.
           if (msg.customType === 'subagent-notification') this.subagents.handleSubagentNotification(msg.details);
+          if (msg.customType === 'builder-wake' && msg.display && typeof msg.content === 'string') this.info(msg.content);
           return;
         }
         if (msg?.role === 'assistant') {
@@ -345,8 +347,9 @@ export class PiAdapter implements HarnessAdapter {
         }
         if (msg?.role === 'assistant' && this.currentAssistant) {
           const a = this.currentAssistant;
-          const text = (msg.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
-          const thinking = (msg.content ?? []).filter((c) => c.type === 'thinking').map((c) => c.thinking ?? '').join('\n');
+          const content = Array.isArray(msg.content) ? msg.content : [];
+          const text = content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
+          const thinking = content.filter((c) => c.type === 'thinking').map((c) => c.thinking ?? '').join('\n');
           a.text = text || a.text;
           a.thinking = thinking || a.thinking;
           a.streaming = false;
@@ -916,4 +919,10 @@ export class PiAdapter implements HarnessAdapter {
     this.disposal = operation;
     try { await operation; } finally { this.disposal = null; }
   }
+}
+
+function formatEventValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) return String(value);
+  return JSON.stringify(value);
 }

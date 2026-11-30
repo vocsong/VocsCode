@@ -5,14 +5,12 @@ import type { IpcChannel, IpcRequest, IpcResponse } from '../../shared/ipc';
 import type { HarnessAvailability, HarnessId, ImageAttachment, SessionMeta } from '../../shared/types';
 import type { AnalyticsStore } from '../analytics';
 import type { AppInstructions } from '../app-instructions';
-import type { AssignmentService } from '../assignments/service';
 import type { DesktopFocusTracker } from '../desktop-focus';
 import type { DictationService } from '../dictation/service';
 import type { IntelligenceService } from '../intelligence/service';
 import type { KnowledgeUsage } from '../intelligence/usage';
 import type { KnowledgeService } from '../knowledge/service';
 import type { GitnexusIndexer, GitnexusIndexReason } from '../mcp';
-import type { MissionService } from '../mission-mode/service';
 import type { ModelCatalogCache } from '../model-catalog-cache';
 import type { PiConfigStore } from '../pi-config';
 import type { ProcessTracker } from '../process-tracker';
@@ -88,7 +86,7 @@ export interface HandlerDeps {
   /** Which session the desktop window is on, mirrored to paired browsers; absent in tests. */
   desktopFocus?: DesktopFocusTracker;
   /** P4 offline mirror: synced/cleared when the desktop's mirror policy changes. */
-  remoteMirror?: { sync(): void; disable(): void };
+  remoteMirror?: { sync(): void; disable(): Promise<void> | void };
   /** The code.vocs.io dashboard's analytics uploader (src/main/remote/analytics-sync.ts). */
   analyticsSync?: { sharingChanged(): Promise<unknown> };
   /** Base-pi global config (Settings → Pi); a default store is created when absent. */
@@ -105,10 +103,6 @@ export interface HandlerDeps {
   processes?: Pick<ProcessTracker, 'list' | 'end'>;
   /** Composer dictation; built from userData on first use when absent. */
   dictation?: DictationService;
-  /** Mission mode (desktop owner only); absent in hosts that do not run it. */
-  mission?: Pick<MissionService, 'start' | 'createLead' | 'get' | 'stop' | 'resume' | 'createAssignment'>;
-  /** Every mission's Assignment (desktop owner only); absent in hosts that do not run Mission mode. */
-  assignments?: Pick<AssignmentService, 'list' | 'detail'>;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Push an async event to the connected client (the window today, remote clients later). */
   push: (channel: string, payload: unknown) => void;
@@ -159,15 +153,6 @@ export interface HandlerContext {
 export const SLOW_HANDLER_MS = 1000;
 
 export const sessionIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/, 'Invalid session identifier');
-
-/** A New Session request that starts a Mission Lead; any truthy flag counts, so a forged one is refused too. */
-export const isMissionCreate = (channel: string, req: unknown): boolean =>
-  channel === 'sessions:create' &&
-  !!req &&
-  typeof req === 'object' &&
-  'mission' in req &&
-  (req as { mission?: unknown }).mission !== undefined &&
-  (req as { mission?: unknown }).mission !== false;
 
 /** Pasted images crossing IPC: keep only well-formed image attachments, so a malformed payload
  *  cannot reach the harness with, say, a non-image mime type or a missing body. */
