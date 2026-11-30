@@ -407,6 +407,34 @@ stay failures, including Claude organizations without Fast permission. Offline F
 in `session-fast-mode`, `fast-mode-adapters`, `pi-fast-mode`, `fast-mode-ui` and the registered
 handler tests; `e2e.models` drives both user controls and persistence without spending credit.
 
+### Pi OAuth parity (manual sign-in, two live prompts)
+
+Run this only with approval to use a test account. Start with Pi 0.87.0 and a separate Pi profile;
+never copy credentials from your regular profile or include them in logs. The example uses a model
+from the `openai-codex` catalog and does not request paid Fast mode. On macOS or Linux:
+
+```bash
+pi_bin=/absolute/path/to/pi-0.87.0
+profile=$(mktemp -d "${TMPDIR:-/tmp}/vocs-pi-oauth-XXXXXXXX")
+profile=$(cd "$profile" && pwd -P)
+printf '%s\n' '{"retry":{"enabled":false}}' > "$profile/settings.json"
+PI_CODING_AGENT_DIR="$profile" PI_TELEMETRY=0 "$pi_bin" --offline
+# In Pi, run /login for ChatGPT Subscription, note a listed model ID, then quit.
+model=replace-with-a-listed-model-id
+env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+  PI_CODING_AGENT_DIR="$profile" PI_OFFLINE=1 PI_TELEMETRY=0 \
+  HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi HARNESS_SMOKE_PI_OAUTH_PARITY=1 \
+  HARNESS_SMOKE_PI_BIN="$pi_bin" HARNESS_SMOKE_MODEL="$model" \
+  npm run test:smoke -- -t 'Pi OAuth parity:'
+```
+
+Require **two passing cases**, one per runtime. Pi reads its own `auth.json`; the test does not read
+its contents or use the Vocs Code key vault. This verifies authenticated discovery and a real turn
+from a shared sign-in. It does not prove live token refresh unless the lane started with an expired
+access token and Pi renewed it. For refresh proof, run each lane with its own already-expired test
+sign-in (`-t 'Pi OAuth parity: cli'` and `-t 'Pi OAuth parity: sdk'`) so one run cannot refresh for the
+other. Record the result and head SHA, not the tokens. Remove the disposable profile after testing.
+
 ## Packaged-app checks
 
 Run `npm run dist:dir` plus the relevant suite against `HARNESS_E2E_EXE` for changes to packaging,
