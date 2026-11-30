@@ -133,7 +133,7 @@ export function HarnessLoginsCard() {
           );
         })}
         {summary && <p className={`muted small${summary.error ? ' info-error' : ''}`}>{summary.text}</p>}
-        <p className="muted small">Sign in / setup opens the guide for the runtime Vocs Code actually selected, including bundled binaries. Complete a terminal sign-in, then recheck. Cursor browser sign-in rechecks automatically. Refresh models reloads the catalog without updating a runtime or starting a session. A detected login does not guarantee plan access to every model.</p>
+        <p className="muted small">Sign in / setup opens the guide for the runtime Vocs Code actually selected, including bundled binaries. Complete a terminal sign-in, then recheck. Cursor browser sign-in rechecks automatically while the guide stays open. Refresh models reloads the catalog without updating a runtime or starting a session. A detected login does not guarantee plan access to every model.</p>
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSettings } from '../src/main/settings';
 import { loginArgs, openAntigravityUsage, openHarnessLogin, readHarnessSetup } from '../src/main/harness-setup';
 import { RuntimeResolver } from '../src/main/runtime';
-import { FileCredentialStore } from '@cursor/sdk';
+import { Cursor, FileCredentialStore } from '@cursor/sdk';
 
 const { which, capture, clear } = vi.hoisted(() => ({ which: vi.fn(), capture: vi.fn(), clear: vi.fn() }));
 vi.mock('../src/main/runtime', async (original) => ({ ...await original<typeof import('../src/main/runtime')>(), which, runCapture: capture, clearRuntimeProbeCache: clear }));
@@ -109,6 +109,28 @@ describe('setup requirements', () => {
       expect(capture).not.toHaveBeenCalled();
     } finally {
       load.mockRestore();
+    }
+  });
+  it.each(['stored', 'environment'] as const)('reports missing Cursor SDK repair despite a configured %s key', async (source) => {
+    if (source === 'stored') settings.providers.find((p) => p.id === 'cursor')!.hasApiKey = true;
+    else vi.stubEnv('CURSOR_API_KEY', 'private-configured-fixture');
+    const actual = new RuntimeResolver(runtime.runtimePaths, () => settings);
+    const original = Cursor.auth.login;
+    Reflect.set(Cursor.auth, 'login', undefined);
+    try {
+      const result = await readHarnessSetup(actual, settings, 'cursor');
+      expect(result).toMatchObject({
+        availability: { available: false, detail: expect.stringContaining('Repair or reinstall Vocs Code; installing Cursor CLI will not fix this.') },
+        canInstall: false,
+        requirements: [{ id: 'sdk', available: false }]
+      });
+      expect(result.availability.authenticated).not.toBe(true);
+      expect(result.availability.authMethod).toBeUndefined();
+      expect(result.providers).toContainEqual({ id: 'cursor', source });
+      expect(JSON.stringify(result)).not.toContain('private-configured-fixture');
+      expect(which).not.toHaveBeenCalled();
+    } finally {
+      Cursor.auth.login = original;
     }
   });
   it('discloses configured Codex API credentials without overwriting a detected subscription or leaking their value', async () => {

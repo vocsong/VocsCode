@@ -385,6 +385,23 @@ describe('handler registry', () => {
     }
   });
 
+  it('blocks Cursor browser sign-in for a different backend without disclosing the override', async () => {
+    const { registry, calls, logs } = stubDeps();
+    const login = vi.spyOn(Cursor.auth, 'login').mockRejectedValue(new Error('unexpected sign-in'));
+    vi.stubEnv('CURSOR_BACKEND_URL', 'https://private-backend.example.invalid');
+    try {
+      await expect(registry.invoke('harness:login', { harness: 'cursor' }, 'desktop')).resolves.toEqual({
+        ok: false, error: 'Cursor browser sign-in requires the default Cursor backend. Remove the CURSOR_BACKEND_URL override and restart Vocs Code, or use a configured Cursor API key.'
+      });
+      expect(login).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      expect(logs).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      login.mockRestore();
+    }
+  });
+
   it('reports repair if the Cursor SDK login API is missing, without trying a CLI', async () => {
     const { registry, calls, logs } = stubDeps();
     const original = Cursor.auth.login;
@@ -1638,6 +1655,22 @@ describe('harness:models catalog cache', () => {
     // Each harness has its own entry.
     await registry.invoke('harness:models', { harness: 'pi' });
     expect(discover).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns built-in Cursor models without exposing the SDK failure through IPC', async () => {
+    const actual = await vi.importActual<typeof import('../src/main/harness/registry')>('../src/main/harness/registry');
+    vi.mocked(listHarnessModels).mockImplementationOnce(actual.listHarnessModels);
+    const list = vi.spyOn(Cursor.models, 'list').mockRejectedValueOnce(new Error('fixture vendor diagnostic (private)'));
+    try {
+      const { registry } = rig(tmpDir('cursor-models-failure'));
+      const result = await registry.invoke('harness:models', { harness: 'cursor' }, 'desktop');
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(ids(result)).toContain('auto');
+      expect(result).toMatchObject({ error: 'Could not check Cursor models. Showing built-in suggestions when available. Check your Cursor connection and retry.' });
+      expect(JSON.stringify(result)).not.toContain('fixture vendor diagnostic');
+    } finally {
+      list.mockRestore();
+    }
   });
 
   it('clears only the Cursor catalog and re-probes availability on completed SDK sign-in', async () => {

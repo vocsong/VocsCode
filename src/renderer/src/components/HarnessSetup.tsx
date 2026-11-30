@@ -74,7 +74,7 @@ export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
     }
   };
 
-  const canLogin = !isWeb && canInvoke('harness:login');
+  const canLogin = harness !== 'cursor' || (!isWeb && canInvoke('harness:login'));
   const login = async (device = false) => {
     if (!status?.loginId || busy || !canLogin) return;
     const request = ++generation.current;

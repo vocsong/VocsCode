@@ -207,7 +207,7 @@ export interface IpcContract {
   'harness:availability': [{ id?: HarnessId; refresh?: boolean } | void, Partial<Record<HarnessId, HarnessAvailability>>];
   /** Fresh selected-runtime and dependency checks; no model request and no credentials returned. */
   'harness:setup': [{ harness: HarnessId }, HarnessSetupStatus];
-  /** Desktop-owner action only. Opens the selected runtime's vendor login in a terminal. */
+  /** Desktop-owner action only. Starts terminal sign-in for CLI harnesses; for Cursor, waits for browser-based SDK sign-in to complete. */
   'harness:login': [{ harness: Exclude<LoginHarnessId, 'cursor'>; device?: boolean } | { harness: 'cursor' }, HarnessLoginResult];
   /** Desktop-owner action only. Reads provider account windows, never credentials or raw output. */
   'subscriptions:read': [{ provider: InlineSubscriptionProvider }, SubscriptionLimits];
