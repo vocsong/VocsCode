@@ -22,6 +22,74 @@ afterEach(cleanup);
 function nav(name: string) { return within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name }); }
 
 describe('task-oriented settings navigation', () => {
+  it('keeps banners in General and finds the desktop microphone picker in Sound', async () => {
+    const enumerateDevices = vi.fn().mockResolvedValue([
+      { kind: 'audioinput', deviceId: 'default', label: 'Default' },
+      { kind: 'audioinput', deviceId: 'usb-input', label: 'USB microphone' },
+      { kind: 'audiooutput', deviceId: 'speaker', label: 'Speakers' },
+    ]);
+    const getUserMedia = vi.fn();
+    const devices = Object.assign(new EventTarget(), { enumerateDevices, getUserMedia });
+    vi.stubGlobal('navigator', { mediaDevices: devices });
+    try {
+      render(<SettingsView />);
+      expect(screen.getByRole('checkbox', { name: /Desktop notifications/ })).toBeTruthy();
+      const soundsInGeneral = screen.queryByRole('checkbox', { name: 'Notification sounds' });
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search settings' }), { target: { value: 'microphone input' } });
+      fireEvent.click(screen.getByRole('button', { name: /Microphone input/ }));
+      expect(nav('Sound').getAttribute('aria-current')).toBe('page');
+      expect(soundsInGeneral).toBeNull();
+      const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Microphone input' });
+      expect(await screen.findByRole('option', { name: 'USB microphone' })).toBeTruthy();
+      expect(Array.from(picker.options, (option) => option.text)).toEqual(['System default', 'USB microphone']);
+      expect(picker.value).toBe('');
+      const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new DOMException('Disk is full', 'QuotaExceededError'); });
+      fireEvent.change(picker, { target: { value: 'usb-input' } });
+      expect(picker.value).toBe('');
+      expect(screen.getByText(/Could not save the microphone choice/)).toBeTruthy();
+      setItem.mockRestore();
+      fireEvent.change(picker, { target: { value: 'usb-input' } });
+      expect(picker.value).toBe('usb-input');
+
+      enumerateDevices.mockResolvedValue([{ kind: 'audioinput', deviceId: 'other', label: 'Other microphone' }]);
+      await act(async () => devices.dispatchEvent(new Event('devicechange')));
+      expect(picker.selectedOptions[0]?.text).toBe('Saved microphone (unavailable)');
+      expect(screen.getByText(/Reconnect it or choose System default/)).toBeTruthy();
+      fireEvent.change(picker, { target: { value: '' } });
+      expect(picker.value).toBe('');
+      expect(screen.queryByText(/Reconnect it or choose System default/)).toBeNull();
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(invokeMock).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
+  it('opens a stream only on explicit detection and stops it before listing microphones again', async () => {
+    const enumerateDevices = vi.fn().mockResolvedValueOnce([{ kind: 'audioinput', deviceId: '', label: '' }]);
+    const stop = vi.fn(() => {
+      enumerateDevices.mockResolvedValue([{ kind: 'audioinput', deviceId: 'usb', label: 'USB headset' }]);
+    });
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
+    vi.stubGlobal('navigator', { mediaDevices: Object.assign(new EventTarget(), { enumerateDevices, getUserMedia }) });
+    try {
+      render(<SettingsView />);
+      fireEvent.click(nav('Sound'));
+      const detect = await screen.findByRole('button', { name: 'Detect microphones' });
+      expect(getUserMedia).not.toHaveBeenCalled();
+      fireEvent.click(detect);
+      expect(await screen.findByRole('option', { name: 'USB headset' })).toBeTruthy();
+      expect(getUserMedia.mock.calls).toEqual([[{ audio: true }]]);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(enumerateDevices).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('button', { name: 'Detect microphones' })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('finds Vocs account sign-in and read-only Hub catalog in Connections', async () => {
     render(<SettingsView />);
     fireEvent.click(nav('Vocs account'));

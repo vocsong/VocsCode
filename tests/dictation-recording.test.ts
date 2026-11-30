@@ -32,6 +32,7 @@ const decodeAudioData = vi.fn(async (_data: ArrayBuffer) => ({ duration: 0 }));
 
 beforeEach(() => {
   FakeRecorder.instances.length = 0;
+  vi.stubGlobal('localStorage', { getItem: () => null });
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopTrack }] }) } });
   vi.stubGlobal('MediaRecorder', FakeRecorder);
   vi.stubGlobal('AudioContext', class {
