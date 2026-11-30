@@ -139,10 +139,15 @@ loses the Git panel.
 | **Codex (app-server)** | `codex app-server` JSON-RPC — the same engine as the Codex desktop app | interactive (command + file-change requests), steer, interrupt | all pages of Codex's dynamic `model/list` (static fallback only), plus every enabled OpenAI-wire provider (OpenRouter, DeepSeek, OpenCode Go, Groq, …), registered per session as a `model_providers` entry using the Responses API | injected (`config.mcp_servers`) |
 | **Codex (exec SDK)** | `@openai/codex-sdk` | none — sandbox mode is the boundary | all pages of Codex's dynamic `model/list` via a short-lived app-server probe (static fallback only) | injected (`config.mcp_servers`; secrets via the environment) — Codex declines MCP tool calls under this adapter's `approvalPolicy: never` |
 | **Cursor** | `@cursor/sdk` (same agent loop as the Cursor app/CLI, local runtime) | none — Cursor's sandbox + Plan-mode read-only tool allowlist are the boundary | `Cursor.models.list()`, billed to the Cursor plan | inherited — Cursor reads its own `mcp.json`; import/export only |
-| **Pi** | `pi --mode rpc` + bundled approvals and MCP-bridge extensions | interactive | pi's registry plus the app's bundled catalogs for every provider pi already lists (Anthropic, OpenAI, Codex OAuth, Google, DeepSeek, OpenRouter, OpenCode Go, Ollama, custom) | injected — the bridge extension registers each MCP tool with pi |
+| **Pi** | `pi --mode rpc` by default, or a separate Node child using Pi's SDK and `runRpcMode()` on opt-in; both load the same bundled approvals and MCP bridge | interactive | CLI: cached `pi --list-models` plus bundled rows for listed providers; SDK: live Pi profile catalog with exactly resolvable bundled rows | injected — the bridge extension registers each MCP tool with pi |
 | **Google Antigravity** | Google's `agy acp` over stdio, using the saved Google sign-in | every mode: the CLI's strict tool policy routes each tool call to the ACP client policy; Plan also sets the vendor `plan` mode | account-advertised Gemini models and thinking levels after connection | stdio servers injected through `session/new.mcpServers` |
 | **ACP agent** | Agent Client Protocol over stdio: **DeepSeek Harness** (`dsh --profile acp`), Claude Agent ACP, Codex ACP, Pi ACP, Gemini CLI, anything else | interactive (`session/request_permission`) | agent-advertised config options | injected (`session/new.mcpServers`) |
 | **Native loop** | built-in loop with bash / read / write / edit / glob / grep | interactive | Anthropic API or any OpenAI-compatible endpoint (OpenAI, DeepSeek, OpenRouter, OpenCode Go, Ollama, LM Studio, Groq, xAI, Mistral, Gemini) | client — the app runs the MCP client itself |
+
+Both Pi cards in New Session map to the same harness ID, `pi`. `SessionConfig.piRuntime` persists
+with the chat; if absent, launch the CLI. Only SDK chats read the optional SDK path and probe the
+SDK catalog. They share the CLI's Pi profile but not its model cache; a failed SDK startup never
+launches the CLI in its place. See [Pi setup](ONBOARDING.md#subscription-and-api-routes).
 
 Ordinary **Pi Steer interrupts the active run**, waits for cancellation and turn bookkeeping to
 settle, then admits the directive as a fresh prompt. Queue remains non-interrupting and FIFO;
