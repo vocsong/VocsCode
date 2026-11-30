@@ -38,10 +38,16 @@ function evaluate(condition: string, run: Run): boolean {
   return Boolean(new Function(`return (${js});`)());
 }
 
+function stepOf(body: string, name: string): string {
+  const steps = body.split(/^ {6}- /m);
+  const step = steps.find((entry) => entry.startsWith(`name: ${name}\n`));
+  expect(step, `step ${name} exists`).toBeDefined();
+  return step ?? '';
+}
+
 /** The `if:` of a job (indent 4) or a named step (indent 8), joining a folded `>-` block. */
 function conditionOf(body: string, step?: string): string | undefined {
-  const scope = step ? body.slice(body.indexOf(`- name: ${step}\n`)) : body;
-  if (step) expect(body, `step ${step} exists`).toContain(`- name: ${step}\n`);
+  const scope = step ? stepOf(body, step) : body;
   const indent = step ? ' {8}' : ' {4}';
   const match = new RegExp(`^${indent}if: *(>-\\n((?:${indent} {2}.*\\n)+)|.*)`, 'm').exec(scope);
   if (!match) return undefined;
@@ -64,13 +70,36 @@ describe('CI tier boundaries', () => {
     for (const run of Object.keys(runs) as Run[]) expect(evaluate(condition, run), `${name} on ${run}`).toBe(releaseTierRuns.includes(run));
   });
 
-  it('skips no CI job on master pushes or dispatch, which the release tag gate requires', () => {
+  it('skips no release-tier job on master pushes or dispatch, which the release tag gate requires', () => {
     for (const [name, body] of jobsOf('ci.yml')) {
+      if (name === 'windows-builders') continue; // develop PR only
       const condition = conditionOf(body);
       if (!condition) continue;
       expect(evaluate(condition, 'a push to master'), name).toBe(true);
       expect(evaluate(condition, 'a manual dispatch'), name).toBe(true);
     }
+  });
+
+  it('runs the focused Windows Builder tests only for applicable develop PRs', () => {
+    const builders = job('windows-builders');
+    expect(builders).toContain('name: Windows Builder lifecycle (offline)');
+    expect(builders).toContain('runs-on: windows-latest');
+    for (const run of Object.keys(runs) as Run[]) {
+      expect(evaluate(conditionOf(builders)!, run), run).toBe(run === 'a PR into develop');
+    }
+    expect(builders).toContain('fetch-depth: 0');
+    const scope = stepOf(builders, 'Check Builder lifecycle scope');
+    expect(scope).toContain('id: scope');
+    expect(scope).toContain('PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}');
+    expect(scope).toContain('git merge-base "$PR_BASE_SHA" HEAD');
+    expect(scope).toContain('git diff --name-only -z --no-renames "$base" HEAD | node scripts/builder-lifecycle-scope.mjs >> "$GITHUB_OUTPUT"');
+    expect(conditionOf(builders, 'Builder lifecycle not applicable')).toBe("steps.scope.outputs.run == 'false'");
+    expect(stepOf(builders, 'Builder lifecycle not applicable')).toContain('echo "Windows Builder lifecycle: not applicable"');
+    expect(conditionOf(builders, 'Run Builder lifecycle tests')).toBe("steps.scope.outputs.run == 'true'");
+    const tests = stepOf(builders, 'Run Builder lifecycle tests');
+    expect(tests).toContain('node scripts/builder-lifecycle-scope.mjs --files');
+    expect(tests).toContain('npx vitest run "${suites[@]}" --no-file-parallelism --reporter=default --reporter=json --outputFile="$report"');
+    expect(tests).toContain('node scripts/test-report-check.mjs "$report" "${suites[@]}"');
   });
 
   it('lets an in-flight develop release tier finish but cancels superseded runs elsewhere', () => {
@@ -211,7 +240,8 @@ describe('release tag gate', () => {
     expect(gate).toContain('-f head_sha="$SHA"');
     expect(gate).toContain('select((.event == "push" and .head_branch == "master") or .event == "workflow_dispatch")');
     expect(gate).toContain('select(.status == "completed" and .conclusion == "success")');
-    // A successful run with a skipped job (a release-tier job guarded out) does not count.
+    // A skipped release-tier job still fails; only the develop-PR-only job may be skipped.
+    expect(gate).toContain('select(.name != "Windows Builder lifecycle (offline)" or .conclusion != "skipped")');
     expect(gate).toContain('select(.conclusion != "success")');
     expect(gate).toMatch(/CI_WAIT_MINUTES: '\d+'/);
     expect(gate).toMatch(/timeout-minutes: \d+/);
@@ -329,7 +359,11 @@ describe('develop release-tier signal', () => {
   it('reacts to completed CI runs on develop, outside CI itself', () => {
     expect(signal).toMatch(/^on:\n {2}workflow_run:\n {4}workflows: \[CI\]\n {4}types: \[completed\]\n {4}branches: \[develop\]\n/m);
     expect(signal).not.toMatch(/^ {2}(push|pull_request|pull_request_target):/m);
-    expect([...jobsOf('ci.yml').keys()]).toEqual(['gate', 'e2e', 'packaged-smoke', 'windows-offline']);
+    const releaseJobs = [...jobsOf('ci.yml')].filter(([, body]) => {
+      const condition = conditionOf(body);
+      return !condition || evaluate(condition, 'a push to develop');
+    });
+    expect(releaseJobs.map(([name]) => name)).toEqual(['gate', 'e2e', 'packaged-smoke', 'windows-offline']);
   });
 
   it('reports only develop pushes that finished, never PR or cancelled runs', () => {
