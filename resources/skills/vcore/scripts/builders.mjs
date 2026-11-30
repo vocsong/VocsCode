@@ -13,6 +13,8 @@
  * endedAt to an ISO timestamp, and summary to a one-line string. Do this before exiting.
  * PID identifies the detached tree's supervisor, not the harness. Polling saves
  * descendant identities in children; preserve them and watchReportedStatus.
+ * Cleanup may record leftover (the worktree path) and leftoverContainer (its
+ * resolved parent) when Git unregisters a worktree but leaves files behind.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -32,6 +34,7 @@ const validId = (id) => typeof id === 'string' && idPattern.test(id) && !id.ends
 
 class UsageError extends Error {}
 class Keep extends Error {}
+class PartialRemoval extends Keep {}
 const usage = `Usage: node builders.mjs <command> --state <state folder> --run <run id> [options]
   start --id <id> --slice <slice> --worktree <abs> --branch <branch> [--base <ref>]
         --harness <h> --model <m> --thinking <t> --estimate <minutes> --brief <abs> --log <abs> -- <command...>
@@ -73,8 +76,8 @@ function parse([action, ...args]) {
   return input;
 }
 
-function exec(command, args, cwd) {
-  return spawnSync(command, args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 8000,
+function exec(command, args, cwd, timeout = 8000) {
+  return spawnSync(command, args, { cwd, encoding: 'utf8', windowsHide: true, timeout,
     env: { ...process.env, LC_ALL: 'C', GH_PROMPT_DISABLED: '1', GIT_OPTIONAL_LOCKS: '0' } });
 }
 
@@ -94,11 +97,11 @@ function linuxProcess(pid, boot) {
   return null;
 }
 
-function processSnapshot(pid) {
+function processSnapshot(pid, timeout) {
   if (windows) {
     const filter = pid === undefined ? '' : ` -Filter 'ProcessId=${pid}'`;
     const result = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process${filter} | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks } }`]);
+      `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process${filter} | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks } }`], undefined, timeout);
     if (result.status !== 0) throw new Error('Windows process query failed');
     return result.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => {
       const [pid, parent, ticks] = line.trim().split(/\s+/);
@@ -111,7 +114,7 @@ function processSnapshot(pid) {
     return pids.filter(validPid).map((id) => linuxProcess(id, boot)).filter(Boolean);
   }
   const result = exec('ps', [...(pid === undefined ? ['-e'] : ['-p', String(pid)]),
-    '-o', 'pid=', '-o', 'ppid=', '-o', 'stat=', '-o', 'lstart=']);
+    '-o', 'pid=', '-o', 'ppid=', '-o', 'stat=', '-o', 'lstart='], undefined, timeout);
   if (pid !== undefined && result.status === 1 && !result.stderr.trim()) return [];
   if (result.status !== 0) throw new Error('ps process query failed');
   return result.stdout.split('\n').filter((line) => line.trim()).flatMap((line) => {
@@ -367,10 +370,17 @@ async function stopRecorded(record, dryRun) {
       if (error.code !== 'ESRCH') throw error;
     }
   }
-  if (!dryRun && !windows) {
-    for (const { pid, startTime } of stopped) {
-      for (let i = 0; i < 10 && processIdentity(pid) === startTime; i++) await sleep(20);
-      if (processIdentity(pid) === startTime) throw new Error(`PID ${pid} did not exit`);
+  if (!dryRun && stopped.length) {
+    // A successful kill request does not guarantee handles have been released yet.
+    const deadline = performance.now() + 10_000;
+    let pending = stopped;
+    while (pending.length) {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new Error(`PID(s) ${pending.map(({ pid }) => pid).join(', ')} did not exit`);
+      const snapshot = processSnapshot(pending.length === 1 ? pending[0].pid : undefined, remaining);
+      const live = new Map(snapshot.map(({ pid, startTime }) => [pid, startTime]));
+      pending = pending.filter(({ pid, startTime }) => live.get(pid) === startTime);
+      if (pending.length) await sleep(100);
     }
   }
   return stopped.length > 0;
@@ -384,7 +394,7 @@ function samePath(a, b) {
   return path.relative(a, b) === '';
 }
 
-function inspectTree(root) {
+function inspectTree(root, allowRootGit = true) {
   const links = [];
   const dirs = [root];
   while (dirs.length) {
@@ -393,6 +403,7 @@ function inspectTree(root) {
       const file = path.join(dir, name);
       if ((windows ? name.toLowerCase() : name) === '.git') {
         if (dir !== root) throw new Keep(`contains nested .git at ${file}`);
+        if (!allowRootGit) throw new Keep(`contains .git at ${file}`);
         continue;
       }
       const stat = fs.lstatSync(file);
@@ -477,7 +488,48 @@ function landed(main, record, cache) {
   return { tip, merged: false, pushed: !!remote && ancestor(main, tip, remote) };
 }
 
+function registeredTrees(main) {
+  return gitChecked(main, 'worktree', 'list', '--porcelain', '-z').split('\0')
+    .filter((field) => field.startsWith('worktree ')).map((field) => field.slice(9));
+}
+
+function removeLeftover(main, record, dryRun) {
+  const { worktree, leftover, leftoverContainer } = record;
+  if (typeof leftover !== 'string' || !path.isAbsolute(leftover) || !samePath(leftover, worktree)) {
+    throw new Keep('leftover does not match the recorded worktree');
+  }
+  const registered = registeredTrees(main);
+  if (registered.some((tree) => samePath(tree, worktree))) throw new Keep('leftover is a registered worktree');
+  const stat = exists(worktree);
+  if (stat) {
+    if (!stat.isDirectory()) throw new Keep('leftover is not a real directory');
+    const container = fs.realpathSync(path.dirname(path.resolve(worktree)));
+    if (typeof leftoverContainer !== 'string' || !path.isAbsolute(leftoverContainer) || !samePath(container, leftoverContainer)) {
+      throw new Keep('leftover is outside its original worktree container');
+    }
+    const dir = path.join(container, path.basename(path.resolve(worktree)));
+    if (registered.some((tree) => {
+      const relative = path.relative(dir, tree);
+      return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
+    })) {
+      throw new Keep('leftover is or contains a registered worktree');
+    }
+    const links = inspectTree(dir, false);
+    if (!dryRun) {
+      for (const link of links) fs.unlinkSync(link);
+      try { fs.rmSync(dir, { recursive: true }); }
+      catch (error) {
+        if (['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(error.code)) throw new Keep(`remaining files could not be removed (${error.message})`);
+        throw error;
+      }
+    }
+  }
+  if (!dryRun) update(record, { leftover: undefined, leftoverContainer: undefined });
+  return !!stat;
+}
+
 function removeTree(main, record, dryRun, cache) {
+  if (record.leftover !== undefined) return removeLeftover(main, record, dryRun);
   const { worktree, branch } = record;
   const stat = exists(worktree);
   if (!stat) return false;
@@ -486,9 +538,7 @@ function removeTree(main, record, dryRun, cache) {
   if (!samePath(common(main), common(worktree)) || !samePath(fs.realpathSync(worktree), fs.realpathSync(gitChecked(worktree, 'rev-parse', '--show-toplevel')))) {
     throw new Keep('not a worktree of this repository');
   }
-  const registered = gitChecked(main, 'worktree', 'list', '--porcelain', '-z').split('\0')
-    .some((field) => field.startsWith('worktree ') && samePath(field.slice(9), worktree));
-  if (!registered) throw new Keep('not a registered Git worktree');
+  if (!registeredTrees(main).some((tree) => samePath(tree, worktree))) throw new Keep('not a registered Git worktree');
   if (gitChecked(worktree, 'rev-parse', '--symbolic-full-name', 'HEAD') !== `refs/heads/${branch}`) throw new Keep('checked-out branch differs');
   if (gitChecked(worktree, 'status', '--porcelain', '--untracked-files=all')) throw new Keep('dirty');
   const links = inspectTree(worktree);
@@ -509,12 +559,19 @@ function removeTree(main, record, dryRun, cache) {
         throw new Error('worktree changed while unlinking');
       }
     }
+    const container = fs.realpathSync(path.dirname(path.resolve(worktree)));
     try {
       gitChecked(main, 'worktree', 'remove', ...(expected.size ? ['--force'] : []), '--', worktree);
     } catch (error) {
-      if (/failed to delete|permission denied|resource busy|sharing violation/i.test(error.message)) {
-        throw new Keep(`files in use; not removed (${error.message})`);
+      const filesInUse = /failed to delete|permission denied|resource busy|sharing violation/i.test(error.message);
+      if (!registeredTrees(main).some((tree) => samePath(tree, worktree))) {
+        if (!exists(worktree)) return true;
+        update(record, { leftover: worktree, leftoverContainer: container });
+        const message = `${worktree} — remaining files will be retried`;
+        if (filesInUse) throw new PartialRemoval(`partially removed (files in use): ${message}`);
+        throw new Error(`partially removed: ${message} (${error.message})`);
       }
+      if (filesInUse) throw new Keep(`files in use; not removed (${error.message})`);
       throw error;
     }
   }
@@ -618,15 +675,28 @@ async function cleanup(input) {
   }
   const retained = [];
   const removedTrees = [];
-  for (const record of items.filter((item, index) => !items.slice(0, index).some((other) => samePath(item.worktree, other.worktree)))) {
+  // Follow-up builders may share a worktree. Retry via the record that owns its leftover marker.
+  const trees = new Map();
+  for (const item of items) {
+    const key = path.resolve(item.worktree);
+    const location = windows ? key.toLowerCase() : key;
+    if (!trees.has(location) || item.leftover !== undefined) trees.set(location, item);
+  }
+  for (const record of trees.values()) {
     try {
-      if (!exists(record.worktree)) continue;
+      if (record.leftover === undefined && !exists(record.worktree)) continue;
       if ([...blocked, ...others].some((other) => samePath(record.worktree, other.worktree))) throw new Keep('still referenced by another builder or process was not stopped');
-      if (removeTree(main, record, dry, cache)) {
+      const latest = readRecord(record.file);
+      if (!samePath(record.worktree, latest.worktree)) throw new Error('recorded worktree changed during cleanup');
+      if (removeTree(main, latest, dry, cache)) {
         removedTrees.push(record.worktree);
         remove('worktree', record.worktree);
       }
-    } catch (error) { retained.push(record); issue('worktree', record.worktree, error); }
+    } catch (error) {
+      retained.push(record);
+      if (error instanceof PartialRemoval) console.log(error.message);
+      else issue('worktree', record.worktree, error);
+    }
   }
   const keptBranches = new Set();
   for (const record of items.filter((item, index) => !items.slice(0, index).some((other) => item.branch === other.branch))) {
