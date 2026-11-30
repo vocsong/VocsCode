@@ -105,6 +105,29 @@ describe('Shared turn admission and dispatch', () => {
     expect(JSON.stringify(items)).not.toContain(CANARY);
   });
 
+  it('keeps a recoverable typed first prompt when startup fails after creation', async () => {
+    const f = await fixture();
+    const boot = deferred<void>();
+    start = () => boot.promise;
+    const typed = `${REQUEST} `;
+    const fresh = await f.manager.createWithSharedSkill({ config: f.meta.config, initialPrompt: typed }, async () => approved, receipt.revision);
+    expect(f.store.get(fresh.id)).toBe(fresh);
+    await vi.waitFor(() => expect(contexts).toHaveLength(1));
+    boot.reject(new Error('Harness is not signed in'));
+    await vi.waitFor(() => expect(fresh.lastError).toContain('Harness is not signed in'));
+    expect(fresh.config.permissionMode).toBe('plan');
+    expect(createAdapter).toHaveBeenCalledTimes(1);
+    expect(sent[0]).not.toHaveBeenCalled();
+    await f.manager.flushPendingPersists();
+    const reopened = new SessionStore(f.dir);
+    await reopened.load();
+    const items = await reopened.readTranscript(fresh.id);
+    const userItems = items.filter((item) => item.kind === 'user');
+    expect(userItems).toEqual([expect.objectContaining({ text: typed })]);
+    expect(userItems[0]).not.toHaveProperty('sharedSkill');
+    expect(JSON.stringify(items)).not.toContain(CANARY);
+  });
+
   it.each(['codex', 'codex-exec', 'claude', 'pi', 'antigravity'] as const)('passes one reviewed ordinary text turn to %s, preserving Plan and the typed row', async (harness) => {
     const f = await fixture(harness);
     await f.invoke();

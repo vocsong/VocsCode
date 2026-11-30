@@ -34,6 +34,7 @@ import { isWithin } from './util/paths';
 import type { Logger } from './log';
 import {
   configuredResources,
+  discoverDefaultPiCommands,
   DISCOVERERS,
   listPiAgents,
   PI_PROMPT_NAMES,
@@ -197,6 +198,11 @@ export class PiConfigStore {
     const { settings, error } = await readSettingsFile(path.join(agentDir, 'subagents.json'));
     if (error) return { subagents: {}, subagentsError: error };
     return { subagents: sanitizeSubagents(settings) };
+  }
+
+  firstPromptCommands(args: readonly string[]) {
+    const { agentDir, settingsPath } = this.paths();
+    return withPiConfig(agentDir, () => discoverDefaultPiCommands(agentDir, settingsPath, args));
   }
 
   /** Everything the Settings → Pi page renders, ordered after earlier mutations; malformed files report. */

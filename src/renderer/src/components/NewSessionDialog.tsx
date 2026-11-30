@@ -8,10 +8,9 @@ import { FAST_MODE_COST_WARNING, fastModeSupport } from '../../../shared/fast-mo
 import { insertTranscript } from '../../../shared/dictation';
 import { modelName as formatModelName } from '../../../shared/model-names';
 import { rememberedModel, resolveNewSessionDefaults, withFolderSessionDefaults } from '../../../shared/session-defaults';
-import { harnessRoutedText } from '../../../shared/harness-commands';
+import { harnessRoutedText, type HarnessCommand } from '../../../shared/harness-commands';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../../../shared/shared-skills';
 import { canInvoke, invoke, isWeb, modKey } from '../api';
-import { harnessCommandNote } from '../harness-commands';
 import { extractDroppedFiles, isFileDrag, readAttachments } from '../attachments';
 import { rememberEffort, rememberWithoutEffort } from '../sessionActions';
 import { useStore } from '../store';
@@ -271,15 +270,32 @@ export function NewSessionDialog() {
     if (sharedPin && parseSharedSkillCommand(next)?.name !== sharedPin.name) setSharedPin(undefined);
     setPrompt(next);
   };
+  const canListPi = harness === 'pi' && !!projectRoot && !isWeb && canInvoke('pi:firstPromptCommands');
+  const [piCommands, setPiCommands] = useState<{ projectRoot: string; entries: HarnessCommand[] }>();
+  const localCommands = canListPi && piCommands?.projectRoot === projectRoot ? piCommands.entries : [];
   const completion = usePromptCompletion(promptRef, {
-    text: prompt, setText: updatePrompt, app: FIRST_PROMPT_COMMANDS, harness: [], harnessName: descriptor.name,
-    harnessNote: harnessCommandNote(descriptor, undefined), listShared, offerShared: listShared,
+    text: prompt, setText: updatePrompt, app: FIRST_PROMPT_COMMANDS, harness: localCommands, harnessName: descriptor.name,
+    harnessNote: localCommands.length
+      ? 'User-installed Pi skills and templates. Project or extension commands may differ; you can still type them.'
+      : `No ${descriptor.name} commands to suggest before Start. You can still type a native invocation.`,
+    showEmptySlashNote: true, listShared, offerShared: listShared,
     searchScope: canSearchProject ? { projectRoot } : undefined,
     onPickShared: ({ name, revision }) => {
       setSharedPin({ name, revision });
       setPrompt(`/skill ${name} `);
     }
   });
+
+  const slashOpen = completion.slashOpen;
+  useEffect(() => {
+    setPiCommands(undefined);
+    if (!slashOpen || !canListPi) return;
+    let alive = true;
+    void invoke('pi:firstPromptCommands', undefined).then((entries) => {
+      if (alive) setPiCommands({ projectRoot, entries: entries.filter(({ name }) => !APP_COMMAND_NAMES.includes(name.toLowerCase())) });
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [slashOpen, canListPi, projectRoot]);
 
   const create = async () => {
     if (creating || modelsLoading) return;

@@ -27,7 +27,7 @@ async function scriptedAgy(tmp: string, promptLog: string, startupLog: string): 
   await fs.writeFile(promptLog, '');
   await fs.writeFile(startupLog, '');
   await fs.writeFile(script, `
-const { appendFileSync } = require('node:fs');
+const { appendFileSync, existsSync } = require('node:fs');
 const { createInterface } = require('node:readline');
 if (process.argv.includes('--version')) { console.log('agy 99.0.0'); process.exit(0); }
 const send = (message) => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }));
@@ -46,6 +46,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'session/list': reply({ sessions: [] }); break;
     case 'session/new':
       logStartup(catalogProbe ? 'catalog session/new' : 'runtime session/new');
+      if (!catalogProbe && existsSync(${JSON.stringify(path.join(tmp, 'refuse-start'))})) {
+        send({ id, error: { code: -32000, message: 'Scripted harness startup refused' } });
+        break;
+      }
       reply({ sessionId: 'scripted-' + process.pid, modes: {
         currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }]
       } });
@@ -298,7 +302,28 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Shared skill
       await first.screenshot({ path: path.join(root, 'tests', 'artifacts', 'shared-skills-first-prompt.png') });
       await close();
       expect(await readStartup()).toEqual(['Start', 'runtime initialize', 'runtime session/new']);
-      expect(await readPrompts()).toEqual([...prompts, [{ type: 'text', text: expect.stringContaining(skillBody) }]]);
+      const acceptedPrompts = [...prompts, [{ type: 'text', text: expect.stringContaining(skillBody) }]];
+      expect(await readPrompts()).toEqual(acceptedPrompts);
+
+      // A rejected runtime start must leave the newly created session selected with the typed
+      // request, not the previous transcript, expanded instructions, or a success badge.
+      await fs.writeFile(path.join(tmp, 'refuse-start'), '');
+      const failed = await launch();
+      await failed.getByTestId('new-session').first().click();
+      const failedDialog = failed.getByRole('dialog', { name: /^New session/ });
+      const failedPrompt = failedDialog.getByRole('textbox', { name: 'First prompt (optional)' });
+      await expect.poll(() => failedDialog.getByRole('button', { name: /Start session/ }).isEnabled()).toBe(true);
+      const retryText = `${stageCommand} Retain this request for a retry. `;
+      await failedPrompt.fill(retryText);
+      await failedPrompt.press('Enter');
+      await failedDialog.waitFor({ state: 'hidden' });
+      const failedUser = failed.locator('.msg-user');
+      await failedUser.getByText('Retain this request for a retry.', { exact: false }).waitFor();
+      await failed.getByText(/Failed to start harness: .*Scripted harness startup refused/).waitFor();
+      expect(await failedUser.locator('.msg-text').allTextContents()).toEqual([retryText]);
+      expect(await failedUser.getByText(`Shared skill: ${skillName}`, { exact: true }).count()).toBe(0);
+      await close();
+      expect(await readPrompts()).toEqual(acceptedPrompts);
     } finally {
       try {
         await close();

@@ -188,6 +188,30 @@ describe('NewSessionDialog', () => {
     expect(invoke.mock.calls.filter(([name]) => /^(sessions:create|sharedSkills:startSession)$/.test(name))).toHaveLength(1);
   });
 
+  it('selects a local Pi prompt template without sending until Start', async () => {
+    const defaults = invoke.getMockImplementation();
+    invoke.mockImplementation(async (channel: string) => channel === 'pi:firstPromptCommands'
+      ? [{ name: 'review-fixture', kind: 'prompt', description: 'Review the fixture' }]
+      : defaults?.(channel));
+    useStore.setState({ settings: { ...settings, defaultHarness: 'pi' } });
+    render(<NewSessionDialog />);
+    const prompt = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'First prompt (optional)' });
+    const start = screen.getByTitle<HTMLButtonElement>('Start from the prompt area with Enter');
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(invoke).not.toHaveBeenCalledWith('pi:firstPromptCommands', undefined);
+    fireEvent.change(prompt, { target: { value: '/rev' } });
+    await screen.findByRole('option', { name: /review-fixture/ });
+    fireEvent.keyDown(prompt, { key: 'Enter' });
+    expect(prompt.value).toBe('/review-fixture ');
+    expect(invoke).not.toHaveBeenCalledWith('sessions:create', expect.anything());
+    fireEvent.change(prompt, { target: { value: '/review-fixture tile' } });
+    fireEvent.keyDown(prompt, { key: 'Enter' });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({
+      config: expect.objectContaining({ harness: 'pi', projectRoot: 'G:/project' }), initialPrompt: '/review-fixture tile'
+    })));
+    expect(invoke).not.toHaveBeenCalledWith('sharedSkills:startSession', expect.anything());
+  });
+
   it.each([
     ['/skill:pdf extract page two', '/skill:pdf extract page two'],
     ['//usage run the harness version', '/usage run the harness version'],
@@ -201,6 +225,8 @@ describe('NewSessionDialog', () => {
     fireEvent.click(start);
     expect(invoke).not.toHaveBeenCalledWith('sessions:create', expect.anything());
     expect(useStore.getState().toast).toHaveBeenCalledWith(expect.stringContaining('after the session starts'), 'info');
+    fireEvent.change(prompt, { target: { value: '/unlisted' } });
+    expect(screen.getByRole('note').textContent).toContain('You can still type a native invocation.');
     fireEvent.change(prompt, { target: { value: typed } });
     fireEvent.click(start);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({ initialPrompt })));

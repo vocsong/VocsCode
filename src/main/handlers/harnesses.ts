@@ -192,6 +192,10 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   handle('instructions:read', () => appInstructions().read());
   handle('instructions:write', ({ scope, content }) => appInstructions().write(scope, content));
   handle('pi:setup', () => piConfig.read());
+  handle('pi:firstPromptCommands', (input) => {
+    z.undefined().parse(input);
+    return piConfig.firstPromptCommands(settings.get().pi.extraArgs ?? []);
+  });
   handle('pi:preferences', (patch) => piConfig.updatePreferences(patch));
   handle('pi:resource', ({ type, path: p, enabled }) => piConfig.setResourceEnabled(type, p, enabled));
   handle('pi:prompt:write', ({ name, content }) => piConfig.writePrompt(name, content));

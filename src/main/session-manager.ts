@@ -507,8 +507,20 @@ export class SessionManager {
     if (shared) {
       // Like a regular first prompt, Start returns the created session while its first turn starts.
       // Reserve through the same admission path before exposing the session to the renderer.
-      void this.sendSharedSkill(id, shared.text, shared.resolve, shared.revision)
-        .catch((e) => this.emit(id, { type: 'error', message: errorMessage(e) }));
+      let recorded = false;
+      void this.dispatchSharedSkill(id, shared.text, shared.resolve, shared.revision, () => { recorded = true; })
+        .catch((e) => {
+          // Keep the typed request available to copy back into Composer. This is neither a
+          // Shared skill receipt nor a second send, including after ambiguous transport errors.
+          if (!recorded && this.get(id) === meta) {
+            const ts = Date.now();
+            this.emit(id, { type: 'item.upsert', item: {
+              id: shortId('u_'), kind: 'user', ts, text: shared.text, userInput: measureUserInput(id, shared.text)
+            } });
+            this.recordDirectUserActivity(meta, ts);
+          }
+          this.emit(id, { type: 'error', message: errorMessage(e) });
+        });
       this.pushSessions();
       return meta;
     }
@@ -1065,8 +1077,12 @@ export class SessionManager {
   }
 
   /** Explicit desktop-owner invocation. Reserve the turn before any filesystem wait. */
-  async sendSharedSkill(
-    id: string, text: string, resolve: SharedSkillResolver, expected?: string
+  async sendSharedSkill(id: string, text: string, resolve: SharedSkillResolver, expected?: string): Promise<void> {
+    return this.dispatchSharedSkill(id, text, resolve, expected);
+  }
+
+  private async dispatchSharedSkill(
+    id: string, text: string, resolve: SharedSkillResolver, expected?: string, onRecorded?: () => void
   ): Promise<void> {
     const command = parseSharedSkillCommand(text);
     if (!command) throw new Error('Use /skill <name> [task].');
@@ -1117,6 +1133,7 @@ export class SessionManager {
           active.sharedSkillTurn = true;
           const ts = Date.now();
           this.emit(id, { type: 'item.upsert', item: { id: itemId, kind: 'user', ts, text, queuedAs: 'now', sharedSkill: receipt, userInput: measureUserInput(id, text) } });
+          onRecorded?.();
           this.recordDirectUserActivity(session, ts);
           this.schedulePersist(session);
           this.pushSessions();
