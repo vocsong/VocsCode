@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { GitSummary, SessionMeta } from '../../../shared/types';
-import { hasOngoingWork } from '../../../shared/ongoing';
+import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
 import { invoke } from '../api';
 import { basename } from '../format';
 import { archiveSession } from '../sessionActions';
 import { useGitSummary } from '../gitReads';
+import { useSessionBuilders } from '../live-builders';
 import { useStore } from '../store';
 import { Button, Icon, StatusDot } from './ui';
 import { ForkIntoDropdown } from './ForkInto';
@@ -34,10 +35,12 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
   const folder = basename(session.cwd);
   const distinctFolder = folder !== basename(session.config.projectRoot);
   const busy = session.status === 'running' || session.status === 'awaiting' || session.status === 'starting';
-  const ongoing = hasOngoingWork(session);
+  const builders = useSessionBuilders(session.id);
+  const ongoing = hasLiveWork(session, builders);
   // Background tasks and processes are listed in the strip above the composer; the header only
-  // keeps the status dot pulsing for them.
-  const dotStatus = !busy && ongoing ? 'ongoing' : session.status;
+  // keeps the status dot pulsing for them. Same precedence as the sidebar row: live work outranks
+  // a parked status, while an error keeps its own dot.
+  const dotStatus = isParkedStatus(session.status) && ongoing ? 'ongoing' : session.status;
   const ref = useRef<HTMLElement>(null);
   const width = useHeaderWidth(ref);
 

@@ -24,10 +24,13 @@ const require = createRequire(import.meta.url);
 let app: ElectronApplication | null = null;
 let leftover: number | null = null;
 let detached: number | null = null;
+let builder: number | null = null;
+let builderPidFile: string | null = null;
 
 afterAll(async () => {
   await app?.close().catch(() => undefined);
-  for (const pid of [leftover, detached]) {
+  if (!builder && builderPidFile) builder = Number(await fs.readFile(builderPidFile, 'utf8').catch(() => '')) || null;
+  for (const pid of [leftover, detached, builder]) {
     if (!pid) continue;
     try {
       process.kill(pid);
@@ -62,7 +65,8 @@ describe.runIf(enabled)('electron e2e: processes', () => {
       updatedAt: Date.now(),
       config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
       cwd: project,
-      status: 'idle',
+      // Parked on a merged PR, like a lead that goes on to run playbook builders after landing one.
+      status: 'merged',
       harnessRef: {},
       usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 },
       queued: 0
@@ -142,6 +146,9 @@ describe.runIf(enabled)('electron e2e: processes', () => {
     expect(await win.getByTestId('process-group-orphaned').locator(`[title*="${marker}"]`).count(), 'not left behind: it is the session\'s').toBe(0);
     detached = Number(await detachedRow.getAttribute('data-pid'));
     expect(alive(detached)).toBe(true);
+    // A plain lingering job does not hide that the branch merged.
+    const row = win.locator(`[data-testid="session-row"][data-session-id="${id}"]`);
+    expect(await row.locator('.session-status').innerText()).toMatch(/merged/i);
     if (process.platform === 'win32') {
       // Read the same list that backs the End control, without targeting any system process.
       const tracked = await win.evaluate(() => window.harness.invoke('processes:list', undefined));
@@ -153,6 +160,35 @@ describe.runIf(enabled)('electron e2e: processes', () => {
     await expect.poll(() => alive(detached!), { timeout: 20_000 }).toBe(false);
     await expect.poll(async () => detachedRow.count(), { timeout: 20_000 }).toBe(0);
     await expect.poll(async () => ongoingProcs.count(), { timeout: 20_000 }).toBe(0);
+
+    // A detached playbook builder supervisor is live agent work: the row names it over the merged
+    // label and the header counts it as running, until it ends.
+    const supervisor = path.join(tmp, 'builders.mjs');
+    // It records its own PID first, so afterAll can end it even if a step below fails.
+    builderPidFile = path.join(tmp, 'builder.pid');
+    await fs.writeFile(supervisor, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(builderPidFile)}, String(process.pid));\nsetTimeout(() => {}, 120_000);\n`);
+    await win.fill('.composer textarea', `!powershell -NoProfile -Command "Start-Process '${process.execPath}' -WindowStyle Hidden -ArgumentList '${supervisor}','_supervise'"`);
+    await win.press('.composer textarea', 'Enter');
+    const builderPill = row.getByTestId('session-ongoing-status');
+    await builderPill.waitFor({ timeout: 30_000 });
+    expect(await builderPill.innerText()).toMatch(/1 builder/i);
+    expect(await win.locator('.sidebar-status').innerText()).toContain('1 running');
+    expect(await row.getAttribute('data-ongoing')).toBe('true');
+    await win.screenshot({ path: path.join(root, 'tests', 'artifacts', 'processes-builder-row-standard.png') });
+    // Zen's rail hides the pill and pulses the row's pin from data-ongoing instead.
+    await win.evaluate(() => window.harness.invoke('settings:update', { uiMode: 'zen' }));
+    await expect.poll(() => win.evaluate(() => document.documentElement.getAttribute('data-ui'))).toBe('zen');
+    expect(await row.getAttribute('data-ongoing')).toBe('true');
+    await win.screenshot({ path: path.join(root, 'tests', 'artifacts', 'processes-builder-row-zen.png') });
+    await win.evaluate(() => window.harness.invoke('settings:update', { uiMode: 'standard' }));
+    await expect.poll(() => win.evaluate(() => document.documentElement.getAttribute('data-ui'))).toBe('standard');
+    const builderRow = sessionGroup.locator('[data-testid="process-row"]', { hasText: 'builders.mjs' });
+    await builderRow.waitFor({ timeout: 30_000 });
+    builder = Number(await builderRow.getAttribute('data-pid'));
+    await builderRow.getByTestId('process-end').click();
+    await expect.poll(() => alive(builder!), { timeout: 20_000 }).toBe(false);
+    await expect.poll(async () => builderPill.count(), { timeout: 20_000 }).toBe(0);
+    expect(await row.locator('.session-status').innerText()).toMatch(/merged/i);
 
     // Ending the row ends the real shell, and the row goes with it.
     await shellRow.getByTestId('process-end').click();

@@ -1,11 +1,11 @@
 /** Session list grouped by project, with live status badges per harness. */
 import { useCallback, useMemo, useState } from 'react';
 import type { FolderStyle, SessionMeta, SidebarView } from '../../../shared/types';
-import { hasOngoingWork } from '../../../shared/ongoing';
 import { invoke, modKey } from '../api';
 import { basename } from '../format';
 import { removeFolder } from '../sessionActions';
 import { activitySections } from '../activity';
+import { useLiveBuilders } from '../live-builders';
 import { sortSessionRows } from '../sessionOrder';
 import { useStore, toastError } from '../store';
 import { useMinimalUi } from '../ui-mode';
@@ -44,6 +44,7 @@ export function Sidebar() {
   const view = useStore((s) => s.view);
   const toast = useStore((s) => s.toast);
   const archiving = useStore((s) => s.archiving);
+  const builders = useLiveBuilders();
   const [showArchived, setShowArchived] = useState(false);
 
   const visible = useMemo(
@@ -98,8 +99,10 @@ export function Sidebar() {
   ];
 
   const awaiting = sessions.filter((s) => s.status === 'awaiting').length;
-  const running = sessions.filter((s) => !s.archived && (s.status === 'running' || s.status === 'starting' || (s.status !== 'awaiting' && hasOngoingWork(s)))).length;
-  const done = activitySections(sessions, null).done.length;
+  // Same sections the tray lists, so the badge count and the tray never disagree.
+  const sections = activitySections(sessions, null, builders);
+  const running = sections.running.length;
+  const done = sections.done.length;
   const plural = (n: number) => `${n} ${n === 1 ? 'session' : 'sessions'}`;
   // Zen keeps only the icons of these links; their names move into tooltips.
   const minimal = useMinimalUi();

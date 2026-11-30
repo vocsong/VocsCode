@@ -3,10 +3,11 @@
  *  short pause and leaving closes it; a click pins it open until Escape, a click outside, or a row. */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SessionMeta } from '../../../shared/types';
-import { hasOngoingWork, ongoingBadgeLabel } from '../../../shared/ongoing';
+import { hasLiveWork, isParkedStatus, ongoingBadgeLabel, sessionActivityBadge } from '../../../shared/ongoing';
 import { activitySections } from '../activity';
 import { invoke } from '../api';
 import { relTime } from '../format';
+import { useLiveBuilders } from '../live-builders';
 import { toastError, useStore } from '../store';
 import { StatusDot } from './ui';
 import { SessionTitle } from './SessionTitle';
@@ -102,7 +103,10 @@ export function ActivityMenu({ className, triggerClassName, label, title, childr
 function ActivityTray({ onClose }: { onClose: () => void }) {
   const sessions = useStore((s) => s.sessions);
   const activeId = useStore((s) => s.activeId);
-  const { needs, running, done, recent } = activitySections(sessions, activeId);
+  const builders = useLiveBuilders();
+  const { needs, running, done, recent } = activitySections(sessions, activeId, builders);
+  // Live work outranks a parked git status, the same rule the sidebar row's pill follows.
+  const liveParked = (s: SessionMeta) => isParkedStatus(s.status) && hasLiveWork(s, builders.get(s.id));
   const ref = useRef<HTMLDivElement>(null);
 
   const openSession = async (s: SessionMeta) => {
@@ -132,7 +136,7 @@ function ActivityTray({ onClose }: { onClose: () => void }) {
         {list.map((s) => (
           <button key={s.id} type="button" className="activity-row" data-testid="activity-row" onClick={() => void openSession(s)}>
             {/* A failed turn has usually returned the session to idle; the dot says how it ended. */}
-            <StatusDot status={s.unseenAt !== undefined && s.unseenFailed ? 'error' : s.status === 'idle' && hasOngoingWork(s) ? 'ongoing' : s.status} />
+            <StatusDot status={s.unseenAt !== undefined && s.unseenFailed ? 'error' : liveParked(s) ? 'ongoing' : s.status} />
             <SessionTitle session={s} className="activity-row-title" />
             <span className="activity-row-time">{time(s)}</span>
           </button>
@@ -145,7 +149,7 @@ function ActivityTray({ onClose }: { onClose: () => void }) {
     <div ref={ref} className="activity-tray" role="dialog" aria-label="Session activity" data-testid="activity-tray" onKeyDown={onKeyDown}>
       {section('Needs you', needs, () => 'Pending')}
       {/* No turn-start time exists, and the last user message can be hours before a goal's turn. */}
-      {section('Running', running, (s) => (s.status === 'running' || s.status === 'starting' ? 'Working' : ongoingBadgeLabel(s.ongoing ?? []) || 'Background'))}
+      {section('Running', running, (s) => (s.status === 'running' || s.status === 'starting' ? 'Working' : sessionActivityBadge(s, builders.get(s.id))?.label || ongoingBadgeLabel(s.ongoing ?? []) || 'Background'))}
       {section('Done · not viewed', done, (s) => relTime(s.unseenAt!))}
       {section('Recent', recent, (s) => relTime(s.lastViewedAt!))}
       {empty && <div className="activity-empty">Nothing running and no recent sessions yet.</div>}
