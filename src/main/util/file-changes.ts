@@ -16,7 +16,7 @@ export interface FileChangeOptions {
 /** Builds one normalized file change and its jsdiff patch for a workspace-relative path. */
 export function makeFileChange(cwd: string, file: string, before: string | null | undefined, after: string, options: FileChangeOptions = {}): FileChange {
   const rel = path.isAbsolute(file) ? path.relative(cwd, file) || file : file;
-  const isAdd = before == null || (options.addWhenEmpty === true && before.length === 0);
+  const isAdd = before === null || before === undefined || (options.addWhenEmpty === true && before.length === 0);
   const oldText = before ?? '';
   return {
     path: rel,

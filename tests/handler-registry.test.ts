@@ -3,9 +3,8 @@
  *  Runs in plain Node — that is the point of the registry. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHandlerRegistry, type DesktopBridge, type HandlerRegistry, type HandlerDeps } from '../src/main/handlers';
 import { FILE_PREVIEW_MAX_BYTES, PUSH_CHANNELS } from '../src/shared/ipc';
@@ -637,7 +636,7 @@ describe('handler registry', () => {
     const dir = tmpDir('instructions');
     const { registry } = stubDeps({ appInstructions: new AppInstructions(dir) });
     const files = (await registry.invoke('instructions:read', undefined)) as AppInstructionFile[];
-    expect(files.map((f) => f.scope)).toEqual(['global', 'pi', 'claude', 'codex', 'cursor', 'acp', 'native', 'lead', 'builder']);
+    expect(files.map((f) => f.scope)).toEqual(['global', 'pi', 'claude', 'codex', 'cursor', 'acp', 'native']);
     expect(files[0]).toMatchObject({ scope: 'global', exists: false, content: '' });
 
     const written = (await registry.invoke('instructions:write', { scope: 'global', content: 'Be proactive.\n' })) as AppInstructionFile[];
@@ -654,113 +653,6 @@ describe('handler registry', () => {
     const { registry } = stubDeps();
     const channels = registry.channels();
     for (const c of agentChannels()) expect(channels, `${c} is on the agent allowlist but not registered`).toContain(c);
-  });
-
-  it('keeps Mission mode with the desktop owner and validates ids before the service sees them', async () => {
-    const lead = { leadId: 's_test' };
-    const mission = {
-      start: vi.fn(async () => lead),
-      createLead: vi.fn(async () => created),
-      get: vi.fn(() => null),
-      stop: vi.fn(async () => ({}) as never),
-      resume: vi.fn(async () => ({}) as never),
-      createAssignment: vi.fn(async () => ({ leadId: 's_test', missionId: 'm_test' }))
-    };
-    const { registry, deps } = stubDeps({ mission });
-    const created = deps.sessions.get('s_test')!;
-    const create = vi.fn(async () => created);
-    deps.sessions.create = create;
-    const missionCreate = { config: { harness: 'claude', projectRoot: ws, permissionMode: 'plan', useWorktree: true, branchPrefix: 'mission' }, initialPrompt: 'Add a limiter', mission: true };
-    const requests: [string, unknown][] = [
-      ['mission:start', { sessionId: 's_test', input: { text: 'Go' } }],
-      ['mission:get', { sessionId: 's_test' }],
-      ['mission:stop', { leadId: 's_test' }],
-      ['mission:resume', { leadId: 's_test' }],
-      ['sessions:create', missionCreate],
-      ['sessions:create', { ...missionCreate, mission: 'yes' }]
-    ];
-    for (const actor of ['user', 'agent'] as const) {
-      for (const [channel, req] of requests) await expect(registry.invoke(channel, req, actor), `${channel} as ${actor}`).rejects.toThrow(/Mission mode requires the local desktop owner/);
-    }
-    for (const [channel, req] of [
-      ['mission:start', { sessionId: '../s_test', input: { text: 'Go' } }],
-      ['mission:start', { sessionId: 's_test', input: { text: 'Go', transcriptItemId: 'u_forged' } }],
-      ['mission:get', { sessionId: 's test' }],
-      ['mission:stop', { leadId: '..\\s_test' }],
-      ['mission:resume', { leadId: 's_test', force: true }],
-      ['sessions:create', { ...missionCreate, mission: 'yes' }]
-    ] as const) await expect(registry.invoke(channel, req, 'desktop'), channel).rejects.toThrow();
-    for (const fn of Object.values(mission)) expect(fn).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
-
-    await expect(registry.invoke('mission:start', { sessionId: 's_test', input: { text: 'Go', mode: 'now' } }, 'desktop')).resolves.toEqual(lead);
-    expect(mission.start).toHaveBeenCalledWith({ sessionId: 's_test', input: { text: 'Go' } });
-    await expect(registry.invoke('sessions:create', missionCreate, 'desktop')).resolves.toBe(created);
-    expect(mission.createLead).toHaveBeenCalledWith(missionCreate);
-    expect(create).not.toHaveBeenCalled();
-    // An ordinary create from a paired device is unaffected.
-    await registry.invoke('sessions:create', { config: missionCreate.config }, 'user');
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(registry.channels()).toEqual(expect.arrayContaining(['mission:start', 'mission:get', 'mission:stop', 'mission:resume']));
-  });
-
-  it('serves Assignments to the desktop owner and Vox Bot only, and validates the id before the store sees it', async () => {
-    const view = { id: 'a_abc123', title: 'Add a limiter' };
-    const assignments = { list: vi.fn(() => [view] as never), detail: vi.fn(async () => ({ assignment: view, events: [] }) as never) };
-    const { registry } = stubDeps({ assignments });
-    // A paired browser or the local web client (`user`) never reaches them.
-    await expect(registry.invoke('assignments:list', undefined, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
-    await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
-    for (const req of [{ id: '../a_abc123' }, { id: 'A_ABC' }, { id: 'a_abc123', rev: 2 }, { id: 7 }, null]) {
-      await expect(registry.invoke('assignments:get', req, 'desktop'), JSON.stringify(req)).rejects.toThrow(/Invalid Assignments request/);
-    }
-    await expect(registry.invoke('assignments:list', { all: true }, 'desktop')).rejects.toThrow(/Invalid Assignments request/);
-    expect(assignments.list).not.toHaveBeenCalled();
-    expect(assignments.detail).not.toHaveBeenCalled();
-
-    await expect(registry.invoke('assignments:list', undefined, 'desktop')).resolves.toEqual([view]);
-    await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, 'desktop')).resolves.toEqual({ assignment: view, events: [] });
-    expect(assignments.detail).toHaveBeenCalledWith('a_abc123');
-    // Vox Bot (the in-app assistant, actor `agent`) reads the queue through its allowlist.
-    await expect(registry.invoke('assignments:list', undefined, 'agent')).resolves.toEqual([view]);
-    await expect(registry.invoke('assignments:get', { id: 'a_abc123' }, 'agent')).resolves.toEqual({ assignment: view, events: [] });
-    // A host without Mission mode says so instead of failing obscurely.
-    const { registry: bare } = stubDeps();
-    await expect(bare.invoke('assignments:list', undefined, 'desktop')).rejects.toThrow(/Assignments are not available/);
-  });
-
-  it('starts an Issue→PR Assignment for the desktop owner only, from a strictly checked request', async () => {
-    const createAssignment = vi.fn(async () => ({ leadId: 's_lead', missionId: 'm_1' }));
-    const mission = { start: vi.fn(), createLead: vi.fn(), get: vi.fn(() => null), stop: vi.fn(), resume: vi.fn(), createAssignment } as never;
-    const { registry } = stubDeps({ mission });
-    const good = { idempotencyKey: 'key-12345678', config: { harness: 'claude', projectRoot: ws, permissionMode: 'plan' }, brief: 'Fix the login redirect', variant: 'bug', criteria: ['Redirects to /home'], issueUrl: 'https://github.com/acme/app/issues/42' };
-    await expect(registry.invoke('assignments:create', good, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
-    for (const bad of [
-      { ...good, idempotencyKey: 'short' },
-      { ...good, brief: '   ' },
-      { ...good, variant: 'hotfix' },
-      { ...good, issueUrl: 'https://evil.example/acme/app/issues/1' },
-      { ...good, config: { ...good.config, projectRoot: '\\\\server\\share' } },
-      { ...good, preset: 'classic' },
-      { ...good, criteria: Array(21).fill('x') }
-    ]) await expect(registry.invoke('assignments:create', bad, 'desktop'), JSON.stringify(bad).slice(0, 80)).rejects.toThrow(/Invalid Assignments request/);
-    for (const actor of ['desktop', 'agent'] as const) {
-      await expect(registry.invoke('assignments:create', { ...good, sourceSessionId: 's_test' }, actor)).rejects.toThrow(/Invalid Assignments request/);
-    }
-    expect(createAssignment).not.toHaveBeenCalled();
-    await expect(registry.invoke('assignments:create', good, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
-    expect(createAssignment).toHaveBeenCalledWith(good);
-    // Vox Bot submits one only through its approval gate (tests/vesta.test.ts); the registry admits it.
-    await expect(registry.invoke('assignments:create', good, 'agent')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
-    const autoIssue = { ...good, issueUrl: undefined, createIssue: true };
-    createAssignment.mockClear();
-    await expect(registry.invoke('assignments:create', autoIssue, 'agent')).rejects.toThrow(/Creating a GitHub issue.*requires the local desktop owner/);
-    await expect(registry.invoke('assignments:create', autoIssue, 'user')).rejects.toThrow(/Assignments require the local desktop owner/);
-    expect(createAssignment).not.toHaveBeenCalled();
-    await expect(registry.invoke('assignments:create', autoIssue, 'desktop')).resolves.toEqual({ leadId: 's_lead', missionId: 'm_1' });
-    expect(createAssignment).toHaveBeenCalledWith(autoIssue);
-    // Mission mode itself stays the desktop owner's.
-    await expect(registry.invoke('mission:stop', { leadId: 's_test' }, 'agent')).rejects.toThrow(/Mission mode requires the local desktop owner/);
   });
 
   it('serves the Processes panel to the desktop only, and hands the tracker only well-formed targets', async () => {

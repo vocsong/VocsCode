@@ -38,7 +38,7 @@ interface PiLike {
 export interface McpBridgeTool extends PiToolDefinition {
   /**
    * True only for a tool the gate runs in every tier: one on the built-in read-only allowlist
-   * (`BUILTIN_READ_ONLY_TOOLS`) or a Mission coordination tool (`MISSION_TOOLS`), of a server whose
+   * (`BUILTIN_READ_ONLY_TOOLS`) of a server whose
    * host-set provenance marker says the definition is that built-in. A server's name or its own
    * readOnly annotation never grants it.
    */
@@ -153,22 +153,17 @@ export default async function vocsCodeMcp(pi: PiLike): Promise<void> {
 const MEMORY_SERVER = 'vocs-memory';
 const MEMORY_GATEWAY_URL_ENV = 'VOCS_MEMORY_GATEWAY_URL';
 const MEMORY_GATEWAY_TOKEN_ENV = 'VOCS_MEMORY_GATEWAY_TOKEN';
-// The Mission mode server and its gateway keys, mirroring src/main/mcp/mission.ts.
-const MISSION_SERVER = 'vocs-mission';
-const MISSION_GATEWAY_URL_ENV = 'VOCS_MISSION_GATEWAY_URL';
-const MISSION_GATEWAY_TOKEN_ENV = 'VOCS_MISSION_GATEWAY_TOKEN';
 
 /** The token-bearing servers the host hands over only through VOCS_CODE_MCP_EPHEMERAL, with their keys. */
 const GATEWAY_SERVERS: Readonly<Record<string, { url: string; token: string }>> = {
   [MEMORY_SERVER]: { url: MEMORY_GATEWAY_URL_ENV, token: MEMORY_GATEWAY_TOKEN_ENV },
-  [MISSION_SERVER]: { url: MISSION_GATEWAY_URL_ENV, token: MISSION_GATEWAY_TOKEN_ENV }
 };
 
 /**
  * The app's built-in server ids, mirroring `MCP_BUILTIN_IDS` in src/shared/types.ts. Their names are
  * reserved in every spelling that folds to the same tool names (see `reservedKey`).
  */
-export const BUILTIN_SERVERS: readonly string[] = [CODE_GRAPH_SERVER, MEMORY_SERVER, 'cua-driver', MISSION_SERVER, 'vocs-openrouter'];
+export const BUILTIN_SERVERS: readonly string[] = [CODE_GRAPH_SERVER, MEMORY_SERVER, 'cua-driver', 'vocs-openrouter'];
 
 /**
  * Tools the app's own built-in servers expose read-only, mirroring `BUILTIN_READ_ONLY_TOOLS` in
@@ -193,26 +188,6 @@ export const BUILTIN_READ_ONLY_TOOLS: Readonly<Record<string, readonly string[]>
 /** True when `tool` (its MCP name, before sanitizing) is a read-only tool of the built-in `serverId`. */
 export function isBuiltinReadOnlyTool(serverId: string, tool: string): boolean {
   return Object.prototype.hasOwnProperty.call(BUILTIN_READ_ONLY_TOOLS, serverId) && BUILTIN_READ_ONLY_TOOLS[serverId]!.includes(tool);
-}
-
-/**
- * Mission mode coordination tools, mirroring `BUILTIN_MISSION_TOOLS` in src/shared/builtin-tools.ts
- * (LEAD_TOOLS, BUILDER_TOOLS then REVIEWER_TOOLS of src/shared/mission-mode.ts). They never touch the workspace, so
- * the gate runs them in every tier, Plan included; the app's gateway lists and accepts only the
- * session's own role's tools. tests/pi-mcp-builtin-trust.test.ts pins this copy to the host's.
- */
-export const MISSION_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  [MISSION_SERVER]: [
-    'start_builder', 'message_builder', 'answer_request', 'list_builders', 'wait_for_builders',
-    'builder_diff', 'builder_log', 'record_check', 'run_checks', 'accept_builder', 'stop_builder', 'finish_mission',
-    'ask_lead', 'report_done', 'report_blocked', 'land_on_lead',
-    'review_diff', 'submit_review'
-  ]
-};
-
-/** True when `tool` (its MCP name, before sanitizing) is a Mission tool of the built-in `serverId`. */
-export function isBuiltinMissionTool(serverId: string, tool: string): boolean {
-  return Object.prototype.hasOwnProperty.call(MISSION_TOOLS, serverId) && MISSION_TOOLS[serverId]!.includes(tool);
 }
 
 /**
@@ -278,7 +253,7 @@ function gatewayToken(cfg: PiMcpServerConfig): string | undefined {
 }
 
 /**
- * The runtime-only definitions (memory, Mission): at most one of each, each the app's own by its
+ * The runtime-only memory definition: at most one, proven app-owned by its
  * provenance, over stdio, with its complete URL and token pair. Anything else refuses them all.
  */
 function parseEphemeral(raw: string): PiMcpServerConfig[] {
@@ -328,7 +303,7 @@ async function connectBridge(): Promise<McpBridgeTool[]> {
   }
   servers = servers.filter((cfg) => {
     if (!fileGatewayServer(cfg)) return true;
-    console.error(`[vocs-code-mcp] skipping file-configured ${reservedBuiltinName(cfg.id) === MISSION_SERVER ? 'Mission' : 'memory'} gateway; restart its Vocs Code session`);
+    console.error(`[vocs-code-mcp] skipping file-configured memory gateway; restart its Vocs Code session`);
     return false;
   });
   if (ephemeral !== undefined) state.gatewayServers = parseEphemeral(ephemeral);
@@ -337,12 +312,11 @@ async function connectBridge(): Promise<McpBridgeTool[]> {
   const tools: McpBridgeTool[] = [];
   for (const cfg of servers) {
     const token = gatewayToken(cfg);
-    const kind = cfg.id === MISSION_SERVER ? 'Mission' : 'memory';
     let connection: PiMcpConnection;
     try {
       connection = await PiMcpConnection.connect(cfg);
     } catch (error) {
-      console.error(`[vocs-code-mcp] skipping MCP server "${cfg.id}": ${token ? `${kind} gateway MCP handshake failed` : errorText(error)}`);
+      console.error(`[vocs-code-mcp] skipping MCP server "${cfg.id}": ${token ? 'memory gateway MCP handshake failed' : errorText(error)}`);
       continue;
     }
     state.connections.push(connection);
@@ -375,7 +349,7 @@ async function connectBridge(): Promise<McpBridgeTool[]> {
         ...(guidelines ? { promptGuidelines: [...guidelines] } : {}),
         parameters: tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : { type: 'object', properties: {} },
         // The allowlists decide, keyed by provenance; the server's own readOnly annotation does not.
-        readOnly: !!builtin && (isBuiltinReadOnlyTool(builtin, tool.name) || isBuiltinMissionTool(builtin, tool.name)),
+        readOnly: !!builtin && isBuiltinReadOnlyTool(builtin, tool.name),
         async execute(_id, params, signal) {
           let result;
           try { result = await connection.callTool(tool.name, params ?? {}, signal); }
@@ -383,7 +357,7 @@ async function connectBridge(): Promise<McpBridgeTool[]> {
             // Cancellation must stay an AbortError.
             if (error instanceof Error && error.name === 'AbortError') throw error;
             // The stdio client can append raw stderr (including a clipped credential).
-            if (token) throw new Error(`${kind === 'Mission' ? 'Mission' : 'Memory'} gateway MCP request failed.`);
+            if (token) throw new Error('Memory gateway MCP request failed.');
             throw error;
           }
           if (result.isError) {
@@ -410,8 +384,8 @@ export async function mcpToolNames(): Promise<string[]> {
 }
 
 /**
- * Names the gate runs in every tier, Plan included: the app's own built-in read-only tools and the
- * Mission coordination tools, each only from the definition the app built.
+ * Names the gate runs in every tier, Plan included: the app's own built-in read-only tools,
+ * only from the definition the app built.
  */
 export async function mcpReadOnlyToolNames(): Promise<ReadonlySet<string>> {
   return new Set((await loadMcpBridge()).filter((tool) => tool.readOnly).map((tool) => tool.name));

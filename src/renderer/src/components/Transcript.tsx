@@ -144,7 +144,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   useEffect(() => () => rowObserver.current?.disconnect(), []);
 
   const tops = useMemo(() => {
-    const list = new Array<number>(chunks.length + 1);
+    const list = Array.from({ length: chunks.length + 1 }, () => 0);
     let acc = 0;
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
@@ -269,8 +269,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
 
   // Your message for the stretch being read floats at the top once it scrolls away. Row offsets
   // cover unmounted rows too, so this works the same with windowing on.
-  // Mission rows are written by the app, not by you, so they never become the pinned prompt.
-  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && c.item.origin !== 'mission' ? [i] : [])), [chunks]);
+  // App-written rows never become the pinned prompt.
+  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && !c.item.origin ? [i] : [])), [chunks]);
   const [pinned, setPinned] = useState(-1);
   const rowBase = useRef(0);
   useLayoutEffect(() => {
@@ -310,7 +310,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     setScrollTop(el.scrollTop);
     const target = row.querySelector<HTMLElement>('.msg-bubble') ?? row;
     target.classList.remove('prompt-jump-hl');
-    void target.offsetWidth; // restart the flash when the same message is reached twice
+    target.getBoundingClientRect(); // restart the flash when the same message is reached twice
     target.classList.add('prompt-jump-hl');
     clearTimeout(flashTimer.current);
     flashTimer.current = setTimeout(() => target.classList.remove('prompt-jump-hl'), 1600);
@@ -320,7 +320,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // Count what arrived since the reader left the bottom; switching sessions in this pane starts over.
   // Anchored on the last item seen rather than a length, so `loadEarlier` prepending a page of
   // history does not read as new arrivals.
-  useEffect(() => setUnseenAfter(stick ? null : (id) => id ?? items[items.length - 1]?.id ?? null), [stick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setUnseenAfter(stick ? null : (id) => id ?? items[items.length - 1]?.id ?? null), [stick]);
   useEffect(() => setUnseenAfter(null), [session.id]);
   const unseen = useMemo(() => {
     if (unseenAfter === null) return 0;
@@ -344,7 +344,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const onContextMenu = (e: React.MouseEvent) => {
     if (isEditableTarget(e.target) || isTerminalEventTarget(e.target)) return;
     const selection = window.getSelection()?.toString() ?? '';
-    const block = e.target instanceof Element ? e.target.closest<HTMLElement>('.msg, .tool-card, .info-line, .mission-card') : null;
+    const block = e.target instanceof Element ? e.target.closest<HTMLElement>('.msg, .tool-card, .info-line') : null;
     // A message's own body, not its meta row: the timestamp and the action buttons are chrome.
     const body = block?.querySelector<HTMLElement>('.msg-text, .md, .info-text') ?? block;
     const blockText = body ? (body.innerText ?? body.textContent ?? '').trim() : '';

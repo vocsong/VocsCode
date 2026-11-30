@@ -3,12 +3,13 @@
  * Escape-hatch budget for production TypeScript (src/ and relay/src, tests excluded).
  *
  * Counts the type-system and error-handling escape hatches with the TypeScript AST and compares
- * them with the ceilings in scripts/static-budget.json. A count above its ceiling fails; a count
- * below it passes and says so, so the ceiling can be lowered with `--update` (which only ever
- * lowers). Raising a ceiling is a hand edit to the JSON that a reviewer sees.
+ * them with the global and per-file ceilings in scripts/static-budget.json. A count above its
+ * ceiling fails; a count below it passes and says so, so the ceiling can be lowered with
+ * `--update` (which only ever lowers). Raising a ceiling is a hand edit to the JSON that a
+ * reviewer sees.
  *
  *   node scripts/static-budget.mjs            check, exit 1 on a rise
- *   node scripts/static-budget.mjs --update   lower ceilings to today's counts
+ *   node scripts/static-budget.mjs --update   lower global and per-file ceilings to today's counts
  *
  * tests/static-budget.test.ts runs the same check in the develop PR gate.
  */
@@ -22,6 +23,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(here, '..');
 export const BUDGET_FILE = 'scripts/static-budget.json';
 
+const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 /** What each metric counts and how to bring it down; shown when a ceiling is exceeded. */
 export const METRICS = {
   asUnknownAs: { label: '`as unknown as` double casts', fix: 'narrow with a type guard or parse the value (zod) instead of re-casting' },
@@ -32,9 +35,13 @@ export const METRICS = {
   any: { label: '`any` types', fix: 'use `unknown` and narrow, or a precise type' },
   tsIgnore: { label: '`@ts-ignore` comments', fix: 'fix the type error' },
   tsExpectError: { label: '`@ts-expect-error` comments', fix: 'fix the type error' },
+  tsNocheck: { label: '`@ts-nocheck` comments', fix: 'remove `@ts-nocheck` and fix the underlying type errors' },
   consoleLog: { label: '`console.log` outside the logger', fix: 'use the app logger (src/main/log.ts) or remove the debug output' },
+  consoleOther: { label: '`console.{warn,error,debug,info}` outside the logger', fix: 'use the app logger (src/main/log.ts) instead of direct console calls' },
+  deadDisable: { label: 'dead `eslint-disable` comments (repo uses Oxlint)', fix: 'remove the dead `eslint-disable` comment or replace with an `oxlint-disable` directive only if justified' },
 };
 
+const CONSOLE_OTHER_METHODS = new Set(['warn', 'error', 'debug', 'info']);
 const SOURCE_EXT = /\.(ts|tsx|mts|cts)$/;
 const isTestFile = (rel) => /\.test\.(ts|tsx)$/.test(rel) || rel.split('/').includes('__tests__');
 
@@ -51,7 +58,7 @@ export function listFiles(root, scope) {
     }
   };
   for (const dir of scope) walk(dir);
-  return out.sort();
+  return out.sort(compareStrings);
 }
 
 const unwrap = (node) => { while (ts.isParenthesizedExpression(node)) node = node.expression; return node; };
@@ -68,7 +75,7 @@ function isSwallowBody(body) {
   return false;
 }
 
-/** Counts every metric in one source text. `consoleLog` is reported raw; the caller exempts logger files. */
+/** Counts every metric in one source text. `consoleLog` and `consoleOther` are reported raw; the caller exempts logger files. */
 export function countText(fileName, text) {
   const counts = Object.fromEntries(Object.keys(METRICS).map((k) => [k, 0]));
   const kind = fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
@@ -92,8 +99,9 @@ export function countText(fileName, text) {
       if (callee.name.text === 'catch' && node.arguments.length === 1) {
         const handler = unwrap(node.arguments[0]);
         if ((ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)) && isSwallowBody(handler.body)) counts.swallowedCatch++;
-      } else if (callee.name.text === 'log' && ts.isIdentifier(callee.expression) && callee.expression.text === 'console') {
-        counts.consoleLog++;
+      } else if (ts.isIdentifier(callee.expression) && callee.expression.text === 'console') {
+        if (callee.name.text === 'log') counts.consoleLog++;
+        else if (CONSOLE_OTHER_METHODS.has(callee.name.text)) counts.consoleOther++;
       }
     }
     ts.forEachChild(node, visit);
@@ -106,6 +114,8 @@ export function countText(fileName, text) {
       const comment = scanner.getTokenText();
       if (/@ts-ignore\b/.test(comment)) counts.tsIgnore++;
       if (/@ts-expect-error\b/.test(comment)) counts.tsExpectError++;
+      if (/@ts-nocheck\b/.test(comment)) counts.tsNocheck++;
+      if (/\beslint-disable\b/.test(comment)) counts.deadDisable++;
     }
   }
   return counts;
@@ -125,7 +135,10 @@ export function measure(root, budget, readText = (rel) => readFileSync(path.join
     try { text = readText(rel); } catch { continue; }
     if (text === undefined) continue;
     const counts = countText(rel, text);
-    if (loggers.has(rel)) counts.consoleLog = 0;
+    if (loggers.has(rel)) {
+      counts.consoleLog = 0;
+      counts.consoleOther = 0;
+    }
     perFile[rel] = counts;
     for (const key of Object.keys(totals)) totals[key] += counts[key];
   }
@@ -155,7 +168,7 @@ function risesSinceBase(root, budget, metric, perFile) {
   return rises.sort((a, b) => (b.to - b.from) - (a.to - a.from));
 }
 
-/** Compares a measurement with the ceilings. Returns failures (rises) and slack (room to lower). */
+/** Compares a measurement with the global ceilings. Returns failures (rises) and slack (room to lower). */
 export function compare(budget, totals) {
   const failures = [];
   const slack = [];
@@ -168,8 +181,72 @@ export function compare(budget, totals) {
   return { failures, slack };
 }
 
-/** Human-readable failure report naming the files that pushed each metric over its ceiling. */
-export function report(root, budget, measured, failures) {
+/** Builds a deterministically sorted `fileCeilings` map from measured per-file counts, omitting zeros. */
+export function buildFileCeilings(perFile, ceilings) {
+  const metricKeys = Object.keys(METRICS).filter((k) => (ceilings?.[k] ?? 0) > 0);
+  const out = {};
+  for (const file of Object.keys(perFile).sort(compareStrings)) {
+    const entry = {};
+    for (const metric of metricKeys) {
+      const count = perFile[file]?.[metric] ?? 0;
+      if (count > 0) entry[metric] = count;
+    }
+    if (Object.keys(entry).length > 0) out[file] = entry;
+  }
+  return out;
+}
+
+/** Normalizes a `fileCeilings` map: sorted file keys, canonical metric order, omitting zeros and empty files. */
+function normalizeFileCeilings(fileCeilings) {
+  const out = {};
+  const metricKeys = Object.keys(METRICS);
+  for (const file of Object.keys(fileCeilings).sort(compareStrings)) {
+    const raw = fileCeilings[file];
+    if (!raw || typeof raw !== 'object') continue;
+    const entry = {};
+    for (const metric of metricKeys) {
+      const value = raw[metric];
+      if (typeof value === 'number' && value > 0) entry[metric] = value;
+    }
+    if (Object.keys(entry).length > 0) out[file] = entry;
+  }
+  return out;
+}
+
+/**
+ * Compares per-file counts against `budget.fileCeilings`.
+ * Any file not in `fileCeilings` (or any ratcheted metric omitted for that file) has an implicit ceiling of 0.
+ * When `budget.fileCeilings` is absent, returns empty arrays for backwards compatibility.
+ */
+export function comparePerFile(budget, perFile) {
+  const fileCeilings = budget.fileCeilings;
+  if (!fileCeilings) return { failures: [], slack: [] };
+  const tracked = new Set(Object.keys(METRICS).filter((k) => (budget.ceilings?.[k] ?? 0) > 0));
+  for (const entry of Object.values(fileCeilings)) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const key of Object.keys(entry)) {
+      if (Object.hasOwn(METRICS, key)) tracked.add(key);
+    }
+  }
+  const metricKeys = Object.keys(METRICS).filter((k) => tracked.has(k));
+  const files = [...new Set([...Object.keys(perFile), ...Object.keys(fileCeilings)])].sort(compareStrings);
+  const failures = [];
+  const slack = [];
+  for (const file of files) {
+    const counts = perFile[file];
+    const ceilings = fileCeilings[file];
+    for (const metric of metricKeys) {
+      const count = counts?.[metric] ?? 0;
+      const ceiling = ceilings?.[metric] ?? 0;
+      if (count > ceiling) failures.push({ file, metric, count, ceiling });
+      else if (count < ceiling) slack.push({ file, metric, count, ceiling });
+    }
+  }
+  return { failures, slack };
+}
+
+/** Human-readable failure report naming the files that pushed each metric over its global or per-file ceiling. */
+export function report(root, budget, measured, failures, fileFailures = []) {
   const lines = [];
   for (const { metric, count, ceiling } of failures) {
     const info = METRICS[metric];
@@ -183,6 +260,13 @@ export function report(root, budget, measured, failures) {
     lines.push(rises?.length ? 'Files that added them since the merge base:' : 'Files that contain them:', ...named);
     lines.push(`To fix: ${info.fix}.`);
   }
+  if (fileFailures.length) {
+    lines.push('Per-file ceiling exceeded (deleting an escape hatch in one file does not allow adding one in another):');
+    for (const { file, metric, count, ceiling } of fileFailures) {
+      const info = METRICS[metric];
+      lines.push(`  ${file}  ${metric}: ${count}, ceiling ${ceiling} (+${count - ceiling}) — ${info.fix}.`);
+    }
+  }
   lines.push(`If an addition is genuinely needed, raise the ceiling in ${BUDGET_FILE} in the same PR and say why in the PR description.`);
   return lines.join('\n');
 }
@@ -192,16 +276,50 @@ function main() {
   const budget = readBudget(root);
   const measured = measure(root, budget);
   const { failures, slack } = compare(budget, measured.totals);
-  if (process.argv.includes('--update')) {
+  const initFiles = process.argv.includes('--init-files');
+  const updating = process.argv.includes('--update') || initFiles;
+  if (updating) {
     for (const { metric, count } of slack) budget.ceilings[metric] = count;
+    let fileUpdates = 0;
+    let fileFailures = [];
+    const seeded = !budget.fileCeilings || initFiles;
+    if (seeded) {
+      budget.fileCeilings = buildFileCeilings(measured.perFile, budget.ceilings);
+      fileUpdates = Object.keys(budget.fileCeilings).length;
+    } else {
+      const fileResult = comparePerFile(budget, measured.perFile);
+      fileFailures = fileResult.failures;
+      for (const { file, metric, count } of fileResult.slack) {
+        if (!budget.fileCeilings[file]) continue;
+        if (count === 0) delete budget.fileCeilings[file][metric];
+        else budget.fileCeilings[file][metric] = count;
+        fileUpdates++;
+      }
+      budget.fileCeilings = normalizeFileCeilings(budget.fileCeilings);
+    }
     writeFileSync(path.join(root, BUDGET_FILE), `${JSON.stringify(budget, null, 2)}\n`);
-    console.log(slack.length ? `Lowered: ${slack.map((s) => `${s.metric} ${s.ceiling} -> ${s.count}`).join(', ')}` : 'Nothing to lower.');
-    if (failures.length) { console.error(report(root, budget, measured, failures)); process.exitCode = 1; }
+    const parts = [];
+    if (slack.length) parts.push(`totals: ${slack.map((s) => `${s.metric} ${s.ceiling} -> ${s.count}`).join(', ')}`);
+    if (fileUpdates) parts.push(`fileCeilings: ${fileUpdates} ${seeded ? 'files initialized' : 'entries lowered'}`);
+    console.log(parts.length ? `Lowered ${parts.join('; ')}` : 'Nothing to lower.');
+    if (failures.length || fileFailures.length) {
+      console.error(report(root, budget, measured, failures, fileFailures));
+      process.exitCode = 1;
+    }
     return;
   }
+  const { failures: fileFailures, slack: fileSlack } = comparePerFile(budget, measured.perFile);
   for (const key of Object.keys(METRICS)) console.log(`${key.padEnd(17)} ${String(measured.totals[key]).padStart(4)} / ${budget.ceilings[key]}`);
-  if (slack.length) console.log(`Below the ceiling: ${slack.map((s) => s.metric).join(', ')}. Run \`node scripts/static-budget.mjs --update\` to lower it.`);
-  if (failures.length) { console.error(report(root, budget, measured, failures)); process.exitCode = 1; }
+  if (slack.length || fileSlack.length) {
+    const hints = [];
+    if (slack.length) hints.push(`totals: ${slack.map((s) => s.metric).join(', ')}`);
+    if (fileSlack.length) hints.push(`${fileSlack.length} per-file ${fileSlack.length === 1 ? 'entry' : 'entries'}`);
+    console.log(`Below the ceiling (${hints.join('; ')}). Run \`node scripts/static-budget.mjs --update\` to lower it.`);
+  }
+  if (failures.length || fileFailures.length) {
+    console.error(report(root, budget, measured, failures, fileFailures));
+    process.exitCode = 1;
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

@@ -103,7 +103,7 @@ interface Checkout { root: string; gitDir: string; common: string; head: string 
 function branchRef(head: string): string | undefined {
   if (!head.startsWith('ref: refs/heads/')) return undefined;
   const ref = head.slice(5);
-  if (ref.split('/').some((part) => !safePart(part) || part.startsWith('.') || part.endsWith('.lock') || /\.\.|@\{|[ ~^\[\]]/.test(part))) return undefined;
+  if (ref.split('/').some((part) => !safePart(part) || part.startsWith('.') || part.endsWith('.lock') || /\.\.|@\{|[ ~^[\]]/.test(part))) return undefined;
   return ref;
 }
 
@@ -260,7 +260,7 @@ async function withGit<T>(repo: Checkout, revision: string, signal: AbortSignal,
         closePipes();
       });
       child.on('close', (code) => {
-        if (signal.aborted) reject(signal.reason);
+        if (signal.aborted) reject(signal.reason instanceof Error ? signal.reason : new Error(signal.reason === undefined ? 'Aborted' : String(signal.reason)));
         else if (failure) reject(failure);
         else if (code === 0 || (allowMissingConfigKeys && code === 1 && length === 0)) resolve(Buffer.concat(chunks, length));
         else reject(new Error('Graphify could not read the requested commit from the local Git object store.'));

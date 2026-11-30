@@ -9,6 +9,8 @@ tells playbooks which verification layers apply.
 ```bash
 npm run dev                    # electron-vite dev server with HMR
 npm run typecheck              # desktop, web, relay, and tests, all strict, then the noUncheckedIndexedAccess ratchet
+npm run lint                   # type-aware oxlint across src, relay/src, tests, and scripts
+npm run lint:suggest           # diff-scoped advisor: local ratchet debt and determinism hints on touched files
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
 npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
@@ -130,8 +132,6 @@ checkout and pass all changed no-provider suites in one guarded invocation. For 
 
 ```bash
 npm run build && node scripts/e2e-guard.mjs tests/e2e.themes.test.ts tests/e2e.ui-modes.test.ts
-# Mission mode review screenshots (Blueprint, tests/artifacts/mission-mode-*.png):
-VOCS_CODE_MISSION_REVIEW_SHOTS=1 node scripts/e2e-guard.mjs tests/e2e.mission-mode.test.ts
 # Standalone web-only check builds its own web output (no desktop bundle needed):
 node scripts/e2e-guard.mjs tests/e2e.web-dashboard.test.ts
 # If npm run build just passed in the same checkout and sources haven't changed, reuse its web output:
@@ -202,8 +202,6 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Bundled v* playbook skills — content (`resources/skills/v*`), the repo overlay (`.vocs/playbooks/`), sync into harness skill folders (`main/skill-pack*.ts`, `skillPack:*` IPC), the Skills page switch and first-run notice (`SkillPackControls.tsx`) | `tests/v-playbooks.test.ts`, `tests/varchitect-report.test.ts` (the varchitect report template renders its example data and reports bad data), `tests/skill-pack-ui.test.tsx`, `tests/skill-pack.test.ts` (editing any v* file fails its version pin until `SKILL_PACK_VERSION` and `SKILL_PACK_HASH` are bumped), `tests/skills.test.ts`, `tests/handler-registry.test.ts` + `e2e.session-view` (isolated harness homes with `VOCS_CODE_SKILL_SYNC=1`: install, name clash left alone, notice once, switch off/on across a restart) |
 | Usage panel, `/usage` shortcut, and desktop subscription limits | `tests/session-usage.test.ts`, `tests/usage-panel.test.tsx`, `tests/composer-harness-commands.test.tsx`, `tests/codex-quota.test.ts`, `tests/claude-usage-accounting.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/handler-registry.test.ts` + `e2e.usage` (automatic inline Codex limits, passive Claude observations, and manual vendor launches; no harness prompt) |
 | Analytics dashboard, `src/main/analytics*.ts`, `src/shared/analytics/**` | `tests/analytics*.test.ts(x)` + `e2e.vision` |
-| Assignments (`src/main/assignments/**`, `src/shared/assignments.ts`, `handlers/assignments.ts`, `MissionAssignmentPort` in Mission mode) | `tests/assignments-service.test.ts` (one Assignment per mission, rev and audit per saved change, reload, failed writes, rev gaps, retention, check runs), `tests/assignments-checks.test.ts` (policy pinned to a commit, real commands: PASS/FAIL, optional never gates, scrubbed environment, dirty tree or wrong commit runs nothing, a moved commit or edited tracked file discards the run, timeout, stop, records the portable validator accepts), `tests/mission-mode-service.test.ts` (the real Mission engine: start, restart, Resume, a merged PR, a deleted Lead; `run_checks`, and `finish_mission` publishing only on passing checks that a candidate's own policy edit cannot weaken; Issue→PR: create once per idempotency key, the Reviewer locked to Plan, changes → rework → new review → approval → checks on the reviewed commit → PR, the reminder and abandon, the three-round limit, investigation, restart mid-review), `tests/handler-registry.test.ts` (desktop-owner only, id and `assignments:create` validation), `tests/mission-mode-git.test.ts` (draft PRs), `tests/permission-tiers.test.ts` (the Reviewer's tools are trusted in Plan, nothing else is), `tests/mission-mode-ci.test.ts` (reading a PR's CI through a fake `gh`, marking ready, what a reading means), and in `mission-mode-service` the CI watch across a restart (ready, failure, a foreign push, the time limit) and the merge SHA. Changes to the check runner are permission changes: prove through a real run that the candidate cannot change what runs. Mission Control (`MissionControlView.tsx`, the sidebar entry and Zen rail mark, `loadAssignments`): `e2e.mission-control` (seeded Assignments grouped by who acts next, the needs-you count on the entry and the closed Zen rail, the inspector's pipeline, next step, review, checks and timeline, the New assignment form showing the host's refusal; review shots `tests/artifacts/mission-control-*.png`). |
-| Mission mode (`src/main/mission-mode/**`, `resources/mcp/vocs-mission.mjs`, the mission parts of `session-manager.ts`, adapters and `mcp/index.ts`, `MissionStrip.tsx`, mission cards, `nestMissionRows`) | `tests/mission-mode-service.test.ts`, `tests/mission-mode-approvals.test.ts`, `tests/mission-mode-git.test.ts`, `tests/mission-mode-gateway.test.ts`, `tests/mission-mode-text.test.ts`, `tests/mission-mode-ui.test.tsx`, `tests/mission-claude.test.ts`, `tests/mission-codex.test.ts`, `tests/mission-pi.test.ts`, `tests/mission-native.test.ts`, `tests/mission-acp.test.ts` + `e2e.mission-mode` (New Session's Mission switch, a native Lead and Builder on a scripted loopback provider, a real Git repository without a remote, quit/relaunch and the next message). Builder approval routing changes are permission changes: prove through dispatch that an always-user request never runs on a Lead approval. |
 | Settings navigation/search, `settings-catalog.ts`, `SettingsPrimitives.tsx`, `components/settings.css` | `tests/settings-navigation.test.tsx`, `tests/branch-prefix-settings-ui.test.tsx`, `tests/context-ui.test.tsx` + `e2e.layout`; update and run the affected section’s E2E below. The layout suite captures isolated light/dark review screenshots in `tests/artifacts/settings-redesign-*.png`; see [Settings UX](SETTINGS.md). |
 | Session search (`SearchModal.tsx`, `src/main/search.ts`) | `tests/search.test.ts`, `tests/search-modal.test.tsx`, `tests/handler-registry.test.ts` + `e2e.files` (switch categories with the same query and jump to a historical transcript match) |
 | Themes, `styles.css`, terminal colours | `e2e.themes`, `e2e.ui-modes` (Zen restyles the standard tree, so a `styles.css` change can move it) |
@@ -236,7 +234,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Relay browser client used by the pairing suites (`relay/src/web-client.ts`) | `tests/web-client.test.ts`, `tests/browser-socket.test.ts`, `tests/remote-workerd.test.ts`, `e2e.remote` |
 | Relay Durable Object and frame routing (`relay/src/{worker,hub}.ts`, socket lifecycle/tags/queues) | `test:relay-do`, `tests/remote-workerd.test.ts` + `test:remote-live` against the deployed origin after deploy |
 | CI workflows and test runners (`.github/workflows/`, `scripts/test-*.mjs`, `scripts/e2e-guard*.mjs`, `scripts/pr-test-files.json`) | `tests/ci-workflow.test.ts` and the affected runner tests: `tests/test-changed.test.ts`, `tests/e2e-guard.test.ts`, `tests/test-metrics.test.ts`, `tests/test-inventory.test.ts`. `vitest.relay.config.ts` or relay test config changes also need `npm run test:relay-do`. |
-| Static checks (`scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`) or a new layer, import or escape hatch in production code | `tests/static-budget.test.ts`, `tests/import-graph.test.ts` (see [Static checks](#static-checks)) |
+| Static checks (`.oxlintrc.json`, `scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`, `scripts/lint-suggest.mjs`) or a new layer, import or escape hatch in production code | `npm run lint`, `tests/static-budget.test.ts`, `tests/import-graph.test.ts`, `tests/lint-suggest.test.ts` (see [Static checks](#static-checks)) |
 | Split view — panes, the active pane, the divider, drag-to-split, layout restore (`panes.ts`, `components/SessionPanes.tsx`, the `layout`/`activeId` pair in `store.ts`) | `tests/session-panes.test.ts`, `tests/split-view.test.tsx` + `e2e.split`; `e2e.files` checks the editor drawer does not resize the split |
 | Transcript rendering — message rows, work/command collapse groups, tool cards, shell panels (`components/Transcript.tsx`, `transcript-window.ts`) | `tests/tool-group.test.tsx`, `tests/transcript-window.test.ts`, `tests/transcript-virtual.test.tsx` + `e2e.transcript` |
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
@@ -272,27 +270,35 @@ Paid/live tiers remain manual.
 
 ### Static checks
 
-Two zero-dependency checks run as allowlisted tests, so every develop PR runs them. Each also runs
-on its own with `node scripts/<name>.mjs`.
+Type-aware linting and zero-dependency AST checks run in every develop PR gate:
 
+- **Type-aware linter**: `npm run lint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`).
+  - Runs in the CI `gate` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
+  - `npm run lint:fix` applies safe auto-fixes.
+- **Diff-scoped lint advisor**: `npm run lint:suggest` (`scripts/lint-suggest.mjs`, tested by `tests/lint-suggest.test.ts`).
+  - Advisory (exits 0 by default; `--strict` exits 1, `--quiet` stays silent when clean). Inspects only touched files (or explicit file paths) for local ratchet debt, determinism smells (bare `.sort()`, unpinned `localeCompare`/`toLocale*String`/`Intl`, ambient clock/RNG in `src/shared/`, unsorted `Object.keys`/`Object.entries` near serialization/hashing), React array-index keys, deep relative imports, and budget slack.
+  - `.claude/settings.json` wires `scripts/post-edit-lint.mjs` on `PostToolUse` (`Edit|Write`) so agents get immediate single-file lint and determinism feedback during editing.
 - **Escape-hatch budget**: `scripts/static-budget.mjs`, run by `tests/static-budget.test.ts`.
   - It counts escape hatches in production code (`src/`, `relay/src`, no tests) with the
     TypeScript AST:
     - `as unknown as` casts, non-null assertions, swallowing `.catch(() => undefined | null | …)`
-      and comment-only catch blocks;
-    - `any`, `@ts-ignore`, `@ts-expect-error`, empty catch blocks and `console.log` outside the
-      logger.
-  - The ceilings live in `scripts/static-budget.json`. The last five are held at zero.
-  - A count above its ceiling fails. The message names the files that added it since the merge base.
-  - When a count falls, `node scripts/static-budget.mjs --update` lowers the ceiling, and it never
-    raises one. Raising a ceiling is a hand edit with a reason in the PR.
+      and comment-only catch blocks (ratcheted both globally and per-file in `fileCeilings`, so
+      removing an escape hatch in one file cannot subsidize adding one in another);
+    - `any`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, empty catch blocks, dead
+      `eslint-disable` comments, and `console.*` outside the logger.
+  - The ceilings live in `scripts/static-budget.json`. The last eight are held at zero.
+  - A count above its global or per-file ceiling fails and names the offending files.
+  - When counts fall, `node scripts/static-budget.mjs --update` lowers both global and per-file
+    ceilings, and never raises one. Raising a ceiling is a hand edit with a reason in the PR.
 - **Import graph**: `scripts/check-imports.mjs`, run by `tests/import-graph.test.ts`.
   - It resolves imports through the TypeScript resolver and the owning tsconfig. An unresolved
     specifier that matches a `paths` alias is reported as a missing import, not treated as a package.
   - It fails on a runtime import cycle. `import type` does not count; `import { type X }` does,
     because `verbatimModuleSyntax` keeps it.
   - It enforces the layers:
-    - `src/shared` imports only `src/shared`, and never `node:*`, built-ins or `electron` at runtime;
+    - `src/shared` imports only `src/shared` among local TypeScript modules;
+    - `src/shared`, `src/renderer`, and `src/web` never load `node:*`, Node built-ins, or `electron`
+      (including subpaths) through runtime imports; whole-declaration type-only imports are allowed;
     - `src/renderer` and `src/web` never import `src/main` or `src/preload`;
     - `src/main/harness` never imports `electron`;
     - `src/web` takes from `src/renderer` only what `WEB_RENDERER_ALLOWLIST` lists.

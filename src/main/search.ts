@@ -13,7 +13,6 @@ import type { SearchFilters, SearchResponse, SearchResult, SessionMeta, Transcri
 const require_ = createRequire(import.meta.url);
 
 /** node:sqlite is experimental-but-present on Node 22+; degrade to a disabled search when missing. */
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const DatabaseSync: typeof import('node:sqlite').DatabaseSync | null = (() => {
   try {
     return require_('node:sqlite').DatabaseSync;

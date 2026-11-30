@@ -1,7 +1,6 @@
 /** Allowlisted release bundles. No globbed build output or artifact-supplied paths reach GitHub. */
 import { createHash } from 'node:crypto';
-import { createReadStream, constants } from 'node:fs';
-import { promises as fs } from 'node:fs';
+import { createReadStream, constants, promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -62,8 +61,11 @@ async function readSmall(file) {
   return fs.readFile(file, 'utf8');
 }
 
+const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 function exactNames(actual, expected, context) {
-  if (actual.length !== expected.length || new Set(actual).size !== actual.length || [...actual].sort().some((name, i) => name !== [...expected].sort()[i])) {
+  const sortedExpected = [...expected].sort(compareStrings);
+  if (actual.length !== expected.length || new Set(actual).size !== actual.length || [...actual].sort(compareStrings).some((name, i) => name !== sortedExpected[i])) {
     throw new Error(`${context}: expected exactly ${expected.join(', ')}; got ${actual.join(', ')}`);
   }
 }

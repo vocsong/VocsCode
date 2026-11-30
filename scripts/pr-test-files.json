@@ -79,16 +79,11 @@
   "tests/qr.test.ts",
   "tests/web-router.test.ts",
   "tests/web-dashboard.test.tsx",
-  "tests/mission-mode-approvals.test.ts",
-  "tests/mission-mode-git.test.ts",
-  "tests/mission-mode-text.test.ts",
-  "tests/mission-mode-service.test.ts",
-  "tests/mission-mode-gateway.test.ts",
-  "tests/mission-mode-ui.test.tsx",
   "tests/atomic-persistence.test.ts",
   "tests/paths.test.ts",
   "tests/harness-homes.test.ts",
   "tests/static-budget.test.ts",
   "tests/import-graph.test.ts",
-  "tests/strict-index-ratchet.test.ts"
+  "tests/strict-index-ratchet.test.ts",
+  "tests/lint-suggest.test.ts"
 ]

@@ -132,6 +132,13 @@ describe('Claude tier contract: PreToolUse re-gates every call in ordinary sessi
   });
 });
 
+it('keeps Agent and Task available in the ordinary Claude tool set', async () => {
+  const { options } = await makeAdapter('ask');
+  // Leave the SDK's default tool set intact rather than filtering out delegation tools.
+  expect(options.tools).toBeUndefined();
+  expect(options.disallowedTools ?? []).toEqual([]);
+});
+
 describe('Claude tier contract: MCP tools', () => {
   it.each<PermissionMode>(['plan', 'ask', 'accept-edits', 'auto', 'full-auto'])('runs built-in read-only tools without asking in %s', async (mode) => {
     const { decide, use, requestApproval } = await makeAdapter(mode);

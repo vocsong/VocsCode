@@ -277,8 +277,9 @@ function supervise() {
   process.once('disconnect', () => process.removeAllListeners('message'));
 }
 
-function settle(record, status, summary) {
-  return update(record, { status, endedAt: status === 'stalled' ? null : iso(), summary });
+function settle(record, status, summary, reported = false) {
+  return update(record, { status, endedAt: status === 'stalled' ? null : iso(), summary,
+    ...(reported ? { watchReportedStatus: status } : {}) });
 }
 
 function refresh(record, snapshot) {
@@ -736,12 +737,21 @@ async function main(input) {
   if (input.action === 'start') return start(input);
   currentDir(input.runs);
   if (input.action === 'watch') return watch(input);
-  if (input.action === 'status') return table(refreshAll(records(input.dir)));
+  if (input.action === 'status') {
+    const snapshot = refreshAll(records(input.dir));
+    table(snapshot);
+    for (const record of snapshot) {
+      if (record.status !== 'running' && record.watchReportedStatus !== record.status) {
+        update(record, { watchReportedStatus: record.status });
+      }
+    }
+    return;
+  }
   if (input.action === 'stop') {
     currentDir(input.dir);
     const record = readRecord(path.join(input.dir, `${input.id}.json`));
     await stopRecorded(record, false);
-    if (!['done', 'failed', 'stopped'].includes(record.status)) settle(record, 'stopped', 'Stopped by lead');
+    if (!['done', 'failed', 'stopped'].includes(record.status)) settle(record, 'stopped', 'Stopped by lead', true);
     return console.log(`${record.id}: stopped (or already exited)`);
   }
   return cleanup(input);

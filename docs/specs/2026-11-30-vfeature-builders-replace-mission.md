@@ -132,10 +132,10 @@ engine still writes.
 
 - [x] S1 Builder config, always-delegate and harness expectations
 - [x] S2 Launcher, watcher and cleanup scripts
-- [ ] S3 Remove Mission and Assignment UI
-- [ ] S4 One-time legacy data cleanup
-- [ ] S5 Remove the Mission and Assignment engine
-- [ ] S6 Pi wake extension
+- [x] S3 Remove Mission and Assignment UI
+- [x] S4 One-time legacy data cleanup
+- [x] S5 Remove the Mission and Assignment engine
+- [x] S6 Pi wake extension
 
 ## Out of scope
 

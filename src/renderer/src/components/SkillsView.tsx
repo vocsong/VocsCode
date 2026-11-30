@@ -123,7 +123,7 @@ function NativeSkillsView() {
   const q = query.trim().toLowerCase();
   const showBuiltin = canHousekeepHere() && (!q || `housekeep sessions built-in ${HOUSEKEEP_SKILL.toLowerCase()}`.includes(q));
   const builtinSelected = showBuiltin && (!selectedPath || selectedPath === BUILTIN_HOUSEKEEP);
-  const builtinHtml = useMemo(housekeepDocHtml, []);
+  const builtinHtml = useMemo(() => housekeepDocHtml(), []);
   const activeRoot = useMemo(() => (roots ?? []).find((r) => r.harness === harness), [roots, harness]);
   const activeSkills = useMemo(() => {
     if (!activeRoot) return [];

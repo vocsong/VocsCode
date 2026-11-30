@@ -1,10 +1,9 @@
 /** Unit tests for the relay core (relay/src/core.ts): pairing lifecycle, tokens, revocation.
  *  Runs in plain Node against an in-memory store — the DO is a thin binding over this. */
 import { beforeAll, describe, expect, it } from 'vitest';
-import { enrollTokenContext, generateIdentity, openSealedToKey, pairingDecisionPayload, pairingTokenContext, publicOf, sign, tokenProofPayload, type Identity } from '../src/shared/crypto';
+import { enrollTokenContext, generateIdentity, openSealedToKey, pairingDecisionPayload, pairingTokenContext, publicOf, sign, tokenProofPayload, type Identity, type PublicIdentity } from '../src/shared/crypto';
 import { ACCESS_TTL_MS, CHALLENGE_TTL_MS, claimPairing, ENROLL_GRANT_TTL_MS, enrollmentStatus, grantEnrollment, redeemEnrollment, requestPairing, revocationEpoch, consumeSocketTicket, deleteMirrorSession, deviceInfos, hashToken, issueAccessToken, issueChallenge, issueSocketTicket, listDevices, listMirrorSessions, MAX_HOST_DEVICES, MAX_WEB_DEVICES, MIRROR_MAX_BLOB_CHARS, MirrorError, PAIRING_TTL_MS, revokeAllExcept, pollPairing, putMirrorIndex, putMirrorSession, getMirrorIndex, getMirrorSession, clearMirror, registerHostDevice, registerWebDevice, resolvePairing, revokeDevice, SOCKET_TICKET_TTL_MS, startPairing, verifyAccessToken, verifyRefreshToken, PairError, type RelayStorage, type RelayStore } from '../relay/src/core';
 import { accessFor, testDevice } from './support/relay-auth';
-import type { PublicIdentity } from '../src/shared/crypto';
 
 function memStore(failWrite?: (key: string) => boolean): RelayStore {
   const map = new Map<string, unknown>();
@@ -411,7 +410,7 @@ describe('relay pairing', () => {
     for (const info of infos) expect(Object.keys(info).sort()).toEqual(['deviceId', 'kind', 'lastSeen', 'name', 'online', 'platform']);
     // Presence comes from the caller (the Hub's open sockets), never from storage.
     const hostId = infos.find((d) => d.kind === 'host')!.deviceId;
-    expect((await deviceInfos(store, 'a', (d) => d.deviceId === hostId)).map((d) => [d.kind, d.online]).sort()).toEqual([['host', true], ['web', false]]);
+    expect((await deviceInfos(store, 'a', (d) => d.deviceId === hostId)).map((d): [string, boolean] => [d.kind, d.online]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))).toEqual([['host', true], ['web', false]]);
   });
 });
 

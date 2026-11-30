@@ -72,7 +72,7 @@ describe.runIf(enabled)('electron e2e: terminal', () => {
     const mainLog: string[] = [];
     app.process().stdout?.on('data', (d: Buffer) => mainLog.push(d.toString()));
     app.process().stderr?.on('data', (d: Buffer) => mainLog.push(d.toString()));
-    let win: Page = await app.firstWindow();
+    const win: Page = await app.firstWindow();
     // Only now is there a window to ask: launch() resolves as soon as the main process is up.
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle())).toBe('Vocs Code');
     // Suites run off-screen and inactive so a test run does not disturb the desktop; the app's

@@ -58,7 +58,7 @@ function host(models = catalog) {
   const feed = (event: Record<string, unknown>) => (adapter as unknown as { handleLine: (line: string) => void }).handleLine(JSON.stringify(event));
   const notification = (details: Record<string, unknown>) => feed({ type: 'message_end', message: { role: 'custom', customType: 'subagent-notification', details } });
   const result = (details: Record<string, unknown>) => {
-    const toolCallId = `tool_${details.agentId}`;
+    const toolCallId = `tool_${String(details.agentId)}`;
     feed({ type: 'tool_execution_start', toolCallId, toolName: 'Agent', args: {} });
     feed({ type: 'tool_execution_end', toolCallId, toolName: 'Agent', isError: false, result: { content: [], details } });
   };

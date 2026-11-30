@@ -2,20 +2,18 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FileAttachment, ImageAttachment, ProviderConfig, SessionMeta } from '../../../shared/types';
 import { contextWindowUsage } from '../../../shared/compaction';
-import { HARNESS_BY_ID, SLASH_COMMANDS } from '../../../shared/harness-meta';
+import { HARNESS_BY_ID } from '../../../shared/harness-meta';
 import { harnessRoutedText, slashEntries, type HarnessCommand, type SlashEntry } from '../../../shared/harness-commands';
 import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
 import { hasOngoingWork } from '../../../shared/ongoing';
 import { modelName } from '../../../shared/model-names';
-import { missionSupport } from '../../../shared/mission-mode';
 import { insertTranscript } from '../../../shared/dictation';
 import { isSharedSkillCommand, parseSharedSkillCommand, type SharedSkillInfo } from '../../../shared/shared-skills';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
 import { fmtCost } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
-import { LEAD_HARNESS_NAMES, MISSION_ENDED_TEXT, missionEnded } from '../mission';
 import { openSettings } from './SettingsView';
 import { useSessionModels } from '../models';
 import { NO_COMPOSER_HISTORY, useStore } from '../store';
@@ -29,7 +27,7 @@ import { canUseSharedSkills, sharedSkillSessionBlocker } from './SharedSkillsVie
 import { ComposerAttachments, fileToAttachment } from './composer/ComposerAttachments';
 import { MentionPopover, SlashPopover, type MentionState, type SlashState } from './composer/ComposerPopovers';
 import { ComposerSendControls } from './composer/ComposerSendControls';
-import { runComposerSlashCommand } from './composer/slash-commands';
+import { runComposerSlashCommand, SLASH_COMMANDS } from './composer/slash-commands';
 
 export { fileToAttachment };
 
@@ -105,11 +103,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const shellDraft = text.trimStart().startsWith('!');
   const harness = HARNESS_BY_ID[session.config.harness];
   const caps = harness.capabilities;
-  // Mission mode: the switch arms this session's next send; a Lead is always on; an ended mission is read-only.
-  const missionRole = session.mission?.role;
-  const armed = useStore((s) => !!s.missionArmed[session.id]) && !missionRole;
   const archiving = useStore((s) => !!s.archiving[session.id]);
-  const ended = missionEnded(session);
   const uiMode = useUiMode();
   const { models } = useSessionModels(session);
   const currentModel = session.activeModel ?? session.config.model;
@@ -204,7 +198,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mention?.query, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mention?.query, session.id]);
 
   const reportedCommands = useHarnessCommandList(session);
   const harnessCommands = reportedCommands ?? NO_HARNESS_COMMANDS;
@@ -213,7 +207,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   // This is a name prefix, not the command's task. Never offers completions for native /skill:name or //skill.
   const sharedQuery = dismissedSharedDraft === text ? undefined : /^\/skill[ \t]+([a-z0-9-]*)$/.exec(text)?.[1];
   const suggestShared = sharedQuery !== undefined && canListShared && canUseSharedSkills('sharedSkills:invoke') &&
-    !sharedSkillSessionBlocker(session, armed, archiving);
+    !sharedSkillSessionBlocker(session, archiving);
   useEffect(() => {
     setSharedSkills([]);
     if (!suggestShared) return;
@@ -270,7 +264,6 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   };
 
   const send = async (mode: 'now' | 'steer' | 'queue' = 'now') => {
-    if (ended) return;
     if (dictationPhaseRef.current === 'starting' || dictationPhaseRef.current === 'transcribing') return;
     let original = useStore.getState().drafts[session.id] ?? '';
     if (dictationPhaseRef.current === 'recording' && dictation.current) {
@@ -309,7 +302,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       setSlash(null);
       setHistIdx(-1);
     };
-    // Own this namespace before Mission, app commands or ordinary sends. Don't turn leading whitespace
+    // Own this namespace before other app commands or ordinary sends. Don't turn leading whitespace
     // into a shared command by normalizing the draft, and never re-serialize its task arguments.
     if (isSharedSkillCommand(t)) {
       if (!isSharedSkillCommand(original)) {
@@ -330,7 +323,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       if (!command) { toast('Usage: /skill <name> [task]', 'info'); return; }
       if (!canUseSharedSkills('sharedSkills:invoke')) { toast('Shared skills are available in the desktop app.', 'info'); return; }
       const latest = st.sessions.find((s) => s.id === session.id) ?? session;
-      const blocker = sharedSkillSessionBlocker(latest, !!st.missionArmed[session.id], !!st.archiving[session.id]);
+      const blocker = sharedSkillSessionBlocker(latest, !!st.archiving[session.id]);
       if (blocker || mode !== 'now') { toast(blocker ?? 'Wait until the session is idle to use a shared skill.', 'info'); return; }
       pendingSharedSends.add(session.id);
       let edited = false;
@@ -351,57 +344,10 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       }
       return;
     }
-    if (ended) return;
-    const [command, ...args] = t.startsWith('/') ? t.slice(1).split(/\s+/) : [''];
+    const [command = '', ...args] = t.startsWith('/') ? t.slice(1).split(/\s+/) : [];
     // The popover matches /usage case-insensitively; make sure alternate casing stays local too.
     const typedCommand = command.toLowerCase() === 'usage' ? 'usage' : command;
-    // Mission mode: `/mission <task>`, or any prompt while the switch is armed, starts a mission. On a
-    // Lead the mission is already on, so `/mission <text>` is just a follow-up for it.
-    const missionCommand = typedCommand === 'mission';
-    const missionTask = missionCommand ? t.slice('/mission'.length).trim() : t;
-    if (missionCommand && missionRole === 'builder') {
-      toast('This is a Mission Builder. Message its Lead to change the mission.', 'info');
-      return;
-    }
-    const appCommand = !!typedCommand && !missionCommand && SLASH_COMMANDS.some((c) => c.name === typedCommand);
-    if (!missionRole && (missionCommand || (armed && !appCommand && !t.startsWith('!')))) {
-      if (!missionSupport(session.config.harness).lead) {
-        toast(`${harness.name} cannot lead a mission. Mission mode runs on ${LEAD_HARNESS_NAMES.join(', ')}.`, 'error');
-        return;
-      }
-      if (!canInvoke('mission:start')) {
-        toast('Mission mode starts from the desktop app.', 'info');
-        return;
-      }
-      if (!missionTask) {
-        toast('Describe the task for the mission, for example /mission add rate limiting to the API.', 'info');
-        return;
-      }
-      const sentImages = images;
-      const sentFiles = files;
-      pushHistory(session.id, t);
-      clearDraft();
-      setImages((current) => current.filter((image) => !sentImages.includes(image)));
-      setFiles((current) => current.filter((file) => !sentFiles.includes(file)));
-      try {
-        const { leadId } = await invoke('mission:start', {
-          sessionId: session.id,
-          input: { text: missionTask, images: sentImages.length ? sentImages : undefined, files: sentFiles.length ? sentFiles : undefined, mode: 'now' }
-        });
-        useStore.getState().setMissionArmed(session.id, false);
-        await useStore.getState().setActive(leadId);
-      } catch (e) {
-        toast(invokeErrorMessage(e), 'error');
-        setText((current) => (current ? `${t}\n\n${current}` : t));
-        setImages((current) => [...sentImages, ...current]);
-        setFiles((current) => [...sentFiles, ...current]);
-      }
-      return;
-    }
-    if (missionCommand && !missionTask && !images.length && !files.length) {
-      toast('Usage: /mission <task>', 'info');
-      return;
-    }
+    const appCommand = SLASH_COMMANDS.some((c) => c.name === typedCommand);
     if (typedCommand === 'housekeep') {
       if (images.length || files.length) { toast('Housekeep cannot include attachments.', 'error'); return; }
       const arg = t.slice('/housekeep'.length).trim().toLowerCase();
@@ -418,7 +364,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     }
     // `//name` is the explicit route to a harness command an app command shadows: one slash comes
     // off and the rest goes to the harness as an ordinary message (shared/harness-commands.ts).
-    const routed = missionCommand ? missionTask : harnessRoutedText(t, SLASH_COMMANDS.map((c) => c.name));
+    const routed = harnessRoutedText(t, SLASH_COMMANDS.map((c) => c.name));
     // A command the harness owns itself is prompt text, not an app command: `/goal` on a session whose
     // harness has its own goal goes to the harness verbatim (see shared/goal-driver.ts). The rest of
     // the send path is unchanged, so history and draft handling stay correct for free.
@@ -680,7 +626,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
         onRemoveImage={(i) => setImages((current) => current.filter((_, j) => j !== i))}
         onRemoveFile={(i) => setFiles((current) => current.filter((_, j) => j !== i))}
       />
-      <div className={`composer-box${armed ? ' is-mission' : ''}${ended ? ' is-ended' : ''}`}>
+      <div className="composer-box">
         {session.config.fastMode && <FastModeElectric />}
         <textarea
           ref={ref}
@@ -693,20 +639,14 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
           aria-autocomplete={suggestShared ? 'list' : undefined}
           aria-controls={sharedActive ? sharedListId : undefined}
           aria-activedescendant={sharedActive ? `${sharedListId}-${sharedActiveIndex}` : undefined}
-          placeholder={ended
-            ? MISSION_ENDED_TEXT
-            : armed
-              ? 'Describe the mission… a Lead plans it and Builders implement it'
-              : busy ? (caps.steer ? 'Steer the agent… (Enter sends now; send menu to queue)' : 'Queue a follow-up… (sent after this turn)')
-              : missionRole === 'lead' ? 'Message the Lead…'
-              : hasOngoingWork(session) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
-          aria-label={ended ? MISSION_ENDED_TEXT : undefined}
-          disabled={ended}
+          placeholder={busy
+            ? (caps.steer ? 'Steer the agent… (Enter sends now; send menu to queue)' : 'Queue a follow-up… (sent after this turn)')
+            : hasOngoingWork(session) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
           rows={1}
           spellCheck
         />
         <div className="composer-actions">
-          <button type="button" className="icon-btn composer-attach" title="Attach files" aria-label="Attach files" disabled={ended} onClick={() => fileInput.current?.click()}>
+          <button type="button" className="icon-btn composer-attach" title="Attach files" aria-label="Attach files" onClick={() => fileInput.current?.click()}>
             <Icon name="plus" size={16} />
           </button>
           <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) void addFiles([...e.target.files]); e.target.value = ''; }} />
@@ -721,7 +661,6 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
           )}
           <ComposerSendControls
             session={session}
-            ended={ended}
             shellDraft={shellDraft}
             busy={busy}
             caps={caps}

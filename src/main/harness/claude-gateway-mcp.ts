@@ -1,8 +1,7 @@
-/** In-process SDK MCP bridges for token-bearing app stdio servers (memory, Mission) so tokens stay out of `--mcp-config` argv. */
+/** In-process SDK MCP bridges for token-bearing app stdio servers (memory) so tokens stay out of `--mcp-config` argv. */
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import type { McpServerDef } from '../../shared/types';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, VOCS_MEMORY_SERVER_ID } from '../mcp/memory';
-import { MISSION_GATEWAY_TOKEN_ENV, MISSION_GATEWAY_URL_ENV, VOCS_MISSION_SERVER_ID } from '../mcp/mission';
 
 /**
  * The app's token-bearing stdio servers. The SDK flattens process MCP configs (stdio env included)
@@ -11,7 +10,6 @@ import { MISSION_GATEWAY_TOKEN_ENV, MISSION_GATEWAY_URL_ENV, VOCS_MISSION_SERVER
  */
 export const GATEWAY_BRIDGES = [
   { id: VOCS_MEMORY_SERVER_ID, urlEnv: MEMORY_GATEWAY_URL_ENV, tokenEnv: MEMORY_GATEWAY_TOKEN_ENV, label: 'memory', title: 'Memory' },
-  { id: VOCS_MISSION_SERVER_ID, urlEnv: MISSION_GATEWAY_URL_ENV, tokenEnv: MISSION_GATEWAY_TOKEN_ENV, label: 'mission', title: 'Mission' }
 ] as const;
 
 export type GatewayBridge = (typeof GATEWAY_BRIDGES)[number];
@@ -37,7 +35,7 @@ export class ClaudeGatewayBridges {
     await Promise.all(this.closers.splice(0).map((close) => close()));
   }
 
-  /** Run an app-owned, token-bearing stdio child (memory, Mission) from the SDK host, not from Claude Code. */
+  /** Run an app-owned, token-bearing stdio child (memory) from the SDK host, not from Claude Code. */
   async open(def: McpServerDef, kind: GatewayBridge, cwd: string, signal: AbortSignal): Promise<McpSdkServerConfigWithInstance | undefined> {
     if (def.builtin !== kind.id || def.transport !== 'stdio' || !def.command
       || !def.env?.[kind.urlEnv] || !def.env?.[kind.tokenEnv]) return;

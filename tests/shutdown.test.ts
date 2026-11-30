@@ -20,7 +20,6 @@ function makeTargets(overrides: Partial<ShutdownTargets> = {}) {
   const targets: ShutdownTargets = {
     localControl: { shutdown: track('localControl.shutdown') },
     keepAwake: { quit: track('keepAwake.quit') },
-    mission: { dispose: track('mission.dispose') },
     updater: { stopChecking: track('updater.stopChecking') },
     remoteMirror: { stop: track('remoteMirror.stop') },
     analyticsSync: { stop: track('analyticsSync.stop') },
@@ -37,7 +36,6 @@ function makeTargets(overrides: Partial<ShutdownTargets> = {}) {
     },
     search: { close: trackAsync('search.close') },
     intelligenceGateway: { close: trackAsync('intelligenceGateway.close') },
-    missionGateway: { close: trackAsync('missionGateway.close') },
     graphScheduler: { close: trackAsync('graphScheduler.close') },
     graphify: { cancel: trackAsync('graphify.cancel') },
     passiveLearning: { close: trackAsync('passiveLearning.close') },
@@ -67,7 +65,6 @@ describe('runGracefulShutdown', () => {
     for (const hook of [
       'localControl.shutdown',
       'keepAwake.quit',
-      'mission.dispose',
       'updater.stopChecking',
       'remoteMirror.stop',
       'analyticsSync.stop',
@@ -89,7 +86,6 @@ describe('runGracefulShutdown', () => {
       'terminals.shutdown',
       'search.close',
       'intelligenceGateway.close',
-      'missionGateway.close',
       'graphScheduler.close',
       'graphify.cancel',
       'knowledgeUsage.close',

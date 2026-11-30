@@ -78,7 +78,7 @@ export class JsonRpcStdioClient {
       this.write({ id, method, params: params ?? {} });
     } catch (e) {
       this.pending.delete(id);
-      return Promise.reject(e);
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
     }
     return d.promise as Promise<T>;
   }

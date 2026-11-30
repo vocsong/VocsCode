@@ -5,9 +5,8 @@
 import type { AnalyticsDayPoint, AnalyticsSummary, FileUsageRow, HarnessModelToolRow, HarnessToolRow, ModelToolRow, ToolUsage, ToolUsageRow, UsageBucket, UsageCounters, UsageSessionRecord } from '../../../../shared/types';
 import { modelKeyLabel, modelName } from '../../../../shared/model-names';
 import { addCounters, COUNTER_FIELDS, dimensionSeries, emptyCounters, fillDays, rollupDays, speedTps, splitHarnessModelKey, totalTokens, type SliceDimension } from '../../../../shared/usage-rollup';
-import { basename, fmtCost, fmtTokens } from '../../format';
+import { basename, fmtCost, fmtTokens, harnessShort } from '../../format';
 import type { AnalyticsRange, AnalyticsTab } from '../../store';
-import { harnessShort } from '../../format';
 
 export const RANGES: { value: AnalyticsRange; label: string }[] = [
   { value: 7, label: '7 days' },

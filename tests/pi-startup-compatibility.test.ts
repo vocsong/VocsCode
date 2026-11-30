@@ -162,7 +162,7 @@ describe('Pi adapter startup capability boundary', () => {
     expect(spawn.shutdownChild).toHaveBeenCalledTimes(1);
   });
   it('loads all resources and preserves user append instructions before sending one prompt', async () => {
-    const { adapter, events, commands } = await setup(['approvals', 'tools', 'subagents']);
+    const { adapter, events, commands, root } = await setup(['approvals', 'tools', 'subagents']);
     await adapter.send({ text: 'accepted' });
     expect(commands.filter((command) => command.type === 'prompt')).toEqual([{ id: expect.any(String), type: 'prompt', message: 'accepted', images: [] }]);
     expect(events.filter((event) => event.type === 'status' && event.status === 'idle')).toHaveLength(1);
@@ -170,6 +170,10 @@ describe('Pi adapter startup capability boundary', () => {
     expect(args.some((arg) => arg.endsWith('vocs-code-approvals.ts'))).toBe(true);
     expect(args.some((arg) => arg.endsWith('vocs-code-tools.ts'))).toBe(true);
     expect(args.some((arg) => arg.endsWith('vocs-code-subagents.ts'))).toBe(true);
+    const extensions = args.flatMap((arg, index) => arg === '-e' ? [args[index + 1]] : []);
+    expect(extensions.filter((file) => file?.endsWith('builder-wake.ts'))).toEqual([
+      path.join(root, 'resources', 'skills', 'vfeature', 'pi', 'builder-wake.ts')
+    ]);
     expect(spawn.spawnTool.mock.calls[0][2].env.VOCS_CODE_SUBAGENT_DIR).toContain(path.join('pi', 'subagents'));
     const appends = args.flatMap((arg, index) => arg === '--append-system-prompt' ? [args[index + 1]] : []);
     expect(appends).toHaveLength(2);

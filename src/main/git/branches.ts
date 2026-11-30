@@ -86,7 +86,7 @@ export async function gitBranchesOverview(cwd: string): Promise<GitBranchOvervie
   const here = await canonicalDir(wt.current);
   const currentWorktree = (await Promise.all(wt.worktrees.map(async (w) => (await canonicalDir(w.path)) === here ? w : undefined))).find(Boolean);
   const wtByBranch = new Map(wt.worktrees.filter((w) => w.branch).map((w) => [w.branch!, w.path]));
-  const branches: GitBranchOverviewItem[] = new Array(rows.length);
+  const branches: GitBranchOverviewItem[] = Array.from({ length: rows.length });
   let next = 0;
   // Older Git or unobserved tips fall back to individual, bounded probes.
   await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {

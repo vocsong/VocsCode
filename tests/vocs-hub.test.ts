@@ -29,7 +29,7 @@ const connection = (patch: Partial<VocsAccountConnection> = {}): VocsAccountConn
 });
 const refreshToken = (n: number | string) => `rt${String(n).padStart(30, '0')}`;
 
-const cleanup: Array<() => Promise<unknown> | unknown> = [];
+const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
 
 /** In-memory stand-in for SecretStore (keychain-only ids), with the shared ordered event log. */

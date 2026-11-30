@@ -53,7 +53,7 @@ export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
     setInstallLog('');
     void check();
     return () => { generation.current++; };
-  }, [harness, refreshToken]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [harness, refreshToken]);
 
   const install = async () => {
     if (!status?.installId || !status.canInstall || busy) return;

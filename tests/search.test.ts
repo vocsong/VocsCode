@@ -1,8 +1,7 @@
 /** Unit tests for the deep search index: query sanitization, extraction, indexing and search. */
 import os from 'node:os';
 import path from 'node:path';
-import fsSync from 'node:fs';
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { ftsQuery, itemText, SearchIndex } from '../src/main/search';
@@ -277,7 +276,7 @@ describe('SearchIndex', () => {
   });
 
   it('ranks title matches above body matches and never throws on FTS syntax input', async () => {
-    const { store, index } = setup2();
+    const { store, index } = await setup2();
     const s = meta('s2', { title: 'Terminal rendering fix' });
     await store.upsert(s);
     index.syncMeta([s]);
@@ -294,7 +293,7 @@ describe('SearchIndex', () => {
   });
 
   it('isolates session names, goals, messages and tool output before applying limits', async () => {
-    const { store, index } = setup2();
+    const { store, index } = await setup2();
     const goal = { objective: 'needle milestone', status: 'active', createdAt: 1, updatedAt: 1, iterations: 0, maxIterations: 1, autoContinue: false } as const;
     await store.upsert(meta('name', { title: 'needle cleanup' }));
     await store.upsert(meta('goal', { title: 'Follow-up', goal }));
@@ -317,7 +316,7 @@ describe('SearchIndex', () => {
       index.search({ q, filters: { category }, limit }).results;
     expect(find('title', 1)).toEqual([expect.objectContaining({ sessionId: 'name', snippet: '\u0001needle\u0002 cleanup' })]);
     expect(find('goal')).toEqual([expect.objectContaining({ sessionId: 'goal', snippet: '\u0001needle\u0002 milestone' })]);
-    expect(find('transcript').map((r) => r.itemId).sort()).toEqual([prompt.id, reply.id].sort());
+    expect(find('transcript').map((r) => r.itemId).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual([prompt.id, reply.id].sort());
     expect(find('tool', 1)).toEqual([expect.objectContaining({ kind: 'tool', sessionId: 'body' })]);
     expect(find('all', 1)).toHaveLength(1);
     expect(find('all').some((r) => r.sessionId === 'context')).toBe(true);
@@ -377,7 +376,7 @@ describe('SearchIndex', () => {
   });
 
   it('caps hits per session so one session cannot drown out the rest', async () => {
-    const { store, index } = setup2();
+    const { store, index } = await setup2();
     await store.upsert(meta('a'));
     await store.upsert(meta('b'));
     index.syncMeta([meta('a'), meta('b')]);
@@ -394,7 +393,7 @@ describe('SearchIndex', () => {
   });
 
   it('rebuilds from disk after a transcript rewrite (clear/fork)', async () => {
-    const { store, index } = setup2();
+    const { store, index } = await setup2();
     await store.upsert(meta('s4'));
     index.syncMeta([meta('s4')]);
     await store.appendTranscript('s4', user('obscure kestrel sightings'));
@@ -407,7 +406,7 @@ describe('SearchIndex', () => {
   });
 
   it('drops everything for a deleted session', async () => {
-    const { store, index } = setup2();
+    const { store, index } = await setup2();
     await store.upsert(meta('s5'));
     index.syncMeta([meta('s5')]);
     await store.appendTranscript('s5', user('quantum widget calibration'));
@@ -418,7 +417,7 @@ describe('SearchIndex', () => {
   });
 
   it('respects the archived filter via the session scope', async () => {
-    const { store, index } = setup2();
+    const { store, index } = await setup2();
     await store.upsert(meta('a1', { archived: true }));
     await store.upsert(meta('a2'));
     index.syncMeta([meta('a1', { archived: true }), meta('a2')]);
@@ -434,12 +433,12 @@ describe('SearchIndex', () => {
 });
 
 /** A store whose session dirs live in one temp dir, plus an index over it. */
-function setup2() {
+async function setup2() {
   const dir = tmpDir();
   const store = new SessionStore(dir);
   const index = new SearchIndex(dir, { store, log: () => undefined });
   wire(store, index);
-  index.init();
+  await index.init();
   indexes.push(index);
   return { store, index };
 }

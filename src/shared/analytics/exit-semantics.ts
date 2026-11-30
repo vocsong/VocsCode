@@ -55,7 +55,7 @@ for (const exe of ['which', 'where', 'command', 'type', 'hash', 'get-command', '
 
 for (const exe of ['cmp', 'diff', 'diff3', 'colordiff', 'delta']) rules[exe] = ({ exitCode }) => (exitCode === 1 ? { category: 'differences_detected', confidence: 'high' } : null);
 
-rules.git = ({ args, exitCode, operation }) => {
+rules.git = ({ args, exitCode }) => {
   const sub = args.find((a) => !a.startsWith('-'));
   if (sub === 'grep') return exitCode === 1 ? { category: 'search_no_match', confidence: 'high' } : null;
   if ((sub === 'diff' || sub === 'diff-index' || sub === 'diff-files' || sub === 'diff-tree') && (has(args, '--quiet', '--exit-code') || exitCode === 1) && exitCode === 1) return { category: 'differences_detected', confidence: has(args, '--quiet', '--exit-code') ? 'high' : 'medium' };
@@ -65,7 +65,6 @@ rules.git = ({ args, exitCode, operation }) => {
   if ((sub === 'show-ref' || sub === 'cat-file' || sub === 'merge-base' || sub === 'ls-remote') && exitCode === 1) return { category: 'probe_negative', confidence: 'high' };
   if (sub === 'ls-remote' && has(args, '--exit-code') && exitCode === 2) return { category: 'probe_negative', confidence: 'high' };
   if (exitCode === 128) return { category: 'vcs_failure', confidence: 'low', note: 'git fatal without a recognized message' };
-  void operation;
   return null;
 };
 
