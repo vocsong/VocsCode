@@ -17,9 +17,7 @@ import { clearRuntimeProbeCache, which } from './runtime';
 import { errorMessage } from './util/async';
 import { registerAccountRemoteHandlers } from './handlers/account-remote';
 import { registerAppHandlers } from './handlers/app';
-import { registerAssignmentHandlers } from './handlers/assignments';
 import {
-  isMissionCreate,
   sessionIdSchema,
   SLOW_HANDLER_MS,
   type DesktopBridge,
@@ -38,9 +36,6 @@ import { registerSharedSkillHandlers } from './handlers/shared-skills';
 import { registerSettingsProviderHandlers } from './handlers/settings-providers';
 
 export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, SaveDialogOptions };
-
-/** The Assignment channels Vox Bot reaches through its capability allowlist (docs/VESTA.md). */
-const VOX_BOT_ASSIGNMENT_CHANNELS: ReadonlySet<string> = new Set(['assignments:list', 'assignments:get', 'assignments:create']);
 
 export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   const { settings, sessions } = deps;
@@ -126,11 +121,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel === 'sessions:create') {
       const config = req.config && typeof req.config === 'object' ? (req.config as Record<string, unknown>) : {};
       if (config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
-      if (isMissionCreate(channel, req)) throw new Error('Mission mode requires the local desktop owner.');
     }
-    if (channel === 'assignments:create' && req.createIssue) throw new Error('Creating a GitHub issue from an assignment requires the local desktop owner.');
-    if (channel.startsWith('mission:')) throw new Error('Mission mode requires the local desktop owner.');
-    if (channel.startsWith('assignments:') && !VOX_BOT_ASSIGNMENT_CHANNELS.has(channel)) throw new Error('Assignments require the local desktop owner.');
   }
 
   async function invokeChannel(channel: string, req: unknown, actor: 'user' | 'agent' | 'desktop' = 'user'): Promise<unknown> {
@@ -144,12 +135,6 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel === 'harness:login' && actor !== 'desktop') throw new Error('Harness sign-in requires the local desktop owner.');
     if (channel.startsWith('subscriptions:') && actor !== 'desktop') throw new Error('Subscription usage requires the local desktop owner.');
     if (channel === 'fs:writeText' && actor !== 'desktop') throw new Error('Saving workspace text requires the local desktop owner.');
-    // Mission mode pushes a branch and opens a PR on the user's behalf: the desktop owner only.
-    if ((channel.startsWith('mission:') || isMissionCreate(channel, req)) && actor !== 'desktop') throw new Error('Mission mode requires the local desktop owner.');
-    // Assignments carry the owner's requests and PR links: the desktop owner, and Vox Bot (the
-    // `agent` actor, the in-app assistant whose writes the owner approves first) for the queue and
-    // submitting one. Paired browsers and the local web client (`user`) never reach them.
-    if (channel.startsWith('assignments:') && actor !== 'desktop' && !(actor === 'agent' && VOX_BOT_ASSIGNMENT_CHANNELS.has(channel))) throw new Error('Assignments require the local desktop owner.');
     const fn = handlers.get(channel as IpcChannel);
     if (!fn) {
       deps.log('warn', `ipc: unknown channel ${channel}`);
@@ -204,7 +189,6 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   registerSettingsProviderHandlers(ctx);
   registerHarnessHandlers(ctx);
   registerSharedSkillHandlers(ctx);
-  registerAssignmentHandlers(ctx);
   registerMcpCuaHandlers(ctx);
   registerSessionHandlers(ctx);
   registerGitFsHandlers(ctx);

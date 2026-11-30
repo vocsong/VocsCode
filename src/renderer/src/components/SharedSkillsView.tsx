@@ -12,10 +12,9 @@ import './shared-skills.css';
 export const canUseSharedSkills = (channel: Extract<IpcChannel, `sharedSkills:${string}`>): boolean => !isWeb && canInvoke(channel);
 
 /** Renderer affordances only; main rechecks eligibility when the user sends. */
-export function sharedSkillSessionBlocker(session: SessionMeta | undefined, armed?: boolean, archiving?: boolean): string | undefined {
+export function sharedSkillSessionBlocker(session: SessionMeta | undefined, archiving?: boolean): string | undefined {
   if (!session) return 'Open a session to use a shared skill.';
   if (session.archived || archiving) return 'Shared skills cannot be used in an archived session.';
-  if (session.mission || armed) return 'Shared skills cannot be used with Mission mode. Turn it off or use another session.';
   if (session.goal?.status === 'active') return 'Pause or finish the active goal before using a shared skill.';
   if (session.nativeGoal) return 'This session’s Goal is owned by its harness. Use an ordinary session for Shared skills.';
   if (session.controlCreation) return 'Shared skills cannot be used in controller-created sessions.';
@@ -35,7 +34,6 @@ export function SharedSkillsView() {
 
 function SharedSkillLibrary() {
   const active = useStore((s) => s.sessions.find((session) => session.id === s.activeId));
-  const armed = useStore((s) => !!s.activeId && !!s.missionArmed[s.activeId]);
   const archiving = useStore((s) => !!s.activeId && !!s.archiving[s.activeId]);
   const [skills, setSkills] = useState<SharedSkillInfo[] | null>(null);
   const [query, setQuery] = useState('');
@@ -169,14 +167,14 @@ function SharedSkillLibrary() {
   };
 
   const useBlocker = !doc?.reviewed ? 'Review this revision before using it.' : !canUseSharedSkills('sharedSkills:invoke') ?
-    'Shared skills can only be used in the desktop app.' : sharedSkillSessionBlocker(active, armed, archiving);
+    'Shared skills can only be used in the desktop app.' : sharedSkillSessionBlocker(active, archiving);
   const stage = () => {
     if (writing.current || !doc?.reviewed || doc !== currentDoc.current || !canUseSharedSkills('sharedSkills:invoke')) return;
     const st = useStore.getState();
     const id = st.activeId;
     if (!id || id !== active?.id) { st.toast('The active session changed. Try again.', 'info'); return; }
     const target = st.sessions.find((session) => session.id === id);
-    const reason = sharedSkillSessionBlocker(target, !!st.missionArmed[id], !!st.archiving[id]);
+    const reason = sharedSkillSessionBlocker(target, !!st.archiving[id]);
     if (reason) { st.toast(reason, 'info'); return; }
     const draft = st.drafts[id] ?? '';
     if (/^[!/]/.test(draft.trimStart())) {

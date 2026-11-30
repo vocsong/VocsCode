@@ -1,16 +1,7 @@
-/** Leaf transcript cards for tool calls, Mission tool handoffs, and plan checklists. */
+/** Leaf transcript cards for tool calls, and plan checklists. */
 import { useState } from 'react';
-import type { MissionTool } from '../../../../shared/mission-mode';
 import type { FileChange, TranscriptItem } from '../../../../shared/types';
 import { fmtDuration } from '../../format';
-import {
-  builderIndexOf,
-  finishReportSections,
-  missionToolLabel,
-  missionToolSummary,
-  startedBuilderIndex,
-  toolArg
-} from '../../mission';
 import { useStore } from '../../store';
 import { DiffView } from '../DiffView';
 import { Badge, Icon, Spinner } from '../ui';
@@ -19,14 +10,6 @@ import { Stamp } from './shared';
 
 const HINT_ICON: Record<string, string> = { execute: 'terminal', edit: 'edit', read: 'file', search: 'search', fetch: 'external', think: 'brain', mcp: 'bolt', agent: 'fork', other: 'bolt' };
 
-const MISSION_TOOL_ICON: Record<MissionTool, string> = {
-  start_builder: 'play', message_builder: 'send', answer_request: 'shield', list_builders: 'list', wait_for_builders: 'clock',
-  builder_diff: 'diff', builder_log: 'branch', record_check: 'check', run_checks: 'check', accept_builder: 'check', stop_builder: 'stop',
-  finish_mission: 'flag', ask_lead: 'info', report_done: 'check', report_blocked: 'alert', land_on_lead: 'branch',
-  review_diff: 'diff', submit_review: 'shield'
-};
-
-/** Status badge text for a tool row: an exit code says more than "error" when there is one. */
 function toolStatus(item: ToolItem): string {
   if (item.exitCode !== undefined && item.exitCode !== null && (item.status === 'done' || item.status === 'error')) return `exit ${item.exitCode}`;
   return item.status === 'done' ? 'done' : item.status;
@@ -73,56 +56,6 @@ export function PlanCard({ item }: { item: Extract<TranscriptItem, { kind: 'plan
           </li>
         ))}
       </ul>
-    </div>
-  );
-}
-
-/**
- * A Mission tool call as the handoff it is ("Started Builder 2: …", "Asked the Lead"). The raw
- * arguments and result stay one click away; `finish_mission` shows its report as the PR body reads.
- */
-export function MissionToolCard({ item, tool, sessionId, dataItemId }: { item: ToolItem; tool: MissionTool; sessionId: string; dataItemId?: string }) {
-  const [open, setOpen] = useState(false);
-  const builderId = toolArg(item.input, 'builderId');
-  const builderIndex = useStore((s) =>
-    builderId ? builderIndexOf(builderId, s.missionViews, s.sessions)
-      : tool === 'start_builder' ? startedBuilderIndex(item.output, toolArg(item.input, 'title'), s.missionViews)
-      : undefined);
-  const jumpHere = useStore((s) => !!s.searchJump && s.searchJump.sessionId === sessionId && s.searchJump.itemId === item.id);
-  const expanded = open || jumpHere;
-  const running = item.status === 'running';
-  const failed = item.status === 'error' || item.status === 'declined';
-  const label = missionToolLabel(tool, item.input, builderIndex ? `Builder ${builderIndex}` : undefined);
-  const summary = missionToolSummary(tool, item.input);
-  const report = tool === 'finish_mission' ? finishReportSections(item.input) : [];
-  return (
-    <div data-item-id={dataItemId} className={`mission-card mission-tool tool-${item.status}`} data-tool={tool}>
-      <button type="button" className="mission-card-head" aria-expanded={expanded} onClick={() => setOpen(!expanded)} title={expanded ? 'Hide the call details' : 'Show the call details'}>
-        <span className="mission-card-glyph"><Icon name={MISSION_TOOL_ICON[tool]} size={13} /></span>
-        <span className="mission-card-label">{label}</span>
-        {summary && tool !== 'finish_mission' && <span className="mission-card-summary" title={summary}>{summary}</span>}
-        <span className="spacer" />
-        {running ? <Spinner size={12} /> : failed ? <Badge tone={item.status === 'error' ? 'red' : 'amber'}>{toolStatus(item)}</Badge> : null}
-        <Stamp ts={item.ts} className="mission-card-time" detail={item.durationMs ? `took ${fmtDuration(item.durationMs)}` : undefined} />
-        <Icon name={expanded ? 'chevron' : 'chevronRight'} size={12} />
-      </button>
-      {report.length > 0 && (
-        <div className="mission-report" aria-label="Mission report">
-          {report.map((section) => (
-            <div key={section.title} className="mission-report-section">
-              <div className="mission-report-title">{section.title}</div>
-              {section.title === 'Task' ? <p>{section.lines[0]}</p> : <ul>{section.lines.map((line, i) => <li key={i}>{line}</li>)}</ul>}
-            </div>
-          ))}
-        </div>
-      )}
-      {expanded && (
-        <div className="tool-body mission-tool-body">
-          <div className="mission-tool-name muted small mono">{item.name}</div>
-          {item.input !== undefined && <pre className="tool-input mono">{typeof item.input === 'string' ? item.input : JSON.stringify(item.input, null, 2).slice(0, 4000)}</pre>}
-          {item.output && <pre className="tool-output mono">{item.output.length > 12_000 ? item.output.slice(-12_000) : item.output}</pre>}
-        </div>
-      )}
     </div>
   );
 }

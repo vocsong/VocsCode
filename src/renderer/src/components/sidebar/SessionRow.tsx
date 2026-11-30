@@ -6,7 +6,6 @@ import { modelRefName } from '../../../../shared/model-names';
 import { sessionTitleText } from '../../../../shared/session-title';
 import { invoke, isMac, modKey } from '../../api';
 import { basename, relTime } from '../../format';
-import { BUILDER_STATE_LABELS, MISSION_STATE_LABELS } from '../../mission';
 import { canSplit, paneShowing, SESSION_DRAG_TYPE } from '../../panes';
 import { archiveSession } from '../../sessionActions';
 import { useStore } from '../../store';
@@ -120,21 +119,16 @@ export const SessionRow = memo(function SessionRow({
   const canDrag = !s.archived && !renaming;
   const dragClass = dnd.dragId === s.id ? ' dragging' : '';
   const indicator = dnd.overId === s.id && dnd.dragId && dnd.dragId !== s.id ? (dnd.pos === 'before' ? ' drag-above' : ' drag-below') : '';
-  // Mission mode: a Builder sits indented under its Lead with a status dot; the Lead carries a marker.
-  const mission = s.mission;
-  const builderState = mission?.role === 'builder' || mission?.role === 'reviewer' ? mission.builderState ?? 'working' : undefined;
-  const builderName = mission?.role === 'reviewer' ? 'Reviewer' : mission?.builderIndex ? `Builder ${mission.builderIndex}` : 'Builder';
   return (
     <div
       ref={rowRef}
-      className={`session-row ${active ? 'active' : ''}${inPane ? ' in-pane' : ''}${s.unseenAt !== undefined ? ' unseen' : ''}${builderState ? ' mission-builder' : ''}${dragClass}${indicator}`}
+      className={`session-row ${active ? 'active' : ''}${inPane ? ' in-pane' : ''}${s.unseenAt !== undefined ? ' unseen' : ''}${dragClass}${indicator}`}
       data-testid="session-row"
       data-session-id={s.id}
       data-status={archiving ? 'archiving' : s.status}
       data-ongoing={!archiving && hasOngoingWork(s) ? 'true' : undefined}
       data-harness={s.config.harness}
       data-pinned={s.pinned ? '' : undefined}
-      data-mission-role={mission?.role}
       title={minimal && !renaming ? sessionTitleText(s) : undefined}
       draggable={canDrag}
       onDragStart={(e) => {
@@ -198,9 +192,6 @@ export const SessionRow = memo(function SessionRow({
             />
           ) : (
             <div className="session-title">
-              {builderState && (
-                <span className="mission-dot" data-state={builderState} role="img" aria-label={`${builderName}: ${BUILDER_STATE_LABELS[builderState]}`} title={`${builderName} · ${BUILDER_STATE_LABELS[builderState]}`} />
-              )}
               {s.unseenAt !== undefined && <span className="session-unseen-dot" data-testid="session-unseen-dot" title="Finished since you last looked" />}
               <SessionTitle session={s} showProject={!!folder} projectLabel={folder && (
                 <span className="session-folder" data-testid="session-folder" title={folder.root} style={folder.style?.color ? { color: folder.style.color } : undefined}>
@@ -231,12 +222,6 @@ export const SessionRow = memo(function SessionRow({
           </div>
         </div>
         <div className="session-meta">
-          {mission?.role === 'lead' && (
-            <span className="session-mission" data-state={mission.state} title={`Mission Lead${mission.state ? ` · ${MISSION_STATE_LABELS[mission.state]}` : ''}`}>
-              <Icon name="flag" size={11} />
-              <span>Mission</span>
-            </span>
-          )}
           {s.activeModel && (
             <span className="session-model" title={modelRefName(s.activeModel)}>
               {modelRefName(s.activeModel)}

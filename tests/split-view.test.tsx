@@ -165,6 +165,25 @@ it('keeps PR checks and merge readiness separate and scoped to their own pane', 
   expect(screen.queryByRole('status', { name: 'Pull request status' })).toBeNull();
 });
 
+it('renders former Lead and Builder sessions as ordinary sessions', async () => {
+  const lead = { ...A, mission: { missionId: 'm_old', role: 'lead', state: 'ended' } } as const;
+  const builder = { ...B, mission: { missionId: 'm_old', role: 'builder', leadId: A.id, builderIndex: 1 } } as const;
+  useStore.setState({ sessions: [lead, builder] });
+  render(<App />);
+
+  for (const { id, title } of [lead, builder]) {
+    const row = sidebarRow(id);
+    expect(row.textContent).toContain(title);
+    expect(row.querySelector('.session-mission, .mission-dot')).toBeNull();
+    expect(row.hasAttribute('data-mission-role')).toBe(false);
+    fireEvent.click(row);
+    await waitFor(() => expect(useStore.getState().activeId).toBe(id));
+    expect(paneText(0)).toContain(id === A.id ? 'alpha question' : 'beta question');
+    expect(screen.queryByRole('region', { name: 'Mission' })).toBeNull();
+    expect(panes()[0]?.querySelector('textarea')?.disabled).toBe(false);
+  }
+});
+
 describe('split view, empty pane holding focus', () => {
   it('leaves Back returning to the previous session rather than blanking the active pane', async () => {
     render(<App />);

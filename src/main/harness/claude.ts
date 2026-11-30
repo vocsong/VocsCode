@@ -13,7 +13,7 @@ import {
   type SDKUserMessage,
   type SlashCommand
 } from '@anthropic-ai/claude-agent-sdk';
-import { isBuiltinMissionMcpName, isBuiltinTrustedMcpName } from '../../shared/builtin-tools';
+import { isBuiltinReadOnlyMcpName } from '../../shared/builtin-tools';
 import { fastModeSupport } from '../../shared/fast-mode';
 import { isClaudeGatewayProvider } from '../../shared/providers';
 import { subagentSupport, type AgentTypeInfo } from '../../shared/subagents';
@@ -42,7 +42,6 @@ import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type Task
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
   askClaudeUserQuestion,
-  DELEGATION_TOOLS,
   EDIT_TOOLS,
   extractText,
   previewClaudeChange,
@@ -55,7 +54,7 @@ import {
 import { ClaudeUsageTracker } from './claude-usage';
 import { reportHarnessCommands } from './commands';
 import { gateAction, OPTIONS_ALLOW_DENY, PLAN_MODE_DENIAL, requiresPathApproval, type GateVerdict } from './permissions';
-import { missionPrompt, sessionAppendPrompt } from './system-prompt';
+import { sessionAppendPrompt } from './system-prompt';
 import type { HarnessAdapter, HarnessContext } from './types';
 
 export { claudeHarnessCommands, claudeProjectInstructions, claudeProviderEnv, claudeProviderFor, listClaudeModels, resolveClaudeProviderEnv };
@@ -105,7 +104,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   /** Records the delegated runs Claude Code spawns, so the Subagents panel can show them. */
   private readonly subagents: ClaudeSubagentRuns;
   private readonly ongoing: ClaudeOngoingTracker;
-  /** Manages in-process gateway bridges (memory, Mission) opened for this launch. */
+  /** Manages in-process gateway bridges (memory) opened for this launch. */
   private readonly gatewayBridges = new ClaudeGatewayBridges();
 
   constructor(private readonly ctx: HarnessContext) {
@@ -142,7 +141,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     // The engine reads the project's own CLAUDE.md through `settingSources`; everything it does not
     // read is appended here, so every harness starts from the same instruction files.
     const project = s.claude.settingSources.includes('project') ? await claudeProjectInstructions(meta.cwd) : undefined;
-    const append = [project, sessionAppendPrompt(meta, await this.ctx.appInstructions?.(), await missionPrompt(this.ctx))].filter(Boolean).join('\n\n') || undefined;
+    const append = [project, sessionAppendPrompt(meta, await this.ctx.appInstructions?.())].filter(Boolean).join('\n\n') || undefined;
     const mode = this.ctx.permissionMode();
     const bin = this.ctx.runtime.resolve('claude');
     // Windows cannot launch a batch shim through the SDK's shell-free spawn. If the resolver
@@ -180,8 +179,6 @@ export class ClaudeAdapter implements HarnessAdapter {
         PostToolUse: [{ hooks: [this.postToolUse] }]
       }
     };
-    // A mission session hands work to Builders, never to Claude Code's own subagents.
-    if (meta.mission) options.disallowedTools = [...DELEGATION_TOOLS];
     const effort = this.ctx.effort();
     if (effort && effort !== 'minimal') options.effort = effort;
     if (bin) options.pathToClaudeCodeExecutable = bin.path;
@@ -272,16 +269,12 @@ export class ClaudeAdapter implements HarnessAdapter {
   private canUseTool: CanUseTool = (toolName, input, { mcpServer }) => this.authorizeTool(toolName, input, mcpServer);
 
   /** A read-only tool of a built-in server this process was handed, reported by Claude with the
-   * source it was handed under (`dynamic` or `sdk`), or a Mission tool of the in-process Mission
-   * bridge. A user or project server reusing a built-in name gets nothing. */
+   * injected source, when reported. A user or project server reusing the name gets nothing. */
   private builtinTrusted(toolName: string, mcpServer?: { name: string; source: string }): boolean {
-    if (!isBuiltinTrustedMcpName(toolName)) return false;
+    if (!isBuiltinReadOnlyMcpName(toolName)) return false;
     const server = toolName.slice('mcp__'.length, toolName.indexOf('__', 'mcp__'.length));
     const source = this.builtinServers.get(server);
     if (!source) return false;
-    // Only this host can register an `sdk` server, so that reported source is the provenance: a
-    // configured server under the same name (any other source), or no report at all, gets nothing.
-    if (isBuiltinMissionMcpName(toolName)) return source === 'sdk' && mcpServer?.name === server && mcpServer.source === 'sdk';
     return !mcpServer || mcpServer.name === server && mcpServer.source === source;
   }
 
@@ -295,10 +288,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     const editTarget = isEdit ? String(input.file_path ?? input.notebook_path ?? '') : '';
     // Real-path check: a symlink or junction inside the project that leads out of it counts as outside.
     const outsideWorkspace = !!editTarget && await requiresPathApproval(this.ctx.session().cwd, editTarget);
-    const missionBuilder = this.ctx.session().mission?.role === 'builder';
-    let verdict = gateAction(mode, { mutating, isEdit, command, sessionAllowed: this.sessionAllowed.has(toolName), outsideWorkspace, missionBuilder });
-    // A Builder never runs an MCP tool the app cannot vouch for unasked, in any tier: it may publish.
-    if (missionBuilder && verdict === 'allow' && toolName.startsWith('mcp__') && !trusted) verdict = 'ask';
+    const verdict = gateAction(mode, { mutating, isEdit, command, sessionAllowed: this.sessionAllowed.has(toolName), outsideWorkspace });
     return { verdict, isEdit, command, outsideWorkspace };
   }
 

@@ -38,6 +38,5 @@ relay). If the runtime, credentials or platform are unavailable, the layer is IN
 Remaining candidates for `vformal`, in priority order:
 1. Wider session lifecycle coverage (startup failures, disposal races, and app restart).
 2. Permission gating — a denied operation never executes.
-3. Mission mode Builder lifecycle and approval routing.
 
 When one is built, add its `formal/<area>.md` and mark the area L3 here.

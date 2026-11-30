@@ -366,6 +366,34 @@ describe('acp adapter', () => {
     expect(turnItems(h.items).map((item) => item.status)).toEqual(['completed']);
   });
 
+  it.each(['acp', 'antigravity'] as const)('refuses a Plan write at the %s permission request boundary', async (harness) => {
+    const h = makeHarness({ harness, permissionMode: 'plan' });
+    const requestApproval = vi.fn(async () => ({ optionId: 'yes' }));
+    h.ctx.requestApproval = requestApproval;
+    scriptBasics(h);
+    h.agent.on('session/new', () => ({ sessionId: 'sess-1', modes: antigravityModes }));
+    h.agent.on('session/set_mode', () => ({}));
+    const responses: unknown[] = [];
+    h.agent.on('session/prompt', async ({ sessionId }) => {
+      const result = await h.agent.serverRequest('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'write', kind: 'edit', title: 'Write a file' },
+        options: [
+          { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'no', name: 'Reject', kind: 'reject_once' }
+        ]
+      });
+      responses.push(result.result);
+      return { stopReason: 'end_turn' };
+    });
+    await h.adapter.start();
+    await h.adapter.send({ text: 'Try a write in Plan' });
+    await vi.waitFor(() => expect(responses).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' } }]));
+    expect(requestApproval).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+    await h.adapter.dispose();
+  });
+
   it('preserves the Antigravity session when Google sign-in is required to resume it', async () => {
     const h = makeHarness({ harness: 'antigravity', permissionMode: 'ask', ref: { acpSessionId: 'agy-saved' } });
     scriptBasics(h, { sessionCapabilities: { resume: {} } });

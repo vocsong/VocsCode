@@ -1,14 +1,11 @@
-/** Composer primary action controls: Send, Run (!shell), Steer/Queue + Interrupt, or Fork to continue. */
+/** Composer primary action controls: Send, Run (!shell), Steer/Queue + Interrupt. */
 import type { HarnessCapabilities, SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
-import { useStore } from '../../store';
 import type { DictationPhase } from '../DictationControl';
-import { ForkIntoDropdown } from '../ForkInto';
 import { Button, Dropdown, MenuItem } from '../ui';
 
 export function ComposerSendControls({
   session,
-  ended,
   shellDraft,
   busy,
   caps,
@@ -18,7 +15,6 @@ export function ComposerSendControls({
   onSend
 }: {
   session: SessionMeta;
-  ended: boolean;
   shellDraft: boolean;
   busy: boolean;
   caps: HarnessCapabilities;
@@ -29,15 +25,6 @@ export function ComposerSendControls({
 }) {
   const recording = dictationPhase === 'recording';
   const dictationBusy = dictationPhase === 'starting' || dictationPhase === 'transcribing';
-  if (ended) {
-    return (
-      <ForkIntoDropdown
-        session={session}
-        onForked={(fork) => void useStore.getState().setActive(fork.id)}
-        trigger={() => <Button size="sm" variant="primary" icon="fork" title="Fork this session to keep working on it">Fork to continue</Button>}
-      />
-    );
-  }
   if (shellDraft) {
     return (
       <Button size="sm" variant="primary" icon="terminal" onClick={() => onSend()} disabled={(!text.trim().slice(1).trim() && !recording) || dictationBusy} title="Run in this session's terminal without sending anything to the agent">

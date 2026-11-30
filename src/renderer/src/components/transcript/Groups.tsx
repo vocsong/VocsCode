@@ -1,6 +1,5 @@
 /** Transcript row dispatchers and collapsible work/command groups. */
 import { memo, useEffect, useRef, useState } from 'react';
-import { missionToolOf } from '../../../../shared/mission-mode';
 import type { TranscriptItem } from '../../../../shared/types';
 import { fmtCost, fmtDuration, fmtRate, fmtTokens } from '../../format';
 import { useStore } from '../../store';
@@ -8,9 +7,9 @@ import { chunkKey, type RenderChunk } from '../../transcript-window';
 import { Badge, Icon, Spinner } from '../ui';
 import { ApprovalCard } from './ApprovalCard';
 import { groupCommands, isRunningEntry, sameChunk, type ToolItem } from './grouping';
-import { AssistantMessage, MissionMessageCard, UserMessage } from './MessageViews';
+import { AssistantMessage, UserMessage } from './MessageViews';
 import { Stamp, type OnImageExpand } from './shared';
-import { MissionToolCard, PlanCard, ToolCard } from './ToolCards';
+import { PlanCard, ToolCard } from './ToolCards';
 
 /** One transcript row; `dataItemId` anchors deep-search jumps to the exact item. */
 export const Item = memo(function Item({
@@ -79,15 +78,11 @@ export const TranscriptRow = memo(function TranscriptRow({
 function renderItem(item: TranscriptItem, sessionId: string, canEdit: boolean, showThinking: boolean, onImageExpand: OnImageExpand) {
   switch (item.kind) {
     case 'user':
-      return item.origin === 'mission'
-        ? <MissionMessageCard item={item} sessionId={sessionId} onImageExpand={onImageExpand} />
-        : <UserMessage item={item} sessionId={sessionId} canEdit={canEdit} onImageExpand={onImageExpand} />;
+      return <UserMessage item={item} sessionId={sessionId} canEdit={canEdit && !item.origin} onImageExpand={onImageExpand} />;
     case 'assistant':
       return <AssistantMessage item={item} sessionId={sessionId} showThinking={showThinking} onImageExpand={onImageExpand} />;
-    case 'tool': {
-      const tool = missionToolOf(item.name);
-      return tool ? <MissionToolCard item={item} tool={tool} sessionId={sessionId} /> : <ToolCard item={item} sessionId={sessionId} />;
-    }
+    case 'tool':
+      return <ToolCard item={item} sessionId={sessionId} />;
     case 'approval':
       return <ApprovalCard item={item} sessionId={sessionId} />;
     case 'info':

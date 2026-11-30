@@ -60,6 +60,14 @@ const request: ApprovalRequest = {
 const item = (request: ApprovalRequest, decision?: ApprovalDecision): Extract<TranscriptItem, { kind: 'approval' }> =>
   ({ id: 'ap1', kind: 'approval', ts: 1, request, decision });
 
+it('renders a historical cross-session request without offering to answer it', () => {
+  render(<ApprovalCard item={item(request)} sessionId="s_other" />);
+  expect(screen.getByText('Run a command')).toBeTruthy();
+  expect(screen.getByText('Historical request')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('sends the harness option id with the question answers and the edited command', () => {
   const req: ApprovalRequest = {
     ...request,

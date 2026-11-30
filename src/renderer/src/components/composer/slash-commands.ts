@@ -1,7 +1,7 @@
 /** Local app slash-command dispatcher for the Composer (`/help`, `/doctor`, `/model`, `/pr`, etc.). */
 import type { EffortLevel, ModelInfo, PermissionMode, ProviderConfig, SessionMeta } from '../../../../shared/types';
 import { formatDoctorReport } from '../../../../shared/doctor';
-import { HARNESS_BY_ID, SLASH_COMMANDS, effortOptionsFor } from '../../../../shared/harness-meta';
+import { HARNESS_BY_ID, SLASH_COMMANDS as SHARED_SLASH_COMMANDS, effortOptionsFor } from '../../../../shared/harness-meta';
 import { slashEntries, type HarnessCommand } from '../../../../shared/harness-commands';
 import { parseTypedModel } from '../../../../shared/model-names';
 import { invoke } from '../../api';
@@ -19,6 +19,8 @@ export interface SlashCommandContext {
   nativeGoal: 'goal' | undefined;
   toast: (message: string, kind?: 'info' | 'success' | 'error') => void;
 }
+
+export const SLASH_COMMANDS = SHARED_SLASH_COMMANDS;
 
 export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: SlashCommandContext): Promise<boolean> {
   const { session, harness, currentInfo, providers, harnessCommands, harnessNote, nativeGoal, toast } = ctx;

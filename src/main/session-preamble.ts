@@ -21,7 +21,7 @@ export async function writePreambleHandoff(store: Pick<SessionStore, 'writeBlob'
   meta.pendingForkContext = true;
 }
 
-type PreambleDeps = Pick<SessionManagerDeps, 'appInstructions' | 'mission' | 'knowledgeDigest' | 'log'> & {
+type PreambleDeps = Pick<SessionManagerDeps, 'appInstructions' | 'knowledgeDigest' | 'log'> & {
   store: Pick<SessionStore, 'get' | 'readBlob' | 'upsert'>;
 };
 
@@ -51,11 +51,6 @@ export class SessionPreamble {
       if (text) parts.push(text);
       const sessionInstructions = meta.config.appendSystemPrompt?.trim();
       if (sessionInstructions) parts.push(sessionInstructions);
-      // Mission rules come last so they win; Codex app-server takes them as developer instructions.
-      if (meta.mission && meta.config.harness !== 'codex') {
-        const missionText = await this.deps.mission?.()?.instructions(meta);
-        if (missionText) parts.push(missionText);
-      }
     }
     if (meta.pendingKnowledgeDigest && meta.knowledgeDigest) parts.push(meta.knowledgeDigest);
     if (meta.pendingForkContext) {
