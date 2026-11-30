@@ -17,10 +17,8 @@
   min-width: 0;
 }
 .pull-request-status {
-  flex: none;
-  padding: 2px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
+  max-width: var(--conversation-width);
+  margin: 0 auto 4px;
   color: var(--fg-muted);
   font-size: 12px;
 }
