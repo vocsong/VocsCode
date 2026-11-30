@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AnalyticsSummary } from '../../../shared/types';
-import { invoke, on } from '../api';
+import { canInvoke, invoke, isWeb, on } from '../api';
 import { relTime } from '../format';
 import { useStore } from '../store';
 import { AnalyticsTabBody, AnalyticsTabs } from './analytics/AnalyticsView';
@@ -56,6 +56,12 @@ export function AnalyticsDashboard() {
       if (timer) clearTimeout(timer);
     };
   }, [load]);
+
+  useEffect(() => {
+    if (tab !== 'pullRequests' || isWeb || !canInvoke('analytics:refreshPullRequests')) return;
+    // Refresh publishes status and data changes through sessionsChanged. Keep the same throttle.
+    void invoke('analytics:refreshPullRequests', undefined).catch(() => { /* A refusal can leave the cached report on screen. */ });
+  }, [tab]);
 
   const scope = useMemo(() => (summary ? buildScope(summary, range) : null), [summary, range]);
 

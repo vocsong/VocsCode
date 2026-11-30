@@ -22,6 +22,7 @@ export const TABS: { id: AnalyticsTab; label: string; icon: string }[] = [
   { id: 'activity', label: 'Activity', icon: 'activity' },
   { id: 'tools', label: 'Tools & files', icon: 'wrench' },
   { id: 'code', label: 'Code output', icon: 'code' },
+  { id: 'pullRequests', label: 'Pull requests', icon: 'pr' },
   { id: 'reliability', label: 'Reliability', icon: 'shield' },
   { id: 'sessions', label: 'Sessions', icon: 'list' }
 ];

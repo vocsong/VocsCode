@@ -237,16 +237,18 @@ export interface LineChartProps {
   emptyText?: string;
   /** Fill the area under a single series with a wash of its colour. */
   area?: boolean;
+  /** For sampled data: show zero as a valid sample and mark isolated points between gaps. */
+  sparse?: boolean;
 }
 
 /** 2px lines with ≥ 8px ringed markers; a crosshair snaps to the nearest day and lists every series. */
-export function LineChart({ dates, series, format, axis = format, integer, height = 210, ariaLabel, emptyText = 'No samples in this range yet.', area }: LineChartProps) {
+export function LineChart({ dates, series, format, axis = format, integer, height = 210, ariaLabel, emptyText = 'No samples in this range yet.', area, sparse }: LineChartProps) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hidden, toggle] = useHidden();
   const [hover, setHover] = useState<number | null>(null);
   const visible = series.filter((s) => !hidden.has(s.key));
   const n = dates.length;
-  const hasData = series.some((s) => s.values.some((v) => v !== null && v > 0));
+  const hasData = series.some((s) => s.values.some((v) => v !== null && (sparse || v > 0)));
   if (n === 0 || !hasData) return <div className="chart-empty">{emptyText}</div>;
 
   const all = visible.flatMap((s) => s.values.filter((v): v is number => v !== null));
@@ -312,7 +314,12 @@ export function LineChart({ dates, series, format, axis = format, integer, heigh
         {visible.map((s) => (
           <g key={s.key}>
             <path className="chart-line" d={pathOf(s.values)} style={{ stroke: s.color }} />
-            {s.values.map((v, i) => (v !== null && (markers || hover === i) ? <circle key={i} className="chart-marker" cx={x(i)} cy={y(v)} r={4} style={{ fill: s.color }} /> : null))}
+            {s.values.map((v, i) => {
+              const isolated = sparse && (s.values[i - 1] ?? null) === null && (s.values[i + 1] ?? null) === null;
+              return v !== null && (markers || isolated || hover === i)
+                ? <circle key={dates[i]} className="chart-marker" cx={x(i)} cy={y(v)} r={4} style={{ fill: s.color }} />
+                : null;
+            })}
           </g>
         ))}
         {hover !== null && <line className="chart-crosshair" x1={x(hover)} x2={x(hover)} y1={M.top} y2={M.top + plotH} />}
