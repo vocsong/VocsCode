@@ -105,6 +105,7 @@ None of these are required to run the app; they exist for headless runs and the 
 | `VOCS_CODE_PERMISSION_MODE` | pi extension | Initial permission mode handed to `resources/pi/vocs-code-approvals.ts`. Set by the app when it spawns pi. |
 | `VOCS_CODE_MODE_FILE` | pi extension | Path the extension re-reads before each approval, so mode changes mid-session take effect. Set by the app. |
 | `VOCS_CODE` | child harnesses | Set to `1` so a spawned agent can tell it is running inside this app. |
+| `VOCS_READINESS_GH` | `scripts/pr-readiness.mjs` | Test-only seam for a fake `gh`; leave unset in normal use. `.js`, `.mjs`, and `.cjs` overrides run with Node. |
 
 ### Test-only switches
 
