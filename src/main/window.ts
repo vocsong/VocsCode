@@ -106,6 +106,8 @@ export class MainWindowController {
         sandbox: true,
         nodeIntegration: false,
         spellcheck: true,
+        // Live notification cues can arrive before this desktop window receives a user gesture.
+        autoplayPolicy: 'no-user-gesture-required',
         // An off-screen window is never the foreground window, and throttling would stall the renders
         // and timers the suites wait on.
         backgroundThrottling: !opts.e2eQuiet

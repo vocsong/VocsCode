@@ -2,7 +2,8 @@
  * Streaming transcript checkpointing, live-item persistence flushing, and ephemeral ongoing-work
  * reconciliation for SessionManager.
  */
-import type { AppSettings, OngoingItem, SessionEvent, SessionMeta, TranscriptItem } from '../shared/types';
+import type { OngoingItem, SessionEvent, SessionMeta, TranscriptItem } from '../shared/types';
+import type { NotificationSoundEvent } from '../shared/notification-sounds';
 import { hasOngoingWork, sameOngoingItems } from '../shared/ongoing';
 import { subagentSupport } from '../shared/subagents';
 import type { ActiveSession } from './session-types';
@@ -22,13 +23,12 @@ export interface SessionStreamHost {
   getSession(id: string): SessionMeta | undefined;
   isControlled(id: string): boolean;
   isViewing(id: string): boolean;
-  settings(): AppSettings;
   appendTranscript(sessionId: string, item: TranscriptItem): void;
   writeTranscriptItem(sessionId: string, item: TranscriptItem): Promise<void>;
   publish(sessionId: string, event: SessionEvent): void;
   schedulePersist(meta: SessionMeta): void;
   pushSessions(): void;
-  notify(sessionId: string, title: string, body: string): void;
+  notify(sessionId: string, title: string, body: string, soundEvent?: NotificationSoundEvent): void;
   advanceGoalContinuation(meta: SessionMeta, active: ActiveSession): void;
 }
 
@@ -185,13 +185,12 @@ export class SessionStreamController {
         this.host.schedulePersist(meta);
         this.host.pushSessions();
       }
-      if (this.host.settings().notifications) {
-        this.host.notify(
-          meta.id,
-          meta.title,
-          notice.status === 'completed' ? 'Background work finished' : `Turn ${notice.status}${notice.error ? `: ${notice.error}` : ''}`
-        );
-      }
+      this.host.notify(
+        meta.id,
+        meta.title,
+        notice.status === 'completed' ? 'Background work finished' : `Turn ${notice.status}${notice.error ? `: ${notice.error}` : ''}`,
+        notice.status === 'completed' ? 'turnCompleted' : 'turnFailed'
+      );
     }
     const deferredGoal = active.deferredGoalContinuation;
     active.deferredGoalContinuation = null;

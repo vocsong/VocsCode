@@ -110,7 +110,11 @@ export function importsOf(fileName, text) {
     else if (ts.isExportDeclaration(node)) add(node.moduleSpecifier, node.isTypeOnly);
     else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression, node.isTypeOnly);
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal, true);
-    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], false);
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      let specifier = node.arguments[0];
+      while (specifier && ts.isParenthesizedExpression(specifier)) specifier = specifier.expression;
+      add(specifier, false);
+    }
     ts.forEachChild(node, visit);
   };
   visit(sf);

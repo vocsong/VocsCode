@@ -13,6 +13,7 @@ npm run lint                   # type-aware oxlint across src, relay/src, tests,
 npm run lint:suggest           # diff-scoped advisor: local ratchet debt and determinism hints on touched files
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
+npm --silent run test:changed -- --plan # emit only the local selection plan as JSON
 npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
 npm test                       # full offline suite — release gate
 npm run build                  # desktop out/ and web relay/public/app/
@@ -41,14 +42,18 @@ isolate every launch with their own `VOCS_CODE_USER_DATA` temp directory.
 `develop` is the integration branch and is kept fast to iterate on; `master` is the release gate
 and carries the full weight.
 
+Before pushing a code or tooling patch to a PR branch (including a draft or CI fix), run the
+same full `npm run lint` used in CI and fix lint failures first. `lint:suggest` and post-edit
+feedback are advisory, not substitutes. Pure prose changes don't need local lint.
+
 Verify the final patch before marking the PR ready for review, not necessarily before a local
 commit. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
-checks if the final patch changes. If proof is missing, name the gap and follow the
-[merge hold rules](RELEASING.md#merging-integration-prs).
+checks if the final patch changes; reuse the full lint result if its inputs haven't changed.
+If proof is missing, name the gap and follow the [merge hold rules](RELEASING.md#merging-integration-prs).
 
 | Tier | When | Local, before the PR is ready for review | CI |
 | --- | --- | --- | --- |
-| Develop | every PR into `develop` | affected regression tests; final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, `test:pr` (allowlist + the diff's affected offline tests), `test:relay-do`, build (Ubuntu) |
+| Develop | every PR into `develop` | affected regression tests; lint before push, final typecheck and build for code/tooling; guarded E2E for changed flows | typecheck, lint, `test:pr` (allowlist + the diff's affected offline tests), `test:relay-do`, build (Ubuntu) |
 | Release | PRs into `master`, pushes to `master`, manual dispatch; also every push to `develop`, where nothing waits on it | nothing extra — CI runs it | full `npm test`, all no-provider E2E (`test:e2e:ci`), Windows ownership/recovery and packaged-app smoke |
 | Live | by hand, as the sections below require | provider-credit and logged-in-runtime suites | never |
 
@@ -65,7 +70,7 @@ checks if the final patch changes. If proof is missing, name the gap and follow 
    required tests not in the list: Vitest's import graph can't see every subprocess input, disk
    fixture, or opt-in suite. Appending test filenames to `test:changed` *filters* its selection; it
    doesn't add extra files. An empty selection or a skipped test is not verification of a change.
-3. **Final code/tooling diff:** Run `npm run typecheck` and `npm run build` once. Reuse that build
+3. **Final code/tooling diff:** Run `npm run lint` before push, and run `npm run typecheck` and `npm run build`. Reuse that build
    and pass just the new/edited no-provider E2E files to `node scripts/e2e-guard.mjs`. Run manual/opt-in
    checks when the coverage map calls for them. Don't run the full release tier for a routine PR.
 
@@ -74,6 +79,24 @@ and untracked edits. Fetch to refresh the base; set `VOCS_CODE_TEST_BASE` to use
 `package.json`, lockfile, `tsconfig*.json`, or Vite/Vitest/Electron-Vite config change **on your
 branch or worktree** falls back to the full offline suite: it can affect tests that don't import it.
 An upstream-only edit no longer triggers that fallback.
+
+Use `npm run test:changed -- --plan` to inspect the unfiltered local selection without executing
+suites. Use `npm --silent run test:changed -- --plan` for machine consumers: `--silent` suppresses
+npm's script banner. `--plan` must be the only argument after the npm separator; it does not accept
+`--list`, filename filters, or Vitest options. `VOCS_CODE_TEST_BASE` still applies.
+
+The JSON object contains `criterion` (`offline.changed-tests`), `base` (the resolved base commit
+passed to selection, not necessarily the merge base), `mode` (`affected` or `full-toolchain`),
+`reason` (`changed-files` or the first lexicographically sorted toolchain path that triggered
+fallback), `suites` (sorted, unique repo-relative paths with `/` separators), and `platform`,
+`nodeVersion`, and `vitestVersion`. Selection comes from the same Vitest file listing as `--list`,
+including the remote-live exclusion. It describes discovery, not which tests will run or skip.
+An empty plan has `suites: []` and exits `1`; a missing base or failed discovery exits nonzero with
+a diagnostic and no plan JSON. A nonempty plan exits `0`, which is not a test result.
+
+This is a local runner aid, not a replacement for the feature map, hosted `test:pr`, or release
+verification. See [portable verification records](VERIFICATION-RECORDS.md#local-changed-test-evidence)
+for how to record an actual run.
 
 `tests/workspace-files.test.ts` exercises real directory junctions on Windows and directory
 symlinks on POSIX for exact resolution, escapes, fallback non-traversal and dangling links. POSIX
@@ -154,7 +177,7 @@ VOCS_CODE_E2E_UI=1 VOCS_CODE_PI_INTEGRATION=1 npx vitest run tests/pi-subagents.
 npm run dist:dir -- --publish never && HARNESS_E2E_EXE="dist/win-unpacked/Vocs Code.exe" node scripts/e2e-guard.mjs tests/e2e.update.test.ts
 ```
 
-`npm run test:e2e:ci` runs twenty-nine no-provider suites (including `e2e.layout`, `e2e.split`, `e2e.processes`, `e2e.dictation`, `e2e.ui-modes`, `e2e.typography` and the
+`npm run test:e2e:ci` runs no-provider suites (including `e2e.notification-sounds`, `e2e.layout`, `e2e.split`, `e2e.processes`, `e2e.dictation`, `e2e.ui-modes`, `e2e.typography` and the
 seeded `e2e.subagents` panel tier) and fails if any of them reports *skipped*. The real-Pi test inside
 `e2e.subagents` is registered only with `VOCS_CODE_PI_INTEGRATION=1` and remains opt-in. The
 `tests/test-inventory.test.ts` gate requires every `e2e.*.test.ts` file to be in that CI list or
@@ -194,6 +217,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Analytics dashboard, `src/main/analytics*.ts`, `src/shared/analytics/**` | `tests/analytics*.test.ts(x)` + `e2e.vision` |
 | Settings navigation/search, `settings-catalog.ts`, `SettingsPrimitives.tsx`, `components/settings.css` | `tests/settings-navigation.test.tsx`, `tests/branch-prefix-settings-ui.test.tsx`, `tests/context-ui.test.tsx` + `e2e.layout`; update and run the affected section’s E2E below. The layout suite captures isolated light/dark review screenshots in `tests/artifacts/settings-redesign-*.png`; see [Settings UX](SETTINGS.md). |
 | Session search (`SearchModal.tsx`, `src/main/search.ts`) | `tests/search.test.ts`, `tests/search-modal.test.tsx`, `tests/handler-registry.test.ts` + `e2e.files` (switch categories with the same query and jump to a historical transcript match) |
+| Desktop Sound settings and notification tones | `tests/notification-sounds.test.ts`, `tests/session-unseen.test.ts`, `tests/ongoing-activity.test.ts`, `tests/settings-navigation.test.tsx` + `e2e.notification-sounds` (Preview alignment, live cue playback, Off and restart persistence), `e2e.layout` (compact geometry, light/dark Sound screenshots). |
 | Themes, `styles.css`, terminal colours | `e2e.themes`, `e2e.ui-modes` (Zen restyles the standard tree, so a `styles.css` change can move it) |
 | Text & fonts — `shared/typography.ts`, `TypographySettings.tsx`, `applyTypography` (`theme.ts`), the interface-size zoom in `src/main/index.ts`, the `--content-*` / `--code-size` / `data-width` rules | `tests/typography.test.ts` + `e2e.typography` |
 | Interface modes — `shared/ui-modes.ts`, `ui-zen.css`, `ui-mode.ts`, `applyUiMode` (`theme.ts`), Appearance → Interface, Zen's one-button title-bar menu, the CSS hooks on session rows and work chips (`data-status`, `data-tone`, `data-pinned`, `data-short`) | `tests/ui-modes.test.tsx`, `tests/ui-modes-settings.test.ts`, `tests/zen-panel-rail.test.tsx` (Zen's side-panel rail, peek and pins) + `e2e.ui-modes` (review screenshots `tests/artifacts/ui-modes-*.png`). A change to a component either mode restyles (sidebar, header, transcript, composer, side panel, settings) needs a look in Zen too |
@@ -230,7 +254,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
 | Session view chrome — the one-row header and its changes chip, the run controls under the composer (`SessionControls.tsx`), the title bar's search and Vox Bot launcher, the sidebar's views, the sidebar's top row (Projects / Recent switch, Archived filter, New session icon) and the list it shapes (`settings.sidebarView`), the welcome screen (`Header.tsx`, `Composer.tsx`, `TitleBar.tsx`, `Sidebar.tsx`, `Welcome.tsx`) | `tests/header-actions.test.tsx`, `tests/fast-mode-ui.test.tsx`, `tests/session-view-chrome.test.tsx`, `tests/sidebar-recent-view.test.tsx`, `tests/sidebar-nav.test.tsx`, `tests/sidebar-view-settings.test.ts` + `e2e.session-view` (review screenshots in `tests/artifacts/session-view-*.png`), `e2e.models` |
 | Processes panel — process tracking, attribution and ending (`process-tracker.ts`, `process-snapshot.ts`, `process-context.ts`, `resources/processes/**`, `shared/processes.ts`, `ProcessesTab.tsx`) | `tests/process-tracker.test.ts`, `tests/process-snapshot.test.ts` (its real-reader cases are gated to their platform: Ubuntu CI runs the POSIX one, the Windows offline job the Windows one), `tests/process-context.test.ts`, `tests/session-process-owner.test.ts`, `tests/processes-shared.test.ts`, `tests/processes-tab.test.tsx` + `e2e.processes` |
-| Composer dictation and Settings → Voice (`src/main/dictation/**`, `src/shared/dictation.ts`, `renderer/src/dictation.ts`, `DictationControl.tsx`, `VoiceSettings.tsx`) | `tests/dictation-cloud.test.ts`, `tests/dictation-local.test.ts`, `tests/dictation-service.test.ts`, `tests/composer-dictation.test.tsx` + `e2e.dictation`; a change to downloads, the pinned whisper.cpp release or the server launch also runs `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts` (real download and transcription; add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build) |
+| Composer dictation and Settings → Voice (`src/main/dictation/**`, `src/shared/dictation.ts`, `renderer/src/dictation.ts`, `DictationControl.tsx`, `VoiceSettings.tsx`) | `tests/dictation-cloud.test.ts`, `tests/dictation-local.test.ts`, `tests/dictation-service.test.ts`, `tests/dictation-capture.test.ts`, `tests/composer-dictation.test.tsx` + `e2e.dictation` (including real Chromium with a fake input selected in Sound); a change to downloads, the pinned whisper.cpp release or the server launch also runs `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts` (real download and transcription; add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build) |
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
 `.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable

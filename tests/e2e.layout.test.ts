@@ -129,7 +129,7 @@ describe.runIf(enabled)('shell layout', () => {
     };
     const groups = ['Workspace', 'Agent behavior', 'Connections', 'System'];
     const sections = [
-      'General', 'Appearance', 'Shortcuts', 'Terminal', 'Voice', 'Session defaults', 'Instructions',
+      'General', 'Appearance', 'Shortcuts', 'Terminal', 'Sound', 'Voice', 'Session defaults', 'Instructions',
       'Vox Bot & utility', 'Vocs account', 'Providers & keys', 'Harnesses', 'Pi', 'ACP agents', 'Import chats', 'Housekeep', 'Remote access', 'About & doctor'
     ];
     expect(await win.locator('.settings-nav-label').allTextContents()).toEqual(groups);
@@ -294,7 +294,7 @@ describe.runIf(enabled)('shell layout', () => {
         anchoredTopics++;
       }
     }
-    expect(anchoredTopics).toBe(30);
+    expect(anchoredTopics).toBe(32);
 
     // Reproducible light/dark review frames for each major surface, using the real theme controls.
     for (const [theme, label] of [['light', 'Light'], ['dark', 'Dark']] as const) {
@@ -303,6 +303,14 @@ describe.runIf(enabled)('shell layout', () => {
       await win.locator(`html[data-theme="${theme}"]`).waitFor();
       await capture(`appearance-${theme}`);
       await navigate('General'); await capture(`general-${theme}`);
+      await win.evaluate(() => {
+        navigator.mediaDevices.enumerateDevices = async () => [
+          { kind: 'audioinput', deviceId: 'fixture', label: 'Fixture USB microphone', groupId: '', toJSON: () => ({}) }
+        ];
+      });
+      await navigate('Sound');
+      await win.getByRole('option', { name: 'Fixture USB microphone' }).waitFor({ state: 'attached' });
+      await capture(`sound-${theme}`);
       await navigate('Session defaults'); await capture(`sessions-${theme}`);
       await search.fill('compaction');
       await contextResult.waitFor(); await capture(`search-${theme}`);
@@ -315,6 +323,12 @@ describe.runIf(enabled)('shell layout', () => {
     await compact.waitFor();
     expect(await win.getByRole('navigation', { name: 'Settings sections' }).isVisible()).toBe(false);
     expect(await compact.locator('optgroup').evaluateAll((items) => items.map((item) => item.getAttribute('label')))).toEqual(groups);
+    await compact.selectOption('sound');
+    await win.getByRole('heading', { name: 'Sound', level: 1 }).waitFor();
+    const select = await box(win, '#sound-tone-turnCompleted');
+    const preview = await box(win, '[aria-label="Preview sound for Turn finished"]');
+    expect(preview.x - select.x - select.width).toBeCloseTo(8, 0);
+    expect(preview.y + preview.height / 2 - select.y - select.height / 2).toBeCloseTo(0, 0);
     await compact.selectOption('appearance');
     await win.getByRole('heading', { name: 'Appearance', level: 1 }).waitFor();
     expect(await win.locator('.theme-mode-option.active').innerText()).toContain('Dark');

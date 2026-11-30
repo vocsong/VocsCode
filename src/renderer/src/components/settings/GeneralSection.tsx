@@ -47,7 +47,8 @@ export function HousekeepSection({ recentDays, onSave }: { recentDays?: number; 
   );
 }
 
-export function GeneralSection({ settings, update, navigate }: { settings: AppSettings; update: (p: Partial<AppSettings>) => void; navigate: (section: SettingsSection) => void }) {
+type UpdateSettings = (patch: Partial<AppSettings>) => Promise<AppSettings | void>;
+export function GeneralSection({ settings, update, navigate }: { settings: AppSettings; update: UpdateSettings; navigate: (section: SettingsSection) => void }) {
   const palette = findPalette(settings.palette ?? DEFAULT_PALETTE);
   const mode = THEME_MODES.find((m) => m.id === settings.theme);
   const links: { section: SettingsSection; detail: string }[] = [
@@ -70,7 +71,7 @@ export function GeneralSection({ settings, update, navigate }: { settings: AppSe
       })}
     </div>
     <SettingsGroup id="general-notifications" title="Stay in the loop" description="Get a heads-up when your agents need you, without interrupting your focus." icon="bell">
-      <Toggle checked={settings.notifications} onChange={(v) => update({ notifications: v })} label="Desktop notifications when a turn finishes or approval is needed (only while the window is unfocused)" />
+      <Toggle checked={settings.notifications} onChange={(v) => void update({ notifications: v })} label="Desktop notifications (banners only, while the window is unfocused)" />
     </SettingsGroup>
     <SettingsGroup id="general-editor" title="Your editor" description="Jump from a file or diff into the editor you already love." icon="code">
       <Field label="Editor command" hint="Used by “Open in editor”. VS Code (code) supports jumping to a line.">

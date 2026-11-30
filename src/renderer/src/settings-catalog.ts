@@ -1,4 +1,6 @@
 /** Settings information architecture and local search index. No settings values or secrets are indexed. */
+import { isWeb } from './api';
+
 export const SETTINGS_GROUPS = ['Workspace', 'Agent behavior', 'Connections', 'System'] as const;
 type SettingsCategory = (typeof SETTINGS_GROUPS)[number];
 
@@ -15,13 +17,14 @@ interface SettingsPage {
   group: SettingsCategory;
   description: string;
   saveHint: string;
+  desktopOnly?: boolean;
   topics: SettingsTopic[];
 }
 const AUTO = 'Preferences save automatically';
 
-export const SETTINGS_PAGES = [
+const ALL_PAGES = [
   { id: 'general', label: 'General', icon: 'settings', group: 'Workspace', description: 'Your everyday preferences. Make this workspace work for you.', saveHint: AUTO, topics: [
-    { label: 'Notifications', description: 'Desktop alerts when a turn finishes or needs your approval.', keywords: 'notification unfocused background', anchor: 'general-notifications' },
+    { label: 'Notifications', description: 'Notification banners when a turn finishes or needs your approval.', keywords: 'notification alert desktop unfocused background', anchor: 'general-notifications' },
     { label: 'External editor', description: 'Choose the command used by Open in editor.', keywords: 'vscode code editor command', anchor: 'general-editor' },
   ] },
   { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'Workspace', description: 'Find your focus with a layout and a theme that feel right.', saveHint: 'Interface and theme changes apply immediately', topics: [
@@ -37,10 +40,14 @@ export const SETTINGS_PAGES = [
     { label: 'Shell & startup', description: 'Default shell, custom executable and terminal restoration.', keywords: 'powershell bash zsh arguments restore startup', anchor: 'terminal-shell' },
     { label: 'Text & cursor', description: 'Font size, scrollback history and cursor style.', keywords: 'blinking lines font size cursor scrollback', anchor: 'terminal-display' },
   ] },
+  { id: 'sound', label: 'Sound', icon: 'bell', group: 'Workspace', description: 'Choose your microphone and the sounds Vocs Code plays.', saveHint: AUTO, desktopOnly: true, topics: [
+    { label: 'Microphone input', description: 'Choose the desktop recording device used for dictation.', keywords: 'mic audio capture headset system default', anchor: 'sound-microphone' },
+    { label: 'Notification sounds', description: 'Choose and preview desktop sounds for finished turns, failed turns, questions and approvals.', keywords: 'audio cue mute tone chime bell pop pulse turn finished turn failed question asked approval needed', anchor: 'sound-notifications' },
+  ] },
   { id: 'voice', label: 'Voice', icon: 'mic', group: 'Workspace', description: 'Turn spoken ideas into text, locally or with a cloud provider.', saveHint: AUTO, topics: [
-    { label: 'Dictation engine & language', description: 'Choose where speech is transcribed and which language to expect.', keywords: 'microphone mic speech language cloud local', anchor: 'voice-engine' },
+    { label: 'Dictation engine & language', description: 'Choose where speech is transcribed and which language to expect.', keywords: 'speech language cloud local', anchor: 'voice-engine' },
     { label: 'Cloud transcription', description: 'Speech provider and transcription model.', keywords: 'audio speech api cloud', anchor: 'voice-engine' },
-    { label: 'Local transcription', description: 'Private, on-device whisper.cpp models, GPU and idle timeout.', keywords: 'whisper cpu gpu download microphone local idle server', anchor: 'voice-engine' },
+    { label: 'Local transcription', description: 'Private, on-device whisper.cpp models, GPU and idle timeout.', keywords: 'whisper cpu gpu download local idle server', anchor: 'voice-engine' },
   ] },
   { id: 'sessions', label: 'Session defaults', icon: 'sessionPlus', group: 'Agent behavior', description: 'Starting choices for new sessions, plus app-wide context and goal behavior.', saveHint: 'Preferences save automatically · Use Add for new branch prefixes', topics: [
     { label: 'New sessions', description: 'Default harness, permission mode and reasoning effort.', keywords: 'agent model permissions approval full access effort', anchor: 'sessions-defaults' },
@@ -90,7 +97,8 @@ export const SETTINGS_PAGES = [
   ] },
 ] as const satisfies readonly SettingsPage[];
 
-export type SettingsSection = (typeof SETTINGS_PAGES)[number]['id'];
+export const SETTINGS_PAGES = ALL_PAGES.filter((page: SettingsPage) => !page.desktopOnly || !isWeb);
+export type SettingsSection = (typeof ALL_PAGES)[number]['id'];
 export interface SettingsSearchResult { section: SettingsSection; pageLabel: string; group: string; icon: string; topic: SettingsTopic }
 
 export function searchSettings(query: string): SettingsSearchResult[] {
