@@ -5,6 +5,7 @@ import { HARNESSES } from '../../shared/harness-meta';
 import { INLINE_SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_PROVIDERS, type SubscriptionLimits } from '../../shared/subscription-usage';
 import type { HarnessAvailability, HarnessId } from '../../shared/types';
 import { AppInstructions } from '../app-instructions';
+import { createCursorSignIn } from '../cursor-sign-in';
 import { readCodexSubscriptionQuota } from '../harness/codex-quota';
 import { listHarnessModels } from '../harness/registry';
 import { assertHarnessId, openAntigravityUsage, openHarnessLogin, readHarnessSetup, withAppCredentials } from '../harness-setup';
@@ -52,9 +53,19 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
     invalidateAvailability();
     return readHarnessSetup(runtime, settings.get(), harness);
   });
+  const signInToCursor = createCursorSignIn((url) => deps.desktop.openExternal(url), async () => {
+    invalidateAvailability();
+    // A clean Cursor catalog can be cached for a week, and its fingerprint does not include login.
+    await modelCatalog().clear('cursor');
+  });
   handle('harness:login', async (input) => {
-    const { harness, device } = z.strictObject({ harness: z.enum(['claude', 'codex', 'pi', 'antigravity']), device: z.boolean().optional() }).parse(input);
-    const result = await openHarnessLogin(runtime, harness, device);
+    const request = z.union([
+      z.strictObject({ harness: z.literal('cursor') }),
+      z.strictObject({ harness: z.enum(['claude', 'codex', 'pi', 'antigravity']), device: z.boolean().optional() })
+    ]).parse(input);
+    const { harness } = request;
+    if (harness === 'cursor') return signInToCursor();
+    const result = await openHarnessLogin(runtime, harness, request.device);
     invalidateAvailability();
     await modelCatalog().clear(harness);
     return result;
@@ -133,7 +144,11 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
       () => listHarnessModels({ harness, settings: current, runtime, getApiKey: providerSecrets((id) => secrets.get(id)) }),
       { refresh: refresh === true }
     );
-    return { ...result, models: enrichModelsFromProviders(result.models, current.providers) };
+    return {
+      ...result,
+      ...(harness === 'cursor' && result.error ? { error: 'Could not check Cursor models. Showing built-in suggestions when available. Check your Cursor connection and retry.' } : {}),
+      models: enrichModelsFromProviders(result.models, current.providers)
+    };
   });
 
   handle('harness:install', async ({ id }) => {

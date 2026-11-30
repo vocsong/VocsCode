@@ -6,7 +6,7 @@ import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './h
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
-import type { HarnessSetupStatus, LoginHarnessId } from './harness-setup';
+import type { HarnessLoginResult, HarnessSetupStatus, LoginHarnessId } from './harness-setup';
 import type { InlineSubscriptionProvider, ObservedSubscriptionWindow, OpenSubscriptionUsageResult, SubscriptionLimits, SubscriptionProvider } from './subscription-usage';
 import type {
   AnalyticsSummary,
@@ -208,7 +208,7 @@ export interface IpcContract {
   /** Fresh selected-runtime and dependency checks; no model request and no credentials returned. */
   'harness:setup': [{ harness: HarnessId }, HarnessSetupStatus];
   /** Desktop-owner action only. Opens the selected runtime's vendor login in a terminal. */
-  'harness:login': [{ harness: LoginHarnessId; device?: boolean }, { ok: boolean; error?: string }];
+  'harness:login': [{ harness: Exclude<LoginHarnessId, 'cursor'>; device?: boolean } | { harness: 'cursor' }, HarnessLoginResult];
   /** Desktop-owner action only. Reads provider account windows, never credentials or raw output. */
   'subscriptions:read': [{ provider: InlineSubscriptionProvider }, SubscriptionLimits];
   /** Desktop owner only. Reads observations already received from this live Claude session. */

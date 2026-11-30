@@ -7,7 +7,8 @@ import type { spawn, SpawnOptions } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSettings } from '../src/main/settings';
 import { loginArgs, openAntigravityUsage, openHarnessLogin, readHarnessSetup } from '../src/main/harness-setup';
-import type { RuntimeResolver } from '../src/main/runtime';
+import { RuntimeResolver } from '../src/main/runtime';
+import { FileCredentialStore } from '@cursor/sdk';
 
 const { which, capture, clear } = vi.hoisted(() => ({ which: vi.fn(), capture: vi.fn(), clear: vi.fn() }));
 vi.mock('../src/main/runtime', async (original) => ({ ...await original<typeof import('../src/main/runtime')>(), which, runCapture: capture, clearRuntimeProbeCache: clear }));
@@ -86,6 +87,29 @@ describe('setup requirements', () => {
     expect(after.providers.find((p) => p.id === 'anthropic')).toEqual({ id: 'anthropic', source: 'environment' });
     expect(JSON.stringify(after)).not.toContain('private-environment-fixture');
     expect(cli.authenticated).toBe('unknown'); // the shared probe snapshot was not mutated
+  });
+  it('checks Cursor’s unexpired SDK account locally and keeps configured keys distinct', async () => {
+    vi.stubEnv('CURSOR_API_KEY', undefined);
+    vi.stubEnv('CURSOR_BACKEND_URL', undefined);
+    const actual = new RuntimeResolver(runtime.runtimePaths, () => settings);
+    const record = { version: 1 as const, backendUrl: 'https://api2.cursor.sh', apiKey: 'private-sdk-fixture', email: 'fixture@example.invalid', createdAtMs: 0 };
+    const load = vi.spyOn(FileCredentialStore.prototype, 'load').mockResolvedValue({ ...record, apiKeyExpiresAtMs: 0 });
+    try {
+      expect((await readHarnessSetup(actual, settings, 'cursor')).availability).toMatchObject({ available: true, authenticated: false });
+      load.mockResolvedValue({ ...record, apiKeyExpiresAtMs: Number.MAX_SAFE_INTEGER });
+      const signedIn = await readHarnessSetup(actual, settings, 'cursor');
+      expect(signedIn).toMatchObject({ loginId: 'cursor', canInstall: false, availability: { available: true, authenticated: true, authMethod: 'sdk-account' } });
+      expect(signedIn.requirements.map((req) => req.id)).toEqual(['sdk']);
+      expect(JSON.stringify(signedIn)).not.toMatch(/private-sdk-fixture|fixture@example.invalid/);
+      vi.stubEnv('CURSOR_API_KEY', 'private-configured-fixture');
+      const configured = await readHarnessSetup(actual, settings, 'cursor');
+      expect(configured.availability).toMatchObject({ authenticated: true, authMethod: 'api-key' });
+      expect(JSON.stringify(configured)).not.toContain('private-configured-fixture');
+      expect(which).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+    }
   });
   it('discloses configured Codex API credentials without overwriting a detected subscription or leaking their value', async () => {
     vi.stubEnv('CODEX_API_KEY', 'private-codex-fixture');

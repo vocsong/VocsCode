@@ -14,7 +14,8 @@ sign-in failure.
    key or local server; Pi supports its provider sign-ins and API credentials. Other engines are
    under advanced choices. A consumer subscription and an API account are different products.
 2. **Connect.** Inspect the selected executable, app SDK and prerequisites. Install only what is
-   missing, sign in through the vendor's flow, or explicitly save an API key. Then **Recheck setup**.
+   missing, sign in through the vendor's flow, or explicitly save an API key. After terminal sign-in,
+   select **Recheck setup**. Cursor browser sign-in rechecks automatically.
 3. **Models.** Check the catalog and select a model, or let a subscription-backed agent choose its
    default. Failed requests can show fallback suggestions, but those are not verified access.
    An explicit unverified bypass permits exploration without labelling setup ready.
@@ -55,10 +56,15 @@ visits to Import within the guide; dismissing the guide does not persist those d
 - **Native/local:** Choose a configured API provider or local server. Local servers do not require
   a cloud key. Start the server and expose its model catalog; retry when it becomes available.
   Endpoint/model customization remains in Settings → Providers & keys.
-- **Other engines:** Cursor needs its API access, and ACP requires a configured agent. A consumer
-  desktop-app subscription must not be presented as interchangeable with these API credentials.
+- **Cursor:** In **Settings → Providers & keys → Harness logins**, open Cursor’s setup guide and
+  select **Sign in with Cursor** from the desktop app. Finish on the official Cursor website while
+  the guide waits. The bundled SDK saves an expiring API key in `~/.cursor/sdk/auth.json`. No
+  Cursor CLI is required. If the browser flow fails or times out, retry or enter your own Cursor
+  API key. An existing configured key still takes precedence over the SDK account key. Neither
+  sign-in nor a returned catalog guarantees plan inclusion, quota, or billing terms.
+- **ACP:** Select and configure an ACP agent and follow that agent’s own provider instructions.
 
-A successful launcher is **not** successful authentication. Executable availability, configured
+A successful terminal launcher is **not** successful authentication. Executable availability, configured
 credentials, CLI-reported sign-in, a returned catalog, and paid model entitlement are distinct.
 Neither a saved key nor a catalog response proves quota, plan inclusion or the validity of every
 listed model. Setup sends no coding-session or paid test prompt; it only probes runtimes and
