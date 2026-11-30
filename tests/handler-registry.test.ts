@@ -1515,6 +1515,23 @@ describe('harness:models catalog cache', () => {
     expect(discover).toHaveBeenCalledTimes(3);
   });
 
+  it('probes Pi SDK independently without reading or changing the CLI disk cache', async () => {
+    const cli = { provider: 'cli-fixture', id: 'cli-model', displayName: 'CLI model' };
+    const sdk = { provider: 'sdk-fixture', id: 'sdk-model', displayName: 'SDK model' };
+    const discover = vi.mocked(listHarnessModels).mockReset()
+      .mockResolvedValueOnce({ models: [cli] })
+      .mockResolvedValueOnce({ models: [sdk] })
+      .mockResolvedValueOnce({ models: [], error: 'Pi SDK unavailable' });
+    const userData = tmpDir('models-pi');
+    const { registry } = rig(userData);
+    const sdkRequest = { harness: 'pi', piRuntime: 'sdk' };
+    expect(ids(await registry.invoke('harness:models', { harness: 'pi' }))).toEqual([cli.id]);
+    expect(ids(await registry.invoke('harness:models', sdkRequest))).toEqual([sdk.id]);
+    expect(await registry.invoke('harness:models', sdkRequest)).toEqual({ models: [], error: 'Pi SDK unavailable' });
+    expect(ids(await rig(userData).registry.invoke('harness:models', { harness: 'pi', piRuntime: 'cli' }))).toEqual([cli.id]);
+    expect(discover.mock.calls.map(([opts]) => [opts.harness, opts.piRuntime])).toEqual([['pi', undefined], ['pi', 'sdk'], ['pi', 'sdk']]);
+  });
+
   it('never caches a failed discovery, and a key, sign-in or catalog-settings change rediscovers', async () => {
     const discover = vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus], error: 'Claude model discovery failed; showing the saved catalog.' });
     const { registry, deps } = rig(tmpDir('models'));

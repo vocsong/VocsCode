@@ -311,6 +311,38 @@ function makeManagerDeps(store: SessionStore): SessionManagerDeps {
 }
 
 describe('session resume persistence', () => {
+  it('persists the chosen Pi runtime per chat and hands it to the adapter after restart', async () => {
+    const home = nextSessionDir();
+    const store = new SessionStore(home);
+    await store.load();
+    const settings = defaultSettings();
+    const cliModel = { provider: 'cli-fixture', model: 'cli-default' };
+    settings.defaultModelByHarness.pi = cliModel;
+    const deps = (disk: SessionStore) => ({
+      ...makeManagerDeps(disk),
+      settings: { get: () => settings, update: vi.fn().mockResolvedValue(settings) } as never,
+    });
+    const manager = new SessionManager(deps(store));
+    const config = { harness: 'pi', projectRoot: home, permissionMode: 'ask' } as const;
+    const cli = await manager.create({ config: { ...config, piRuntime: 'cli' } });
+    const sdk = await manager.create({ config: { ...config, piRuntime: 'sdk' } });
+    const legacy = await manager.create({ config });
+    const reopened = new SessionStore(home);
+    await reopened.load();
+    const resumed = new SessionManager(deps(reopened));
+    for (const [meta, runtime, model] of [[cli, 'cli', cliModel], [sdk, 'sdk', undefined], [legacy, undefined, cliModel]] as const) {
+      const saved = resumed.get(meta.id)?.config;
+      expect(saved?.harness).toBe('pi');
+      expect(saved?.piRuntime).toBe(runtime);
+      expect(saved?.model).toEqual(model);
+      await resumed.send(meta.id, { text: 'Continue this chat' });
+      const adapterConfig = mocks.adapterCalls.at(-1)?.ctx.session().config;
+      expect(adapterConfig?.piRuntime).toBe(runtime);
+      expect(adapterConfig?.model).toEqual(model);
+      await resumed.stop(meta.id);
+    }
+  });
+
   it('revokes memory access at Stop and does not let a retired runtime mint another grant', async () => {
     const home = path.join(tmpRoot, 'memory-runtime');
     const store = new SessionStore(home);

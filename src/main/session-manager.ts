@@ -383,8 +383,9 @@ export class SessionManager {
     if (req.config.fastMode !== undefined && typeof req.config.fastMode !== 'boolean') throw new Error('Fast mode must be a boolean');
     const settings = this.settings();
     const { piRuntime, ...requestedConfig } = req.config;
-    const sdk = requestedConfig.harness === 'pi' && piRuntime === 'sdk';
-    let cfg: SessionConfig = { ...requestedConfig, ...(sdk ? { piRuntime: 'sdk' } : {}), fastMode: req.config.fastMode === true };
+    const runtime = requestedConfig.harness === 'pi' && (piRuntime === 'sdk' || piRuntime === 'cli') ? piRuntime : undefined;
+    const sdk = runtime === 'sdk';
+    let cfg: SessionConfig = { ...requestedConfig, ...(runtime ? { piRuntime: runtime } : {}), fastMode: req.config.fastMode === true };
     if (!HARNESS_BY_ID[cfg.harness]) throw new Error('Unknown harness');
     assertPermissionModeOffered(cfg.harness, cfg.permissionMode);
     if (cfg.harness === 'antigravity') {
