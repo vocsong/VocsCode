@@ -130,7 +130,7 @@ describe('OngoingActivityStrip', () => {
 });
 
 describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicators', () => {
-  it('surfaces ongoing subagent in Sidebar row, top running badge, Header pill, Composer placeholder, and Subagents tab badge', () => {
+  it('surfaces ongoing subagent in Sidebar row, top running badge, Header status dot, Composer placeholder, and Subagents tab badge', () => {
     const session = makeSession({
       status: 'idle',
       ongoing: [{ id: 'subagent:r1', kind: 'subagent', agent: 'Explore', runId: 'r1', label: 'Check CI', startedAt: NOW - 5_000 }]
@@ -159,13 +159,11 @@ describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicator
     expect(row.getAttribute('data-ongoing')).toBe('true');
     expect(within(row).getByTestId('session-ongoing-status').textContent).toBe('1 subagent');
 
-    // Header shows pulsing ongoing pill and quiet processes pill when idle.
-    expect(screen.getByTestId('header-ongoing').textContent).toBe('1 subagent');
-    const procPill = screen.getByTestId('header-processes');
-    expect(procPill.textContent).toContain('1 process');
-    expect(procPill.getAttribute('title')).toContain('PID 777');
-    fireEvent.click(procPill);
-    expect(useStore.getState().panelBottomTab).toBe('processes');
+    // Header keeps only the ongoing status dot: the strip above the composer already lists the
+    // background tasks and processes, so the header does not repeat them as pills.
+    expect(container.querySelector('header.header .status-dot')?.className).toContain('ongoing');
+    expect(screen.queryByTestId('header-ongoing')).toBeNull();
+    expect(screen.queryByTestId('header-processes')).toBeNull();
 
     // Composer keeps Send enabled with a background-work placeholder hint.
     const textarea = container.querySelector('.composer textarea') as HTMLTextAreaElement;
@@ -176,7 +174,7 @@ describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicator
     expect(screen.getByTestId('processes-session-count').textContent).toBe('1');
   });
 
-  it('hides the quiet Header processes pill while the session is actively running', () => {
+  it('never repeats background processes as a Header pill', () => {
     const running = makeSession({ status: 'running' });
     useStore.setState({
       sessions: [running],
