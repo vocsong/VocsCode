@@ -40,6 +40,7 @@ For guidance, explicit repo rules outrank reviewed wiki pages, then accepted and
 | [Memory](docs/MEMORY.md) | Memory boundaries, authority, and tool recipes |
 | [Conventions](docs/CONVENTIONS.md) | Language, formatting, file layout, commit messages, and GitHub text |
 | [Glossary](docs/GLOSSARY.md) | Shared product and playbook terms; update it when settling a durable distinction |
+| [Playbook flows](docs/PLAYBOOK-FLOWS.md) | Visual map of the v* playbooks and how sessions flow through them; versioned to the skill pack |
 | [Releasing](docs/RELEASING.md) | Merge gates, branch model, release titles, and shipping |
 | [Operations](docs/OPERATIONS.md) | Logs and environment variables |
 | [Remote access](docs/REMOTE-ACCESS.md), [roadmap](docs/REMOTE-ACCESS-ROADMAP.md) | Remote-access decisions, current state, and backlog |
