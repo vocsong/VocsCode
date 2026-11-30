@@ -156,19 +156,22 @@ VOCS_CODE_PI_INTEGRATION=1 node scripts/e2e-guard.mjs tests/e2e.vesta.test.ts
 VOCS_CODE_E2E_UI=1 VOCS_CODE_PI_INTEGRATION=1 npx vitest run tests/pi-subagents.integration.test.ts tests/e2e.pi-tools.test.ts
 # Pi main chat: same Pi 0.87.0 npm installation in SDK and CLI modes, fresh profiles, no live auth.
 VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts
-# Run the standalone SDK-child suite with the same package, no Electron:
-VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-worker.test.ts
+# Run the standalone child tests (including Fast mode and background subagents), no Electron:
+VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-runtime.test.ts tests/pi-sdk-worker.test.ts tests/pi-background-parity.integration.test.ts
 # Repeat with HARNESS_E2E_EXE pointing to the packaged app to check bundled Pi resources.
 # Windows auto-update: disposable unpacked app and a loopback feed (startup, manual check, handoff on quit).
 npm run dist:dir -- --publish never && HARNESS_E2E_EXE="dist/win-unpacked/Vocs Code.exe" node scripts/e2e-guard.mjs tests/e2e.update.test.ts
 ```
 
-`e2e.pi-sdk` verifies the actual CLI entry or SDK worker and checks write/edit aliases, a selected
-question answer and its context reaching Pi, foreground Explore run recording, and Composer Steer
-canceling a running shell without a late write in both modes. It also retains the separate
-loopback smoke for runtime selection, streaming Interrupt, restart with the saved runtime,
-and a bad SDK path that leaves a separate CLI chat working.
-The CLI wrapper/argv audit stays in `e2e.pi-tools`; it is a separate tier pinned to Pi 0.85.1.
+`e2e.pi-sdk` verifies the actual CLI entry or SDK worker. Both lanes cover write/edit aliases,
+questions, foreground Explore, Steer without a late write, direct streaming Interrupt, a global Pi
+command submitted from the composer, and denied/approved stdio MCP calls. The same suite covers
+runtime selection, concurrent chats, restart, and an invalid SDK path that leaves CLI working.
+The standalone tests check Fast request fields on the wire against loopback, SDK trust and approvals
+on an extension reload, and a background child that completes and wakes its parent once. These do
+not verify service from a live Fast provider or live OAuth. On Windows, use an npm prefix install
+with its `node_modules/.bin/pi.cmd` next to the installed package tree. The CLI wrapper/argument
+audit stays in `e2e.pi-tools`, pinned to Pi 0.85.1.
 On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for these runs.
 
 `npm run test:e2e:ci` runs no-provider suites (including `e2e.notification-sounds`, `e2e.layout`, `e2e.split`, `e2e.processes`, `e2e.dictation`, `e2e.ui-modes`, `e2e.typography` and the

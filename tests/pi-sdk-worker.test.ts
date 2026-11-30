@@ -65,6 +65,8 @@ const loopbackConfig = (baseUrl: string) => ({
   models: [{ id: MODEL, name: 'Fixture Model', input: ['text'], contextWindow: 65536 }],
 });
 const manifestCli = () => path.join(packageDir!, 'dist', 'bundle', 'cli.js');
+// RuntimeResolver launches an executable path, not `node <entry>`. Use the real npm shim on Windows.
+const piBinary = () => process.platform === 'win32' ? path.resolve(packageDir!, '../../.bin/pi.cmd') : manifestCli();
 const workerArgs = (request: PiSdkRequest) => [worker, packageDir!, JSON.stringify(request)];
 
 async function configureProfile(f: Fixture, url: string, providers = [PROVIDER]) {
@@ -172,7 +174,7 @@ test.runIf(Boolean(packageDir))('uses the literal tilde profile override for the
   for (const [key, value] of Object.entries({ ...f.env, PI_CODING_AGENT_DIR: '~/custom-pi' })) vi.stubEnv(key, value);
   try {
     const settings = defaultSettings();
-    settings.binaries.pi = manifestCli();
+    settings.binaries.pi = piBinary();
     const runtime = new RuntimeResolver({ appRoot: f.root, resourcesDir: resources, appRuntimeDir: f.root }, () => settings);
     vi.stubEnv('OPENAI_API_KEY', undefined);
     const getApiKey = vi.fn(async (id: string) => id === 'openai' ? 'unused-app-vault-fixture-key' : undefined);
@@ -316,7 +318,7 @@ test.runIf(Boolean(packageDir))('keeps the guarded CLI New Session supplement al
   process.env = { ...f.env }; // Host discovery must not see any real credentials either.
   try {
     const settings = defaultSettings();
-    settings.binaries.pi = manifestCli();
+    settings.binaries.pi = piBinary();
     const runtime = new RuntimeResolver({ appRoot: f.root, resourcesDir: resources, appRuntimeDir: f.root }, () => settings);
     const catalog = async (mode: 'sdk' | 'cli') => {
       const result = await listHarnessModels({ harness: 'pi', piRuntime: mode, settings, runtime, getApiKey: async () => undefined });
