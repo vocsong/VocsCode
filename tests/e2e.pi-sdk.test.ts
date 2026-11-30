@@ -158,10 +158,11 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       const knownIds = new Set((await invoke(win, 'sessions:list', undefined)).map(({ id }) => id));
       const created = async () => (await invoke(win, 'sessions:list', undefined)).filter(({ id }) => !knownIds.has(id));
       await openNewSession(win);
-      const runtime = win.getByRole('combobox', { name: 'Pi runtime', exact: true });
-      await runtime.waitFor({ timeout: 10_000 });
-      expect(await runtime.locator('option:checked').textContent()).toBe('Pi CLI (RPC)');
-      if (mode === 'sdk') await runtime.selectOption({ label: 'Pi SDK' });
+      const piCli = win.getByRole('button', { name: 'Pi CLI (RPC)', exact: true });
+      const piSdk = win.getByRole('button', { name: 'Pi SDK', exact: true });
+      await expect.poll(() => Promise.all([piCli.isVisible(), piSdk.isVisible()]), { timeout: 10_000 }).toEqual([true, true]);
+      expect(await piCli.getAttribute('aria-pressed')).toBe('true');
+      if (mode === 'sdk') await piSdk.click();
       await pickModel(win, `${provider}/${model}`);
       await win.getByRole('button', { name: /^Start session/ }).click();
       await expect.poll(async () => (await created()).length).toBe(1);
