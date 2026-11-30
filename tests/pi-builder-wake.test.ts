@@ -1,5 +1,5 @@
 import { execFile, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,14 +15,18 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 const builders = fileURLToPath(new URL('../resources/skills/vcore/scripts/builders.mjs', import.meta.url));
-const cli = (...args: string[]) => promisify(execFile)(process.execPath, [builders, ...args], { timeout: 15_000 });
+const cli = (...args: string[]) => promisify(execFile)(node, [builders, ...args], { timeout: 15_000 });
 const run = 'feature-run';
+let root: string;
 let state: string;
+const node = process.execPath;
 let shutdown: (() => void) | undefined;
-const started: string[] = [];
+const started: { state: string; id: string }[] = [];
 
 beforeEach(async () => {
-  state = await mkdtemp(path.join(tmpdir(), 'vocs builder wake '));
+  root = await mkdtemp(path.join(tmpdir(), 'vocs builder wake '));
+  state = path.join(root, '.vocs-code', 'playbooks');
+  await mkdir(state, { recursive: true });
   watchSpawn.mockClear();
 });
 
@@ -40,9 +44,9 @@ afterEach(async () => {
     }
   }));
   try {
-    for (const id of started.splice(0)) await cli('stop', '--state', state, '--run', run, '--id', id);
+    for (const builder of started.splice(0)) await cli('stop', '--state', builder.state, '--run', run, '--id', builder.id);
   } finally {
-    await rm(state, { recursive: true, force: true, maxRetries: 5 });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -60,15 +64,16 @@ const fakeBuilder = `
   setTimeout(() => process.exit(1), 30000).unref();
 `;
 
-async function startBuilder(id: string, estimate = '2') {
-  const brief = path.join(state, 'brief.md');
-  const release = path.join(state, `${id}.release`);
+async function startBuilder(id: string, estimate = '2', folder = state) {
+  await mkdir(folder, { recursive: true });
+  const brief = path.join(folder, 'brief.md');
+  const release = path.join(folder, `${id}.release`);
   await writeFile(brief, 'Offline test builder.');
-  await cli('start', '--state', state, '--run', run, '--id', id, '--slice', 'S6', '--worktree', state,
+  await cli('start', '--state', folder, '--run', run, '--id', id, '--slice', 'S6', '--worktree', folder,
     '--branch', `test/${id}`, '--base', 'develop', '--harness', 'pi', '--model', 'offline', '--thinking', 'off',
-    '--estimate', estimate, '--brief', brief, '--log', path.join(state, 'logs', `${id}.log`),
-    '--', process.execPath, '-e', fakeBuilder, release);
-  started.push(id);
+    '--estimate', estimate, '--brief', brief, '--log', path.join(folder, 'logs', `${id}.log`),
+    '--', node, '-e', fakeBuilder, release);
+  started.push({ state: folder, id });
   return () => writeFile(release, 'finish');
 }
 
@@ -101,6 +106,91 @@ function output(child: ChildProcess) {
 
 const wait = (assertion: () => void) => vi.waitFor(assertion, { timeout: 8_000 });
 const followUp = { deliverAs: 'followUp', triggerTurn: true };
+
+it('rejects a missing run folder and an existing run with no watchable builders', async () => {
+  const { watch } = setup();
+  const dir = path.join(state, 'builders', run);
+  expect(() => watch('missing', { state, run })).toThrow(`Builder run folder does not exist: ${dir}`);
+  await mkdir(dir, { recursive: true });
+  expect(() => watch('empty', { state, run })).toThrow(`No running or live stalled builders for run ${run}.`);
+  await startBuilder('pending');
+  await cli('stop', '--state', state, '--run', run, '--id', 'pending');
+  expect(() => watch('stopped', { state, run })).toThrow(`No running or live stalled builders for run ${run}.`);
+  const file = path.join(dir, 'pending.json');
+  const record = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...record, status: 'stalled' }));
+  expect(() => watch('dead stall', { state, run })).toThrow(`No running or live stalled builders for run ${run}.`);
+  expect(watchSpawn).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['process.exitCode = 7', 'exit code 7'],
+  ['console.log("ID\\tSTATE\\tELAPSED/ESTIMATE (min)\\tBRANCH\\tLOG\\ninvalid row")', 'unrecognized output'],
+])('reports a watcher failure once and lets the lead re-arm afterward (%s)', async (code, reason) => {
+  const { watch, sendMessage } = setup();
+  await startBuilder('pending');
+  watchSpawn.mockImplementationOnce((executable) => execFile(executable, ['-e', code]));
+  expect(watch('arm', { state, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
+  await wait(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
+    customType: 'builder-wake', display: true,
+    content: `Builder watcher for run ${run} stopped: ${reason}. Check \`builders.mjs status\`.`,
+  }, followUp));
+  expect(watchSpawn).toHaveBeenCalledTimes(1);
+  expect(watch('re-arm', { state, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
+  expect(watchSpawn).toHaveBeenCalledTimes(2);
+});
+
+it.each(['execPath', 'PATH', 'missing'] as const)('selects Node explicitly with %s', async (source) => {
+  const { watch } = setup();
+  await startBuilder('pending');
+  // Assert the executable at the spawn boundary without trying to run the fake Pi binary on red.
+  vi.stubEnv('PATH', source === 'PATH' ? path.dirname(node) : root);
+  process.execPath = source === 'execPath' ? node : path.join(root, 'pi.exe');
+  const temporarySpawn = () => execFile(node, ['-e', 'console.log("all settled")']);
+  try {
+    watchSpawn.withImplementation(temporarySpawn, () => {
+      if (source === 'missing') {
+        expect(() => watch('arm', { state, run })).toThrow('Node is required for builder_watch');
+        expect(watchSpawn).not.toHaveBeenCalled();
+      } else {
+        expect(watch('arm', { state, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
+        expect(watchSpawn).toHaveBeenCalledExactlyOnceWith(node, expect.any(Array), expect.objectContaining({ windowsHide: true }));
+      }
+    });
+  } finally {
+    process.execPath = node;
+    vi.unstubAllEnvs();
+  }
+});
+
+it('rejects relative and mis-suffixed state paths and checks after resolving parent segments', async () => {
+  const { watch } = setup();
+  for (const folder of ['.vocs-code/playbooks', root, path.join(state, '..', 'other')]) {
+    expect(() => watch('bad state', { state: folder, run })).toThrow('state must be an absolute .vocs-code/playbooks folder path');
+  }
+  expect(watchSpawn).not.toHaveBeenCalled();
+  await startBuilder('pending');
+  const alias = `${root}${path.sep}unused${path.sep}..${path.sep}.vocs-code${path.sep}playbooks`;
+  const input = process.platform === 'win32' ? alias.toUpperCase() : alias;
+  expect(watch('normalized', { state: input, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
+  expect(watch('original', { state, run }).content[0]?.text).toBe(`Already watching builder run ${run}.`);
+  expect(watchSpawn).toHaveBeenCalledTimes(1);
+});
+
+it('watches identical run ids in separate state folders and unwatches only the requested folder', async () => {
+  const { watch, unwatch, sendMessage } = setup();
+  const other = path.join(root, 'other', '.vocs-code', 'playbooks');
+  await startBuilder('first');
+  const finish = await startBuilder('second', '2', other);
+  watch('first', { state, run });
+  expect(watch('second', { state: other, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
+  expect(watchSpawn).toHaveBeenCalledTimes(2);
+  expect(unwatch('unwatch first', { state, run }).content[0]?.text).toBe(`Stopped watching builder run ${run}.`);
+  await finish();
+  await wait(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    content: expect.stringContaining('second\tdone\t'),
+  }), followUp));
+}, 20_000);
 
 it('queues one follow-up per finish and stops after the real watcher reports all settled', async () => {
   const { watch, sendMessage } = setup();
@@ -142,7 +232,7 @@ it.each(['shutdown', 'unwatch'] as const)('keeps one quiet watcher and kills it 
   expect(watchSpawn).toHaveBeenCalledTimes(1);
   expect(sendMessage).not.toHaveBeenCalled();
   if (action === 'shutdown') shutdown?.();
-  else await unwatch('tool-3', { run });
+  else await unwatch('tool-3', { state, run });
   await wait(() => expect(child.signalCode).toBe('SIGTERM'));
   await finish();
   expect(watchSpawn).toHaveBeenCalledTimes(1);

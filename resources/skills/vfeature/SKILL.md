@@ -84,7 +84,7 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    return to the conversation. Outside Vocs Code, copy `vfeature/pi/builder-wake.ts` into
    `~/.pi/agent/extensions/` once and install `vcore` in Pi's global skills directory if it isn't
    already there. The extension re-arms the watcher until all builders settle. To stop watching
-   without stopping builders, call `builder_unwatch` with the run id.
+   without stopping builders, call `builder_unwatch` with the same state folder and run id.
    On Claude, start `node <skills>/vcore/scripts/builders.mjs watch --state <state> --run <run>` in
    the background and return to the conversation. It exits on a builder transition; use the exit
    notification and re-arm it while builders are running or stalled but still alive.
