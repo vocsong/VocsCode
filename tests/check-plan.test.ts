@@ -87,7 +87,7 @@ it.each([
   ['resources/skills/vfeature/pi/builder-wake.ts', [...changedTests, 'offline.playbook-skills', ...staticChecks, 'windows.builder']],
   ['tests/playbook-builders-cleanup.test.ts', [...changedTests, ...staticChecks, 'windows.builder']],
   ['src/main/process-tracker.ts', ['e2e.processes', ...changedTests, 'offline.processes', ...staticChecks, 'windows.offline']],
-  ['src/main/store.ts', ['formal.session-completion-ownership', ...changedTests, ...staticChecks]],
+  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
   ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
@@ -281,13 +281,23 @@ it('blocks Windows and Electron checks unless their prerequisites are available'
   });
 });
 
-it.each(['src/main/terminal.ts', 'src/main/terminal/host.ts', 'src/main/harness/spawn.ts'])('does not require release-tier Windows offline for %s', (file) => {
+it.each([
+  ['src/main/terminal.ts', true, false],
+  ['src/renderer/src/components/TerminalPanel.tsx', true, undefined],
+  ['src/renderer/src/components/settings/TerminalSection.tsx', true, undefined],
+  ['src/renderer/src/terminal/host.ts', true, undefined],
+  ['src/renderer/src/terminal/xterm.css', true, undefined],
+  ['src/main/harness/spawn.ts', false, false],
+] as const)('routes %s without requiring release-tier Windows offline', (file, terminal, windowsRequired) => {
   withRepo(({ write, commit, run }) => {
     write(file, 'changed');
     commit();
-    const result = plan(run(['--base', 'develop', '--candidate', 'HEAD', '--available', '']));
-    expect(result.checks.find(({ id }) => id === 'windows.offline')?.required).not.toBe(true);
+    const result = plan(run(['--base', 'develop', '--candidate', 'HEAD', '--available', 'electron-build']));
+    expect(result.checks.find(({ id }) => id === 'windows.offline')?.required).toBe(windowsRequired);
     expect(result.missingPrerequisites.map(({ id }) => id)).not.toContain('windows.offline');
+    if (terminal) {
+      expect(result.checks).toContainEqual(expect.objectContaining({ id: 'e2e.terminal', required: true, status: 'selected' }));
+    }
   });
 });
 
@@ -345,6 +355,58 @@ it('matches tracked files for every rule glob in the real repo', () => {
   const dead = rules.flatMap(({ id, paths }) => paths.filter((glob) =>
     !tracked.some((file) => matchesPolicyGlob(file, glob))).map((glob) => `${id}: ${glob}`));
   expect(dead).toEqual([]);
+});
+
+it('selects the documented flow checks for tracked coverage-map paths', () => {
+  const { rules } = JSON.parse(readPolicy()) as { rules: { paths: string[]; checks: { id: string }[] }[] };
+  const tracked = new Set(git(root, 'ls-files', '-z').split('\0'));
+  const examples = {
+    'e2e.files': ['src/renderer/src/components/FilePreviewPane.tsx', 'src/main/workspace-files.ts', 'src/main/search.ts', 'src/renderer/src/components/ImageLightbox.tsx', 'src/renderer/src/panes.ts'],
+    'e2e.session-view': ['src/main/housekeep-worktrees.ts', 'src/main/keep-awake.ts', 'src/main/session-title.ts', 'src/renderer/src/desktop-focus.ts', 'src/renderer/src/components/OnboardingWizard.tsx', 'src/renderer/src/components/Header.tsx', 'src/main/shared-skills.ts'],
+    'e2e.skill-sync': ['src/main/skill-pack.ts', 'src/renderer/src/components/SkillPackControls.tsx'],
+    'e2e.git': ['src/renderer/src/git-panel-cache.ts', 'src/main/session-git-state.ts', 'src/renderer/src/components/Transcript.tsx', 'src/main/handlers/git-fs.ts'],
+    'e2e.context-menu': ['src/renderer/src/components/ContextMenu.tsx'],
+    'e2e.vision': ['src/renderer/src/attachments.tsx', 'src/main/runtime.ts', 'src/renderer/src/components/analytics/AnalyticsView.tsx'],
+    'e2e.models': ['src/renderer/src/capabilities.tsx', 'src/main/harness/antigravity.ts', 'src/renderer/src/components/HarnessSetup.tsx', 'src/renderer/src/components/SessionControls.tsx'],
+    'e2e.doctor': ['src/renderer/src/components/composer/slash-commands.ts'],
+    'e2e.shared-skills': ['src/main/handlers/shared-skills.ts'],
+    'e2e.harness-commands': ['src/shared/harness-commands.ts'],
+    'e2e.usage': ['src/renderer/src/components/SubscriptionUsage.tsx'],
+    'e2e.layout': ['src/renderer/src/settings-catalog.ts', 'src/renderer/src/components/settings/SoundSection.tsx', 'src/renderer/src/components/RightPanel.tsx', 'src/renderer/src/components/VocsAccountSettings.tsx'],
+    'e2e.notification-sounds': ['src/main/session-notification-sound.ts'],
+    'e2e.themes': ['src/shared/themes.ts'],
+    'e2e.typography': ['src/shared/typography.ts', 'src/renderer/src/theme.ts', 'src/main/index.ts'],
+    'e2e.ui-modes': ['src/shared/ui-modes.ts', 'src/renderer/src/ui-zen.css', 'src/renderer/src/ui-mode.ts'],
+    'e2e.transcript': ['src/main/harness/permissions.ts', 'src/renderer/src/transcript-window.ts', 'src/renderer/src/mermaid-diagrams.ts', 'src/renderer/src/markdown.ts'],
+    'e2e.antigravity-turn': ['src/main/harness/permissions.ts', 'src/main/harness/antigravity.ts'],
+    'live.pi-integration': ['src/main/harness/permissions.ts', 'src/main/harness/pi.ts'],
+    'live.approval': ['src/main/harness/permissions.ts'],
+    'e2e.instructions': ['src/main/harness-setup.ts', 'src/main/app-instructions.ts', 'src/main/harness/system-prompt.ts', 'src/main/session-manager.ts', 'src/main/chat-import.ts', 'src/main/store.ts'],
+    'offline.changed-tests': ['scripts/verify-evidence.mjs', 'src/shared/harness-meta.ts', 'src/main/mcp/oauth.ts', 'src/shared/remote-terminal.ts'],
+    'live.vox-bot': ['resources/pi/vocs-code-vesta.ts'],
+    'live.packaged-update': ['src/renderer/src/components/settings/AboutSection.tsx'],
+    'e2e.pi-settings': ['src/main/pi-config.ts'],
+    'e2e.subagents': ['src/renderer/src/components/SubagentsTab.tsx', 'src/renderer/src/components/RightPanel.tsx'],
+    'e2e.knowledge': ['resources/mcp/vocs-memory.mjs', 'src/renderer/src/components/KnowledgeTab.tsx'],
+    'e2e.vocs-account': ['src/main/vocs-account.ts', 'src/main/secrets.ts', 'src/main/vocs-hub.ts', 'src/main/mcp/oauth.ts'],
+    'e2e.remote': ['src/main/control/windows-pipe.ts', 'src/main/session-manager.ts', 'relay/src/routes.ts', 'relay/src/web-client.ts'],
+    'windows.offline': ['src/main/control/windows-pipe.ts'],
+    'offline.relay-do': ['vitest.relay.config.ts', 'relay/src/hub.ts'],
+    'live.deployed-relay': ['relay/src/hub.ts'],
+    'e2e.web-dashboard': ['src/renderer/src/components/analytics/AnalyticsView.tsx', 'src/renderer/src/components/analytics/env.tsx', 'src/shared/analytics/snapshot.ts'],
+    'offline.test-infrastructure': ['scripts/pr-test-files.json'],
+    'offline.static-checks': ['scripts/static-budget.json'],
+    'e2e.split': ['src/renderer/src/panes.ts', 'src/renderer/src/components/SessionPanes.tsx', 'src/renderer/src/store.ts'],
+    'e2e.processes': ['src/shared/processes.ts'],
+    'e2e.dictation': ['src/main/dictation/local.ts', 'src/renderer/src/dictation.ts', 'src/renderer/src/components/VoiceSettings.tsx'],
+    'review.e2e-coverage': ['src/renderer/src/App.tsx'],
+  };
+  const missing = Object.entries(examples).flatMap(([id, files]) => files.flatMap((file) => {
+    if (!tracked.has(file)) return [`${file} is not tracked`];
+    return rules.some((rule) => rule.paths.some((glob) => matchesPolicyGlob(file, glob)) && rule.checks.some((check) => check.id === id))
+      ? [] : [`${file} does not select ${id}`];
+  }));
+  expect(missing).toEqual([]);
 });
 
 it('plans real repo commits and checks maintained command references', () => {

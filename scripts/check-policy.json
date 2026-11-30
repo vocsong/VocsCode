@@ -111,7 +111,7 @@
     },
     {
       "id": "themes-and-modes",
-      "paths": ["src/renderer/**/styles.css", "src/renderer/**/styles/**", "src/renderer/**/theme.ts", "tests/e2e.themes.test.ts"],
+      "paths": ["src/renderer/**/styles.css", "src/renderer/**/styles/**", "src/renderer/**/theme.ts", "src/shared/themes.ts", "tests/e2e.themes.test.ts"],
       "checks": [
         { "id": "e2e.themes", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.themes.test.ts", "needs": ["electron-build"] },
         { "id": "e2e.ui-modes", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.ui-modes.test.ts", "needs": ["electron-build"] }
@@ -119,7 +119,7 @@
     },
     {
       "id": "session-and-terminal",
-      "paths": ["src/renderer/**/{Sidebar,NewSessionDialog,TerminalPanel}.tsx", "src/main/session-manager.ts", "src/main/terminal.ts", "tests/e2e.terminal.test.ts"],
+      "paths": ["src/renderer/**/{Sidebar,NewSessionDialog,TerminalPanel,TerminalSection}.tsx", "src/renderer/src/terminal/**", "src/main/session-manager.ts", "src/main/terminal.ts", "tests/e2e.terminal.test.ts"],
       "checks": [
         { "id": "e2e.terminal", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.terminal.test.ts", "needs": ["electron-build"] }
       ]
@@ -140,7 +140,7 @@
     },
     {
       "id": "real-pi",
-      "paths": ["src/main/harness/pi.ts", "resources/pi/**", "tests/e2e.pi-tools.test.ts"],
+      "paths": ["src/main/harness/{pi,permissions}.ts", "resources/pi/**", "src/renderer/**/ApprovalCard.tsx", "tests/e2e.pi-tools.test.ts", "tests/pi-questions.integration.test.ts"],
       "checks": [
         { "id": "live.pi-integration", "kind": "live", "required": true, "procedure": "Run the Pi integration files named in the pi harness coverage row of docs/TESTING.md using VOCS_CODE_PI_INTEGRATION=1 VOCS_CODE_E2E_UI=1 npm run test:unit -- <named files> with real Pi and an isolated build.", "needs": ["real-pi", "electron-build"] }
       ]
@@ -161,7 +161,7 @@
     },
     {
       "id": "web-dashboard",
-      "paths": ["src/web/**", "vite.config.web.ts", "relay/public/_headers", "relay/src/{legacy-app,analytics}.ts", "src/main/remote/analytics-sync.ts", "tests/e2e.web-dashboard.test.ts"],
+      "paths": ["src/web/**", "vite.config.web.ts", "relay/public/_headers", "relay/src/{legacy-app,analytics}.ts", "src/main/remote/analytics-sync.ts", "src/renderer/**/components/analytics/{AnalyticsView,env}.tsx", "src/shared/analytics/{snapshot,snapshot-codec,snapshot-wire,combine,usage-summary}.ts", "tests/e2e.web-dashboard.test.ts"],
       "checks": [
         { "id": "e2e.web-dashboard", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.web-dashboard.test.ts" }
       ]
@@ -175,7 +175,7 @@
     },
     {
       "id": "remote-access",
-      "paths": ["src/main/remote/**", "relay/src/{account,core,routes,edge,rate}.ts", "relay/src/devices.ts", "relay/src/web-client.ts", "relay/src/control-*.ts", "relay/src/entry.ts", "src/main/control/**", "src/shared/control.ts", "src/shared/qr.ts", "src/renderer/**/settings/RemoteSection.tsx", "src/renderer/**/PairingQr.tsx", "src/renderer/**/ControlSettings.tsx", "src/renderer/**/LocalControlSettings.tsx", "scripts/vocs-code.mjs", "tests/e2e.remote.test.ts"],
+      "paths": ["src/main/remote/**", "src/main/session-manager.ts", "relay/src/{account,core,routes,edge,rate}.ts", "relay/src/devices.ts", "relay/src/web-client.ts", "relay/src/control-*.ts", "relay/src/entry.ts", "src/main/control/**", "src/shared/control.ts", "src/shared/qr.ts", "src/renderer/**/settings/RemoteSection.tsx", "src/renderer/**/PairingQr.tsx", "src/renderer/**/ControlSettings.tsx", "src/renderer/**/LocalControlSettings.tsx", "scripts/vocs-code.mjs", "tests/e2e.remote.test.ts"],
       "checks": [
         { "id": "e2e.remote", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.remote.test.ts", "needs": ["electron-build"] }
       ]
@@ -185,6 +185,174 @@
       "paths": ["relay/src/{worker,hub,web-client}.ts", "src/main/remote/{host-pairing,relay-client,mirror,mirror-transport}.ts", "tests/smoke.remote-live.test.ts"],
       "checks": [
         { "id": "live.deployed-relay", "kind": "live", "required": true, "procedure": "After deploy, use npm run test:remote-live with REMOTE_LIVE=1 and the authorized account and credential files described in docs/TESTING.md.", "needs": ["deployed-relay", "relay-credentials"] }
+      ]
+    },
+    {
+      "id": "files-and-search",
+      "paths": ["src/main/{search,workspace-files}.ts", "src/renderer/**/{file-open,file-refs,file-editor-language,panes}.ts", "src/renderer/**/{FilePreviewPane,FileSourceEditor,ImageLightbox,RightPanel,SearchModal,SessionPanes}.tsx", "src/renderer/**/file-editor.css", "tests/e2e.files.test.ts"],
+      "checks": [
+        { "id": "e2e.files", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.files.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "session-view",
+      "paths": ["src/{main,shared}/housekeep*.ts", "src/renderer/**/housekeep.ts", "src/renderer/**/Housekeep*.tsx", "src/{main,shared}/{keep-awake,session-title}.ts", "src/main/desktop-focus.ts", "src/renderer/**/{activity,desktop-focus}.ts", "src/renderer/**/{ActivityTray,Header,Composer,SessionControls,TitleBar,Sidebar,Welcome,SessionPanes,SkillsView}.tsx", "src/main/{shared-skills,harness-setup}.ts", "src/main/handlers/shared-skills.ts", "src/renderer/**/{OnboardingWizard,HarnessSetup,OnboardingProvider}.tsx"],
+      "checks": [
+        { "id": "e2e.session-view", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.session-view.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "git-panel-and-pr-links",
+      "paths": ["src/main/git.ts", "src/main/git/**", "src/main/{session-git-state,session-manager}.ts", "src/main/handlers/git-fs.ts", "src/shared/github-pull-request.ts", "src/renderer/**/{git-panel-cache,gitReads}.ts", "src/renderer/**/components/git/**", "src/renderer/**/{RightPanel,Transcript}.tsx", "tests/e2e.git.test.ts"],
+      "checks": [
+        { "id": "e2e.git", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.git.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "context-menus",
+      "paths": ["src/renderer/**/ContextMenu.tsx", "tests/e2e.context-menu.test.ts"],
+      "checks": [
+        { "id": "e2e.context-menu", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.context-menu.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "vision-and-analytics",
+      "paths": ["src/renderer/**/{attachments,capabilities,Composer,ComposerAttachments,ModelPicker,HarnessLoginsCard,AnalyticsDashboard}.tsx", "src/renderer/**/components/analytics/**", "src/main/analytics*.ts", "src/shared/analytics/**", "src/main/{harness-setup,runtime}.ts", "src/renderer/**/{OnboardingWizard,HarnessSetup,OnboardingProvider}.tsx", "tests/e2e.vision.test.ts"],
+      "checks": [
+        { "id": "e2e.vision", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.vision.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "models-and-onboarding",
+      "paths": ["src/renderer/**/{attachments,capabilities,Composer,ComposerAttachments,ModelPicker,ModelMenu}.tsx", "src/main/harness-setup.ts", "src/main/harness/antigravity.ts", "src/renderer/**/{OnboardingWizard,HarnessSetup,OnboardingProvider,Header,SessionControls,TitleBar,Sidebar,Welcome}.tsx", "tests/e2e.models.test.ts"],
+      "checks": [
+        { "id": "e2e.models", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.models.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "doctor",
+      "paths": ["src/main/handlers/app.ts", "src/shared/doctor.ts", "src/renderer/**/composer/slash-commands.ts", "tests/e2e.doctor.test.ts"],
+      "checks": [
+        { "id": "e2e.doctor", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.doctor.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "shared-skills",
+      "paths": ["src/{main,shared}/shared-skills.ts", "src/main/handlers/shared-skills.ts", "tests/e2e.shared-skills.test.ts"],
+      "checks": [
+        { "id": "e2e.shared-skills", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.shared-skills.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "harness-commands",
+      "paths": ["src/{renderer/**,shared}/harness-commands.ts", "src/main/harness/commands.ts", "src/renderer/**/composer/slash-commands.ts", "tests/e2e.harness-commands.test.ts"],
+      "checks": [
+        { "id": "e2e.harness-commands", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.harness-commands.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "usage",
+      "paths": ["src/renderer/**/session-usage.ts", "src/renderer/**/{SessionUsage,SubscriptionUsage}.tsx", "src/shared/{subscription-usage,usage-rollup,usage-types}.ts", "src/main/harness/*-usage.ts", "tests/e2e.usage.test.ts"],
+      "checks": [
+        { "id": "e2e.usage", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.usage.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "layout",
+      "paths": ["src/renderer/**/{settings-catalog,settings-nav}.ts", "src/renderer/**/components/settings.css", "src/renderer/**/{SettingsPrimitives,SettingsView,RightPanel,SoundSection,VocsAccountSettings}.tsx", "tests/e2e.layout.test.ts"],
+      "checks": [
+        { "id": "e2e.layout", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.layout.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "notification-sounds",
+      "paths": ["src/main/session-notification-sound.ts", "src/{renderer/**,shared}/notification-sounds.ts", "src/renderer/**/SoundSection.tsx", "tests/e2e.notification-sounds.test.ts"],
+      "checks": [
+        { "id": "e2e.notification-sounds", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.notification-sounds.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "typography",
+      "paths": ["src/shared/typography.ts", "src/main/index.ts", "src/renderer/**/{theme.ts,TypographySettings.tsx}", "src/renderer/**/styles/{conversation,layout,tokens}.css", "tests/e2e.typography.test.ts"],
+      "checks": [
+        { "id": "e2e.typography", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.typography.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "interface-modes",
+      "paths": ["src/shared/ui-modes.ts", "src/renderer/**/{ui-mode.ts,ui-zen.css}", "src/renderer/**/{AppearanceSection,Sidebar,Header,Transcript,Composer,RightPanel,SettingsView}.tsx", "tests/e2e.ui-modes.test.ts"],
+      "checks": [
+        { "id": "e2e.ui-modes", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.ui-modes.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "transcript-rendering",
+      "paths": ["src/renderer/**/{Transcript,ApprovalCard}.tsx", "src/renderer/**/{transcript-window,mermaid-diagrams,markdown}.ts", "src/main/harness/permissions.ts", "tests/e2e.transcript.test.ts"],
+      "checks": [
+        { "id": "e2e.transcript", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.transcript.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "antigravity-and-elicitation",
+      "paths": ["src/main/harness/{antigravity,permissions}.ts", "src/renderer/**/ApprovalCard.tsx", "tests/e2e.antigravity-turn.test.ts"],
+      "checks": [
+        { "id": "e2e.antigravity-turn", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.antigravity-turn.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "live-approval",
+      "paths": ["src/main/harness/permissions.ts", "src/renderer/**/ApprovalCard.tsx", "tests/e2e.approval.test.ts"],
+      "checks": [
+        { "id": "live.approval", "kind": "live", "required": true, "procedure": "Run HARNESS_E2E=1 npx vitest run tests/e2e.approval.test.ts on an isolated build (docs/TESTING.md, Live suites).", "needs": ["electron-build", "provider-credit"] }
+      ]
+    },
+    {
+      "id": "instructions-and-import",
+      "paths": ["src/{main,shared}/{app-instructions,chat-import}.ts", "src/main/{chat-import-identity,session-manager,store,harness-setup}.ts", "src/main/harness/system-prompt.ts", "src/renderer/**/{InstructionsSection,ChatImport,OnboardingWizard,HarnessSetup,OnboardingProvider}.tsx", "tests/e2e.instructions.test.ts"],
+      "checks": [
+        { "id": "e2e.instructions", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.instructions.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "pi-settings",
+      "paths": ["src/main/pi-config.ts", "src/shared/pi-config-types.ts", "src/renderer/**/PiSettings.tsx", "tests/e2e.pi-settings.test.ts"],
+      "checks": [
+        { "id": "e2e.pi-settings", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.pi-settings.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "subagents",
+      "paths": ["src/{main,shared}/subagents.ts", "src/renderer/**/{SubagentsTab,RightPanel}.tsx", "tests/e2e.subagents.test.ts"],
+      "checks": [
+        { "id": "e2e.subagents", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.subagents.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "knowledge",
+      "paths": ["src/main/{knowledge,intelligence}/**", "resources/mcp/vocs-memory.mjs", "src/renderer/**/KnowledgeTab.tsx", "src/renderer/**/components/knowledge/**", "tests/e2e.knowledge.test.ts"],
+      "checks": [
+        { "id": "e2e.knowledge", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.knowledge.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "vocs-account-and-hub",
+      "paths": ["src/main/{vocs-account,vocs-account-config,vocs-hub,secrets}.ts", "src/shared/vocs-account.ts", "src/main/mcp/oauth.ts", "src/renderer/**/VocsAccountSettings.tsx", "tests/e2e.vocs-account.test.ts"],
+      "checks": [
+        { "id": "e2e.vocs-account", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.vocs-account.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "split-view",
+      "paths": ["src/renderer/src/{panes,store}.ts", "src/renderer/**/SessionPanes.tsx", "tests/e2e.split.test.ts"],
+      "checks": [
+        { "id": "e2e.split", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.split.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "dictation",
+      "paths": ["src/main/dictation/**", "src/shared/dictation.ts", "src/renderer/**/dictation.ts", "src/renderer/**/{DictationControl,VoiceSettings,SoundSection}.tsx", "tests/e2e.dictation.test.ts"],
+      "checks": [
+        { "id": "e2e.dictation", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.dictation.test.ts", "needs": ["electron-build"] }
       ]
     },
     {
