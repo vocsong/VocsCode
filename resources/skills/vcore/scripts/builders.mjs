@@ -13,8 +13,8 @@
  * endedAt to an ISO timestamp, and summary to a one-line string. Do this before exiting.
  * PID identifies the detached tree's supervisor, not the harness. Polling saves
  * descendant identities in children; preserve them and watchReportedStatus.
- * Cleanup may record leftover (the worktree path) and leftoverContainer (its
- * resolved parent) when Git unregisters a worktree but leaves files behind.
+ * Cleanup may record leftover (the worktree path) when Git unregisters a
+ * worktree but leaves files behind. This field is for reporting only.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -34,7 +34,11 @@ const validId = (id) => typeof id === 'string' && idPattern.test(id) && !id.ends
 
 class UsageError extends Error {}
 class Keep extends Error {}
-class PartialRemoval extends Keep {}
+class PartialRemoval extends Keep {
+  constructor(worktree) {
+    super(`partially removed (files in use): ${worktree} — delete the remaining files by hand`);
+  }
+}
 const usage = `Usage: node builders.mjs <command> --state <state folder> --run <run id> [options]
   start --id <id> --slice <slice> --worktree <abs> --branch <branch> [--base <ref>]
         --harness <h> --model <m> --thinking <t> --estimate <minutes> --brief <abs> --log <abs> -- <command...>
@@ -394,7 +398,7 @@ function samePath(a, b) {
   return path.relative(a, b) === '';
 }
 
-function inspectTree(root, allowRootGit = true) {
+function inspectTree(root) {
   const links = [];
   const dirs = [root];
   while (dirs.length) {
@@ -403,7 +407,6 @@ function inspectTree(root, allowRootGit = true) {
       const file = path.join(dir, name);
       if ((windows ? name.toLowerCase() : name) === '.git') {
         if (dir !== root) throw new Keep(`contains nested .git at ${file}`);
-        if (!allowRootGit) throw new Keep(`contains .git at ${file}`);
         continue;
       }
       const stat = fs.lstatSync(file);
@@ -493,43 +496,7 @@ function registeredTrees(main) {
     .filter((field) => field.startsWith('worktree ')).map((field) => field.slice(9));
 }
 
-function removeLeftover(main, record, dryRun) {
-  const { worktree, leftover, leftoverContainer } = record;
-  if (typeof leftover !== 'string' || !path.isAbsolute(leftover) || !samePath(leftover, worktree)) {
-    throw new Keep('leftover does not match the recorded worktree');
-  }
-  const registered = registeredTrees(main);
-  if (registered.some((tree) => samePath(tree, worktree))) throw new Keep('leftover is a registered worktree');
-  const stat = exists(worktree);
-  if (stat) {
-    if (!stat.isDirectory()) throw new Keep('leftover is not a real directory');
-    const container = fs.realpathSync(path.dirname(path.resolve(worktree)));
-    if (typeof leftoverContainer !== 'string' || !path.isAbsolute(leftoverContainer) || !samePath(container, leftoverContainer)) {
-      throw new Keep('leftover is outside its original worktree container');
-    }
-    const dir = path.join(container, path.basename(path.resolve(worktree)));
-    if (registered.some((tree) => {
-      const relative = path.relative(dir, tree);
-      return !path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..';
-    })) {
-      throw new Keep('leftover is or contains a registered worktree');
-    }
-    const links = inspectTree(dir, false);
-    if (!dryRun) {
-      for (const link of links) fs.unlinkSync(link);
-      try { fs.rmSync(dir, { recursive: true }); }
-      catch (error) {
-        if (['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(error.code)) throw new Keep(`remaining files could not be removed (${error.message})`);
-        throw error;
-      }
-    }
-  }
-  if (!dryRun) update(record, { leftover: undefined, leftoverContainer: undefined });
-  return !!stat;
-}
-
 function removeTree(main, record, dryRun, cache) {
-  if (record.leftover !== undefined) return removeLeftover(main, record, dryRun);
   const { worktree, branch } = record;
   const stat = exists(worktree);
   if (!stat) return false;
@@ -559,19 +526,17 @@ function removeTree(main, record, dryRun, cache) {
         throw new Error('worktree changed while unlinking');
       }
     }
-    const container = fs.realpathSync(path.dirname(path.resolve(worktree)));
     try {
       gitChecked(main, 'worktree', 'remove', ...(expected.size ? ['--force'] : []), '--', worktree);
     } catch (error) {
-      const filesInUse = /failed to delete|permission denied|resource busy|sharing violation/i.test(error.message);
       if (!registeredTrees(main).some((tree) => samePath(tree, worktree))) {
         if (!exists(worktree)) return true;
-        update(record, { leftover: worktree, leftoverContainer: container });
-        const message = `${worktree} — remaining files will be retried`;
-        if (filesInUse) throw new PartialRemoval(`partially removed (files in use): ${message}`);
-        throw new Error(`partially removed: ${message} (${error.message})`);
+        update(record, { leftover: worktree });
+        throw new PartialRemoval(worktree);
       }
-      if (filesInUse) throw new Keep(`files in use; not removed (${error.message})`);
+      if (/failed to delete|permission denied|resource busy|sharing violation/i.test(error.message)) {
+        throw new Keep(`files in use; not removed (${error.message})`);
+      }
       throw error;
     }
   }
@@ -675,19 +640,27 @@ async function cleanup(input) {
   }
   const retained = [];
   const removedTrees = [];
-  // Follow-up builders may share a worktree. Retry via the record that owns its leftover marker.
+  // Follow-up builders may share a worktree. A leftover marker makes that worktree report-only.
   const trees = new Map();
+  const leftovers = items.filter((item) => item.leftover !== undefined);
   for (const item of items) {
+    if (leftovers.some((other) => samePath(item.worktree, other.worktree))) continue;
     const key = path.resolve(item.worktree);
     const location = windows ? key.toLowerCase() : key;
-    if (!trees.has(location) || item.leftover !== undefined) trees.set(location, item);
+    if (!trees.has(location)) trees.set(location, item);
   }
-  for (const record of trees.values()) {
+  for (const record of [...leftovers, ...trees.values()]) {
     try {
-      if (record.leftover === undefined && !exists(record.worktree)) continue;
-      if ([...blocked, ...others].some((other) => samePath(record.worktree, other.worktree))) throw new Keep('still referenced by another builder or process was not stopped');
       const latest = readRecord(record.file);
       if (!samePath(record.worktree, latest.worktree)) throw new Error('recorded worktree changed during cleanup');
+      if (latest.leftover !== undefined || record.leftover !== undefined) {
+        const leftover = latest.leftover ?? record.leftover;
+        if (typeof leftover !== 'string' || !path.isAbsolute(leftover)) throw new Keep('invalid leftover path');
+        if (exists(leftover)) throw new PartialRemoval(leftover);
+        continue;
+      }
+      if (!exists(record.worktree)) continue;
+      if ([...blocked, ...others].some((other) => samePath(record.worktree, other.worktree))) throw new Keep('still referenced by another builder or process was not stopped');
       if (removeTree(main, latest, dry, cache)) {
         removedTrees.push(record.worktree);
         remove('worktree', record.worktree);

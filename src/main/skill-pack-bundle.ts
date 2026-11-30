@@ -12,8 +12,8 @@ import { createHash } from 'node:crypto';
  * app with different packs never undo each other. tests/skill-pack.test.ts pins the content hash
  * below to this version: editing a skill without bumping both fails the test.
  */
-export const SKILL_PACK_VERSION = 8;
-export const SKILL_PACK_HASH = 'b1d997a1053084233955118bd64ee1b7640e5850158e7da7be52700e1e706f64';
+export const SKILL_PACK_VERSION = 9;
+export const SKILL_PACK_HASH = 'e572198af94b54dab882155b4d5abf84fe3a064c86b892ff66433b0dfe463e0e';
 
 /** skill name → relative file path (forward slashes) → LF text. */
 export type SkillPackBundle = ReadonlyMap<string, ReadonlyMap<string, string>>;

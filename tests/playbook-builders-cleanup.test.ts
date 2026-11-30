@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -124,11 +124,10 @@ it.each(['stop', 'cleanup'])('%s leaves an unrelated process that mentions the w
   }
 }, 20_000);
 
-it.runIf(isWin)('cleanup reports the actual outcome of a Windows file lock and retries after release', async () => {
+it.runIf(isWin)('cleanup reports the actual outcome of a Windows file lock even after release', async () => {
   const dir = tree('locked');
-  const unrelated = path.join(root, 'unrecorded');
-  mkdirSync(unrelated);
-  writeFileSync(path.join(unrelated, 'keep'), 'unrelated');
+  const report = `partially removed (files in use): ${dir} — delete the remaining files by hand`;
+  let registered = false;
   const statusFile = path.join(state, 'builders', run, 'locked.json');
   const readStatus = () => JSON.parse(readFileSync(statusFile, 'utf8'));
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
@@ -144,14 +143,15 @@ it.runIf(isWin)('cleanup reports the actual outcome of a Windows file lock and r
       child.once('exit', (code) => reject(new Error(`Lock holder exited: ${code}`)));
     });
     const output = cleanup('cleanup');
-    const registered = git('worktree', 'list', '--porcelain', '-z').split('\0')
+    registered = git('worktree', 'list', '--porcelain', '-z').split('\0')
       .some((field) => field.startsWith('worktree ') && path.relative(dir, field.slice(9)) === '');
     if (registered) {
       expect(output).toMatch(/Kept worktree.*locked.*files in use; not removed/);
       expect(readStatus()).not.toHaveProperty('leftover');
     } else {
-      expect(output).toContain(`partially removed (files in use): ${dir} — remaining files will be retried`);
+      expect(output).toContain(report);
       expect(readStatus()).toHaveProperty('leftover', dir);
+      expect(readStatus()).not.toHaveProperty('leftoverContainer');
     }
     expect(() => process.kill(child.pid ?? 0, 0)).not.toThrow();
     expect(existsSync(path.join(dir, '.gitignore'))).toBe(true);
@@ -160,56 +160,55 @@ it.runIf(isWin)('cleanup reports the actual outcome of a Windows file lock and r
     child.kill();
     await exited;
   }
-  expect(cleanup('cleanup')).toContain(`Removed worktree ${dir}`);
-  expect(existsSync(dir)).toBe(false);
-  expect(readStatus()).not.toHaveProperty('leftover');
-  expect(readFileSync(path.join(unrelated, 'keep'), 'utf8')).toBe('unrelated');
+  const output = cleanup('cleanup');
+  if (registered) {
+    expect(output).toContain(`Removed worktree ${dir}`);
+    expect(existsSync(dir)).toBe(false);
+  } else {
+    expect(output).toContain(report);
+    expect(existsSync(path.join(dir, '.gitignore'))).toBe(true);
+    expect(readStatus()).toHaveProperty('leftover', dir);
+  }
 }, 25_000);
 
-it('sweep retries a recorded leftover without following junctions or deleting an unrecorded folder', () => {
+it('sweep lists a leftover without deleting it or pruning the expired run record', () => {
   const leftover = path.join(root, 'leftover');
-  const unrelated = path.join(root, 'unrelated');
   mkdirSync(leftover);
-  mkdirSync(unrelated);
-  writeFileSync(path.join(unrelated, 'keep'), 'unrelated');
-  symlinkSync(unrelated, path.join(leftover, 'link'), isWin ? 'junction' : 'dir');
+  writeFileSync(path.join(leftover, 'keep'), 'remaining files');
   const { dir } = record('leftover', leftover, 'old-run', old);
   const file = path.join(dir, 'leftover.json');
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), leftover, leftoverContainer: realpathSync(root) }));
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), leftover }));
+  utimesSync(file, old, old);
+  utimesSync(dir, old, old);
 
-  expect(cleanup('sweep', '--dry-run')).toContain(`Would remove worktree ${leftover}`);
-  expect(existsSync(path.join(leftover, 'link'))).toBe(true);
-  expect(cleanup('sweep')).toContain(`Removed worktree ${leftover}`);
-  expect(existsSync(leftover)).toBe(false);
-  expect(JSON.parse(readFileSync(file, 'utf8'))).not.toHaveProperty('leftover');
-  expect(readFileSync(path.join(unrelated, 'keep'), 'utf8')).toBe('unrelated');
+  const report = `partially removed (files in use): ${leftover} — delete the remaining files by hand`;
+  expect(cleanup('sweep', '--dry-run')).toContain(report);
+  const output = cleanup('sweep');
+  expect(output).toContain(report);
+  expect(output).toContain(`Kept run ${dir}: still has a kept worktree or branch`);
+  expect(readFileSync(path.join(leftover, 'keep'), 'utf8')).toBe('remaining files');
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveProperty('leftover', leftover);
+
+  // Simulate manual cleanup; a stale marker should neither report nor retain the run.
+  rmSync(leftover, { recursive: true });
+  const after = cleanup('sweep');
+  expect(after).not.toContain(report);
+  expect(after).toContain(`Removed run ${dir}`);
+  expect(existsSync(dir)).toBe(false);
 });
 
-it.each([
-  ['nested .git', 'contains nested .git'],
-  ['root .git', 'contains .git'],
-  ['registered', 'leftover is a registered worktree'],
-  ['wrong container', 'leftover is outside its original worktree container'],
-  ['unrecorded path', 'leftover does not match the recorded worktree'],
-])('keeps an unsafe leftover: %s', (scenario, reason) => {
-  const dir = scenario === 'registered' ? tree('leftover') : path.join(root, 'leftover');
-  mkdirSync(dir, { recursive: true });
+it.each(['cleanup', 'sweep'])('%s keeps an unrelated folder named by an edited status file', (action) => {
   const unrelated = path.join(root, 'unrelated');
   mkdirSync(unrelated);
   writeFileSync(path.join(unrelated, 'keep'), 'unrelated');
-  if (scenario === 'nested .git') mkdirSync(path.join(dir, 'node_modules', 'nested', '.git'), { recursive: true });
-  if (scenario === 'root .git') writeFileSync(path.join(dir, '.git'), 'gitdir: elsewhere');
-  writeFileSync(path.join(dir, 'keep'), 'leftover');
-  const { dir: runDir } = record('leftover', dir);
-  const file = path.join(runDir, 'leftover.json');
-  const leftover = scenario === 'unrecorded path' ? unrelated : dir;
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), leftover,
-    leftoverContainer: realpathSync(scenario === 'wrong container' ? repo : root) }));
+  const { dir } = record('builder', path.join(root, 'original-worktree'), action === 'sweep' ? 'old-run' : run, old);
+  const file = path.join(dir, 'builder.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), worktree: unrelated, leftover: unrelated }));
 
-  expect(cleanup('cleanup')).toContain(`Kept worktree ${dir}: ${reason}`);
-  expect(readFileSync(path.join(dir, 'keep'), 'utf8')).toBe('leftover');
+  const output = cleanup(action);
+  expect(existsSync(unrelated)).toBe(true);
   expect(readFileSync(path.join(unrelated, 'keep'), 'utf8')).toBe('unrelated');
-  expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveProperty('leftover', leftover);
+  expect(output).toContain(`partially removed (files in use): ${unrelated} — delete the remaining files by hand`);
 });
 
 it('sweeps older runs only and prunes only expired records and their logs', () => {
