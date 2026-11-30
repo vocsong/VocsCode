@@ -8,6 +8,28 @@
   border-bottom: 1px solid var(--border);
   background: var(--bg);
 }
+.pull-request-status,
+.pull-request-status-labels {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.pull-request-status {
+  flex: none;
+  padding: 2px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+.pull-request-status [data-checks='running'],
+.pull-request-status [data-merge='blocked'] { color: var(--amber); }
+.pull-request-status [data-checks='passed'],
+.pull-request-status [data-merge='ready'] { color: var(--green); }
+.pull-request-status [data-checks='failed'] { color: var(--red); }
+
 /* Not overflow-clipped: the fork menu drops out of this row. The name and crumbs truncate instead. */
 .header-title {
   display: flex;

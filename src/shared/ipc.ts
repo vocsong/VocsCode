@@ -79,8 +79,6 @@ import type { ShellKind, ShellOption, TerminalInfo } from './terminal';
 import type { DictationLocalStatus, DictationResult, LocalModelId } from './dictation';
 import type { RemoteTerminalFrame, RemoteTerminalSnapshot } from './remote-terminal';
 import type { WorkspaceImage } from './image-files';
-import type { MissionView } from './mission-mode';
-import type { AssignmentCreated, AssignmentCreateRequest, AssignmentDetail, AssignmentView } from './assignments';
 import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } from './processes';
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
@@ -307,20 +305,6 @@ export interface IpcContract {
   'sessions:import': [{ source: ChatImportSource; ids: string[]; repairOnly?: boolean }, { imported: SessionMeta[]; skipped: number }];
   'sessions:create': [CreateSessionRequest, SessionMeta];
   'sessions:get': [{ id: string }, SessionMeta | null];
-  /** Mission mode, desktop owner only. Start: an empty session becomes the Lead; a session with
-   *  history hands its conversation to a new Lead. Returns the Lead the renderer should open. */
-  'mission:start': [{ sessionId: string; input: UserInput }, { leadId: string }];
-  /** The mission a Lead or Builder session belongs to, or null. */
-  'mission:get': [{ sessionId: string }, MissionView | null];
-  'mission:stop': [{ leadId: string }, MissionView];
-  /** Interrupted missions only: tells the Lead where each Builder stopped. Never automatic. */
-  'mission:resume': [{ leadId: string }, MissionView];
-  /** Every Assignment, newest first, without briefs. Desktop owner only (docs/ASSIGNMENTS.md). */
-  'assignments:list': [void, AssignmentView[]];
-  /** One Assignment with its brief and audit trail, or null. Desktop owner only. */
-  'assignments:get': [{ id: string }, AssignmentDetail | null];
-  /** An Issue→PR Assignment and its mission; the same idempotency key answers with the first. Desktop owner only. */
-  'assignments:create': [AssignmentCreateRequest, AssignmentCreated];
   'sessions:transcript': [{ id: string }, TranscriptItem[]];
   /** Tail-first window of a transcript for remote clients: items [start, end), newest by default.
    *  `seq` is the event floor the window reflects; absent on desktops that predate sequencing. */
@@ -598,7 +582,6 @@ export const PUSH_CHANNELS = {
   processSummary: 'push:processSummary',
   dictationStatus: 'push:dictationStatus',
   projectMemoryChanged: 'push:projectMemoryChanged',
-  assignmentsChanged: 'push:assignmentsChanged'
 } as const;
 
 export type PushPayloads = {
@@ -627,8 +610,6 @@ export type PushPayloads = {
   'push:dictationStatus': DictationLocalStatus;
   /** Desktop-only invalidation after a passive capture; carries no memory content. */
   'push:projectMemoryChanged': { sessionId: string };
-  /** Desktop-window-only invalidation: an Assignment changed; re-read with `assignments:list`. */
-  'push:assignmentsChanged': Record<string, never>;
 };
 
 export type PushChannel = keyof PushPayloads;

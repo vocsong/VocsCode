@@ -144,6 +144,14 @@ describe('cross-harness fork context', () => {
     expect(fork.lastViewedAt).toBeUndefined();
   });
 
+  it('does not inherit a live GitHub readiness observation from the source', async () => {
+    const src = { ...source('claude'), pullRequest: { url: 'https://github.com/example/repo/pull/1', number: 1, checks: 'passed', merge: 'ready' } as const };
+    const { manager } = makeManager(src, conversation);
+    const fork = await manager.fork(src.id);
+    expect(fork).toBeDefined();
+    expect(fork?.pullRequest).toBeUndefined();
+  });
+
   it('does not seed a same-harness fork that stayed in the source directory', async () => {
     sent.length = 0;
     const { manager } = makeManager(source('claude'), conversation);

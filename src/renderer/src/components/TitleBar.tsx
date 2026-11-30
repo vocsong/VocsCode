@@ -36,7 +36,7 @@ export function TitleBar() {
   const navForward = useStore((s) => s.navForward);
   const view = useStore((s) => s.view);
   const session = useActiveSession();
-  const title = view === 'settings' ? 'Settings · Vocs Code' : view === 'missions' ? 'Mission Control · Vocs Code' : session ? `${sessionTitleText(session)} · Vocs Code` : 'Vocs Code';
+  const title = view === 'settings' ? 'Settings · Vocs Code' : session ? `${sessionTitleText(session)} · Vocs Code` : 'Vocs Code';
 
   return (
     <div className={`titlebar ${isMac ? 'titlebar-mac' : ''} ${isWeb ? 'titlebar-web' : ''}`}>
@@ -50,9 +50,9 @@ export function TitleBar() {
       <div className="titlebar-title">
         <button type="button" className="titlebar-search" title={`${title} — search sessions and commands (${modKey}+K)`} onClick={() => useStore.getState().openPalette(true)}>
           <Icon name="search" size={13} />
-          {session && view !== 'settings' && view !== 'missions'
+          {session && view !== 'settings'
             ? <SessionTitle session={session} className="titlebar-search-text" />
-            : <span className="titlebar-search-text">{view === 'settings' ? 'Settings' : view === 'missions' ? 'Mission Control' : 'Search sessions and commands'}</span>}
+            : <span className="titlebar-search-text">{view === 'settings' ? 'Settings' : 'Search sessions and commands'}</span>}
           <kbd className="kbd">{modKey}+K</kbd>
         </button>
       </div>

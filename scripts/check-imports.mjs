@@ -8,7 +8,8 @@
  *     `import { type A }` still loads the module under verbatimModuleSyntax, so it counts);
  *   - src/shared imports only src/shared and packages, and never `node:*`, a Node built-in or
  *     `electron` at runtime;
- *   - src/renderer and src/web never import src/main or src/preload;
+ *   - src/renderer and src/web never import src/main or src/preload, or load Node built-ins or
+ *     Electron at runtime;
  *   - adapters under src/main/harness never import `electron`;
  *   - src/web imports from src/renderer only the modules in WEB_RENDERER_ALLOWLIST.
  *
@@ -77,6 +78,24 @@ function loadOptions(root, configRel) {
   return ts.parseJsonConfigFileContent(read.config, ts.sys, path.dirname(file)).options;
 }
 
+// Match an exact alias first, then the wildcard with the longest matching prefix, like tsc.
+function aliasTargets(spec, paths = {}) {
+  if (Object.hasOwn(paths, spec)) return paths[spec];
+  let best;
+  let prefixLength = -1;
+  let capture;
+  for (const pattern of Object.keys(paths)) {
+    const star = pattern.indexOf('*');
+    if (star <= prefixLength || star !== pattern.lastIndexOf('*') || spec.length < pattern.length - 1) continue;
+    const suffix = pattern.slice(star + 1);
+    if (!spec.startsWith(pattern.slice(0, star)) || !spec.endsWith(suffix)) continue;
+    best = pattern;
+    prefixLength = star;
+    capture = spec.slice(star, spec.length - suffix.length);
+  }
+  return best === undefined ? undefined : paths[best].map((target) => target.replace('*', () => capture));
+}
+
 /** Every module reference in a file, with whether it can load the module at runtime. */
 export function importsOf(fileName, text) {
   const kind = fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
@@ -119,11 +138,15 @@ export function buildGraph(root = REPO_ROOT, files = listFiles(root)) {
         const resolved = ts.resolveModuleName(spec, abs, compilerOptions, ts.sys).resolvedModule;
         if (resolved && !resolved.isExternalLibraryImport) target = { to: toPosix(path.relative(root, resolved.resolvedFileName)) };
         else if (resolved) target = { external: true };
-        else if (spec.startsWith('.') || spec.startsWith('/')) {
-          // Not TypeScript: a stylesheet, image or JSON asset next to the importer.
-          const asset = path.resolve(path.dirname(abs), spec);
-          target = existsSync(asset) && statSync(asset).isFile() ? { to: toPosix(path.relative(root, asset)) } : { unresolved: true };
-        } else target = { external: true };
+        else {
+          // Vite accepts assets the TypeScript resolver doesn't see, including aliased imports.
+          const aliasBase = compilerOptions.baseUrl ?? compilerOptions.pathsBasePath ?? path.dirname(path.join(root, configRel));
+          const candidates = spec.startsWith('.') || spec.startsWith('/')
+            ? [path.resolve(path.dirname(abs), spec)]
+            : aliasTargets(spec, compilerOptions.paths)?.map((target) => path.resolve(aliasBase, target));
+          const asset = candidates?.find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+          target = asset ? { to: toPosix(path.relative(root, asset)) } : candidates ? { unresolved: true } : { external: true };
+        }
         cache.set(key, target);
       }
       Object.assign(edge, target);
@@ -144,16 +167,17 @@ export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST) {
   const flag = (edge, rule) => out.push({ rule, from: edge.from, line: edge.line, spec: edge.spec, to: edge.to });
   for (const edge of edges) {
     const { from, to, spec, typeOnly } = edge;
-    if (under(from, 'src/shared')) {
-      if (to && !under(to, 'src/shared') && SOURCE_EXT.test(to)) flag(edge, 'src/shared imports only src/shared');
-      if (!typeOnly && edge.external && (spec.startsWith('node:') || NODE_BUILTINS.has(bare(spec).split('/')[0]) || spec === 'electron' || spec.startsWith('electron/'))) {
-        flag(edge, 'src/shared never loads node:*, a Node built-in or electron at runtime');
-      }
+    const layer = ['src/shared', 'src/renderer', 'src/web'].find((dir) => under(from, dir));
+    const moduleId = spec.split('?')[0];
+    const electron = moduleId === 'electron' || moduleId.startsWith('electron/');
+    if (layer === 'src/shared' && to && !under(to, 'src/shared') && SOURCE_EXT.test(to)) flag(edge, 'src/shared imports only src/shared');
+    if (layer && !typeOnly && edge.external && (moduleId.startsWith('node:') || NODE_BUILTINS.has(bare(moduleId).split('/')[0]) || electron)) {
+      flag(edge, `${layer} never loads node:*, a Node built-in or electron at runtime`);
     }
-    if ((under(from, 'src/renderer') || under(from, 'src/web')) && to && (under(to, 'src/main') || under(to, 'src/preload'))) {
-      flag(edge, `${from.startsWith('src/web') ? 'src/web' : 'src/renderer'} never imports src/main or src/preload`);
+    if ((layer === 'src/renderer' || layer === 'src/web') && to && (under(to, 'src/main') || under(to, 'src/preload'))) {
+      flag(edge, `${layer} never imports src/main or src/preload`);
     }
-    if (under(from, 'src/main/harness') && (spec === 'electron' || spec.startsWith('electron/'))) flag(edge, 'harness adapters never import electron');
+    if (under(from, 'src/main/harness') && electron) flag(edge, 'harness adapters never import electron');
     if (under(from, 'src/web') && to && under(to, 'src/renderer') && !allowed.has(to)) flag(edge, 'src/web imports only allowlisted src/renderer modules');
     if (edge.unresolved) flag(edge, 'import does not resolve');
   }

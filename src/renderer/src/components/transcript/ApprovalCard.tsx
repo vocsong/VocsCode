@@ -6,7 +6,6 @@ import type { ApprovalDecision, ApprovalRequest, FileChange, TranscriptItem } fr
 import { invoke } from '../../api';
 import { useCanInvoke } from '../../capabilities';
 import { fmtStampFull } from '../../format';
-import { builderIndexOf } from '../../mission';
 import { useStore } from '../../store';
 import { DictationButton, type DictationHandle, type DictationPhase } from '../DictationControl';
 import { DiffView } from '../DiffView';
@@ -17,7 +16,10 @@ import { Stamp } from './shared';
 export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem, { kind: 'approval' }>; sessionId: string }) {
   const req = item.request;
   // A view-only or browser client cannot answer: it says where the decision has to be made.
-  const canRespond = useCanInvoke('approvals:respond');
+  const mayRespond = useCanInvoke('approvals:respond');
+  // Persisted or copied cards can refer to another session. They are history, not actionable here.
+  const historical = req.sessionId !== sessionId;
+  const canRespond = mayRespond && !historical;
   const canDictate = useCanInvoke('dictation:transcribe') && canRespond;
   const toast = useStore((s) => s.toast);
   const [note, setNote] = useState('');
@@ -73,12 +75,6 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
   const emptyQuestion = questionComment && !Object.values(answers).some((answer) => answer.trim()) && !hasMultiAnswer && !note.trim();
   const noteLabel = req.kind === 'question' ? 'Additional context (optional)' : 'Note for the agent (sent with Deny only)';
   const decisionKind = req.options.find((o) => o.id === item.decision?.optionId)?.kind ?? item.decision?.optionId ?? '';
-  // Mission mode: a Builder's request goes to its Lead first. The Lead's copy of the card answers the
-  // Builder's own request, so the response names the session that asked, not the one being viewed.
-  const route = req.mission;
-  const target = route && req.sessionId ? req.sessionId : sessionId;
-  const askingBuilder = useStore((s) => (route && req.sessionId && req.sessionId !== sessionId ? builderIndexOf(req.sessionId, s.missionViews, s.sessions) : undefined));
-  const recommendation = route?.recommendation;
   const respond = (optionId: string) => {
     if (locked || responding.current) return;
     const option = req.options.find((o) => o.id === optionId);
@@ -97,7 +93,7 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
     }
     responding.current = true;
     setResponseState('sending');
-    void invoke('approvals:respond', { sessionId: target, requestId: req.id, decision }).then(() => {
+    void invoke('approvals:respond', { sessionId, requestId: req.id, decision }).then(() => {
       // Keep the draft locked until the persisted decision arrives, not just until IPC resolves.
       setResponseState('sent');
     }).catch((e: unknown) => {
@@ -118,25 +114,6 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
         <HarnessPill harness={req.harness} />
         {decided && <Badge tone={/deny|reject|cancel/.test(decisionKind) ? 'red' : 'green'}>{labelFor(req, item.decision!.optionId)}</Badge>}
       </div>
-      {(route || item.decidedBy === 'lead') && (
-        <div className="approval-mission" data-status={route?.status}>
-          <Icon name="flag" size={12} />
-          {askingBuilder ? <span className="approval-mission-who">Builder {askingBuilder}</span> : null}
-          {decided ? (
-            <span>{item.decidedBy === 'lead' ? 'Answered by the Lead' : 'Answered by you'}</span>
-          ) : route?.status === 'with_lead' ? (
-            <span>With the Lead — it answers first; you can still decide here.</span>
-          ) : (
-            <span>Needs you{route?.reason ? `: ${route.reason}` : ''}</span>
-          )}
-        </div>
-      )}
-      {route && recommendation && (
-        <div className="approval-recommendation" data-verdict={recommendation.verdict}>
-          <span className="approval-note-label">The Lead recommends: {recommendation.verdict === 'allow' ? 'Allow' : 'Deny'}</span>
-          {recommendation.note && <div>{recommendation.note}</div>}
-        </div>
-      )}
       {req.command !== undefined && (
         decided ? (
           <pre className="approval-cmd mono">{req.command}</pre>
@@ -304,7 +281,7 @@ export function ApprovalCard({ item, sessionId }: { item: Extract<TranscriptItem
           {responseState !== 'idle' && <span className="muted small" role="status">{responseState === 'sending' ? 'Sending response…' : 'Response sent'}</span>}
         </div>
       )}
-      {!decided && !canRespond && <div className="approval-remote muted small">Decide on your computer</div>}
+      {!decided && !canRespond && <div className="approval-remote muted small">{historical ? 'Historical request' : 'Decide on your computer'}</div>}
     </div>
   );
 }

@@ -50,8 +50,6 @@ export class PiAdapter implements HarnessAdapter {
   private exited = false;
   private transportError: Error | null = null;
   private modeFile: string | null = null;
-  /** This launch is a Mission session's: no subagent extension, so its readiness is not required. */
-  private missionLaunch = false;
   private extensionNonce = '';
   private extensionCapabilities = new Set<string>();
   private extensionFailure: string | null = null;
@@ -111,7 +109,6 @@ export class PiAdapter implements HarnessAdapter {
       extensionNonce: this.extensionNonce,
       fastModeRequested: this.usage.requested
     });
-    this.missionLaunch = launch.missionLaunch;
     this.modeFile = launch.modeFile;
     this.effortFile = launch.effortFile;
 
@@ -182,7 +179,7 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   private assertExtensionsReady(): void {
-    const required = this.missionLaunch ? ['approvals', 'tools'] : ['approvals', 'tools', 'subagents'];
+    const required = ['approvals', 'tools', 'subagents'];
     if (this.usage.requested) required.push('fast-mode');
     const missing = required.filter((capability) => !this.extensionCapabilities.has(capability));
     if (this.extensionFailure || missing.length) {
@@ -308,11 +305,12 @@ export class PiAdapter implements HarnessAdapter {
         return;
       }
       case 'message_end': {
-        const msg = ev.message as { role?: string; customType?: string; details?: unknown; content?: { type: string; text?: string; thinking?: string }[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
+        const msg = ev.message as { role?: string; customType?: string; details?: unknown; display?: boolean; content?: string | { type: string; text?: string; thinking?: string }[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
         if (msg?.role === 'custom') {
           // pi-subagents reports each finished background run as a custom message; without this the
           // run's spend and tool uses were dropped on the floor.
           if (msg.customType === 'subagent-notification') this.subagents.handleSubagentNotification(msg.details);
+          if (msg.customType === 'builder-wake' && msg.display && typeof msg.content === 'string') this.info(msg.content);
           return;
         }
         if (msg?.role === 'assistant') {
@@ -322,8 +320,9 @@ export class PiAdapter implements HarnessAdapter {
         }
         if (msg?.role === 'assistant' && this.currentAssistant) {
           const a = this.currentAssistant;
-          const text = (msg.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
-          const thinking = (msg.content ?? []).filter((c) => c.type === 'thinking').map((c) => c.thinking ?? '').join('\n');
+          const content = Array.isArray(msg.content) ? msg.content : [];
+          const text = content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
+          const thinking = content.filter((c) => c.type === 'thinking').map((c) => c.thinking ?? '').join('\n');
           a.text = text || a.text;
           a.thinking = thinking || a.thinking;
           a.streaming = false;

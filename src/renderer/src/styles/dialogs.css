@@ -180,15 +180,6 @@
 .ns-attachments > :last-child {
   margin-bottom: 0;
 }
-.ns-prompt-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-.ns-prompt-heading .toggle {
-  margin: 0;
-}
 .ns-prompt-box {
   position: relative;
 }
@@ -208,9 +199,6 @@
 .ns-composer-box:focus-within {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
   box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm);
-}
-.ns-composer-box.is-mission {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
 }
 .ns-composer-box.is-drag-over {
   border-color: var(--accent);

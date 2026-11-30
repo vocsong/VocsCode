@@ -1,8 +1,10 @@
 /** GitHub CLI (gh) PR and issue lookup, session PR attribution, /pr creation, and /merge operations. */
 import { parseGitHubPullRequestUrl } from '../../shared/github-pull-request';
-import type { GitComment, GitCommentList, GitIssue, GitIssueList, GitPrInfo, GitPullRequest, GitPullRequestDetail, GitPullRequestList } from '../../shared/types';
+import type { GitComment, GitCommentList, GitIssue, GitIssueList, GitPrInfo, GitPullRequest, GitPullRequestDetail, GitPullRequestList, SessionPullRequest } from '../../shared/types';
 import { runCapture, which } from '../runtime';
 import { BASE_BRANCHES, gh, ghBin, GH_REQUIRED, git, gitRoot, timedOut, type PrResult } from './exec';
+
+import { githubPrChecks, githubPrReadiness } from './pr-status';
 
 const PR_URL = /https:\/\/[^\s/"]+\/[^\s]+\/pull\/\d+/;
 const PR_FIELDS = 'number,state,headRefName,baseRefName,url,title';
@@ -21,6 +23,7 @@ export interface BranchGitState {
   closed?: true;
   /** An unavailable lookup is not evidence that an existing PR went away. */
   unknown?: true;
+  pullRequest?: SessionPullRequest;
 }
 
 /** A PR as reported by `gh pr list`, scoped to what session PR/merge resolution needs. */
@@ -158,25 +161,38 @@ async function matchBranchPrs(root: string, prs: PrInfo[], q: SessionPrQuery): P
 const unknownBranchGitState = (): BranchGitState => ({ pr: false, merged: false, unknown: true });
 
 /** One exact, repo-qualified lookup for the sidebar; never resolve a transcript PR by number alone. */
-async function explicitPrState(cwd: string, ref: PrRef): Promise<BranchGitState> {
-  const target = ref.repo && parseGitHubPullRequestUrl(`https://github.com/${ref.repo}/pull/${ref.number}`);
-  if (!target || !ghBin()) return unknownBranchGitState();
-  const r = await gh(cwd, ['pr', 'view', target.url, '--json', 'number,state,url'], 15_000);
+async function exactPrState(cwd: string, target: { url: string; number: number }): Promise<BranchGitState> {
+  if (!ghBin()) return unknownBranchGitState();
+  const r = await gh(cwd, ['pr', 'view', target.url, '--json', 'number,state,url,headRefOid,isDraft,mergeable,mergeStateStatus,statusCheckRollup'], 15_000);
   if (r.code !== 0 || r.truncated || timedOut(r)) return unknownBranchGitState();
   try {
-    const pr = JSON.parse(r.stdout) as PrInfo | null;
+    const pr = JSON.parse(r.stdout) as Record<string, unknown> | null;
     const resolved = typeof pr?.url === 'string' ? parseGitHubPullRequestUrl(pr.url) : undefined;
     if (pr?.number === target.number && resolved?.url.toLowerCase() === target.url.toLowerCase() && isPrState(pr.state)) {
-      return { pr: pr.state === 'OPEN', merged: pr.state === 'MERGED', ...(pr.state === 'CLOSED' ? { closed: true as const } : {}) };
+      if (pr.state !== 'OPEN') return { pr: false, merged: pr.state === 'MERGED', ...(pr.state === 'CLOSED' ? { closed: true as const } : {}) };
+      const head = typeof pr.headRefOid === 'string' && /^[0-9a-f]{40,64}$/i.test(pr.headRefOid) ? pr.headRefOid : undefined;
+      const checks = head ? githubPrChecks(pr.statusCheckRollup) : 'unknown';
+      return { pr: true, merged: false, pullRequest: { url: resolved.url, number: target.number, head, checks, merge: githubPrReadiness(pr, checks) } };
     }
   } catch { /* Unavailable is not evidence for an older PR. */ }
   return unknownBranchGitState();
 }
 
+async function discoveredPrState(cwd: string, pr: PrInfo): Promise<BranchGitState> {
+  const target = pr.url && parseGitHubPullRequestUrl(pr.url);
+  if (!target || target.number !== pr.number) return { pr: true, merged: false };
+  const exact = await exactPrState(cwd, target);
+  if (!exact.unknown) return exact;
+  return { pr: true, merged: false, pullRequest: { url: target.url, number: target.number, checks: 'unknown', merge: 'unknown' } };
+}
+
 /** Classifies the latest named PR or, with no explicit ref, the session's branch. */
 export async function branchGitState(cwd: string, branch: string, q: SessionPrQuery = {}): Promise<BranchGitState> {
   const latestRef = q.prRefs?.at(-1);
-  if (latestRef) return explicitPrState(cwd, latestRef);
+  if (latestRef) {
+    const target = latestRef.repo && parseGitHubPullRequestUrl(`https://github.com/${latestRef.repo}/pull/${latestRef.number}`);
+    return target ? exactPrState(cwd, target) : unknownBranchGitState();
+  }
 
   const root = await gitRoot(cwd);
   if (!root) return unknownBranchGitState();
@@ -188,12 +204,16 @@ export async function branchGitState(cwd: string, branch: string, q: SessionPrQu
     const head = (await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
     const { direct, fallback } = await matchBranchPrs(root, prs, { ...q, branches: [branch, head, ...(q.branches ?? [])] });
     if (direct.some((p) => p.state === 'MERGED')) return { pr: false, merged: true };
-    if (direct.some((p) => p.state === 'OPEN')) return { pr: true, merged: false };
+    const openDirect = direct.filter((p) => p.state === 'OPEN');
+    if (openDirect.length > 1) return { pr: true, merged: false };
+    const [directPr] = openDirect;
+    if (directPr) return discoveredPrState(root, directPr);
     // The repo-wide fallback only flips the label when it is unambiguous.
     const all = [...direct, ...fallback];
-    if (all.length === 1) {
-      if (all[0].state === 'MERGED') return { pr: false, merged: true };
-      if (all[0].state === 'OPEN') return { pr: true, merged: false };
+    const [solePr] = all;
+    if (all.length === 1 && solePr) {
+      if (solePr.state === 'MERGED') return { pr: false, merged: true };
+      if (solePr.state === 'OPEN') return { pr: true, merged: false };
     }
   }
   // A merge commit on a base branch whose second parent is the branch tip means the

@@ -77,6 +77,56 @@ describe('import rules on a throwaway tree', () => {
     ]);
   });
 
+  it.each(['src/renderer/src', 'src/web'])('rejects runtime Node and Electron imports in %s', (dir) => {
+    const file = `${dir}/page.ts`;
+    const root = tree({
+      [file]: [
+        "import 'node:fs';",
+        "export { resolve } from 'path';",
+        "const electron = import('electron/renderer');",
+        "import { type IpcRenderer } from 'electron';",
+        "import type { Stats } from 'node:fs';",
+        "export type { App } from 'electron';",
+        "type Path = typeof import('path');",
+        "import 'react';",
+      ].join('\n'),
+    });
+    expect(checkImports(root).violations.map(({ from, line, spec }) => [from, line, spec])).toEqual([
+      [file, 1, 'node:fs'],
+      [file, 2, 'path'],
+      [file, 3, 'electron/renderer'],
+      [file, 4, 'electron'],
+    ]);
+  });
+
+  it('checks tsconfig aliases without confusing missing targets with packages', () => {
+    const root = tree({
+      'tsconfig.web.json': JSON.stringify({ compilerOptions: {
+        moduleResolution: 'Bundler', baseUrl: '.', paths: {
+          '@shared/*': ['src/shared/*'], '@owner/*/entry': ['src/main/*'], '@generated': ['src/shared/generated'],
+        },
+      } }),
+      'src/shared/value.ts': 'export const value = 1;',
+      'src/shared/notes.md': '# Notes',
+      'src/main/service.ts': 'export const owner = 1;',
+      'src/web/page.ts': [
+        "import '@shared/value';",
+        "import '@owner/service/entry';",
+        "import '@shared/missing';",
+        "import '@generated';",
+        "import '@owner/other/config';",
+        "import '@vendor/package';",
+        "import '@shared/notes.md?raw';",
+      ].join('\n'),
+    });
+    const result = checkImports(root);
+    expect(result.violations).toEqual([
+      { from: 'src/web/page.ts', line: 2, spec: '@owner/service/entry', to: 'src/main/service.ts', rule: 'src/web never imports src/main or src/preload' },
+      { from: 'src/web/page.ts', line: 3, spec: '@shared/missing', to: undefined, rule: 'import does not resolve' },
+      { from: 'src/web/page.ts', line: 4, spec: '@generated', to: undefined, rule: 'import does not resolve' },
+    ]);
+  });
+
   it('finds runtime cycles but not type-only ones', () => {
     const root = tree({
       'src/main/a.ts': "import { b } from './b';\nexport const a = () => b;\n",
@@ -100,6 +150,49 @@ describe('import rules on a throwaway tree', () => {
 });
 
 describe('import graph', () => {
+  it('matches cyclic SCCs and reports stable loop witnesses for every three-node graph', () => {
+    const nodes = ['a.ts', 'b.ts', 'c.ts'];
+    const possible = nodes.flatMap((from) => nodes.map((to) => ({
+      from, to, spec: `./${to}`, line: 1, typeOnly: false, external: false, unresolved: false,
+    })));
+    const ordered = (edges: typeof possible) => cycles(edges).sort((a, b) =>
+      a.members.join(',').localeCompare(b.members.join(',')));
+
+    for (let mask = 0; mask < 2 ** possible.length; mask++) {
+      const edges = possible.filter((_, bit) => mask & (1 << bit));
+      const graph = `graph mask ${mask}`;
+      // Compute positive-length reachability by repeated edge scans, independently of Tarjan.
+      const reachable = new Map(nodes.map((start) => {
+        const reached = new Set<string>();
+        let size: number;
+        do {
+          size = reached.size;
+          for (const { from, to } of edges) {
+            if (from === start || reached.has(from)) reached.add(to);
+          }
+        } while (reached.size !== size);
+        return [start, reached] as const;
+      }));
+      const expected = nodes.flatMap((start) => {
+        const reached = reachable.get(start);
+        if (!reached?.has(start)) return [];
+        const members = nodes.filter((node) => reached.has(node) && reachable.get(node)?.has(start));
+        return members[0] === start ? [members] : [];
+      });
+
+      const found = ordered(edges);
+      expect(found.map(({ members }) => members), graph).toEqual(expected);
+      for (const { members, loop } of found) {
+        expect(loop.length, graph).toBeGreaterThan(1);
+        expect(loop.at(-1), graph).toBe(loop[0]);
+        expect(loop.every((node) => members.includes(node)), graph).toBe(true);
+        expect(loop.slice(1).every((to, i) => edges.some((edge) => edge.from === loop[i] && edge.to === to)), graph).toBe(true);
+      }
+      // Compare witnesses by component, not by Tarjan's component discovery order.
+      expect(ordered([...edges].reverse()), graph).toEqual(found);
+    }
+  });
+
   it('the app has no runtime import cycles and keeps its layers', () => {
     const result = checkImports();
     expect(result.files).toBeGreaterThan(300);

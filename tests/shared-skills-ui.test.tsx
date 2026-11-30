@@ -39,7 +39,7 @@ const info = ({ content: _content, ...summary }: SharedSkillDocument) => summary
 beforeEach(() => {
   invoke.mockReset();
   can.mockReset().mockReturnValue(true);
-  useStore.setState({ sessions: [session], activeId: session.id, view: 'chat', drafts: {}, toasts: [], missionArmed: {}, composerHistory: {} });
+  useStore.setState({ sessions: [session], activeId: session.id, view: 'chat', drafts: {}, toasts: [], composerHistory: {} });
 });
 afterEach(cleanup);
 
@@ -178,7 +178,6 @@ describe('Shared skills in the composer', () => {
     expect(input.value).toBe('New text');
     expect(useStore.getState().composerHistory[session.id]).toEqual([text]);
     expect(calls('sessions:send')).toEqual([]);
-    expect(calls('mission:start')).toEqual([]);
   });
 
   it('clears an unchanged draft only on acceptance and warns instead of replaying an uncertain send', async () => {
@@ -202,13 +201,13 @@ describe('Shared skills in the composer', () => {
     expect(calls('sessions:send')).toEqual([]);
   });
 
-  it.each(['running', 'archived', 'armed', 'goal', 'unsupported harness', 'attachments'] as const)('keeps the draft without dispatch when blocked by %s', async (reason) => {
+  it.each(['running', 'archived', 'goal', 'unsupported harness', 'attachments'] as const)('keeps the draft without dispatch when blocked by %s', async (reason) => {
     const meta: SessionMeta = {
       ...session, status: reason === 'running' ? 'running' : 'idle', archived: reason === 'archived',
       goal: reason === 'goal' ? { objective: 'Finish the plan', status: 'active', createdAt: 0, updatedAt: 0, iterations: 0, maxIterations: 1, autoContinue: true } : undefined,
       config: reason === 'unsupported harness' ? { ...session.config, harness: 'native' } : session.config
     };
-    useStore.setState({ sessions: [meta], missionArmed: reason === 'armed' ? { [meta.id]: true } : {} });
+    useStore.setState({ sessions: [meta] });
     const { input, container } = renderComposer(meta);
     if (reason === 'attachments') {
       const file = new File(['notes'], 'notes.txt', { type: 'text/plain' });
@@ -221,9 +220,8 @@ describe('Shared skills in the composer', () => {
     type(input, text);
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(input.value).toBe(text);
-    expect(toast()).toMatch(/idle|archived|Mission mode|attachments|active goal|does not support shared skills/);
+    expect(toast()).toMatch(/idle|archived|attachments|active goal|does not support shared skills/);
     expect(calls('sharedSkills:invoke')).toEqual([]);
     expect(calls('sessions:send')).toEqual([]);
-    expect(calls('mission:start')).toEqual([]);
   });
 });

@@ -13,6 +13,7 @@ use the linked commands and coverage rules instead of copying them here.
 | Contained code change | L0 L1 (+L2 if user-visible) | Use steps 1 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review); select suites from the [coverage map](../../docs/TESTING.md#which-suite-a-change-must-keep-passing). |
 | Shared contract, uncertain scope, toolchain | L0 L1 (+L2 if user-visible) | Use steps 2 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review). |
 | Anything user-visible in the app | + L2 | Use [E2E upkeep and the narrow manual exception](../../docs/TESTING.md#keeping-the-suites-alive). |
+| Session completion ownership (`src/main/session-manager.ts`, `src/main/store.ts`, `src/main/harness/**`, `tests/session-stop.test.ts`) | + L3 | Run the [session completion ownership check](formal/session-completion-ownership.md). |
 | Performance claims | Measurement | `../../resources/skills/vverify/benchmark.md`; opt-in benchmarks in TESTING.md (e.g. knowledge benchmark). |
 
 ## High-risk areas (blast-radius pass in review; required test shapes)
@@ -34,9 +35,8 @@ relay). If the runtime, credentials or platform are unavailable, the layer is IN
 
 ## L3 candidates (not yet required)
 
-No formal checks exist yet. Candidates for `vformal`, in priority order:
-1. Session lifecycle state machine (running / stopped / error / restart).
+Remaining candidates for `vformal`, in priority order:
+1. Wider session lifecycle coverage (startup failures, disposal races, and app restart).
 2. Permission gating — a denied operation never executes.
-3. Mission mode Builder lifecycle and approval routing.
 
 When one is built, add its `formal/<area>.md` and mark the area L3 here.

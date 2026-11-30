@@ -12,31 +12,6 @@ import type { RiskTier } from './agent';
 import { HARNESSES } from './harness-meta';
 import { modelName, parseTypedModel } from './model-names';
 import { rememberedModel, resolveNewSessionDefaults } from './session-defaults';
-import type { AssignmentDetail, AssignmentView } from './assignments';
-import { missionSupport, type IssuePrVariant } from './mission-mode';
-
-const ISSUE_PR_KINDS: readonly IssuePrVariant[] = ['feature', 'bug', 'ui', 'investigate'];
-const ISSUE_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d{1,9}$/;
-const LEAD_HARNESSES = (): string => HARNESSES.filter((h) => missionSupport(h.id).lead).map((h) => h.id).join(', ');
-
-/** An Assignment as Vox Bot reads it: who acts next and where it stands, not its whole record. */
-function assignmentSummary(a: AssignmentView) {
-  return {
-    id: a.id,
-    title: a.title,
-    queue: a.queue,
-    status: a.status,
-    stage: a.stage,
-    preset: a.preset.id === 'issue_pr' ? `issue_pr:${a.preset.variant ?? 'feature'}` : 'classic',
-    project_root: a.projectRoot,
-    branch: a.branch,
-    pr: a.pr?.url,
-    pr_outcome: a.pr?.outcome,
-    merge_sha: a.pr?.mergeSha,
-    updated_at: new Date(a.updatedAt).toISOString()
-  };
-}
-
 /** What a capability can consult while building its channel request. */
 export interface CapabilityContext {
   settings: AppSettings;
@@ -274,38 +249,6 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
 
   /* ---- write ---- */
   {
-    name: 'list_assignments',
-    channel: 'assignments:list',
-    description: 'List the Assignments in Mission Control, newest first: every mission and every Issue→PR assignment, with who acts next (queue: needs_you, running, done), its status and stage, and its PR. Use it to answer "what needs me?", "what is running?" or "what shipped?".',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-    tier: () => 'read',
-    summarize: () => 'List assignments',
-    request: () => undefined,
-    project: (result) => (Array.isArray(result) ? (result as AssignmentView[]) : []).slice(0, 50).map(assignmentSummary)
-  },
-  {
-    name: 'get_assignment',
-    channel: 'assignments:get',
-    description: 'Read one Assignment: its request and acceptance criteria, review, app-run checks, PR, and its recent timeline. Get the id from list_assignments.',
-    parameters: { type: 'object', properties: { id: { type: 'string', description: 'The Assignment id (a_…).' } }, required: ['id'], additionalProperties: false },
-    tier: () => 'read',
-    summarize: (a) => `Read assignment ${str(a.id, '?')}`,
-    request: (a) => ({ id: str(a.id) }),
-    project: (result) => {
-      const d = result as AssignmentDetail | null;
-      if (!d) return null;
-      const a = d.assignment;
-      return {
-        ...assignmentSummary(a),
-        request: a.brief?.slice(0, 4_000),
-        criteria: a.criteria,
-        review: a.review ? { status: a.review.status, sha: a.review.sha, rounds_of_changes: a.review.changesRounds, blocking: a.review.blocking, suggestions: a.review.suggestions } : undefined,
-        checks: a.checks ? { outcome: a.checks.outcome, sha: a.checks.sha, results: a.checks.results.map((r) => `${r.id}${r.required ? '' : ' (optional)'}: ${r.status}`) } : undefined,
-        timeline: d.events.slice(-15).map((e) => ({ at: new Date(e.at).toISOString(), type: e.type, from: e.from, to: e.to, verdict: e.verdict, outcome: e.outcome, sha: e.sha?.slice(0, 12) }))
-      };
-    }
-  },
-  {
     name: 'create_session',
     channel: 'sessions:create',
     description:
@@ -351,51 +294,6 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
       const s = result as SessionMeta | null;
       return s ? { id: s.id, title: s.title, cwd: s.cwd, status: s.status } : null;
     }
-  },
-  {
-    name: 'create_assignment',
-    channel: 'assignments:create',
-    description:
-      "Start an Issue→PR assignment: a Lead plans it, Builders build it, an independent Reviewer reviews it, the repository's required checks run on the approved commit, and a draft PR opens that the app marks ready once CI passes; the user merges it. Use it when the user wants work done end to end (\"fix issue 42 and open a PR\"). The project must be a folder the app knows (get_app_settings.folders) and must have a check policy (.github/vocs-code-policy.json), except for an investigation. The user approves before anything starts.",
-    parameters: {
-      type: 'object',
-      properties: {
-        project_root: { type: 'string', description: 'Absolute path of the project folder.' },
-        request: { type: 'string', description: "What the work should achieve, in the user's terms. The Lead and the Reviewer both work from it." },
-        kind: { type: 'string', enum: [...ISSUE_PR_KINDS], description: 'feature, bug (reproduced by a failing test first), ui (verified in the running app) or investigate (no code changes, ends with findings). Default feature.' },
-        criteria: { type: 'array', items: { type: 'string' }, description: 'Acceptance criteria, one per item; the Reviewer judges the change against them.' },
-        issue_url: { type: 'string', description: 'The GitHub issue it comes from, as https://github.com/owner/repo/issues/N.' },
-        harness: { type: 'string', description: `Harness the Lead runs on (${LEAD_HARNESSES()}); defaults to the app's default when it can lead.` }
-      },
-      required: ['project_root', 'request'],
-      additionalProperties: false
-    },
-    tier: () => 'write',
-    summarize: (a) => `Start an Issue→PR assignment (${ISSUE_PR_KINDS.includes(a.kind as IssuePrVariant) ? str(a.kind) : 'feature'}) in ${str(a.project_root, '?')}: "${str(a.request).slice(0, 100)}"`,
-    request: (a, ctx) => {
-      const projectRoot = str(a.project_root);
-      const known = [...(ctx.settings.folders ?? []), ...(ctx.settings.recentProjects ?? [])];
-      if (!known.includes(projectRoot)) throw new Error(`${projectRoot || 'That'} is not a project folder the app knows. Use one from get_app_settings.folders.`);
-      const brief = str(a.request).trim();
-      if (!brief) throw new Error('request is required: say what the work should achieve.');
-      const kind = a.kind === undefined ? 'feature' : str(a.kind);
-      if (!ISSUE_PR_KINDS.includes(kind as IssuePrVariant)) throw new Error(`kind must be one of ${ISSUE_PR_KINDS.join(', ')}.`);
-      const issueUrl = str(a.issue_url).trim();
-      if (issueUrl && !ISSUE_URL.test(issueUrl)) throw new Error('issue_url must look like https://github.com/owner/repo/issues/42.');
-      const criteria = Array.isArray(a.criteria) ? a.criteria.map((c) => str(c).trim()).filter(Boolean).slice(0, 20) : [];
-      const harness: HarnessId = a.harness === undefined ? (missionSupport(ctx.settings.defaultHarness).lead ? ctx.settings.defaultHarness : 'claude') : sessionHarness(a, ctx.settings);
-      if (!missionSupport(harness).lead) throw new Error(`${harness} cannot lead a mission; use one of ${LEAD_HARNESSES()}.`);
-      return {
-        // Each approved call is its own assignment: the approval gate is what stops an accidental repeat.
-        idempotencyKey: `vox-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
-        config: { harness, projectRoot, permissionMode: 'plan' },
-        brief,
-        variant: kind,
-        ...(criteria.length ? { criteria } : {}),
-        ...(issueUrl ? { issueUrl } : {})
-      };
-    },
-    project: (result) => result
   },
   {
     name: 'rename_session',

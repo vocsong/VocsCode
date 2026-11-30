@@ -313,6 +313,17 @@ describe('native model-visible mutation reliability', () => {
     expect((await fs.stat(cwd)).isDirectory()).toBe(true);
   });
 
+  it('blocks a scripted model write and shell call in Plan even if the model invents their names', async () => {
+    const h = harness('plan');
+    const results = await h.run([
+      call('write_file', { path: 'written.txt', content: 'should not run' }),
+      call('bash', { command: `node -e "require('fs').writeFileSync('shell.txt','should not run')"` })
+    ]);
+    expect(results.map((r) => r.isError)).toEqual([true, true]);
+    expect(h.approval).not.toHaveBeenCalled();
+    expect(await fs.readdir(cwd)).toEqual([]);
+  });
+
   it('denied writes and dangerous commands never execute even when content has been read', async () => {
     const h = harness('ask');
     await fs.writeFile(path.join(cwd, 'file.txt'), 'untouched');

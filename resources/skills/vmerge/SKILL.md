@@ -74,7 +74,9 @@ real state.
   stop if it refuses, archive reports, hand a build to the user).
 - Tick the slice in the spec checklist (this PR or the next; the last slice gets its own small
   follow-up).
-- Clean up safely: unlink any junction or symlinked folder inside a worktree before removing it
-  (removal can follow links and delete the target); before deleting a branch, check no open PR
-  targets it (`gh pr list --base <branch>`); never delete branches you didn't create.
+- For a registered builder slice, run
+  `node <skills>/vcore/scripts/builders.mjs cleanup --state <state> --run <run> --slice <slice>`.
+  The script unlinks junctions and symlinks before removing eligible worktrees, checks for open
+  PRs targeting the run's merged branches, and lists anything it keeps. Leave unregistered
+  worktrees and branches you didn't create alone.
 - Write the end line of the run record (`../vcore/SKILL.md`).

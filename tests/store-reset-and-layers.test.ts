@@ -113,7 +113,6 @@ describe('renderer CSS cascade layers', () => {
       'src/renderer/src/styles.css',
       'src/renderer/src/ui-zen.css',
       'src/renderer/src/components/settings.css',
-      'src/renderer/src/components/mission-control.css',
       'src/renderer/src/components/shared-skills.css'
     ]));
   });

@@ -180,8 +180,6 @@ export class SessionGoalController {
     const meta = this.host.getSession(id);
     if (!meta) throw new Error('Session not found');
     if (meta.config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
-    // Mission mode drives its own continuation: a goal loop beside the Lead would bypass it.
-    if (meta.mission && action !== 'clear') throw new Error('Mission sessions cannot run a goal; the Lead drives the work.');
     const s = this.host.settings();
     const active = this.host.getActive(id);
     if (action !== 'update' && active) {

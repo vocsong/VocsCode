@@ -79,6 +79,64 @@ describe('bundled v* playbook skills', () => {
     },
   );
 
+  it('routes the small and large vfeature paths through builder dispatch', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    for (const size of ['Small', 'Large']) {
+      const section = text.split(new RegExp(`^## .*${size} path`, 'm'))[1]?.split(/^## /m)[0];
+      expect(section).toContain('[Dispatch a builder](#dispatch-builders)');
+    }
+  });
+
+  it('spells out vfeature builder precedence, the preflight hold and dispatch notice', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(text).toContain('`Builder: <harness> · <model> · <thinking>`');
+    expect(text).toContain('the later overlay layer wins');
+    expect(text).toContain('hold before creating any worktree or starting any builder');
+    expect(text).toContain('On Pi, call `builder_watch` with the state folder and run id after dispatch');
+    expect(text).toContain('copy `vfeature/pi/builder-wake.ts` into `~/.pi/agent/extensions/` once');
+    expect(text).toContain('On Claude, rely on native background notifications or scheduled wakeups');
+    expect(text).toContain("This harness can't wake me. Builders keep running; ask me for status and I'll check.");
+  });
+
+  it('marks an unavailable builder as a gate in vfeature dispatch', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const dispatch = text.split(/^## Dispatch builders\r?$/m)[1]?.split(/^## /m)[0];
+    expect(dispatch).toContain('**Gate: builder unavailable.**');
+  });
+
+  it('routes vfeature follow-ups to a builder in the existing worktree', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const dispatch = text.split(/^## Dispatch builders\r?$/m)[1]?.split(/^## /m)[0];
+    const rule = dispatch?.match(/^\d+\. \*\*Re-dispatch\.\*\*[^\r\n]*(?:\r?\n {3}[^\r\n]*)*/m)?.[0].replace(/\s+/g, ' ') ?? '';
+    expect(rule).toContain('NOT VERIFIED');
+    expect(rule).toContain('a blocking review finding or a builder question');
+    expect(rule).toContain('a fresh run with the same configured builder on the same branch and worktree');
+    expect(rule).toContain('the original brief path');
+    expect(rule).toContain('the exact findings and failing commands');
+    expect(rule).toContain('Resume a harness subagent instead if it supports resuming');
+    expect(rule).toContain('The lead still does not edit the feature code');
+  });
+
+  it('tells the lead how to answer status requests and stop a prior attempt', () => {
+    const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(text).toContain("When the owner asks for status, run `status` and show every builder's state, elapsed time against estimate, branch and log");
+    expect(text.split('**Re-dispatch.**')[1]?.split('**Cleanup.**')[0]).toContain('builders.mjs stop --id <id>');
+  });
+
+  it('wires the bundled builder lifecycle into dispatch, monitoring, and cleanup', () => {
+    const feature = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
+    const merge = readFileSync(path.join(skillsDir, 'vmerge', 'SKILL.md'), 'utf8').split('## 6. After merge')[1];
+    expect(existsSync(path.join(skillsDir, 'vcore', 'scripts', 'builders.mjs'))).toBe(true);
+    for (const action of ['start', 'status', 'watch', 'cleanup', 'sweep']) {
+      expect(feature).toContain(`node <skills>/vcore/scripts/builders.mjs ${action}`);
+    }
+    expect(feature).toContain('At the start of every turn');
+    expect(feature).toContain('watch --state <state> --run <run>` in the background');
+    expect(feature).toContain('whatever the outcome');
+    expect(feature).toContain('VOCS_BUILDER_STATUS');
+    expect(merge).toContain('builders.mjs cleanup --state <state> --run <run> --slice <slice>');
+  });
+
   it('points all phases at the same glossary as the repo standards', () => {
     const core = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8');
     const vocabulary = core.match(/^## Shared vocabulary\r?\n([\s\S]*?)(?=^## )/m)?.[1];
