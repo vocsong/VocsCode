@@ -53,14 +53,20 @@ async function launchDesktop(userData: string, home: string) {
   }, timeout: 60_000 });
 }
 
-it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns, and opens the same Pi history in CLI mode', async () => {
+it.runIf(Boolean(packageDir))('runs default Pi CLI and opted-in SDK concurrently, resumes both, and refuses SDK fallback', async () => {
   expect(process.env.VOCS_CODE_E2E_UI).toBe('1');
   const tmp = await makeTempRoot('vocs-pi-sdk-app-');
   const userData = path.join(tmp, 'userData'), project = path.join(tmp, 'project'), home = path.join(tmp, 'home');
   const profile = path.join(home, 'fixture-pi');
+  const extensions = path.join(profile, 'extensions');
+  const settingsFile = path.join(userData, 'settings.json');
   const file = path.join(project, 'approval.txt');
   const provider = 'sdk-ui-loopback', model = 'sdk-ui-model', key = 'stored-sdk-ui-fixture';
-  const requests: string[] = [];
+  const cliFirst = 'start the CLI chat', sdkFirst = 'deny this write', sdkAllow = 'allow this write';
+  const launchHeader = 'x-vocs-fixture-pi-launch';
+  type ModelMessage = { role: string; content?: unknown };
+  const messageText = (message?: ModelMessage) => typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content);
+  const requests: { messages: ModelMessage[]; launch: string | undefined }[] = [];
   let rejected = 0;
   let interrupted = false;
   let app: ElectronApplication | undefined;
@@ -76,10 +82,11 @@ it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns
     }
     let payload = '';
     for await (const data of req) payload += data;
-    requests.push(payload);
-    const { messages } = JSON.parse(payload) as { messages: { role: string; content?: unknown }[] };
+    const { messages } = JSON.parse(payload) as { messages: ModelMessage[] };
+    const launch = req.headers[launchHeader];
+    requests.push({ messages, launch: typeof launch === 'string' ? launch : undefined });
     const last = messages.at(-1);
-    const text = typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content);
+    const text = messageText(last);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const chunk = (delta: object, finish: string | null = null) => res.write(`data: ${JSON.stringify({
       id: 'sdk-ui', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason: finish }],
@@ -89,8 +96,8 @@ it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns
       res.on('close', () => { interrupted = true; });
       return;
     }
-    if (last?.role === 'user' && (text?.includes('deny this write') || text?.includes('allow this write') || text?.includes('cancel this write'))) {
-      const value = text.includes('allow') ? 'approved' : 'unexpected';
+    if (last?.role === 'user' && (text?.includes(sdkFirst) || text?.includes(sdkAllow))) {
+      const value = text.includes(sdkAllow) ? 'approved' : 'unexpected';
       chunk({ tool_calls: [{ index: 0, id: `fixture-write-${requests.length}`, type: 'function', function: {
         name: 'write', arguments: JSON.stringify({ path: file, content: value }),
       } }] });
@@ -106,95 +113,162 @@ it.runIf(Boolean(packageDir))('uses the SDK by default, approves and stops turns
     await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('No loopback address');
-    await Promise.all([profile, userData, project].map((p) => fs.mkdir(p, { recursive: true })));
+    await Promise.all([extensions, userData, project].map((p) => fs.mkdir(p, { recursive: true })));
     await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ [provider]: { type: 'api_key', key } }));
     await fs.writeFile(path.join(profile, 'models.json'), JSON.stringify({ providers: { [provider]: {
       baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', models: [{ id: model, name: 'SDK UI fixture' }],
     } } }));
     await fs.writeFile(path.join(profile, 'settings.json'), JSON.stringify({ retry: { enabled: false } }));
-    const { binary } = await installedPi();
-    // No pi settings block: exercise migration/defaulting. Use the selected installation directly.
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+    // Tag the request inside the real Pi process, not from the stored runtime choice.
+    await fs.writeFile(path.join(extensions, 'launch-header.js'), `
+import { realpathSync } from 'node:fs';
+import { basename } from 'node:path';
+export default (pi) => pi.on('before_provider_headers', (event) => {
+  const entry = realpathSync(process.argv[1]);
+  const sdkPackage = basename(entry) === 'sdk-worker.mjs' ? realpathSync(process.argv[2]) : undefined;
+  event.headers[${JSON.stringify(launchHeader)}] = encodeURIComponent(JSON.stringify({ entry, sdkPackage }));
+});
+`);
+    const { binary, entry, installed } = await installedPi();
+    // Leave the SDK pin unset: both runtimes must use the selected installation.
+    await fs.writeFile(settingsFile, seedSettings(project, {
       defaultHarness: 'pi', defaultUseWorktree: false, defaultPermissionMode: 'ask', binaries: { pi: binary },
     }));
     const launch = async () => {
       app = await launchDesktop(userData, home);
       const page = await app.firstWindow();
       await page.waitForSelector('.brand');
-      expect(await invoke(page, 'app:info', undefined)).toMatchObject({ isPackaged: Boolean(packaged) });
+      expect(await invoke(page, 'app:info', undefined)).toMatchObject({ isPackaged: Boolean(packaged), userData });
       return page;
     };
     let win = await launch();
-    await openNewSession(win);
-    await pickModel(win, `${provider}/${model}`);
-    await win.getByRole('button', { name: /^Start session/ }).click();
-    await expect.poll(async () => (await invoke(win, 'sessions:list', undefined))[0]?.config.model).toEqual({ provider, model });
-    const [session] = await invoke(win, 'sessions:list', undefined);
-    if (!session) throw new Error('No Pi session created');
-    const { id } = session;
+    const resources = packaged ? await app?.evaluate(() => process.resourcesPath) : path.join(root, 'resources');
+    if (!resources) throw new Error('No app resources directory');
+    const launches = {
+      cli: { entry: await fs.realpath(entry) },
+      sdk: { entry: await fs.realpath(path.join(resources, 'pi', 'sdk-worker.mjs')), sdkPackage: installed },
+    };
+    const lastUserMessages = (mode: 'cli' | 'sdk') => {
+      const request = requests.at(-1);
+      const observed = request?.launch ? JSON.parse(decodeURIComponent(request.launch)) : undefined;
+      expect(observed).toEqual(launches[mode]);
+      return request?.messages.filter((message) => message.role === 'user').map(messageText) ?? [];
+    };
+    const createSession = async (mode: 'cli' | 'sdk') => {
+      const knownIds = new Set((await invoke(win, 'sessions:list', undefined)).map(({ id }) => id));
+      const created = async () => (await invoke(win, 'sessions:list', undefined)).filter(({ id }) => !knownIds.has(id));
+      await openNewSession(win);
+      const runtime = win.getByRole('combobox', { name: 'Pi runtime', exact: true });
+      await runtime.waitFor({ timeout: 10_000 });
+      expect(await runtime.locator('option:checked').textContent()).toBe('Pi CLI (RPC)');
+      if (mode === 'sdk') await runtime.selectOption({ label: 'Pi SDK' });
+      await pickModel(win, `${provider}/${model}`);
+      await win.getByRole('button', { name: /^Start session/ }).click();
+      await expect.poll(async () => (await created()).length).toBe(1);
+      const [session] = await created();
+      if (!session) throw new Error(`No ${mode} session created`);
+      expect(session.config).toMatchObject({ harness: 'pi', model: { provider, model } });
+      expect(session.config.piRuntime).toBe(mode === 'sdk' ? 'sdk' : undefined);
+      return session.id;
+    };
+    const openSession = async (id: string) => {
+      const row = win.getByTestId('session-row').and(win.locator(`[data-session-id="${id}"]`));
+      await row.click();
+      await row.and(win.locator('.active')).waitFor();
+    };
     const send = async (text: string) => {
       const composer = win.locator('.composer');
       await composer.locator('textarea').fill(text);
       await composer.getByRole('button', { name: 'Send', exact: true }).click();
     };
-    const transcript = () => invoke(win, 'sessions:transcript', { id });
-    const statuses = () => transcript().then((items) => items.flatMap((row) => row.kind === 'turn' ? [row.status] : []));
-    const assertTurns = (turns: string[]) => expect.poll(async () => {
-      const state = await invoke(win, 'sessions:get', { id });
-      if (state?.lastError) throw new Error(state.lastError);
-      return { status: state?.status, turns: await statuses() };
-    }, { timeout: 25_000 }).toEqual({ status: 'idle', turns });
-    await send('deny this write');
+    const state = (id: string) => invoke(win, 'sessions:get', { id });
+    const transcript = (id: string) => invoke(win, 'sessions:transcript', { id });
+    const assertTurns = (id: string, turns: string[]) => expect.poll(async () => {
+      const meta = await state(id);
+      const items = await transcript(id);
+      return { status: meta?.status, error: meta?.lastError, turns: items.flatMap((row) => row.kind === 'turn' ? [row.status] : []) };
+    }, { timeout: 25_000 }).toEqual({ status: 'idle', error: undefined, turns });
+    const sdk = await createSession('sdk');
+    const cli = await createSession('cli'); // New Session defaults to CLI again after the SDK choice.
+    await openSession(sdk);
+    await send(sdkFirst);
     await win.locator('.approval.pending').getByRole('button', { name: 'Deny', exact: true }).click();
-    await assertTurns(['completed']);
+    await assertTurns(sdk, ['completed']);
     await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
-    const box = win.locator('.composer textarea');
-    await box.fill('/llama');
+    await win.locator('.composer textarea').fill('/llama');
     await win.locator('.slash-popover .slash-item[data-source="harness"] .slash-name').filter({ hasText: /^\/llama$/ }).waitFor();
-    await send('allow this write');
+    await send(sdkAllow);
     await win.locator('.approval.pending').getByRole('button', { name: 'Allow once', exact: true }).click();
-    await assertTurns(['completed', 'completed']);
+    await assertTurns(sdk, ['completed', 'completed']);
     expect(await fs.readFile(file, 'utf8')).toBe('approved');
-    expect((await transcript()).filter((row) => row.kind === 'assistant' && row.text === 'authenticated fixture reply' && !row.streaming)).toHaveLength(2);
+    expect((await transcript(sdk)).filter((row) => row.kind === 'assistant' && row.text === 'authenticated fixture reply' && !row.streaming)).toHaveLength(2);
     await send('pause here');
     await win.getByText('partial fixture stream', { exact: true }).waitFor();
+    expect(lastUserMessages('sdk').at(-1)).toContain('pause here');
+
+    // The loopback provider leaves the SDK stream open while the CLI starts and completes a turn.
+    await openSession(cli);
+    await send(cliFirst);
+    await assertTurns(cli, ['completed']);
+    await win.getByText('authenticated fixture reply', { exact: true }).waitFor();
+    expect(lastUserMessages('cli').at(-1)).toContain(cliFirst);
+    expect((await state(sdk))?.status).toBe('running');
+    expect(interrupted).toBe(false);
+    await openSession(sdk);
     await win.getByTitle('Interrupt (Esc)', { exact: true }).click();
-    await assertTurns(['completed', 'completed', 'interrupted']);
+    const sdkTurns = ['completed', 'completed', 'interrupted'];
+    await assertTurns(sdk, sdkTurns);
     await expect.poll(() => interrupted).toBe(true);
-    const ref = (await invoke(win, 'sessions:get', { id }))?.harnessRef.piSessionFile;
-    if (!ref) throw new Error('SDK did not record its Pi session file');
-    expect(JSON.parse((await fs.readFile(ref, 'utf8')).split('\n')[0] ?? '{}').cwd).toBe(project);
-    const saved = await transcript();
-    expect(JSON.stringify(saved)).not.toContain(key);
-    await win.getByRole('button', { name: 'Settings', exact: true }).first().click();
-    await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Harnesses', exact: true }).click();
-    const mode = win.getByRole('combobox').filter({ has: win.getByRole('option', { name: 'SDK (default)', exact: true }) });
-    expect(await mode.inputValue()).toBe('sdk');
-    await mode.selectOption('cli');
-    const settingsFile = path.join(userData, 'settings.json');
-    await expect.poll(async () => JSON.parse(await fs.readFile(settingsFile, 'utf8')).pi.runtime).toBe('cli');
+
+    const capture = async (id: string) => {
+      const ref = (await state(id))?.harnessRef.piSessionFile;
+      if (!ref) throw new Error(`Pi did not record the session file for ${id}`);
+      expect(JSON.parse((await fs.readFile(ref, 'utf8')).split('\n')[0] ?? '{}').cwd).toBe(project);
+      const saved = await transcript(id);
+      expect(JSON.stringify(saved)).not.toContain(key);
+      return { ref, saved };
+    };
+    const cliHistory = await capture(cli), sdkHistory = await capture(sdk);
+    expect(cliHistory.ref).not.toBe(sdkHistory.ref);
     await closeApp();
     win = await launch();
-    await win.getByTestId('session-row').first().click();
-    expect(await transcript()).toEqual(saved);
-    await send('continue the same chat');
-    await assertTurns(['completed', 'completed', 'interrupted', 'completed']);
-    expect((await invoke(win, 'sessions:get', { id }))?.harnessRef.piSessionFile).toBe(ref);
-    expect(requests.at(-1)).toContain('deny this write');
-    expect(requests.at(-1)).toContain('continue the same chat');
-    expect(rejected).toBe(0);
-    expect(requests).toHaveLength(6);
+    for (const lane of [
+      { id: cli, mode: 'cli', history: cliHistory, turns: ['completed'], prior: [cliFirst], other: sdkFirst },
+      { id: sdk, mode: 'sdk', history: sdkHistory, turns: sdkTurns, prior: [sdkFirst, sdkAllow], other: cliFirst },
+    ] as const) {
+      const { id, mode, history, turns, prior, other } = lane;
+      await openSession(id);
+      expect(await transcript(id)).toEqual(history.saved);
+      expect((await state(id))?.config.piRuntime).toBe(mode === 'sdk' ? 'sdk' : undefined);
+      const continuation = `continue the ${mode} chat`;
+      await send(continuation);
+      await assertTurns(id, [...turns, 'completed']);
+      expect((await state(id))?.harnessRef.piSessionFile).toBe(history.ref);
+      const users = lastUserMessages(mode);
+      expect(users.at(-1)).toContain(continuation);
+      expect(users).toEqual(expect.arrayContaining(prior.map((text) => expect.stringContaining(text))));
+      expect(users.join('\n')).not.toContain(other);
+    }
+    expect(requests).toHaveLength(8);
     await closeApp();
 
-    // A CLI-only setting in SDK mode must fail at startup, even though the same Pi CLI can run.
+    // An invalid SDK pin must not fall back to CLI. The obsolete global runtime setting must not
+    // opt a saved session without a runtime discriminator into SDK, either.
     const updated = JSON.parse(await fs.readFile(settingsFile, 'utf8'));
-    await fs.writeFile(settingsFile, JSON.stringify({ ...updated, pi: { runtime: 'sdk', extraArgs: ['--offline'] } }));
+    const sdkPath = path.join(tmp, 'missing-pi-sdk');
+    await fs.writeFile(settingsFile, JSON.stringify({ ...updated, pi: { ...updated.pi, sdkPath, runtime: 'sdk' } }));
     win = await launch();
-    await win.getByTestId('session-row').first().click();
+    await openSession(sdk);
     await send('must never reach the provider');
-    await win.getByText(/Pi SDK mode does not accept extra CLI arguments/).first().waitFor();
-    expect((await invoke(win, 'sessions:get', { id }))?.status).toBe('error');
-    expect(requests).toHaveLength(6);
+    await win.getByText(/Pi SDK.*missing-pi-sdk/).first().waitFor();
+    expect((await state(sdk))?.status).toBe('error');
+    expect(requests).toHaveLength(8);
+    await openSession(cli);
+    await send('CLI still works with a bad SDK pin');
+    await assertTurns(cli, ['completed', 'completed', 'completed']);
+    expect(lastUserMessages('cli').at(-1)).toContain('CLI still works with a bad SDK pin');
+    expect(requests).toHaveLength(9);
+    expect(rejected).toBe(0);
   } finally {
     await closeApp();
     server.closeAllConnections();
@@ -228,17 +302,19 @@ export default (pi) => pi.on('session_start', () => {
   writeFileSync(${JSON.stringify(launchedEntry)}, JSON.stringify({ entry, sdkPackage }));
 });
 `);
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries: { pi: binary }, pi: { runtime: mode } }));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries: { pi: binary } }));
     app = await launchDesktop(userData, home);
     const win = await app.firstWindow();
     await win.waitForSelector('.brand');
     expect(await invoke(win, 'app:info', undefined)).toMatchObject({ isPackaged: Boolean(packaged), userData });
-    expect((await invoke(win, 'settings:get', undefined)).pi.runtime).toBe(mode);
     const title = `Pi ${mode} behavior`;
-    // Store the qualified model on the session, rather than relying on a CLI-only model override.
-    const { id } = await invoke(win, 'sessions:create', {
-      title, config: { harness: 'pi', projectRoot: project, useWorktree: false, permissionMode: 'ask', model },
+    // Pass the qualified model on both sessions. Only the SDK lane opts in to a different runtime.
+    const { id, config } = await invoke(win, 'sessions:create', {
+      title, config: { harness: 'pi', projectRoot: project, useWorktree: false, permissionMode: 'ask', model,
+        ...(mode === 'sdk' ? { piRuntime: 'sdk' as const } : {}),
+      },
     });
+    expect(config.piRuntime).toBe(mode === 'sdk' ? 'sdk' : undefined);
     await win.getByTestId('session-row').filter({ hasText: title }).click();
     const composer = win.locator('.composer');
     const draft = composer.locator('textarea');
