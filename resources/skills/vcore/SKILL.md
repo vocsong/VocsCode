@@ -128,7 +128,7 @@ use the observed check result, `pending` if not run, or `gated` for an explicit 
 what is pending and its owner in `note`). Other playbooks and start lines omit `acceptance`.
 
 ```json
-{"run":"<id>","ts":"<ISO>","playbook":"vfeature","trigger":"command|auto","size":"trivial|small|large","harness":"<name>","model":"<id>","gates":["<question> → <answer>"],"slices":1,"reviewRounds":1,"verdicts":["VERIFIED|INCONCLUSIVE|NOT VERIFIED"],"escalations":[],"overridesUsed":[],"outcome":"merged|held|done|escalated|abandoned","acceptance":"passed|failed|pending|gated","pr":"<url or null>","note":"<one line, e.g. a gap>"}
+{"run":"<id>","ts":"<ISO>","playbook":"<name>","trigger":"command|auto","size":"trivial|small|large","harness":"<name>","model":"<id>","gates":["<question> → <answer>"],"slices":1,"reviewRounds":1,"verdicts":["VERIFIED|INCONCLUSIVE|NOT VERIFIED"],"escalations":[],"overridesUsed":[],"outcome":"started|merged|held|done|escalated|abandoned","pr":"<url or null>","note":"<one line, e.g. a gap>"}
 ```
 
 ## Report

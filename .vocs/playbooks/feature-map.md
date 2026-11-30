@@ -7,7 +7,14 @@ use the linked commands and coverage rules instead of copying them here.
 ## Plan and record checks
 
 - Run `node scripts/check-plan.mjs --base <sha> --candidate <sha>` before choosing layers.
-  For trusted planning, run the [base copy](../../scripts/check-plan.mjs) with `--repo <path>`.
+  For trusted planning, run the [base copy](../../scripts/check-plan.mjs) from the repo root,
+  replacing `<base>` with the pinned base SHA and `<tmp>` with an existing temporary directory:
+
+  ```bash
+  git show <base>:scripts/check-plan.mjs > <tmp>/check-plan.mjs &&
+    node <tmp>/check-plan.mjs --repo . --base <sha> --candidate <sha>
+  ```
+
   Resolve `missingPrerequisites`; `proposed` additions don't replace required checks. When
   `plannerChanged` is true, don't rely on the advisory offline-suite selection.
 - Record results using [portable verification records](../../docs/VERIFICATION-RECORDS.md).

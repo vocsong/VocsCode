@@ -7,12 +7,16 @@
 - **PR body:** Follow [Report tight](../../AGENTS.md#report-tight); put the verdict line and
   evidence in **Verification**. If required proof is missing, open or keep the PR as a draft
   (`gh pr create --draft`); mark it ready only after verifying the final patch.
-- **Readiness:** Run `node scripts/pr-readiness.mjs check` for the report-only pilot; see the
-  [header](../../scripts/pr-readiness.mjs) for inputs. It does not change branch protection or
-  substitute for human approvals, review, or required GitHub checks.
-- **Method:** After meeting the integration PR rules below, use `node scripts/pr-readiness.mjs merge`
-  with `--expect-head <sha>` for the verified and reviewed head. It wraps head-matched squash and
-  reads back PR state. From a worktree, delete the remote branch separately after confirming the merge.
+- **Readiness (report-only pilot):** Before merging, run `node scripts/pr-readiness.mjs check` (see
+  the [header](../../scripts/pr-readiness.mjs) for inputs) and put its result line in the PR's
+  **Verification**. `NOT READY` is a finding to resolve or explain, not an automatic block.
+  Readiness does not change branch protection or substitute for human approvals, review, or required
+  GitHub checks.
+- **Method:** Follow RELEASING.md's head-matched squash after meeting the integration PR rules below:
+  `gh pr merge <n> --squash --match-head-commit <sha> --subject "<conventional title>"`, using the
+  verified and reviewed head. The `node scripts/pr-readiness.mjs merge` helper with
+  `--expect-head <sha>` may be used instead but is not required. From a worktree, delete the remote
+  branch separately after confirming the merge.
 
 ## Policy: auto
 

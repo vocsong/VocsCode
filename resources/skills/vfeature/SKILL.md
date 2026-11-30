@@ -132,5 +132,7 @@ wait at twice the largest pending estimate at launch; a timeout does not mean al
 - The spec checklist matches reality.
 - The integrated acceptance check has a recorded **passing** result or an explicit rollout gate
   naming what is pending and who owns it. Use the Spec's check or the one named in the Feature map.
+  On the small path with no spec-wide check, run the check if the Feature map names one for the area.
+  Otherwise record `"acceptance":"pending"` or `"gated"` with the reason.
 - The run record keeps slice merge state separate from feature acceptance. Write
   `"acceptance":"passed|failed|pending|gated"` on the end line (see `../vcore/SKILL.md`).

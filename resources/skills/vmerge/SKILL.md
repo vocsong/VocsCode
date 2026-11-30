@@ -20,8 +20,9 @@ Apply the overlay rules in `../vcore/SKILL.md` (including `notes/vmerge.md`).
   against `standards.md`.
 - Rebased on the current base, with proof refreshed as required by `vverify`.
 - Before merging, the observed remote head must equal both the verified head and the reviewed head.
-  If the overlay names a readiness command, run it and merge only through its head-matched merge.
-  Otherwise re-read the remote head right before issuing the head-matched squash (`--match-head-commit`).
+  If the overlay names a readiness command, run it and record its result. Merge through its
+  head-matched merge only when the overlay makes it the merge path; otherwise re-read the remote head
+  right before issuing the head-matched squash (`--match-head-commit`).
 - Human approvals, review and GitHub checks are separate requirements; none turns missing proof into a pass.
 
 ## 2. Policy

@@ -100,8 +100,8 @@ The docs name what the scenario doesn't cover.
 - `vfeature`'s "Done means" requires a recorded integrated-acceptance result (or an explicit
   rollout gate), separate from slice merges.
 - `vverify` uses the check plan and records results in the portable record format.
-- `vmerge` runs readiness and merges only through the head-matched helper against the verified
-  and reviewed head.
+- `vmerge` records the report-only readiness result and uses a head-matched squash against the
+  verified and reviewed head. The readiness merge helper is optional.
 - `vspec` gives each material acceptance criterion an ID, a fixture or starting state, an
   observable expected outcome and an owner.
 - `vbugfix` uses the replay script for its regression proof.
