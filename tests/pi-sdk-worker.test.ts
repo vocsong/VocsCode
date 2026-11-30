@@ -11,7 +11,6 @@ import { LineSplitter } from '../src/main/util/async';
 import { resolvePiSdkLaunch, type PiSdkRequest } from '../src/main/pi/sdk-runtime';
 
 const packageDir = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR;
-const installed = test.runIf(Boolean(packageDir));
 // Point at a packaged app's Resources directory to run the same real-child proof there.
 const resources = path.resolve(process.env.VOCS_CODE_PI_SDK_RESOURCES_DIR ?? 'resources');
 const worker = path.join(resources, 'pi', 'sdk-worker.mjs');
@@ -163,7 +162,7 @@ function rpc(f: Fixture, command: string, args: string[]) {
   return { events, badLines, wait, send, request, close, closed: closedPromise, stderr: () => stderr };
 }
 
-installed('uses the literal tilde profile override for the main-chat catalog without exposing credentials', async () => {
+test.runIf(Boolean(packageDir))('uses the literal tilde profile override for the main-chat catalog without exposing credentials', async () => {
   const f = await fixture();
   const profile = path.join(f.env.HOME, 'custom-pi');
   await mkdir(profile);
@@ -187,7 +186,7 @@ installed('uses the literal tilde profile override for the main-chat catalog wit
   }
 });
 
-installed('catalog shares the CLI-format profile and excludes even trusted project extensions', async () => {
+test.runIf(Boolean(packageDir))('catalog shares the CLI-format profile and excludes even trusted project extensions', async () => {
   const f = await fixture();
   const sentinel = path.join(f.root, 'project-loaded');
   await mkdir(path.join(f.cwd, '.pi', 'extensions'), { recursive: true });
@@ -213,7 +212,7 @@ installed('catalog shares the CLI-format profile and excludes even trusted proje
   expect(JSON.parse(anonymous.stdout)).toEqual({ models: [] });
 });
 
-installed('matches CLI RPC built-in commands and sets the same Pi process markers before extensions load', async () => {
+test.runIf(Boolean(packageDir))('matches CLI RPC built-in commands and sets the same Pi process markers before extensions load', async () => {
   const f = await fixture();
   await configureProfile(f, 'http://127.0.0.1:1/v1');
   const version = await capture([manifestCli(), '--version'], f);
@@ -241,7 +240,7 @@ installed('matches CLI RPC built-in commands and sets the same Pi process marker
   expect(sdk).toEqual(cli);
 });
 
-installed('lists and selects a configured built-in llama.cpp model from the same offline profile as CLI RPC', async () => {
+test.runIf(Boolean(packageDir))('lists and selects a configured built-in llama.cpp model from the same offline profile as CLI RPC', async () => {
   const f = await fixture();
   const url = 'http://127.0.0.1:1';
   const model = {
@@ -271,7 +270,7 @@ installed('lists and selects a configured built-in llama.cpp model from the same
   expect(await sdk.close()).toBe(0);
 });
 
-installed('keeps the guarded CLI New Session supplement alongside SDK global providers', async () => {
+test.runIf(Boolean(packageDir))('keeps the guarded CLI New Session supplement alongside SDK global providers', async () => {
   const f = await fixture();
   const provider = 'opencode-go';
   const nativeId = 'deepseek-v4-pro';
@@ -335,7 +334,7 @@ installed('keeps the guarded CLI New Session supplement alongside SDK global pro
   }
 });
 
-installed('both CLI and SDK RPC refuse live set_model for an unlisted ID without switching the current model', async () => {
+test.runIf(Boolean(packageDir))('both CLI and SDK RPC refuse live set_model for an unlisted ID without switching the current model', async () => {
   const f = await fixture();
   await configureProfile(f, 'http://127.0.0.1:1/v1');
   const unlisted = 'saved-custom-id';
@@ -354,7 +353,7 @@ installed('both CLI and SDK RPC refuse live set_model for an unlisted ID without
   }
 });
 
-installed('streams authenticated replies and resumes the same Pi JSONL in SDK and CLI', async () => {
+test.runIf(Boolean(packageDir))('streams authenticated replies and resumes the same Pi JSONL in SDK and CLI', async () => {
   const f = await fixture();
   const provider = await loopbackProvider(f);
   const cliArgs = [manifestCli(), '--mode', 'rpc', '--offline', '--session-dir', f.sessionDir, '--provider', PROVIDER, '--model', MODEL];
@@ -388,7 +387,7 @@ installed('streams authenticated replies and resumes the same Pi JSONL in SDK an
   expect(provider.counts()).toEqual({ authorized: 2, rejected: 0 });
 });
 
-installed('delivers long multiline prompt files as literal text without a prompt argv payload', async () => {
+test.runIf(Boolean(packageDir))('delivers long multiline prompt files as literal text without a prompt argv payload', async () => {
   const f = await fixture();
   const provider = await loopbackProvider(f);
   const firstFile = path.join(f.root, 'app instructions.txt');
@@ -425,7 +424,7 @@ installed('delivers long multiline prompt files as literal text without a prompt
   expect(prompt).not.toContain('THIS_FILE_MUST_NOT_BE_EXPANDED');
 });
 
-installed.each([
+test.runIf(Boolean(packageDir)).each([
   ['a missing file', (f: Fixture) => path.join(f.root, 'missing instructions.txt'), /prompt file is missing, unreadable, or not a regular file/],
   ['a directory', (f: Fixture) => f.root, /prompt file is missing, unreadable, or not a regular file/],
   ['a relative path', () => 'relative.txt', /Invalid Pi SDK launch request/],
@@ -453,7 +452,7 @@ installed.each([
   expect(provider.counts()).toEqual({ authorized: 0, rejected: 0 });
 });
 
-installed('uses headless project trust precedence and includes only trusted providers in each catalog', async () => {
+test.runIf(Boolean(packageDir))('uses headless project trust precedence and includes only trusted providers in each catalog', async () => {
   const f = await fixture();
   const url = 'http://127.0.0.1:1/v1'; // Availability checks local configuration, not the endpoint.
   const projectProvider = 'project-fixture';
@@ -516,7 +515,7 @@ installed('uses headless project trust precedence and includes only trusted prov
   expect(JSON.parse(await readFile(trustFile, 'utf8'))[trustCwd]).toBe(true);
 });
 
-installed('runs bundled approval and tool extensions through RPC; denial and cancellation never write', async () => {
+test.runIf(Boolean(packageDir))('runs bundled approval and tool extensions through RPC; denial and cancellation never write', async () => {
   const f = await fixture();
   const provider = await loopbackProvider(f);
   const session = rpc(f, process.execPath, workerArgs({
@@ -549,7 +548,7 @@ installed('runs bundled approval and tool extensions through RPC; denial and can
   expect(provider.counts().rejected).toBe(0);
 });
 
-installed('rejects a buffered first prompt when the packaged approvals extension is missing', async () => {
+test.runIf(Boolean(packageDir))('rejects a buffered first prompt when the packaged approvals extension is missing', async () => {
   const f = await fixture();
   const provider = await loopbackProvider(f);
   const incompleteWorker = path.join(f.root, 'sdk-worker.mjs');
@@ -566,7 +565,7 @@ installed('rejects a buffered first prompt when the packaged approvals extension
   expect(provider.counts()).toEqual({ authorized: 0, rejected: 0 });
 });
 
-installed('runs an exact unlisted model ID on its saved provider, without advertising it in the catalog', async () => {
+test.runIf(Boolean(packageDir))('runs an exact unlisted model ID on its saved provider, without advertising it in the catalog', async () => {
   const f = await fixture();
   const provider = await loopbackProvider(f);
   const unlisted = { provider: PROVIDER, model: 'saved-custom-id' };
@@ -580,7 +579,7 @@ installed('runs an exact unlisted model ID on its saved provider, without advert
   expect(provider.counts()).toEqual({ authorized: 1, rejected: 0 });
 });
 
-installed('does not fall back to a different provider when a qualified model cannot be resolved', async () => {
+test.runIf(Boolean(packageDir))('does not fall back to a different provider when a qualified model cannot be resolved', async () => {
   const f = await fixture();
   await loopbackProvider(f);
   const result = await capture(workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: { provider: 'not-configured', model: MODEL } }), f);
