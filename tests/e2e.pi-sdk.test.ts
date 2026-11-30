@@ -162,7 +162,11 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       const piSdk = win.getByRole('button', { name: 'Pi SDK', exact: true });
       await expect.poll(() => Promise.all([piCli.isVisible(), piSdk.isVisible()]), { timeout: 10_000 }).toEqual([true, true]);
       expect(await piCli.getAttribute('aria-pressed')).toBe('true');
-      if (mode === 'sdk') await piSdk.click();
+      if (mode === 'sdk') {
+        await fs.mkdir(path.join(root, 'tests', 'artifacts'), { recursive: true });
+        await win.locator('.harness-cards').screenshot({ path: path.join(root, 'tests', 'artifacts', 'pi-runtime-choices.png'), animations: 'disabled' });
+        await piSdk.click();
+      }
       await pickModel(win, `${provider}/${model}`);
       await win.getByRole('button', { name: /^Start session/ }).click();
       await expect.poll(async () => (await created()).length).toBe(1);
@@ -261,7 +265,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     win = await launch();
     await openSession(sdk);
     await send('must never reach the provider');
-    await win.getByText(/Pi SDK.*missing-pi-sdk/).first().waitFor();
+    await win.getByText(/Cannot locate the SDK behind the selected Pi executable or package/).first().waitFor();
     expect((await state(sdk))?.status).toBe('error');
     expect(requests).toHaveLength(8);
     await openSession(cli);
