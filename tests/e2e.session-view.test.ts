@@ -917,6 +917,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await publish({ ...pr, checks: 'passed' });
     await status.getByText('Checks passed', { exact: true }).waitFor();
     expect(await status.getByText('Blocked', { exact: true }).isVisible()).toBe(true);
+    expect(await prTranscript.innerText()).toBe(transcriptBefore);
 
     const settings = await win.evaluate(() => window.harness.invoke('settings:get', undefined));
     const zen: PushPayloads['push:settingsChanged'] = { ...settings, uiMode: 'zen' };
@@ -924,12 +925,15 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       BrowserWindow.getAllWindows()[0]!.webContents.send('push:settingsChanged', payload);
     }, zen);
     await expect.poll(() => win.locator('html').getAttribute('data-ui')).toBe('zen');
+    // Zen hides some transcript metadata; compare text before and after the push in the same mode.
+    const zenTranscriptBefore = await prTranscript.innerText();
     await publish({ ...pr, checks: 'passed', merge: 'ready' });
     await status.getByText('Ready to merge', { exact: true }).waitFor();
     expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-    expect(await prTranscript.innerText()).toBe(transcriptBefore);
+    expect(await prTranscript.innerText()).toBe(zenTranscriptBefore);
     await publish(undefined);
     await row.waitFor({ state: 'detached' });
+    expect(await prTranscript.innerText()).toBe(zenTranscriptBefore);
   }, 180_000);
 
   it('keeps a crowded busy composer on one row with every action reachable at wide and narrow widths', async () => {
