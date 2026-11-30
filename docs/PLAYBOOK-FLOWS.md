@@ -1,0 +1,33 @@
+# Playbook flows
+
+Open [playbook-flows.html](playbook-flows.html) from a local checkout in a browser. GitHub shows the
+HTML source, not the interactive page. Append `?tab=<id>` to the file URL to open a specific
+scenario: `feat-s`, `feat-l`, `bug`, `bug-x`, `redesign`, `refactor`, `trivial`, `arch`, `setup`,
+`formal`, `retro`, or `house`.
+
+## What the page shows
+
+1. **Skill map** — what each skill does and how it is invoked.
+2. **Every session starts the same way** — shared startup rules and playbook routing.
+3. **End-to-end flows** — interactive scenarios showing who acts at each step.
+4. **The shared finish** — verification, review, and merge.
+5. **Builder lifecycle** — dispatch, monitoring, handoff, and cleanup.
+6. **Where a run stops for you** — gates, holds, and who can clear them.
+7. **State files and the retro loop** — what gets recorded and how lessons feed back into the playbooks.
+
+## Versioning
+
+The page version equals `SKILL_PACK_VERSION` in
+[`src/main/skill-pack-bundle.ts`](../src/main/skill-pack-bundle.ts). The header reads the version
+from `vocs-skill-pack-version` and the last refresh date from `vocs-flow-updated`.
+
+When a change bumps the pack version (any edit under `resources/skills/v*`), update the page content
+if the flow changed, set both `vocs-skill-pack-version` and `vocs-flow-updated`, and add a History row
+at the top, even if it only says “no flow change”. Changes to the repo overlay (`.vocs/playbooks/`)
+that alter the flow should also refresh the page; the test does not enforce overlay refreshes.
+
+## History
+
+| Version | Updated | Flow changes |
+| --- | --- | --- |
+| 9 | 2026-11-30 | First committed version. Covers pack v9: pinned reviewer routes, REVIEW COMPLETE, incomplete review axis holds the PR. |

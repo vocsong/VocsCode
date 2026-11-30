@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SKILL_PACK_VERSION } from '../src/main/skill-pack-bundle';
 import { parseFrontmatter } from '../src/main/skills';
 
 const root = path.resolve(__dirname, '..');
@@ -39,6 +40,32 @@ function relativeTargets(text: string): string[] {
 describe('bundled v* playbook skills', () => {
   it('ships exactly the agreed inventory', () => {
     expect(vSkills).toEqual([...PLAYBOOKS, ...BLOCKS].sort());
+  });
+
+  it('pins the playbook flows page and its latest history entry to the skill pack', () => {
+    const page = 'docs/playbook-flows.html';
+    const history = 'docs/PLAYBOOK-FLOWS.md';
+    const fix = `Refresh ${page}, set its vocs-skill-pack-version and vocs-flow-updated metas, and add a History row in ${history}.`;
+    expect(existsSync(path.join(root, page)), `${page} is missing. ${fix}`).toBe(true);
+
+    const html = readFileSync(path.join(root, page), 'utf8');
+    const version = html.match(/<meta name="vocs-skill-pack-version" content="([^"]+)"\s*\/?\s*>/)?.[1];
+    const updated = html.match(/<meta name="vocs-flow-updated" content="([^"]+)"\s*\/?\s*>/)?.[1] ?? '';
+    expect(version, `Skill pack is v${SKILL_PACK_VERSION} but ${page} has version ${version ?? '(missing)'}. ${fix}`)
+      .toBe(String(SKILL_PACK_VERSION));
+    const dateFix = `Set a valid YYYY-MM-DD date in ${page}'s vocs-flow-updated meta and the first History row in ${history}.`;
+    expect(updated, dateFix).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const date = new Date(`${updated}T00:00:00Z`);
+    expect(Number.isFinite(date.getTime()), dateFix).toBe(true);
+    expect(date.toISOString().slice(0, 10), dateFix).toBe(updated);
+
+    expect(existsSync(path.join(root, history)), `${history} is missing. ${fix}`).toBe(true);
+    const markdown = readFileSync(path.join(root, history), 'utf8');
+    const section = markdown.split(/^## History\r?$/m)[1]?.split(/^## /m)[0];
+    const firstRow = section?.trim().split(/\r?\n/)[2];
+    const row = firstRow?.match(/^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|/);
+    expect(row?.slice(1), `Add or update the first History row in ${history} to match v${version} and ${updated} in ${page}.`)
+      .toEqual([String(SKILL_PACK_VERSION), updated]);
   });
 
   it.each(vSkills)('%s has frontmatter every harness can load', (name) => {

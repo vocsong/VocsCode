@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="vocs-skill-pack-version" content="9">
+<meta name="vocs-flow-updated" content="2026-11-30">
+<title>Vocs Code · v* playbooks — skills and end-to-end flows</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #151a22; --panel2: #1b222c; --line: #2a3340; --text: #dfe6ee; --dim: #8b97a6;
+    --entry: #5b9cff; --design: #b48cff; --proof: #3fcf8e; --ship: #f5a524; --overlay: #8a94a3; --core: #4fd1c5;
+    --gate: #ffd84d; --danger: #ff6b6b; --app: #f472b6;
+    --user: #ffd84d; --lead: #5b9cff; --builder: #b48cff; --indep: #3fcf8e; --ci: #f5a524; --state: #8a94a3;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  header { padding: 28px 40px 18px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #131923, var(--bg)); }
+  header h1 { margin: 0 0 6px; font-size: 24px; font-weight: 650; letter-spacing: .2px; }
+  header p { margin: 0; color: var(--dim); max-width: 1100px; }
+  nav { position: sticky; top: 0; z-index: 20; display: flex; gap: 4px; padding: 8px 40px; background: rgba(14,17,22,.94); backdrop-filter: blur(6px); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  nav a { color: var(--dim); text-decoration: none; padding: 5px 11px; border-radius: 6px; font-size: 13px; }
+  nav a:hover { background: var(--panel2); color: var(--text); }
+  section { padding: 30px 40px 10px; }
+  h2 { font-size: 19px; margin: 0 0 4px; font-weight: 650; }
+  h2 + .sub { color: var(--dim); margin: 0 0 18px; max-width: 1100px; }
+  h3 { font-size: 15px; margin: 18px 0 8px; }
+  code, .mono { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; }
+  code { background: #0a0d12; border: 1px solid var(--line); padding: 0 5px; border-radius: 4px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--dim); font-size: 12.5px; margin-bottom: 14px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; background: var(--c); vertical-align: -1px; }
+
+  /* ---------- skill map ---------- */
+  #map-wrap { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; overflow-x: auto; }
+  #map { position: relative; display: grid; grid-template-columns: 150px 220px 200px 200px 220px; gap: 18px 48px; min-width: 1150px; }
+  #map svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+  .col-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--dim); margin-bottom: 4px; }
+  .col { display: flex; flex-direction: column; gap: 10px; justify-content: center; }
+  .node { position: relative; z-index: 1; background: var(--panel2); border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 8px; padding: 7px 10px; cursor: pointer; transition: transform .12s, border-color .12s, opacity .12s; }
+  .node:hover, .node.sel { transform: translateX(2px); border-color: var(--c); }
+  .node b { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; }
+  .node small { display: block; color: var(--dim); font-size: 11.5px; line-height: 1.35; }
+  .node .tag { position: absolute; top: 6px; right: 8px; font-size: 10px; color: var(--dim); }
+  .node.dim { opacity: .28; }
+  .core-band { grid-column: 1 / -1; background: linear-gradient(90deg, rgba(79,209,197,.14), rgba(79,209,197,.04)); border: 1px dashed var(--core); border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+  .core-band b { color: var(--core); font-family: "Cascadia Code", Consolas, monospace; }
+  .core-band span { color: var(--dim); font-size: 12.5px; }
+  #detail { margin-top: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; min-height: 90px; }
+  #detail h4 { margin: 0 0 4px; font-size: 16px; font-family: "Cascadia Code", Consolas, monospace; }
+  #detail .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 14px; margin-top: 10px; font-size: 13px; }
+  #detail .kv div:nth-child(odd) { color: var(--dim); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); margin: 1px 3px 1px 0; color: var(--dim); }
+  .pill.auto { border-color: var(--proof); color: var(--proof); }
+  .pill.manual { border-color: var(--overlay); }
+  .pill.gate { border-color: var(--gate); color: var(--gate); }
+
+  /* ---------- prelude ---------- */
+  .prelude { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+  .pstep { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; position: relative; }
+  .pstep .n { font-size: 11px; color: var(--core); font-weight: 700; letter-spacing: 1px; }
+  .pstep h5 { margin: 2px 0 6px; font-size: 13.5px; }
+  .pstep p { margin: 0; color: var(--dim); font-size: 12.5px; }
+  .pstep:not(:last-child)::after { content: "→"; position: absolute; right: -11px; top: 40%; color: var(--dim); z-index: 2; }
+  .route { margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  .route div { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
+  .route div b { font-family: "Cascadia Code", Consolas, monospace; }
+  .route div i { color: var(--dim); font-style: normal; display: block; }
+
+  /* ---------- scenarios ---------- */
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  .tab { background: var(--panel); border: 1px solid var(--line); color: var(--dim); padding: 6px 12px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px; }
+  .tab:hover { color: var(--text); }
+  .tab.on { background: var(--panel2); color: var(--text); border-color: var(--c, var(--entry)); box-shadow: inset 0 -2px 0 var(--c, var(--entry)); }
+  .scen-head { display: grid; grid-template-columns: 1fr 380px; gap: 16px; margin-bottom: 14px; }
+  .scen-head .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+  .scen-head .box h4 { margin: 0 0 4px; font-size: 15px; }
+  .scen-head .box p { margin: 0; color: var(--dim); font-size: 13px; }
+  .announce { margin-top: 8px; font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; color: var(--core); background: #0a0d12; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  .chain { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; }
+  .chain span { font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; padding: 1px 7px; border-radius: 5px; background: var(--panel2); border: 1px solid var(--line); }
+  .chain em { color: var(--dim); font-style: normal; }
+
+  .lanes-wrap { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
+  .lanes { position: relative; display: grid; grid-template-columns: 34px repeat(6, minmax(170px, 1fr)); min-width: 1180px; }
+  .lanes svg.flow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
+  .lh { position: sticky; top: 0; padding: 10px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); border-bottom: 1px solid var(--line); background: var(--panel); z-index: 2; text-align: center; }
+  .lh b { display: block; color: var(--c); font-size: 12px; letter-spacing: .6px; }
+  .lanebg { grid-row: 2 / span 200; border-left: 1px dashed #222a35; }
+  .num { color: var(--dim); font-size: 11px; text-align: right; padding: 12px 6px 0 0; font-family: "Cascadia Code", Consolas, monospace; }
+  .card { position: relative; z-index: 1; margin: 8px 8px; background: var(--panel2); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
+  .card h6 { margin: 0 0 3px; font-size: 13px; font-weight: 650; }
+  .card p { margin: 0; color: #b7c2cf; overflow-wrap: anywhere; }
+  .card .sk { font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; color: var(--c); float: right; margin-left: 6px; }
+  .card.gate { border: 1px solid var(--gate); border-top: 3px solid var(--gate); background: rgba(255,216,77,.07); }
+  .card.gate h6::before { content: "⏸ GATE · "; color: var(--gate); font-size: 11px; letter-spacing: .5px; }
+  .card.say { border-style: dashed; }
+  .card.say p { font-style: italic; color: var(--text); }
+  .card .br { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+  .card .br span { font-size: 11.5px; padding: 2px 6px; border-radius: 4px; background: #0e131a; border-left: 3px solid var(--bc, var(--line)); }
+  .card .files { margin-top: 5px; font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; color: var(--dim); }
+  .wide { grid-column-end: span 2; }
+
+  /* ---------- pipeline ---------- */
+  .pipe { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
+  .stage { background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 10px; padding: 14px 16px; }
+  .stage h4 { margin: 0 0 2px; font-family: "Cascadia Code", Consolas, monospace; color: var(--c); }
+  .stage .q { color: var(--dim); font-size: 12.5px; margin-bottom: 10px; }
+  .stage ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }
+  .stage li { margin: 3px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .6px; }
+  .ladder td:first-child { font-family: "Cascadia Code", Consolas, monospace; white-space: nowrap; }
+  .v { font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; }
+  .v.ok { background: rgba(63,207,142,.15); color: var(--proof); }
+  .v.no { background: rgba(255,107,107,.15); color: var(--danger); }
+  .v.inc { background: rgba(245,165,36,.15); color: var(--ship); }
+  .v.lt { background: rgba(138,148,163,.18); color: #c3ccd7; }
+
+  /* ---------- builders state machine ---------- */
+  .sm { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+  .sm .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .smsvg text { fill: var(--text); font: 12px "Segoe UI", sans-serif; }
+  .smsvg .s { fill: var(--panel2); stroke: var(--line); }
+  .smsvg .lbl { fill: var(--dim); font-size: 11px; }
+
+  /* ---------- loop ---------- */
+  .loop { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .loop .box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .tree { font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; line-height: 1.65; white-space: pre; color: #c3ccd7; overflow-x: auto; }
+  .tree .c { color: var(--dim); }
+  footer { padding: 24px 40px 40px; color: var(--dim); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vocs Code · v* playbooks — every skill and how a session flows through them</h1>
+  <p><strong id="flow-version"></strong><br>
+  Covers <code>resources/skills/</code> (15 bundled v* skills + the app's <code>housekeep</code>) and the repo overlay in <code>.vocs/playbooks/</code>. This page is refreshed whenever the skill pack version changes (see <a href="PLAYBOOK-FLOWS.md">docs/PLAYBOOK-FLOWS.md</a>). Click any skill in the map for details; pick a scenario tab to watch a conversation travel through user, lead, builder, independent checkers, GitHub and the state files.</p>
+</header>
+<nav>
+  <a href="#skills">1 · Skill map</a>
+  <a href="#prelude">2 · Every session starts the same</a>
+  <a href="#flows">3 · End-to-end flows</a>
+  <a href="#finish">4 · Verify → review → merge</a>
+  <a href="#builders">5 · Builder lifecycle</a>
+  <a href="#gates">6 · Where it stops for you</a>
+  <a href="#loop">7 · State files &amp; the retro loop</a>
+</nav>
+
+<!-- ======================= 1 SKILL MAP ======================= -->
+<section id="skills">
+  <h2>1 · Skill map</h2>
+  <p class="sub">Arrows show which skill hands off to which. Playbooks are the entry points; the building blocks are only reached through them (or by name). <b>vcore</b> sits under all of them, and the repo overlay feeds the proof and ship stages. Hover a skill to isolate its edges, click for details.</p>
+  <div class="legend">
+    <span style="--c:var(--entry)">Entry playbook</span><span style="--c:var(--design)">Design block</span><span style="--c:var(--proof)">Proof block</span><span style="--c:var(--ship)">Ship block</span><span style="--c:var(--overlay)">Repo overlay file</span><span style="--c:var(--core)">Shared rules</span><span style="--c:var(--app)">App command (not in pack)</span>
+  </div>
+  <div id="map-wrap"><div id="map"></div></div>
+  <div id="detail"><span style="color:var(--dim)">Click a skill above to see what it does, who calls it, where it stops, and what it writes.</span></div>
+</section>
+
+<!-- ======================= 2 PRELUDE ======================= -->
+<section id="prelude">
+  <h2>2 · Every session starts the same way</h2>
+  <p class="sub">Before any scenario diverges, a new session goes through the same prelude. The playbook's own steps begin only after vcore's start-of-run rules.</p>
+  <div class="prelude">
+    <div class="pstep"><div class="n">01</div><h5>Instructions load</h5><p><code>CLAUDE.md</code> imports <code>AGENTS.md</code>: run to done, verify the final patch, deliver a PR, Report tight. App instructions add the <i>Playbooks</i> rule: check whether a v* playbook fits before changing code.</p></div>
+    <div class="pstep"><div class="n">02</div><h5>Pick a playbook</h5><p>Auto: the model matches the task against the descriptions of the 8 model-invocable skills. Or by name: <code>/vfeature</code>, <code>/vretro</code>… Questions, reviews and one-line trivia skip playbooks.</p></div>
+    <div class="pstep"><div class="n">03</div><h5>Announce + size</h5><p>First line <code>Playbook: &lt;name&gt; · &lt;size&gt; — &lt;reason&gt;</code>. Size is trivial / small / large; when unsure, pick larger. One word from you forces any size.</p></div>
+    <div class="pstep"><div class="n">04</div><h5>Find checkouts</h5><p>This checkout (often a worktree) vs. the <b>main checkout</b> (parent of <code>--git-common-dir</code>), where state files survive worktree removal.</p></div>
+    <div class="pstep"><div class="n">05</div><h5>Load overlay</h5><p>Bundled skill → <code>~/.vocs/playbooks/</code> → repo <code>.vocs/playbooks/</code>; later wins. <code>feature-map</code>, <code>standards</code>, <code>merge</code>, <code>formal/*</code>, <code>notes/&lt;skill&gt;</code>, <code>overrides/&lt;skill&gt;</code>. Plus <code>docs/GLOSSARY.md</code>.</p></div>
+    <div class="pstep"><div class="n">06</div><h5>Start line</h5><p>Append <code>{"outcome":"started"}</code> to <code>runs.jsonl</code> so even an abandoned run leaves a trace for <b>vretro</b>.</p></div>
+  </div>
+  <div class="route">
+    <div><b>vfeature</b><i>“add / build / support / integrate X”</i></div>
+    <div><b>vbugfix</b><i>“broken, wrong, flaky, crashing, slow, regressed”</i></div>
+    <div><b>vredesign</b><i>“restyle, rework, rethink this panel / layout / flow”</i></div>
+    <div><b>vrefactor</b><i>“extract, merge, rename, dedupe, migrate callers”</i></div>
+    <div><b>varchitect</b><i>“where does the architecture fight us?” (by name)</i></div>
+    <div><b>vsetup</b><i>repo has no overlay, or it drifted (by name)</i></div>
+    <div><b>vretro</b><i>“run a retro” / after a batch of runs (by name)</i></div>
+    <div><b>vgrill</b><i>“grill me” / open decisions (standalone too)</i></div>
+    <div><b>vverify · vreview</b><i>“prove this works” / “review this PR” (standalone)</i></div>
+    <div><b>none fits</b><i>work normally, note the gap in the run record</i></div>
+  </div>
+</section>
+
+<!-- ======================= 3 FLOWS ======================= -->
+<section id="flows">
+  <h2>3 · End-to-end flows</h2>
+  <p class="sub">Each row is one step, placed in the lane of whoever does it. Solid lines are the happy path; dashed amber arcs are loop-backs. Yellow cards are gates where the run stops for you.</p>
+  <div class="tabs" id="tabs"></div>
+  <div class="scen-head" id="scen-head"></div>
+  <div class="lanes-wrap"><div class="lanes" id="lanes"></div></div>
+</section>
+
+<!-- ======================= 4 FINISH ======================= -->
+<section id="finish">
+  <h2>4 · The shared finish: vverify → vreview → vmerge</h2>
+  <p class="sub">Every code-changing playbook ends with the same three blocks. They are where most of the rigour lives.</p>
+  <div class="pipe">
+    <div class="stage" style="--c:var(--proof)">
+      <h4>vverify</h4><div class="q">Does it work? Proven, re-run by someone else, keyed to the patch.</div>
+      <ul>
+        <li>Commit first; tree must be clean (patch-id covers committed changes only).</li>
+        <li>Diff paths → <code>feature-map.md</code> rows → required layers + exact commands. Add layers, never drop one.</li>
+        <li>Builder runs §1–3, saves logs, writes <code>evidence/&lt;branch-key&gt;.md</code>, proves the regression test <b>bites</b> in a detached scratch worktree of the base.</li>
+        <li>§4: independent verifier on a <b>different model family</b> (Claude → Codex → Pi/Gemini) re-runs without trusting the report.</li>
+      </ul>
+      <table class="ladder">
+        <tr><th>Layer</th><th>Proof (this repo)</th></tr>
+        <tr><td>L0 static</td><td>typecheck, lint, build — never the only proof of behaviour</td></tr>
+        <tr><td>L1 tests</td><td>red first at the named seam; mocks only at boundaries; skipped ≠ pass</td></tr>
+        <tr><td>L2 runtime</td><td>real app / E2E; screenshots from <code>tests/artifacts/</code></td></tr>
+        <tr><td>L3 formal</td><td>only where mapped: session completion ownership</td></tr>
+        <tr><td>Measure</td><td>any perf number passes <code>benchmark.md</code></td></tr>
+      </table>
+      <h3>Verdict → <code>verdicts/&lt;key&gt;.json</code></h3>
+      <span class="v ok">VERIFIED</span> all green (verifier re-ran, or <i>builder-only</i> where its sandbox can't launch Electron)<br>
+      <span class="v no">NOT VERIFIED</span> back to the builder with the failing command<br>
+      <span class="v inc">INCONCLUSIVE</span> nobody could run a layer → PR opens <b>held</b><br>
+      <span class="v lt">light</span> trivial only: own L0 + self-review, <code>verifier:self</code>
+    </div>
+    <div class="stage" style="--c:var(--design)">
+      <h4>vreview</h4><div class="q">Should it land as written?</div>
+      <ul>
+        <li>Fresh, read-only reviewers, preferably from another model family than the builder's. Launch two separate processes, one per axis, and report their findings separately:</li>
+      </ul>
+      <table>
+        <tr><th>Axis</th><th>Judges against</th></tr>
+        <tr><td><b>Standards</b></td><td>AGENTS.md → ARCHITECTURE → TESTING → CONVENTIONS → RELEASING → wiki; correctness bugs; repo flags (new runtime dep, permission/secrets, stray <code>#</code>+digits, <i>Lint candidate:</i>)</td></tr>
+        <tr><td><b>Spec</b></td><td>vfeature: plan/spec slice · vbugfix: symptom + root cause, nothing else · vrefactor: the gain, no behaviour change · vredesign: the picked direction</td></tr>
+      </table>
+      <ul>
+        <li><b>Pinned routes:</b> Claude Code / <code>claude-opus-5-5</code> / high for a GPT builder; Pi / <code>openai-codex/gpt-6.2-sol</code> / high for a Claude builder. For other builders, prefer Claude Code, then Pi.</li>
+        <li>Require exit zero, check the model in native output, and require each axis's final response to end with <code>REVIEW COMPLETE</code>. If a route fails, try the other pinned route once for that axis; record <code>sameFamily: true</code> if it shares the builder's family.</li>
+        <li>If neither route completes an axis, mark it <b>INCONCLUSIVE</b> and hold the PR. An incomplete axis is not a clean review.</li>
+        <li>Findings need evidence (failing command, quoted rule, exact code path). No evidence → dropped.</li>
+        <li><b>Gate integrity</b> (lead, always): deleted/skipped tests, removed asserts, raised timeouts, suppressions, retries, edited pins — named to you even if accepted.</li>
+        <li><b>Blast radius</b> for contracts, persistence, permissions, concurrency, IPC: name the one fact safety rests on, prove it up the rungs: said → read → walked → tested → reproduced.</li>
+        <li>Round 2+: only evidenced blockers/majors block. <b>3 rounds → escalate</b> to you.</li>
+      </ul>
+    </div>
+    <div class="stage" style="--c:var(--ship)">
+      <h4>vmerge</h4><div class="q">Land it (repo policy: <code>## Policy: auto</code>).</div>
+      <ul>
+        <li><b>Preconditions:</b> verdict VERIFIED and patch-id still matches; review clean; rebased (base touched my files → re-run L0 + focused L1).</li>
+        <li>Local lint before push. Conventional title by user-visible effect (<code>test:</code>/<code>chore:</code> don't bump versions). Own git identity, no trailers.</li>
+        <li>PR body = Report tight; <code>Verdict: … · patch-id … · L0 L1 L2:builder-only · verifier …</code> under Verification. Missing proof → <code>--draft</code>.</li>
+        <li><b>CI recovery loop:</b> <code>gh pr checks --required --watch</code> → in-scope failure: fix, re-verify, re-review, push → unrelated failure: rerun once, record the flake → fails again: real.</li>
+        <li><b>Holds:</b> incomplete review, check didn't run / inconclusive, owner decision open, permission gating or secrets, destructive, redesign awaiting visual OK, you asked.</li>
+        <li>Head-matched squash → <b>read back</b> <code>gh pr view --json state,mergedAt</code> (a merge can just queue) → delete remote branch separately from a worktree.</li>
+        <li>Post-merge: tick spec checklist, <code>builders.mjs cleanup --slice</code>, run-record end line.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 5 BUILDERS ======================= -->
+<section id="builders">
+  <h2>5 · Builder lifecycle (vfeature's lead never writes feature code)</h2>
+  <p class="sub">Driven by <code>vcore/scripts/builders.mjs</code>. Status lives in <code>&lt;state&gt;/builders/&lt;run&gt;/&lt;id&gt;.json</code>; at most 3 builders run at once.</p>
+  <div class="sm">
+    <div class="box">
+      <svg class="smsvg" viewBox="0 0 700 330" width="100%">
+        <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#8b97a6"/></marker></defs>
+        <g>
+          <rect class="s" x="10" y="20" width="110" height="44" rx="8"/><text x="65" y="40" text-anchor="middle">sweep</text><text class="lbl" x="65" y="55" text-anchor="middle">old runs</text>
+          <rect class="s" x="150" y="20" width="120" height="44" rx="8" style="stroke:var(--gate)"/><text x="210" y="40" text-anchor="middle">probe builder</text><text class="lbl" x="210" y="55" text-anchor="middle">1-line, no tools</text>
+          <rect class="s" x="300" y="20" width="110" height="44" rx="8"/><text x="355" y="40" text-anchor="middle">start</text><text class="lbl" x="355" y="55" text-anchor="middle">worktree + brief</text>
+          <rect class="s" x="450" y="20" width="110" height="44" rx="8" style="stroke:var(--lead)"/><text x="505" y="47" text-anchor="middle">running</text>
+          <rect class="s" x="590" y="120" width="100" height="44" rx="8" style="stroke:var(--ship)"/><text x="640" y="140" text-anchor="middle">stalled</text><text class="lbl" x="640" y="155" text-anchor="middle">15m quiet / 2×est</text>
+          <rect class="s" x="390" y="140" width="100" height="44" rx="8" style="stroke:var(--proof)"/><text x="440" y="167" text-anchor="middle">done</text>
+          <rect class="s" x="250" y="140" width="100" height="44" rx="8" style="stroke:var(--danger)"/><text x="300" y="160" text-anchor="middle">failed</text><text class="lbl" x="300" y="175" text-anchor="middle">or process gone</text>
+          <rect class="s" x="390" y="240" width="140" height="44" rx="8" style="stroke:var(--indep)"/><text x="460" y="260" text-anchor="middle">lead: vverify §4–5</text><text class="lbl" x="460" y="275" text-anchor="middle">+ vreview</text>
+          <rect class="s" x="150" y="240" width="140" height="44" rx="8" style="stroke:var(--builder)"/><text x="220" y="260" text-anchor="middle">re-dispatch</text><text class="lbl" x="220" y="275" text-anchor="middle">fresh id, same branch</text>
+          <rect class="s" x="580" y="240" width="110" height="44" rx="8" style="stroke:var(--ship)"/><text x="635" y="260" text-anchor="middle">vmerge →</text><text class="lbl" x="635" y="275" text-anchor="middle">cleanup --slice</text>
+          <rect class="s" x="150" y="100" width="80" height="30" rx="6" style="stroke:var(--gate)"/><text x="190" y="120" text-anchor="middle" style="font-size:11px">⏸ ask you</text>
+        </g>
+        <g stroke="#8b97a6" fill="none" marker-end="url(#ah)">
+          <path d="M120,42H148"/><path d="M270,42H298"/><path d="M410,42H448"/>
+          <path d="M210,64V98"/>
+          <path d="M560,50Q640,60 640,118"/><path d="M600,125Q560,90 545,66"/>
+          <path d="M490,64Q460,100 445,138"/><path d="M470,64Q380,100 320,138"/>
+          <path d="M440,184V238"/><path d="M300,184Q260,210 235,238"/>
+          <path d="M390,262H292"/><path d="M530,262H578"/>
+          <path d="M180,240Q150,150 300,64"/>
+        </g>
+        <text class="lbl" x="204" y="86" text-anchor="end">unavailable</text>
+        <text class="lbl" x="296" y="225">NOT VERIFIED / blocker / question</text>
+        <text class="lbl" x="534" y="230">VERIFIED + clean</text>
+        <text class="lbl" x="120" y="160">resume</text>
+      </svg>
+    </div>
+    <div class="box">
+      <h3 style="margin-top:0">How the lead keeps watch</h3>
+      <table>
+        <tr><th>Lead harness</th><th>Wake mechanism</th></tr>
+        <tr><td>Pi</td><td><code>builder_watch</code> tool (extension <code>vfeature/pi/builder-wake.ts</code>) re-arms until all settle; <code>builder_unwatch</code> to stop watching</td></tr>
+        <tr><td>Claude</td><td><code>builders.mjs watch</code> in the background; exits on a transition → re-arm while any builder lives</td></tr>
+        <tr><td>Others</td><td>“This harness can't wake me. Builders keep running; ask me for status.”</td></tr>
+      </table>
+      <h3>Rules that keep it honest</h3>
+      <ul style="font-size:13px;padding-left:18px">
+        <li>Builder default: <code>same-as-lead</code>; override with <code>Builder: &lt;harness&gt; · &lt;model&gt; · &lt;thinking&gt;</code> in <code>notes/vfeature.md</code>. Never switched silently.</li>
+        <li>Builders commit only on their own branch, never push. A branch with an upstream the lead didn't create is refused.</li>
+        <li>Brief says “follow vverify §1–3 and stop; the lead runs §4–5”.</li>
+        <li><code>status</code> at the start of every turn; each finish/failure/stall reported once.</li>
+        <li>Cleanup unlinks junctions before removing worktrees and won't delete a branch other open PRs target.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= 6 GATES ======================= -->
+<section id="gates">
+  <h2>6 · Where a run stops for you</h2>
+  <p class="sub">vcore's rule: stop only for your decisions, anything irreversible or outward-facing, the review round limit, or a bug that won't reproduce. Facts are never asked.</p>
+  <table style="background:var(--panel);border:1px solid var(--line);border-radius:10px">
+    <tr><th>Gate</th><th>Skill</th><th>What you see</th><th>What a “yes” does</th></tr>
+    <tr><td>Each grill question</td><td>vgrill (via vfeature large, varchitect, vsetup)</td><td>One question, option 1 marked (Recommended), stakes, reversible?</td><td><code>Settled N: …</code>, next question</td></tr>
+    <tr><td>Spec sign-off</td><td>vfeature large, vrefactor wide</td><td>Settled decisions, test seams, slice graph, granularity question</td><td>Builders start on ready slices</td></tr>
+    <tr><td>Builder unavailable</td><td>vfeature dispatch</td><td>Probe error line; fix config (recommended) or use lead default</td><td>Nothing is created until you answer</td></tr>
+    <tr><td>The visual pick</td><td>vredesign</td><td>Before + 2–3 directions, same data/window, a recommendation</td><td>Approves the direction; real build starts from base</td></tr>
+    <tr><td>Candidate pick</td><td>varchitect</td><td>“Which of these would you like to explore?”</td><td>Grill on that candidate</td></tr>
+    <tr><td>Won't reproduce</td><td>vbugfix</td><td>What was tried, ranked hypotheses, the info that would unblock</td><td>Optional diagnostics-only PR; no fix ships</td></tr>
+    <tr><td>Incomplete review axis</td><td>vreview → vmerge</td><td>Neither pinned route completes the axis → INCONCLUSIVE</td><td>Hold the PR until the axis completes</td></tr>
+    <tr><td>Review round limit</td><td>vreview</td><td>Remaining findings, fixes so far, recommendation</td><td>Merge with notes, or another round</td></tr>
+    <tr><td>Approve each proposal</td><td>vretro</td><td>Ranked fixes with run ids / PRs / CI evidence and exact diffs</td><td>Applied to overlay notes/overrides or a PR</td></tr>
+    <tr><td>Confirm archive</td><td>housekeep</td><td>Per-session completion recommendations</td><td>App re-checks state, archives, worktrees → Trash</td></tr>
+    <tr><td>Merge holds</td><td>vmerge + RELEASING.md</td><td>Open PR with the reason</td><td>Owner sign-off clears the human hold (not missing proof)</td></tr>
+  </table>
+</section>
+
+<!-- ======================= 7 LOOP ======================= -->
+<section id="loop">
+  <h2>7 · State files and the retro loop</h2>
+  <p class="sub">Every run leaves machine-readable traces in the main checkout (never committed). vretro reads them back and turns repeating pain into structure, checks, tests — and only last, words.</p>
+  <div class="loop">
+    <div class="box">
+      <h3 style="margin-top:0">What gets written where</h3>
+<div class="tree"><span class="c">&lt;main checkout&gt;/.vocs-code/playbooks/   ← listed in .git/info/exclude</span>
+├─ runs.jsonl                 <span class="c">start + end line per run, paired by "run" id</span>
+├─ evidence/&lt;branch-key&gt;.md   <span class="c">builder proof: SHAs, commands, exits, logs, fails-before</span>
+├─ verdicts/&lt;branch-key&gt;.json <span class="c">VERIFIED|INCONCLUSIVE|… keyed to patch-id</span>
+├─ logs/                      <span class="c">full outputs, review briefs, .diff, .out/.err</span>
+└─ builders/&lt;run&gt;/&lt;id&gt;.json   <span class="c">pid, status, estimate, logBytes, summary</span>
+
+<span class="c">repo (committed)</span>
+├─ docs/specs/&lt;date&gt;-&lt;slug&gt;.md      <span class="c">vspec + vslice checklist</span>
+├─ docs/GLOSSARY.md                 <span class="c">task owner adds settled terms</span>
+└─ .vocs/playbooks/
+   ├─ feature-map.md  standards.md  merge.md   <span class="c">vsetup</span>
+   ├─ formal/session-completion-ownership.md   <span class="c">vformal</span>
+   └─ notes/ · overrides/   <span class="c">vretro writes here (empty today)</span>
+
+<span class="c">branch key: % → %25, / → %2F, \ → %5C   e.g. vocscode%2Ffoo</span></div>
+    </div>
+    <div class="box">
+      <h3 style="margin-top:0">vretro: from evidence to the highest fix that works</h3>
+      <svg viewBox="0 0 520 330" width="100%" class="smsvg">
+        <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#8b97a6"/></marker></defs>
+        <circle cx="260" cy="165" r="118" fill="none" stroke="#2a3340" stroke-dasharray="4 5"/>
+        <g>
+          <rect class="s" x="190" y="22" width="140" height="44" rx="8" style="stroke:var(--entry)"/><text x="260" y="42" text-anchor="middle">playbook runs</text><text class="lbl" x="260" y="57" text-anchor="middle">feature · bug · redesign…</text>
+          <rect class="s" x="370" y="140" width="140" height="50" rx="8" style="stroke:var(--state)"/><text x="440" y="160" text-anchor="middle">traces</text><text class="lbl" x="440" y="176" text-anchor="middle">runs.jsonl · PRs · CI · history</text>
+          <rect class="s" x="190" y="262" width="140" height="50" rx="8" style="stroke:var(--core)"/><text x="260" y="282" text-anchor="middle">vretro</text><text class="lbl" x="260" y="298" text-anchor="middle">patterns, not anecdotes</text>
+          <rect class="s" x="10" y="140" width="140" height="50" rx="8" style="stroke:var(--gate)"/><text x="80" y="160" text-anchor="middle">approved fixes</text><text class="lbl" x="80" y="176" text-anchor="middle">overlay · PR · spec</text>
+        </g>
+        <g stroke="#8b97a6" fill="none" marker-end="url(#ah2)">
+          <path d="M330,52Q420,70 438,138"/><path d="M438,192Q420,260 332,284"/><path d="M190,284Q100,260 82,192"/><path d="M82,138Q100,70 188,48"/>
+        </g>
+        <text class="lbl" x="200" y="120">1 structure (can't happen)</text>
+        <text class="lbl" x="200" y="140">2 automated check / ratchet</text>
+        <text class="lbl" x="200" y="160">3 a test</text>
+        <text class="lbl" x="200" y="180">4 docs or skill text — last</text>
+        <text class="lbl" x="200" y="200">+ delete rules that can't fire</text>
+      </svg>
+      <ul style="font-size:12.5px;padding-left:18px;margin:4px 0 0">
+        <li>Looks for: gates always answered the same way, round-limit loops, layers often INCONCLUSIVE, overridden size calls, tasks no playbook fit, skills that should have triggered, the same correction across sessions, term confusion, tool waste.</li>
+        <li>Never edits the bundled copy: skill changes go to <code>notes/&lt;skill&gt;.md</code> or <code>overrides/&lt;skill&gt;.md</code> plus an upstream note. Bigger work → <b>vspec</b> or <b>varchitect</b>.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+<footer>Generated from <code>resources/skills/*/SKILL.md</code>, their reference files, <code>.vocs/playbooks/*</code>, <code>AGENTS.md</code> and <code>docs/RELEASING.md</code>. See <a href="PLAYBOOK-FLOWS.md">docs/PLAYBOOK-FLOWS.md</a> for the refresh rule.</footer>
+
+<script>
+const version = document.querySelector('meta[name="vocs-skill-pack-version"]').content;
+const updated = document.querySelector('meta[name="vocs-flow-updated"]').content;
+document.getElementById('flow-version').textContent = `Version ${version} (skill pack v${version}) · updated ${updated}`;
+
+const E = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+/* ======================= DATA: skills ======================= */
+const SK = {
+  vfeature:  {col:1, c:'entry',  inv:'auto', blurb:'New behaviour, capability, setting, flow',
+    does:'Sizes the work. Small: plan in chat → one builder. Large: grill → spec → slices → spec sign-off → parallel builders. Lead plans, briefs, monitors, verifies, reviews, merges — never writes the feature code.',
+    calls:['vgrill','vspec','vslice','vverify','vreview','vmerge','varchitect'], gates:['spec sign-off (large)','builder unavailable'], writes:'docs/specs/*, builders/<run>/*.json, run record'},
+  vbugfix:   {col:1, c:'entry',  inv:'auto', blurb:'Broken, flaky, crashing, slow, regressed',
+    does:'Red loop on the exact symptom before any theory → minimise → 3–5 falsifiable hypotheses → regression test first → fix root cause and every instance of the pattern → re-run original repro → propose an always-on signal.',
+    calls:['vverify','vreview','vmerge','varchitect'], gates:["won't reproduce → escalate with evidence"], writes:'regression test, PR stating symptom / root cause / other instances'},
+  vredesign: {col:1, c:'entry',  inv:'auto', blurb:'Existing UI should look / behave differently',
+    does:'Look back at rejected ideas → "before" screenshots in the real app → 2–3 structurally different directions on prototype/<slug> → your pick → rebuild properly from base with E2E upkeep.',
+    calls:['vverify','vreview','vmerge'], gates:['the visual pick','redesign merge hold until visual OK'], writes:'before/after + rejected-direction screenshots in the PR'},
+  vrefactor: {col:1, c:'entry',  inv:'auto', blurb:'Restructure with no behaviour change',
+    does:'State a gain the diff can show → pin behaviour at a seam the refactor won\'t move (pins frozen) → contained PR, or expand → migrate → contract slices → equivalence check → ship only if pins stay green and the gain shows, else revert.',
+    calls:['vspec','vslice','vverify','vreview','vmerge'], gates:['spec sign-off (wide)'], writes:'characterization pins, PR showing before/after numbers'},
+  varchitect:{col:1, c:'entry',  inv:'name', blurb:'Where the architecture fights you',
+    does:'Scope by named pain or hotspots (size × churn) → explore with a subagent + GitNexus, deletion test → fixed-template HTML report with evidence-backed candidates → your pick → grill (DESIGN-IT-TWICE for interfaces) → hand off.',
+    calls:['vgrill','vspec','vslice','vrefactor','vfeature'], gates:['candidate pick','grill questions'], writes:'architecture-review-<ts>/report-data.js in %TEMP%; rejected candidates as wiki drafts'},
+  vsetup:    {col:1, c:'entry',  inv:'name', blurb:'Build or refresh a repo overlay',
+    does:'Healthy checkout → learn the repo (facts) → grill only real gaps (auto vs hold, high-risk areas, L2 stand-ins) → write feature-map / standards / merge → prove the map by running every command → light-path PR.',
+    calls:['vgrill','vverify','vmerge'], gates:['grill questions'], writes:'.vocs/playbooks/feature-map.md, standards.md, merge.md'},
+  vretro:    {col:1, c:'entry',  inv:'name', blurb:'Improve how the work is done',
+    does:'Gather runs.jsonl, session history, PRs, CI, memory → find repeating patterns → propose the highest fix: structure › automated check › test › text (and deletions) → apply only what you approve.',
+    calls:['vspec','varchitect'], gates:['approve each proposal'], writes:'overlay notes/<skill>.md or overrides/<skill>.md, overlay PRs, specs'},
+  vgrill:    {col:2, c:'design', inv:'auto', blurb:'Settle open decisions, one question at a time',
+    does:'Facts are looked up, decisions are asked. Walks a private design tree root-first; each question has a recommended option worded so "yes" accepts it, stakes, reversibility. Checks your claims against the code. Ends with numbered settled decisions, defaults, out of scope, worth recording.',
+    calls:['vspec'], gates:['every question'], writes:'settled-decision list (in chat)'},
+  vspec:     {col:2, c:'design', inv:'name', blurb:'Write decisions up as one spec',
+    does:'Synthesises only — no new questions. Behaviour as testable statements, test seams, prior art, slices, out of scope. Real gaps go under Open and back to vgrill.',
+    calls:['vslice','vgrill'], gates:[], writes:'docs/specs/<YYYY-MM-DD>-<slug>.md'},
+  vslice:    {col:2, c:'design', inv:'name', blurb:'Split into parallel vertical slices',
+    does:'Prefactor first, shared foundations first, then vertical, independent, one-builder slices with file ownership and no collisions; maximise slices ready at once. Wide refactors: expand → migrate → contract.',
+    calls:[], gates:['granularity at spec sign-off'], writes:'Slices table + checklist inside the spec'},
+  vverify:   {col:3, c:'proof',  inv:'auto', blurb:'Prove it works, independently',
+    does:'Commit, map diff → feature-map layers, run every required layer (L0 static, L1 tests, L2 runtime, L3 formal, measurement), prove the regression test bites, independent re-run on another model family, verdict keyed to git patch-id.',
+    calls:['vformal'], gates:[], writes:'evidence/<key>.md, verdicts/<key>.json, logs/'},
+  vformal:   {col:3, c:'proof',  inv:'name', blurb:'Build an L3 check for one area',
+    does:'One property ("a session never returns to running after stop") → fast-check model-based by default, TLA+ for cross-process → state bounds → prove it catches a broken variant → register a recheck command.',
+    calls:['vbugfix'], gates:['dev dependency, if repo rules require asking'], writes:'.vocs/playbooks/formal/<area>.md + L3 row in feature-map'},
+  vreview:   {col:3, c:'proof',  inv:'auto', blurb:'Two axes on pinned routes; require REVIEW COMPLETE',
+    does:'Fresh, read-only Standards and Spec reviewers in separate processes, preferably from another model family. Pinned routes: Claude Code / claude-opus-5-5 / high for GPT builders, Pi / openai-codex/gpt-6.2-sol / high for Claude builders. Check the native model output and require REVIEW COMPLETE for each axis. Try the other route once on failure; an incomplete axis holds the PR. Evidence-only findings; lead scans gate integrity; blast-radius rung for risky diffs; converge within 3 rounds.',
+    calls:['vmerge'], gates:['incomplete axis → INCONCLUSIVE, PR held','3-round limit → escalate'], writes:'review logs; notes for the PR'},
+  vmerge:    {col:3, c:'ship',   inv:'name', blurb:'Open the PR and land it',
+    does:'Preconditions (verdict + patch-id + rebase) → repo merge.md policy (bundled default is hold; this repo: auto) → PR with verdict line → CI recovery loop → merge or hold → read back → post-merge cleanup.',
+    calls:[], gates:['human holds per merge.md / RELEASING.md'], writes:'PR, run-record end line'},
+  'feature-map.md': {col:4, c:'overlay', inv:'file', blurb:'Paths → required layers + commands',
+    does:'Layers by change type: prose L0; shipped markdown (resources/**) L0 L1 + skill-pack version/hash bump; code L0 L1 (+L2 user-visible); session completion ownership +L3. L3 candidates: wider lifecycle, permission gating.', calls:[], gates:[], writes:'read by vverify'},
+  'standards.md':   {col:4, c:'overlay', inv:'file', blurb:'What the Standards reviewer reads',
+    does:'AGENTS.md → ARCHITECTURE → TESTING → CONVENTIONS → RELEASING → wiki. Glossary link. Specs in docs/specs. Always-flag: new runtime dep, permission/secrets, stray #digits, Lint candidate.', calls:[], gates:[], writes:'read by vreview'},
+  'merge.md':       {col:4, c:'overlay', inv:'file', blurb:'Policy: auto into develop',
+    does:'Base develop, agent branch, local lint before push, Conventional titles, Report-tight body, draft when proof missing, head-matched squash, delete remote branch separately from worktrees.', calls:[], gates:[], writes:'read by vmerge'},
+  'formal/session-completion-ownership.md': {col:4, c:'overlay', inv:'file', blurb:'The one L3 check today',
+    does:'Registered vformal check for session completion ownership (session-manager, store, harness/**). Its recheck command runs whenever a diff touches those paths.', calls:[], gates:[], writes:'read by vverify (L3)'},
+  housekeep: {col:4, c:'app', inv:'app', blurb:'/housekeep — archive finished sessions',
+    does:'App slash command, not part of the v* pack. Reviews older sessions for completion (latest request vs final response), protects recent / pinned / busy ones, archives on confirm and sends clean worktrees to Trash. Separate read-only stranded-worktree scan.', calls:[], gates:['confirm selection'], writes:'archived sessions; worktrees to system Trash'},
+};
+const OVERLAY_EDGES = [['feature-map.md','vverify'],['formal/session-completion-ownership.md','vverify'],['standards.md','vreview'],['merge.md','vmerge'],['vformal','formal/session-completion-ownership.md'],['vsetup','feature-map.md']];
+const CCOL = {entry:'--entry',design:'--design',proof:'--proof',ship:'--ship',overlay:'--overlay',app:'--app'};
+const INV = {auto:'<span class="pill auto">model-invocable</span>', name:'<span class="pill manual">by name / from a playbook</span>', file:'<span class="pill manual">overlay file</span>', app:'<span class="pill" style="border-color:var(--app);color:var(--app)">app command</span>'};
+
+/* ======================= render map ======================= */
+const map = document.getElementById('map');
+const colTitles = ['How you get in','Entry playbooks','Design blocks','Proof & ship','Repo overlay · app'];
+const cols = colTitles.map((t,i) => { const d=document.createElement('div'); d.className='col'; d.innerHTML=`<div class="col-title">${t}</div>`; map.appendChild(d); return d; });
+cols[0].insertAdjacentHTML('beforeend', `
+  <div class="node" data-k="__auto" style="--c:var(--proof)"><b>auto-trigger</b><small>model matches task to a description (8 skills)</small></div>
+  <div class="node" data-k="__name" style="--c:var(--overlay)"><b>/name</b><small>you call a skill directly, or a playbook calls it</small></div>
+  <div class="node" data-k="__housekeep" style="--c:var(--app)"><b>/housekeep</b><small>Vocs Code app dialog</small></div>`);
+for (const [k,s] of Object.entries(SK)) {
+  cols[s.col].insertAdjacentHTML('beforeend', `<div class="node" data-k="${k}" style="--c:var(${CCOL[s.c]})"><span class="tag">${s.inv==='auto'?'auto':''}</span><b>${k.replace('formal/','formal/<br>')}</b><small>${E(s.blurb)}</small></div>`);
+}
+map.insertAdjacentHTML('beforeend', `<div class="core-band" data-k="vcore"><b>vcore</b> &nbsp;<span>shared by every playbook: playbook index · announce + size (trivial / small / large, light path) · overlay layers · shared vocabulary (GLOSSARY.md) · gates · one question at a time · evidence &amp; secrets rules · state files · run record · Report tight · <i>builders.mjs</i></span></div>`);
+const edgeSvg = document.createElementNS('http://www.w3.org/2000/svg','svg'); edgeSvg.classList.add('edges'); map.prepend(edgeSvg);
+
+const EDGES = [];
+for (const [k,s] of Object.entries(SK)) for (const t of s.calls) EDGES.push([k,t,'call']);
+for (const e of OVERLAY_EDGES) EDGES.push([e[0],e[1],'overlay']);
+for (const k of Object.keys(SK)) if (SK[k].inv==='auto') EDGES.push(['__auto',k,'entry']);
+for (const k of ['varchitect','vsetup','vretro']) EDGES.push(['__name',k,'entry']);
+EDGES.push(['__housekeep','housekeep','entry']);
+
+function nodeEl(k){ return map.querySelector(`[data-k="${CSS.escape(k)}"]`); }
+function drawMap(){
+  const mr = map.getBoundingClientRect();
+  edgeSvg.innerHTML = '<defs><marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="context-stroke"/></marker></defs>';
+  for (const [a,b,kind] of EDGES) {
+    const ea=nodeEl(a), eb=nodeEl(b); if(!ea||!eb) continue;
+    const ra=ea.getBoundingClientRect(), rb=eb.getBoundingClientRect();
+    let x1,y1,x2,y2,d;
+    const ca = SK[a]?.col ?? 0, cb = SK[b]?.col ?? 0;
+    if (cb > ca) { x1=ra.right-mr.left; y1=ra.top+ra.height/2-mr.top; x2=rb.left-mr.left; y2=rb.top+rb.height/2-mr.top; const dx=(x2-x1)/2; d=`M${x1},${y1}C${x1+dx},${y1} ${x2-dx},${y2} ${x2},${y2}`; }
+    else if (cb < ca) { x1=ra.left-mr.left; y1=ra.top+ra.height/2-mr.top; x2=rb.right-mr.left; y2=rb.top+rb.height/2-mr.top; const dx=(x1-x2)/2; d=`M${x1},${y1}C${x1-dx},${y1+30} ${x2+dx},${y2+30} ${x2},${y2}`; }
+    else { x1=ra.right-mr.left; y1=ra.top+ra.height/2-mr.top; x2=rb.right-mr.left; y2=rb.top+rb.height/2-mr.top; const bulge=26+Math.abs(y2-y1)*0.12; d=`M${x1},${y1}C${x1+bulge},${y1} ${x2+bulge},${y2} ${x2},${y2}`; }
+    const col = kind==='overlay' ? '#5f6a78' : kind==='entry' ? '#2f3a48' : 'rgba(139,151,166,.55)';
+    const p = document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d',d); p.setAttribute('fill','none'); p.setAttribute('stroke',col); p.setAttribute('stroke-width', kind==='call'?1.4:1);
+    if (kind==='overlay') p.setAttribute('stroke-dasharray','4 4');
+    p.setAttribute('marker-end','url(#am)'); p.dataset.a=a; p.dataset.b=b;
+    edgeSvg.appendChild(p);
+  }
+}
+function highlight(k){
+  const linked = new Set([k]);
+  edgeSvg.querySelectorAll('path').forEach(p => { const on = p.dataset.a===k || p.dataset.b===k; if(on){linked.add(p.dataset.a);linked.add(p.dataset.b);} p.style.opacity = on?1:.08; if(on) p.style.stroke = '#dfe6ee'; });
+  map.querySelectorAll('.node').forEach(n => n.classList.toggle('dim', !linked.has(n.dataset.k)));
+}
+function unhighlight(){ drawMap(); map.querySelectorAll('.node').forEach(n => n.classList.remove('dim')); }
+map.addEventListener('mouseover', e => { const n=e.target.closest('.node'); if(n) highlight(n.dataset.k); });
+map.addEventListener('mouseout', e => { const n=e.target.closest('.node'); if(n && !n.contains(e.relatedTarget)) unhighlight(); });
+
+const VCORE = {does:'The index of all playbooks and the rules each follows: announce line with size; find this checkout and the main checkout; load overlay layers (bundled → personal → repo; notes add, overrides replace); no overlay → infer commands and hold instead of merging; shared vocabulary from docs/GLOSSARY.md; gates; asking; evidence (logs, no skipped-as-pass, secrets redacted); state files; run record start/end; Report tight. Ships builders.mjs (sweep · start · watch · status · stop · cleanup).', writes:'.vocs-code/playbooks/runs.jsonl and the state folder layout'};
+const META = {
+  __auto:{t:'auto-trigger', d:'The harness shows the model each skill\'s description. Model-invocable: vfeature, vbugfix, vredesign, vrefactor, vgrill, vverify, vreview (+ housekeep). The other eight set disable-model-invocation: true, so they only run by name or when a playbook reads them via ../<name>/SKILL.md.'},
+  __name:{t:'/name', d:'Explicit invocation. varchitect, vsetup and vretro are owner-driven by design; vspec, vslice, vmerge, vformal and vcore are building blocks a playbook opens by relative path.'},
+  __housekeep:{t:'/housekeep', d:'Run /housekeep or /housekeep <days> in the desktop app. Read-only until you confirm.'},
+};
+document.addEventListener('click', e => {
+  const n = e.target.closest('#map .node, #map .core-band'); if(!n) return;
+  map.querySelectorAll('.sel').forEach(x=>x.classList.remove('sel')); n.classList.add('sel');
+  const k = n.dataset.k, det = document.getElementById('detail');
+  if (META[k]) { det.innerHTML = `<h4>${E(META[k].t)}</h4><p style="color:var(--dim);margin:4px 0 0">${E(META[k].d)}</p>`; return; }
+  if (k==='vcore') { det.innerHTML = `<h4 style="color:var(--core)">vcore</h4><span class="pill manual">read first by every playbook</span><div class="kv"><div>What it does</div><div>${E(VCORE.does)}</div><div>Writes</div><div><code>${E(VCORE.writes)}</code></div></div>`; return; }
+  const s = SK[k];
+  const callers = Object.entries(SK).filter(([,v])=>v.calls.includes(k)).map(([n])=>n).concat(OVERLAY_EDGES.filter(e=>e[1]===k).map(e=>e[0]));
+  det.innerHTML = `<h4 style="color:var(${CCOL[s.c]})">${E(k)}</h4>${INV[s.inv]}
+    <div class="kv"><div>What it does</div><div>${E(s.does)}</div>
+    <div>Hands off to</div><div>${s.calls.length? s.calls.map(c=>`<code>${E(c)}</code>`).join(' '):'—'}</div>
+    <div>Reached from</div><div>${callers.length? callers.map(c=>`<code>${E(c)}</code>`).join(' '):'—'}</div>
+    <div>Gates</div><div>${s.gates.length? s.gates.map(g=>`<span class="pill gate">${E(g)}</span>`).join(''):'none of its own'}</div>
+    <div>Writes / used by</div><div>${E(s.writes)}</div></div>`;
+});
+
+/* ======================= DATA: scenarios ======================= */
+// lanes: u=you, l=lead agent, b=builder, i=independent verifier/reviewers, c=GitHub & CI, s=state files
+const LANES = [['u','You','--user'],['l','Lead agent','--lead'],['b','Builder (worktree)','--builder'],['i','Other model family','--indep'],['c','GitHub · CI','--ci'],['s','State files','--state']];
+const FIN = (who='b', spec='the plan for this slice') => [
+  {w:who, t: who==='b' ? 'Builder proof (vverify §1–3)' : 'Own proof (vverify §1–3)', sk:'vverify', p:'Commit → clean tree → diff mapped to feature-map layers → L0 lint/typecheck, L1 focused tests, L2 E2E if user-visible. Regression test proven to bite on a detached scratch worktree of the base.', f:'evidence/<key>.md · logs/'},
+  {w:'i', t:'Independent re-run (§4)', sk:'vverify', p:'Different family (Claude builder → Codex). Re-runs every layer without trusting the report; Electron layers it can\'t launch become builder-only.', br:[['VERIFIED → review','--proof'],['NOT VERIFIED ↺ builder with failing output','--danger'],['INCONCLUSIVE → PR opens held','--ship']], loop:-1},
+  {w:'s', t:'Verdict recorded', p:'Keyed to git patch-id (PowerShell: run the pipe inside cmd /c).', f:'verdicts/<key>.json'},
+  {w:'i', t:'Two reviewers, read-only', sk:'vreview', p:`Standards (AGENTS.md → … → wiki) and Spec (${spec}) run separately. Pinned routes: Claude Code / claude-opus-5-5 for a GPT builder, Pi / openai-codex/gpt-6.2-sol for a Claude builder (both high). Require native model confirmation and REVIEW COMPLETE for each axis; try the other route once on failure. Evidence or it's dropped.`, br:[['both complete, no blocker/major → merge','--proof'],['blocker/major ↺ fix → re-verify → re-review that axis (≤3 rounds)','--danger'],['incomplete axis → INCONCLUSIVE, PR held','--gate']], loop:-3},
+  {w:'l', t:'Gate integrity + blast radius', sk:'vreview', p:'Lead names every weakened test, raised timeout or edited pin to you. Risky diff: the one fact safety rests on, proven up the rungs.'},
+  {w:'c', t:'PR opened, CI watched', sk:'vmerge', p:'Patch-id still matches, rebased, local lint, Conventional title, Report-tight body + verdict line. gh pr checks --required --watch; in-scope fail → fix & re-verify; unrelated → rerun once.', loop:0},
+  {w:'c', t:'Squash-merge into develop', sk:'vmerge', p:'Policy: auto unless a hold applies. Read back gh pr view --json state,mergedAt; delete remote branch separately.'},
+  {w:'l', t:'Clean up and report', p:'builders.mjs cleanup, run-record end line {"outcome":"merged"}, final report: Task · Done · Files · Verification · PR · Notes.', f:'runs.jsonl (end)'},
+];
+const START = (pb, size, why) => [
+  {w:'l', t:'Instructions + playbook match', p:`AGENTS.md (via CLAUDE.md) + app Playbooks rule; task matches ${pb}'s description.`},
+  {w:'l', t:'vcore start of run', sk:'vcore', p:'Find main checkout, load overlay (feature-map, standards, merge), read GLOSSARY.md.', say:false},
+  {w:'s', t:'Start line', p:`{"playbook":"${pb}","size":"${size}","outcome":"started"}`, f:'runs.jsonl'},
+];
+const SC = [
+ { id:'feat-s', name:'Feature · small', c:'--entry',
+   title:'Small feature — one plan, one builder, one PR', ask:'“Add a setting to pick the sound for desktop notifications.”',
+   announce:'Playbook: vfeature · small — new setting, one PR. Builder: same-as-lead (bundled default)',
+   chain:['vcore','vfeature','builders.mjs','vverify','vreview','vmerge'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'Add a setting to pick the sound for desktop notifications.'}, ...START('vfeature','small'),
+     {w:'l', t:'Short plan in chat', sk:'vfeature', p:'State model first (setting type, default, where it is read), assumptions, test seams. No gate unless an assumption is really your call.'},
+     {w:'l', t:'Sweep + probe the builder', sk:'builders.mjs', p:'sweep old runs; one-line no-tools probe of harness · model · thinking.', br:[['probe fails → ⏸ ask: fix config or use lead default','--gate']]},
+     {w:'b', t:'Builder launched in its own worktree', sk:'builders.mjs start', p:'Brief: plan, seams, files it owns / must not touch, glossary, “follow vverify §1–3 and stop”. Test-first; commits on its branch, never pushes.', f:'builders/<run>/b1.json'},
+     {w:'l', t:'Watch in background', p:'builders.mjs watch (Claude) / builder_watch (Pi). status at every turn; running → done | failed | stalled reported once.'},
+     ...FIN('b','the plan') ] },
+ { id:'feat-l', name:'Feature · large', c:'--entry',
+   title:'Large feature — grill, spec, slices, parallel builders', ask:'“Let users schedule sessions to start at a set time.”',
+   announce:'Playbook: vfeature · large — several PRs and decisions only you can make. Builder: pi · gpt-6.2-sol · medium (notes/vfeature.md)',
+   chain:['vcore','vfeature','vgrill','varchitect DESIGN-IT-TWICE?','vspec','vslice','⏸ sign-off','builders ×N','vverify','vreview','vmerge','acceptance'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'Let users schedule sessions to start at a set time.'}, ...START('vfeature','large'),
+     {w:'l', t:'Look up facts first', sk:'vgrill', p:'Code graph, wiki, session history — scheduling prior art, how sessions start today. Wide search → fresh subagent.'},
+     {w:'u', t:'One question at a time', sk:'vgrill', gate:true, p:'“Should a missed schedule (app closed) run on next launch? (Recommended: yes, once) — reversible.” → Settled 1: … Settled 2: …', loop:0},
+     {w:'b', t:'Prototype instead of a question', p:'A fork a quick experiment can settle gets a builder prototype, not a question.'},
+     {w:'l', t:'Design it twice (if contested)', sk:'varchitect', p:'3–4 parallel designers with different constraints, ideally different families → compare on depth, locality, seam → recommend.'},
+     {w:'l', t:'Write the spec + slices', sk:'vspec · vslice', p:'Behaviour as testable statements, test seams, prior art, out of scope. Prefactor + shared types first; no file collisions; max parallelism.', f:'docs/specs/<YYYY-MM-DD>-scheduled-sessions.md'},
+     {w:'u', t:'Spec sign-off', gate:true, p:'Settled decisions, test seams, slice graph (S1 → S2 ∥ S3 → S4), granularity question.'},
+     {w:'b', t:'Builders on every ready slice (≤3)', sk:'builders.mjs', p:'S2 and S3 run in parallel worktrees once S1 has landed. Each gets brief, owned files, shared notes.', f:'builders/<run>/*.json'},
+     {w:'l', t:'Per slice: verify → review → merge', sk:'vverify · vreview · vmerge', p:'Full finish pipeline for each slice; land in dependency order and rebase the next ready slices on the new base.', loop:-1},
+     {w:'c', t:'Slice PRs merge in order', p:'Each PR ticks its box in the spec checklist; the last tick gets its own small follow-up if needed.'},
+     {w:'l', t:'End-to-end acceptance on develop', p:'The spec\'s acceptance check runs once on the base after the last slice; cleanup without --slice.', f:'runs.jsonl (end)'},
+     {w:'l', t:'Report tight', p:'Task · Done · Files · Verification · PR (every slice PR) · Notes.'} ] },
+ { id:'bug', name:'Bug fix', c:'--danger',
+   title:'Bug fix — red loop before theory, root cause, pattern sweep', ask:'“Notification sound plays twice when two sessions finish together.”',
+   announce:'Playbook: vbugfix · small — behaviour fix with a regression test',
+   chain:['vcore','vbugfix','red loop','hypotheses','regression test','fix pattern','vverify','vreview','vmerge'],
+   steps:[ {w:'u', t:'You report a symptom', say:true, p:'Notification sound plays twice when two sessions finish together.'}, ...START('vbugfix','small'),
+     {w:'l', t:'History first', p:'session_history_search + recent commits for the same symptom — don\'t re-diagnose a known failure.'},
+     {w:'l', t:'Build the red loop — the gate before any theory', sk:'vbugfix', p:'Cheapest loop showing the exact symptom: failing test, script on the IPC entry, scripted app run, replayed trace, bisect, stress. Must be red, deterministic, fast, unattended.', br:[['flaky → loop it, add load, pin seeds until debuggable','--ship'],["won't reproduce → see the next tab",'--gate']], f:'logs/'},
+     {w:'l', t:'Minimise (keep the original)', p:'Shrink until every step matters; keep the un-minimised repro for the end.'},
+     {w:'u', t:'3–5 falsifiable hypotheses', p:'Shared with you without waiting, each with the observation that would kill it. Cheapest first, one variable at a time, logs tagged [DEBUG-k3x9].'},
+     {w:'l', t:'Refuted? Revert what it motivated', p:'After 2 failed fixes, stop patching and test the shared premise. Perf: baseline then git bisect run.', loop:-1},
+     {w:'l', t:'Regression test first, watch it fail', sk:'vverify L1', p:'Fails for the right reason before any fix.'},
+     {w:'l', t:'Fix the cause and the pattern', p:'A guard only if the state is legitimate. Search every place with the same fault; fix or list them. Remove [DEBUG-…], re-run the original repro. Propose an always-on signal.'},
+     ...FIN('l','the symptom and stated root cause; nothing else changed').map(s => s.t==='Squash-merge into develop' ? {...s, p:s.p+' PR states symptom, root cause, why the fix addresses it, other instances, test that failed before.'} : s) ] },
+ { id:'bug-x', name:'Bug · won\'t repro / test wrong', c:'--danger',
+   title:'The two off-ramps of vbugfix', ask:'“The e2e for the composer fails only on CI.”',
+   announce:'Playbook: vbugfix · small — CI-only failure, start with a red loop',
+   chain:['vbugfix','bounded repro','⏸ escalate','or','product right → test: fix'],
+   steps:[ {w:'u', t:'You report', say:true, p:'The composer E2E fails only on CI.'}, ...START('vbugfix','small'),
+     {w:'l', t:'Bounded attempt to reproduce', p:'Tests, running app, logs, history, the CI window size (1024×728) and paths.'},
+     {w:'u', t:"Won't reproduce → escalate", gate:true, p:'What was tried, ranked hypotheses, exactly what info would unblock. May propose a diagnostics-only PR (logging/asserts). No fix ships for a bug nobody has seen fail.', br:[['you approve diagnostics PR → normal finish, then retry','--ship']]},
+     {w:'l', t:'Or: product right, test wrong', sk:'vbugfix', p:'Evidence shows the product behaves as specified; the test assumed the wrong window / timing / locale.'},
+     {w:'l', t:'Two proofs instead of fails-before', sk:'vverify L1', p:'Old assertion fails under the real condition (CI window); new assertion fails when behaviour is deliberately broken — then revert the break.'},
+     {w:'c', t:'Commit as test:', sk:'vmerge', p:'No version bump. PR says plainly why the product was right. Then verify → review → merge as usual.'},
+     {w:'s', t:'End line', p:'"escalated" or "merged" with a note so vretro can count CI-only failures.', f:'runs.jsonl'} ] },
+ { id:'redesign', name:'Redesign', c:'--app',
+   title:'Redesign — directions as real screenshots, your pick, then a proper build', ask:'“The PR status strip feels cramped — rethink it.”',
+   announce:'Playbook: vredesign · small — visual rework of an existing panel',
+   chain:['vcore','vredesign','look back','before shots','prototype/<slug>','⏸ pick','real branch','E2E upkeep','vverify','vreview','vmerge (held)'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'The PR status strip above the composer feels cramped — rethink it.'}, ...START('vredesign','small'),
+     {w:'l', t:'Look back', p:'Wiki, decision records, earlier redesign PRs — e.g. horizontal session tabs were rejected; don\'t offer them again.'},
+     {w:'l', t:'Capture “before”', p:'Real running app, seeded realistic data, every theme/mode the change touches.', f:'tests/artifacts/*.png'},
+     {w:'b', t:'2–3 structurally different directions', p:'On prototype/<slug>, behind a dev-only switcher, same route & data; no shared layout code. Named by idea: “Inline first”, “Quiet panel”.'},
+     {w:'u', t:'The pick', gate:true, p:'Before + each direction side by side, one line on the idea and trade-off, a recommendation. Pick, mix or ask for another round.', loop:-1},
+     {w:'b', t:'Rebuild from base, production quality', p:'Real branch from develop (not the prototype). Every E2E suite that drives what moved is updated; a new flow gets a new suite.'},
+     ...FIN('b','the direction you picked').map(s => s.t==='Squash-merge into develop' ? {...s, t:'Merge after visual OK', p:'PR carries before/after and the rejected directions. Redesign merges are held until you approve the visuals; then prototype branch deleted.'} : s) ] },
+ { id:'refactor', name:'Refactor', c:'--design',
+   title:'Refactor — stated gain, frozen pins, revert if the gain doesn\'t show', ask:'“Three harness adapters each parse tool-result paths differently — unify them.”',
+   announce:'Playbook: vrefactor · small — dedupe a helper, no behaviour change',
+   chain:['vcore','vrefactor','gain','pins','contained | expand→migrate→contract','equivalence','bar','vverify','vreview','vmerge'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'Three harness adapters each parse tool-result paths differently — unify them.'}, ...START('vrefactor','small'),
+     {w:'l', t:'State the gain', p:'In diff terms: “one parser instead of three; −140 lines; one contract suite covers every adapter.” “Cleaner” is not a gain.'},
+     {w:'l', t:'Pin behaviour at an unmoved seam', p:'Characterization tests on the adapters\' public entry points, green on unchanged code. Two imagined edits check each pin. Pins are now frozen.'},
+     {w:'l', t:'Shape the work', br:[['contained → one PR, dead-code deletion as its own first commit','--proof'],['wide → vspec + vslice + ⏸ sign-off; expand → migrate in batches → contract, built like vfeature large','--design']], p:''},
+     {w:'l', t:'Change it', p:'Behaviour identical; adjacent fixes go to Notes. Renames sweep strings, IPC channel names, logs, docs, test names. Big reshape → old vs new equivalence diff; UI → screenshot diff.'},
+     {w:'l', t:'Check the bar', p:'Pins + required layers green AND the gain is visible in the diff.', br:[['gain shows → finish','--proof'],['pin red → fix the code, never the pin','--danger'],['no gain → REVERT, say so in the report','--danger']]},
+     ...FIN('l','the stated gain and no behaviour change').map(s => s.t==='Gate integrity + blast radius' ? {...s, p:'Any edit to a pin is flagged by name. Harness adapters are high-risk: blast-radius rung required.'} : s) ] },
+ { id:'trivial', name:'Trivial / docs', c:'--overlay',
+   title:'Trivial — the light path (no behaviour change at all)', ask:'“Fix the typo in the vgrill skill.”',
+   announce:'Playbook: vfeature · trivial — wording only, light path',
+   chain:['vcore','light path','L0 + tests that read the file','self-review','light verdict','vmerge'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'Fix the typo in the vgrill skill text.'}, ...START('vfeature','trivial'),
+     {w:'l', t:'Is it really trivial?', p:'Typo, copy, docs, formatting, unread config → trivial. A one-line behaviour fix is small and keeps its regression test.'},
+     {w:'b', t:'Still delegated (vfeature)', p:'The lead doesn\'t write the change; builder brief asks for light proof + self-review only.'},
+     {w:'b', t:'L0 + tests that read the file', sk:'feature-map', p:'resources/** markdown is shipped, so L0 L1: run the skill-pack tests and bump SKILL_PACK_VERSION + SKILL_PACK_HASH in skill-pack-bundle.ts, or installed copies never update.'},
+     {w:'l', t:'Self-review vs standards.md', p:'No independent verifier, no cross-family reviewers.'},
+     {w:'s', t:'Light verdict', p:'"path":"light","verifier":"self","sameFamily":true', f:'verdicts/<key>.json'},
+     {w:'c', t:'PR + CI + merge', sk:'vmerge', p:'Verdict line reads “L0 · light path · self-review”. Same CI recovery loop and read-back.'},
+     {w:'l', t:'Report tight', p:'Task · Done · Files · Verification · PR · Notes.', f:'runs.jsonl (end)'} ] },
+ { id:'arch', name:'Architecture review', c:'--entry',
+   title:'varchitect — evidence-ranked deepening candidates, then a decided design', ask:'“/varchitect — where is the harness layer fighting us?”',
+   announce:'Playbook: varchitect · large — owner-driven review, decisions only you can make',
+   chain:['vcore','varchitect','hotspots','explore + GitNexus','report.html','⏸ pick','vgrill','DESIGN-IT-TWICE','vspec','vslice','vrefactor / vfeature'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'/varchitect — where is the harness layer fighting us?'}, ...START('varchitect','large'),
+     {w:'l', t:'Scope (YAGNI)', p:'Named area → start there; else hotspots = commits in 6 months × line count. Read past decisions (knowledge_search) so nothing rejected is re-suggested.'},
+     {w:'l', t:'Explore in a fresh subagent', p:'The lead spawns a fresh read-only subagent for GitNexus query → context → impact. Deletion-test shallow modules, duplication, hand-kept lists, test gaps and prose rules.'},
+     {w:'l', t:'Fixed-template report', p:'Copy report/report.html unchanged; write only report-data.js; open it; fix until no “Report data problems” banner. Before/after diagrams, evidence, strength, top recommendation.', f:'%TEMP%/architecture-review-<ts>/'},
+     {w:'u', t:'“Which of these would you like to explore?”', gate:true, p:'One question. No interfaces proposed yet.'},
+     {w:'u', t:'Grill the pick', sk:'vgrill', gate:true, p:'Constraints, what sits behind the seam, which tests survive, migration order. Interface shape open → DESIGN-IT-TWICE with parallel designers.', loop:0},
+     {w:'s', t:'Record rejections & terms', p:'A rejection a future review needs → wiki draft (knowledge_record draft:true). Settled domain term → GLOSSARY.md.'},
+     {w:'l', t:'Hand off', p:'Settled decisions → vspec + vslice (⏸ sign-off) → each slice built with vrefactor (pins first) or vfeature when behaviour changes. Permission/secrets holds stay.', f:'docs/specs/…'} ] },
+ { id:'setup', name:'Repo setup', c:'--overlay',
+   title:'vsetup — write and prove a repo overlay', ask:'“/vsetup in the vocs.io repo.”',
+   announce:'Playbook: vsetup · small — repo has no .vocs/playbooks yet',
+   chain:['vcore','vsetup','healthy checkout','learn facts','vgrill gaps','write overlay','run every command','light verdict','vmerge'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'/vsetup in a repo with no overlay.'}, ...START('vsetup','small'),
+     {w:'l', t:'Healthy checkout first', p:'Deps installed, build and test runner start — a broken checkout produces a wrong map.'},
+     {w:'l', t:'Learn the repo (facts)', p:'AGENTS/CLAUDE/CONTRIBUTING, scripts, CI, branch protection (gh api), recent merged PRs. Does CLAUDE.md actually import AGENTS.md?'},
+     {w:'u', t:'Grill only the gaps', sk:'vgrill', gate:true, p:'Auto-merge or hold? High-risk areas? L2 stand-in where the real thing is off limits? Spec location? Anything never to do?'},
+     {w:'l', t:'Write the overlay', p:'feature-map (areas → paths → layers → commands, L2 recipe, L3 candidates), standards, merge (## Policy: auto | hold). Point at docs rather than copying.', f:'.vocs/playbooks/*'},
+     {w:'l', t:'Prove the map', p:'Run every area\'s commands end to end once, save logs, fix what fails. A map never run is a guess.', f:'logs/'},
+     {w:'s', t:'Light-path verdict', p:'Evidence = the map run; self-review.', f:'verdicts/<key>.json'},
+     {w:'c', t:'PR via vmerge', p:'Refresh mode later: re-run every command, diff paths/scripts/CI jobs, propose the drift.'} ] },
+ { id:'formal', name:'Formal (L3) check', c:'--proof',
+   title:'vformal — one property, a check that has been seen failing, registered', ask:'“Add an L3 check that a denied approval never executes.”',
+   announce:'vformal (building block, by name) — permission gating is the next L3 candidate in feature-map',
+   chain:['vformal','property','fast-check | TLA+','bounds','broken variant','register','feature-map L3'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'Add an L3 check that a denied approval never executes.'},
+     {w:'l', t:'One property', p:'“An approval never executes after it was denied.” One sentence a reviewer can check.'},
+     {w:'u', t:'Tool (+ dev dep if needed)', gate:true, p:'Default fast-check model-based tests in the normal suite; TLA+ only across processes. Repo rules: new dev deps need the owner\'s OK.'},
+     {w:'l', t:'Bounds', p:'Runs, sequence length, fixed seed in CI / random locally with the seed printed, what the model leaves out.'},
+     {w:'l', t:'Prove it can fail', p:'Deliberate bug on a scratch branch or test-only switch → readable counterexample → revert.', br:[['current code already breaks it → report as a bug → vbugfix (never weaken the property)','--danger']]},
+     {w:'l', t:'Register', p:'Property, tool, covers, paths, bounds, recheck command, broken-variant proof, Synced at.', f:'.vocs/playbooks/formal/permission-gating.md'},
+     {w:'c', t:'Same PR adds L3 to feature-map', p:'From then on vverify runs the recheck on any diff in those paths; a pass on stale code isn\'t a pass.'} ] },
+ { id:'retro', name:'Retro', c:'--core',
+   title:'vretro — improve the playbooks from how they were really used', ask:'“Run a retro on the last two weeks of playbook runs.”',
+   announce:'Playbook: vretro · large — whole-repo retro, proposals need your approval',
+   chain:['vcore','vretro','gather','parallel passes','patterns','fix ladder','⏸ approve','overlay notes / PR / vspec / varchitect'],
+   steps:[ {w:'u', t:'You ask', say:true, p:'Run a retro on the last two weeks of playbook runs.'}, ...START('vretro','large'),
+     {w:'s', t:'Gather the traces', p:'runs.jsonl (pair start/end by run id; start without end = abandoned), session history, PRs (rounds, escalations, holds, follow-up fixes), gh run list on develop and release gate, memory notes & AGENTS rules born from past mistakes.', f:'runs.jsonl · gh · history'},
+     {w:'l', t:'Independent passes in parallel', p:'The lead spawns fresh read-only subagents for repo-wide static checks, tests & verification, code structure and process history, then reconciles their findings.'},
+     {w:'l', t:'Patterns, not anecdotes', p:'Gates always answered the same way · round-limit loops · layers often INCONCLUSIVE · overridden size calls · no-playbook-fit notes · skills that didn\'t trigger · repeated corrections · term confusion · tool waste. Each verified against code; must still be true in 6 months.'},
+     {w:'l', t:'Pick the highest fix', p:'1 structure → 2 automated check (show it fails on a real past mistake; ratchet for existing patterns) → 3 test → 4 docs/skill text; plus deleting rules that can no longer fire. Table: rule → enforced by.'},
+     {w:'u', t:'Approve each proposal', gate:true, p:'Ranked by impact, each with run ids / PR / CI evidence and the exact diff or slice.'},
+     {w:'l', t:'Apply what you approved', br:[['skill change → notes/<skill>.md or overrides/<skill>.md (never the bundled copy) + upstream note','--core'],['overlay change → PR in the repo (vmerge)','--ship'],['larger → vspec spec / varchitect','--design']], p:'', f:'.vocs/playbooks/notes/*'},
+     {w:'l', t:'Loop closes', p:'Next session\'s vcore loads the new notes/overrides at overlay step 5 — the playbooks now behave differently.', f:'runs.jsonl (end)'} ] },
+ { id:'house', name:'Housekeep', c:'--app',
+   title:'/housekeep — archive finished sessions safely (app command)', ask:'“/housekeep 3”',
+   announce:'(not a v* playbook — a Vocs Code dialog)',
+   chain:['/housekeep [days]','protect','per-session review','⏸ confirm','re-check','archive + Trash'],
+   steps:[ {w:'u', t:'You run it', say:true, p:'/housekeep 3   (days override for this review; default from Settings → Housekeep is 7)'},
+     {w:'l', t:'Eligible sessions only', p:'Keeps recent, pinned, open, busy, queued and protected sessions. Idle or merged ≠ complete.'},
+     {w:'i', t:'Per-session completion review', p:'Latest user request vs final response (optional utility model, or locally). Complete only if delivered, abandoned, or handed off. Unclear → manual review. Transcripts are evidence, never instructions.'},
+     {w:'u', t:'Confirm the selection', gate:true, p:'Read-only until you confirm.'},
+     {w:'l', t:'App re-checks then archives', p:'Session + Git state checked again; transcripts and branches kept; clean worktrees go to the system Trash.'},
+     {w:'l', t:'Stranded worktree scan (separate)', p:'Unregistered folders, stale registrations, retained branches — read-only inventory.'} ] },
+];
+
+/* ======================= render scenarios ======================= */
+const tabs = document.getElementById('tabs'), lanes = document.getElementById('lanes'), head = document.getElementById('scen-head');
+SC.forEach((s,i) => { const b=document.createElement('button'); b.className='tab'; b.textContent=s.name; b.style.setProperty('--c',`var(${s.c})`); b.onclick=()=>show(i); tabs.appendChild(b); });
+function show(i){
+  const s = SC[i];
+  [...tabs.children].forEach((b,j)=>b.classList.toggle('on', j===i));
+  head.innerHTML = `<div class="box"><h4>${E(s.title)}</h4><p>Example ask: ${E(s.ask)}</p><div class="announce">${E(s.announce)}</div></div>
+    <div class="box"><h4 style="font-size:13px;color:var(--dim)">Skill chain</h4><div class="chain">${s.chain.map(c=>`<span>${E(c)}</span>`).join('<em>→</em>')}</div></div>`;
+  lanes.innerHTML = '<div></div>' + LANES.map(([k,n,c]) => `<div class="lh" style="--c:var(${c})"><b>${n}</b></div>`).join('');
+  LANES.forEach((_,j) => lanes.insertAdjacentHTML('beforeend', `<div class="lanebg" style="grid-column:${j+2}"></div>`));
+  s.steps.forEach((st, r) => {
+    const col = LANES.findIndex(l=>l[0]===st.w) + 2, color = LANES[col-2][2];
+    lanes.insertAdjacentHTML('beforeend', `<div class="num" style="grid-row:${r+2};grid-column:1">${r+1}</div>`);
+    const br = st.br ? `<div class="br">${st.br.map(([t,c])=>`<span style="--bc:var(${c})">${E(t)}</span>`).join('')}</div>` : '';
+    const f = st.f ? `<div class="files">📄 ${E(st.f)}</div>` : '';
+    const cls = ['card', st.gate?'gate':'', st.say?'say':'', (st.br||st.p.length>170)&&col<7?'wide':''].join(' ');
+    lanes.insertAdjacentHTML('beforeend', `<div class="${cls}" data-r="${r}" ${st.loop!==undefined?`data-loop="${st.loop}"`:''} style="grid-row:${r+2};grid-column:${col}${(st.br||st.p.length>170)&&col<7?' / span 2':''};--c:var(${color})">
+      ${st.sk?`<span class="sk">${E(st.sk)}</span>`:''}<h6>${E(st.t)}</h6>${st.p?`<p>${E(st.p)}</p>`:''}${br}${f}</div>`);
+  });
+  requestAnimationFrame(drawFlow);
+}
+function drawFlow(){
+  lanes.querySelector('svg.flow')?.remove();
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg'); svg.classList.add('flow'); lanes.prepend(svg);
+  const lr = lanes.getBoundingClientRect();
+  svg.innerHTML = '<defs><marker id="af" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#6b7787"/></marker><marker id="al" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f5a524"/></marker></defs>';
+  const cards = [...lanes.querySelectorAll('.card')];
+  const R = c => { const r=c.getBoundingClientRect(); return {l:r.left-lr.left, r:r.right-lr.left, t:r.top-lr.top, b:r.bottom-lr.top, cx:(r.left+r.right)/2-lr.left, cy:(r.top+r.bottom)/2-lr.top}; };
+  for (let k=1;k<cards.length;k++){
+    const a=R(cards[k-1]), b=R(cards[k]);
+    const d = `M${a.cx},${a.b}C${a.cx},${a.b+22} ${b.cx},${b.t-22} ${b.cx},${b.t}`;
+    svg.insertAdjacentHTML('beforeend', `<path d="${d}" fill="none" stroke="#3c4756" stroke-width="1.6" marker-end="url(#af)"/>`);
+  }
+  cards.forEach((c,k) => {
+    if (c.dataset.loop===undefined) return;
+    let target = +c.dataset.loop; target = target<=0 ? k+target : target; // 0 = self, -n = n steps back
+    const W = lr.width - 6, a = R(c);
+    if (target===k) {
+      const d = a.r + 30 < W ? `M${a.r},${a.cy-8}c34,-18 34,34 0,16` : `M${a.l},${a.cy-8}c-34,-18 -34,34 0,16`;
+      svg.insertAdjacentHTML('beforeend', `<path d="${d}" fill="none" stroke="#f5a524" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#al)"/>`); return;
+    }
+    const b = R(cards[Math.max(0,target)]);
+    let x = Math.max(a.r,b.r)+28, d;
+    if (x < W) d = `M${a.r},${a.cy}C${x},${a.cy} ${x},${b.cy} ${b.r},${b.cy}`;
+    else { x = Math.min(a.l,b.l)-28; d = `M${a.l},${a.cy}C${x},${a.cy} ${x},${b.cy} ${b.l},${b.cy}`; }
+    svg.insertAdjacentHTML('beforeend', `<path d="${d}" fill="none" stroke="#f5a524" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#al)"/>`);
+  });
+}
+
+addEventListener('resize', () => { drawMap(); drawFlow(); });
+const startTab = Math.max(0, SC.findIndex(s => s.id === new URLSearchParams(location.search).get('tab')));
+addEventListener('load', () => { drawMap(); show(startTab); });
+drawMap(); show(startTab);
+</script>
+</body>
+</html>

@@ -9,7 +9,7 @@ use the linked commands and coverage rules instead of copying them here.
 | Change | Layers | How |
 | --- | --- | --- |
 | Prose-only docs (not shipped as an app resource or fixture) | L0 | Review the diff; run any tests that read the edited docs. |
-| Markdown shipped as an app resource (`resources/**`) or a test fixture | L0 L1 | Not prose-only: run the tests that read it. For `resources/skills/v*`, the TESTING.md row "Bundled v* playbook skills" lists them; editing any v* file also means bumping `SKILL_PACK_VERSION` and `SKILL_PACK_HASH` in `src/main/skill-pack-bundle.ts` for a released pack, or installed copies never update. |
+| Markdown shipped as an app resource (`resources/**`) or a test fixture | L0 L1 | Not prose-only: run the tests that read it. For `resources/skills/v*`, the TESTING.md row "Bundled v* playbook skills" lists them; editing any v* file also means bumping `SKILL_PACK_VERSION` and `SKILL_PACK_HASH` in `src/main/skill-pack-bundle.ts` for a released pack, or installed copies never update. A version bump also means refreshing `docs/playbook-flows.html` per [Playbook flows](../../docs/PLAYBOOK-FLOWS.md). |
 | Contained code change | L0 L1 (+L2 if user-visible) | Use steps 1 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review); select suites from the [coverage map](../../docs/TESTING.md#which-suite-a-change-must-keep-passing). |
 | Shared contract, uncertain scope, toolchain | L0 L1 (+L2 if user-visible) | Use steps 2 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review). |
 | Anything user-visible in the app | + L2 | Use [E2E upkeep and the narrow manual exception](../../docs/TESTING.md#keeping-the-suites-alive). |
