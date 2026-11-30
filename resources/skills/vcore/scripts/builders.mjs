@@ -550,8 +550,15 @@ function removeBranch(main, record, dryRun, cache, removedTrees) {
   if (['develop', 'master', 'main'].includes(key)) throw new Keep('protected branch');
   if (typeof base === 'string') {
     const baseKey = refKey(base);
-    if (key === baseKey || key === baseKey.replace(/^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)/, '')) {
-      throw new Keep('branch is the base');
+    if (key === baseKey) throw new Keep('branch is the base');
+    if (baseKey.startsWith('refs/heads/')) {
+      if (key === baseKey.slice('refs/heads/'.length)) throw new Keep('branch is the base');
+    } else if (baseKey.includes('/')) {
+      const qualified = baseKey.replace(/^refs\/remotes\//, '');
+      for (const remote of gitChecked(main, 'remote').split(/\r?\n/).filter(Boolean)) {
+        const prefix = `${refKey(remote)}/`;
+        if (qualified.startsWith(prefix) && key === qualified.slice(prefix.length)) throw new Keep('branch is the base');
+      }
     }
   }
   const { merged, tip } = landed(main, record, cache);
@@ -696,8 +703,8 @@ async function cleanup(input) {
       const state = fs.realpathSync.native(input.state);
       const log = fs.realpathSync.native(record.log);
       const relative = path.relative(windows ? state.toLowerCase() : state, windows ? log.toLowerCase() : log);
-      if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-        throw new Keep('log outside state folder; not removed');
+      if (!relative.startsWith(`logs${path.sep}`) && !relative.startsWith(`builders${path.sep}`)) {
+        throw new Keep('log outside state log folders; not removed');
       }
       if (!stat.isFile() || stat.mtimeMs >= cutoff || [...blocked, ...others].some((other) => samePath(other.log, record.log))) {
         keep('log', record.log, 'not expired, not a regular file, or still in use');

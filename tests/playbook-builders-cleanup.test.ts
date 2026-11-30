@@ -231,7 +231,28 @@ it.each(['absolute path', 'parent segment', 'linked directory'])('keeps an expir
   const output = cleanup('sweep');
   expect(existsSync(victim)).toBe(true);
   expect(readFileSync(victim, 'utf8')).toBe('keep these notes');
-  expect(output).toContain(`Kept log ${log}: log outside state folder; not removed`);
+  expect(output).toContain(`Kept log ${log}: log outside state log folders; not removed`);
+});
+
+it.each(['direct path', 'linked directory'])('keeps runs.jsonl when a recorded log targets it via %s', (route) => {
+  const { dir, log } = record('history', path.join(root, 'gone'), run, old);
+  const victim = path.join(state, 'runs.jsonl');
+  const history = JSON.stringify({ run, outcome: 'started', ts: old.toISOString() }) + '\n';
+  writeFileSync(victim, history);
+  utimesSync(victim, old, old);
+  let recordedLog = victim;
+  if (route === 'linked directory') {
+    const link = path.join(path.dirname(log), 'linked');
+    symlinkSync(state, link, isWin ? 'junction' : 'dir');
+    recordedLog = path.join(link, 'runs.jsonl');
+  }
+  const file = path.join(dir, 'history.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), log: recordedLog }));
+
+  const output = cleanup('cleanup');
+  expect(existsSync(victim)).toBe(true);
+  expect(readFileSync(victim, 'utf8')).toBe(history);
+  expect(output).toContain(`Kept log ${recordedLog}: log outside state log folders; not removed`);
 });
 
 it.each([
@@ -239,11 +260,19 @@ it.each([
   ['master', 'integration'],
   ['main', 'integration'],
   ['release/stable', 'origin/release/stable'],
+  ['feature', 'upstream/feature'],
+  ['feature', 'refs/remotes/upstream/feature'],
+  ['upstream/feature', 'upstream/feature'],
+  ['feature', 'refs/heads/feature'],
   ['in-use', 'integration'],
 ])('keeps protected branch %s with base %s', (branch, base) => {
   git('switch', '-c', 'integration');
   if (branch !== 'main') git('branch', branch);
-  if (base.startsWith('origin/')) git('update-ref', `refs/remotes/${base}`, 'HEAD');
+  for (const remote of ['origin', 'upstream']) {
+    git('remote', 'add', remote, path.join(root, remote));
+    const trackingRef = base.replace(/^refs\/remotes\//, '');
+    if (trackingRef.startsWith(`${remote}/`)) git('update-ref', `refs/remotes/${trackingRef}`, 'HEAD');
+  }
   if (branch === 'in-use') git('worktree', 'add', path.join(root, 'other-worktree'), branch);
   const { dir } = record('protected', path.join(root, 'gone'));
   const file = path.join(dir, 'protected.json');
@@ -253,7 +282,7 @@ it.each([
 
   const result = invoke('cleanup', [], ghScript);
   expect(result.status, result.error?.message ?? result.stderr).toBe(0);
-  expect(git('branch', '--format=%(refname:short)', '--list', branch).trim()).toBe(branch);
+  expect(git('branch', '--format=%(refname)', '--list', branch).trim()).toBe(`refs/heads/${branch}`);
   expect(result.stdout).toContain(`Kept branch ${branch}:`);
 });
 
