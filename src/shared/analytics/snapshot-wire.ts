@@ -5,8 +5,9 @@
 
 export const ANALYTICS_SNAPSHOT_SCHEMA = 1;
 
-/** `days.2026-11`, `sessions.2026-11`, `tools` or `reports`. */
-export const SNAPSHOT_PART_ID = /^(?:(?:days|sessions)\.\d{4}-\d{2}|tools|reports)$/;
+/** `days.2026-11`, `sessions.2026-11`, `pulls.2026-11`, `tools` or `reports`. */
+export const SNAPSHOT_PART_ID = /^(?:(?:days|sessions|pulls)\.\d{4}-\d{2}|tools|reports)$/;
+export const PULL_REQUEST_PART_PREFIX = 'pulls.';
 
 /** Lowercase hex SHA-256 of a part's JSON text. */
 export const SNAPSHOT_PART_HASH = /^[0-9a-f]{64}$/;
@@ -18,8 +19,8 @@ export const SNAPSHOT_PART_HASH = /^[0-9a-f]{64}$/;
 export const ANALYTICS_PART_MAX_BYTES = 1_400_000;
 export const ANALYTICS_PART_MAX_BASE64 = Math.ceil(ANALYTICS_PART_MAX_BYTES / 3) * 4;
 
-/** More parts than a computer could produce (two a month for 25 years, plus tools and reports). */
-export const ANALYTICS_MAX_PARTS = 602;
+/** Three parts a month for 25 years, plus tools and reports. */
+export const ANALYTICS_MAX_PARTS = 902;
 
 export interface SnapshotPartRef {
   id: string;

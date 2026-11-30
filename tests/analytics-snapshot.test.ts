@@ -8,6 +8,7 @@ import { buildAnalyticsSnapshot, assembleSnapshot, projectFolderName, redactPath
 import { ANALYTICS_PART_MAX_BYTES, encodeSnapshot, gunzipText, SnapshotPartTooLargeError } from '../src/shared/analytics/snapshot-codec';
 import { combineSnapshots, summarizeSnapshot } from '../src/shared/analytics/combine';
 import { emptyReliabilityReport, type ReliabilityRow } from '../src/shared/analytics/reliability';
+import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
 import { emptyCodeOutputReport } from '../src/shared/analytics/code-output';
 import { emptyCounters, emptyDimensions, emptySlice } from '../src/shared/usage-rollup';
 import type { SessionMeta, TranscriptItem, UsageDay, UsageSessionRecord, UsageTotals } from '../src/shared/types';
@@ -21,6 +22,14 @@ const ZERO: UsageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
 const usage = (p: Partial<UsageTotals>): UsageTotals => ({ ...ZERO, ...p });
 const T0 = Date.UTC(2026, 10, 20, 12);
 const META = { appVersion: '0.10.1', platform: 'win32' };
+
+function pull(number: number, createdAt = T0 - 10_000): PullRequestRecord {
+  return {
+    repo: 'example/project', number, url: `https://github.com/example/project/pull/${number}`, title: `Pull ${number}`,
+    state: 'merged', isDraft: false, createdAt, mergedAt: T0 - 5_000, closedAt: T0 - 5_000, updatedAt: T0 - 1_000,
+    additions: 70, deletions: 12, reviewDecision: 'approved', checks: 'passed'
+  };
+}
 
 function meta(id: string, projectRoot: string, totals: UsageTotals): SessionMeta {
   return {
@@ -103,6 +112,27 @@ describe('the desktop snapshot leaves paths and receipts behind', () => {
     expect(reliability.signatures[0].examples).toEqual(['exec_1']);
   });
 
+  it('projects exactly the allowed PR fields from the store', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pr-snapshot-'));
+    dirs.push(dir);
+    const store = new AnalyticsStore(dir, { log: () => undefined });
+    await store.load([]);
+    const allowed = pull(1);
+    const privateFields = {
+      body: 'private body', labels: ['private label'], comments: ['private comment'],
+      author: 'private author', headRefName: 'private head', baseRefName: 'private base', localPath: '/private/repo'
+    };
+    store.setPullRequestScope('private-account', { 'example/project': ['example/project'] });
+    const record = { ...privateFields, ...allowed };
+    store.upsertPullRequests(allowed.repo, [record], T0);
+    await store.flush();
+    const json = JSON.stringify(store.snapshot(META, T0));
+    expect(JSON.parse(json)).toHaveProperty('pullRequests', [allowed]);
+    for (const key of [...Object.keys(privateFields), 'accountId', 'reposByOrigin', 'cursors']) {
+      expect(json).not.toContain(`"${key}"`);
+    }
+  });
+
   it('names folders in either separator style', () => {
     expect(projectFolderName('G:\\Vocs-Code\\')).toBe('Vocs-Code');
     expect(projectFolderName('/home/me/app')).toBe('app');
@@ -162,6 +192,35 @@ describe('snapshot parts', () => {
     expect(changed.map((p) => p.id)).toEqual(manifest.parts.map((p) => p.id));
     const texts = new Map(await Promise.all(changed.map(async (p) => [p.id, await gunzipText(p.body)] as const)));
     expect(assembleSnapshot(manifest, texts)).toEqual(snap);
+  });
+
+  it('round-trips PRs by creation month and hashes them independently of input order', async () => {
+    const oldest = pull(1, Date.UTC(2026, 9, 31));
+    const records = [pull(3), oldest, pull(2)];
+    const seed = (pullRequests: PullRequestRecord[]) => {
+      const source = { ...snap, pullRequests };
+      return buildAnalyticsSnapshot(source, snap);
+    };
+    const { manifest, changed } = await encodeSnapshot(seed(records));
+    expect(manifest.schemaVersion).toBe(1);
+    expect(manifest.parts.map((p) => p.id).filter((id) => id.startsWith('pulls.'))).toEqual(['pulls.2026-10', 'pulls.2026-11']);
+    const texts = new Map(await Promise.all(changed.map(async (p) => [p.id, await gunzipText(p.body)] as const)));
+    expect(assembleSnapshot(manifest, texts)).toHaveProperty('pullRequests', [oldest, pull(2), pull(3)]);
+
+    const uploaded = new Map(manifest.parts.map((p) => [p.id, p]));
+    const reordered = records.toReversed().map(({ repo, ...rest }) => ({ ...rest, repo }));
+    const again = await encodeSnapshot(seed(reordered), uploaded);
+    expect(again.manifest.parts).toEqual(manifest.parts);
+    expect(again.changed).toEqual([]);
+    const updated = await encodeSnapshot(seed([oldest, { ...pull(2), checks: 'failed' }, pull(3)]), uploaded);
+    expect(updated.changed.map((p) => p.id)).toEqual(['pulls.2026-11']);
+  });
+
+  it('assembles old manifests without PR parts as an empty list', async () => {
+    const { manifest, changed } = await encodeSnapshot(snap);
+    expect(manifest.parts.some((p) => p.id.startsWith('pulls.'))).toBe(false);
+    const texts = new Map(await Promise.all(changed.map(async (p) => [p.id, await gunzipText(p.body)] as const)));
+    expect(assembleSnapshot(manifest, texts)).toHaveProperty('pullRequests', []);
   });
 
   it('re-encodes only the parts whose content changed', async () => {
@@ -227,6 +286,26 @@ describe('combining computers', () => {
     const at30 = combineSnapshots([{ hostId: 'pc', name: 'Vocs PC', snapshot: pc }, { hostId: 'mac', name: 'Vocs Macmini', snapshot: mac }], 30, T0);
     expect(at30.computers.map((c) => c.summary.reliability.overall.counts.executed)).toEqual([10, 20]);
     expect('reliability' in at30.summary).toBe(false);
+  });
+
+  it('reports PRs per computer and deduplicates by URL before combining', () => {
+    const merged = pull(1, T0 - 10 * 86_400_000);
+    const open = { ...merged, state: 'open' as const, mergedAt: undefined, closedAt: undefined, updatedAt: T0 - 6_000 };
+    const oldOpen = { ...open, number: 2, url: 'https://github.com/example/fork/pull/2', repo: 'example/fork', isDraft: true };
+    const result = combineSnapshots([
+      { hostId: 'pc', name: 'PC', snapshot: { ...pc, pullRequests: [merged] } },
+      // The newer snapshot has an older observation of the shared PR.
+      { hostId: 'mac', name: 'Mac', snapshot: { ...mac, generatedAt: T0 + 1, pullRequests: [open, oldOpen] } },
+      { hostId: 'old', name: 'Older client', snapshot: { ...pc, generatedAt: T0 + 2, pullRequests: [] } }
+    ], 7, T0);
+    expect(result.computers.map(({ summary }) => summary.pullRequests.counts)).toEqual([
+      { created: 0, merged: 1, closedUnmerged: 0, openNow: 0, draftsOpen: 0 },
+      { created: 0, merged: 0, closedUnmerged: 0, openNow: 2, draftsOpen: 1 },
+      { created: 0, merged: 0, closedUnmerged: 0, openNow: 0, draftsOpen: 0 }
+    ]);
+    expect(result.summary.pullRequests.counts).toEqual({ created: 0, merged: 1, closedUnmerged: 0, openNow: 1, draftsOpen: 1 });
+    expect(result.computers.map(({ summary }) => summary.pullRequests.status.lastRefreshedAt)).toEqual([T0, T0 + 1, null]);
+    expect(result.summary.pullRequests.status.lastRefreshedAt).toBe(T0 + 1);
   });
 
   it('summarizes no computers as an empty view', () => {

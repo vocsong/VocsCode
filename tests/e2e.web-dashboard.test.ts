@@ -19,6 +19,10 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import { RemoteHost } from '../src/main/remote/host';
 import { AnalyticsSync } from '../src/main/remote/analytics-sync';
 import { buildAnalyticsSnapshot, type AnalyticsSnapshot } from '../src/shared/analytics/snapshot';
+import { combineSnapshots } from '../src/shared/analytics/combine';
+import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
+import type { AnalyticsHost, AnalyticsPartBody } from '../src/shared/analytics/snapshot-wire';
+import { DashboardLoader } from '../src/web/dashboard/data';
 import { emptyCodeOutputReport } from '../src/shared/analytics/code-output';
 import { emptyReliabilityReport } from '../src/shared/analytics/reliability';
 import { connectCheckCode } from '../src/shared/pairing';
@@ -166,7 +170,34 @@ function analyticsOf(prefix: string, project: string, cost: number, failures: nu
     reliability.overall.counts.failure = failures;
     return [String(range), { reliability, codeOutput: emptyCodeOutputReport(NOW, range) }];
   }));
-  return () => buildAnalyticsSnapshot({ days, sessions, tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, reports }, { generatedAt: Date.now(), appVersion: '0.11.0', platform: 'win32 x64' });
+  const pr: PullRequestRecord = {
+    repo: 'example/project', number: 1, url: 'https://github.com/example/project/pull/1', title: 'Seeded feature',
+    state: 'open', isDraft: false, createdAt: NOW - 60_000, updatedAt: NOW - 30_000,
+    additions: 15, deletions: 3, reviewDecision: 'approved', checks: 'passed'
+  };
+  const pullRequests: PullRequestRecord[] = prefix === 'pc' ? [{ ...pr, state: 'merged', mergedAt: NOW, updatedAt: NOW }] : [pr];
+  return () => buildAnalyticsSnapshot({ days, sessions, pullRequests, tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, reports }, { generatedAt: Date.now(), appVersion: '0.11.0', platform: 'win32 x64' });
+}
+
+// S3 owns the shared tab. Until it lands, assert the dashboard's reports using the real
+// loader against the same signed-in origin and relay data as the built page.
+async function checkPullRequestSummaries(page: Page): Promise<void> {
+  const get = async (pathname: string): Promise<unknown> => {
+    const response = await page.request.get(new URL(pathname, page.url()).href);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const loader = new DashboardLoader({
+    overview: async () => ((await get('/v1/owner/analytics')) as { hosts: AnalyticsHost[] }).hosts,
+    part: async (hostId, id) => (await get(`/v1/owner/analytics/part?${new URLSearchParams({ host: hostId, id })}`)) as AnalyticsPartBody
+  });
+  const { computers } = await loader.load();
+  const snapshots = computers.flatMap(({ host, snapshot }) => snapshot ? [{ hostId: host.hostId, name: host.name, snapshot }] : []);
+  const result = combineSnapshots(snapshots, 30, NOW);
+  expect(result.summary.pullRequests.counts).toMatchObject({ created: 1, merged: 1, openNow: 0 });
+  expect(result.computers.map(({ name, summary }) => [name, summary.pullRequests.counts.merged, summary.pullRequests.counts.openNow])).toEqual([
+    ['Vocs Macmini', 0, 1], ['Vocs PC', 1, 0]
+  ]);
 }
 
 interface Computer {
@@ -338,6 +369,13 @@ describe.runIf(enabled)('web dashboard in a real browser', () => {
     expect(await mac.computer.sync.sync()).toBe('uploaded');
 
     // The dashboard: both computers, combined spend, and the switcher.
+    const fetchedPulls = new Set<string | null>();
+    page.on('response', (res) => {
+      const url = new URL(res.url());
+      if (res.ok() && url.pathname === '/v1/owner/analytics/part' && url.searchParams.get('id')?.startsWith('pulls.')) {
+        fetchedPulls.add(url.searchParams.get('host'));
+      }
+    });
     await page.getByTestId('connect-done').click();
     await page.getByTestId('dashboard').waitFor({ timeout: 30_000 });
     await expect.poll(() => page.getByTestId('computer-card').count(), { timeout: 30_000 }).toBe(2);
@@ -348,6 +386,8 @@ describe.runIf(enabled)('web dashboard in a real browser', () => {
     expect(await page.getByTestId('computer-spend').allInnerTexts()).toEqual(['$4.00', '$3.00']);
     await page.getByTestId('by-computer').waitFor();
     expect(await page.getByText('$7.00').count()).toBeGreaterThan(0);
+    expect(fetchedPulls.size).toBe(2);
+    await checkPullRequestSummaries(page);
     await checkDashboardAppearance(page);
 
     // Sessions name the computer they ran on; reliability is shown per computer.

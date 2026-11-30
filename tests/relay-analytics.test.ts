@@ -85,6 +85,23 @@ describe('analytics snapshot routes', () => {
     expect(((await own.json()) as { manifest: { parts: unknown[] } }).manifest.parts).toHaveLength(2);
   });
 
+  it('commits and serves monthly PR parts alongside ordinary analytics', async () => {
+    const { ctx, store } = harness();
+    const pc = await testDevice(store, 'host', { name: 'Vocs PC', now: T });
+    const id = 'pulls.2026-11';
+    expect((await upload(ctx, pc, id, hash('c'))).status).toBe(200);
+    expect((await upload(ctx, pc, 'tools', hash('b'))).status).toBe(200);
+    const parts: Array<[string, string]> = [['tools', hash('b')], [id, hash('c')]];
+    expect((await commit(ctx, pc, manifest(parts))).status).toBe(200);
+    expect((await overview(ctx))[0].manifest?.parts.map((p) => [p.id, p.hash])).toEqual(parts);
+    const body = await ownerPart(ctx, pc.deviceId, id);
+    expect(body.status).toBe(200);
+    expect(await body.json()).toEqual({ hash: hash('c'), data: 'QUJDRA==' });
+    const invalid = await upload(ctx, pc, 'pulls.november', hash('d'));
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: 'invalid' });
+  });
+
   it('refuses a manifest naming a part the relay does not hold, and commits nothing', async () => {
     const { ctx, store } = harness();
     const pc = await testDevice(store, 'host', { name: 'Vocs PC', now: T });
