@@ -202,6 +202,7 @@ describe('analytics uploader', () => {
       t.data.sessions.push(session(`history-${i}`, createdAt));
       t.data.pullRequests.push({ ...pull, number: i + 1, url: `https://github.com/example/project/pull/${i + 1}`, createdAt, updatedAt: createdAt });
     }
+    t.data.sessions.sort((a, b) => a.createdAt - b.createdAt);
     // After a relay rollback, the parts are already uploaded so the manifest hits the cap first.
     expect(await sync.sync()).toBe('uploaded');
     t.useLegacyRelay();
