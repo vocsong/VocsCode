@@ -196,7 +196,7 @@ it('queues one follow-up per finish and stops after the real watcher reports all
   const { watch, sendMessage } = setup();
   const first = await startBuilder('first');
   const second = await startBuilder('second');
-  await watch('tool-1', { state, run });
+  watch('tool-1', { state, run });
   expect(watchSpawn).toHaveBeenCalledExactlyOnceWith(process.execPath,
     [builders, 'watch', '--state', state, '--run', run], expect.anything());
   await first();
@@ -223,16 +223,16 @@ it('queues one follow-up per finish and stops after the real watcher reports all
 it.each(['shutdown', 'unwatch'] as const)('keeps one quiet watcher and kills it on %s', async (action) => {
   const { watch, unwatch, sendMessage } = setup();
   const finish = await startBuilder('pending');
-  await watch('tool-1', { state, run });
+  watch('tool-1', { state, run });
   const child = watchChild(0);
   const stdout = output(child);
-  await watch('tool-2', { state, run });
+  watch('tool-2', { state, run });
   await wait(() => expect(stdout()).toContain('Polling every'));
   expect(child.exitCode).toBeNull();
   expect(watchSpawn).toHaveBeenCalledTimes(1);
   expect(sendMessage).not.toHaveBeenCalled();
   if (action === 'shutdown') shutdown?.();
-  else await unwatch('tool-3', { state, run });
+  else unwatch('tool-3', { state, run });
   await wait(() => expect(child.signalCode).toBe('SIGTERM'));
   await finish();
   expect(watchSpawn).toHaveBeenCalledTimes(1);
@@ -242,7 +242,7 @@ it.each(['shutdown', 'unwatch'] as const)('keeps one quiet watcher and kills it 
 it('reports a stall once, silently re-arms after a quiet watch limit, and reports the eventual finish', async () => {
   const { watch, sendMessage } = setup();
   const finish = await startBuilder('slow', '0.025');
-  await watch('tool-1', { state, run });
+  watch('tool-1', { state, run });
   await wait(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     content: expect.stringContaining('slow\tstalled\t'),
   }), followUp));
