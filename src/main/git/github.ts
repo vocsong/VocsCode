@@ -187,13 +187,12 @@ async function discoveredPrState(cwd: string, pr: PrInfo): Promise<BranchGitStat
 }
 
 /** Classifies the latest named PR or, with no explicit ref, the session's branch. */
-export async function branchGitState(cwd: string, branch: string | undefined, q: SessionPrQuery = {}): Promise<BranchGitState> {
+export async function branchGitState(cwd: string, branch: string, q: SessionPrQuery = {}): Promise<BranchGitState> {
   const latestRef = q.prRefs?.at(-1);
   if (latestRef) {
     const target = latestRef.repo && parseGitHubPullRequestUrl(`https://github.com/${latestRef.repo}/pull/${latestRef.number}`);
     return target ? exactPrState(cwd, target) : unknownBranchGitState();
   }
-  if (!branch) return unknownBranchGitState();
 
   const root = await gitRoot(cwd);
   if (!root) return unknownBranchGitState();
@@ -214,7 +213,7 @@ export async function branchGitState(cwd: string, branch: string | undefined, q:
     const [solePr] = all;
     if (all.length === 1 && solePr) {
       if (solePr.state === 'MERGED') return { pr: false, merged: true };
-      if (solePr.state === 'OPEN') return discoveredPrState(root, solePr);
+      if (solePr.state === 'OPEN') return { pr: true, merged: false };
     }
   }
   // A merge commit on a base branch whose second parent is the branch tip means the

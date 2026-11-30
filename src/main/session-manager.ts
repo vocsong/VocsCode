@@ -2150,7 +2150,7 @@ export class SessionManager {
             }
             this.schedulePersist(meta);
           }
-          if (event.status === 'stopped' && !gitParked) this.gitState.schedule(sessionId);
+          if (event.status === 'stopped' && !gitParked && meta.worktreeBranch) this.gitState.schedule(sessionId);
           // Status events are the live source of truth for the sidebar. Terminal statuses also
           // persist above, but every transition must be published immediately.
           this.pushSessions();
