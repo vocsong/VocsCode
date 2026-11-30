@@ -464,6 +464,11 @@
   border-radius: 2px;
 }
 
+.swatch-marker {
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+
 /* Horizontal bar lists */
 .hbars {
   display: flex;
