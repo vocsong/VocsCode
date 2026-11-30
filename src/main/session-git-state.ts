@@ -150,7 +150,7 @@ export class SessionGitStateController {
   private async check(id: string, timer: NodeJS.Timeout): Promise<void> {
     if (this.timers.get(id) !== timer) return;
     const meta = this.host.getSession(id);
-    if (!meta || !this.checkable(meta)) {
+    if (!meta?.worktreeBranch || !this.checkable(meta)) {
       this.timers.delete(id);
       return;
     }
@@ -161,9 +161,10 @@ export class SessionGitStateController {
       meta.cwd === cwd &&
       meta.worktreeBranch === worktreeBranch &&
       this.checkable(meta);
+    let newHeadWithoutChecks = false;
     try {
       const prRefs = await this.host.sessionPrRefs(id, { latestOnly: true });
-      if (!current() || (!prRefs.length && !worktreeBranch)) return;
+      if (!current()) return;
       const q: SessionPrQuery = prRefs.length
         ? { prRefs }
         : {
@@ -185,6 +186,7 @@ export class SessionGitStateController {
       }
       // A mission Lead's PR merged or closed ends the mission and frees its worktrees.
       if (meta.mission) this.host.mission()?.gitState(meta, state);
+      newHeadWithoutChecks = state.pullRequest?.checks === 'none' && state.pullRequest.head !== meta.pullRequest?.head;
       const changed = this.updatePullRequest(meta, state.pullRequest);
       const next: SessionStatus = state.merged ? 'merged' : state.pr ? 'pr' : 'idle';
       // Git evidence can upgrade a stopped harness, but never downgrade it to idle.
@@ -203,9 +205,8 @@ export class SessionGitStateController {
       // An old completion must not clear or rearm a newer refresh's timer.
       if (meta.status === 'pr' && current()) {
         const checks = meta.pullRequest?.checks;
-        this.schedule(id, checks === 'running' || checks === 'none' ? SessionGitStateController.CHECKS_RECHECK_MS : SessionGitStateController.RECHECK_MS);
-      }
-      else if (this.timers.get(id) === timer) this.timers.delete(id);
+        this.schedule(id, checks === 'running' || newHeadWithoutChecks ? SessionGitStateController.CHECKS_RECHECK_MS : SessionGitStateController.RECHECK_MS);
+      } else if (this.timers.get(id) === timer) this.timers.delete(id);
     }
   }
 
