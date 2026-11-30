@@ -1,6 +1,6 @@
 # Deterministic playbook verification
 
-Status: building · 2026-11-30 · tracks issue 781
+Status: done · 2026-11-30 · tracks issue 781
 
 A Lead, Builder, verifier, reviewer or resumed session can't currently answer three questions
 mechanically: what must run, what actually ran, and does that proof still apply to the head we're
@@ -170,8 +170,8 @@ acceptance check and runs once more on `develop` after S8 lands.
 - [x] S6 Regression replay with pinned SHAs and seeds
 - [x] S5 Report-only readiness and head-matched merge helper
 - [x] S7 Offline integrated acceptance scenario
-- [ ] S8 Playbooks, docs and glossary adopt the tools
-- [ ] Integrated acceptance passes on `develop`
+- [x] S8 Playbooks, docs and glossary adopt the tools
+- [x] Integrated acceptance passes on `develop` (at `e55023e8`: `tests/playbook-acceptance.test.ts` plus the tool suites, 215 tests across 8 files, no skips)
 
 ## Out of scope
 
