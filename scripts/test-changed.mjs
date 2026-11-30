@@ -32,7 +32,12 @@ try {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
 }
-const reason = fullRunReason(planOnly ? [...changed].sort() : changed);
+// Match the default string sort's UTF-16 code-unit order without locale collation.
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+const reason = fullRunReason(planOnly ? [...changed].sort(compareCodeUnits) : changed);
 const scope = reason ? [] : ['--changed', base, '--passWithNoTests'];
 
 function discoverSuites() {
@@ -57,7 +62,7 @@ function discoverSuites() {
       }
       return relative.split(path.sep).join('/');
     });
-    return [...new Set(suites)].sort();
+    return [...new Set(suites)].sort(compareCodeUnits);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
