@@ -7,7 +7,8 @@ import path from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import { expect, it } from 'vitest';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
-import type { SessionMeta } from '../src/shared/types';
+import { MCP_BUILTIN_IDS } from '../src/shared/types';
+import type { PiRuntime, SessionMeta } from '../src/shared/types';
 import { openNewSession, pickModel, seedSettings } from './e2e-ui';
 import type { ScriptedCall } from './pi-offline-runner';
 
@@ -64,12 +65,14 @@ it.runIf(Boolean(packageDir))('runs default Pi CLI and opted-in SDK concurrently
   const file = path.join(project, 'approval.txt');
   const provider = 'sdk-ui-loopback', model = 'sdk-ui-model', key = 'stored-sdk-ui-fixture';
   const cliFirst = 'start the CLI chat', sdkFirst = 'deny this write', sdkAllow = 'allow this write';
+  const pause = (mode: PiRuntime) => `pause here: ${mode}`;
+  const partial = (mode: PiRuntime) => `partial fixture stream (${mode})`;
   const launchHeader = 'x-vocs-fixture-pi-launch';
   type ModelMessage = { role: string; content?: unknown };
   const messageText = (message?: ModelMessage) => typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content);
   const requests: { messages: ModelMessage[]; launch: string | undefined }[] = [];
   let rejected = 0;
-  let interrupted = false;
+  const interruptedStreams: PiRuntime[] = [];
   let app: ElectronApplication | undefined;
   const closeApp = async () => {
     await app?.close();
@@ -92,9 +95,11 @@ it.runIf(Boolean(packageDir))('runs default Pi CLI and opted-in SDK concurrently
     const chunk = (delta: object, finish: string | null = null) => res.write(`data: ${JSON.stringify({
       id: 'sdk-ui', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason: finish }],
     })}\n\n`);
-    if (last?.role === 'user' && text?.includes('pause here')) {
-      chunk({ content: 'partial fixture stream' });
-      res.on('close', () => { interrupted = true; });
+    const streamingMode = (['cli', 'sdk'] as const).find((mode) => text?.includes(pause(mode)));
+    if (last?.role === 'user' && streamingMode) {
+      // There is deliberately no terminal SSE chunk. Only a client disconnect can end this response.
+      res.once('close', () => { if (!res.writableEnded) interruptedStreams.push(streamingMode); });
+      chunk({ content: partial(streamingMode) });
       return;
     }
     if (last?.role === 'user' && (text?.includes(sdkFirst) || text?.includes(sdkAllow))) {
@@ -134,6 +139,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     // Leave the SDK pin unset: both runtimes must use the selected installation.
     await fs.writeFile(settingsFile, seedSettings(project, {
       defaultHarness: 'pi', defaultUseWorktree: false, defaultPermissionMode: 'ask', binaries: { pi: binary },
+      mcpDisabledBuiltins: MCP_BUILTIN_IDS,
     }));
     const launch = async () => {
       app = await launchDesktop(userData, home);
@@ -149,13 +155,13 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       cli: { entry: await fs.realpath(entry) },
       sdk: { entry: await fs.realpath(path.join(resources, 'pi', 'sdk-worker.mjs')), sdkPackage: installed },
     };
-    const lastUserMessages = (mode: 'cli' | 'sdk') => {
+    const lastUserMessages = (mode: PiRuntime) => {
       const request = requests.at(-1);
       const observed = request?.launch ? JSON.parse(decodeURIComponent(request.launch)) : undefined;
       expect(observed).toEqual(launches[mode]);
       return request?.messages.filter((message) => message.role === 'user').map(messageText) ?? [];
     };
-    const createSession = async (mode: 'cli' | 'sdk') => {
+    const createSession = async (mode: PiRuntime) => {
       const knownIds = new Set((await invoke(win, 'sessions:list', undefined)).map(({ id }) => id));
       const created = async () => (await invoke(win, 'sessions:list', undefined)).filter(({ id }) => !knownIds.has(id));
       await openNewSession(win);
@@ -193,6 +199,23 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       const items = await transcript(id);
       return { status: meta?.status, error: meta?.lastError, turns: items.flatMap((row) => row.kind === 'turn' ? [row.status] : []) };
     }, { timeout: 25_000 }).toEqual({ status: 'idle', error: undefined, turns });
+    const assertPartial = async (id: string, mode: PiRuntime, streaming: boolean) => {
+      const rows = await transcript(id);
+      expect(rows.flatMap((row) => row.kind === 'assistant' && row.text === partial(mode) ? [row.streaming] : [])).toEqual([streaming]);
+    };
+    const startStream = async (id: string, mode: PiRuntime) => {
+      await send(pause(mode));
+      await win.getByText(partial(mode), { exact: true }).waitFor({ timeout: 20_000 });
+      expect(lastUserMessages(mode).at(-1)).toContain(pause(mode));
+      expect((await state(id))?.status).toBe('running');
+      await assertPartial(id, mode, true);
+    };
+    const interruptStream = async (id: string, mode: PiRuntime, turns: string[], closed: PiRuntime[]) => {
+      await win.getByTitle('Interrupt (Esc)', { exact: true }).click({ timeout: 10_000 });
+      await assertTurns(id, turns);
+      await expect.poll(() => interruptedStreams, { timeout: 10_000 }).toEqual(closed);
+      await assertPartial(id, mode, false);
+    };
     const sdk = await createSession('sdk');
     const cli = await createSession('cli'); // New Session defaults to CLI again after the SDK choice.
     await openSession(sdk);
@@ -207,9 +230,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     await assertTurns(sdk, ['completed', 'completed']);
     expect(await fs.readFile(file, 'utf8')).toBe('approved');
     expect((await transcript(sdk)).filter((row) => row.kind === 'assistant' && row.text === 'authenticated fixture reply' && !row.streaming)).toHaveLength(2);
-    await send('pause here');
-    await win.getByText('partial fixture stream', { exact: true }).waitFor();
-    expect(lastUserMessages('sdk').at(-1)).toContain('pause here');
+    await startStream(sdk, 'sdk');
 
     // The loopback provider leaves the SDK stream open while the CLI starts and completes a turn.
     await openSession(cli);
@@ -218,12 +239,15 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     await win.getByText('authenticated fixture reply', { exact: true }).waitFor();
     expect(lastUserMessages('cli').at(-1)).toContain(cliFirst);
     expect((await state(sdk))?.status).toBe('running');
-    expect(interrupted).toBe(false);
+    expect(interruptedStreams).toEqual([]);
     await openSession(sdk);
-    await win.getByTitle('Interrupt (Esc)', { exact: true }).click();
     const sdkTurns = ['completed', 'completed', 'interrupted'];
-    await assertTurns(sdk, sdkTurns);
-    await expect.poll(() => interrupted).toBe(true);
+    await interruptStream(sdk, 'sdk', sdkTurns, ['sdk']);
+
+    await openSession(cli);
+    await startStream(cli, 'cli');
+    const cliTurns = ['completed', 'interrupted'];
+    await interruptStream(cli, 'cli', cliTurns, ['sdk', 'cli']);
 
     const capture = async (id: string) => {
       const ref = (await state(id))?.harnessRef.piSessionFile;
@@ -238,7 +262,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     await closeApp();
     win = await launch();
     for (const lane of [
-      { id: cli, mode: 'cli', history: cliHistory, turns: ['completed'], prior: [cliFirst], other: sdkFirst },
+      { id: cli, mode: 'cli', history: cliHistory, turns: cliTurns, prior: [cliFirst], other: sdkFirst },
       { id: sdk, mode: 'sdk', history: sdkHistory, turns: sdkTurns, prior: [sdkFirst, sdkAllow], other: cliFirst },
     ] as const) {
       const { id, mode, history, turns, prior, other } = lane;
@@ -254,7 +278,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       expect(users).toEqual(expect.arrayContaining(prior.map((text) => expect.stringContaining(text))));
       expect(users.join('\n')).not.toContain(other);
     }
-    expect(requests).toHaveLength(8);
+    expect(requests).toHaveLength(9);
     await closeApp();
 
     // An invalid SDK pin must not fall back to CLI. The obsolete global runtime setting must not
@@ -273,13 +297,13 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
     await send('must never reach the provider');
     await win.getByText(/Cannot locate the SDK behind the selected Pi executable or package/).first().waitFor();
     expect((await state(sdk))?.status).toBe('error');
-    expect(requests).toHaveLength(8);
+    expect(requests).toHaveLength(9);
     await openSession(cli);
     expect((await state(cli))?.config.piRuntime).toBeUndefined();
     await send('CLI still works with a bad SDK pin');
-    await assertTurns(cli, ['completed', 'completed', 'completed']);
+    await assertTurns(cli, [...cliTurns, 'completed', 'completed']);
     expect(lastUserMessages('cli').at(-1)).toContain('CLI still works with a bad SDK pin');
-    expect(requests).toHaveLength(9);
+    expect(requests).toHaveLength(10);
     expect(rejected).toBe(0);
   } finally {
     await closeApp();
@@ -298,23 +322,41 @@ it.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('runs main-chat beha
   const model = { provider: 'vocs-offline', model: 'scripted' };
   const file = path.join(project, 'alias.txt');
   const launchedEntry = path.join(tmp, 'launch-entry.json');
+  const mcpCalls = path.join(tmp, 'mcp-calls.jsonl');
+  const mcpTool = 'mcp__parity__echo';
   let app: ElectronApplication | undefined;
   try {
     await Promise.all([extensions, userData, project].map((dir) => fs.mkdir(dir, { recursive: true })));
     // Global discovery works for both modes, without passing CLI-only -e/--provider flags to SDK.
     // Pi 0.87.0 auto-discovers .js extensions, but not the shared fixture's .mjs filename.
     await fs.copyFile(path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), path.join(extensions, 'pi-scripted-provider.js'));
-    // Observe the serving process from inside its real session, without a wrapper or argv dump.
-    await fs.writeFile(path.join(extensions, 'launch-entry.js'), `
+    // The global fixture both identifies the serving process and registers a real Pi command.
+    await fs.writeFile(path.join(extensions, 'parity.js'), `
 import { realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-export default (pi) => pi.on('session_start', () => {
-  const entry = realpathSync(process.argv[1]);
-  const sdkPackage = basename(entry) === 'sdk-worker.mjs' ? realpathSync(process.argv[2]) : undefined;
-  writeFileSync(${JSON.stringify(launchedEntry)}, JSON.stringify({ entry, sdkPackage }));
-});
+export default (pi) => {
+  pi.on('session_start', () => {
+    const entry = realpathSync(process.argv[1]);
+    const sdkPackage = basename(entry) === 'sdk-worker.mjs' ? realpathSync(process.argv[2]) : undefined;
+    writeFileSync(${JSON.stringify(launchedEntry)}, JSON.stringify({ entry, sdkPackage }));
+  });
+  pi.registerCommand('parity-echo', {
+    description: 'Run the offline MCP echo fixture',
+    handler: (text, ctx) => {
+      ctx.ui.notify('Pi parity command received: ' + text, 'info');
+      pi.sendUserMessage(JSON.stringify({ calls: [{ id: 'allowed-mcp', name: ${JSON.stringify(mcpTool)}, arguments: { text } }] }));
+    },
+  });
+};
 `);
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries: { pi: binary } }));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+      binaries: { pi: binary },
+      mcpDisabledBuiltins: MCP_BUILTIN_IDS,
+      mcpServers: [{
+        id: 'parity', transport: 'stdio', command: process.execPath,
+        args: [path.join(root, 'tests', 'fixtures', 'pi-parity-mcp.mjs'), mcpCalls],
+      }],
+    }));
     app = await launchDesktop(userData, home);
     const win = await app.firstWindow();
     await win.waitForSelector('.brand');
@@ -451,6 +493,38 @@ export default (pi) => pi.on('session_start', () => {
     expect(steerRows.flatMap((row) => row.kind === 'assistant' && !row.streaming && row.text ? [row.text] : [])).toEqual(['COMPAT_OK']);
     expect(final.filter((row) => row.kind === 'info' && row.level === 'error')).toEqual([]);
     expect(new Set(final.map((row) => row.id)).size).toBe(final.length);
+
+    // A real stdio tool must not execute on Deny, or before an approval arrives.
+    const mcpCard = card.filter({ hasText: `pi wants to use ${mcpTool}` });
+    await send({ id: 'denied-mcp', name: mcpTool, arguments: { text: 'denied parity' } });
+    await mcpCard.getByRole('button', { name: 'Deny', exact: true }).click({ timeout: 20_000 });
+    const afterDeny = [...settled.turns, 'completed'];
+    await expect.poll(turnState, { timeout: 25_000 }).toEqual(idle(afterDeny));
+    await expect(fs.stat(mcpCalls)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // /llama is discovery only. Select our safe global extension command and prove Pi ran its
+    // handler: raw slash text sent to the scripted model would not generate this MCP tool call.
+    await draft.fill('/llama');
+    await win.locator('.slash-popover .slash-item[data-source="harness"] .slash-name').filter({ hasText: /^\/llama$/ }).waitFor({ timeout: 10_000 });
+    await draft.fill('/parity-ec');
+    await win.getByRole('listbox', { name: 'Slash commands' }).getByRole('option', { name: /^\/parity-echo\b/ })
+      .and(win.locator('[data-source="harness"]')).click({ timeout: 10_000 });
+    const completion = await draft.inputValue();
+    expect(completion).toBe('/parity-echo ');
+    const value = 'approved parity';
+    await draft.fill(completion + value);
+    await sendButton.click();
+    await win.getByText(`Pi parity command received: ${value}`, { exact: true }).waitFor({ timeout: 10_000 });
+    const allowMcp = mcpCard.getByRole('button', { name: 'Allow once', exact: true });
+    await allowMcp.waitFor({ timeout: 20_000 });
+    await expect(fs.stat(mcpCalls)).rejects.toMatchObject({ code: 'ENOENT' });
+    await allowMcp.click();
+    await expect.poll(turnState, { timeout: 25_000 }).toEqual(idle([...afterDeny, 'completed']));
+    expect(await fs.readFile(mcpCalls, 'utf8')).toBe(`${JSON.stringify({ text: value })}\n`);
+    expect((await transcript()).filter((row) => row.kind === 'tool' && row.name === mcpTool)).toMatchObject([
+      { id: 'denied-mcp', status: 'declined' },
+      { id: 'allowed-mcp', status: 'done', output: `echo:${value}:VOCS_PI_STDIO` },
+    ]);
   } finally {
     try { await app?.close(); } finally { await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
   }
