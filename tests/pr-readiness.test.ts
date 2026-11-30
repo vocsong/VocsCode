@@ -50,21 +50,16 @@ function run(data: Partial<Fixture>, replies: Reply[] = [[preflight, pr]], mode 
     for (const [name, value] of Object.entries(data)) {
       if (value !== undefined) writeFileSync(path.join(cwd, `${name}.json`), JSON.stringify(value));
     }
-    const fake = path.join(cwd, 'fake-gh.cjs');
+    const fake = path.resolve(import.meta.dirname, 'fixtures/playbook-acceptance/fake-gh.cjs');
     const calls = path.join(cwd, 'calls.jsonl');
+    const queue = path.join(cwd, 'replies.json');
     writeFileSync(calls, '');
-    writeFileSync(fake, `const fs = require('node:fs');
-      const args = process.argv.slice(2);
-      const index = fs.readFileSync(${JSON.stringify(calls)}, 'utf8').trim().split('\\n').filter(Boolean).length;
-      fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
-      const reply = ${JSON.stringify(replies)}[index];
-      if (!reply || JSON.stringify(reply[0]) !== JSON.stringify(args)) process.exit(90);
-      if (reply[1] !== null) console.log(JSON.stringify(reply[1]));
-      process.exitCode = reply[2] ?? 0;`);
+    writeFileSync(queue, JSON.stringify(replies));
     const proc = spawnSync(process.execPath, [script, ...mode, '--pr', '12', ...extra,
       '--record', 'record.json', '--current', 'current.json', ...(data.review ? ['--review', 'review.json'] : []),
       ...(data.verdict ? ['--verdict', 'verdict.json'] : [])], {
-      cwd, env: { ...process.env, VOCS_READINESS_GH: fake }, encoding: 'utf8', timeout: 15_000,
+      cwd, env: { ...process.env, VOCS_READINESS_GH: fake, TEST_GH_CALLS: calls, TEST_GH_REPLIES: queue,
+        TEST_GH_HANDLER: '' }, encoding: 'utf8', timeout: 15_000,
     });
     return { status: proc.status, stderr: proc.stderr, discoveryRan: existsSync(path.join(cwd, 'discovery-ran')),
       json: proc.stdout ? JSON.parse(proc.stdout) : null,
