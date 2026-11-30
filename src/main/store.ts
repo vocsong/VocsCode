@@ -70,6 +70,7 @@ export class SessionStore {
       }
       s.queued = 0;
       delete s.ongoing;
+      delete s.pullRequest;
       // A previous process's tier observation is never evidence for a resumed request.
       if (s.fastModeStatus || s.config?.fastMode === true) s.fastModeStatus = { state: s.config?.fastMode === true ? 'requested' : 'off' };
       if (sanitizePersistedContextUsage(s.config?.harness, s.usage)) sanitizedContext++;
@@ -199,11 +200,10 @@ export class SessionStore {
     return next;
   }
 
-  /** Strip ephemeral live fields (such as `ongoing`) before persisting `sessions.json`. */
+  /** Strip ephemeral live fields before persisting `sessions.json`. */
   private persistedSnapshot(list: readonly SessionMeta[]): SessionMeta[] {
     return list.map((s) => {
-      if (!s.ongoing) return structuredClone(s);
-      const { ongoing: _ongoing, ...rest } = s;
+      const { ongoing: _ongoing, pullRequest: _pullRequest, ...rest } = s;
       return structuredClone(rest);
     });
   }
