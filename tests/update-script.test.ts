@@ -10,9 +10,9 @@ const { scripts } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'ut
 };
 
 describe('update script', () => {
-  it('installs production and development dependencies before rebuilding', () => {
+  it('installs locked production and development dependencies before rebuilding', () => {
     expect(scripts.update).toBe(
-      'git pull && npm install --include=dev && npm run build && npm start',
+      'git pull && npm ci --include=dev && npm run build && npm start',
     );
   });
 
