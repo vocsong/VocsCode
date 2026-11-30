@@ -49,7 +49,8 @@ function scope() {
     const status = node([vitest, 'list', '--filesOnly', '--changed', base, '--passWithNoTests', '--exclude', LIVE, `--json=${list}`], ['ignore', 'ignore', 'inherit']);
     if (status !== 0) return { full: 'listing the affected test files failed' };
     const affected = JSON.parse(readFileSync(list, 'utf8')).map((entry) => path.relative(root, entry.file).replace(/\\/g, '/'));
-    const extras = affectedExtras(affected, allowlist);
+    // The pack version check is required even when the current import graph cannot see a deletion.
+    const extras = affectedExtras([...affected, 'tests/skill-pack-version.test.ts'], allowlist);
     if (extras.length > cap) return { full: `${extras.length} affected test files exceed the cap of ${cap}` };
     return { extras, changed: changed.length };
   } finally {
