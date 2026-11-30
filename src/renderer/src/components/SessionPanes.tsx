@@ -7,9 +7,11 @@
  * follow state, and a pane re-renders only when its own session's transcript or metadata changes.
  */
 import React, { useEffect, useRef, useState } from 'react';
+import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
 import { sessionTitleText } from '../../../shared/session-title';
 import { extractDroppedFiles, isFileDrag } from '../attachments';
 import { MIN_PANE_PX, SESSION_DRAG_TYPE, dropZoneAt, visiblePaneSessions, type DropZone, type PaneLayout, type SessionPane } from '../panes';
+import { useLiveBuilders } from '../live-builders';
 import { sortSessionRows } from '../sessionOrder';
 import { toastError, useStore } from '../store';
 import { Composer } from './Composer';
@@ -163,6 +165,7 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
 function PanePicker({ pane }: { pane: SessionPane }) {
   const sessions = useStore((s) => s.sessions);
   const layout = useStore((s) => s.layout);
+  const builders = useLiveBuilders();
   const shown = new Set(layout.panes.map((p) => p.sessionId));
   const choices = sortSessionRows(sessions.filter((s) => !s.archived && !shown.has(s.id))).slice(0, 8);
   const open = (id: string) => void useStore.getState().setActive(id).catch(toastError);
@@ -177,7 +180,7 @@ function PanePicker({ pane }: { pane: SessionPane }) {
         <div className="pane-picker-list" role="list">
           {choices.map((session) => (
             <button key={session.id} type="button" role="listitem" className="pane-picker-item" onClick={() => open(session.id)}>
-              <StatusDot status={session.status} />
+              <StatusDot status={isParkedStatus(session.status) && hasLiveWork(session, builders.get(session.id)) ? 'ongoing' : session.status} />
               <SessionTitle session={session} className="pane-picker-name" />
               {session.worktreeBranch && <span className="muted small pane-picker-branch" title={session.worktreeBranch}>{session.worktreeBranch}</span>}
             </button>

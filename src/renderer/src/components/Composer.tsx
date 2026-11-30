@@ -6,7 +6,7 @@ import { HARNESS_BY_ID } from '../../../shared/harness-meta';
 import { harnessRoutedText, slashEntries, type HarnessCommand, type SlashEntry } from '../../../shared/harness-commands';
 import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
-import { hasOngoingWork } from '../../../shared/ongoing';
+import { hasLiveWork } from '../../../shared/ongoing';
 import { modelName } from '../../../shared/model-names';
 import { insertTranscript } from '../../../shared/dictation';
 import { isSharedSkillCommand, parseSharedSkillCommand, type SharedSkillInfo } from '../../../shared/shared-skills';
@@ -16,6 +16,7 @@ import { fmtCost } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
 import { openSettings } from './SettingsView';
 import { useSessionModels } from '../models';
+import { useSessionBuilders } from '../live-builders';
 import { NO_COMPOSER_HISTORY, useStore } from '../store';
 import * as host from '../terminal/host';
 import { useUiMode } from '../ui-mode';
@@ -105,6 +106,8 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const caps = harness.capabilities;
   const archiving = useStore((s) => !!s.archiving[session.id]);
   const uiMode = useUiMode();
+  // A live playbook builder is background work the lead will report on, like a harness task.
+  const builders = useSessionBuilders(session.id);
   const { models } = useSessionModels(session);
   const currentModel = session.activeModel ?? session.config.model;
   const currentInfo = models.find((m) => currentModel && m.id === currentModel.model && m.provider === currentModel.provider);
@@ -641,7 +644,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
           aria-activedescendant={sharedActive ? `${sharedListId}-${sharedActiveIndex}` : undefined}
           placeholder={busy
             ? (caps.steer ? 'Steer the agent… (Enter sends now; send menu to queue)' : 'Queue a follow-up… (sent after this turn)')
-            : hasOngoingWork(session) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
+            : hasLiveWork(session, builders) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
           rows={1}
           spellCheck
         />

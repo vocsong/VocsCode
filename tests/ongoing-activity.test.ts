@@ -7,8 +7,8 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
-import { hasOngoingWork, ongoingBadgeLabel, ongoingStripHeadline, runningSubagentCount } from '../src/shared/ongoing';
-import { classifySessionOngoingProcesses, type TrackedProcess } from '../src/shared/processes';
+import { hasOngoingWork, ongoingBadgeLabel, ongoingStripHeadline, runningSubagentCount, sessionActivityBadge } from '../src/shared/ongoing';
+import { builderCountKey, classifySessionOngoingProcesses, isBuilderSupervisor, parseBuilderCountKey, type TrackedProcess } from '../src/shared/processes';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { PiAdapter } from '../src/main/harness/pi';
@@ -53,6 +53,38 @@ describe('shared ongoing helpers', () => {
     expect(ongoingStripHeadline([{ id: '1', kind: 'task', detail: 'timer', label: 'Wait 60s', startedAt: 1 }])).toBe('Timer running');
     expect(ongoingStripHeadline([{ id: '1', kind: 'hook', detail: 'Stop', label: 'verify', startedAt: 1 }])).toBe('Stop hook running');
     expect(runningSubagentCount({ ongoing: [{ id: '1', kind: 'subagent', label: 'A', startedAt: 1 }, { id: '2', kind: 'task', label: 'B', startedAt: 2 }] })).toBe(1);
+  });
+
+  it('recognises only a node builders.mjs _supervise command as a playbook builder', () => {
+    const is = (command?: string) => isBuilderSupervisor({ label: 'builders.mjs _supervise', ...(command === undefined ? {} : { command }) });
+    // How builders.mjs launches its supervisor: process.execPath, the script, then _supervise.
+    expect(is('"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.claude\\skills\\vcore\\scripts\\builders.mjs" _supervise --status x.json')).toBe(true);
+    expect(is('/usr/local/bin/node /home/me/.pi/skills/vcore/scripts/builders.mjs _supervise')).toBe(true);
+    expect(is('node C:\\notbuilders.mjs _supervise')).toBe(false);
+    expect(is('bash -lc "echo builders.mjs _supervise; sleep 60"')).toBe(false);
+    expect(is('node builders.mjs watch --state s --run r')).toBe(false);
+    expect(is('node builders.mjs start -- _supervise')).toBe(false);
+    expect(is()).toBe(false);
+  });
+
+  it('counts live builders per session as a key that only changes with the counts', () => {
+    const builder = { label: 'b', command: 'node /x/builders.mjs _supervise' };
+    const dev = { label: 'vite', command: 'node vite' };
+    const key = builderCountKey({ b: [builder, builder], a: [builder, dev], c: [dev] });
+    expect(key).toBe('a\t1\nb\t2');
+    expect(builderCountKey({ c: [dev], a: [dev, builder], b: [builder, builder] })).toBe(key);
+    expect([...parseBuilderCountKey(key)]).toEqual([['a', 1], ['b', 2]]);
+    expect(parseBuilderCountKey('').size).toBe(0);
+  });
+
+  it('lets live work replace only a parked status, builders first', () => {
+    const task = { id: 't', kind: 'task' as const, label: 'Watch the builder', detail: 'local_bash', startedAt: 1 };
+    for (const status of ['idle', 'pr', 'merged', 'stopped']) {
+      expect(sessionActivityBadge({ status, ongoing: [task] })?.label, status).toBe('1 task');
+      expect(sessionActivityBadge({ status, ongoing: [task] }, 2), status).toEqual({ label: '2 builders', title: '2 playbook builders running · Watch the builder' });
+      expect(sessionActivityBadge({ status }), status).toBeNull();
+    }
+    for (const status of ['running', 'starting', 'awaiting', 'error']) expect(sessionActivityBadge({ status, ongoing: [task] }, 1), status).toBeNull();
   });
 });
 

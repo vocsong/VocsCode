@@ -1,13 +1,14 @@
 /** Individual sidebar session row with inline rename, pin/drag, context menu, and status picker. */
 import { memo, useRef, useState } from 'react';
 import type { FolderStyle, SessionMeta } from '../../../../shared/types';
-import { hasOngoingWork, ongoingBadgeLabel } from '../../../../shared/ongoing';
+import { hasLiveWork, sessionActivityBadge } from '../../../../shared/ongoing';
 import { modelRefName } from '../../../../shared/model-names';
 import { sessionTitleText } from '../../../../shared/session-title';
 import { invoke, isMac, modKey } from '../../api';
 import { basename, relTime } from '../../format';
 import { canSplit, paneShowing, SESSION_DRAG_TYPE } from '../../panes';
 import { archiveSession } from '../../sessionActions';
+import { useSessionBuilders } from '../../live-builders';
 import { useStore } from '../../store';
 import { useMinimalUi } from '../../ui-mode';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from '../ContextMenu';
@@ -47,6 +48,10 @@ export const SessionRow = memo(function SessionRow({
 }: SessionRowProps) {
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(s.title);
+  // Live playbook builders for this row. A number, so process samples that change nothing else don't
+  // re-render it; OS processes are desktop-only, so paired web shells see harness work alone.
+  const builders = useSessionBuilders(s.id);
+  const activity = archiving || s.statusLabel ? null : sessionActivityBadge(s, builders);
   const renameAction = useRef<'idle' | 'committed' | 'cancelled'>('idle');
   // Zen's rail hides the title, so the row names itself on hover there.
   const minimal = useMinimalUi();
@@ -126,7 +131,7 @@ export const SessionRow = memo(function SessionRow({
       data-testid="session-row"
       data-session-id={s.id}
       data-status={archiving ? 'archiving' : s.status}
-      data-ongoing={!archiving && hasOngoingWork(s) ? 'true' : undefined}
+      data-ongoing={!archiving && hasLiveWork(s, builders) ? 'true' : undefined}
       data-harness={s.config.harness}
       data-pinned={s.pinned ? '' : undefined}
       title={minimal && !renaming ? sessionTitleText(s) : undefined}
@@ -239,8 +244,8 @@ export const SessionRow = memo(function SessionRow({
           <span className="session-side" onClick={(e) => e.stopPropagation()}>
             <Dropdown align="right" width={200} trigger={() => archiving
               ? <span className="session-status status-archiving" title="Archiving…">Archiving</span>
-              : !s.statusLabel && s.status === 'idle' && hasOngoingWork(s)
-                ? <span className="session-status status-ongoing" data-testid="session-ongoing-status" title={s.ongoing!.map((i) => i.label).join(' · ')}>{ongoingBadgeLabel(s.ongoing!)}</span>
+              : activity
+                ? <span className="session-status status-ongoing" data-testid="session-ongoing-status" title={activity.title}>{activity.label}</span>
                 : <StatusLabel status={s.status} label={s.statusLabel} />}>
               {(close) => <StatusLabelPicker session={s} customLabels={customLabels} onPick={setStatusLabel} close={close} />}
             </Dropdown>
