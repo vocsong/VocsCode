@@ -2104,6 +2104,7 @@ export class SessionManager {
           if (event.status === 'idle' && active && active.approvals.size) break; // still awaiting
           if (event.status === 'starting' || event.status === 'running' || event.status === 'awaiting' || event.status === 'error') {
             this.gitState.cancel(sessionId);
+            this.gitState.invalidate(meta);
           }
           if (event.status === 'running' && active) {
             if (active.ongoingSettleTimer) {
@@ -2149,7 +2150,7 @@ export class SessionManager {
             }
             this.schedulePersist(meta);
           }
-          if (event.status === 'stopped' && !gitParked && meta.worktreeBranch) this.gitState.schedule(sessionId);
+          if (event.status === 'stopped' && !gitParked) this.gitState.schedule(sessionId);
           // Status events are the live source of truth for the sidebar. Terminal statuses also
           // persist above, but every transition must be published immediately.
           this.pushSessions();

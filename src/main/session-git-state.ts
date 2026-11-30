@@ -4,7 +4,7 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { SessionMeta, SessionStatus } from '../shared/types';
+import type { SessionMeta, SessionPullRequest, SessionStatus } from '../shared/types';
 import { branchGitState, gitRoot, type BranchGitState, type PrRef, type SessionPrQuery } from './git';
 import type { MissionHooks } from './mission-mode/hooks';
 import type { ActiveSession } from './session-types';
@@ -26,6 +26,7 @@ export interface SessionGitStateHost {
 export class SessionGitStateController {
   /** How often a session parked on 'pr' re-checks whether its branch was merged. */
   static readonly RECHECK_MS = 120_000;
+  static readonly CHECKS_RECHECK_MS = 30_000;
 
   /** The timer is also the refresh generation: keep it registered until the lookup settles. */
   private timers = new Map<string, NodeJS.Timeout>();
@@ -149,7 +150,7 @@ export class SessionGitStateController {
   private async check(id: string, timer: NodeJS.Timeout): Promise<void> {
     if (this.timers.get(id) !== timer) return;
     const meta = this.host.getSession(id);
-    if (!meta?.worktreeBranch || !this.checkable(meta)) {
+    if (!meta || !this.checkable(meta)) {
       this.timers.delete(id);
       return;
     }
@@ -162,7 +163,7 @@ export class SessionGitStateController {
       this.checkable(meta);
     try {
       const prRefs = await this.host.sessionPrRefs(id, { latestOnly: true });
-      if (!current()) return;
+      if (!current() || (!prRefs.length && !worktreeBranch)) return;
       const q: SessionPrQuery = prRefs.length
         ? { prRefs }
         : {
@@ -174,30 +175,61 @@ export class SessionGitStateController {
             updatedBefore: meta.updatedAt
           };
       const state: BranchGitState = await branchGitState(cwd, worktreeBranch, q);
-      if (!current() || state.unknown) return;
+      if (!current()) return;
+      if (state.unknown) {
+        const prior = meta.pullRequest;
+        const ref = prRefs.at(-1);
+        const samePr = !ref || prior?.url.toLowerCase() === `https://github.com/${ref.repo}/pull/${ref.number}`.toLowerCase();
+        if (this.updatePullRequest(meta, samePr ? unavailablePr(prior) : undefined)) this.host.pushSessions();
+        return;
+      }
       // A mission Lead's PR merged or closed ends the mission and frees its worktrees.
       if (meta.mission) this.host.mission()?.gitState(meta, state);
+      const changed = this.updatePullRequest(meta, state.pullRequest);
       const next: SessionStatus = state.merged ? 'merged' : state.pr ? 'pr' : 'idle';
       // Git evidence can upgrade a stopped harness, but never downgrade it to idle.
-      if (meta.status === next || (meta.status === 'stopped' && next === 'idle')) return;
-      meta.status = next;
-      meta.statusDetail = undefined;
-      this.host.schedulePersist(meta);
-      this.host.pushSessions();
+      if (meta.status !== next && !(meta.status === 'stopped' && next === 'idle')) {
+        meta.status = next;
+        meta.statusDetail = undefined;
+        this.host.schedulePersist(meta);
+        this.host.pushSessions();
+      } else if (changed) this.host.pushSessions();
     } catch (e) {
-      if (current()) this.host.log('warn', `pr/merge status check failed: ${errorMessage(e)}`);
+      if (current()) {
+        if (this.updatePullRequest(meta, unavailablePr(meta.pullRequest))) this.host.pushSessions();
+        this.host.log('warn', `pr/merge status check failed: ${errorMessage(e)}`);
+      }
     } finally {
-      // Poll a parked PR even after an unchanged result or a failed probe. An old
-      // completion must not clear or rearm a newer refresh's timer.
-      if (meta.status === 'pr' && current()) this.schedule(id, SessionGitStateController.RECHECK_MS);
+      // An old completion must not clear or rearm a newer refresh's timer.
+      if (meta.status === 'pr' && current()) {
+        const checks = meta.pullRequest?.checks;
+        this.schedule(id, checks === 'running' || checks === 'none' ? SessionGitStateController.CHECKS_RECHECK_MS : SessionGitStateController.RECHECK_MS);
+      }
       else if (this.timers.get(id) === timer) this.timers.delete(id);
     }
   }
 
+  /** A new turn may push another head. Don't show the prior head as ready while we can't verify. */
+  invalidate(meta: SessionMeta): void {
+    this.updatePullRequest(meta, unavailablePr(meta.pullRequest));
+  }
+
+  private updatePullRequest(meta: SessionMeta, next: SessionPullRequest | undefined): boolean {
+    const prev = meta.pullRequest;
+    if (prev?.url === next?.url && prev?.head === next?.head && prev?.checks === next?.checks && prev?.merge === next?.merge) return false;
+    meta.pullRequest = next;
+    return true;
+  }
+
   /** Git labels must not replace the status that drives Interrupt, even when that status lags. */
   private checkable(meta: SessionMeta): boolean {
+    if (meta.archived) return false;
     if (meta.status !== 'idle' && meta.status !== 'pr' && meta.status !== 'stopped') return false;
     const active = this.host.getActive(meta.id);
     return !active || !(active.adapter.busy || active.turnPending || active.approvals.size);
   }
+}
+
+function unavailablePr(pr: SessionPullRequest | undefined): SessionPullRequest | undefined {
+  return pr && { url: pr.url, number: pr.number, checks: 'unknown', merge: 'unknown' };
 }
