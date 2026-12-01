@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { SearchFilters, SearchResponse, SearchResult, SessionMeta, TranscriptItem } from '../shared/types';
+import { errorMessage } from './util/async';
 
 const require_ = createRequire(import.meta.url);
 
@@ -93,6 +94,8 @@ export class SearchIndex {
   /** Sessions whose transcript changed wholesale (rewrite/clear); re-synced from disk. */
   private resync = new Set<string>();
   private flushTimer: NodeJS.Timeout | null = null;
+  private metaRetryTimer: NodeJS.Timeout | null = null;
+  private metaRetries = new Map<string, { purge: boolean; attempts: number }>();
   private statements = new Map<string, unknown>();
 
   constructor(
@@ -183,6 +186,9 @@ export class SearchIndex {
   }
 
   close(): void {
+    if (this.metaRetryTimer) clearTimeout(this.metaRetryTimer);
+    this.metaRetryTimer = null;
+    this.metaRetries.clear();
     this.flushNow();
     this.db?.close();
     this.db = null;
@@ -230,21 +236,71 @@ export class SearchIndex {
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
     this.resync.delete(sessionId);
-    this.db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
-    this.dropMeta(sessionId);
-    this.db.prepare('DELETE FROM files WHERE sessionId = ?').run(sessionId);
+    this.syncMetaChange(sessionId, undefined, true);
   }
 
   private metaValues = new Map<string, [string, string, string]>();
 
   dropMeta(id: string): void {
-    if (!this.db || !this.metaValues.has(id)) return;
+    this.syncMetaChange(id, undefined);
+  }
+
+  updateMeta(s: SessionMeta): void {
+    this.syncMetaChange(s.id, s);
+  }
+
+  private syncMetaChange(id: string, session: SessionMeta | undefined, purge = false): void {
+    if (!this.db) return;
+    const pending = this.metaRetries.get(id);
+    if (pending) {
+      pending.purge ||= purge;
+      return;
+    }
+    try {
+      this.writeMetaChange(id, session, purge);
+    } catch (error) {
+      this.deps.log('warn', `search metadata write failed for ${id}; retrying: ${errorMessage(error)}`);
+      this.metaRetries.set(id, { purge, attempts: 0 });
+      this.scheduleMetaRetry();
+    }
+  }
+
+  private scheduleMetaRetry(): void {
+    if (!this.metaRetries.size || this.metaRetryTimer) return;
+    this.metaRetryTimer = setTimeout(() => {
+      this.metaRetryTimer = null;
+      for (const [id, retry] of this.metaRetries) {
+        try {
+          // Publications can overtake this work. Never replay an old row after an edit or deletion.
+          this.writeMetaChange(id, this.deps.store.get(id), retry.purge);
+          this.metaRetries.delete(id);
+        } catch (error) {
+          if (++retry.attempts >= 3) {
+            this.metaRetries.delete(id);
+            this.deps.log('warn', `search metadata retry exhausted for ${id}: ${errorMessage(error)}`);
+          }
+        }
+      }
+      this.scheduleMetaRetry();
+    }, 100);
+    this.metaRetryTimer.unref?.();
+  }
+
+  private writeMetaChange(id: string, session: SessionMeta | undefined, purge: boolean): void {
+    if (session) {
+      this.writeMeta(session);
+      return;
+    }
+    if (purge) {
+      this.stmt('DELETE FROM items WHERE sessionId = ?').run(id);
+      this.stmt('DELETE FROM files WHERE sessionId = ?').run(id);
+    }
+    if (!this.metaValues.has(id)) return;
     this.stmt('DELETE FROM session_meta WHERE sessionId = ?').run(id);
     this.metaValues.delete(id);
   }
 
-  updateMeta(s: SessionMeta): void {
-    if (!this.db) return;
+  private writeMeta(s: SessionMeta): void {
     const next: [string, string, string] = [s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n')];
     const previous = this.metaValues.get(s.id);
     if (previous && previous.every((value, i) => value === next[i])) return;
@@ -263,7 +319,7 @@ export class SearchIndex {
     const alive = new Set<string>();
     for (const s of list) {
       alive.add(s.id);
-      this.updateMeta(s);
+      this.writeMeta(s);
     }
     for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
       if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);

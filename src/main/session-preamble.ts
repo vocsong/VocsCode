@@ -66,9 +66,9 @@ export class SessionPreamble {
   }
 
   /** Call after an accepted send, or when a dispatched controlled turn settles. */
-  async consume(id: string, source?: 'shared-skill'): Promise<void> {
+  async consume(id: string, source?: 'shared-skill'): Promise<boolean> {
     const meta = this.deps.store.get(id);
-    if (!meta?.pendingForkContext && !meta?.pendingKnowledgeDigest && !meta?.pendingAppInstructions) return;
+    if (!meta?.pendingForkContext && !meta?.pendingKnowledgeDigest && !meta?.pendingAppInstructions) return false;
     meta.pendingForkContext = undefined;
     meta.pendingForkContextAlternate = undefined;
     meta.pendingKnowledgeDigest = undefined;
@@ -80,5 +80,6 @@ export class SessionPreamble {
       // An index write cannot turn an already accepted Shared skill into a refused send.
       this.deps.log('warn', `[${id}] session preamble state could not be saved after Shared skill dispatch`);
     }
+    return true;
   }
 }

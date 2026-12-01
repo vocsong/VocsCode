@@ -47,6 +47,7 @@ import { SessionCompactionController } from './session-compaction';
 import { exportSessionMarkdown, forkSession } from './session-fork';
 import { SessionGitStateController } from './session-git-state';
 import { SessionGoalController, type GoalAction, type GoalActionOpts } from './session-goal';
+import { reconcileForkInheritance } from './analytics-migrations';
 import { seedSessionPreamble, SessionPreamble } from './session-preamble';
 import { SessionStreamController } from './session-stream';
 import {
@@ -264,6 +265,12 @@ export class SessionManager {
   sessionIndexSnapshot(): SessionIndexSnapshot {
     const rows = this.list().map(({ id }) => structuredClone(this.deps.store.indexRow(id)!));
     return { revision: this.indexRevision, rows };
+  }
+
+  /** Startup repair runs after the window opens; deliver corrected rows once they are saved. */
+  reconcileForkInheritance(): Promise<void> {
+    const { analytics, store, log } = this.deps;
+    return reconcileForkInheritance(analytics, store, log, (ids) => this.pushSessions(ids));
   }
 
   private pushSessions(ids: readonly string[], removed: string[] = []): void {
@@ -1360,6 +1367,7 @@ export class SessionManager {
       assertCurrent();
       if (active.adapter.busy || active.turnPending || active.approvals.size || meta.queued || this.get(id)?.goal?.status === 'active' ||
           [...active.nativeChildren.values()].some((child) => child.running) || active.adapter.workspaceWriterState?.() === 'unknown') throw new Error('Controlled runtime is not idle');
+      const generation = this.runtimeSeq.get(id);
       const prepared = await this.preamble.prepare(id, { text: input.text, transcriptItemId: control.inputId });
       assertCurrent();
       this.emit(id, { type: 'item.upsert', item: { id: control.inputId, kind: 'user', ts: Date.now(), text: input.text } });
@@ -1391,7 +1399,7 @@ export class SessionManager {
       // Some adapters save provider history after emitting their terminal event. Do not fence those
       // writes on the normal completion path; an explicit Stop still need not await a hung send.
       if (lease.turnId && !lease.canceled) await accepted;
-      await this.preamble.consume(id);
+      await this.consumePreamble(id, generation);
       const state = this.activity(id);
       // Missing writer tracking cannot certify the absence of child work. This is evidence about
       // an ordinary turn, not adapter certification or proof of tests mentioned in assistant prose.
@@ -1615,6 +1623,7 @@ export class SessionManager {
       if (this.active.get(id) !== active || active.tearingDown || active.uncertain) throw new Error('Session stopped before the message could be sent.');
     };
     assertCurrent();
+    const generation = this.runtimeSeq.get(id);
     const prepared = await this.preamble.prepare(id, input);
     if (shared) {
       await shared.beforeSend();
@@ -1645,7 +1654,15 @@ export class SessionManager {
       }
       throw e;
     }
-    await this.preamble.consume(id, shared ? 'shared-skill' : undefined);
+    await this.consumePreamble(id, generation, shared ? 'shared-skill' : undefined);
+  }
+
+  private async consumePreamble(id: string, generation: number | undefined, source?: 'shared-skill'): Promise<void> {
+    if (this.runtimeSeq.get(id) !== generation) return;
+    const meta = this.get(id);
+    if (await this.preamble.consume(id, source) && this.runtimeSeq.get(id) === generation && this.get(id) === meta) {
+      this.pushSessions([id]);
+    }
   }
 
   /** Opening-prompt naming is best-effort. Turn-end refreshes use only the configured utility model. */
@@ -1686,8 +1703,9 @@ export class SessionManager {
   }
 
   /** Denies every pending approval and records the decision on its transcript card. */
-  private cancelApprovals(id: string, active: ActiveSession, note: string): void {
+  private cancelApprovals(id: string, active: ActiveSession, note: string, generation = this.runtimeSeq.get(id)): void {
     if (!active.approvals.size) return;
+    if (this.runtimeSeq.get(id) === generation) this.flushUsage(id);
     this.deps.log('info', `[${id}] denying ${active.approvals.size} pending approval(s): ${note}`);
     for (const [reqId, d] of [...active.approvals]) {
       const decision: ApprovalDecision = { optionId: 'deny', note };
@@ -1701,7 +1719,7 @@ export class SessionManager {
       }
       this.emit(id, { type: 'approval.resolved', requestId: reqId, decision });
     }
-    this.restoreStatusAfterApprovals(id, active);
+    if (this.runtimeSeq.get(id) === generation) this.restoreStatusAfterApprovals(id, active);
   }
 
   private restoreStatusAfterApprovals(id: string, active: ActiveSession): void {
@@ -1746,7 +1764,7 @@ export class SessionManager {
     this.retiring.set(id, retiring);
     const operation = Promise.resolve().then(async () => {
       // Install the disposal promise before notifying observers, which may themselves request stop.
-      this.cancelApprovals(id, active, 'Session stopped');
+      this.cancelApprovals(id, active, 'Session stopped', retiringGeneration);
       await this.stream.flushLive(id, active, true).catch((e) => this.deps.log('warn', `[${id}] live flush on stop failed: ${errorMessage(e)}`));
       const settled = Promise.resolve()
         .then(() => active.adapter.dispose())
@@ -2035,6 +2053,7 @@ export class SessionManager {
     const item = active.liveItems.get(requestId);
     // A rejected response must leave both the pending dialog and its editable audit card intact.
     if (item?.kind === 'approval') validateQuestionResponse(item.request, decision);
+    this.flushUsage(sessionId);
     active.approvals.delete(requestId);
     d.resolve(decision);
     // Audit trail for what the user allowed the agent to do; the command itself is on the transcript card.
@@ -2056,9 +2075,10 @@ export class SessionManager {
     const d = deferred<ApprovalDecision>();
     active.approvals.set(request.id, d);
     this.deps.log('info', `[${sessionId}] approval ${request.id} requested (${meta.config.permissionMode})${active.sharedSkillTurn ? '' : `: ${request.title.slice(0, 120)}`}`);
+    // Usage has its own index publication: drain it before changing the visible status.
+    this.flushUsage(sessionId);
     meta.status = 'awaiting';
     meta.statusDetail = request.title;
-    this.flushUsage(sessionId);
     this.emit(sessionId, { type: 'item.upsert', item: { id: request.id, kind: 'approval', ts: Date.now(), request } });
     this.emit(sessionId, { type: 'approval.request', request });
     this.pushSessions([sessionId]);
@@ -2103,8 +2123,8 @@ export class SessionManager {
       const allowed = { activeModel, activeEffort, title, queued, statusDetail, harnessCommands, harnessCommandList };
       event = { ...event, patch: Object.fromEntries(Object.entries(allowed).filter(([key]) => key in patch)) };
     }
-    if (event.type === 'status' || event.type === 'approval.request' || event.type === 'approval.resolved' ||
-        event.type === 'error' || event.type === 'item.upsert' && event.item.kind === 'turn') this.flushUsage(sessionId);
+    if (event.type === 'status' || event.type === 'error' ||
+        event.type === 'item.upsert' && event.item.kind === 'turn') this.flushUsage(sessionId);
     switch (event.type) {
       case 'item.upsert': {
         const item = event.item;
