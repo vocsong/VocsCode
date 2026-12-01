@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-11-29):** In a detached worktree, bypassed the runtime-current guard only for completed turn events. The isolated L3 case exited 1 and shrank to `send → stop → send → complete oldest`: the subscriber got `completion-3-runtime-0` instead of nothing. The mutant was removed; the unchanged production code passed the full file.
 
-**Synced at:** `98d45117e70f49b25a547c3201475ed4d94a9a83` (production revision tested: the Codex turn admission fix in `src/main/harness/codex-app-server.ts`; `CI=1 npx vitest run tests/session-stop.test.ts` passed 6/6).
+**Synced at:** `4a2b4bf3be25888e8af873fb683a7af05a8ba118` (production revision tested).
