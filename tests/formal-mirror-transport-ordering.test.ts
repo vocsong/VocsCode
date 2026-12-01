@@ -9,6 +9,32 @@ const retryMs = 15;
 
 type Request = { method: 'PUT' | 'DELETE'; path: string; blob?: SealedBlob; reply: (response: Response) => void };
 
+it('keeps the final transcript when two uploads are ready before the relay answers', async () => {
+  const relay = new Map<string, SealedBlob>();
+  const pending: Array<() => void> = [];
+  const transport = new RemoteMirrorTransport({
+    enrolled: () => true,
+    isOff: () => false,
+    log: () => undefined,
+    relayFetch: (path, init) => new Promise((reply) => {
+      const blob = JSON.parse(String(init?.body)) as SealedBlob;
+      pending.push(() => {
+        relay.set(path, blob);
+        reply(new Response(null, { status: 204 }));
+      });
+    })
+  });
+
+  const first = transport.put('session', 's1', { iv: 'iv', ct: 'draft' });
+  const final = transport.put('session', 's1', { iv: 'iv', ct: 'final transcript' });
+  // Complete the newest dispatched request first, then drain the remaining request.
+  pending.pop()?.();
+  await Promise.race([first, final]);
+  pending.shift()?.();
+  await Promise.all([first, final]);
+  expect(relay.get(sessionPath)?.ct).toBe('final transcript');
+});
+
 it('L3: an offline mirror retains the newest publication and honors clear barriers', async () => {
   const command = fc.oneof(
     { weight: 4, arbitrary: fc.constant('publish') },
