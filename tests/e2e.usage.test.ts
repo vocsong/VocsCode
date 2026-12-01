@@ -13,8 +13,8 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
-import { PUSH_CHANNELS } from '../src/shared/ipc';
-import type { SessionEventEnvelope, SessionMeta, TranscriptItem } from '../src/shared/types';
+import { PUSH_CHANNELS, type SessionIndexChange } from '../src/shared/ipc';
+import type { SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, openAnalytics, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
@@ -296,13 +296,21 @@ describe.runIf(enabled)('electron e2e: usage dashboard', () => {
     const content = await panel.boundingBox();
     expect(content!.height).toBeGreaterThan(body!.height * 0.9);
 
-    // Drive a real preload push and wait for a changed session metric, not just a repaint.
-    const usageUpdate: SessionEventEnvelope = {
-      sessionId: SID, ts: T + 12, event: { type: 'usage', totals: { ...session.usage, contextTokens: 140_000 } }
+    // Deliver the next desktop index revision through preload. Inject at IPC so this visit
+    // stays prompt-free and the seeded totals still load on reload. Adapter ingress and index
+    // publication are covered separately by session-index-performance.test.ts.
+    const { revision, rows } = await win.evaluate(() => window.harness.invoke('sessions:index', undefined));
+    const row = rows.find((entry) => entry.session.id === SID);
+    if (!row) throw new Error('Usage session missing from the desktop index');
+    expect(row.session.usage.contextTokens).toBe(120_000);
+    const update: SessionIndexChange = {
+      revision: revision + 1,
+      rows: [{ ...row, session: { ...row.session, usage: { ...row.session.usage, contextTokens: 140_000 } } }],
+      removed: []
     };
     await app.evaluate(({ BrowserWindow }, { channel, update }) => {
       BrowserWindow.getAllWindows()[0]!.webContents.send(channel, update);
-    }, { channel: PUSH_CHANNELS.sessionEvent, update: usageUpdate });
+    }, { channel: PUSH_CHANNELS.sessionIndex, update });
     await expect.poll(() => contextWindow.getAttribute('aria-valuenow')).toBe('70');
     await expectCalls(5, explicitLaunches);
     await win.clock.fastForward('10:00');
