@@ -77,7 +77,15 @@ describe.runIf(enabled)('electron e2e: usage dashboard', () => {
       config: { harness: 'claude', projectRoot: project, permissionMode: 'ask' },
       usage: { ...session.usage, costUsd: 0, turns: 1 }
     };
-    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session, claudeSession]));
+    const cursorSession: SessionMeta = {
+      ...session, id: `${SID}_cursor`, title: 'Cursor usage sample', updatedAt: T - 2,
+      config: { ...session.config, harness: 'cursor' },
+      usage: { ...session.usage, costUsd: 0, turns: 1 }
+    };
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session, claudeSession, cursorSession]));
+    const cursorTurn: TranscriptItem = { id: 'cursor-turn', kind: 'turn', ts: T, status: 'completed', durationMs: 5200, usage: { inputTokens: 1200, outputTokens: 480 } };
+    await fs.mkdir(path.join(userData, 'sessions', cursorSession.id), { recursive: true });
+    await fs.writeFile(path.join(userData, 'sessions', cursorSession.id, 'transcript.jsonl'), JSON.stringify(cursorTurn) + '\n');
     await fs.mkdir(path.join(userData, 'sessions', SID), { recursive: true });
     await fs.writeFile(path.join(userData, 'sessions', SID, 'transcript.jsonl'), transcript().map((i) => JSON.stringify(i)).join('\n') + '\n');
 
@@ -348,6 +356,15 @@ describe.runIf(enabled)('electron e2e: usage dashboard', () => {
     await expect.poll(() => observed.getAttribute('aria-valuenow', { timeout: 2_000 })).toBe('63');
     await expect.poll(() => inUsageViewport(observed)).toBe(true);
     expect(await claude.getByText(/Last reported by Claude/).count()).toBe(1);
+    await expectCalls(6, explicitLaunches, [claudeSession.id]);
+
+    await win.keyboard.press('ControlOrMeta+3');
+    await openUsage('/cost');
+    await win.getByText(/^Unavailable · .* turns$/).waitFor();
+    await expect.poll(() => panel.locator('.usage-hero-value').innerText()).toBe('Unavailable');
+    await panel.getByRole('radio', { name: 'Tokens', checked: true }).waitFor();
+    expect(await panel.getByText('$0.00', { exact: true }).count()).toBe(0);
+    await win.screenshot({ path: path.join(shots, 'usage-00-cursor.png'), animations: 'disabled' });
     await expectCalls(6, explicitLaunches, [claudeSession.id]);
   }, 180_000);
 });
