@@ -67,16 +67,16 @@ const windowActions = [
 type WindowStep = typeof windowActions[number];
 const windowStep = fc.constantFrom(...windowActions);
 const rollbackTrace: WindowStep[] = ['request 100k', 'request 250k', 'accept newest', 'reject oldest'];
+const lateAckTrace: WindowStep[] = ['request 100k', 'request 250k', 'accept newest', 'accept oldest'];
+
+type WindowCall = { tokens: number | undefined; call: Deferred<void>; status: 'pending' | 'accepted' | 'rejected' };
 
 function nativeWindowEngine() {
-  const pending: { tokens: number | undefined; call: Deferred<void> }[] = [];
-  // The engine only changes its window on acceptance, in settlement rather than dispatch order.
-  let accepted: number | undefined;
-  let requests = 0;
+  // Keep a dispatch history, independent of the controller's acceptance and rollback bookkeeping.
+  const history: WindowCall[] = [];
   const entry = session('native', { setAutoCompactionWindow: (tokens) => {
-    requests++;
     const call = deferred<void>();
-    pending.push({ tokens, call });
+    history.push({ tokens, call, status: 'pending' });
     return call.promise;
   } });
   const { controller, settings } = host([entry]);
@@ -87,31 +87,35 @@ function nativeWindowEngine() {
         // Public trigger; runs maybeAutoCompact and the native window sync in production.
         controller.scheduleAuto(entry.meta.id);
       } else {
-        const [request] = pending.splice(action.endsWith('oldest') ? 0 : -1, 1);
+        const pending = history.filter((request) => request.status === 'pending');
+        const request = pending.at(action.endsWith('oldest') ? 0 : -1);
         if (request && action.startsWith('accept')) {
-          accepted = request.tokens;
+          request.status = 'accepted';
           request.call.resolve(undefined);
-        } else {
-          request?.call.reject(engineRejection);
+        } else if (request) {
+          request.status = 'rejected';
+          request.call.reject(engineRejection);
         }
       }
       await drain();
     },
-    checkWhenSettled(label: string) {
-      if (pending.length === 0) expect(entry.active.autoCompactionWindow, label).toBe(accepted);
+    check(label: string) {
+      // Replies confirm or reject writes; they don't change the order in which writes were sent.
+      const newest = history.filter((request) => request.status !== 'rejected').at(-1);
+      expect(entry.active.autoCompactionWindow, label).toBe(newest?.tokens);
     },
     async reportUsage() {
       controller.onUsage(entry.meta, entry.active, entry.meta.usage);
       await drain();
     },
-    get requests() { return requests; },
+    get requests() { return history.length; },
   };
 }
 
-describe('L3: compaction ownership and native window', () => {
-  beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
+describe('L3: compaction exclusivity', () => {
   it('runs at most one compaction per session across manual, automatic and retry requests', async () => {
     const step = fc.tuple(
       fc.constantFrom(...sessionIds),
@@ -151,21 +155,22 @@ describe('L3: compaction ownership and native window', () => {
       ]]],
     });
   });
+});
 
-  // Compaction is exclusive per session. Once no window call is in flight, the record must
-  // equal the engine's last acceptance (or undefined); overlap and failure cannot roll it back.
-  it('records the last accepted engine window whenever no window call is in flight', async () => {
+describe('L3: compaction ownership and native window', () => {
+  it('records the newest sent window that has not been rejected after each step', async () => {
     await fc.assert(fc.asyncProperty(fc.array(windowStep, { maxLength: 24 }), async (steps) => {
       const engine = nativeWindowEngine();
       for (const [index, action] of steps.entries()) {
         await engine.step(action);
-        engine.checkWhenSettled(`after step ${index}: ${action}`);
+        engine.check(`after step ${index}: ${action}`);
       }
     }), {
       ...options,
       examples: [
         [rollbackTrace],
-        [['request 100k', 'request 250k', 'accept newest', 'accept oldest']],
+        [lateAckTrace],
+        [['request 100k', 'request 250k', 'reject oldest']],
         [['request 100k', 'request 250k', 'reject oldest', 'reject newest']],
         [['request 100k', 'request 250k', 'request 100k', 'accept newest', 'reject oldest', 'reject oldest']],
       ],
@@ -180,5 +185,12 @@ describe('L3: compaction ownership and native window', () => {
     for (const action of rollbackTrace.slice(1)) await engine.step(action);
     await engine.reportUsage();
     expect(engine.requests, 'usage must not resend the accepted 250k window').toBe(2);
+  });
+
+  it('does not resend the newer window after an older acknowledgement arrives late', async () => {
+    const engine = nativeWindowEngine();
+    for (const action of lateAckTrace) await engine.step(action);
+    await engine.reportUsage();
+    expect(engine.requests, 'usage must not resend 250k after a late acknowledgement').toBe(2);
   });
 });
