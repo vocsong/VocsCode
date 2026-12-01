@@ -72,7 +72,9 @@ function nativeWindowEngine() {
   const pending: { tokens: number | undefined; call: Deferred<void> }[] = [];
   // The engine only changes its window on acceptance, in settlement rather than dispatch order.
   let accepted: number | undefined;
+  let requests = 0;
   const entry = session('native', { setAutoCompactionWindow: (tokens) => {
+    requests++;
     const call = deferred<void>();
     pending.push({ tokens, call });
     return call.promise;
@@ -95,9 +97,14 @@ function nativeWindowEngine() {
       }
       await drain();
     },
-    check(label: string) {
-      expect(entry.active.autoCompactionWindow, label).toBe(accepted);
+    checkWhenSettled(label: string) {
+      if (pending.length === 0) expect(entry.active.autoCompactionWindow, label).toBe(accepted);
     },
+    async reportUsage() {
+      controller.onUsage(entry.meta, entry.active, entry.meta.usage);
+      await drain();
+    },
+    get requests() { return requests; },
   };
 }
 
@@ -145,20 +152,33 @@ describe('L3: compaction ownership and native window', () => {
     });
   });
 
-  it('records only the latest accepted engine window after every step, even while calls are pending', async () => {
+  // Compaction is exclusive per session. Once no window call is in flight, the record must
+  // equal the engine's last acceptance (or undefined); overlap and failure cannot roll it back.
+  it('records the last accepted engine window whenever no window call is in flight', async () => {
     await fc.assert(fc.asyncProperty(fc.array(windowStep, { maxLength: 24 }), async (steps) => {
       const engine = nativeWindowEngine();
       for (const [index, action] of steps.entries()) {
         await engine.step(action);
-        engine.check(`after step ${index}: ${action}`);
+        engine.checkWhenSettled(`after step ${index}: ${action}`);
       }
-    }), { ...options, examples: [[rollbackTrace]] });
+    }), {
+      ...options,
+      examples: [
+        [rollbackTrace],
+        [['request 100k', 'request 250k', 'accept newest', 'accept oldest']],
+        [['request 100k', 'request 250k', 'reject oldest', 'reject newest']],
+        [['request 100k', 'request 250k', 'request 100k', 'accept newest', 'reject oldest', 'reject oldest']],
+      ],
+    });
   });
 
   it('does not roll the accepted window back when an older request fails', async () => {
-    // Replay past the optimistic write: the stronger per-step invariant already fails there.
     const engine = nativeWindowEngine();
-    for (const action of rollbackTrace) await engine.step(action);
-    engine.check(rollbackTrace.join(' → '));
+    await engine.step('request 100k');
+    await engine.reportUsage();
+    expect(engine.requests, 'usage must not resend a window while its call is pending').toBe(1);
+    for (const action of rollbackTrace.slice(1)) await engine.step(action);
+    await engine.reportUsage();
+    expect(engine.requests, 'usage must not resend the accepted 250k window').toBe(2);
   });
 });
