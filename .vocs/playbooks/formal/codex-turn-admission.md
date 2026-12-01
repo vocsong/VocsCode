@@ -4,7 +4,7 @@
 
 **Tool:** fast-check model-based property test in `tests/formal-codex-turn-admission.test.ts`.
 
-**Covers:** The real adapter's `start` and `send` and its turn notifications, using a scripted JSON-RPC transport. The model tracks outstanding wire starts and binds each steer token to the turn outstanding at send time. If that turn completes before delivery, the token must be delivered as input to a later `turn/start`, not steered to a different turn. The generator allows completion before either ID-bearing start signal and a late reply after completion has started the next turn. The generator does not model rejected starts, attachment preparation, multi-thread traffic, or process death; focused lifecycle tests separately exercise start rejection and queue metadata.
+**Covers:** The real adapter's `start` and `send` and its turn notifications, using a scripted JSON-RPC transport. The model tracks outstanding wire starts and binds each steer token to the turn outstanding at send time. If that turn completes before delivery, the token must be delivered as input to a later `turn/start`, not steered to a different turn. The generator allows completion before either ID-bearing start signal and a late reply after completion has started the next turn. The generator does not model rejected starts, rejected steers (the scripted server accepts every `turn/steer`; a deferred steer that Codex rejects surfaces only as an error note and is not re-queued), attachment preparation, multi-thread traffic, or process death; focused lifecycle tests separately exercise start rejection and queue metadata.
 
 **Paths:** `src/main/harness/codex-app-server.ts`, `tests/formal-codex-turn-admission.test.ts`, `tests/codex-turn-state.test.ts`.
 
