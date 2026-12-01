@@ -25,11 +25,12 @@ export interface SessionCompactionHost {
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
 }
 
-type NativeWindowRequest = { tokens: number | undefined };
+type NativeWindowRequest = { tokens: number | undefined; sequence: number };
 
 export class SessionCompactionController {
   private readonly nativeWindows = new WeakMap<ActiveSession, {
-    accepted: number | undefined;
+    accepted: NativeWindowRequest;
+    lastSent: number;
     optimistic: NativeWindowRequest[];
   }>();
 
@@ -127,17 +128,20 @@ export class SessionCompactionController {
     if (tokens === pushed) return;
     let state = this.nativeWindows.get(active);
     if (!state) {
-      state = { accepted: pushed, optimistic: [] };
+      state = { accepted: { tokens: pushed, sequence: 0 }, lastSent: 0, optimistic: [] };
       this.nativeWindows.set(active, state);
     }
-    const request = { tokens };
+    const request = { tokens, sequence: ++state.lastSent };
     state.optimistic.push(request);
     active.autoCompactionWindow = tokens;
     try {
       await active.adapter.setAutoCompactionWindow?.(tokens);
-      state.accepted = tokens;
-      // Older pending calls no longer own the optimistic record, but can still be accepted later.
-      state.optimistic.splice(0, state.optimistic.indexOf(request) + 1);
+      // Writes take effect in send order, even when replies arrive out of order.
+      if (request.sequence > state.accepted.sequence) {
+        state.accepted = request;
+        // Older pending calls can no longer affect the record, regardless of their outcomes.
+        state.optimistic.splice(0, state.optimistic.indexOf(request) + 1);
+      }
       this.host.log('info', `[${id}] auto-compaction window ${pushed ?? 'harness default'} → ${tokens ?? 'harness default'}`);
     } catch (e) {
       const index = state.optimistic.indexOf(request);
@@ -145,7 +149,7 @@ export class SessionCompactionController {
       this.host.log('warn', `[${id}] auto-compaction window rejected: ${errorMessage(e)}`);
     } finally {
       const latest = state.optimistic.at(-1);
-      active.autoCompactionWindow = latest ? latest.tokens : state.accepted;
+      active.autoCompactionWindow = (latest ?? state.accepted).tokens;
     }
   }
 
