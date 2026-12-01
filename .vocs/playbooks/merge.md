@@ -6,7 +6,9 @@
 - **Title:** Follow the [Conventional Commits rules](../../docs/RELEASING.md#conventions-that-feed-the-bot).
 - **PR body:** Follow [Report tight](../../AGENTS.md#report-tight); put the verdict line and
   evidence in **Verification**. If required proof is missing, open or keep the PR as a draft
-  (`gh pr create --draft`); mark it ready only after verifying the final patch.
+  (`gh pr create --draft`); mark it ready only after verifying the final patch, except for checks
+  covered by a valid [owner waiver](../../docs/RELEASING.md#owner-waiver-for-manual-live-checks).
+  Keep `INCONCLUSIVE` and link the waiver comment in **Verification**.
 - **Readiness (report-only pilot):** Before merging, run `node scripts/pr-readiness.mjs check` (see
   the [header](../../scripts/pr-readiness.mjs) for inputs) and put its result line in the PR's
   **Verification**. `NOT READY` is a finding to resolve or explain, not an automatic block.
@@ -14,9 +16,10 @@
   GitHub checks.
 - **Method:** Follow RELEASING.md's head-matched squash after meeting the integration PR rules below:
   `gh pr merge <n> --squash --match-head-commit <sha> --subject "<conventional title>"`, using the
-  verified and reviewed head. The `node scripts/pr-readiness.mjs merge` helper with
-  `--expect-head <sha>` may be used instead but is not required. From a worktree, delete the remote
-  branch separately after confirming the merge.
+  reviewed head that meets those rules. The `node scripts/pr-readiness.mjs merge` helper with
+  `--expect-head <sha>` is not required and still refuses `NOT READY`. If relying on a valid waiver, use the regular
+  head-matched squash above once all other gates are met. From a worktree, delete the remote branch
+  separately after confirming the merge.
 
 ## Policy: auto
 
