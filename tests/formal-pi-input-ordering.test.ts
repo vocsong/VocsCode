@@ -75,6 +75,42 @@ function fixture(observe: { queued(count: number): void; prompt(text: string): v
 const command = fc.constantFrom('queue', 'steer', 'ack prompt', 'settle turn', 'reply stats', 'ack abort');
 
 describe('Pi input ordering', () => {
+  it('keeps a draining follow-up queued until Pi acknowledges it', async () => {
+    const reports: number[] = [];
+    const prompted: string[] = [];
+    const acknowledged: string[] = [];
+    const f = fixture({
+      queued: (count) => reports.push(count),
+      prompt: (text) => prompted.push(text),
+      acknowledge: (text) => acknowledged.push(text),
+    });
+    try {
+      const first = f.adapter.send({ text: 'first', mode: 'queue' });
+      await tick();
+      await f.adapter.send({ text: 'follow-up', mode: 'queue' });
+      expect(f.meta.queued).toBe(2);
+      f.reply('prompt');
+      await first;
+      expect(f.meta.queued).toBe(1);
+      reports.length = 0;
+
+      f.settleTurn();
+      f.reply('get_session_stats');
+      await tick();
+      expect(prompted).toEqual(['first', 'follow-up']);
+      expect(acknowledged).toEqual(['first']);
+      expect(reports, 'queued reports while the follow-up is unacknowledged').not.toContain(0);
+      expect(f.meta.queued).toBe(1);
+
+      f.reply('prompt');
+      await tick();
+      expect(f.meta.queued).toBe(0);
+      expect(f.errors).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
+
   // Check each facet separately so a bad count cannot hide a delivery-order counterexample.
   it.each(['exactly once, FIFO within each mode with steer priority', 'queued count'] as const)('L3: %s', async (facet) => {
     await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 24 }), async (steps) => {
