@@ -77,14 +77,13 @@ it('publishes only the corrected fork row after the sweep persists', async () =>
 
 it.each(['retry', 'newer edit', 'delete overtakes rename', 'delete hook'] as const)('delivers session revisions through a search write fault (%s)', async (scenario) => {
   const changes: SessionIndexChange[] = [];
-  let search!: SearchIndex;
   const { dir, store, a, b, manager, close } = await fixture((change) => {
     // Same search-before-desktop order and entry points as the main-process fan-out.
     for (const id of change.removed) search.dropMeta(id);
     for (const { session } of change.rows) search.updateMeta(session);
     changes.push(change);
   });
-  search = new SearchIndex(dir, { store, log: () => undefined });
+  const search = new SearchIndex(dir, { store, log: () => undefined });
   let db: DatabaseSync | undefined;
   try {
     await search.init();
