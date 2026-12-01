@@ -11,6 +11,7 @@ or code identifiers when citing them.
 | **Session** | A Vocs Code unit of work with a conversation and working context. | A **provider resume ID**, which refers to provider-side conversation state. Reopening a session is not proof that the provider resumed its conversation. |
 | **Harness** | The agent runtime a session uses, such as Pi or Codex app-server. | A **model** runs through a harness; a **harness adapter** connects that runtime to Vocs Code. |
 | **Harness adapter** | Vocs Code code that bridges a harness and translates its native events into the normalized `SessionEvent` stream. | The harness itself, or its native event protocol. |
+| **Cursor SDK account sign-in** | Desktop browser sign-in that lets the bundled Cursor SDK save an expiring API key. See [Onboarding](ONBOARDING.md#subscription-and-api-routes). | Not a Cursor CLI login, a manually configured API key, or proof of subscription entitlement. |
 | **Project folder** | The folder selected as a session's project. | The session's **working directory** (`cwd`), which can point to a separate checkout. |
 | **Worktree** | A Git checkout with its own working directory, used to isolate work when needed. | A **branch** is a Git ref; a worktree is a checkout. Don't use “worktree” as a synonym for project folder. |
 | **Microphone input** | The device Vocs Code records from on the desktop, chosen in **Sound**. | The **dictation engine** in **Voice** transcribes the recording; it does not choose the device. See [Settings](SETTINGS.md#find-the-right-page). |
