@@ -19,7 +19,7 @@ const command = fc.constantFrom(
   'allow unknown', 'stop', 'interrupt', 'send', 'queue',
 );
 
-it('L3: only explicit Allow grants a pending approval, and awaiting means approvals are pending', async () => {
+async function withScriptedPi(run: (manager: SessionManager, root: string, getRuntime: () => HarnessContext) => Promise<void>) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-formal-session-approvals-'));
   const store = new SessionStore(root);
   const settings = defaultSettings();
@@ -57,6 +57,55 @@ it('L3: only explicit Allow grants a pending approval, and awaiting means approv
 
   try {
     await store.load();
+    await run(manager, root, () => {
+      if (!runtime) throw new Error('Scripted runtime did not start');
+      return runtime;
+    });
+  } finally {
+    try {
+      await manager.stopAll();
+      await manager.flushPendingPersists();
+    } finally {
+      vi.mocked(createAdapter).mockReset();
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }
+}
+
+it('restores running when interrupt denies the last approval in a busy Pi session', async () => {
+  await withScriptedPi(async (manager, root, getRuntime) => {
+    const { id } = await manager.create({
+      config: { harness: 'pi', projectRoot: root, permissionMode: 'ask' },
+    });
+    await manager.send(id, { text: 'Scripted input', mode: 'steer' });
+    const events: string[] = [];
+    const unsubscribe = manager.subscribe(({ sessionId, event }) => {
+      if (sessionId !== id) return;
+      if (event.type === 'item.upsert' && event.item.kind === 'approval' && event.item.decision) {
+        events.push(`card:${event.item.decision.optionId}`);
+      }
+      if (event.type === 'approval.resolved') events.push(`resolved:${event.decision.optionId}`);
+      if (event.type === 'status') events.push(`status:${event.status}`);
+    });
+    try {
+      const result = getRuntime().requestApproval({
+        kind: 'tool', title: 'Scripted operation',
+        options: [{ id: 'allow', label: 'Allow', kind: 'allow' }, { id: 'deny', label: 'Deny', kind: 'deny' }],
+      });
+      expect(manager.get(id)?.status).toBe('awaiting');
+      await manager.interrupt(id);
+      expect(events.slice(0, 2)).toEqual(['card:deny', 'resolved:deny']);
+      await expect(result).resolves.toMatchObject({ optionId: 'deny' });
+      expect(manager.get(id)?.status, 'status after interrupt settled the last approval').toBe('running');
+      expect(events).toEqual(['card:deny', 'resolved:deny', 'status:running']);
+    } finally {
+      unsubscribe();
+    }
+  });
+});
+
+it('L3: only explicit Allow grants a pending approval, and awaiting means approvals are pending', async () => {
+  await withScriptedPi(async (manager, root, getRuntime) => {
     await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 24 }), async (steps) => {
       const { id } = await manager.create({
         title: 'Approval lifecycle',
@@ -81,8 +130,7 @@ it('L3: only explicit Allow grants a pending approval, and awaiting means approv
         for (const approval of approvals) approval.expected ??= 'deny';
       };
       const request = () => {
-        if (!runtime) throw new Error('Scripted runtime did not start');
-        const promise = runtime.requestApproval({
+        const promise = getRuntime().requestApproval({
           kind: 'tool', title: 'Scripted operation',
           options: [{ id: 'allow', label: 'Allow', kind: 'allow' }, { id: 'deny', label: 'Deny', kind: 'deny' }],
         });
@@ -150,13 +198,5 @@ it('L3: only explicit Allow grants a pending approval, and awaiting means approv
         'request pair', 'send', 'allow last', 'stop', 'send', 'request', 'allow last',
       ]]],
     });
-  } finally {
-    try {
-      await manager.stopAll();
-      await manager.flushPendingPersists();
-    } finally {
-      vi.mocked(createAdapter).mockReset();
-      await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    }
-  }
+  });
 }, 15_000);
