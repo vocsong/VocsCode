@@ -117,6 +117,13 @@
       ]
     },
     {
+      "id": "codex-turn-admission",
+      "paths": ["src/main/harness/codex-app-server.ts", "tests/formal-codex-turn-admission.test.ts", "tests/codex-turn-state.test.ts"],
+      "checks": [
+        { "id": "formal.codex-turn-admission", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/codex-turn-admission.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [
