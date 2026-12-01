@@ -5,7 +5,7 @@ import { HARNESS_BY_ID, SLASH_COMMANDS as SHARED_SLASH_COMMANDS, effortOptionsFo
 import { slashEntries, type HarnessCommand } from '../../../../shared/harness-commands';
 import { parseTypedModel } from '../../../../shared/model-names';
 import { invoke } from '../../api';
-import { fmtCost, fmtTokens } from '../../format';
+import { fmtSessionSpend, fmtTokens } from '../../format';
 import { setSessionEffort } from '../../sessionActions';
 import { useStore } from '../../store';
 
@@ -115,7 +115,7 @@ export async function runComposerSlashCommand(cmd: string, rest: string[], ctx: 
       store.setPanelTab('usage');
       return true;
     case 'cost':
-      toast(`${fmtCost(session.usage.costUsd)} · ${fmtTokens(session.usage.inputTokens)} in / ${fmtTokens(session.usage.outputTokens)} out · ${session.usage.turns} turns`, 'info');
+      toast(`${fmtSessionSpend(session.config.harness, session.usage.costUsd)} · ${fmtTokens(session.usage.inputTokens)} in / ${fmtTokens(session.usage.outputTokens)} out · ${session.usage.turns} turns`, 'info');
       store.setPanelTab('usage');
       return true;
     case 'compact': {

@@ -12,6 +12,7 @@ import type {
   HarnessRef,
   ModelRef,
   PermissionMode,
+  SessionConfig,
   SessionEvent,
   SessionEventEnvelope,
   SessionMeta,
@@ -399,14 +400,17 @@ export class SessionManager {
   ): Promise<SessionMeta> {
     if (req.config.fastMode !== undefined && typeof req.config.fastMode !== 'boolean') throw new Error('Fast mode must be a boolean');
     const settings = this.settings();
-    let cfg = { ...req.config, fastMode: req.config.fastMode === true };
+    const { piRuntime, ...requestedConfig } = req.config;
+    const runtime = requestedConfig.harness === 'pi' && (piRuntime === 'sdk' || piRuntime === 'cli') ? piRuntime : undefined;
+    const sdk = runtime === 'sdk';
+    let cfg: SessionConfig = { ...requestedConfig, ...(runtime ? { piRuntime: runtime } : {}), fastMode: req.config.fastMode === true };
     if (!HARNESS_BY_ID[cfg.harness]) throw new Error('Unknown harness');
     assertPermissionModeOffered(cfg.harness, cfg.permissionMode);
     if (cfg.harness === 'antigravity') {
       if (controlCreation || req.goal?.trim()) throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
     if (cfg.fastMode) {
-      const support = fastModeSupport(cfg.harness, cfg.model ?? settings.defaultModelByHarness[cfg.harness], settings.providers);
+      const support = fastModeSupport(cfg.harness, cfg.model ?? (sdk ? undefined : settings.defaultModelByHarness[cfg.harness]), settings.providers);
       if (!support.supported || cfg.codexModelProvider) throw new Error(support.reason ?? 'Fast mode is not supported by this custom Codex provider.');
     }
     let cwd = cfg.projectRoot;
@@ -463,6 +467,7 @@ export class SessionManager {
     // for one nobody has written yet, so flag it: the first message replaces it with a model's.
     const chosenTitle = req.title?.trim();
     const title = chosenTitle || (titleSeed ? titleFromPrompt(titleSeed) : 'New session');
+    const model = cfg.model ?? (sdk ? undefined : s.defaultModelByHarness[cfg.harness]);
     const meta: SessionMeta = {
       id,
       ...(controlCreation ? { controlCreation } : {}),
@@ -471,13 +476,13 @@ export class SessionManager {
       titleIsAutomatic: !chosenTitle,
       createdAt: Date.now(),
       updatedAt: Date.now(),
-      config: { ...cfg, model: cfg.model ?? s.defaultModelByHarness[cfg.harness] },
+      config: { ...cfg, model },
       cwd,
       worktreeBranch,
       status: 'idle',
       harnessRef: {},
       usage: emptyUsage(),
-      activeModel: cfg.model ?? s.defaultModelByHarness[cfg.harness],
+      activeModel: model,
       activeEffort: cfg.effort ?? undefined,
       fastModeStatus: { state: cfg.fastMode ? 'requested' : 'off' },
       queued: 0
@@ -606,6 +611,7 @@ export class SessionManager {
     if ('controlCreation' in patch) throw new Error('Control creation identity is host-owned');
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    if (patch.config && patch.config.piRuntime !== meta.config.piRuntime) throw new Error('Pi runtime cannot be changed after session creation');
     // A rename is the user naming the session: no title model may overwrite it afterwards.
     const named = patch.title !== undefined ? { titleIsPlaceholder: undefined, titleIsAutomatic: false } : {};
     Object.assign(meta, patch, named, { updatedAt: Date.now() });

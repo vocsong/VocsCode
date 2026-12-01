@@ -11,6 +11,8 @@ or code identifiers when citing them.
 | **Session** | A Vocs Code unit of work with a conversation and working context. | A **provider resume ID**, which refers to provider-side conversation state. Reopening a session is not proof that the provider resumed its conversation. |
 | **Harness** | The agent runtime a session uses, such as Pi or Codex app-server. | A **model** runs through a harness; a **harness adapter** connects that runtime to Vocs Code. |
 | **Harness adapter** | Vocs Code code that bridges a harness and translates its native events into the normalized `SessionEvent` stream. | The harness itself, or its native event protocol. |
+| **Pi runtime** | The way a Pi chat runs: **Pi CLI (RPC)** or the opt-in **Pi SDK**. Both choices use the `pi` harness. | A runtime choice is not a separate harness or Pi profile. |
+| **Pi profile** | Pi's agent directory and the credentials, models, and settings Pi manages there. | The Pi installation (CLI and SDK), or the Vocs Code session and its working directory. |
 | **Cursor SDK account sign-in** | Desktop browser sign-in that lets the bundled Cursor SDK save an expiring API key. See [Onboarding](ONBOARDING.md#subscription-and-api-routes). | Not a Cursor CLI login, a manually configured API key, or proof of subscription entitlement. |
 | **Project folder** | The folder selected as a session's project. | The session's **working directory** (`cwd`), which can point to a separate checkout. |
 | **Worktree** | A Git checkout with its own working directory, used to isolate work when needed. | A **branch** is a Git ref; a worktree is a checkout. Don't use “worktree” as a synonym for project folder. |
@@ -28,6 +30,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness
 | **Merge readiness** | The GitHub-reported state of the PR's merge requirements for the observed head commit. | **CI status** summarizes reported checks; passing checks alone don't prove reviews or other merge requirements are satisfied. |
 | **Text handoff** | Bounded conversation text supplied to a fresh harness conversation when continuing a fork or an import. | The full displayed transcript or a provider-native resume. Seeing earlier messages doesn't prove the provider resumed them. |
 | **Context window** | The token capacity available to the model for the current conversation. | **Context usage** is how much is currently occupied; cumulative token usage and spend measure work over time. |
+| **Unavailable spend** | No dollar cost was recorded for a harness that only supplies token usage to Vocs Code. | Not a confirmed zero charge or an account-level total. |
 | **Compaction** | Reducing what the harness carries in model context, typically by summarizing earlier material. | Clearing the displayed transcript or rewinding the conversation. |
 | **Session fork** | A new Vocs Code session that carries conversation history from a source session. | Resuming the same provider conversation, importing history from outside Vocs Code, or just creating a Git branch. A fork doesn't inherit the source session's spend. |
 | **Steer** | Send a directive intended to redirect active work; how it takes effect depends on the harness. | **Queue**, which schedules a follow-up without interrupting the active turn. |

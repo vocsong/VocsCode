@@ -5,8 +5,8 @@ from Home → **Setup guide**, Settings → **Harnesses**, the **Harness logins*
 keys, or New Session → **Set up / sign in**. That button appears only while the selected harness
 needs setup: its runtime is missing, its sign-in is missing or unverified, or its model catalog failed
 to load or is empty (the built-in loop with no enabled provider). The New Session overlay keeps the unsent prompt and
-options beneath it. Closing setup refreshes that dialog's catalog rather than reusing an old
-sign-in failure.
+options beneath it. Closing setup reloads that dialog's catalog. Setup checks Pi CLI (RPC); Pi SDK
+uses the same sign-in and reports its own startup or catalog errors in New Session.
 
 ## Five steps
 
@@ -45,7 +45,16 @@ visits to Import within the guide; dismissing the guide does not persist those d
   sending a prompt.
 - **Pi:** The guide launches Pi without sessions, extensions, skills, prompt templates or themes.
   Run `/login` there, finish the provider flow, then return and recheck. A Pi installation currently
-  requires Node.js 22.19+ and npm. Its provider/model availability depends on that installation.
+  requires Node.js 22.19+ and npm. New Session → **Harness** offers **Pi CLI (RPC)** and **Pi SDK**
+  side by side. CLI is the normal choice for Pi and uses the usual binary override, wrappers,
+  extra arguments, installer and updates. SDK is an opt-in saved only for that chat; existing Pi
+  chats without a choice stay on CLI. Both use the same Pi profile (`~/.pi/agent` or
+  `PI_CODING_AGENT_DIR`), so signing in with Pi CLI also signs in the SDK. The SDK uses that
+  profile and inherited environment, not provider keys saved in Vocs Code. It requires
+  Pi 0.87.0; if the selected CLI is incompatible or wrapped, set **Pi SDK path** under
+  **Settings → Harnesses** to an absolute path to a separate compatible npm package or its Pi
+  executable. This doesn't change the CLI installation. A failed SDK chat never falls back to CLI;
+  choose **Pi CLI (RPC)** in a new chat to keep working. Vox Bot is unaffected.
 - **Google Antigravity.** Install Antigravity CLI (`agy`) 1.5.12 or newer. Open **Sign in with
   Google** to run `agy acp --login` in the vendor's terminal flow, then select **Recheck setup**.
   A saved CLI login is detected automatically. Select **Open Antigravity usage**, then type `/usage`

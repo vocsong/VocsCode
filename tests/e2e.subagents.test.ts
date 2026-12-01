@@ -55,7 +55,10 @@ async function launch(userData: string, extraEnv: Record<string, string> = {}): 
   const env = { ...cleanEnv(userData), ...extraEnv };
   app = await electron.launch({
     executablePath: packaged || (require('electron') as string),
-    args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+    args: [
+      ...(packaged ? [] : [path.join(root, 'out', 'main', 'index.js')]), `--user-data-dir=${userData}`,
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+    ],
     env,
     timeout: 60_000
   });

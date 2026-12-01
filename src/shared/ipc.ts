@@ -48,6 +48,7 @@ import type {
   PiPreferencesPatch,
   PiPromptName,
   PiResourceType,
+  PiRuntime,
   PiSetup,
   PiSubagentsPatch,
   ProviderConfig,
@@ -215,9 +216,9 @@ export interface IpcContract {
   'subscriptions:claudeObserved': [{ sessionId: string }, ObservedSubscriptionWindow[]];
   /** Desktop-owner action only. Opens a fixed vendor usage page or its interactive CLI. */
   'subscriptions:openUsage': [{ provider: SubscriptionProvider }, OpenSubscriptionUsageResult];
-  /** Served from a 7-day disk cache of the last clean discovery; `refresh` rediscovers now. */
+  /** The SDK opt-in probes Pi live. Other catalogs use a 7-day disk cache unless `refresh` is set. */
   'harness:models': [
-    { harness: HarnessId; acpAgent?: string; projectRoot?: string; refresh?: boolean },
+    { harness: HarnessId; piRuntime?: PiRuntime; acpAgent?: string; projectRoot?: string; refresh?: boolean },
     { models: ModelInfo[]; error?: string }
   ];
   'harness:install': [{ id: 'pi' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
@@ -251,7 +252,7 @@ export interface IpcContract {
 
   /** Base-pi global config for Settings → Pi: agent dir resources, prompt files, curated settings.json keys. */
   'pi:setup': [void, PiSetup];
-  'pi:firstPromptCommands': [void, import('./harness-commands').HarnessCommand[]];
+  'pi:firstPromptCommands': [{ piRuntime?: PiRuntime } | void, import('./harness-commands').HarnessCommand[]];
   'pi:preferences': [PiPreferencesPatch, PiSetup];
   'pi:resource': [{ type: PiResourceType; path: string; enabled: boolean }, PiSetup];
   'pi:prompt:write': [{ name: PiPromptName; content: string }, PiSetup];

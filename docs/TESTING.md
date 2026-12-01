@@ -204,9 +204,25 @@ remaining opt-in suites only when required:
 # Vox Bot uses a real installed Pi runtime and an offline scripted model. Reuse the desktop build.
 VOCS_CODE_PI_INTEGRATION=1 node scripts/e2e-guard.mjs tests/e2e.vesta.test.ts
 VOCS_CODE_E2E_UI=1 VOCS_CODE_PI_INTEGRATION=1 npx vitest run tests/pi-subagents.integration.test.ts tests/e2e.pi-tools.test.ts
+# Pi main chat: same Pi 0.87.0 npm installation in SDK and CLI modes, fresh profiles, no live auth.
+VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts
+# Run the standalone child tests (including Fast mode and background subagents), no Electron:
+VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-runtime.test.ts tests/pi-sdk-worker.test.ts tests/pi-background-parity.integration.test.ts
+# Repeat with HARNESS_E2E_EXE pointing to the packaged app to check bundled Pi resources.
 # Windows auto-update: disposable unpacked app and a loopback feed (startup, manual check, handoff on quit).
 npm run dist:dir -- --publish never && HARNESS_E2E_EXE="dist/win-unpacked/Vocs Code.exe" node scripts/e2e-guard.mjs tests/e2e.update.test.ts
 ```
+
+`e2e.pi-sdk` verifies the actual CLI entry or SDK worker. Both lanes cover write/edit aliases,
+questions, foreground Explore, Steer without a late write, direct streaming Interrupt, a global Pi
+command submitted from the composer, and denied/approved stdio MCP calls. The same suite covers
+runtime selection, concurrent chats, restart, and an invalid SDK path that leaves CLI working.
+The standalone tests check Fast request fields on the wire against loopback, SDK trust and approvals
+on an extension reload, and a background child that completes and wakes its parent once. These do
+not verify service from a live Fast provider or live OAuth. On Windows, use an npm prefix install
+with its `node_modules/.bin/pi.cmd` next to the installed package tree. The CLI wrapper/argument
+audit stays in `e2e.pi-tools`, pinned to Pi 0.85.1.
+On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for these runs.
 
 `npm run test:e2e:ci` runs no-provider suites (including `e2e.notification-sounds`, `e2e.layout`, `e2e.split`, `e2e.processes`, `e2e.dictation`, `e2e.ui-modes`, `e2e.typography` and the
 seeded `e2e.subagents` panel tier) and fails if any of them reports *skipped*. The real-Pi test inside
@@ -446,6 +462,34 @@ cannot report the actual served tier, not treated as proof of activation. Provid
 stay failures, including Claude organizations without Fast permission. Offline Fast coverage lives
 in `session-fast-mode`, `fast-mode-adapters`, `pi-fast-mode`, `fast-mode-ui` and the registered
 handler tests; `e2e.models` drives both user controls and persistence without spending credit.
+
+### Pi OAuth parity (manual sign-in, two live prompts)
+
+Run this only with approval to use a test account. Start with Pi 0.87.0 and a separate Pi profile;
+never copy credentials from your regular profile or include them in logs. The example uses a model
+from the `openai-codex` catalog and does not request paid Fast mode. On macOS or Linux:
+
+```bash
+pi_bin=/absolute/path/to/pi-0.87.0
+profile=$(mktemp -d "${TMPDIR:-/tmp}/vocs-pi-oauth-XXXXXXXX")
+profile=$(cd "$profile" && pwd -P)
+printf '%s\n' '{"retry":{"enabled":false}}' > "$profile/settings.json"
+PI_CODING_AGENT_DIR="$profile" PI_TELEMETRY=0 "$pi_bin" --offline
+# In Pi, run /login for ChatGPT Subscription, note a listed model ID, then quit.
+model=replace-with-a-listed-model-id
+env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+  PI_CODING_AGENT_DIR="$profile" PI_OFFLINE=1 PI_TELEMETRY=0 \
+  HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi HARNESS_SMOKE_PI_OAUTH_PARITY=1 \
+  HARNESS_SMOKE_PI_BIN="$pi_bin" HARNESS_SMOKE_MODEL="$model" \
+  npm run test:smoke -- -t 'Pi OAuth parity:'
+```
+
+Require **two passing cases**, one per runtime. Pi reads its own `auth.json`; the test does not read
+its contents or use the Vocs Code key vault. This verifies authenticated discovery and a real turn
+from a shared sign-in. It does not prove live token refresh unless the lane started with an expired
+access token and Pi renewed it. For refresh proof, run each lane with its own already-expired test
+sign-in (`-t 'Pi OAuth parity: cli'` and `-t 'Pi OAuth parity: sdk'`) so one run cannot refresh for the
+other. Record the result and head SHA, not the tokens. Remove the disposable profile after testing.
 
 ## Packaged-app checks
 

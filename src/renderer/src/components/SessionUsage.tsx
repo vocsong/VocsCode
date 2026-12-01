@@ -7,7 +7,7 @@
  */
 import { useMemo, useState } from 'react';
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
-import { fmtCost, fmtDuration, fmtRate, fmtTokens, relTime, speedOfTurns } from '../format';
+import { fmtCost, fmtDuration, fmtRate, fmtSessionSpend, fmtTokens, hasSessionSpend, relTime, speedOfTurns } from '../format';
 import {
   cacheHitRate,
   failureCount,
@@ -70,6 +70,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
   const stats = useMemo(() => sessionUsageStats(session, items ?? EMPTY), [session, items]);
   const [view, setView] = useState<DetailView>('turns');
   const u = session.usage;
+  const spendUnavailable = !hasSessionSpend(session.config.harness);
   // The same total every analytics tab shows: reasoning is a subset of output as the providers
   // report it, so adding it here counted those tokens twice.
   const tokens = totalTokens(u);
@@ -79,7 +80,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
   const avgTurnCost = turnCount > 0 ? u.costUsd / turnCount : 0;
   const cache = cacheHitRate(u);
   const ctx = contextWindowUsage(u);
-  const budget = session.config.maxBudgetUsd;
+  const budget = spendUnavailable ? undefined : session.config.maxBudgetUsd;
   const failures = failureCount(stats);
   const costSpark = useMemo(() => stats.series.slice(-24).map((p) => p.costUsd), [stats.series]);
 
@@ -88,7 +89,8 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
       <div className="usage-hero">
         <div className="usage-hero-main">
           <div className="usage-hero-label">Session spend</div>
-          <div className="usage-hero-value">{fmtCost(u.costUsd)}</div>
+          <div className="usage-hero-value">{fmtSessionSpend(session.config.harness, u.costUsd)}</div>
+          {spendUnavailable && <div className="usage-hero-note">Cursor reports tokens here, not charges.</div>}
           <div className="usage-hero-sub">
             {turnCount} turn{turnCount === 1 ? '' : 's'} · {stats.tools.total} tool call{stats.tools.total === 1 ? '' : 's'}
             {stats.turns.totalMs > 0 ? ` · ${fmtDuration(stats.turns.totalMs)} working` : ''}
@@ -99,7 +101,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
             </div>
           )}
         </div>
-        {costSpark.length > 1 && <Sparkline values={costSpark} width={104} height={34} />}
+        {!spendUnavailable && costSpark.length > 1 && <Sparkline values={costSpark} width={104} height={34} />}
       </div>
 
       <SubscriptionUsage session={session} readLimitsOnOpen={readLimitsOnOpen} />
@@ -108,7 +110,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
         <Kpi label="Tokens" value={fmtTokens(tokens)} sub={`${fmtTokens(u.inputTokens)} in · ${fmtTokens(u.outputTokens)} out`} title="Every token this session reported: input, output and cache traffic. Reasoning is counted inside output, the way the providers report it." />
         <Kpi label="Cache hit" value={fmtPct(cache)} sub={`${fmtTokens(u.cacheReadTokens)} reused`} title="Cache reads as a share of everything read into the model (cache reads + fresh input)." />
         <Kpi label="Output speed" value={fmtRate(speed.tokens, speed.ms) || '—'} sub={avgTurnMs > 0 ? `${fmtDuration(avgTurnMs)} / turn` : undefined} title="Output tokens per second of turn wall time, averaged over completed turns (includes tool execution and any subagents the turn ran)." />
-        <Kpi label="Avg turn" value={avgTurnCost > 0 ? fmtCost(avgTurnCost) : '—'} sub={stats.turns.longestMs > 0 ? `longest ${fmtDuration(stats.turns.longestMs)}` : undefined} title="Session cost divided by the number of turns." />
+        <Kpi label="Avg turn" value={!spendUnavailable && avgTurnCost > 0 ? fmtCost(avgTurnCost) : '—'} sub={stats.turns.longestMs > 0 ? `longest ${fmtDuration(stats.turns.longestMs)}` : undefined} title={spendUnavailable ? 'Cursor session spend is unavailable.' : 'Session cost divided by the number of turns.'} />
         <Kpi label="Tool calls" value={String(stats.tools.total)} sub={stats.tools.totalMs > 0 ? `${fmtDuration(stats.tools.totalMs)} in tools` : undefined} tone={stats.tools.running > 0 ? 'live' : undefined} title="Tool calls recorded in the loaded transcript." />
         <Kpi
           label="Failures"
@@ -167,7 +169,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
       </div>
 
       <div className="usage-detail">
-        {view === 'turns' && <TurnsDetail stats={stats} />}
+        {view === 'turns' && <TurnsDetail key={String(spendUnavailable)} stats={stats} spendUnavailable={spendUnavailable} />}
         {view === 'tools' && <ToolsDetail stats={stats} />}
         {view === 'errors' && <ErrorsDetail stats={stats} />}
       </div>
@@ -199,8 +201,8 @@ const METRIC_FORMAT: Record<TurnMetric, (v: number) => string> = {
   tokens: fmtTokens
 };
 
-function TurnsDetail({ stats }: { stats: SessionUsageStats }) {
-  const [metric, setMetric] = useState<TurnMetric>('cost');
+function TurnsDetail({ stats, spendUnavailable }: { stats: SessionUsageStats; spendUnavailable: boolean }) {
+  const [metric, setMetric] = useState<TurnMetric>(spendUnavailable ? 'tokens' : 'cost');
   const [focus, setFocus] = useState<number | null>(null);
   const points = stats.series.slice(-60);
   if (points.length === 0) return <div className="chart-empty">No completed turns yet — the timeline fills in as the agent works.</div>;
@@ -215,7 +217,7 @@ function TurnsDetail({ stats }: { stats: SessionUsageStats }) {
       <div className="usage-block-head">
         <h5>Turn activity</h5>
         <span className="spacer" />
-        <Segmented value={metric} options={METRICS} onChange={setMetric} ariaLabel="Turn metric" />
+        <Segmented value={metric} options={spendUnavailable ? METRICS.filter((m) => m.value !== 'cost') : METRICS} onChange={setMetric} ariaLabel="Turn metric" />
       </div>
       {/* The readout is the hover layer: a column is narrow in this panel, so the value lands in a
           fixed line above the chart rather than in a tooltip that would not fit beside it. */}
@@ -237,7 +239,7 @@ function TurnsDetail({ stats }: { stats: SessionUsageStats }) {
             onMouseEnter={() => setFocus(i)}
             onFocus={() => setFocus(i)}
             onBlur={() => setFocus(null)}
-            title={`Turn ${i + 1} · ${outcome[p.status]} · ${fmtCost(p.costUsd)} · ${fmtDuration(p.durationMs) || '—'} · ${fmtTokens(p.inputTokens)} in / ${fmtTokens(p.outputTokens)} out`}
+            title={`Turn ${i + 1} · ${outcome[p.status]}${spendUnavailable ? '' : ` · ${fmtCost(p.costUsd)}`} · ${fmtDuration(p.durationMs) || '—'} · ${fmtTokens(p.inputTokens)} in / ${fmtTokens(p.outputTokens)} out`}
             aria-label={`Turn ${i + 1}, ${outcome[p.status]}, ${format(value(p))}`}
           >
             <span className="uturn-fill" style={{ height: `${Math.max(3, (value(p) / max) * 100)}%` }} />
@@ -262,7 +264,7 @@ function TurnsDetail({ stats }: { stats: SessionUsageStats }) {
             <div key={p.id} className="uturn-row">
               <span className={`uturn-dot st-${p.status}`} aria-hidden />
               <span className="uturn-row-name">#{points.length - i}</span>
-              <span className="uturn-row-val mono">{fmtCost(p.costUsd)}</span>
+              <span className="uturn-row-val mono">{spendUnavailable ? '—' : fmtCost(p.costUsd)}</span>
               <span className="uturn-row-val mono">{fmtDuration(p.durationMs) || '—'}</span>
               <span className="uturn-row-val mono">{fmtTokens(p.outputTokens)}</span>
               <span className="uturn-row-rate muted">{fmtRate(p.outputTokens, p.durationMs) || `${p.tools} tool${p.tools === 1 ? '' : 's'}`}</span>

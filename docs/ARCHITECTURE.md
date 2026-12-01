@@ -139,10 +139,15 @@ loses the Git panel.
 | **Codex (app-server)** | `codex app-server` JSON-RPC — the same engine as the Codex desktop app | interactive (command + file-change requests), steer, interrupt | all pages of Codex's dynamic `model/list` (static fallback only), plus every enabled OpenAI-wire provider (OpenRouter, DeepSeek, OpenCode Go, Groq, …), registered per session as a `model_providers` entry using the Responses API | injected (`config.mcp_servers`) |
 | **Codex (exec SDK)** | `@openai/codex-sdk` | none — sandbox mode is the boundary | all pages of Codex's dynamic `model/list` via a short-lived app-server probe (static fallback only) | injected (`config.mcp_servers`; secrets via the environment) — Codex declines MCP tool calls under this adapter's `approvalPolicy: never` |
 | **Cursor** | `@cursor/sdk` (same agent loop as the Cursor app/CLI, local runtime) | none — Cursor's sandbox + Plan-mode read-only tool allowlist are the boundary | `Cursor.models.list()`, billed to the Cursor plan | inherited — Cursor reads its own `mcp.json`; import/export only |
-| **Pi** | `pi --mode rpc` + bundled approvals and MCP-bridge extensions | interactive | pi's registry plus the app's bundled catalogs for every provider pi already lists (Anthropic, OpenAI, Codex OAuth, Google, DeepSeek, OpenRouter, OpenCode Go, Ollama, custom) | injected — the bridge extension registers each MCP tool with pi |
+| **Pi** | `pi --mode rpc` by default, or a separate Node child using Pi's SDK and `runRpcMode()` on opt-in; both load the same bundled approvals and MCP bridge | interactive | CLI: cached `pi --list-models` plus bundled rows for listed providers; SDK: live Pi profile catalog with exactly resolvable bundled rows | injected — the bridge extension registers each MCP tool with pi |
 | **Google Antigravity** | Google's `agy acp` over stdio, using the saved Google sign-in | every mode: the CLI's strict tool policy routes each tool call to the ACP client policy; Plan also sets the vendor `plan` mode | account-advertised Gemini models and thinking levels after connection | stdio servers injected through `session/new.mcpServers` |
 | **ACP agent** | Agent Client Protocol over stdio: **DeepSeek Harness** (`dsh --profile acp`), Claude Agent ACP, Codex ACP, Pi ACP, Gemini CLI, anything else | interactive (`session/request_permission`) | agent-advertised config options | injected (`session/new.mcpServers`) |
 | **Native loop** | built-in loop with bash / read / write / edit / glob / grep | interactive | Anthropic API or any OpenAI-compatible endpoint (OpenAI, DeepSeek, OpenRouter, OpenCode Go, Ollama, LM Studio, Groq, xAI, Mistral, Gemini) | client — the app runs the MCP client itself |
+
+Both Pi cards in New Session map to the same harness ID, `pi`. `SessionConfig.piRuntime` persists
+with the chat; if absent, launch the CLI. Only SDK chats read the optional SDK path and probe the
+SDK catalog. They share the CLI's Pi profile but not its model cache; a failed SDK startup never
+launches the CLI in its place. See [Pi setup](ONBOARDING.md#subscription-and-api-routes).
 
 Ordinary **Pi Steer interrupts the active run**, waits for cancellation and turn bookkeeping to
 settle, then admits the directive as a fresh prompt. Queue remains non-interrupting and FIFO;
@@ -465,7 +470,7 @@ rates or provider-token mix charts.
 - Computer use ships as a built-in MCP server (Cua Driver), on by default once the driver binary is found. Phase 1 core plus a read-only Desktop preview tab are live (`src/main/mcp/cua.ts`, `cua-preview.ts`, `renderer/.../CuaCard.tsx`, `DesktopTab.tsx`); in-transcript screenshots of driver actions, a guidance skill, a preview window picker, and one shared app-owned runtime are not yet shipped (docs/CUA-COMPUTER-USE.md).
 - Codex exec (SDK) cannot ask for approval; prefer the app-server harness for interactive work.
 - The Cursor harness cannot ask for approval either; safety comes from Cursor's sandbox (Auto) and Plan mode. A `.cursor/hooks.json` approval bridge is a possible follow-up.
-- Cursor usage is billed to the user's Cursor plan, so the analytics show tokens but no dollar cost for that harness.
+- The Cursor harness records tokens, not dollar cost. The SDK’s separate billing lookup for local agents uses billing UUIDs not exposed by the turn stream, and its agent total is not a session total. Session-level displays show spend as unavailable. On desktop the Usage panel links to Cursor’s account usage page. Aggregate spend includes only recorded costs.
 - Custom Codex model providers are passed as thread config overrides and were not verified against a live OpenAI-compatible endpoint.
 - ACP agents expose models only after the session starts; pick the model from the header once the agent is up.
 - The terminal tab's directory tracking relies on the shell announcing its cwd (OSC 7, or OSC 9;9 as Windows Terminal profiles do); shells without such a prompt hook show the directory they started in.

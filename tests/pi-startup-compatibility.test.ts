@@ -8,6 +8,7 @@ import { listPiModels, PiAdapter } from '../src/main/harness/pi';
 import type { HarnessContext } from '../src/main/harness/types';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import type { ResolvedServer } from '../src/main/mcp/effective';
+import { installPiAgentOverrides } from '../src/main/pi-agents';
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
 // Include the shipped resource in normal strict typechecking without requiring Pi as a desktop dependency.
 import type vocsCodeTools from '../resources/pi/vocs-code-tools';
@@ -27,12 +28,12 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
-async function setup(capabilities: string[], extensionError = false, options: { appendSystemPrompt?: string; piPath?: string; appInstructions?: string; mcpServers?: ResolvedServer[]; commands?: unknown[] } = {}) {
+async function setup(capabilities: string[], extensionError = false, options: { appendSystemPrompt?: string; piPath?: string; appInstructions?: string; mcpServers?: ResolvedServer[]; commands?: unknown[]; piRuntime?: 'sdk' } = {}) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'vocs-pi-startup-'));
   roots.push(root);
   const events: SessionEvent[] = [];
   const scriptedCommands = options.commands;
-  const meta: Partial<SessionMeta> = { cwd: root, usage: {} as SessionMeta['usage'], harnessRef: {}, config: { appendSystemPrompt: options.appendSystemPrompt ?? 'Keep my custom instructions.' } as SessionMeta['config'] };
+  const meta: Partial<SessionMeta> = { cwd: root, usage: {} as SessionMeta['usage'], harnessRef: {}, config: { harness: 'pi', projectRoot: root, permissionMode: 'ask', piRuntime: options.piRuntime, appendSystemPrompt: options.appendSystemPrompt ?? 'Keep my custom instructions.' } };
   const commands: Record<string, unknown>[] = [];
   const children: EventEmitter[] = [];
   let previousNonce: string | undefined;
@@ -63,16 +64,28 @@ async function setup(capabilities: string[], extensionError = false, options: { 
     return child;
   });
   spawn.shutdownChild.mockImplementation(async (child) => { child.emit('close', 0); });
+  const getApiKey = vi.fn(async () => undefined);
   const ctx = {
     session: () => meta,
     settings: () => ({ pi: { extraArgs: ['--no-skills'] } }),
     runtime: { resolve: () => ({ path: options.piPath ?? '/fake/pi' }), resource: (...segments: string[]) => path.join(root, 'resources', ...segments) },
-    sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey: async () => undefined, mcpServers: async () => options.mcpServers ?? [], ownedMcpIds: () => [],
+    sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey, mcpServers: async () => options.mcpServers ?? [], ownedMcpIds: () => [],
     ...(options.appInstructions ? { appInstructions: async () => options.appInstructions } : {}),
     emit: (event: SessionEvent) => events.push(event), log: () => {}, updateRef: () => {}, updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
   } as unknown as HarnessContext;
-  return { adapter: new PiAdapter(ctx), events, commands, children, root, meta };
+  return { adapter: new PiAdapter(ctx), events, commands, children, root, meta, getApiKey };
 }
+
+it('fails SDK resolution without launching the CLI, changing its profile or reading the app vault', async () => {
+  vi.stubEnv('ANTHROPIC_API_KEY', undefined);
+  const { adapter, commands, getApiKey } = await setup(['approvals', 'tools', 'subagents'], false, { piRuntime: 'sdk' });
+  // The fixture has CLI extra arguments. The SDK must ignore them, then fail on the missing SDK.
+  await expect(adapter.send({ text: 'must not reach the wrapper' })).rejects.toThrow(/SDK behind the selected Pi executable.*Set Pi SDK path/);
+  expect(spawn.spawnTool).not.toHaveBeenCalled();
+  expect(commands).toEqual([]);
+  expect(installPiAgentOverrides).not.toHaveBeenCalled();
+  expect(getApiKey).not.toHaveBeenCalled();
+});
 
 describe('Pi MCP credential handoff', () => {
   const gatewayEnv = { [MEMORY_GATEWAY_URL_ENV]: 'http://127.0.0.1:9/tools', [MEMORY_GATEWAY_TOKEN_ENV]: 'test-pi-gateway-capability' };
@@ -161,6 +174,7 @@ describe('Pi adapter startup capability boundary', () => {
     expect(args.some((arg) => arg.endsWith('vocs-code-approvals.ts'))).toBe(true);
     expect(args.some((arg) => arg.endsWith('vocs-code-tools.ts'))).toBe(true);
     expect(args.some((arg) => arg.endsWith('vocs-code-subagents.ts'))).toBe(true);
+    expect(installPiAgentOverrides).toHaveBeenCalledOnce();
     const extensions = args.flatMap((arg, index) => arg === '-e' ? [args[index + 1]] : []);
     expect(extensions.filter((file) => file?.endsWith('builder-wake.ts'))).toEqual([
       path.join(root, 'resources', 'skills', 'vfeature', 'pi', 'builder-wake.ts')
