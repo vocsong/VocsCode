@@ -494,7 +494,8 @@ export interface ForkSweepAnalytics {
 export async function reconcileForkInheritance(
   analytics: ForkSweepAnalytics,
   store: Pick<MigrationSessionStore, 'list' | 'readTranscript' | 'repriceTurns' | 'persist'>,
-  log: Logger
+  log: Logger,
+  publishChanged?: (ids: readonly string[]) => void
 ): Promise<void> {
   const started = Date.now();
   const metas = store.list();
@@ -525,6 +526,7 @@ export async function reconcileForkInheritance(
     rows += await store.repriceTurns(id, (turn) => (carried.has(turn.id) ? 0 : undefined));
   }
   await store.persist();
+  if (ids.length) publishChanged?.(ids);
   if (!failed) await analytics.settleForkSweep();
   log(
     'info',

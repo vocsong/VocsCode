@@ -10,7 +10,7 @@ import { hasOngoingWork } from '../shared/ongoing';
 import { sessionTitleText } from '../shared/session-title';
 import type { SessionEventEnvelope } from '../shared/types';
 import { AnalyticsStore } from './analytics';
-import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
+import { repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
 import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitResolveCommit, setGitLog } from './git';
@@ -796,7 +796,9 @@ async function main(): Promise<void> {
   // History written before a fork stopped inheriting its source's spend is corrected here rather
   // than in `analytics.load` with the other repairs: this one reads every transcript, so it runs
   // asynchronously once the window is up.
-  if (analytics.forkSweepPending) void reconcileForkInheritance(analytics, store, logTo);
+  if (analytics.forkSweepPending) void sessions.reconcileForkInheritance().catch((error) => {
+    log('warn', `usage: fork sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) winController.open();

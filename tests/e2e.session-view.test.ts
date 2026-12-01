@@ -1800,8 +1800,10 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.locator('.pane.active [data-testid="composer-handoff-banner"]').waitFor({ timeout: 10_000 });
     expect(requests).toHaveLength(0);
 
-    await win.getByPlaceholder(/^Message the agent/).fill('First turn after switch');
-    await win.getByRole('button', { name: 'Send', exact: true }).click();
+    // Await the actual send IPC acknowledgement while the loopback response is still held open.
+    await win.evaluate(() => window.harness.invoke('sessions:send', {
+      id: 's_switch_e2e', input: { text: 'First turn after switch', mode: 'now' }
+    }));
     const req1 = await waitForRequest(1);
     const req1Last = req1.body.messages.at(-1);
     expect(req1Last?.role).toBe('user');
@@ -1810,6 +1812,9 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(req1Text).toContain('Started on Claude');
     expect(req1Text).toContain('Edited uncommitted.txt');
     expect(req1Text.endsWith('First turn after switch')).toBe(true);
+    await expect.poll(() => win.locator('.pane.active [data-testid="composer-handoff-banner"]').count(), {
+      timeout: 5_000, message: 'handoff banner disappears on send acceptance before provider response'
+    }).toBe(0);
     reply(req1, 'Acknowledged handoff.');
     await waitForIdle(win, 's_switch_e2e');
     await win.locator('.pane.active [data-testid="composer-handoff-banner"]').waitFor({ state: 'detached', timeout: 10_000 });
