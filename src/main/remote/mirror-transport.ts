@@ -33,7 +33,21 @@ export interface RemoteMirrorTransportDeps {
   lateWriteMs?: number;
 }
 
+interface PendingWrite {
+  send: (stillLatest: () => boolean) => Promise<boolean>;
+  resolve: (ok: boolean) => void;
+  reject: (error: unknown) => void;
+}
+
+interface WriteLane {
+  pending?: PendingWrite;
+}
+
 export class RemoteMirrorTransport {
+  /** One sender and at most one waiting publication per relay path. */
+  private readonly lanes = new Map<string, WriteLane>();
+  /** Explicit clears invalidate waiting publications; a late-write repeat only delays them. */
+  private clearGeneration = 0;
   /** Mirror uploads between their fence check and the relay's answer; a clear waits for them so
    *  it always lands after them. */
   private readonly writes = new Set<Promise<unknown>>();
@@ -56,18 +70,53 @@ export class RemoteMirrorTransport {
 
   constructor(private readonly deps: RemoteMirrorTransportDeps) {}
 
-  /** Publishes a sealed mirror blob to the relay. False when not enrolled, when a mirror clear the
-   *  relay has not confirmed still fails, when `current` reports the upload went stale (asked
-   *  after every wait, right before the request leaves), or when the relay refused it. */
+  /** Publishes a sealed mirror blob to the relay. A newer publication replaces any waiting one
+   *  for the same path. False when superseded, unenrolled, fenced by `current` or a clear, when
+   *  an owed clear still fails, or when the relay does not accept the write. */
   async put(kind: 'index' | 'session', sessionId: string | undefined, blob: SealedBlob, current: () => boolean = () => true): Promise<boolean> {
-    if (!this.deps.enrolled()) return false;
+    if (!this.deps.enrolled() || !current()) return false;
+    const generation = this.clearGeneration;
+    const path = kind === 'index' ? '/v1/mirror' : `/v1/mirror/${encodeURIComponent(sessionId ?? '')}`;
+    return new Promise((resolve, reject) => {
+      const publication: PendingWrite = {
+        send: (stillLatest) => this.write(path, blob, () =>
+          generation === this.clearGeneration && stillLatest() && this.deps.enrolled() && current()),
+        resolve,
+        reject
+      };
+      const lane = this.lanes.get(path);
+      if (lane) {
+        lane.pending?.resolve(false);
+        lane.pending = publication;
+      } else {
+        const lane = { pending: publication };
+        this.lanes.set(path, lane);
+        void this.drain(path, lane);
+      }
+    });
+  }
+
+  private async drain(path: string, lane: WriteLane): Promise<void> {
+    while (lane.pending) {
+      const publication = lane.pending;
+      lane.pending = undefined;
+      try {
+        publication.resolve(await publication.send(() => !lane.pending));
+      } catch (error) {
+        publication.reject(error);
+      }
+    }
+    this.lanes.delete(path);
+  }
+
+  private async write(path: string, blob: SealedBlob, current: () => boolean): Promise<boolean> {
+    if (!current()) return false;
     // Nothing new lands next to blobs a clear should have removed: wait until no clear is owed.
     // The write below is registered synchronously after this loop, so any later clear waits for it.
     while (this.clearing || this.clearPending()) {
       if (!(await this.runOwedClear())) return false;
     }
     if (!current()) return false;
-    const path = kind === 'index' ? '/v1/mirror' : `/v1/mirror/${encodeURIComponent(sessionId ?? '')}`;
     const write = this.deps.relayFetch(
       path,
       { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(blob) },
@@ -94,6 +143,7 @@ export class RemoteMirrorTransport {
    *  confirm it: the failure is logged and audited, and the clear is retried (on a timer, on the
    *  next connect, and before the next upload) until the relay confirms it. */
   async clear(): Promise<boolean> {
+    this.clearGeneration++;
     this.clearsRequested++;
     return this.runOwedClear();
   }
