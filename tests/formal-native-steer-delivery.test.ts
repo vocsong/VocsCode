@@ -24,7 +24,7 @@ type Pause = {
   release: (continueTurn: boolean) => void;
 };
 
-async function scriptedSession(cwd: string) {
+async function scriptedSession(cwd: string, { failFollowUpSetup = false } = {}) {
   const settings = defaultSettings();
   const model = { provider: 'local', model: 'scripted' };
   settings.providers = [{ id: model.provider, name: 'Scripted', kind: 'ollama', enabled: true, hasApiKey: false, models: [] }];
@@ -37,6 +37,7 @@ async function scriptedSession(cwd: string) {
   let next = deferred<Pause | null>();
   let callId = 0;
   const requests: string[][] = [];
+  let persistedHistory: StepParams['history'] = [];
   const turns: string[] = [];
   const pause = (at: Pause['at']) => {
     const gate = deferred<boolean>();
@@ -48,9 +49,16 @@ async function scriptedSession(cwd: string) {
     runtime: new RuntimeResolver({ appRuntimeDir: cwd, resourcesDir: cwd, appRoot: cwd }, () => settings),
     permissionMode: () => 'plan', effort: () => undefined, ownedMcpIds: () => [], mcpServers: async () => [],
     getApiKey: async () => { await pause('credentials'); return undefined; },
-    appInstructions: async () => { await pause('instructions'); return undefined; },
+    appInstructions: async () => {
+      await pause('instructions');
+      if (failFollowUpSetup && turns.length) throw new Error('Scripted setup failure');
+      return undefined;
+    },
     readJson: async () => null,
-    writeJson: async () => { if (adapter.busy) await pause('persist'); },
+    writeJson: async (_name, data) => {
+      persistedHistory = structuredClone((data as { messages: StepParams['history'] }).messages);
+      if (adapter.busy) await pause('persist');
+    },
     updateMeta: (patch) => { Object.assign(meta, patch); },
     updateRef: () => undefined,
     requestApproval: async () => { throw new Error('Scripted step must not need approval'); },
@@ -82,6 +90,7 @@ async function scriptedSession(cwd: string) {
   await adapter.send({ text: 'initial', mode: 'now' });
   return {
     adapter, meta, requests, turns,
+    get history() { return persistedHistory; },
     first: next.promise,
     advance(current: Pause, continueTurn = false) {
       next = deferred<Pause | null>();
@@ -91,7 +100,7 @@ async function scriptedSession(cwd: string) {
   };
 }
 
-const command = fc.constantFrom('steer', 'queue', 'advance', 'continue');
+const command = fc.constantFrom('steer', 'queue', 'advance', 'continue', 'interrupt');
 const numRuns = 96;
 const maxLength = 12;
 const settleBound = 6 * (maxLength + 1);
@@ -99,12 +108,17 @@ const settleBound = 6 * (maxLength + 1);
 it('Native delivers a final-step steer without another user send', async () => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
   try {
-    const { adapter, first, advance, requests, meta, turns } = await scriptedSession(cwd);
+    const session = await scriptedSession(cwd);
+    const { adapter, first, advance, requests, meta, turns } = session;
     let current = await first;
     try {
       while (current && current.at !== 'model') current = await advance(current);
       expect(current?.at).toBe('model');
       await adapter.send({ text: 'late steer', mode: 'steer', transcriptItemId: 'late-steer' });
+      current = await advance(current!);
+      expect(current?.at).toBe('persist');
+      const beforeSteer = session.history;
+      expect(beforeSteer.map((entry) => entry.role)).toEqual(['user', 'assistant']);
       for (let i = 0; current && i < settleBound; i++) current = await advance(current);
       expect(current, 'adapter did not reach quiescence').toBeNull();
       expect({ queued: meta.queued, requests }, 'late steer stranded at idle').toEqual({
@@ -112,11 +126,81 @@ it('Native delivers a final-step steer without another user send', async () => {
       });
       expect(turns).toEqual(['completed', 'completed']);
       expect(await adapter.rewindToUserMessage('late-steer')).toBe(true);
+      expect(session.history).toEqual(beforeSteer);
     } finally {
       await adapter.dispose();
       for (let i = 0; current && i < settleBound; i++) current = await advance(current);
     }
   } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('Native does not retry a queued follow-up interrupted during credentials setup', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
+  const { adapter, first, advance, requests, meta, turns } = await scriptedSession(cwd);
+  let current = await first;
+  try {
+    while (current && current.at !== 'model') current = await advance(current);
+    expect(current?.at).toBe('model');
+    await adapter.send({ text: 'q', mode: 'queue' });
+    current = await advance(current!);
+    for (let i = 0; current && current.at !== 'credentials' && i < settleBound; i++) {
+      current = await advance(current);
+    }
+    expect(current?.at).toBe('credentials');
+    await adapter.interrupt();
+    for (let i = 0; current && i < settleBound; i++) current = await advance(current);
+    expect(current).toBeNull();
+    expect({ turns, requests, queued: meta.queued }).toEqual({
+      turns: ['completed', 'interrupted'], requests: [['initial']], queued: 0
+    });
+  } finally {
+    await adapter.dispose();
+    for (let i = 0; current && i < settleBound; i++) current = await advance(current);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('Native reports one failed turn per pending input when follow-up setup keeps failing', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
+  const { adapter, first, advance, requests, meta, turns } = await scriptedSession(cwd, { failFollowUpSetup: true });
+  let current = await first;
+  try {
+    while (current && current.at !== 'model') current = await advance(current);
+    expect(current?.at).toBe('model');
+    await adapter.send({ text: 'q', mode: 'queue' });
+    await adapter.send({ text: 's', mode: 'steer' });
+    // Even with the fault, credential/instruction gates bound the number of retries.
+    for (let i = 0; current && i < 12 && turns.length <= 3; i++) current = await advance(current);
+    expect({ turns, requests, queued: meta.queued }).toEqual({
+      turns: ['completed', 'failed', 'failed'], requests: [['initial']], queued: 0
+    });
+    expect(current, 'setup failure kept retrying the same input').toBeNull();
+  } finally {
+    await adapter.dispose();
+    for (let i = 0; current && i < settleBound; i++) current = await advance(current);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('Native does not start another turn after dispose with pending steers and queued inputs', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
+  const { adapter, first, advance, requests, turns } = await scriptedSession(cwd);
+  let current = await first;
+  try {
+    while (current && current.at !== 'model') current = await advance(current);
+    expect(current?.at).toBe('model');
+    await adapter.send({ text: 'q', mode: 'queue' });
+    await adapter.send({ text: 's', mode: 'steer' });
+    await adapter.dispose();
+    for (let i = 0; current && i < settleBound; i++) current = await advance(current);
+    expect(current).toBeNull();
+    expect(turns).toEqual(['interrupted']);
+    expect(requests).toEqual([['initial']]);
+  } finally {
+    await adapter.dispose();
+    for (let i = 0; current && i < settleBound; i++) current = await advance(current);
     await rm(cwd, { recursive: true, force: true });
   }
 });
@@ -131,9 +215,27 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
       const pending = { steer: [] as string[], queue: [] as string[] };
       const delivered: string[] = [];
       let checked = 0;
+      let completedTurns = 0;
+      let interrupted = false;
+      let setupOwner: 'steer' | 'queue' | undefined;
       let current = await first;
+      const interrupt = async () => {
+        await adapter.interrupt();
+        if (interrupted) return;
+        interrupted = true;
+        // Before first dispatch, Interrupt consumes only the input whose follow-up started.
+        // A later steer can overtake it for dispatch, but can't change which input is stopped.
+        if (setupOwner) pending[setupOwner].shift();
+      };
       const check = (where: string) => {
+        for (const status of turns.slice(completedTurns)) {
+          expect(status, `${where}: terminal status of the active turn`).toBe(interrupted ? 'interrupted' : 'completed');
+          completedTurns++;
+          interrupted = false;
+        }
         for (const history of requests.slice(checked)) {
+          expect(interrupted, `${where}: model dispatch after interrupt`).toBe(false);
+          setupOwner = undefined;
           const request = history.map((text) => text.replace(/^\[steer\] /, ''));
           expect(request.slice(0, delivered.length), `${where}: previously delivered history`).toEqual(delivered);
           for (const text of request.slice(delivered.length)) {
@@ -146,7 +248,13 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
         if (!current) {
           expect({ undelivered: [...pending.steer, ...pending.queue], queued: meta.queued }, `${where}: quiescent session`)
             .toEqual({ undelivered: [], queued: 0 });
-          expect(delivered[0]).toBe('initial');
+        }
+      };
+      const step = async (pause: Pause, continueTurn = false) => {
+        current = await advance(pause, continueTurn);
+        if (current?.at === 'credentials') {
+          setupOwner = pending.steer.length ? 'steer' : 'queue';
+          expect(pending[setupOwner].length, 'follow-up started without a pending input').toBeGreaterThan(0);
         }
       };
       try {
@@ -158,7 +266,8 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
           // native already carries queued follow-ups into a new turn. Assert that same retention
           // for steers; no contract/event reports a dropped input. Hold the abort acknowledgement
           // until a generated command releases the driver so sends can race it deterministically.
-          await adapter.interrupt();
+          check('initial model dispatch');
+          await interrupt();
         }
         check('initial');
         for (const [index, action] of commands.entries()) {
@@ -169,8 +278,10 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
               await adapter.send({ text, mode: action });
               pending[action].push(text);
               expect(requests.length, 'busy send was accepted at a paused boundary, not dispatched').toBe(checked);
+            } else if (action === 'interrupt') {
+              await interrupt();
             } else {
-              current = await advance(current, action === 'continue');
+              await step(current, action === 'continue');
             }
           }
           check(`command ${index}: ${action}`);
@@ -178,11 +289,11 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
         // No new user input is supplied just to rescue an accepted follow-up.
         for (let i = 0; current && i < settleBound; i++) {
           const at = current.at;
-          current = await advance(current);
+          await step(current);
           check(`settle after ${at}`);
         }
         expect(current, 'adapter did not reach quiescence within the scripted bound').toBeNull();
-        expect(turns[0]).toBe(ending === 'abort' ? 'interrupted' : 'completed');
+        expect(completedTurns).toBeGreaterThan(0);
       } finally {
         await adapter.dispose();
         for (let i = 0; current && i < settleBound; i++) current = await advance(current);
@@ -191,11 +302,15 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
       numRuns,
       seed: process.env.CI ? 20261201 : undefined,
       examples: ending === 'abort'
-        ? [[['queue', 'advance']]]
+        ? [[['steer', 'advance']], [['queue', 'advance']]]
         : [
           [['steer', 'advance', 'advance', 'continue', 'steer']],
           // Queue during the initial model step, then Steer during follow-up prompt preparation.
-          [['advance', 'advance', 'queue', 'advance', 'advance', 'advance', 'advance', 'steer']]
+          [['advance', 'advance', 'queue', 'advance', 'advance', 'advance', 'steer']],
+          // Stop the first queued follow-up during instructions, leaving the other queue and
+          // the newly accepted steer to dispatch in priority order.
+          [['advance', 'advance', 'queue', 'queue', 'advance', 'advance', 'advance', 'steer', 'interrupt']],
+          [['interrupt']]
         ]
     });
   } finally {
