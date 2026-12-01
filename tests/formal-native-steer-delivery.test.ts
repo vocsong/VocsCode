@@ -91,30 +91,59 @@ async function scriptedSession(cwd: string) {
   };
 }
 
+it('Native delivers a final-step steer without another user send', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
+  try {
+    const { adapter, first, advance, requests, meta, turns } = await scriptedSession(cwd);
+    let current = await first;
+    try {
+      while (current && current.at !== 'model') current = await advance(current);
+      expect(current?.at).toBe('model');
+      await adapter.send({ text: 'late steer', mode: 'steer', transcriptItemId: 'late-steer' });
+      while (current) current = await advance(current);
+      expect({ queued: meta.queued, requests }, 'late steer stranded at idle').toEqual({
+        queued: 0, requests: [['initial'], ['initial', 'late steer']]
+      });
+      expect(turns).toEqual(['completed', 'completed']);
+      expect(await adapter.rewindToUserMessage('late-steer')).toBe(true);
+    } finally {
+      await adapter.dispose();
+      while (current) current = await advance(current);
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 const command = fc.constantFrom('steer', 'queue', 'advance', 'continue');
 const numRuns = 96;
 const maxLength = 12;
 
-it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exactly once and in acceptance order (%s)', async (ending) => {
+// Steer takes priority at the next step boundary; acceptance order applies within each mode, not globally.
+it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exactly once with steer priority and per-mode FIFO (%s)', async (ending) => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
   try {
     await fc.assert(fc.asyncProperty(fc.array(command, { maxLength }), async (commands) => {
       const { adapter, meta, requests, turns, first, advance } = await scriptedSession(cwd);
       // Independent ledger of successful admissions; no adapter queue or stored history reads.
-      const accepted = ['initial'];
+      const pending = { steer: [] as string[], queue: [] as string[] };
+      const delivered: string[] = [];
       let checked = 0;
-      let delivered = 0;
       let current = await first;
       const check = (where: string) => {
         for (const request of requests.slice(checked)) {
-          expect(request, `${where}: history order or multiplicity`).toEqual(accepted.slice(0, request.length));
-          expect(request.length, `${where}: model history lost an already delivered input`).toBeGreaterThanOrEqual(delivered);
-          delivered = request.length;
+          expect(request.slice(0, delivered.length), `${where}: previously delivered history`).toEqual(delivered);
+          for (const text of request.slice(delivered.length)) {
+            const expected = delivered.length === 0 ? 'initial' : pending.steer.shift() ?? pending.queue.shift();
+            expect(text, `${where}: new delivery order or multiplicity`).toBe(expected);
+            delivered.push(text);
+          }
           checked++;
         }
         if (!current) {
-          expect({ undelivered: accepted.slice(delivered), queued: meta.queued }, `${where}: quiescent session`)
+          expect({ undelivered: [...pending.steer, ...pending.queue], queued: meta.queued }, `${where}: quiescent session`)
             .toEqual({ undelivered: [], queued: 0 });
+          expect(delivered[0]).toBe('initial');
         }
       };
       try {
@@ -135,7 +164,8 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
               expect(adapter.busy).toBe(true);
               const text = `${action}-${index}`;
               await adapter.send({ text, mode: action });
-              accepted.push(text);
+              pending[action].push(text);
+              expect(requests.length, 'busy send was accepted at a paused boundary, not dispatched').toBe(checked);
             } else {
               current = await advance(current, action === 'continue');
             }
