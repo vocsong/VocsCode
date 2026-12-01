@@ -46,10 +46,12 @@ Before pushing a code or tooling patch to a PR branch (including a draft or CI f
 same full `npm run lint` used in CI and fix lint failures first. `lint:suggest` and post-edit
 feedback are advisory, not substitutes. Pure prose changes don't need local lint.
 
-Verify the final patch before marking the PR ready for review, not necessarily before a local
-commit. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
+Verify the final patch before marking the PR ready for review, except for checks covered by a
+valid owner waiver. A local commit can come first. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
 checks if the final patch changes; reuse the full lint result if its inputs haven't changed.
 If proof is missing, name the gap and follow the [merge hold rules](RELEASING.md#merging-integration-prs).
+An [owner waiver for manual live checks](RELEASING.md#owner-waiver-for-manual-live-checks) leaves the
+verdict `INCONCLUSIVE`; link the owner's comment in **Verification**.
 
 | Tier | When | Local, before the PR is ready for review | CI |
 | --- | --- | --- | --- |
@@ -434,7 +436,8 @@ Run the matching live smoke or e2e whenever `src/main/harness/**` changes. Live 
 require an exact successful response, one completed turn, a final idle status, and no error/stopped
 outcome; requested but unavailable harnesses fail loudly instead of reporting a green skipped run.
 The live suites need the corresponding runtime installed and logged in, and they spend real API
-credit. If the runtime is unavailable, leave the PR open and explain why verification is incomplete.
+credit. If the runtime is unavailable, record the gap and leave the PR open unless it has a valid
+[owner waiver](RELEASING.md#owner-waiver-for-manual-live-checks).
 
 `HARNESS_SMOKE_MODEL` overrides the model without editing the user's CLI configuration; use an
 account-advertised id. `HARNESS_SMOKE_FAST_MODE=1` explicitly requests premium speed and refuses
