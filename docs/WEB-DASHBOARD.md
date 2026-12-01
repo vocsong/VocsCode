@@ -82,7 +82,8 @@ Built on the desktop from `AnalyticsFile` and the computed reports by an allowli
 The desktop uploads only parts whose hash changed, then the manifest last. A reader never sees a
 manifest that points at a missing part. A part over the cap is a hard error with a test, not
 a silent truncation. Schema 1 manifests without PR parts still load as an empty PR list. If an
-older relay rejects a PR part or a manifest containing PR parts as invalid, the desktop syncs the
+older relay rejects a PR part or a manifest containing PR parts as invalid, or refuses such a
+manifest as too large (its edge capped manifests at 16 KiB), the desktop logs a warning, syncs the
 rest of its analytics and leaves out PR parts until the app restarts.
 
 **Merge (browser).** Sum `UsageDay` by date with the existing `usage-rollup` helpers. Union slice

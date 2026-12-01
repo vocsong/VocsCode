@@ -592,7 +592,8 @@ async function main(): Promise<void> {
     log
   });
 
-  const pullRequests = new PullRequestService({
+  // Seeded analytics runs must not contact GitHub or overwrite their cached PRs.
+  const pullRequests = process.env.VOCS_CODE_PR_ANALYTICS_DISABLE === '1' ? undefined : new PullRequestService({
     store: analytics,
     projectFolders: () => [...settings.get().folders, ...sessionsRef.list().map((session) => session.config.projectRoot)],
     changed: () => pushAll(PUSH_CHANNELS.sessionsChanged, sessionsRef.list()),
@@ -605,7 +606,7 @@ async function main(): Promise<void> {
     snapshot: () => analytics.snapshot({ appVersion: app.getVersion(), platform: `${process.platform} ${process.arch}` }),
     request: (requestPath, init) => remoteHost!.analyticsRequest(requestPath, init),
     sharing: () => settings.get().remote?.shareAnalytics !== false,
-    onHeartbeat: () => { void pullRequests.refresh(); },
+    onHeartbeat: () => { void pullRequests?.refresh(); },
     log
   });
   analyticsSync.start();
@@ -728,7 +729,7 @@ async function main(): Promise<void> {
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
 
   winController.open();
-  setTimeout(() => { void pullRequests.refresh({ ifStale: true }); }, ANALYTICS_FIRST_SYNC_MS).unref();
+  setTimeout(() => { void pullRequests?.refresh({ ifStale: true }); }, ANALYTICS_FIRST_SYNC_MS).unref();
   // A sign-in kept on this computer renews in the background; Settings shows "restoring" meanwhile.
   void vocsAccount.restore().catch(() => undefined);
 

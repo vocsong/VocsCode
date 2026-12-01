@@ -3,7 +3,7 @@
  *  per-computer views, the empty and stale states, and the Connect with Vocs page. The real-browser
  *  run against the relay is tests/e2e.web-dashboard.test.ts. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Dashboard, STALE_MS } from '../src/web/dashboard/Dashboard';
 import { DashboardLoader } from '../src/web/dashboard/data';
 import { ConnectScreen } from '../src/web/screens/ConnectScreen';
@@ -11,6 +11,7 @@ import { DashboardApp } from '../src/web/shell/DashboardApp';
 import { buildAnalyticsSnapshot, type AnalyticsSnapshot } from '../src/shared/analytics/snapshot';
 import { encodeSnapshot } from '../src/shared/analytics/snapshot-codec';
 import type { AnalyticsHost, AnalyticsPartBody } from '../src/shared/analytics/snapshot-wire';
+import * as analyticsCombine from '../src/shared/analytics/combine';
 import { emptyCodeOutputReport } from '../src/shared/analytics/code-output';
 import { emptyReliabilityReport } from '../src/shared/analytics/reliability';
 import { emptyCounters, emptyDimensions, emptySlice } from '../src/shared/usage-rollup';
@@ -18,6 +19,7 @@ import { emptyCounters, emptyDimensions, emptySlice } from '../src/shared/usage-
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const NOW = Date.now();
@@ -130,6 +132,38 @@ describe('dashboard view', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Reliability' }));
     expect(screen.getAllByTestId('per-computer-section').map((s) => s.querySelector('.w-per-computer-title')?.textContent)).toEqual(['Vocs Macmini', 'Vocs PC']);
+  });
+
+  it.each(['empty', 'seeded'] as const)('renders the %s Pull requests summary without refreshing over IPC', async (kind) => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    // The standalone dashboard normally has no bridge. A permissive spy catches any attempt to
+    // reuse the desktop refresh effect, even if the effect checks the transport's capabilities.
+    vi.stubGlobal('harness', { platform: 'browser', can: () => true, invoke });
+    if (kind === 'seeded') {
+      // Inject just the report at the summary seam; snapshot transport coverage belongs elsewhere.
+      const combine = analyticsCombine.combineSnapshots;
+      vi.spyOn(analyticsCombine, 'combineSnapshots').mockImplementation((...args) => {
+        const result = combine(...args);
+        const report = result.summary.pullRequests;
+        return { ...result, summary: { ...result.summary, pullRequests: {
+          ...report,
+          counts: { created: 7, merged: 3, closedUnmerged: 1, openNow: 2, draftsOpen: 1 },
+          mergeRate: 0.75
+        } } };
+      });
+    }
+    const relay = await relayOf([{ hostId: 'pc', name: 'Vocs PC', snap: snapshot('pc', 'a', 1) }]);
+    render(<Dashboard loader={relay.loader()} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Pull requests' }));
+    const panel = within(screen.getByRole('tabpanel'));
+    if (kind === 'empty') {
+      expect(panel.getByText('No pull requests to show.')).toBeTruthy();
+    } else {
+      expect(panel.queryByText('No pull requests to show.')).toBeNull();
+      const value = (label: string) => panel.getByText(label, { selector: '.kpi-label' }).closest('.kpi')?.querySelector('.kpi-value')?.textContent;
+      expect([value('Created'), value('Merged'), value('Merge rate')]).toEqual(['7', '3', '75%']);
+    }
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'analytics:refreshPullRequests')).toEqual([]);
   });
 
   it('shows one computer on its own from the switcher or its card', async () => {

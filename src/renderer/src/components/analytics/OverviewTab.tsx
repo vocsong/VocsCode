@@ -16,6 +16,7 @@ export function OverviewTab({ scope, summary, afterStats }: { scope: Scope; summ
   const speed = speedTps(t);
   const spendSeries = splitSeries(scope, 'model', 'cost');
   const cacheRate = cacheHitRate(t);
+  const prs = summary.pullRequests;
   return (
     <>
       <KpiGrid caption={scope.previousLabel ? `Change is against the ${scope.previousLabel}.` : undefined}>
@@ -25,6 +26,7 @@ export function OverviewTab({ scope, summary, afterStats }: { scope: Scope; summ
         <StatTile label="Tool calls" value={fmtCompact(t.toolCalls)} delta={delta(t.toolCalls, p?.toolCalls)} spark={spark((c) => c.toolCalls)} sub={scope.toolTotals.errors ? `${plural(scope.toolTotals.errors, 'error')}` : undefined} />
         <StatTile label="Output speed" value={fmtTps(speed)} delta={delta(speed ?? 0, p ? (speedTps(p) ?? undefined) : undefined)} upIsGood sub="tok/s incl. tool time" title="Output tokens per second of turn wall time, over completed turns that reported both" />
         <StatTile label="Active days" value={fmtCompact(scope.activeDays)} sub={days.length ? `of ${plural(days.length, 'day')}` : undefined} />
+        <StatTile label="PRs merged" value={fmtCompact(prs.counts.merged)} delta={delta(prs.counts.merged, prs.previous?.merged)} spark={prs.days.map((day) => day.merged)} />
       </KpiGrid>
 
       {afterStats}

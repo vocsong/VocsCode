@@ -3,7 +3,7 @@
  * table toggles, the unattributed footnote and opening a live session.
  */
 /** @vitest-environment jsdom */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AnalyticsDayPoint, AnalyticsSummary, SessionMeta, UsageSessionRecord } from '../src/shared/types';
 import { emptyReliabilityReport } from '../src/shared/analytics/reliability';
 import { codeOutputReport, emptyCodeOutputReport } from '../src/shared/analytics/code-output';
@@ -127,14 +127,16 @@ function noCodeTurn(sessionId: string): TurnRecord {
   };
 }
 
+const canMock = vi.fn<(channel: string) => boolean>(() => true);
 const invokeMock = vi.fn().mockImplementation((channel: string) => Promise.resolve(channel === 'analytics:summary' ? summary : []));
 (window as unknown as { harness: unknown }).harness = {
   platform: 'win32',
   invoke: invokeMock,
+  can: canMock,
   on: vi.fn().mockReturnValue(() => undefined)
 };
 
-import { fireEvent, render, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { AnalyticsDashboard } from '../src/renderer/src/components/AnalyticsDashboard';
 import { TOKEN_KINDS } from '../src/renderer/src/components/analytics/model';
 import { useStore } from '../src/renderer/src/store';
@@ -154,6 +156,9 @@ const liveSession = (id: string): SessionMeta =>
 
 function reset() {
   invokeMock.mockClear();
+  canMock.mockReset();
+  canMock.mockReturnValue(true);
+  summary.pullRequests = emptyPullRequestReport(now, 30);
   summary.modelTools = [];
   summary.harnessTools = [];
   summary.harnessModelTools = [];
@@ -161,7 +166,176 @@ function reset() {
   useStore.setState({ sessions: [liveSession('s1'), liveSession('s2')], activeId: null, view: 'analytics', analyticsTab: 'overview', analyticsRange: 30 });
 }
 
+afterEach(cleanup);
+
 describe('analytics dashboard', () => {
+  it('shows seeded Pull requests analytics and the Overview merged tile', async () => {
+    reset();
+    const counts = { created: 5, merged: 3, closedUnmerged: 1, openNow: 2, draftsOpen: 1 };
+    const overall = { count: 3, medianMs: 3_600_000, p90Ms: 7_200_000 };
+    summary.pullRequests = {
+      ...summary.pullRequests, counts, previous: { created: 4, merged: 2, closedUnmerged: 2 },
+      mergeRate: 0.75, ciPassRate: 0.5,
+      days: [{ date: dateOf(1), created: 2, merged: 0, closedUnmerged: 1 }, { date: dateOf(0), created: 3, merged: 3, closedUnmerged: 0 }],
+      timeToMerge: { overall, days: [{ date: dateOf(0), ...overall }] },
+      sizeBuckets: { small: 2, medium: 2, large: 1 },
+      sizeVsTimeToMerge: [{ url: 'https://github.com/sample/widget/pull/1', lines: 250, durationMs: 3_600_000 }],
+      reviewShares: { approved: 0.6, changes_requested: 0.2, review_required: 0, none: 0.2 },
+      byRepo: [{ repo: 'sample/widget', ...counts, mergeRate: 0.75 }],
+      status: { state: 'partial', failedRepos: 2, lastRefreshedAt: now, backfillInProgress: true }
+    };
+    const { container } = render(<AnalyticsDashboard />);
+    const ui = within(container);
+    const tile = (label: string) => ui.getByText(label, { selector: '.kpi-label' }).closest('.kpi');
+    await waitFor(() => expect(tile('PRs merged')?.querySelector('.kpi-value')?.textContent).toBe('3'));
+    expect(tile('PRs merged')?.querySelector('.kpi-delta')?.textContent).toBe('▲ +50%');
+    expect(tile('PRs merged')?.querySelector('.spark')).toBeTruthy();
+    const tab = ui.getByRole('tab', { name: 'Pull requests' });
+    expect(tab.previousElementSibling?.textContent?.trim()).toBe('Code output');
+    fireEvent.click(tab);
+    expect(Array.from(container.querySelectorAll('.kpi-value'), (el) => el.textContent)).toEqual(['5', '3', '1', '2', '75%', '1h 0m', '50%']);
+    expect(Array.from(container.querySelectorAll('.kpi-delta'), (el) => el.textContent)).toEqual(['▲ +25%', '▲ +50%', '▼ -50%']);
+    expect(tile('Open now')?.textContent).toContain('1 draft');
+    expect(tile('Median time to merge')?.textContent).toContain('p90: 2h 0m');
+    expect(ui.getByRole('status').textContent).toContain("Couldn't load 2 repos");
+    expect(ui.getByRole('status').textContent).toContain('Backfill in progress');
+    expect(ui.getByRole('status').textContent).toContain('Last refreshed');
+    expect(ui.getByText('sample/widget')).toBeTruthy();
+    expect(ui.getByText('60%')).toBeTruthy();
+    expect(ui.getByText('250')).toBeTruthy();
+    const events = ui.getByRole('heading', { name: 'Pull request activity per day' }).closest('section')!;
+    expect(within(events).getByRole('img', { name: 'Pull request activity per day' })).toBeTruthy();
+    fireEvent.click(within(events).getByTitle('Show as table'));
+    expect(within(events).getAllByRole('cell').slice(1, 4).map((cell) => cell.textContent)).toEqual(['3', '3', '0']);
+    const trend = ui.getByRole('heading', { name: 'Time to merge per day' }).closest('section')!;
+    fireEvent.click(within(trend).getByTitle('Show as table'));
+    expect(within(trend).getAllByRole('cell').slice(1).map((cell) => cell.textContent)).toEqual(['1h 0m', '2h 0m']);
+  });
+
+  function renderPullRequestReport(report: Partial<AnalyticsSummary['pullRequests']>) {
+    reset();
+    summary.pullRequests = { ...summary.pullRequests, counts: { created: 1, merged: 1, closedUnmerged: 0, openNow: 0, draftsOpen: 0 }, ...report };
+    useStore.setState({ analyticsTab: 'pullRequests' });
+    return within(render(<AnalyticsDashboard />).container);
+  }
+
+  it('shows coincident median and p90 as a filled dot inside a hollow ring without shifting the values', async () => {
+    const sample = { count: 1, medianMs: 3_600_000, p90Ms: 3_600_000 };
+    const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
+    const chart = await ui.findByRole('img', { name: 'Time to merge per day' });
+    const [dot, ring] = chart.querySelectorAll('circle');
+    expect(dot.getAttribute('cx')).toBe(ring.getAttribute('cx'));
+    expect(dot.getAttribute('cy')).toBe(ring.getAttribute('cy'));
+    expect(dot.style.fill).toBe('var(--chart-3)');
+    expect(ring.style.fill).toBe('none');
+    expect(ring.style.stroke).toBe('var(--chart-2)');
+    expect(Number(ring.getAttribute('r'))).toBeGreaterThan(Number(dot.getAttribute('r')));
+    fireEvent.click(ui.getByTitle('Hide p90'));
+    expect(chart.querySelectorAll('circle')).toHaveLength(1);
+    expect(chart.querySelector('circle')?.style.fill).toBe('var(--chart-3)');
+  });
+
+  it('shows discrete stacked daily event counts with an integer axis', async () => {
+    const ui = renderPullRequestReport({ days: [
+      { date: dateOf(2), created: 1, merged: 0, closedUnmerged: 0 },
+      { date: dateOf(1), created: 0, merged: 0, closedUnmerged: 0 },
+      { date: dateOf(0), created: 1, merged: 1, closedUnmerged: 0 }
+    ] });
+    const chart = await ui.findByRole('img', { name: 'Pull request activity per day' });
+    const columns = chart.querySelectorAll('.chart-col');
+    expect([...columns].map((day) => day.querySelectorAll('path, rect:not(.chart-hit)').length)).toEqual([1, 0, 2]);
+    expect([...chart.querySelectorAll('text[text-anchor="end"]')].map((tick) => tick.textContent)).toEqual(['0', '1', '2']);
+  });
+
+  it('uses day-aware merge durations in the tile, trend axis, tooltip and table', async () => {
+    const sample = { count: 1, medianMs: 10 * DAY, p90Ms: 10 * DAY };
+    const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
+    expect(await ui.findByText('10d 0h', { selector: '.kpi-value' })).toBeTruthy();
+    const chart = ui.getByRole('img', { name: 'Time to merge per day' });
+    // A ten-day sample fits beneath four three-day intervals.
+    expect([...chart.querySelectorAll('text[text-anchor="end"]')].map((tick) => tick.textContent)).toEqual(['0s', '3d', '6d', '9d', '12d']);
+    fireEvent.keyDown(chart, { key: 'Home' });
+    expect(ui.getAllByText('10d 0h', { selector: '.chart-tip-value' })).toHaveLength(2);
+    const card = chart.closest('section')!;
+    fireEvent.click(within(card).getByTitle('Show as table'));
+    expect(within(card).getAllByRole('cell').slice(1).map((cell) => cell.textContent)).toEqual(['10d 0h', '10d 0h']);
+  });
+
+  it('uses whole-hour trend ticks for a merge just under four hours', async () => {
+    const sample = { count: 1, medianMs: 13_200_000, p90Ms: 13_200_000 };
+    const ui = renderPullRequestReport({ timeToMerge: { overall: sample, days: [{ date: dateOf(0), ...sample }] } });
+    const chart = await ui.findByRole('img', { name: 'Time to merge per day' });
+    expect([...chart.querySelectorAll('text[text-anchor="end"]')].map((tick) => tick.textContent)).toEqual(['0s', '1h', '2h', '3h', '4h']);
+  });
+
+  it('lists the longest merges first and expands the capped size table', async () => {
+    const ui = renderPullRequestReport({ sizeVsTimeToMerge: Array.from({ length: 10 }, (_, i) => ({
+      url: `https://github.com/sample/widget/pull/${i + 1}`, durationMs: (i + 1) * DAY, lines: 250
+    })) });
+    const table = await ui.findByRole('table', { name: 'Size vs time to merge' });
+    const rows = () => within(table).getAllByRole('row').slice(1);
+    expect(within(rows()[0]).getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['sample/widget/pull/10', '250', '10d 0h']);
+    expect(rows()).toHaveLength(8);
+    fireEvent.click(ui.getByRole('button', { name: 'Show all 10' }));
+    expect(rows()).toHaveLength(10);
+    expect(rows()[9].textContent).toContain('sample/widget/pull/1');
+    fireEvent.click(ui.getByRole('button', { name: 'Show fewer' }));
+    expect(rows()).toHaveLength(8);
+  });
+
+  it.each([
+    ['gh-missing', /Install the GitHub CLI.*gh auth login/],
+    ['signed-out', /Sign in.*gh auth login/],
+    ['ok', /No pull requests to show/],
+    ['error', /Couldn't refresh GitHub pull requests/]
+  ] as const)('shows the Pull requests %s state', async (state, message) => {
+    reset();
+    summary.pullRequests.status.state = state;
+    const { container } = render(<AnalyticsDashboard />);
+    const ui = within(container);
+    fireEvent.click(ui.getByRole('tab', { name: 'Pull requests' }));
+    const panel = ui.getByRole('tabpanel');
+    await waitFor(() => expect(panel.textContent).toMatch(message));
+    fireEvent.click(ui.getByRole('tab', { name: 'Overview' }));
+    expect(panel.textContent).not.toMatch(message);
+  });
+
+  it('refreshes Pull requests on tab entry only when the transport allows it', async () => {
+    reset();
+    const channel = 'analytics:refreshPullRequests';
+    canMock.mockReturnValue(false);
+    const { container } = render(<AnalyticsDashboard />);
+    const ui = within(container);
+    expect(await ui.findByText('$6.50')).toBeTruthy();
+    expect(invokeMock).not.toHaveBeenCalledWith(channel, undefined);
+    const pullRequests = ui.getByRole('tab', { name: 'Pull requests' });
+    const overview = ui.getByRole('tab', { name: 'Overview' });
+    fireEvent.click(pullRequests);
+    expect(canMock).toHaveBeenCalledWith(channel);
+    expect(invokeMock).not.toHaveBeenCalledWith(channel, undefined);
+    fireEvent.click(overview);
+    canMock.mockReturnValue(true);
+    fireEvent.click(pullRequests);
+    expect(invokeMock.mock.calls.filter(([name]) => name === channel)).toEqual([[channel, undefined]]);
+    fireEvent.click(ui.getByRole('radio', { name: '7 days' }));
+    expect(await ui.findByText('No pull requests to show.')).toBeTruthy();
+    expect(invokeMock).toHaveBeenCalledWith('analytics:summary', { days: 7 });
+    expect(invokeMock.mock.calls.filter(([name]) => name === channel)).toHaveLength(1);
+  });
+
+  it('shows a rejected Pull requests refresh without hiding the cached report', async () => {
+    reset();
+    const ui = within(render(<AnalyticsDashboard />).container);
+    expect(await ui.findByText('$6.50')).toBeTruthy();
+    const reason = 'PR analytics refresh requires the local desktop owner.';
+    invokeMock.mockRejectedValueOnce(new Error(reason));
+    fireEvent.click(ui.getByRole('tab', { name: 'Pull requests' }));
+    expect(await ui.findByRole('alert')).toHaveProperty('textContent', `Couldn't refresh pull requests: ${reason}`);
+    expect(ui.getByText('No pull requests to show.')).toBeTruthy();
+    fireEvent.click(ui.getByRole('tab', { name: 'Overview' }));
+    expect(ui.queryByRole('alert')).toBeNull();
+  });
+
   it('loads the selected range, shows its totals and re-requests when the range changes', async () => {
     reset();
     const { container } = render(<AnalyticsDashboard />);
