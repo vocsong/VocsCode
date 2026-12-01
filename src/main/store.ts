@@ -113,8 +113,10 @@ export class SessionStore {
     assertValidSessionId(meta.id);
     const idx = this.sessions.findIndex((s) => s.id === meta.id);
     if (idx >= 0) {
+      const existing = this.byId.get(meta.id);
+      if (!existing) throw new Error(`Missing session index row for ${meta.id}`);
       this.sessions[idx] = meta;
-      this.byId.set(meta.id, { session: meta, order: this.byId.get(meta.id)!.order });
+      this.byId.set(meta.id, { session: meta, order: existing.order });
     } else this.insert(meta);
     await this.flushIndex();
   }

@@ -253,7 +253,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
     setSessions(sessions, deleted, changed) {
       const removedIds = deleted ? new Set(deleted) : undefined;
       const ids = removedIds ? undefined : new Set(sessions.map((x) => x.id));
-      const isRemoved = (id: string) => removedIds?.has(id) ?? !ids!.has(id);
+      const isRemoved = (id: string) => removedIds ? removedIds.has(id) : ids !== undefined && !ids.has(id);
       for (const id of removedIds ?? rt.transcriptLoads.keys()) {
         if (isRemoved(id)) {
           rt.transcriptLoads.delete(id);
