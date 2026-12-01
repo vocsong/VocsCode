@@ -15,13 +15,14 @@ import type {
   UsageBucket,
   UsageCounters,
   UsageDay,
+  UsageHarnessSlice,
   UsageSessionRecord,
   UsageSpeed,
   UsageTotals
 } from '../usage-types';
 import type { AnalyticsSummary } from './summary';
 import { modelKeyLabel } from '../model-names';
-import { addCounters, addToolUsage, emptyCounters, emptyToolUsage, harnessModelKey, harnessModelToolUsageRows, harnessToolUsageRows, modelToolUsageRows, toolUsageRows } from '../usage-rollup';
+import { addCounters, addToolUsage, emptyCounters, emptyToolUsage, harnessModelKey, harnessModelToolUsageRows, harnessToolUsageRows, modelToolUsageRows, totalTokens, toolUsageRows } from '../usage-rollup';
 
 /** The usage half of a summary; the desktop adds the reports built from its execution log. */
 export type UsageSummary = Omit<AnalyticsSummary, 'reliability' | 'codeOutput' | 'pullRequests'>;
@@ -51,6 +52,15 @@ export function addTotals(into: UsageTotals, from: UsageTotals): void {
   into.reasoningTokens += from.reasoningTokens;
   into.costUsd += from.costUsd;
   into.turns += from.turns;
+}
+
+export function hasUsageSliceActivity(slice: UsageHarnessSlice | undefined): boolean {
+  if (!slice) return false;
+  return slice.usage.costUsd > 0 || slice.usage.turns > 0 || slice.toolCalls > 0 || slice.durationMs > 0 || totalTokens(slice.usage) > 0;
+}
+
+export function sessionModelKey(provider?: string, model?: string): string | undefined {
+  return model ? `${provider ?? ''}/${model}` : undefined;
 }
 
 export function summarize(sessions: UsageSessionRecord[], dayMap: Record<string, UsageDay>, tools: Record<string, ToolUsage>, modelTools: Record<string, Record<string, ToolUsage>>, harnessModelTools: Record<string, Record<string, ToolUsage>>, files: Record<string, FileUsage>, dayLimit: number, now: number, harnessTools: Record<string, Record<string, ToolUsage>> = {}): UsageSummary {
@@ -105,17 +115,77 @@ export function summarize(sessions: UsageSessionRecord[], dayMap: Record<string,
     return [...map.values()].sort((a, b) => b.usage.costUsd - a.usage.costUsd || b.usage.turns - a.usage.turns);
   };
 
-  const byHarness = rollup((s) => ({ key: s.harness, label: s.harness }));
-  const byModel = rollup((s) => {
-    if (!s.model) return null;
-    const key = `${s.provider ?? ''}/${s.model}`;
-    return { key, label: modelKeyLabel(key) };
-  });
-  const byHarnessModel = rollup((s) => {
-    if (!s.model) return null;
-    const key = `${s.provider ?? ''}/${s.model}`;
-    return { key: harnessModelKey(s.harness, key), label: modelKeyLabel(key) };
-  });
+  const compareBuckets = (a: UsageBucket, b: UsageBucket): number =>
+    b.usage.costUsd - a.usage.costUsd || b.usage.turns - a.usage.turns || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+  const rollupSlices = (
+    slicesOf: (s: UsageSessionRecord) => Record<string, UsageHarnessSlice | undefined> | undefined,
+    fallback: (s: UsageSessionRecord) => { key: string; label: string } | null,
+    labelOf: (key: string) => string
+  ): UsageBucket[] => {
+    const map = new Map<string, UsageBucket>();
+    const add = (key: string, label: string, slice: UsageHarnessSlice) => {
+      const b = map.get(key) ?? { key, label, usage: { ...EMPTY_USAGE }, toolCalls: 0, durationMs: 0, sessions: 0, speed: emptySpeed() };
+      addTotals(b.usage, slice.usage);
+      b.toolCalls += slice.toolCalls;
+      b.durationMs += slice.durationMs;
+      addSpeed(b.speed, slice.speed);
+      b.sessions += 1;
+      map.set(key, b);
+    };
+    for (const s of sessions) {
+      const sliceMap = slicesOf(s);
+      if (sliceMap !== undefined) {
+        for (const [k, slice] of Object.entries(sliceMap)) {
+          if (slice && hasUsageSliceActivity(slice)) add(k, labelOf(k), slice);
+        }
+        continue;
+      }
+      const fb = fallback(s);
+      if (fb) add(fb.key, fb.label, { usage: s.usage, toolCalls: s.toolCalls, durationMs: s.durationMs ?? 0, speed: s.speed ?? emptySpeed() });
+    }
+    return [...map.values()].sort(compareBuckets);
+  };
+
+  const byHarness = (() => {
+    const map = new Map<string, UsageBucket>();
+    const add = (key: string, slice: UsageHarnessSlice) => {
+      const b = map.get(key) ?? { key, label: key, usage: { ...EMPTY_USAGE }, toolCalls: 0, durationMs: 0, sessions: 0, speed: emptySpeed() };
+      addTotals(b.usage, slice.usage);
+      b.toolCalls += slice.toolCalls;
+      b.durationMs += slice.durationMs;
+      addSpeed(b.speed, slice.speed);
+      b.sessions += 1;
+      map.set(key, b);
+    };
+    for (const s of sessions) {
+      if (s.byHarness) {
+        const activeSlices = Object.entries(s.byHarness).filter((entry): entry is [string, UsageHarnessSlice] => hasUsageSliceActivity(entry[1]));
+        if (activeSlices.length) {
+          for (const [k, slice] of activeSlices) add(k, slice);
+          continue;
+        }
+      }
+      add(s.harness, { usage: s.usage, toolCalls: s.toolCalls, durationMs: s.durationMs ?? 0, speed: s.speed ?? emptySpeed() });
+    }
+    return [...map.values()].sort(compareBuckets);
+  })();
+  const byModel = rollupSlices(
+    (s) => s.byModel,
+    (s) => {
+      const key = sessionModelKey(s.provider, s.model);
+      return key ? { key, label: modelKeyLabel(key) } : null;
+    },
+    (key) => modelKeyLabel(key)
+  );
+  const byHarnessModel = rollupSlices(
+    (s) => s.byHarnessModel,
+    (s) => {
+      const key = sessionModelKey(s.provider, s.model);
+      return key ? { key: harnessModelKey(s.harness, key), label: modelKeyLabel(key) } : null;
+    },
+    (key) => modelKeyLabel(key.slice(key.indexOf('|') + 1))
+  );
   const byProject = rollup((s) => ({ key: s.projectRoot, label: s.projectRoot }));
   // Effective rates per model: blended $/M tokens across input, output and cache, and $/call where
   // one call is one model turn. Rates stay undefined while the denominator was never measured.

@@ -18,6 +18,7 @@ import { providerSecrets } from '../src/main/secret-ids';
 import type { SessionManager } from '../src/main/session-manager';
 import type { RemoteConfig, HarnessId, SessionMeta, TranscriptItem, AppInstructionFile } from '../src/shared/types';
 import type { RemoteHost } from '../src/main/remote/host';
+import { projectSessionMeta } from '../src/main/remote/project';
 import { signInProbe } from '../src/main/remote/relay-url';
 import { SettingsStore } from '../src/main/settings';
 import { PiConfigStore } from '../src/main/pi-config';
@@ -1779,5 +1780,57 @@ describe('harness:models catalog cache', () => {
 
     for (const harness of ['__proto__', 'unknown', 1]) await expect(registry.invoke('harness:models', { harness })).rejects.toThrow();
     expect(discover).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe('sessions:switchHarness and sessions:discardHandoff IPC handlers', () => {
+  it('validates ids and harness names, blocks agent-originated Antigravity switches, keeps remote channels desktop-only, and dispatches valid requests', async () => {
+    const switchHarness = vi.fn(async (id: string, harness: HarnessId) => ({
+      id,
+      title: 'Test session',
+      createdAt: 1,
+      updatedAt: 2,
+      config: { harness, permissionMode: 'ask' as const, projectRoot: ws },
+      cwd: ws,
+      status: 'idle' as const,
+      harnessRef: {},
+      usage: { ...ZERO_USAGE }
+    }));
+    const { registry, deps } = stubDeps();
+    (deps.sessions as unknown as { switchHarness: typeof switchHarness }).switchHarness = switchHarness;
+
+    expect(isRemoteChannel('sessions:switchHarness')).toBe(false);
+    expect(isRemoteChannel('sessions:discardHandoff')).toBe(false);
+
+    await expect(registry.invoke('sessions:switchHarness', { id: '../escape', harness: 'native' })).rejects.toThrow();
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'not-a-harness' })).rejects.toThrow();
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_missing', harness: 'native' })).rejects.toThrow(/Session not found/);
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'antigravity', extra: true })).rejects.toThrow();
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'antigravity' }, 'agent')).rejects.toThrow(/direct user prompts/);
+    expect(switchHarness).not.toHaveBeenCalled();
+
+    const updated = (await registry.invoke('sessions:switchHarness', {
+      id: 's_test',
+      harness: 'antigravity',
+      model: { provider: 'antigravity', model: 'gemini-3-pro' }
+    })) as SessionMeta;
+    expect(updated.config.harness).toBe('antigravity');
+    expect(switchHarness).toHaveBeenCalledExactlyOnceWith('s_test', 'antigravity', {
+      model: { provider: 'antigravity', model: 'gemini-3-pro' },
+      acpAgent: undefined
+    });
+
+    const discardPendingHandoff = vi.fn(async (id: string) => ({ ...updated, id, pendingForkContext: undefined }));
+    (deps.sessions as unknown as { discardPendingHandoff: typeof discardPendingHandoff }).discardPendingHandoff = discardPendingHandoff;
+    await expect(registry.invoke('sessions:discardHandoff', { id: '../escape' })).rejects.toThrow();
+    await expect(registry.invoke('sessions:discardHandoff', { id: 's_missing' })).rejects.toThrow(/Session not found/);
+    await expect(registry.invoke('sessions:discardHandoff', { id: 's_test', extra: true })).rejects.toThrow();
+    await registry.invoke('sessions:discardHandoff', { id: 's_test' });
+    expect(discardPendingHandoff).toHaveBeenCalledExactlyOnceWith('s_test');
+
+    // Remote session projections strip both handoff flags.
+    const projected = projectSessionMeta({ ...updated, pendingForkContext: true, pendingForkContextAlternate: true });
+    expect(projected.pendingForkContext).toBeUndefined();
+    expect(projected.pendingForkContextAlternate).toBeUndefined();
   });
 });

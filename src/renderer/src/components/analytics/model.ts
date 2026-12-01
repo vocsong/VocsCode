@@ -3,6 +3,7 @@
  * range), the chart series derived from it, and the display formatters the tabs share.
  */
 import type { AnalyticsDayPoint, AnalyticsSummary, FileUsageRow, HarnessModelToolRow, HarnessToolRow, ModelToolRow, ToolUsage, ToolUsageRow, UsageBucket, UsageCounters, UsageSessionRecord } from '../../../../shared/types';
+import { hasUsageSliceActivity } from '@shared/analytics/usage-summary';
 import { modelKeyLabel, modelName } from '../../../../shared/model-names';
 import { addCounters, COUNTER_FIELDS, dimensionSeries, emptyCounters, fillDays, rollupDays, speedTps, splitHarnessModelKey, totalTokens, type SliceDimension } from '../../../../shared/usage-rollup';
 import { basename, fmtCost, fmtTokens, harnessShort } from '../../format';
@@ -443,10 +444,25 @@ export function sortSessions(sessions: UsageSessionRecord[], sort: SessionSort):
   return [...sessions].sort((a, b) => key(b) - key(a) || b.updatedAt - a.updatedAt);
 }
 
+/** Every harness a session currently uses or recorded activity under before switching in place. */
+export function sessionHarnesses(s: UsageSessionRecord): string[] {
+  const seen = new Set<string>([s.harness]);
+  if (s.byHarness) {
+    for (const [h, slice] of Object.entries(s.byHarness)) {
+      if (hasUsageSliceActivity(slice)) seen.add(h);
+    }
+  }
+  return [...seen];
+}
+
 /** Case-insensitive match over the fields a user would search a session by. */
 export function sessionMatches(s: UsageSessionRecord, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   const model = s.model ? (s.provider ? modelName(s.provider, s.model) : s.model) : '';
-  return [s.title, model, s.model ?? '', s.provider ?? '', s.projectRoot, harnessShort(s.harness)].some((v) => v.toLowerCase().includes(q));
+  const extraHarnesses = sessionHarnesses(s).flatMap((h) => [h, harnessShort(h)]);
+  const extraModels = s.byModel
+    ? Object.entries(s.byModel).flatMap(([k, slice]) => (hasUsageSliceActivity(slice) ? [k, modelKeyLabel(k)] : []))
+    : [];
+  return [s.title, model, s.model ?? '', s.provider ?? '', s.projectRoot, ...extraHarnesses, ...extraModels].some((v) => v.toLowerCase().includes(q));
 }

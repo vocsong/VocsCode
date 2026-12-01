@@ -9,7 +9,7 @@ import { useStore } from '../../store';
 import { useAnalyticsEnv } from './env';
 import { SessionTitle } from '../SessionTitle';
 import { Segmented } from './charts';
-import { fmtCompact, fmtMs, fmtTps, plural, SESSION_SORTS, sessionMatches, sessionTokens, sortSessions, type Scope, type SessionSort } from './model';
+import { fmtCompact, fmtMs, fmtTps, plural, SESSION_SORTS, sessionHarnesses, sessionMatches, sessionTokens, sortSessions, type Scope, type SessionSort } from './model';
 import { Footnotes } from './tiles';
 
 const PAGE = 100;
@@ -19,8 +19,8 @@ export function SessionsTab({ scope, summary }: { scope: Scope; summary: Analyti
   const [sort, setSort] = useState<SessionSort>('cost');
   const [harness, setHarness] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE);
-  const harnesses = useMemo(() => [...new Set(scope.sessions.map((s) => s.harness))].sort(), [scope.sessions]);
-  const rows = useMemo(() => sortSessions(scope.sessions.filter((s) => (!harness || s.harness === harness) && sessionMatches(s, query)), sort), [scope.sessions, harness, query, sort]);
+  const harnesses = useMemo(() => [...new Set(scope.sessions.flatMap((s) => sessionHarnesses(s)))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), [scope.sessions]);
+  const rows = useMemo(() => sortSessions(scope.sessions.filter((s) => (!harness || sessionHarnesses(s).includes(harness)) && sessionMatches(s, query)), sort), [scope.sessions, harness, query, sort]);
   const shown = rows.slice(0, limit);
   return (
     <>

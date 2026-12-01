@@ -9,7 +9,8 @@
  *
  * Keep this file free of Node/Electron/DOM imports.
  */
-import type { ToolUsage, UsageCounters, UsageDay, UsageDayDimensions, UsageSessionRecord, UsageSlice, UsageTotals } from '../usage-types';
+import type { HarnessId } from '../harness-types';
+import type { ToolUsage, UsageCounters, UsageDay, UsageDayDimensions, UsageHarnessSlice, UsageSessionRecord, UsageSlice, UsageTotals } from '../usage-types';
 import type { CodeOutputReport } from './code-output';
 import type { PullRequestRecord } from './pull-requests';
 import type { ReliabilityReport, ReliabilityRow } from './reliability';
@@ -136,6 +137,30 @@ function projectDay(day: UsageDay): UsageDay {
   return out;
 }
 
+function projectHarnessSlice(slice: UsageHarnessSlice): UsageHarnessSlice {
+  const u = totals(slice.usage);
+  delete u.contextWindow;
+  delete u.contextTokens;
+  return {
+    usage: u,
+    toolCalls: slice.toolCalls ?? 0,
+    durationMs: slice.durationMs ?? 0,
+    speed: { tokens: slice.speed?.tokens ?? 0, ms: slice.speed?.ms ?? 0 }
+  };
+}
+
+function projectHarnessSliceMap<K extends string>(
+  map: Partial<Record<K, UsageHarnessSlice>> | undefined
+): Partial<Record<K, UsageHarnessSlice>> | undefined {
+  if (map === undefined) return undefined;
+  const out: Partial<Record<K, UsageHarnessSlice>> = {};
+  for (const key of (Object.keys(map) as K[]).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const slice = map[key];
+    if (slice) out[key] = projectHarnessSlice(slice);
+  }
+  return out;
+}
+
 function projectSession(s: UsageSessionRecord): UsageSessionRecord {
   const out: UsageSessionRecord = {
     id: s.id,
@@ -151,6 +176,9 @@ function projectSession(s: UsageSessionRecord): UsageSessionRecord {
   if (s.model) out.model = s.model;
   if (s.durationMs !== undefined) out.durationMs = s.durationMs;
   if (s.speed) out.speed = { tokens: s.speed.tokens, ms: s.speed.ms };
+  if (s.byHarness !== undefined) out.byHarness = projectHarnessSliceMap<HarnessId>(s.byHarness);
+  if (s.byModel !== undefined) out.byModel = projectHarnessSliceMap<string>(s.byModel) as Record<string, UsageHarnessSlice>;
+  if (s.byHarnessModel !== undefined) out.byHarnessModel = projectHarnessSliceMap<string>(s.byHarnessModel) as Record<string, UsageHarnessSlice>;
   return out;
 }
 
