@@ -1,18 +1,19 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const script = path.resolve(__dirname, '../resources/skills/vcore/scripts/builders.mjs');
 let root: string;
+let leadCwd: string;
 let state: string;
 let brief: string;
 const run = 'test-run';
 
 function invoke(subcommand: string, ...args: string[]) {
   return spawnSync(process.execPath, [script, subcommand, '--state', state, '--run', run, ...args], {
-    encoding: 'utf8', timeout: 12_000, windowsHide: true
+    cwd: leadCwd, encoding: 'utf8', timeout: 12_000, windowsHide: true
   });
 }
 
@@ -40,13 +41,16 @@ function start(id: string, code: string, estimate = '8') {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), 'builders process '));
+  root = realpathSync(mkdtempSync(path.join(tmpdir(), 'builders process ')));
+  leadCwd = path.join(root, 'lead');
+  mkdirSync(leadCwd);
   state = path.join(root, '.vocs-code', 'playbooks');
   brief = path.join(root, 'brief.txt');
   writeFileSync(brief, 'build this');
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (existsSync(path.join(state, 'builders', run))) {
     for (const id of ['done', 'dead', 'hang', 'next']) {
       if (existsSync(file(id))) invoke('stop', '--id', id);
@@ -74,12 +78,27 @@ function amend(id: string, fields: object) {
   writeFileSync(file(id), JSON.stringify({ ...read(id), ...fields }));
 }
 
-it('marks a builder that exits without final status failed', async () => {
-  start('dead', 'process.exit(0)');
+it.each([
+  { label: 'valid', env: 's_control_Lead-42', session: 's_control_Lead-42' },
+  { label: 'unset', env: undefined, session: undefined },
+  { label: 'invalid', env: 'bad/session', session: undefined }
+])('records Lead attribution with a $label session id and preserves it on settle', async ({ env, session }) => {
+  vi.stubEnv('VOCS_CODE_SESSION_ID', env);
+  const log = start('dead', `console.log(process.env.VOCS_CODE_SESSION_ID ?? 'no Lead session')`);
+  function expectAttribution() {
+    const record = read('dead');
+    if (session === undefined) expect(record).not.toHaveProperty('leadSession');
+    else expect(record).toHaveProperty('leadSession', session);
+    expect(record).toHaveProperty('leadCwd', leadCwd);
+  }
+  expectAttribution();
   await expect.poll(() => cli('status'), { timeout: 6000 }).toMatch(/dead\s+failed/);
   expect(read('dead')).toMatchObject({ endedAt: expect.any(String), summary: expect.stringContaining('exited') });
+  expect(readFileSync(log, 'utf8').trim()).toBe('no Lead session');
   expect(cli('watch')).toBe('all settled');
-}, 10_000);
+  expect(read('dead')).toHaveProperty('watchReportedStatus', 'failed');
+  expectAttribution();
+}, 12_000);
 
 it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (reason) => {
   const log = start('hang', 'setInterval(() => {}, 1000)');
@@ -91,8 +110,9 @@ it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (rea
   expect(read('hang').watchReportedStatus).toBe('stalled');
 }, 10_000);
 
-it('does not stop a reused PID and can still stop the original tree', () => {
+it('does not stop a reused PID and can still stop the original tree using a legacy record', () => {
   start('hang', 'setInterval(() => {}, 1000)');
+  amend('hang', { leadSession: undefined, leadCwd: undefined });
   const { processStartTime } = read('hang');
   try {
     amend('hang', { processStartTime: 'different' });
