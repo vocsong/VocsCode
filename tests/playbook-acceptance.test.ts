@@ -65,14 +65,14 @@ function scenario() {
   const fakeGh = path.join(fixtures, 'fake-gh.cjs');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      // Keep Windows profile/module discovery available for the real PowerShell CIM probe.
-      /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive|appdata|localappdata|programdata|psmodulepath)$/i.test(key))),
+      /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive)$/i.test(key))),
     LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_ALLOW_PROTOCOL: 'file',
     VOCS_READINESS_GH: fakeGh, VOCS_BUILDERS_GH_SCRIPT: fakeGh,
     TEST_GH_CALLS: callsFile, TEST_GH_REPLIES: repliesFile,
     TEST_GH_HANDLER: path.join(fixtures, 'merge-handler.cjs'),
   };
-  const options = { cwd: repo, env, windowsHide: true, encoding: 'utf8' as const, timeout: 15_000 };
+  // A Windows lifecycle command can make several process-identity queries.
+  const options = { cwd: repo, env, windowsHide: true, encoding: 'utf8' as const, timeout: process.platform === 'win32' ? 90_000 : 15_000 };
   function run(cwd: string, command: string, args: string[], exit = 0, input?: string) {
     const result = spawnSync(command, args, { ...options, cwd, input });
     expect(result.status, `${path.basename(command)} ${args.join(' ')}\n${result.error ?? ''}\n${result.stderr}\n${result.stdout}`).toBe(exit);

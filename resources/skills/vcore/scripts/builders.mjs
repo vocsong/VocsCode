@@ -105,7 +105,7 @@ function processSnapshot(pid, timeout) {
   if (windows) {
     const filter = pid === undefined ? '' : ` -Filter 'ProcessId=${pid}'`;
     const result = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process${filter} | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks } }`], undefined, timeout);
+      `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process${filter} | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks } }`], undefined, timeout ?? 25_000);
     if (result.status !== 0) {
       const detail = result.error?.code ?? `exit ${result.status ?? result.signal ?? 'unknown'}`;
       const stderr = result.stderr?.trim().slice(0, 500);
