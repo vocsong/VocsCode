@@ -2,6 +2,7 @@
  * Shared types and constants for the renderer Zustand store and its slices.
  */
 import type { AgentState } from '../../../shared/agent';
+import type { IpcRequest } from '../../../shared/ipc';
 import type { ProcessSummary } from '../../../shared/processes';
 import type { SharedSkillReceipt } from '../../../shared/shared-skills';
 import type { TerminalInfo } from '../../../shared/terminal';
@@ -12,6 +13,7 @@ import type {
   HarnessAvailability,
   HarnessId,
   ModelInfo,
+  PiRuntime,
   SessionEventEnvelope,
   SessionMeta,
   TranscriptItem,
@@ -42,7 +44,13 @@ export interface FileReveal {
   path: string;
 }
 
-/** A harness's shared model catalog, discovered independently of any session process. */
+type ModelCatalogKey = HarnessId | 'pi-sdk';
+
+export function modelCatalogKey(harness: HarnessId, piRuntime?: PiRuntime): ModelCatalogKey {
+  return harness === 'pi' && piRuntime === 'sdk' ? 'pi-sdk' : harness;
+}
+
+/** A shared model catalog, discovered independently of any session process. */
 export interface ModelCatalogEntry {
   models: ModelInfo[];
   loading: boolean;
@@ -89,8 +97,8 @@ export interface State {
   /** First item index of each paged transcript; greater than zero means earlier items exist. */
   transcriptStarts: Record<string, number>;
   models: Record<string, ModelInfo[]>;
-  /** Per-harness catalog shared by New Session, settings and existing session model pickers. */
-  modelCatalog: Partial<Record<HarnessId, ModelCatalogEntry>>;
+  /** Shared by all model pickers using the same harness and (for Pi) runtime. */
+  modelCatalog: Partial<Record<ModelCatalogKey, ModelCatalogEntry>>;
   availability: Partial<Record<HarnessId, HarnessAvailability>>;
   /** Set when the last availability check failed; setup surfaces a retry instead of an endless spinner. */
   availabilityError: string | null;
@@ -244,11 +252,10 @@ export interface State {
   dismissToast(id: string): void;
   refreshAvailability(): Promise<void>;
   recordHarnessAvailability(harness: HarnessId, availability: HarnessAvailability): void;
-  /** Fetches one harness's model catalog only when it has no cached or pending entry. */
-  ensureModelCatalog(harness: HarnessId): Promise<void>;
-  /** Re-probes the selected runtime; preserves usable models on failure and fences stale responses. */
+  /** Fetches a model catalog only when that lane has no cached or pending entry. */
+  ensureModelCatalog(harness: HarnessId, piRuntime?: PiRuntime): Promise<void>;
   /** `refresh` skips main's 7-day catalog cache: the user's explicit recheck. */
-  refreshModelCatalog(harness: HarnessId, context?: { acpAgent?: string; projectRoot?: string; refresh?: boolean }): Promise<ModelCatalogEntry>;
+  refreshModelCatalog(harness: HarnessId, context?: Omit<IpcRequest<'harness:models'>, 'harness'>): Promise<ModelCatalogEntry>;
   clearTranscriptLocal(id: string): void;
   /** Replaces a loaded transcript after a server-side rewrite (for example, editing a past prompt). */
   replaceTranscript(id: string, items: TranscriptItem[]): void;

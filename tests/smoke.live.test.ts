@@ -35,6 +35,7 @@ const selected = (id: string) => only.length === 0 || only.includes(id);
 const want = (id: string) => enabled && !sharedEnabled && selected(id);
 // Resume round-trips cost a second turn per harness, so they stay behind their own flag.
 const wantResume = (id: string) => want(id) && process.env.HARNESS_SMOKE_RESUME === '1';
+const piOauthParity = process.env.HARNESS_SMOKE_PI_OAUTH_PARITY === '1';
 const smokeModelProviders: Partial<Record<HarnessId, string>> = {
   antigravity: 'antigravity',
   claude: 'anthropic',
@@ -457,6 +458,39 @@ describe('live harness smoke', () => {
     // The completed turn must also be counted against the session's usage totals.
     const usage = events.filter((e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage');
     expect(usage.at(-1)?.totals.turns).toBe(1);
+  });
+
+  it.runIf(want('pi') && piOauthParity).each(['cli', 'sdk'] as const)('Pi OAuth parity: %s uses a CLI sign-in', async (piRuntime) => {
+    const agentDir = process.env.PI_CODING_AGENT_DIR;
+    const bin = process.env.HARNESS_SMOKE_PI_BIN;
+    const model = process.env.HARNESS_SMOKE_MODEL;
+    if (!agentDir || !path.isAbsolute(agentDir) || !bin || !path.isAbsolute(bin) || !model) {
+      throw new Error('Set PI_CODING_AGENT_DIR, HARNESS_SMOKE_PI_BIN and HARNESS_SMOKE_MODEL; see the Pi OAuth parity instructions in docs/TESTING.md.');
+    }
+    const profile = await fs.realpath(agentDir);
+    if (path.dirname(profile) !== await fs.realpath(os.tmpdir()) || !path.basename(profile).startsWith('vocs-pi-oauth-') ||
+      !(await fs.lstat(path.join(profile, 'auth.json')).catch(() => undefined))?.isFile()) {
+      throw new Error('Sign in with Pi in a separate vocs-pi-oauth-* directory under the system temp directory. Do not copy or link your normal auth file.');
+    }
+    const { ctx, events, items, waitTurn, meta } = await makeCtx('pi', { piRuntime, permissionMode: 'plan', model: { provider: 'openai-codex', model } });
+    ctx.settings().binaries.pi = bin;
+    ctx.requestApproval = async () => ({ optionId: 'deny' });
+    const adapter = createAdapter('pi', ctx);
+    try {
+      await adapter.start();
+      expect((await adapter.listModels?.())?.some((m) => m.provider === 'openai-codex' && m.id === model)).toBe(true);
+      const turn = waitTurn(170_000);
+      await Promise.all([turn, adapter.send({ text: PROMPT })]);
+      assertSuccessfulTurn(items, events, 'PONG');
+      expect(meta.activeModel).toEqual({ provider: 'openai-codex', model });
+      expect(meta.harnessRef.piSessionFile).toBeTruthy();
+      expect(events.some(toolOrApproval)).toBe(false);
+    } catch (error) {
+      // Never print a provider payload or token from a live profile in the test report.
+      throw new Error(`Pi ${piRuntime} OAuth smoke did not pass: ${sharedSmokeDetail(error, [...items.values()], events)}`);
+    } finally {
+      await adapter.dispose();
+    }
   });
 
   it.runIf(want('pi') && process.env.HARNESS_SMOKE_QUESTIONS === '1')('pi asks a structured question and receives selection plus context', async () => {

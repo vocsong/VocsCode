@@ -130,19 +130,22 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
     return out;
   });
 
-  handle('harness:models', async ({ harness, refresh }) => {
+  handle('harness:models', async ({ harness, refresh, piRuntime }) => {
     assertHarnessId(harness);
     const current = settings.get();
+    const getApiKey = providerSecrets((id) => secrets.get(id));
+    if (harness === 'pi' && piRuntime === 'sdk') {
+      // The SDK reads the live Pi profile. Do not read or overwrite the existing CLI disk cache.
+      const result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey });
+      return { ...result, models: enrichModelsFromProviders(result.models, current.providers) };
+    }
     // Discovery spawns the CLI or calls the vendor, so a clean catalog is reused for a week unless
     // the user asks for a recheck. The fingerprint is what discovery reads besides keys (a key
     // change clears the cache): a new endpoint, override or binary misses instead of going stale.
     const binary = HARNESS_BINARY[harness];
     const fingerprint = JSON.stringify([harness, current.modelOverrides, current.providers, current.binaries, current.claude, binary ? runtime.resolve(binary)?.path ?? null : null]);
     const result = await modelCatalog().get(
-      harness,
-      fingerprint,
-      () => listHarnessModels({ harness, settings: current, runtime, getApiKey: providerSecrets((id) => secrets.get(id)) }),
-      { refresh: refresh === true }
+      harness, fingerprint, () => listHarnessModels({ harness, settings: current, runtime, getApiKey }), { refresh: refresh === true }
     );
     return {
       ...result,
@@ -208,8 +211,8 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   handle('instructions:write', ({ scope, content }) => appInstructions().write(scope, content));
   handle('pi:setup', () => piConfig.read());
   handle('pi:firstPromptCommands', (input) => {
-    z.undefined().parse(input);
-    return piConfig.firstPromptCommands(settings.get().pi.extraArgs ?? []);
+    const parsed = z.union([z.undefined(), z.strictObject({ piRuntime: z.enum(['cli', 'sdk']).optional() })]).parse(input);
+    return piConfig.firstPromptCommands(parsed?.piRuntime === 'sdk' ? [] : (settings.get().pi.extraArgs ?? []));
   });
   handle('pi:preferences', (patch) => piConfig.updatePreferences(patch));
   handle('pi:resource', ({ type, path: p, enabled }) => piConfig.setResourceEnabled(type, p, enabled));

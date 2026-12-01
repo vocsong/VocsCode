@@ -3,6 +3,7 @@ import { useEffect, useMemo } from 'react';
 import { HARNESS_BY_ID } from '../../shared/harness-meta';
 import type { HarnessId, ModelInfo, SessionMeta } from '../../shared/types';
 import { useStore, type ModelCatalogEntry } from './store';
+import { modelCatalogKey } from './store/types';
 
 /** Stable fallback so the returned array is never a fresh reference (React #185 infinite loop). */
 const EMPTY: never[] = [];
@@ -33,14 +34,14 @@ export function pickSessionModels(reported: ModelInfo[] | undefined, catalog: Mo
 }
 
 export function useSessionModels(session: SessionMeta): SessionModels {
-  const harness = session.config.harness;
+  const { harness, piRuntime } = session.config;
   const reported = useStore((s) => s.models[session.id]);
-  const catalog = useStore((s) => s.modelCatalog[harness]);
+  const catalog = useStore((s) => s.modelCatalog[modelCatalogKey(harness, piRuntime)]);
   const ensureModelCatalog = useStore((s) => s.ensureModelCatalog);
 
   useEffect(() => {
-    if (!catalog) void ensureModelCatalog(harness);
-  }, [catalog, ensureModelCatalog, harness]);
+    if (!catalog) void ensureModelCatalog(harness, piRuntime);
+  }, [catalog, ensureModelCatalog, harness, piRuntime]);
 
   return useMemo(() => pickSessionModels(reported, catalog, harness), [reported, catalog, harness]);
 }

@@ -89,9 +89,12 @@ export function HarnessesSection({ settings, update }: { settings: AppSettings; 
         {bin('codex', 'codex path override')}
       </SettingsGroup>
       <SettingsGroup title="Pi runtime" icon="puzzle">
-        {bin('pi', 'pi path override')}
-        <Field label="Extra pi arguments" hint="Space separated, appended to every pi session launch (e.g. --no-skills). Vox Bot's own pi run is hermetic and ignores these.">
-          <input value={settings.pi.extraArgs.join(' ')} onChange={(e) => update({ pi: { extraArgs: e.target.value.split(/\s+/).filter(Boolean) } })} />
+        {bin('pi', 'pi path override', 'Used for Pi CLI (RPC), the default for main chat.')}
+        <Field label="Pi SDK path" hint="Optional absolute path to a compatible Pi npm package or executable. Leave blank to reuse the selected Pi installation if compatible. This path is used only by Pi SDK sessions.">
+          <input aria-label="Pi SDK path" value={settings.pi.sdkPath ?? ''} onChange={(e) => update({ pi: { ...settings.pi, sdkPath: e.target.value } })} />
+        </Field>
+        <Field label="Extra pi arguments" hint="Pi CLI (RPC) only. Space separated (e.g. --no-skills). Do not put secrets here.">
+          <input value={settings.pi.extraArgs.join(' ')} onChange={(e) => update({ pi: { ...settings.pi, extraArgs: e.target.value.split(/\s+/).filter(Boolean) } })} />
         </Field>
       </SettingsGroup>
       <SettingsGroup title="Other runtime paths" icon="folder" description="Leave blank to use automatic detection.">

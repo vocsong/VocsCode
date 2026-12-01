@@ -227,8 +227,13 @@ describe('handler registry', () => {
       { name: 'skill:museum-tile', kind: 'skill', description: 'Inspect a tile' }
     ]);
     await deps.settings.update({ pi: { ...deps.settings.get().pi, extraArgs: ['--no-prompt-templates'] } });
-    await file('settings.json', JSON.stringify({ enableSkillCommands: false }));
+    await file('settings.json', JSON.stringify({ prompts: ['-prompts/disabled.md'], enableSkillCommands: false }));
     await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([]);
+    await expect(registry.invoke(command, { piRuntime: 'cli' }, 'desktop')).resolves.toEqual([]);
+    // SDK sessions ignore CLI extraArgs, so --no-prompt-templates only suppresses the CLI lane.
+    await expect(registry.invoke(command, { piRuntime: 'sdk' }, 'desktop')).resolves.toEqual([
+      { name: 'review-fixture', kind: 'prompt' }
+    ]);
     expect(resolve).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
@@ -1707,6 +1712,23 @@ describe('harness:models catalog cache', () => {
     // Each harness has its own entry.
     await registry.invoke('harness:models', { harness: 'pi' });
     expect(discover).toHaveBeenCalledTimes(3);
+  });
+
+  it('probes Pi SDK independently without reading or changing the CLI disk cache', async () => {
+    const cli = { provider: 'cli-fixture', id: 'cli-model', displayName: 'CLI model' };
+    const sdk = { provider: 'sdk-fixture', id: 'sdk-model', displayName: 'SDK model' };
+    const discover = vi.mocked(listHarnessModels).mockReset()
+      .mockResolvedValueOnce({ models: [cli] })
+      .mockResolvedValueOnce({ models: [sdk] })
+      .mockResolvedValueOnce({ models: [], error: 'Pi SDK unavailable' });
+    const userData = tmpDir('models-pi');
+    const { registry } = rig(userData);
+    const sdkRequest = { harness: 'pi', piRuntime: 'sdk' };
+    expect(ids(await registry.invoke('harness:models', { harness: 'pi' }))).toEqual([cli.id]);
+    expect(ids(await registry.invoke('harness:models', sdkRequest))).toEqual([sdk.id]);
+    expect(await registry.invoke('harness:models', sdkRequest)).toEqual({ models: [], error: 'Pi SDK unavailable' });
+    expect(ids(await rig(userData).registry.invoke('harness:models', { harness: 'pi', piRuntime: 'cli' }))).toEqual([cli.id]);
+    expect(discover.mock.calls.map(([opts]) => [opts.harness, opts.piRuntime])).toEqual([['pi', undefined], ['pi', 'sdk'], ['pi', 'sdk']]);
   });
 
   it('returns built-in Cursor models without exposing the SDK failure through IPC', async () => {

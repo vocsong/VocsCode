@@ -1,12 +1,13 @@
 import React from 'react';
 import { HARNESSES } from '../../../shared/harness-meta';
-import { basename, harnessShort, sessionTitleText } from '../../../shared/session-title';
+import type { PiRuntime } from '../../../shared/types';
+import { basename, sessionHarnessShort, sessionTitleText } from '../../../shared/session-title';
 import type { SessionTitleMeta } from '../../../shared/session-title';
 import './session-title.css';
 
-export function HarnessPill({ harness, acpAgent }: { harness: string; acpAgent?: string }) {
-  const label = harnessShort(harness);
-  const name = HARNESSES.find((h) => h.id === harness)?.name ?? label;
+export function HarnessPill({ harness, acpAgent, piRuntime }: { harness: string; acpAgent?: string; piRuntime?: PiRuntime }) {
+  const label = sessionHarnessShort(harness, piRuntime);
+  const name = harness === 'pi' && piRuntime === 'sdk' ? 'Pi SDK' : (HARNESSES.find((h) => h.id === harness)?.name ?? label);
   return (
     <span className="harness-pill" data-harness={harness} title={harness === 'acp' && acpAgent ? name + ' · ' + acpAgent : name}>
       {label}
@@ -24,7 +25,7 @@ export function SessionTitle({ session, className, nameTestId, showProject = tru
   const { title, config } = session;
   return (
     <span className={className ? 'session-label ' + className : 'session-label'} title={sessionTitleText(session)}>
-      <HarnessPill harness={config.harness} acpAgent={config.acpAgent} />{' '}
+      <HarnessPill harness={config.harness} acpAgent={config.acpAgent} piRuntime={config.piRuntime} />{' '}
       {showProject && (
         <>
           {projectLabel ?? (

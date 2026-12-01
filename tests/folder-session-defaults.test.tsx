@@ -229,7 +229,7 @@ describe('per-folder new-session defaults', () => {
     const hint = document.querySelector('.ns-worktree-hint')!.textContent;
     expect(hint).toContain('Creates vocscode/fix-login-redirect in .vocs-code/worktrees/fix-login-redirect');
     // The footer sums up what Start will create.
-    await waitFor(() => expect(document.querySelector('.ns-summary')!.textContent).toBe('Pi · GLM 5 · vocscode/fix-login-redirect'));
+    await waitFor(() => expect(document.querySelector('.ns-summary')!.textContent).toBe('Pi CLI (RPC) · GLM 5 · vocscode/fix-login-redirect'));
 
     await waitFor(() => expect((screen.getByTitle('Start from the prompt area with Enter') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));

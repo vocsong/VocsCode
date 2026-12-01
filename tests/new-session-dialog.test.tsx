@@ -105,10 +105,82 @@ describe('NewSessionDialog', () => {
 
     // The recheck was for that harness only: the next switch is served from the cache again.
     await waitFor(() => expect(recheck.disabled).toBe(false));
-    fireEvent.click([...document.querySelectorAll('.harness-card')].find((card) => card.textContent?.startsWith('Pi'))!);
+    fireEvent.click(screen.getByRole('button', { name: 'Pi CLI (RPC)' }));
     await waitFor(() => expect(modelCalls()).toHaveLength(3));
     expect(modelCalls()[2]).toMatchObject({ harness: 'pi' });
     expect(modelCalls()[2].refresh).toBeUndefined();
+  });
+
+  it('shows separate Pi cards, defaults to CLI, and sends the selected runtime only for this chat', async () => {
+    useStore.setState({
+      settings: { ...settings, defaultHarness: 'pi' },
+      availability: { pi: { available: true, authenticated: true, authMethod: 'subscription' } },
+    });
+    const dialog = render(<NewSessionDialog />);
+    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)' });
+    const sdk = () => screen.getByRole('button', { name: 'Pi SDK' });
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Start session/ });
+    expect(cli().nextElementSibling).toBe(sdk());
+    expect(cli().getAttribute('aria-pressed')).toBe('true');
+    expect(sdk().getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => expect(start().disabled).toBe(false));
+
+    fireEvent.click(sdk());
+    expect(cli().getAttribute('aria-pressed')).toBe('false');
+    expect(sdk().getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(start().disabled).toBe(false));
+    expect(invoke).toHaveBeenLastCalledWith('harness:models', expect.objectContaining({ harness: 'pi', piRuntime: 'sdk' }));
+    fireEvent.click(start());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({
+      config: expect.objectContaining({ harness: 'pi', piRuntime: 'sdk' }),
+    })));
+    expect(invoke).not.toHaveBeenCalledWith('settings:update', expect.objectContaining({ pi: expect.anything() }));
+
+    dialog.unmount();
+    render(<NewSessionDialog />);
+    expect(cli().getAttribute('aria-pressed')).toBe('true');
+    expect(sdk().getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => expect(start().disabled).toBe(false));
+    fireEvent.click(start());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({
+      config: expect.objectContaining({ harness: 'pi', piRuntime: 'cli' }),
+    })));
+  });
+
+  it('resets Pi SDK back to CLI when switching folders and requests SDK-scoped first-prompt commands', async () => {
+    const defaults = invoke.getMockImplementation();
+    invoke.mockImplementation(async (channel: string, arg?: unknown) => channel === 'pi:firstPromptCommands'
+      ? (arg && (arg as { piRuntime?: string }).piRuntime === 'sdk'
+        ? [{ name: 'sdk-only-template', kind: 'prompt' }]
+        : [])
+      : defaults?.(channel, arg));
+    useStore.setState({
+      settings: {
+        ...settings,
+        defaultHarness: 'pi',
+        folders: ['G:/project', 'G:/other-claude', 'G:/other-pi'],
+        folderSessionDefaults: {
+          'G:/other-claude': { harness: 'claude' },
+          'G:/other-pi': { harness: 'pi' },
+        },
+      },
+      newSessionRoot: 'G:/project',
+    });
+    render(<NewSessionDialog />);
+    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)' });
+    const sdk = () => screen.getByRole('button', { name: 'Pi SDK' });
+    const prompt = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'First prompt (optional)' });
+
+    fireEvent.click(sdk());
+    expect(sdk().getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(prompt, { target: { value: '/sdk' } });
+    await screen.findByRole('option', { name: /sdk-only-template/ });
+    expect(invoke).toHaveBeenCalledWith('pi:firstPromptCommands', { piRuntime: 'sdk' });
+
+    act(() => { useStore.setState({ newSessionRoot: 'G:/other-claude' }); });
+    act(() => { useStore.setState({ newSessionRoot: 'G:/other-pi' }); });
+    await waitFor(() => expect(cli().getAttribute('aria-pressed')).toBe('true'));
+    expect(sdk().getAttribute('aria-pressed')).toBe('false');
   });
 
   it.each(['codex', 'codex-exec', 'cursor', 'acp'] as const)('labels %s additions as first-message session instructions and submits them', async (harness) => {

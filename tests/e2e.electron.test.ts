@@ -29,7 +29,7 @@ const CARD_NAMES: Record<string, string> = {
   codex: 'Codex (app-server)',
   'codex-exec': 'Codex (exec SDK)',
   cursor: 'Cursor',
-  pi: 'Pi',
+  pi: 'Pi CLI (RPC)',
   claude: 'Claude Agent SDK',
   acp: 'ACP agent (DeepSeek Harness, ...)'
 };
