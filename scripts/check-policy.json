@@ -110,6 +110,13 @@
       ]
     },
     {
+      "id": "compaction-exclusivity",
+      "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
+      "checks": [
+        { "id": "formal.compaction-exclusivity", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/compaction-exclusivity.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [

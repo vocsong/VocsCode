@@ -32,6 +32,7 @@ use the linked commands and coverage rules instead of copying them here.
 | Anything user-visible in the app | + L2 | Use [E2E upkeep and the narrow manual exception](../../docs/TESTING.md#keeping-the-suites-alive). |
 | Session completion ownership (`src/main/session-manager.ts`, `src/main/store.ts`, `src/main/harness/**`, `tests/session-stop.test.ts`) | + L3 | Run the [session completion ownership check](formal/session-completion-ownership.md). |
 | Compaction window (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction window check](formal/compaction-window.md). |
+| Compaction exclusivity (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction exclusivity check](formal/compaction-exclusivity.md). |
 | Builder lifecycle paths | L0 L1 | The develop PR job **Windows Builder lifecycle (offline)** runs the suites selected by [`builder-lifecycle-scope.mjs`](../../scripts/builder-lifecycle-scope.mjs); use `--files` for the local list. |
 | Playbook or Builder lifecycle changes | L1 integrated acceptance | `npx vitest run tests/playbook-acceptance.test.ts`; record the result separately from Slice merges. |
 | Performance claims | Measurement | `../../resources/skills/vverify/benchmark.md`; opt-in benchmarks in TESTING.md (e.g. knowledge benchmark). |
