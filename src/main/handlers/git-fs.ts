@@ -210,8 +210,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     return resolveWorkspaceFile(cwdOf(sessionId), relative);
   });
   handle('fs:list', ({ sessionId, relPath }) => listWorkspaceFiles(cwdOf(sessionId), relPath));
-  handle('fs:search', async ({ sessionId, query, limit }) => {
-    const root = cwdOf(sessionId);
+  const searchFiles = async (root: string, query: string, limit?: number) => {
     const q = query.toLowerCase();
     const max = limit ?? 30;
     const out: string[] = [];
@@ -234,6 +233,16 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     };
     await walk(root, '', 0);
     return out;
+  };
+  handle('fs:search', ({ sessionId, query, limit }) => searchFiles(cwdOf(sessionId), query, limit));
+  handle('fs:searchProject', (input) => {
+    const { projectRoot, query, limit } = z.strictObject({
+      projectRoot: z.string().refine((root) => path.isAbsolute(root)),
+      query: z.string().max(1024),
+      limit: z.number().int().min(1).max(30).optional()
+    }).parse(input);
+    if (!knownFolder(projectRoot)) throw new Error('Choose a project folder before searching its files.');
+    return searchFiles(projectRoot, query, limit);
   });
   handle('fs:read', ({ sessionId, path: p, maxBytes }) =>
     readWorkspaceFile(cwdOf(sessionId), p, maxBytes, async () => {

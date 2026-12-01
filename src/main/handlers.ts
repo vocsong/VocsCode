@@ -133,6 +133,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel.startsWith('skillPack:') && actor !== 'desktop') throw new Error('Playbook skill sync requires the local desktop owner.');
     if (isIntelligenceOwnerRequest(channel, req) && actor !== 'desktop') throw new Error('Intelligence settings and memory management require the local desktop owner.');
     if (channel === 'analytics:refreshPullRequests' && actor !== 'desktop') throw new Error('PR analytics refresh requires the local desktop owner.');
+    if (channel === 'pi:firstPromptCommands' && actor !== 'desktop') throw new Error('Local Pi command discovery requires the local desktop owner.');
     if (channel === 'harness:login' && actor !== 'desktop') throw new Error('Harness sign-in requires the local desktop owner.');
     if (channel.startsWith('subscriptions:') && actor !== 'desktop') throw new Error('Subscription usage requires the local desktop owner.');
     if (channel === 'fs:writeText' && actor !== 'desktop') throw new Error('Saving workspace text requires the local desktop owner.');
