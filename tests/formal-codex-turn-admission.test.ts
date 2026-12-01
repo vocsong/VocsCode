@@ -80,7 +80,7 @@ vi.mock('../src/main/harness/jsonrpc', () => ({
 }));
 let rpc: ScriptedRpc;
 
-function makeAdapter(): CodexAppServerAdapter {
+function makeAdapter(onMeta: (meta: SessionMeta) => void = () => {}): CodexAppServerAdapter {
   const cwd = process.cwd();
   const settings = defaultSettings();
   settings.binaries.codex = 'fake-codex';
@@ -95,11 +95,32 @@ function makeAdapter(): CodexAppServerAdapter {
     permissionMode: () => 'auto', effort: () => undefined, getApiKey: async () => undefined,
     mcpServers: async () => [], ownedMcpIds: () => [], emit: () => {}, log: () => {},
     updateRef: (patch) => { Object.assign(meta.harnessRef, patch); },
-    updateMeta: (patch) => { Object.assign(meta, patch); },
+    updateMeta: (patch) => { Object.assign(meta, patch); onMeta(meta); },
     requestApproval: async () => ({ optionId: 'deny' }), readJson: async () => null, writeJson: async () => {}
   };
   return new CodexAppServerAdapter(ctx);
 }
+
+it('queues a second Send Now while the first Codex turn is starting', async () => {
+  let queued: number | undefined;
+  const adapter = makeAdapter((meta) => { queued = meta.queued; });
+  await adapter.start();
+  const transport = rpc;
+  const first = adapter.send({ text: 'First', mode: 'now' });
+  const second = adapter.send({ text: 'Follow-up', mode: 'now' });
+  try {
+    expect(queued, 'Follow-up appears in the queue before the first turn has an ID').toBe(1);
+    expect(transport.starts).toHaveLength(1);
+    await second;
+    transport.notify('turn/started', 'turn-1');
+    transport.notify('turn/completed', 'turn-1');
+    expect(queued).toBe(0);
+    expect(transport.deliveries.map(({ params }) => params.input[0]?.text)).toEqual(['First', 'Follow-up']);
+  } finally {
+    await adapter.dispose();
+    await Promise.all([first, second]);
+  }
+});
 
 it('L3: admits one Codex turn per thread and delivers each input exactly once', async () => {
   await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: maxSteps }), async (steps) => {
