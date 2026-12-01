@@ -1,6 +1,6 @@
 import { HARNESS_BY_ID } from '../shared/harness-meta';
 import type { SessionMeta, UserInput } from '../shared/types';
-import { FORK_CONTEXT_FILE, type SessionManagerDeps } from './session-types';
+import { ALTERNATE_FORK_CONTEXT_FILE, FORK_CONTEXT_FILE, type SessionManagerDeps } from './session-types';
 import type { SessionStore } from './store';
 import { errorMessage } from './util/async';
 
@@ -8,6 +8,7 @@ import { errorMessage } from './util/async';
 export function seedSessionPreamble(meta: SessionMeta, source?: 'fork' | 'import'): void {
   if (source === 'fork') {
     meta.pendingForkContext = undefined;
+    meta.pendingForkContextAlternate = undefined;
     meta.pendingKnowledgeDigest = undefined;
   }
   if (source === 'import') meta.pendingForkContext = true;
@@ -55,7 +56,7 @@ export class SessionPreamble {
     if (meta.pendingKnowledgeDigest && meta.knowledgeDigest) parts.push(meta.knowledgeDigest);
     if (meta.pendingForkContext) {
       try {
-        const context = await this.deps.store.readBlob(id, FORK_CONTEXT_FILE);
+        const context = await this.deps.store.readBlob(id, meta.pendingForkContextAlternate ? ALTERNATE_FORK_CONTEXT_FILE : FORK_CONTEXT_FILE);
         if (context) parts.push(context);
       } catch {
         // An unreadable handoff does not block the turn.
@@ -69,6 +70,7 @@ export class SessionPreamble {
     const meta = this.deps.store.get(id);
     if (!meta?.pendingForkContext && !meta?.pendingKnowledgeDigest && !meta?.pendingAppInstructions) return;
     meta.pendingForkContext = undefined;
+    meta.pendingForkContextAlternate = undefined;
     meta.pendingKnowledgeDigest = undefined;
     meta.pendingAppInstructions = undefined;
     try {
