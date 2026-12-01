@@ -15,6 +15,7 @@ import type * as HeadlessModule from '@xterm/headless';
 import type * as SerializeModule from '@xterm/addon-serialize';
 import { FLOW_HIGH_WATER, FLOW_LOW_WATER, baseName, cleanTitle, parseOscCwd, type ShellKind, type ShellOption, type TerminalInfo, type TerminalSettings } from '../shared/terminal';
 import { which } from './runtime';
+import { scrubInheritedSessionId, withSessionId } from './session-env';
 import { errorMessage, shortId } from './util/async';
 import { ensureDir, readJson, writeJson } from './util/fs';
 
@@ -132,15 +133,15 @@ export function resolveShell(ts: TerminalSettings, override?: ShellKind, shells:
 export function terminalEnv(base: NodeJS.ProcessEnv, version: string, sessionId?: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
-    if ((isWin ? k.toUpperCase() : k) === 'VOCS_CODE_SESSION_ID') continue;
     if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_NO_ATTACH_CONSOLE') env[k] = v;
   }
-  if (sessionId !== undefined) env.VOCS_CODE_SESSION_ID = sessionId;
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
   env.TERM_PROGRAM = 'vocs-code';
   env.TERM_PROGRAM_VERSION = version;
   env.VOCS_CODE = '1';
+  if (sessionId !== undefined) return withSessionId(env, sessionId);
+  scrubInheritedSessionId(env);
   return env;
 }
 

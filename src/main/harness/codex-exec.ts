@@ -4,6 +4,7 @@ import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, 
 import { errorMessage, shortId, truncate } from '../util/async';
 import { toCodex } from '../mcp/effective';
 import { bundledCodexPath, spawnableCodex, type ResolvedBinary } from '../runtime';
+import { withSessionId } from '../session-env';
 import { applyCodexMcpSuppression, readCodexMcpServers } from './codex-mcp-config';
 import { codexModelSpeedTiers, listCodexModels } from './codex-models';
 import { CODEX_FAST_PRICING_UNAVAILABLE_MSG, codexFastModeCapability, codexFastModeStatus, codexFastServiceTier, writeCodexSessionImage } from './codex-provider';
@@ -70,8 +71,9 @@ export class CodexExecAdapter implements HarnessAdapter {
     const bin = this.ctx.runtime.resolve('codex');
     const exe = this.executable();
     const override = exe?.path;
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    const inherited: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) inherited[k] = v;
+    const env = withSessionId(inherited, this.ctx.sessionId);
     const key = await this.ctx.getApiKey('openai');
     if (key && !env.CODEX_API_KEY && !env.OPENAI_API_KEY) env.OPENAI_API_KEY = key;
     // The exec SDK flattens `config` into `--config key=value` argv, which any process listing
@@ -99,7 +101,7 @@ export class CodexExecAdapter implements HarnessAdapter {
     }
     const config = Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : undefined;
     this.ctx.log('info', `codex exec SDK: ${exe ? `${exe.path} (${exe.source} runtime${bin && bin.path !== exe.path ? `, in place of the shim ${bin.path}` : ''})` : 'SDK-bundled binary'}${config ? `, ${mcp.length} MCP server(s)` : ''}`);
-    this.codexOptions = { codexPathOverride: override, env: { ...env, VOCS_CODE_SESSION_ID: this.ctx.sessionId }, config };
+    this.codexOptions = { codexPathOverride: override, env, config };
     this.configureFastMode(this.fastMode);
     this.effort = this.ctx.effort();
     this.usage = new TurnUsageTracker(meta.usage);

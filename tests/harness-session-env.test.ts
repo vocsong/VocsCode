@@ -6,7 +6,7 @@ import { PassThrough, Writable } from 'node:stream';
 import type { SpawnOptions } from 'node:child_process';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { resolveAcpLaunch } from '../src/main/harness/acp-launch';
-import { antigravityAccountEnv } from '../src/main/harness/antigravity';
+import { checkAntigravityAccount, listAntigravityModels } from '../src/main/harness/antigravity';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { CodexExecAdapter } from '../src/main/harness/codex-exec';
@@ -84,6 +84,13 @@ function context(harness: HarnessId): HarnessContext {
   };
 }
 
+it('scrubs the inherited session ID from the desktop process environment at startup', async () => {
+  const { scrubInheritedSessionId } = await import('../src/main/session-env');
+  expect(process.env.VOCS_CODE_SESSION_ID).toBe(inheritedId);
+  scrubInheritedSessionId();
+  expect(process.env.VOCS_CODE_SESSION_ID).toBeUndefined();
+});
+
 it('passes the app session ID to the Claude SDK after scrubbing the launch env', async () => {
   const adapter = new ClaudeAdapter(context('claude'));
   const { env } = await (adapter as unknown as { buildOptions(): Promise<{ env: NodeJS.ProcessEnv }> }).buildOptions();
@@ -104,12 +111,22 @@ it('passes the app session ID to the Codex app-server process', async () => {
   }
 });
 
-it('passes the app session ID in the Codex exec SDK environment', async () => {
+it('passes the app session ID to the Codex exec SDK and both session helpers', async () => {
   const ctx = context('codex-exec');
-  vi.spyOn(ctx.runtime, 'resolve').mockReturnValue(null); // No CLI available for the background skills probe.
+  ctx.ownedMcpIds = () => ['disabled-server']; // Force the native MCP config read for suppression.
+  const helperIds = new Map<unknown, string | undefined>();
+  spawnTool.mockImplementation((_bin, _args, { env }) => scriptedChild(({ method, id }) => {
+    if (id === undefined) return [];
+    helperIds.set(method, env?.VOCS_CODE_SESSION_ID);
+    const result = method === 'config/read' ? { config: { mcp_servers: {} } } : {};
+    return [{ jsonrpc: '2.0', id, result }];
+  }));
   const adapter = new CodexExecAdapter(ctx);
   try {
     await adapter.start();
+    await vi.waitFor(() => expect(helperIds.has('skills/list')).toBe(true));
+    expect({ config: helperIds.get('config/read'), skills: helperIds.get('skills/list') }).toEqual({ config: sessionId, skills: sessionId });
+    expect(spawnTool).toHaveBeenCalledTimes(2);
     expect(codexOptions.mock.calls[0]?.[0].env.VOCS_CODE_SESSION_ID).toBe(sessionId);
   } finally {
     await adapter.dispose();
@@ -142,7 +159,19 @@ it.each(['acp', 'antigravity'] as const)('passes the app session ID to the %s se
   const launch = await resolveAcpLaunch(ctx, harness);
   expect(launch.preset.id).toBe(harness === 'acp' ? 'gemini' : 'antigravity');
   expect(launch.env.VOCS_CODE_SESSION_ID).toBe(sessionId);
-  expect(antigravityAccountEnv().VOCS_CODE_SESSION_ID).toBe(inheritedId);
+});
+
+it.each(['account', 'model'] as const)('omits the inherited session ID from the Antigravity %s probe', async (probe) => {
+  spawnTool.mockImplementation(() => scriptedChild(({ method, id }) => id === undefined ? [] : [{
+    jsonrpc: '2.0', id,
+    result: method === 'initialize' ? { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {} } } }
+      : method === 'session/new' ? { sessionId: 'probe-session' } : { sessions: [] }
+  }]));
+  if (probe === 'account') expect(await checkAntigravityAccount(process.execPath, root)).toBe(true);
+  else expect(await listAntigravityModels(process.execPath, root)).toEqual([]);
+  expect(spawnTool).toHaveBeenCalledOnce();
+  expect(spawnTool.mock.calls[0]?.[2].env?.VOCS_CODE_SESSION_ID).toBeUndefined();
+  expect(process.env.VOCS_CODE_SESSION_ID).toBe(inheritedId);
 });
 
 it('passes the app session ID to the Native shell tool', async () => {

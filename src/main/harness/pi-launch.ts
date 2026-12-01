@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { EffortLevel, ModelRef, PermissionMode } from '../../shared/types';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, VOCS_MEMORY_SERVER_ID } from '../mcp/memory';
 import { installPiAgentOverrides } from '../pi-agents';
+import { withSessionId } from '../session-env';
 import { errorMessage, withTimeout } from '../util/async';
 import { piSdkEnv } from '../pi/sdk-runtime';
 import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
@@ -123,7 +124,7 @@ export async function preparePiLaunch(
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
 
   const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
-  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_SESSION_ID: ctx.sessionId, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
+  const env: NodeJS.ProcessEnv = withSessionId({ ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' }, ctx.sessionId);
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
   // Never inherit another session's MCP config or gateway capabilities.

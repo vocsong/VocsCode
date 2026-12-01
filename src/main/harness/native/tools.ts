@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { FileChange } from '../../../shared/types';
 import { which } from '../../runtime';
+import { withSessionId } from '../../session-env';
 import { makeFileChange } from '../../util/file-changes';
 import { killTree } from '../spawn';
 
@@ -309,7 +310,7 @@ export async function runBash(cwd: string, command: string, timeoutMs: number, s
     let reason = '';
     let done = false;
     let termination: Promise<void> | undefined;
-    const env = sessionId === undefined ? process.env : { ...process.env, VOCS_CODE_SESSION_ID: sessionId };
+    const env = sessionId === undefined ? process.env : withSessionId(process.env, sessionId);
     const child = spawn(sh.file, sh.args(command), { cwd, env, windowsHide: true, windowsVerbatimArguments: sh.windowsVerbatimArguments, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
     const stop = (why: string) => {
       if (done || termination) return;

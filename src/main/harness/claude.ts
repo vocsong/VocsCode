@@ -38,6 +38,7 @@ import {
   scrubClaudeLaunchEnv,
   subagentModelEnv
 } from './claude-provider';
+import { withSessionId } from '../session-env';
 import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type TaskNotificationLike, type TaskProgressLike, type TaskStartedLike, type TaskUpdatedLike } from './claude-subagents';
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
@@ -147,8 +148,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     // Windows cannot launch a batch shim through the SDK's shell-free spawn. If the resolver
     // found no native executable, fail before query() instead of falling into an opaque SDK error.
     if (process.platform === 'win32' && !bin) throw new Error('Claude Agent SDK needs a native Claude Code executable. Reinstall Vocs Code (or run npm install --include=dev in a dev checkout), or select a native .exe; npm .cmd/.bat shims cannot be spawned.');
-    const env = scrubClaudeLaunchEnv(process.env, GATEWAY_ENV_NAMES);
-    env.VOCS_CODE_SESSION_ID = this.ctx.sessionId;
+    const env = withSessionId(scrubClaudeLaunchEnv(process.env, GATEWAY_ENV_NAMES), this.ctx.sessionId);
     // After the scrub, which would otherwise drop it with every other CLAUDE_CODE_* variable. The
     // SDK reads the cap from the child's environment and, left alone, applies its own default.
     env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = String(MAX_CONCURRENT_SUBAGENTS);

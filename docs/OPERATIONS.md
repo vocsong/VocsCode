@@ -103,7 +103,7 @@ None of these are required to run the app; they exist for headless runs and the 
 | `VOCS_CODE_SCREENSHOT` | main process | Writes a PNG of the window to this path once the UI has settled, then continues running. |
 | `VOCS_CODE_SCREENSHOT_DELAY` | main process | Milliseconds to wait before that screenshot. Defaults to `2500`. |
 | `VOCS_CODE_AUTOQUIT` | main process | Quits the app after this many milliseconds. Used to bound headless runs. |
-| `VOCS_CODE_SESSION_ID` | `builders.mjs` | The app sets its session ID (not a provider resume ID) for session harness processes, Native shell commands, and session terminal tabs. Cursor's SDK has no env option, and terminals without a session do not receive it. `builders.mjs` uses it to identify the Lead session. |
+| `VOCS_CODE_SESSION_ID` | `builders.mjs` | The app sets its session ID (not a provider resume ID) for session harness processes, Native shell commands, and session terminal tabs. The app clears any inherited ID at startup so sessionless processes do not receive it. Cursor's SDK has no env option. `builders.mjs` uses it to identify the Lead session. |
 | `VOCS_CODE_PERMISSION_MODE` | pi extension | Initial permission mode handed to `resources/pi/vocs-code-approvals.ts`. Set by the app when it spawns pi. |
 | `VOCS_CODE_MODE_FILE` | pi extension | Path the extension re-reads before each approval, so mode changes mid-session take effect. Set by the app. |
 | `VOCS_CODE` | child harnesses | Set to `1` so a spawned agent can tell it is running inside this app. |

@@ -5,6 +5,7 @@ import { HARNESS_BY_ID } from '../../shared/harness-meta';
 import type { AcpAgentPreset, McpServerDef } from '../../shared/types';
 import { toAcp } from '../mcp/effective';
 import { which } from '../runtime';
+import { withSessionId } from '../session-env';
 import { errorMessage } from '../util/async';
 import { ANTIGRAVITY_ACP_ARGS, antigravityAccountEnv } from './antigravity';
 import { PROVIDER_ENV_KEYS } from './provider-env';
@@ -29,10 +30,10 @@ export async function resolveAcpLaunch(
       id, name: HARNESS_BY_ID[id].name, description: '',
       command: binary.path, args: [...ANTIGRAVITY_ACP_ARGS]
     };
-    return { preset, command: preset.command, args: preset.args, env: { ...antigravityAccountEnv(), VOCS_CODE_SESSION_ID: ctx.sessionId } };
+    return { preset, command: preset.command, args: preset.args, env: withSessionId(antigravityAccountEnv(), ctx.sessionId) };
   }
   const preset = resolveAcpPreset(ctx);
-  const env: NodeJS.ProcessEnv = { ...process.env, ...preset.env, VOCS_CODE_SESSION_ID: ctx.sessionId };
+  const env = withSessionId({ ...process.env, ...preset.env }, ctx.sessionId);
   for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
     if (!env[envKey]) {
       const key = await ctx.getApiKey(pid);
