@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PiAdapter } from '../src/main/harness/pi';
 import type { HarnessContext } from '../src/main/harness/types';
 import { emptyUsage } from '../src/main/models/static-models';
-import { deferred, type Deferred } from '../src/main/util/async';
+import { deferred } from '../src/main/util/async';
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
 
 vi.mock('../src/main/harness/spawn', async (original) => ({
@@ -16,7 +16,7 @@ type RpcType = typeof rpcTypes[number];
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 // The same primed adapter/RPC boundary as pi-steering.test.ts, with all three replies gated.
-function fixture(onQueued: (queued: number) => void) {
+function fixture(observe: { queued(count: number): void; prompt(text: string): void; acknowledge(text: string): void }) {
   const meta = { config: { harness: 'pi', permissionMode: 'ask' }, usage: emptyUsage(), cwd: '.', harnessRef: {}, queued: 0 } as SessionMeta;
   const errors: unknown[] = [];
   const ctx = {
@@ -24,7 +24,7 @@ function fixture(onQueued: (queued: number) => void) {
     emit: (event: SessionEvent) => { if (event.type === 'error') errors.push(event.message); },
     updateMeta: (patch: Partial<SessionMeta>) => {
       Object.assign(meta, patch);
-      if (patch.queued !== undefined) onQueued(patch.queued);
+      if (patch.queued !== undefined) observe.queued(patch.queued);
     },
     updateRef: () => {},
     log: () => {},
@@ -36,30 +36,32 @@ function fixture(onQueued: (queued: number) => void) {
     request(type: string, extra?: { message?: string }): Promise<unknown>;
     handleLine(line: string): void;
   };
-  const replies: Record<RpcType, Deferred<unknown>[]> = { prompt: [], abort: [], get_session_stats: [] };
-  const received: string[] = [];
+  const replies: Record<RpcType, (() => void)[]> = { prompt: [], abort: [], get_session_stats: [] };
   let active = false;
   rpc.child = {};
   rpc.extensionCapabilities = new Set(['approvals', 'tools', 'subagents']);
   rpc.request = async (type, extra) => {
     if (type !== 'prompt' && type !== 'abort' && type !== 'get_session_stats') return {};
-    if (type === 'prompt') {
-      // Receipt is at the RPC boundary, not when its response later reaches the adapter.
-      received.push(extra?.message ?? '<missing message>');
+    const text = type === 'prompt' ? extra?.message ?? '<missing message>' : undefined;
+    if (text !== undefined) {
+      observe.prompt(text);
       active = true;
     }
-    const reply = deferred<unknown>();
-    replies[type].push(reply);
-    return reply.promise;
+    const response = deferred<unknown>();
+    replies[type].push(() => {
+      if (text !== undefined) observe.acknowledge(text);
+      response.resolve({});
+    });
+    return response.promise;
   };
-  const reply = (type: RpcType) => replies[type].shift()?.resolve({});
+  const reply = (type: RpcType) => replies[type].shift()?.();
   const settleTurn = () => {
     if (!active) return;
     active = false;
     rpc.handleLine(JSON.stringify({ type: 'agent_settled' }));
   };
   return {
-    adapter, meta, errors, received, settleTurn, reply,
+    adapter, meta, errors, settleTurn, reply,
     // An abort can be acknowledged after the settled signal, before or after its stats reply.
     ackAbort: () => { if (!active) reply('abort'); },
     async close() {
@@ -74,20 +76,34 @@ const command = fc.constantFrom('queue', 'steer', 'ack prompt', 'settle turn', '
 
 describe('Pi input ordering', () => {
   // Check each facet separately so a bad count cannot hide a delivery-order counterexample.
-  it.each(['FIFO exactly once', 'queued count'] as const)('L3: %s', async (facet) => {
+  it.each(['exactly once, FIFO within each mode with steer priority', 'queued count'] as const)('L3: %s', async (facet) => {
     await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 24 }), async (steps) => {
-      // Model: a single acceptance log, independent of the adapter's queue and dispatch chain.
-      const accepted: string[] = [];
+      // Not global FIFO: urgent steers take priority, and a prompt only leaves the count when Pi acknowledges it.
+      const accepted: { mode: 'queue' | 'steer'; text: string }[] = [];
+      const prompted = new Set<string>();
+      const acknowledged = new Set<string>();
+      const prompts: { actual: string; expected: string | undefined }[] = [];
       const reports: { actual: number; expected: number }[] = [];
-      const undelivered = (): number => accepted.filter((text) => !f.received.includes(text)).length;
-      const f = fixture((actual) => reports.push({ actual, expected: undelivered() }));
+      const undelivered = () => accepted.filter(({ text }) => !acknowledged.has(text));
+      const f = fixture({
+        prompt(actual) {
+          const steerPending = undelivered().some(({ mode }) => mode === 'steer');
+          const next = accepted.find(({ mode, text }) => mode === (steerPending ? 'steer' : 'queue') && !prompted.has(text));
+          prompts.push({ actual, expected: next?.text });
+          prompted.add(actual);
+        },
+        acknowledge: (text) => { acknowledged.add(text); },
+        queued: (actual) => reports.push({ actual, expected: undelivered().length }),
+      });
       const check = (step: string) => {
         expect(f.errors, step).toEqual([]);
-        if (facet === 'FIFO exactly once') {
-          expect(f.received, step).toEqual(accepted.slice(0, f.received.length));
+        const stepPrompts = prompts.splice(0);
+        const stepReports = reports.splice(0);
+        if (facet === 'queued count') {
+          for (const { actual, expected } of stepReports) expect(actual, `${step}: queued report`).toBe(expected);
+          expect(f.meta.queued, `${step}: queued after checkpoint`).toBe(undelivered().length);
         } else {
-          for (const { actual, expected } of reports.splice(0)) expect(actual, `${step}: queued report`).toBe(expected);
-          expect(f.meta.queued, `${step}: queued after checkpoint`).toBe(undelivered());
+          for (const { actual, expected } of stepPrompts) expect(actual, `${step}: prompt RPC`).toBe(expected);
         }
       };
       try {
@@ -96,7 +112,7 @@ describe('Pi input ordering', () => {
             case 'queue':
             case 'steer': {
               const text = `${action} ${index}`;
-              accepted.push(text);
+              accepted.push({ mode: action, text });
               void f.adapter.send({ text, mode: action }).catch((error) => f.errors.push(error));
               break;
             }
@@ -117,7 +133,7 @@ describe('Pi input ordering', () => {
           await tick();
           check(`drain ${i}`);
         }
-        expect(f.received).toHaveLength(accepted.length);
+        expect(undelivered(), 'all accepted inputs must be acknowledged after drain').toEqual([]);
       } finally {
         await f.close();
       }
