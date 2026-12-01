@@ -173,6 +173,13 @@
       ]
     },
     {
+      "id": "relay-device-auth",
+      "paths": ["relay/src/devices.ts", "tests/formal-relay-device-auth.test.ts"],
+      "checks": [
+        { "id": "formal.relay-device-auth", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-device-auth.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [

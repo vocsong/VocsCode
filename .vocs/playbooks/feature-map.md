@@ -43,6 +43,8 @@ use the linked commands and coverage rules instead of copying them here.
 | Session store persistence (`src/main/store.ts`, `tests/formal-session-store-persistence.test.ts`) | + L3 | Run the [session store persistence check](formal/session-store-persistence.md). |
 
 | Relay pairing (`relay/src/pairing.ts`, `relay/src/devices.ts`, `tests/formal-relay-pairing.test.ts`) | + L3 | Run the [relay-pairing check](formal/relay-pairing.md). |
+
+| Relay device auth (`relay/src/devices.ts`, `tests/formal-relay-device-auth.test.ts`) | + L3 | Run the [relay-device-auth check](formal/relay-device-auth.md). |
 | Builder lifecycle paths | L0 L1 | The develop PR job **Windows Builder lifecycle (offline)** runs the suites selected by [`builder-lifecycle-scope.mjs`](../../scripts/builder-lifecycle-scope.mjs); use `--files` for the local list. |
 | Playbook or Builder lifecycle changes | L1 integrated acceptance | `npx vitest run tests/playbook-acceptance.test.ts`; record the result separately from Slice merges. |
 | Performance claims | Measurement | `../../resources/skills/vverify/benchmark.md`; opt-in benchmarks in TESTING.md (e.g. knowledge benchmark). |
