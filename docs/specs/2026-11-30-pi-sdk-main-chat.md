@@ -38,8 +38,8 @@ Use the existing Pi harness adapter and startup readiness, approval and resume t
 | S1 | SDK process and shared Pi profile | — | New child entry under `resources/pi/`, SDK runtime resolution, new SDK process tests | The actual child discovers and streams from the CLI-format fixture profile; runtime and project trust tests pass. L0–L1. |
 | S2 | Per-chat SDK opt-in beside the default Pi CLI | S1 | `src/main/harness/`, New Session Harness cards, optional SDK path, acceptance tests and user docs | Authenticated model picker, approvals, new/resumed chat, stop and CLI compatibility pass. L0–L3, plus packaged smoke. |
 
-- [ ] S1 — SDK process and shared Pi profile
-- [ ] S2 — Per-chat SDK opt-in beside the default Pi CLI
+- [x] S1 — SDK process and shared Pi profile
+- [x] S2 — Per-chat SDK opt-in beside the default Pi CLI
 
 ## Out of scope
 

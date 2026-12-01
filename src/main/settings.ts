@@ -502,7 +502,8 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
     codex: { ...d.codex, ...(stored.codex ?? {}) },
     pi: {
       extraArgs: stored.pi?.extraArgs ?? d.pi.extraArgs,
-      ...(typeof stored.pi?.sdkPath === 'string' && stored.pi.sdkPath.trim() ? { sdkPath: stored.pi.sdkPath.trim() } : {})
+      // Keep raw input while typing (e.g. paths with spaces); sdk-runtime trims at read time.
+      ...(typeof stored.pi?.sdkPath === 'string' && stored.pi.sdkPath ? { sdkPath: stored.pi.sdkPath } : {})
     },
     goalDefaults: { ...d.goalDefaults, ...(stored.goalDefaults ?? {}) },
     terminal: { ...d.terminal, ...(stored.terminal ?? {}), customShellArgs: Array.isArray(stored.terminal?.customShellArgs) ? stored.terminal.customShellArgs.filter((a) => typeof a === 'string') : [] },

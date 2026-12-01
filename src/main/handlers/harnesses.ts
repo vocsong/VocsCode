@@ -211,8 +211,8 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   handle('instructions:write', ({ scope, content }) => appInstructions().write(scope, content));
   handle('pi:setup', () => piConfig.read());
   handle('pi:firstPromptCommands', (input) => {
-    z.undefined().parse(input);
-    return piConfig.firstPromptCommands(settings.get().pi.extraArgs ?? []);
+    const parsed = z.union([z.undefined(), z.strictObject({ piRuntime: z.enum(['cli', 'sdk']).optional() })]).parse(input);
+    return piConfig.firstPromptCommands(parsed?.piRuntime === 'sdk' ? [] : (settings.get().pi.extraArgs ?? []));
   });
   handle('pi:preferences', (patch) => piConfig.updatePreferences(patch));
   handle('pi:resource', ({ type, path: p, enabled }) => piConfig.setResourceEnabled(type, p, enabled));

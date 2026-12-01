@@ -163,7 +163,7 @@ export function exportSessionMarkdown(meta: SessionMeta | undefined, items: read
   const lines: string[] = [
     `# ${meta?.title ?? 'Session'}`,
     '',
-    `- Harness: ${meta?.config.harness}`,
+    `- Harness: ${meta?.config.harness === 'pi' && meta.config.piRuntime === 'sdk' ? 'pi (sdk)' : meta?.config.harness}`,
     `- Model: ${describeModel(meta?.activeModel)}`,
     `- Directory: ${meta?.cwd}`,
     `- Cost: $${(meta?.usage.costUsd ?? 0).toFixed(4)}`,

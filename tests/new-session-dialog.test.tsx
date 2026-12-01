@@ -147,6 +147,42 @@ describe('NewSessionDialog', () => {
     })));
   });
 
+  it('resets Pi SDK back to CLI when switching folders and requests SDK-scoped first-prompt commands', async () => {
+    const defaults = invoke.getMockImplementation();
+    invoke.mockImplementation(async (channel: string, arg?: unknown) => channel === 'pi:firstPromptCommands'
+      ? (arg && (arg as { piRuntime?: string }).piRuntime === 'sdk'
+        ? [{ name: 'sdk-only-template', kind: 'prompt' }]
+        : [])
+      : defaults?.(channel, arg));
+    useStore.setState({
+      settings: {
+        ...settings,
+        defaultHarness: 'pi',
+        folders: ['G:/project', 'G:/other-claude', 'G:/other-pi'],
+        folderSessionDefaults: {
+          'G:/other-claude': { harness: 'claude' },
+          'G:/other-pi': { harness: 'pi' },
+        },
+      },
+      newSessionRoot: 'G:/project',
+    });
+    render(<NewSessionDialog />);
+    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)' });
+    const sdk = () => screen.getByRole('button', { name: 'Pi SDK' });
+    const prompt = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'First prompt (optional)' });
+
+    fireEvent.click(sdk());
+    expect(sdk().getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(prompt, { target: { value: '/sdk' } });
+    await screen.findByRole('option', { name: /sdk-only-template/ });
+    expect(invoke).toHaveBeenCalledWith('pi:firstPromptCommands', { piRuntime: 'sdk' });
+
+    act(() => { useStore.setState({ newSessionRoot: 'G:/other-claude' }); });
+    act(() => { useStore.setState({ newSessionRoot: 'G:/other-pi' }); });
+    await waitFor(() => expect(cli().getAttribute('aria-pressed')).toBe('true'));
+    expect(sdk().getAttribute('aria-pressed')).toBe('false');
+  });
+
   it.each(['codex', 'codex-exec', 'cursor', 'acp'] as const)('labels %s additions as first-message session instructions and submits them', async (harness) => {
     useStore.setState({ settings: { ...settings, defaultHarness: harness } });
     render(<NewSessionDialog />);

@@ -1,6 +1,6 @@
 /** New session dialog: project directory, harness, model, permission mode and worktree isolation (with its branch prefix). */
 import React, { useEffect, useId, useRef, useState } from 'react';
-import type { AppSettings, EffortLevel, FileAttachment, HarnessDescriptor, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, PiRuntime, SessionConfig } from '@shared/types';
+import type { AppSettings, EffortLevel, FileAttachment, HarnessDescriptor, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, PiRuntime, SessionConfig } from '../../../shared/types';
 import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../shared/branch-prefix';
 import { HARNESSES, PERMISSION_MODE_LABELS, SLASH_COMMANDS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
 import { harnessNeedsSetup, harnessStatus } from '../../../shared/harness-setup';
@@ -54,7 +54,7 @@ export function NewSessionDialog() {
   const [harness, setHarness] = useState<HarnessId>(initial.harness);
   const [piRuntime, setPiRuntime] = useState<PiRuntime>('cli');
   const sdk = harness === 'pi' && piRuntime === 'sdk';
-  const sdkPath = sdk ? settings.pi?.sdkPath : undefined;
+  const sdkPath = sdk ? settings.pi?.sdkPath?.trim() || undefined : undefined;
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelsLoading, setModelsLoading] = useState(!!projectRoot);
   const [modelsError, setModelsError] = useState<string | undefined>();
@@ -118,6 +118,7 @@ export function NewSessionDialog() {
     appliedRoot.current = projectRoot;
     const next = resolveNewSessionDefaults(useStore.getState().settings ?? settings, projectRoot);
     setHarness(next.harness);
+    setPiRuntime('cli');
     setEffort(next.effort);
     setMode(next.permissionMode);
     setUseWorktree(next.useWorktree);
@@ -280,13 +281,14 @@ export function NewSessionDialog() {
     setPrompt(next);
   };
   const canListPi = harness === 'pi' && !!projectRoot && !isWeb && canInvoke('pi:firstPromptCommands');
-  const [piCommands, setPiCommands] = useState<{ projectRoot: string; entries: HarnessCommand[]; failed?: boolean }>();
-  const localCommands = canListPi && piCommands?.projectRoot === projectRoot ? piCommands.entries : [];
+  const [piCommands, setPiCommands] = useState<{ projectRoot: string; piRuntime: PiRuntime; entries: HarnessCommand[]; failed?: boolean }>();
+  const piCommandsMatch = canListPi && piCommands?.projectRoot === projectRoot && piCommands.piRuntime === piRuntime;
+  const localCommands = piCommandsMatch ? piCommands.entries : [];
   const completion = usePromptCompletion(promptRef, {
     text: prompt, setText: updatePrompt, app: FIRST_PROMPT_COMMANDS, harness: localCommands, harnessName: descriptor.name,
     harnessNote: localCommands.length
       ? 'User-installed Pi skills and templates. Project or extension commands may differ; you can still type them.'
-      : canListPi && piCommands?.projectRoot === projectRoot && piCommands.failed
+      : piCommandsMatch && piCommands.failed
         ? 'Could not read local Pi commands. You can still type a native invocation.'
         : `No ${descriptor.name} commands to suggest before Start. You can still type a native invocation.`,
     showEmptySlashNote: true, listShared, offerShared: listShared,
@@ -302,13 +304,13 @@ export function NewSessionDialog() {
     setPiCommands(undefined);
     if (!slashOpen || !canListPi) return;
     let alive = true;
-    void invoke('pi:firstPromptCommands', undefined).then((entries) => {
-      if (alive) setPiCommands({ projectRoot, entries: entries.filter(({ name }) => !APP_COMMAND_NAMES.includes(name.toLowerCase())) });
+    void invoke('pi:firstPromptCommands', sdk ? { piRuntime: 'sdk' } : undefined).then((entries) => {
+      if (alive) setPiCommands({ projectRoot, piRuntime, entries: entries.filter(({ name }) => !APP_COMMAND_NAMES.includes(name.toLowerCase())) });
     }).catch(() => {
-      if (alive) setPiCommands({ projectRoot, entries: [], failed: true });
+      if (alive) setPiCommands({ projectRoot, piRuntime, entries: [], failed: true });
     });
     return () => { alive = false; };
-  }, [slashOpen, canListPi, projectRoot]);
+  }, [slashOpen, canListPi, projectRoot, piRuntime, sdk]);
 
   const create = async () => {
     if (creating || modelsLoading) return;

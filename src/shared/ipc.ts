@@ -252,7 +252,7 @@ export interface IpcContract {
 
   /** Base-pi global config for Settings → Pi: agent dir resources, prompt files, curated settings.json keys. */
   'pi:setup': [void, PiSetup];
-  'pi:firstPromptCommands': [void, import('./harness-commands').HarnessCommand[]];
+  'pi:firstPromptCommands': [{ piRuntime?: PiRuntime } | void, import('./harness-commands').HarnessCommand[]];
   'pi:preferences': [PiPreferencesPatch, PiSetup];
   'pi:resource': [{ type: PiResourceType; path: string; enabled: boolean }, PiSetup];
   'pi:prompt:write': [{ name: PiPromptName; content: string }, PiSetup];

@@ -47,7 +47,9 @@ async function launchDesktop(userData: string, home: string) {
     ...(packaged ? [] : [path.join(root, 'out', 'main', 'index.js')]), `--user-data-dir=${userData}`,
     ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
   ], env: {
-    PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', HOME: home, USERPROFILE: home,
+    PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '',
+    ProgramFiles: process.env.ProgramFiles ?? '', 'ProgramFiles(x86)': process.env['ProgramFiles(x86)'] ?? '',
+    ComSpec: process.env.ComSpec ?? '', HOME: home, USERPROFILE: home,
     TMPDIR: path.dirname(home), TMP: path.dirname(home), TEMP: path.dirname(home),
     APPDATA: appData, LOCALAPPDATA: localAppData, PI_CODING_AGENT_DIR: '~/fixture-pi', PI_OFFLINE: '1', PI_TELEMETRY: '0',
     VOCS_CODE_E2E_UI: '1', VOCS_CODE_E2E_VISIBLE: process.env.VOCS_CODE_E2E_VISIBLE ?? '',

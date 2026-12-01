@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { selectPiRuntime } from '../src/main/harness/pi-runtime';
 import { normalizeSettings } from '../src/main/settings';
+import { sessionHarnessShort, sessionTitleText } from '../src/shared/session-title';
 import type { PiRuntime } from '../src/shared/types';
 
 const cli = { path: '/selected/pi-wrapper', source: 'settings' as const };
@@ -18,4 +19,19 @@ test('old global settings and unknown session choices do not opt into the SDK', 
     expect(selectPiRuntime(pi, runtime, choice)).toEqual({ mode: 'cli', bin: cli });
   }
   expect(selectPiRuntime(pi, runtime, 'sdk').mode).toBe('sdk');
+});
+
+test('sdkPath preserves in-progress spaces while typing and drops empty strings', () => {
+  expect(normalizeSettings({ pi: { extraArgs: [], sdkPath: 'C:\\Program ' } }).pi.sdkPath).toBe('C:\\Program ');
+  expect(normalizeSettings({ pi: { extraArgs: [], sdkPath: '' } }).pi).toEqual({ extraArgs: [] });
+});
+
+test('session titles and short labels distinguish Pi SDK chats from Pi CLI', () => {
+  expect(sessionHarnessShort('pi')).toBe('Pi');
+  expect(sessionHarnessShort('pi', 'cli')).toBe('Pi');
+  expect(sessionHarnessShort('pi', 'sdk')).toBe('Pi SDK');
+  expect(sessionTitleText({ title: 'Fix bug', config: { harness: 'pi', piRuntime: 'sdk', projectRoot: '/repo/app' } }))
+    .toBe('Pi SDK app | Fix bug');
+  expect(sessionTitleText({ title: 'Fix bug', config: { harness: 'pi', piRuntime: 'cli', projectRoot: '/repo/app' } }))
+    .toBe('Pi app | Fix bug');
 });

@@ -98,3 +98,34 @@ test('does not use the Electron executable or a relative project PATH entry as N
   vi.stubEnv('PATH', '.');
   expect(() => resolvePiSdkLaunch(runtime(path.join(pi, 'dist', 'bundle', 'cli.js')), { mode: 'catalog' })).toThrow(/Node.js is unavailable/);
 });
+
+test('trims sdkPath at launch and treats whitespace-only overrides as unset', () => {
+  const { dir, pi, worker, runtime } = fixture();
+  const cli = path.join(pi, 'dist', 'bundle', 'cli.js');
+  const wrapper = path.join(dir, 'pi-wrapper');
+  writeFileSync(wrapper, '#!/bin/sh\nexec pi "$@"\n');
+  expect(resolvePiSdkLaunch(runtime(wrapper), { mode: 'catalog' }, `  ${pi}  `).args).toEqual([worker, pi, '{"mode":"catalog"}']);
+  expect(resolvePiSdkLaunch(runtime(cli), { mode: 'catalog' }, '   ').args).toEqual([worker, pi, '{"mode":"catalog"}']);
+});
+
+test('finds Node inside quoted Windows PATH entries and beside a POSIX pi entry', () => {
+  const { dir, pi, runtime } = fixture();
+  const cli = path.join(pi, 'dist', 'bundle', 'cli.js');
+  if (process.platform === 'win32') {
+    const binDir = path.join(dir, 'Program Files', 'nodejs');
+    mkdirSync(binDir, { recursive: true });
+    const fakeNode = path.join(binDir, 'node.exe');
+    writeFileSync(fakeNode, '');
+    vi.stubEnv('PATH', `"${binDir}"`);
+    expect(resolvePiSdkLaunch(runtime(cli), { mode: 'catalog' }).command).toBe(fakeNode);
+  } else {
+    const binDir = path.join(dir, 'nvm-bin');
+    mkdirSync(binDir, { recursive: true });
+    const piLink = path.join(binDir, 'pi');
+    symlinkSync(cli, piLink);
+    const siblingNode = path.join(binDir, 'node');
+    writeFileSync(siblingNode, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('PATH', '');
+    expect(resolvePiSdkLaunch(runtime(piLink), { mode: 'catalog' }).command).toBe(siblingNode);
+  }
+});

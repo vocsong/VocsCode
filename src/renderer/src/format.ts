@@ -77,7 +77,7 @@ export function speedOfTurns(turns: { status: string; durationMs?: number; usage
   return acc;
 }
 
-export { basename, harnessShort } from '../../shared/session-title';
+export { basename, harnessShort, sessionHarnessShort } from '../../shared/session-title';
 
 export function clamp(s: string, n: number): string {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;

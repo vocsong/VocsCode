@@ -90,9 +90,15 @@ function nodeForPi(binary: string, cli: string): string | undefined {
     } finally {
       closeSync(fd);
     }
+    // Version-manager installs (nvm/fnm/asdf/mise) place node alongside the pi bin entry.
+    if (file(binary)) {
+      const sibling = path.join(path.dirname(binary), name);
+      if (file(sibling, true)) return sibling;
+    }
   }
   // An external Node also works in packaged Electron: process.execPath points at the app there.
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+  for (const rawDir of (process.env.PATH ?? '').split(path.delimiter)) {
+    const dir = windows ? rawDir.trim().replace(/^"|"$/g, '') : rawDir;
     if (!path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, name);
     if (file(candidate, true)) return candidate;
@@ -111,14 +117,15 @@ export function resolvePiSdkLaunch(
         !promptFiles.every((file) => typeof file === 'string' && path.isAbsolute(file))))) {
     throw new Error('Pi SDK system prompt files must be passed as absolute paths, not inline instructions.');
   }
-  const binary = sdkPath || runtime.resolve('pi')?.path;
+  const explicitSdkPath = sdkPath?.trim() || undefined;
+  const binary = explicitSdkPath || runtime.resolve('pi')?.path;
   if (!binary) throw new Error(`No Pi SDK installation was found. ${SDK_HINT}`);
   const invalid = `Cannot locate the SDK behind the selected Pi executable or package. ${SDK_HINT}`;
   let cli: string;
   let root: string | undefined;
   try {
     if (!path.isAbsolute(binary)) throw new Error('Pi path must be absolute');
-    if (sdkPath && statSync(binary).isDirectory()) {
+    if (explicitSdkPath && statSync(binary).isDirectory()) {
       const directory = realpathSync(binary);
       const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
       if (manifest.name !== PACKAGE || typeof manifest.bin?.pi !== 'string') throw new Error(invalid);

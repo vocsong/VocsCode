@@ -227,8 +227,13 @@ describe('handler registry', () => {
       { name: 'skill:museum-tile', kind: 'skill', description: 'Inspect a tile' }
     ]);
     await deps.settings.update({ pi: { ...deps.settings.get().pi, extraArgs: ['--no-prompt-templates'] } });
-    await file('settings.json', JSON.stringify({ enableSkillCommands: false }));
+    await file('settings.json', JSON.stringify({ prompts: ['-prompts/disabled.md'], enableSkillCommands: false }));
     await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([]);
+    await expect(registry.invoke(command, { piRuntime: 'cli' }, 'desktop')).resolves.toEqual([]);
+    // SDK sessions ignore CLI extraArgs, so --no-prompt-templates only suppresses the CLI lane.
+    await expect(registry.invoke(command, { piRuntime: 'sdk' }, 'desktop')).resolves.toEqual([
+      { name: 'review-fixture', kind: 'prompt' }
+    ]);
     expect(resolve).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });

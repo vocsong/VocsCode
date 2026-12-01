@@ -204,7 +204,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude];
         const stale = !!s.settings && JSON.stringify(catalogInputs(s.settings)) !== JSON.stringify(catalogInputs(settings));
         if (stale) return { settings, modelCatalog: {} };
-        if (s.settings?.pi?.sdkPath !== settings.pi?.sdkPath) return { settings, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
+        if ((s.settings?.pi?.sdkPath?.trim() || undefined) !== (settings.pi?.sdkPath?.trim() || undefined)) return { settings, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
         return { settings };
       });
     },
