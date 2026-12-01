@@ -414,6 +414,25 @@ describe('SessionManager ongoing lifecycle integration', () => {
     await f.manager.stopAll();
   });
 
+  it.each(['pr', 'merged'] as const)('delivers the deferred completion when a builder watch settles after the branch becomes %s', async (status) => {
+    vi.useFakeTimers();
+    const f = await managerFixture({ viewing: false, notifications: true });
+    try {
+      f.ctx.emit({ type: 'ongoing', source: 'builder-watch', items: [{ id: 'vocs-builder-watch:1', kind: 'task', label: 'Watching builder run baseline', startedAt: 1000 }] });
+      f.ctx.emit({ type: 'item.upsert', item: { id: 't1', kind: 'turn', ts: 2000, status: 'completed' } as TranscriptItem });
+      f.ctx.emit({ type: 'status', status: 'idle' });
+      expect(f.notify).not.toHaveBeenCalled();
+      // Git status describes the branch, not whether the parent harness is busy.
+      f.get().status = status;
+      f.ctx.emit({ type: 'ongoing', source: 'builder-watch', items: [] });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(f.notify).toHaveBeenCalledExactlyOnceWith('s1', 'PR 636', 'Background work finished', 'turnCompleted');
+    } finally {
+      await f.manager.stopAll();
+      f.awake.quit();
+    }
+  });
+
   it('clears ongoing state immediately when the session is stopped', async () => {
     const f = await managerFixture({ viewing: true, notifications: false });
     f.ctx.emit({ type: 'ongoing', source: 'tasks', items: [{ id: 'task:b1', kind: 'task', label: 'gh run watch', detail: 'local_bash', startedAt: 1000 }] });

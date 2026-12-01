@@ -73,6 +73,18 @@ describe('OngoingActivityStrip', () => {
     expect(invokeMock).toHaveBeenCalledWith('subagents:stop', { id: 's1', runId: 'r1' });
   });
 
+  it('shows the live Pi builder watch when there is no OS process summary', () => {
+    const session = makeSession({
+      ongoing: [{ id: 'vocs-builder-watch:1', kind: 'task', label: 'Watching builder run baseline', startedAt: NOW }]
+    });
+    const { rerender } = render(<OngoingActivityStrip session={session} />);
+    expect(screen.getByTestId('ongoing-autonomous').textContent).toContain('Watching builder run baseline');
+    expect(screen.queryByTestId('ongoing-processes')).toBeNull();
+    expect(screen.queryByTestId('ongoing-stop')).toBeNull();
+    rerender(<OngoingActivityStrip session={makeSession()} />);
+    expect(screen.queryByTestId('ongoing-autonomous')).toBeNull();
+  });
+
   it('renders multiple ongoing items in a collapsible list (subagent + hook + command)', () => {
     const session = makeSession({
       status: 'idle',

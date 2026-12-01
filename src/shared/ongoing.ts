@@ -10,7 +10,7 @@
 export type OngoingKind = 'subagent' | 'task' | 'hook';
 
 /** Independent producer channel for `SessionEvent { type: 'ongoing' }` (replace semantics per source). */
-export type OngoingSource = 'tasks' | 'hooks' | 'wakeup' | 'threads';
+export type OngoingSource = 'tasks' | 'hooks' | 'wakeup' | 'threads' | 'builder-watch';
 
 export interface OngoingItem {
   /** Stable per-session key, e.g. `subagent:<runId>`, `task:<taskId>`, `hook:<hookId>`, `thread:<threadId>`. */
