@@ -465,7 +465,7 @@ rates or provider-token mix charts.
 - Computer use ships as a built-in MCP server (Cua Driver), on by default once the driver binary is found. Phase 1 core plus a read-only Desktop preview tab are live (`src/main/mcp/cua.ts`, `cua-preview.ts`, `renderer/.../CuaCard.tsx`, `DesktopTab.tsx`); in-transcript screenshots of driver actions, a guidance skill, a preview window picker, and one shared app-owned runtime are not yet shipped (docs/CUA-COMPUTER-USE.md).
 - Codex exec (SDK) cannot ask for approval; prefer the app-server harness for interactive work.
 - The Cursor harness cannot ask for approval either; safety comes from Cursor's sandbox (Auto) and Plan mode. A `.cursor/hooks.json` approval bridge is a possible follow-up.
-- Cursor usage is billed to the user's Cursor plan, so the analytics show tokens but no dollar cost for that harness.
+- The Cursor harness records tokens, not dollar cost. The SDK’s separate billing lookup for local agents uses billing UUIDs not exposed by the turn stream, and its agent total is not a session total. Session-level displays show spend as unavailable. On desktop the Usage panel links to Cursor’s account usage page. Aggregate spend includes only recorded costs.
 - Custom Codex model providers are passed as thread config overrides and were not verified against a live OpenAI-compatible endpoint.
 - ACP agents expose models only after the session starts; pick the model from the header once the agent is up.
 - The terminal tab's directory tracking relies on the shell announcing its cwd (OSC 7, or OSC 9;9 as Windows Terminal profiles do); shells without such a prompt hook show the directory they started in.
