@@ -81,7 +81,10 @@ function amend(id: string, fields: object) {
 it.each([
   { label: 'valid', env: 's_control_Lead-42', session: 's_control_Lead-42' },
   { label: 'unset', env: undefined, session: undefined },
-  { label: 'invalid', env: 'bad/session', session: undefined }
+  { label: 'invalid', env: 'bad/session', session: undefined },
+  { label: '200-character', env: 'a' + '_'.repeat(199), session: 'a' + '_'.repeat(199) },
+  { label: '201-character', env: 'a' + '_'.repeat(200), session: undefined },
+  { label: 'leading underscore', env: '_lead', session: undefined }
 ])('records Lead attribution with a $label session id and preserves it on settle', async ({ env, session }) => {
   vi.stubEnv('VOCS_CODE_SESSION_ID', env);
   const log = start('dead', `console.log(process.env.VOCS_CODE_SESSION_ID ?? 'no Lead session')`);
@@ -98,7 +101,7 @@ it.each([
   expect(cli('watch')).toBe('all settled');
   expect(read('dead')).toHaveProperty('watchReportedStatus', 'failed');
   expectAttribution();
-}, 12_000);
+}, 10_000);
 
 it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (reason) => {
   const log = start('hang', 'setInterval(() => {}, 1000)');

@@ -32,7 +32,7 @@ const statuses = new Set(['running', 'done', 'failed', 'stalled', 'stopped']);
 const iso = (time = Date.now()) => new Date(time).toISOString();
 const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
 const sessionIdEnv = 'VOCS_CODE_SESSION_ID';
-const validLeadSession = (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id);
+const validLeadSession = (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id);
 const validId = (id) => typeof id === 'string' && idPattern.test(id) && !id.endsWith('.') &&
   !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(id);
 
