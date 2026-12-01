@@ -10,7 +10,7 @@ import type { ModelInfo, SessionMeta } from '../../../shared/types';
 import { HARNESS_BY_ID, PERMISSION_MODE_LABELS } from '../../../shared/harness-meta';
 import { modelName, modelRefName, parseTypedModel } from '../../../shared/model-names';
 import { invoke, invokeErrorMessage } from '../api';
-import { fmtCost, fmtTokens } from '../format';
+import { fmtSessionSpend, fmtTokens } from '../format';
 import { setSessionEffort } from '../sessionActions';
 import { effortOptions, permissionOptions } from '../session-controls';
 import { useSessionModels } from '../models';
@@ -161,7 +161,7 @@ export function SessionMeter({ session }: { session: SessionMeta }) {
     <button
       type="button"
       className={`session-meter ${ctxPct !== null && ctxPct >= 80 ? 'session-meter-high' : ''}`}
-      title={`${fmtCost(session.usage.costUsd)} · Input ${fmtTokens(session.usage.inputTokens)} · Output ${fmtTokens(session.usage.outputTokens)} · Cache read ${fmtTokens(session.usage.cacheReadTokens)}${ctx ? ` · Context ${ctx.percent}% (${fmtTokens(ctx.used)} of ${fmtTokens(ctx.limit)})` : ''} — ${usageOpen ? 'close' : 'open'} Usage`}
+      title={`${fmtSessionSpend(session.config.harness, session.usage.costUsd)} · Input ${fmtTokens(session.usage.inputTokens)} · Output ${fmtTokens(session.usage.outputTokens)} · Cache read ${fmtTokens(session.usage.cacheReadTokens)}${ctx ? ` · Context ${ctx.percent}% (${fmtTokens(ctx.used)} of ${fmtTokens(ctx.limit)})` : ''} — ${usageOpen ? 'close' : 'open'} Usage`}
       aria-label="Session usage"
       aria-expanded={usageOpen}
       // A press here does not count as one outside the panel's peek: this button opens and closes it.

@@ -53,6 +53,23 @@ const quotaReply: SubscriptionLimits = { groups: [{ name: 'Codex', buckets: [
 const connected = { available: true, authenticated: true, authMethod: 'subscription' } as const;
 
 describe('Usage panel', () => {
+  it('does not display missing Cursor spend as a zero charge', () => {
+    vi.stubGlobal('harness', { invoke: vi.fn() });
+    const base = session();
+    const cursor = session({ config: { ...base.config, harness: 'cursor', maxBudgetUsd: 5 }, usage: { ...base.usage, costUsd: 0, turns: 1 } });
+    const turns: TranscriptItem[] = [
+      { id: 'cursor-turn', kind: 'turn', ts: T, status: 'completed', durationMs: 4000, usage: { inputTokens: 1000, outputTokens: 400 } }
+    ];
+    render(<SessionUsage session={cursor} items={turns} />);
+    expect(screen.getByText('Unavailable', { exact: true })).toBeTruthy();
+    expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Cost' })).toBeNull();
+    expect(screen.queryByText(/\$0\.00/)).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Tokens' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Token mix')).toBeTruthy();
+    expect(account('Cursor').getByRole('button', { name: 'Open usage page' })).toBeTruthy();
+  });
+
   it('shows Codex limits on open without hiding the session metrics', async () => {
     let finish!: (value: SubscriptionLimits) => void;
     const invoke = vi.fn(() => new Promise<SubscriptionLimits>((resolve) => { finish = resolve; }));

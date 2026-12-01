@@ -4,7 +4,7 @@ import type { AnalyticsSummary, UsageSessionRecord } from '../../../../shared/ty
 import { contextWindowUsage } from '../../../../shared/compaction';
 import { modelName } from '../../../../shared/model-names';
 import { speedTps } from '../../../../shared/usage-rollup';
-import { fmtCost, fmtTokens, harnessShort, relTime } from '../../format';
+import { fmtSessionSpend, fmtTokens, harnessShort, relTime } from '../../format';
 import { useStore } from '../../store';
 import { useAnalyticsEnv } from './env';
 import { SessionTitle } from '../SessionTitle';
@@ -94,7 +94,7 @@ export function SessionList({ sessions, compact }: { sessions: UsageSessionRecor
                 {!isLive && env.liveSessions && <span className="slist-gone">deleted</span>}
               </span>
             </span>
-            <span className="num slist-cost">{fmtCost(s.usage.costUsd)}</span>
+            <span className="num slist-cost">{fmtSessionSpend(s.harness, s.usage.costUsd)}</span>
             {!compact && (
               <>
                 <span className="num" title={`${fmtTokens(s.usage.inputTokens)} in · ${fmtTokens(s.usage.outputTokens)} out · ${fmtTokens(s.usage.cacheReadTokens + s.usage.cacheWriteTokens)} cache`}>

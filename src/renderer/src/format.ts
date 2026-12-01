@@ -38,6 +38,15 @@ export function fmtCost(usd: number | undefined): string {
   return `$${usd.toFixed(2)}`;
 }
 
+export function hasSessionSpend(harness: string): boolean {
+  // The Cursor adapter receives token counts, not attributable billing data.
+  return harness !== 'cursor';
+}
+
+export function fmtSessionSpend(harness: string, usd: number): string {
+  return hasSessionSpend(harness) ? fmtCost(usd) : 'Unavailable';
+}
+
 export function fmtTokens(n: number | undefined): string {
   if (!n) return '0';
   if (n < 1000) return String(n);
