@@ -1,0 +1,259 @@
+// Standalone Node child. Do not import Pi into Electron or dispatch the CLI entry point.
+import { readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { PI_SDK_COMPATIBLE_VERSION, SDK_HINT as MODE_HINT } from './sdk-version.mjs';
+
+const PACKAGE = '@earendil-works/pi-coding-agent';
+const approvalsPath = fileURLToPath(new URL('./vocs-code-approvals.ts', import.meta.url));
+const deadline = () => AbortSignal.timeout(15_000);
+
+class StartupError extends Error {}
+
+async function loadPi(root) {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < 22 || (major === 22 && minor < 19)) {
+    throw new StartupError(`Pi SDK mode requires Node.js 22.19 or later. Update Node and restart Vocs Code. ${MODE_HINT}`);
+  }
+  try {
+    if (!path.isAbsolute(root)) throw new Error();
+    const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+    if (manifest.name !== PACKAGE || manifest.version !== PI_SDK_COMPATIBLE_VERSION ||
+        manifest.exports?.['.']?.import !== './dist/index.js') throw new Error();
+    const canonicalRoot = await realpath(root);
+    const load = async (entry) => {
+      const filename = path.join(canonicalRoot, entry);
+      if (await realpath(filename) !== filename) throw new Error();
+      return import(pathToFileURL(filename).href);
+    };
+    // Check Pi's private modules before discovering any resources. In particular, don't
+    // replace a missing trust resolver with SDK defaults: SettingsManager trusts the project.
+    const [sdk, trust, output, http, { builtInExtensions }] = await Promise.all([
+      load('dist/index.js'), load('dist/core/project-trust.js'),
+      load('dist/core/output-guard.js'), load('dist/core/http-dispatcher.js'), load('dist/extensions/index.js'),
+    ]);
+    if (sdk.VERSION !== PI_SDK_COMPATIBLE_VERSION || [sdk.getAgentDir, sdk.SettingsManager?.create,
+      sdk.SessionManager?.create, sdk.SessionManager?.open, sdk.createAgentSessionServices,
+      sdk.createAgentSessionFromServices, sdk.createAgentSessionRuntime, sdk.runRpcMode,
+      sdk.initTheme, sdk.ProjectTrustStore, sdk.resolveCliModel, sdk.resolveModelScopeWithDiagnostics,
+      trust.resolveProjectTrusted, output.takeOverStdout, output.writeRawStdout, output.flushRawStdout,
+      http.applyHttpProxySettings, http.configureHttpDispatcher].some((fn) => typeof fn !== 'function')) throw new Error();
+    // Pi 0.87.0 ships exactly one built-in. Reject a partial installation rather than
+    // silently losing its command and provider; review this contract with the version pin.
+    if (!Array.isArray(builtInExtensions) || builtInExtensions.length !== 1 ||
+        builtInExtensions[0]?.name !== 'llama.cpp' || builtInExtensions[0].hidden !== true ||
+        typeof builtInExtensions[0].factory !== 'function') throw new Error();
+    return { sdk, trust, output, http, builtInExtensions };
+  } catch {
+    throw new StartupError(`The selected installation does not provide the supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK. ${MODE_HINT}`);
+  }
+}
+
+function launchRequest(text) {
+  try {
+    const request = JSON.parse(text);
+    if ('appendSystemPrompt' in request) throw new Error();
+    if (request.mode === 'catalog' && request.appendSystemPromptFiles === undefined &&
+        (request.supplement === undefined || (Array.isArray(request.supplement) && request.supplement.every((ref) =>
+          typeof ref?.provider === 'string' && typeof ref.model === 'string')))) return request;
+    if (request.mode === 'check' && request.appendSystemPromptFiles === undefined) return request;
+    const absolute = (p) => typeof p === 'string' && path.isAbsolute(p);
+    const absolutePaths = (paths) => paths === undefined || (Array.isArray(paths) && paths.every(absolute));
+    if (request.mode === 'session' && absolute(request.sessionDir) &&
+        (request.sessionFile === undefined || absolute(request.sessionFile)) &&
+        absolutePaths(request.extensionPaths) && absolutePaths(request.appendSystemPromptFiles)) {
+      return request;
+    }
+  } catch { /* Invalid host request. */ }
+  throw new StartupError('Invalid Pi SDK launch request. Update Vocs Code.');
+}
+
+async function readAppendSystemPromptFiles(files) {
+  const texts = [];
+  for (const file of files) {
+    try {
+      if (!(await stat(file)).isFile()) throw new Error();
+      texts.push(await readFile(file, 'utf8'));
+    } catch {
+      // Don't echo file paths or contents in startup diagnostics.
+      throw new StartupError('A requested Pi system prompt file is missing, unreadable, or not a regular file. No prompt was accepted.');
+    }
+  }
+  return texts;
+}
+
+function modelSummary({ provider, id, name, reasoning, input, cost, contextWindow, maxTokens, thinkingLevelMap }) {
+  // Do not emit provider configuration, base URLs, auth, or request headers in the catalog.
+  const publicCost = cost && { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite };
+  return { provider, id, name, reasoning, input, cost: publicCost, contextWindow, maxTokens, thinkingLevelMap };
+}
+
+function resolveExactModel(sdk, modelRuntime, { provider, model: modelId }, thinkingLevel) {
+  // An unlisted custom ID can be valid at launch, but a fuzzy match or another provider can't.
+  const resolved = modelRuntime.getModel(provider, modelId) ?? sdk.resolveCliModel({
+    cliProvider: provider, cliModel: modelId, cliThinking: thinkingLevel, modelRuntime,
+  }).model;
+  return resolved?.provider === provider && resolved.id === modelId ? resolved : undefined;
+}
+
+async function start() {
+  const [, , root, text] = process.argv;
+  const request = launchRequest(text);
+  // Snapshot every requested file before loading any providers or accepting RPC input.
+  const appendedPrompts = await readAppendSystemPromptFiles(request.appendSystemPromptFiles ?? []);
+  // Match Pi's CLI/RPC process markers before loading Pi or any of its extensions.
+  process.env.AI_AGENT = 'pi';
+  process.env.PI_CODING_AGENT = 'true';
+  const { sdk, trust, output, http, builtInExtensions } = await loadPi(root);
+  // Install Pi's own guard *before* loading extensions. runRpcMode shares this guard and
+  // writes protocol frames to the original stdout while ordinary writes go to stderr.
+  process.stdout.write = originalStdout;
+  output.takeOverStdout();
+  if (request.mode === 'check') return; // Availability never loads profile or project code.
+
+  const agentDir = path.resolve(sdk.getAgentDir());
+  const startupCwd = process.cwd();
+  const catalog = request.mode === 'catalog';
+  const globalCwd = path.parse(agentDir).root;
+  if (catalog) process.chdir(globalCwd);
+  const globalSettings = sdk.SettingsManager.create(globalCwd, agentDir, { projectTrusted: false });
+  http.applyHttpProxySettings(globalSettings.getGlobalSettings().httpProxy);
+  http.configureHttpDispatcher(globalSettings.getHttpIdleTimeoutMs());
+
+  const extensionPaths = catalog ? [] : [...new Set([approvalsPath, ...(request.extensionPaths ?? [])])];
+  const requiredApprovals = catalog ? undefined : await realpath(approvalsPath).catch(() => {
+    throw new StartupError('Vocs Code’s required Pi approvals extension is missing. No prompt was accepted. Reinstall Vocs Code.');
+  });
+
+  const trustStore = new sdk.ProjectTrustStore(agentDir);
+  const createServices = async (cwd) => {
+    const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+    let trustResolved = false;
+    const reloadOptions = catalog ? undefined : {
+      resolveProjectTrust: async ({ extensionsResult }) => {
+        trustResolved = true;
+        // Pi owns headless precedence: unprotected cwd, then pre-trust global/explicit
+        // hooks (including remember), then the nearest saved decision, then global policy.
+        return trust.resolveProjectTrusted({
+          cwd, trustStore, extensionsResult,
+          defaultProjectTrust: settingsManager.getDefaultProjectTrust(),
+          projectTrustContext: {
+            cwd, mode: 'rpc', hasUI: false,
+            ui: { select: async () => undefined, confirm: async () => false, input: async () => undefined, notify: () => {} },
+          },
+        });
+      },
+    };
+    const services = await sdk.createAgentSessionServices({
+      cwd, agentDir, settingsManager, modelRuntimeSignal: deadline(), resourceLoaderReloadOptions: reloadOptions,
+      resourceLoaderOptions: {
+        // The CLI passes these to the loader; the SDK does not install them by default.
+        extensionFactories: [...builtInExtensions],
+        additionalExtensionPaths: extensionPaths,
+        ...(catalog ? { noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true } : {}),
+        ...(appendedPrompts.length ? {
+          // The override takes literal text; Pi's appendSystemPrompt input also interprets paths.
+          appendSystemPromptOverride: () => [...appendedPrompts],
+        } : {}),
+        extensionsOverride: (result) => {
+          if (requiredApprovals && !result.extensions.some(({ path: extensionPath, handlers }) =>
+            extensionPath === requiredApprovals && handlers.get('tool_call')?.length && handlers.get('session_start')?.length)) {
+            throw new StartupError('Vocs Code’s required Pi approvals extension did not load. No prompt was accepted. Reinstall Vocs Code.');
+          }
+          if (result.errors.length) {
+            throw new StartupError(`A Pi extension could not load. Check the Pi profile or required Vocs Code extensions. ${MODE_HINT}`);
+          }
+          return result;
+        },
+      },
+    });
+    if ((!catalog && !trustResolved) || services.diagnostics.some(({ type }) => type === 'error')) {
+      throw new StartupError(`Pi could not initialize its resources or providers. ${MODE_HINT}`);
+    }
+    if (reloadOptions) {
+      // Pi's RPC /reload otherwise reuses the previous trust bit. This also gates resources
+      // added to a formerly empty .pi folder and honors trust changed since startup.
+      const reload = services.resourceLoader.reload.bind(services.resourceLoader);
+      services.resourceLoader.reload = () => reload(reloadOptions);
+    }
+    return services;
+  };
+
+  if (catalog) {
+    const { modelRuntime } = await createServices(globalCwd);
+    const models = await modelRuntime.getAvailable(undefined, { signal: deadline() });
+    // The app may supplement an enabled provider only if Pi already lists it and startup can
+    // resolve the exact candidate. This checks local routing, not upstream model availability.
+    const providers = new Set(models.map(({ provider }) => provider));
+    const launchable = request.supplement?.filter((ref) => providers.has(ref.provider) &&
+      resolveExactModel(sdk, modelRuntime, ref)).map(({ provider, model }) => ({ provider, model }));
+    output.writeRawStdout(JSON.stringify({ models: models.map(modelSummary), launchable }) + '\n');
+    await output.flushRawStdout();
+    // This one-shot process is done even if a global extension left timers open.
+    process.exit(0);
+  }
+
+  if (request.sessionFile && !(await stat(request.sessionFile).catch(() => undefined))?.isFile()) {
+    throw new StartupError('The saved Pi session file is missing or not a file.');
+  }
+  const sessionManager = request.sessionFile
+    ? sdk.SessionManager.open(request.sessionFile, request.sessionDir)
+    : sdk.SessionManager.create(startupCwd, request.sessionDir);
+  const createRuntime = async ({ cwd, sessionManager: manager, sessionStartEvent }) => {
+    if (!(await stat(cwd).catch(() => undefined))?.isDirectory()) throw new StartupError('The saved Pi session working directory is missing.');
+    const services = await createServices(cwd);
+    const { settingsManager, modelRuntime } = services;
+    const patterns = settingsManager.getEnabledModels();
+    const scopedModels = patterns?.length
+      ? (await sdk.resolveModelScopeWithDiagnostics(patterns, modelRuntime, { signal: deadline() })).scopedModels
+      : undefined;
+    let model;
+    let thinkingLevel = request.thinkingLevel;
+    if (request.model) {
+      const { provider, model: modelId } = request.model;
+      // A picker selection is a concrete identity, not a CLI fuzzy pattern. Keep legacy bare
+      // model references usable through Pi's resolver, but never change an explicit provider.
+      if (provider) {
+        model = resolveExactModel(sdk, modelRuntime, { provider, model: modelId }, thinkingLevel);
+      } else {
+        const selected = sdk.resolveCliModel({ cliModel: modelId, modelRuntime });
+        model = selected.model;
+        thinkingLevel ??= selected.thinkingLevel;
+      }
+      // Pi's prompt preflight also checks the provider directly if the auth snapshot is stale
+      // after an extension registers it (including the built-in llama.cpp provider).
+      if (!model || (!modelRuntime.hasConfiguredAuth(model.provider) &&
+          !(await modelRuntime.checkAuth(model.provider, { signal: deadline() })))) {
+        throw new StartupError('The selected Pi model is unavailable under its provider. Check Pi sign-in or choose another model.');
+      }
+    }
+    const created = await sdk.createAgentSessionFromServices({
+      services, sessionManager: manager, sessionStartEvent, model, thinkingLevel, scopedModels,
+      excludeTools: request.excludeTools,
+    });
+    if (!created.session.model) throw new StartupError('Pi has no available models. Sign in with Pi or configure a provider in the Pi profile.');
+    if (thinkingLevel !== undefined) created.session.setThinkingLevel(created.session.thinkingLevel);
+    return { ...created, services, diagnostics: services.diagnostics };
+  };
+  const runtime = await sdk.createAgentSessionRuntime(createRuntime, {
+    cwd: sessionManager.getCwd(), agentDir, sessionManager,
+  });
+  const { settingsManager, modelRuntime } = runtime.services;
+  http.configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+  sdk.initTheme(settingsManager.getTheme(), false);
+  // As in Pi CLI RPC, let Pi refresh cached model catalogs without holding up its RPC handshake.
+  void modelRuntime.refresh({ signal: deadline() }).catch(() => {});
+  await sdk.runRpcMode(runtime);
+}
+
+// Guard even the SDK import. No arbitrary exception text is logged: model/provider errors can
+// embed request configuration. Only our own actionable startup messages cross this boundary.
+const originalStdout = process.stdout.write;
+process.stdout.write = process.stderr.write.bind(process.stderr);
+try {
+  await start();
+} catch (error) {
+  const message = error instanceof StartupError ? error.message : `Pi SDK startup failed. Check the Pi profile and session paths. ${MODE_HINT}`;
+  // A failed extension may have left timers behind. Do not leave a failed startup alive.
+  process.stderr.write(`${message}\n`, () => process.exit(1));
+}

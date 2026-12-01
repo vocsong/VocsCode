@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import type { HarnessId, SessionMeta } from '../../../shared/types';
 import { HARNESS_BY_ID, HARNESSES } from '../../../shared/harness-meta';
 import { invoke } from '../api';
-import { harnessShort } from '../format';
+import { harnessShort, sessionHarnessShort } from '../format';
 import { useStore } from '../store';
 import { Dropdown, Icon, MenuItem } from './ui';
 
@@ -23,7 +23,7 @@ export function ForkIntoDropdown({ session, onForked, trigger }: {
     void invoke('sessions:fork', { id: session.id, harness })
       .then((f) => {
         if (f) {
-          toast(`Forked into ${harnessShort(f.config.harness)}${forkLocation(session, f)}`, 'success');
+          toast(`Forked into ${sessionHarnessShort(f.config.harness, f.config.piRuntime)}${forkLocation(session, f)}`, 'success');
           onForked?.(f);
         }
       })
@@ -89,7 +89,7 @@ export function ForkIntoItems({ session, onForked }: { session: SessionMeta; onF
               void invoke('sessions:fork', { id: session.id, harness: h.id })
                 .then((f) => {
                   if (f) {
-                    toast(`Forked into ${harnessShort(h.id)}${forkLocation(session, f)}`, 'success');
+                    toast(`Forked into ${sessionHarnessShort(f.config.harness, f.config.piRuntime)}${forkLocation(session, f)}`, 'success');
                     onForked?.(f);
                   }
                 })

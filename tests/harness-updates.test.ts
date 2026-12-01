@@ -189,6 +189,7 @@ describe('an update reaches the version the card shows', () => {
         "import { mkdirSync, writeFileSync } from 'node:fs';",
         "import path from 'node:path';",
         'const prefix = process.env.FAKE_RUNTIME_DIR;',
+        'writeFileSync(path.join(prefix, "npm-argv.json"), JSON.stringify(process.argv.slice(2)));',
         `const cli = ${JSON.stringify(cliBody)};`,
         'for (const dir of [prefix, path.join(prefix, "bin")]) {',
         '  mkdirSync(dir, { recursive: true });',
@@ -209,12 +210,15 @@ describe('an update reaches the version the card shows', () => {
     process.env.FAKE_RUNTIME_DIR = appRuntimeDir;
     clearWhichCache();
     try {
-      const runtime = new RuntimeResolver({ appRuntimeDir, resourcesDir: root, appRoot: root }, () => ({ binaries: {} } as AppSettings));
+      const runtime = new RuntimeResolver({ appRuntimeDir, resourcesDir: root, appRoot: root }, () => ({
+        binaries: {}, pi: { sdkPath: path.join(root, 'separate-sdk'), extraArgs: ['--no-skills'] },
+      } as AppSettings));
       expect((await runtime.availability('pi')).version).toBe('0.85.1');
 
       const install = await runtime.install('pi');
       expect(install.ok).toBe(true);
-
+      expect(JSON.parse(await fs.readFile(path.join(appRuntimeDir, 'npm-argv.json'), 'utf8')))
+        .toEqual(['install', '-g', '--prefix', appRuntimeDir, '@earendil-works/pi-coding-agent@latest']);
       expect((await runtime.availability('pi')).version).toBe('0.87.1');
     } finally {
       process.env.PATH = previousPath;

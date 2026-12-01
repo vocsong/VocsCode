@@ -12,7 +12,7 @@ import { insertTranscript } from '../../../shared/dictation';
 import { isSharedSkillCommand, parseSharedSkillCommand } from '../../../shared/shared-skills';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
-import { fmtCost } from '../format';
+import { fmtSessionSpend } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
 import { openSettings } from './SettingsView';
 import { useSessionModels } from '../models';
@@ -409,7 +409,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const ctx = contextWindowUsage(session.usage);
   const secondaryItems = (close: () => void) => <>
     <MenuItem onClick={() => { close(); fileInput.current?.click(); }}>Attach files</MenuItem>
-    <MenuItem hint={`${fmtCost(session.usage.costUsd)}${ctx ? ` · ${ctx.percent}% context` : ''}`} onClick={() => { close(); useStore.getState().setPanelTab('usage'); }}>Session usage</MenuItem>
+    <MenuItem hint={`${fmtSessionSpend(session.config.harness, session.usage.costUsd)}${ctx ? ` · ${ctx.percent}% context` : ''}`} onClick={() => { close(); useStore.getState().setPanelTab('usage'); }}>Session usage</MenuItem>
     {(session.queued ?? 0) > 0 && <div className="run-more-note" role="status">{session.queued} messages waiting for the current turn</div>}
   </>;
 

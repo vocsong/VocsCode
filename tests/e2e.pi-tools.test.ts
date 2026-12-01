@@ -16,6 +16,15 @@ const enabled = process.env.VOCS_CODE_PI_INTEGRATION === '1';
 const root = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
 
+function desktopArgs(userData: string, packaged: string | undefined): string[] {
+  // The offline suite never needs the owner's keychain. Its native prompt can block Electron startup.
+  return [
+    ...(packaged ? [] : [path.join(root, 'out', 'main', 'index.js')]),
+    `--user-data-dir=${userData}`,
+    ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+  ];
+}
+
 function invoke<K extends IpcChannel>(win: Page, channel: K, request: IpcRequest<K>): Promise<IpcResponse<K>> {
   return win.evaluate(({ channel, request }) => window.harness.invoke(channel, request), { channel, request }) as Promise<IpcResponse<K>>;
 }
@@ -178,8 +187,7 @@ export default (pi) => {
       const launch = async () => {
         app = await electron.launch({
           executablePath: packaged || (require('electron') as string),
-          args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
-          env, timeout: 60_000,
+          args: desktopArgs(userData, packaged), env, timeout: 60_000,
         });
         const win = await app.firstWindow();
         await expect.poll(() => win.evaluate(() => typeof window.harness?.invoke), { timeout: 30_000 }).toBe('function');
@@ -299,7 +307,7 @@ export default (pi) => {
       Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
       app = await electron.launch({ executablePath: packaged || (require('electron') as string),
-        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`], env, timeout: 60_000 });
+        args: desktopArgs(userData, packaged), env, timeout: 60_000 });
       const win = await app.firstWindow();
       await win.waitForSelector('.brand', { timeout: 60_000 });
       const session = await invoke(win, 'sessions:create', { config: { harness: 'pi', projectRoot: project, useWorktree: false, permissionMode: 'full-auto' }, title: 'Pi Composer interrupt' });
@@ -375,7 +383,7 @@ export default (pi) => {
       const packaged = process.env.HARNESS_E2E_EXE;
       const launch = async () => {
         app = await electron.launch({ executablePath: packaged || (require('electron') as string),
-          args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`], env, timeout: 60_000 });
+          args: desktopArgs(userData, packaged), env, timeout: 60_000 });
         const page = await app.firstWindow();
         await page.waitForSelector('.brand', { timeout: 60_000 });
         return page;

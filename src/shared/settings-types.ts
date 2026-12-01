@@ -120,6 +120,8 @@ export interface AppSettings {
     runtime: 'auto' | 'system' | 'bundled';
   };
   pi: {
+    /** Optional absolute package or npm executable path for sessions that opt into the SDK. */
+    sdkPath?: string;
     extraArgs: string[];
   };
   acpAgents: AcpAgentPreset[];

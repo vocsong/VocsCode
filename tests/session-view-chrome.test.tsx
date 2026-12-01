@@ -65,6 +65,26 @@ describe('title bar', () => {
     expect(useStore.getState().paletteOpen).toBe(true);
   });
 
+  it('distinguishes Pi SDK sessions from Pi CLI in the title bar pill and label', () => {
+    useStore.setState({
+      sessions: [
+        session('sdk', { title: 'SDK chat', config: { harness: 'pi', piRuntime: 'sdk', projectRoot: 'G:/proj/a', permissionMode: 'ask' } }),
+        session('cli', { title: 'CLI chat', config: { harness: 'pi', piRuntime: 'cli', projectRoot: 'G:/proj/a', permissionMode: 'ask' } }),
+      ],
+      activeId: 'sdk'
+    });
+    const { container, rerender } = render(<TitleBar />);
+    const search = container.querySelector('.titlebar-search') as HTMLElement;
+    expect(search.querySelector('.harness-pill[data-harness="pi"]')?.textContent).toBe('Pi SDK');
+    expect(search.querySelector('.harness-pill[data-harness="pi"]')?.getAttribute('title')).toBe('Pi SDK');
+    expect(search.querySelector('.titlebar-search-text')?.textContent).toBe('Pi SDK a | SDK chat');
+
+    act(() => { useStore.setState({ activeId: 'cli' }); });
+    rerender(<TitleBar />);
+    expect(search.querySelector('.harness-pill[data-harness="pi"]')?.textContent).toBe('Pi');
+    expect(search.querySelector('.titlebar-search-text')?.textContent).toBe('Pi a | CLI chat');
+  });
+
   it('offers search when no session is open', () => {
     const { container } = render(<TitleBar />);
     expect(container.querySelector('.titlebar-search-text')?.textContent).toBe('Search sessions and commands');
