@@ -67,7 +67,7 @@ async function scriptedSession(cwd: string) {
   driver.mockImplementation(async ({ history, signal }) => {
     if (signal.aborted) throw new Error('Aborted before model dispatch');
     // Snapshot at dispatch. Replaying the same history on later requests isn't a new delivery.
-    requests.push(history.flatMap((entry) => entry.role === 'user' ? [entry.text.replace(/^\[steer\] /, '')] : []));
+    requests.push(history.flatMap((entry) => entry.role === 'user' ? [entry.text] : []));
     const continued = await pause('model');
     if (signal.aborted) throw new Error('Scripted provider acknowledged abort');
     return {
@@ -91,6 +91,11 @@ async function scriptedSession(cwd: string) {
   };
 }
 
+const command = fc.constantFrom('steer', 'queue', 'advance', 'continue');
+const numRuns = 96;
+const maxLength = 12;
+const settleBound = 6 * (maxLength + 1);
+
 it('Native delivers a final-step steer without another user send', async () => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
   try {
@@ -100,7 +105,8 @@ it('Native delivers a final-step steer without another user send', async () => {
       while (current && current.at !== 'model') current = await advance(current);
       expect(current?.at).toBe('model');
       await adapter.send({ text: 'late steer', mode: 'steer', transcriptItemId: 'late-steer' });
-      while (current) current = await advance(current);
+      for (let i = 0; current && i < settleBound; i++) current = await advance(current);
+      expect(current, 'adapter did not reach quiescence').toBeNull();
       expect({ queued: meta.queued, requests }, 'late steer stranded at idle').toEqual({
         queued: 0, requests: [['initial'], ['initial', 'late steer']]
       });
@@ -108,16 +114,12 @@ it('Native delivers a final-step steer without another user send', async () => {
       expect(await adapter.rewindToUserMessage('late-steer')).toBe(true);
     } finally {
       await adapter.dispose();
-      while (current) current = await advance(current);
+      for (let i = 0; current && i < settleBound; i++) current = await advance(current);
     }
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
 });
-
-const command = fc.constantFrom('steer', 'queue', 'advance', 'continue');
-const numRuns = 96;
-const maxLength = 12;
 
 // Steer takes priority at the next step boundary; acceptance order applies within each mode, not globally.
 it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exactly once with steer priority and per-mode FIFO (%s)', async (ending) => {
@@ -131,7 +133,8 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
       let checked = 0;
       let current = await first;
       const check = (where: string) => {
-        for (const request of requests.slice(checked)) {
+        for (const history of requests.slice(checked)) {
+          const request = history.map((text) => text.replace(/^\[steer\] /, ''));
           expect(request.slice(0, delivered.length), `${where}: previously delivered history`).toEqual(delivered);
           for (const text of request.slice(delivered.length)) {
             const expected = delivered.length === 0 ? 'initial' : pending.steer.shift() ?? pending.queue.shift();
@@ -173,7 +176,7 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
           check(`command ${index}: ${action}`);
         }
         // No new user input is supplied just to rescue an accepted follow-up.
-        for (let i = 0; current && i <= 4 * maxLength + 4; i++) {
+        for (let i = 0; current && i < settleBound; i++) {
           const at = current.at;
           current = await advance(current);
           check(`settle after ${at}`);
@@ -182,14 +185,18 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
         expect(turns[0]).toBe(ending === 'abort' ? 'interrupted' : 'completed');
       } finally {
         await adapter.dispose();
-        for (let i = 0; current && i <= 4 * maxLength + 4; i++) current = await advance(current);
+        for (let i = 0; current && i < settleBound; i++) current = await advance(current);
       }
     }), {
       numRuns,
       seed: process.env.CI ? 20261201 : undefined,
       examples: ending === 'abort'
         ? [[['queue', 'advance']]]
-        : [[['steer', 'advance', 'advance', 'continue', 'steer']]]
+        : [
+          [['steer', 'advance', 'advance', 'continue', 'steer']],
+          // Queue during the initial model step, then Steer during follow-up prompt preparation.
+          [['advance', 'advance', 'queue', 'advance', 'advance', 'advance', 'advance', 'steer']]
+        ]
     });
   } finally {
     await rm(cwd, { recursive: true, force: true });
