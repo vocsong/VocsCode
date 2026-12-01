@@ -1571,7 +1571,8 @@ export class SessionManager {
 
   /** Denies every pending approval and records the decision on its transcript card. */
   private cancelApprovals(id: string, active: ActiveSession, note: string): void {
-    if (active.approvals.size) this.deps.log('info', `[${id}] denying ${active.approvals.size} pending approval(s): ${note}`);
+    if (!active.approvals.size) return;
+    this.deps.log('info', `[${id}] denying ${active.approvals.size} pending approval(s): ${note}`);
     for (const [reqId, d] of [...active.approvals]) {
       const decision: ApprovalDecision = { optionId: 'deny', note };
       active.approvals.delete(reqId);
@@ -1584,6 +1585,15 @@ export class SessionManager {
       }
       this.emit(id, { type: 'approval.resolved', requestId: reqId, decision });
     }
+    this.restoreStatusAfterApprovals(id, active);
+  }
+
+  private restoreStatusAfterApprovals(id: string, active: ActiveSession): void {
+    // A retiring runtime can settle its approvals after a replacement has started.
+    const current = this.active.get(id);
+    if ((current && current !== active) || active.approvals.size || this.get(id)?.status !== 'awaiting') return;
+    const status = active.adapter.busy || active.turnPending ? 'running' : 'idle';
+    this.emit(id, { type: 'status', status });
   }
 
   private disposeRuntime(id: string, active: ActiveSession, status: 'idle' | 'stopped' | 'error' = 'stopped'): Promise<void> {
@@ -1914,11 +1924,7 @@ export class SessionManager {
       item.decidedAt = Date.now();
       this.emit(sessionId, { type: 'item.upsert', item: { ...item } });
     }
-    const meta = this.get(sessionId);
-    if (meta && active.approvals.size === 0 && meta.status === 'awaiting') {
-      const status = active.adapter.busy || active.turnPending ? 'running' : 'idle';
-      this.emit(sessionId, { type: 'status', status });
-    }
+    this.restoreStatusAfterApprovals(sessionId, active);
     this.emit(sessionId, { type: 'approval.resolved', requestId, decision });
   }
 
