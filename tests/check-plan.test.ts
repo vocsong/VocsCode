@@ -94,6 +94,7 @@ it.each([
   ['src/main/remote/relay-url.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/project.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/types.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
+  ['src/main/remote/mirror-transport.ts', ['e2e.remote', 'formal.mirror-transport-ordering', 'live.deployed-relay', ...changedTests, ...staticChecks]],
   ['src/main/harness/pi.ts', ['live.harness', 'live.pi-integration', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
 ] as const)('routes %s according to the coverage map', (file, ids) => {
   withRepo(({ write, commit, run }) => {
