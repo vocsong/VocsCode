@@ -92,7 +92,8 @@ export class SearchIndex {
   /** Rewrites and removals invalidate the identity held by in-flight reads and stats. */
   private coverage = new Map<string, TranscriptCoverage>();
   /** Sessions whose transcript changed wholesale (rewrite/clear); re-synced from disk. */
-  private resync = new Set<string>();
+  // Zero means the coverage stamp was invalidated; positive values count failed attempts.
+  private resync = new Map<string, number>();
   private flushTimer: NodeJS.Timeout | null = null;
   private metaRetryTimer: NodeJS.Timeout | null = null;
   private metaRetries = new Map<string, { purge: boolean; attempts: number }>();
@@ -189,7 +190,8 @@ export class SearchIndex {
     if (this.metaRetryTimer) clearTimeout(this.metaRetryTimer);
     this.metaRetryTimer = null;
     this.metaRetries.clear();
-    this.flushNow();
+    this.flushNow(false);
+    this.resync.clear();
     this.db?.close();
     this.db = null;
   }
@@ -223,11 +225,23 @@ export class SearchIndex {
     if (!this.db) return;
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
-    this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
-    this.resync.add(sessionId);
+    if (!this.resync.has(sessionId)) {
+      this.resync.set(sessionId, this.invalidateCoverage(sessionId) ? 0 : 1);
+    }
     const meta = this.deps.store.get(sessionId);
     if (meta) this.updateMeta(meta);
     this.scheduleFlush();
+  }
+
+  private invalidateCoverage(id: string): boolean {
+    try {
+      this.stmt('DELETE FROM files WHERE sessionId = ?').run(id);
+      return true;
+    } catch (error) {
+      // The source rewrite has already committed. A derived write cannot reject it.
+      this.deps.log('warn', `search coverage invalidation failed for ${id}: ${errorMessage(error)}`);
+      return false;
+    }
   }
 
   /** Session deleted: drop everything indexed for it. */
@@ -463,14 +477,26 @@ export class SearchIndex {
   }
 
   /** Drains queued appends and resyncs; also refreshes the mtime/size coverage rows. */
-  flushNow(): void {
+  flushNow(retry = true): void {
     if (!this.db) return;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    for (const id of this.resync) void this.syncSessionFromDisk(id);
-    this.resync.clear();
+    for (const [id, attempts] of this.resync) {
+      if (!this.deps.store.get(id)) {
+        this.resync.delete(id);
+      } else if (!attempts || this.invalidateCoverage(id)) {
+        this.resync.delete(id);
+        void this.syncSessionFromDisk(id);
+      } else if (retry && attempts < 3) {
+        this.resync.set(id, attempts + 1);
+      } else {
+        this.resync.delete(id);
+        this.deps.log('warn', `search coverage invalidation retry stopped for ${id}`);
+      }
+    }
+    if (this.resync.size) this.scheduleFlush();
     const db = this.db;
     for (const [sessionId, byId] of this.pending) {
       const coverage = this.coverage.get(sessionId);

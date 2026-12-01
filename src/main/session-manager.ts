@@ -271,7 +271,7 @@ export class SessionManager {
     return { revision: this.indexRevision, rows };
   }
 
-  /** Startup repair runs after the window opens; deliver corrected rows once they are saved. */
+  /** Startup repair runs after the window opens; publish corrections to live rows. */
   reconcileForkInheritance(): Promise<void> {
     const { analytics, store, log } = this.deps;
     return reconcileForkInheritance(analytics, store, log, (ids) => this.pushSessions(ids));
@@ -1664,9 +1664,10 @@ export class SessionManager {
   private async consumePreamble(id: string, generation: number | undefined, source?: 'shared-skill'): Promise<void> {
     if (this.runtimeSeq.get(id) !== generation) return;
     const meta = this.get(id);
-    if (await this.preamble.consume(id, source) && this.runtimeSeq.get(id) === generation && this.get(id) === meta) {
-      this.pushSessions([id]);
-    }
+    if (!meta) return;
+    await this.preamble.consume(meta, () => {
+      if (this.runtimeSeq.get(id) === generation && this.get(id) === meta) this.pushSessions([id]);
+    }, source);
   }
 
   /** Opening-prompt naming is best-effort. Turn-end refreshes use only the configured utility model. */
@@ -1797,6 +1798,8 @@ export class SessionManager {
       if (!finished) this.deps.log('warn', `[${id}] ${active.adapter.id} is still shutting down after ${this.deps.disposeWaitMs ?? ORDINARY_DISPOSE_WAIT_MS}ms; the session is available again`);
       const meta = this.get(id);
       if (meta && explicit) {
+        // Deliver the retiring generation's tail before changing the visible status.
+        if (this.runtimeSeq.get(id) === retiringGeneration) this.flushUsage(id);
         // Stopping the harness does not change the branch's git state either.
         if (meta.status !== 'pr' && meta.status !== 'merged') {
           meta.status = 'idle';
@@ -1804,8 +1807,9 @@ export class SessionManager {
         }
         meta.queued = 0;
         await this.trackControlledWrite(id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `[${id}] meta persist on stop failed: ${errorMessage(e)}`));
+      } else if (this.runtimeSeq.get(id) === retiringGeneration) {
+        this.flushUsage(id);
       }
-      if (this.runtimeSeq.get(id) === retiringGeneration) this.flushUsage(id);
       this.pushSessions([id]);
     }).finally(() => {
       active.disposal = null;

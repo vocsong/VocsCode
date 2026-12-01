@@ -11,7 +11,7 @@ import { sessionFixture } from './support/performance-fixture';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 
-it.each(['request', 'response', 'Stop'] as const)('orders queued usage at approval %s', async (phase) => {
+it.each(['request', 'response', 'Stop', 'ordinary Stop'] as const)('orders queued usage at %s', async (phase) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-approval-order-'));
   const store = new SessionStore(dir);
   const [session] = sessionFixture(50);
@@ -49,6 +49,14 @@ it.each(['request', 'response', 'Stop'] as const)('orders queued usage at approv
     trace.length = 0;
     usage(2);
     expect(trace, 'second usage is queued').toEqual([]);
+    if (phase === 'ordinary Stop') {
+      await manager.stop(session.id);
+      const expected = ['row:running:Prior detail:2', 'usage:2', 'row:idle:-:2'];
+      expect(trace, 'ordinary Stop publishes final usage under the previous status').toEqual(expected);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(trace, 'no repeated tail after Stop').toEqual(expected);
+      return;
+    }
     const answer = ctx.requestApproval({
       kind: 'command', title: 'Synthetic approval',
       options: [{ id: 'allow', label: 'Allow', kind: 'allow' }, { id: 'deny', label: 'Deny', kind: 'deny' }]

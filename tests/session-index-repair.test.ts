@@ -11,6 +11,8 @@ import { defaultSettings } from '../src/main/settings';
 import { SessionStore } from '../src/main/store';
 import { deferred } from '../src/main/util/async';
 import type { SessionIndexChange } from '../src/shared/ipc';
+import { DesktopSessionIndex } from '../src/renderer/src/store/session-index';
+import type { SessionMeta } from '../src/shared/types';
 import { sessionFixture } from './support/performance-fixture';
 
 async function fixture(push: (change: SessionIndexChange) => void) {
@@ -70,6 +72,57 @@ it('publishes only the corrected fork row after the sweep persists', async () =>
   } finally {
     releasePersist.resolve();
     await repair;
+    vi.restoreAllMocks();
+    await close();
+  }
+});
+
+it.each(['persist', 'repriceTurns', 'deleted during repricing'] as const)('keeps desktop spend aligned to live rows after fork repair %s fails', async (failure) => {
+  let rows: SessionMeta[] = [];
+  const changes: SessionIndexChange[] = [];
+  const desktop = new DesktopSessionIndex(() => rows, (next) => { rows = next; });
+  const { dir, store, a, b, analytics, manager, close } = await fixture((change) => {
+    changes.push(change);
+    desktop.change(change);
+  });
+  try {
+    a.usage = { ...a.usage, inputTokens: 40, turns: 1, costUsd: 2 };
+    await store.persist();
+    await store.appendTranscript(a.id, { id: 'copied', kind: 'turn', ts: a.createdAt - 1, status: 'completed', durationMs: 1, usage: { inputTokens: 40 }, costUsd: 2 });
+    const fault = new Error('synthetic fork repair write failure');
+    if (failure === 'persist') vi.spyOn(store, 'persist').mockRejectedValueOnce(fault);
+    else if (failure === 'repriceTurns') vi.spyOn(store, 'repriceTurns').mockRejectedValueOnce(fault);
+    else vi.spyOn(store, 'repriceTurns').mockImplementationOnce(async () => {
+      await manager.delete(a.id);
+      throw fault;
+    });
+    const settle = vi.spyOn(analytics, 'settleForkSweep');
+    const read = vi.spyOn(store, 'readTranscript');
+    const snapshot = manager.sessionIndexSnapshot();
+    desktop.snapshot(snapshot);
+    const row = () => rows.find(({ id }) => id === a.id);
+    expect(row()?.usage.costUsd).toBe(2);
+    await expect(manager.reconcileForkInheritance()).rejects.toBe(fault);
+    expect(settle).not.toHaveBeenCalled();
+    expect(analytics.forkSweepPending).toBe(true);
+    const atFault = row();
+    if (failure !== 'deleted during repricing') {
+      expect(store.get(a.id)?.usage).toMatchObject({ inputTokens: 0, costUsd: 0 });
+      const saved = JSON.parse(await fs.readFile(path.join(dir, 'sessions.json'), 'utf8')) as SessionMeta[];
+      expect(saved.find(({ id }) => id === a.id)?.usage.costUsd).toBe(2);
+    }
+    if (failure === 'persist') expect((await store.readTranscript(a.id))[0]).toMatchObject({ costUsd: 0 });
+    const readsAtFault = read.mock.calls.length;
+    await manager.patch(b.id, { title: 'Unrelated save' });
+    expect(atFault?.usage.costUsd, 'desktop agrees with live fork spend despite write failure').toBe(failure === 'deleted during repricing' ? undefined : 0);
+    expect(row()).toBe(atFault);
+    expect(desktop.needsSnapshot).toBe(false);
+    expect(read).toHaveBeenCalledTimes(readsAtFault);
+    expect(changes.map(({ revision, rows: changed, removed }) => [revision, changed.map(({ session }) => session.id), removed])).toEqual([
+      [snapshot.revision + 1, failure === 'deleted during repricing' ? [] : [a.id], failure === 'deleted during repricing' ? [a.id] : []],
+      [snapshot.revision + 2, [b.id], []],
+    ]);
+  } finally {
     vi.restoreAllMocks();
     await close();
   }

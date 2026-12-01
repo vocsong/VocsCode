@@ -149,6 +149,7 @@ describe('analytics-migrations startup orchestrators', () => {
       { reconcileForks, settleForkSweep: settle },
       {
         list: () => [meta],
+        get: () => meta,
         readTranscript: async () => {
           throw new Error('ENOENT');
         },
@@ -164,6 +165,7 @@ describe('analytics-migrations startup orchestrators', () => {
       { reconcileForks, settleForkSweep: settle },
       {
         list: () => [meta],
+        get: () => meta,
         readTranscript: async () => [],
         repriceTurns: async () => 0,
         persist: async () => undefined

@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto';
+import { promises as fs, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promises as fs } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionStore } from '../src/main/store';
 import { SettingsStore } from '../src/main/settings';
 import { SessionManager, type SessionManagerDeps } from '../src/main/session-manager';
+import { SearchIndex } from '../src/main/search';
+import { DesktopSessionIndex } from '../src/renderer/src/store/session-index';
+import type { SessionIndexChange } from '../src/shared/ipc';
 import { emptyUsage } from '../src/main/models/static-models';
 import type { ParsedChatImport } from '../src/main/chat-import';
 import type { SessionMeta } from '../src/shared/types';
@@ -15,7 +20,7 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
-async function setup() {
+async function setup(pushSessionIndex?: (change: SessionIndexChange) => void) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-chat-import-'));
   dirs.push(dir);
   const store = new SessionStore(dir);
@@ -24,8 +29,8 @@ async function setup() {
   await settings.load();
   const pushSessions = vi.fn();
   const deps = {
-    store, settings, pushSessions, pushEvent: vi.fn(), notify: vi.fn(), log: vi.fn(),
-    runtime: {}, analytics: {}, getSecret: async () => undefined
+    store, settings, pushSessions, pushSessionIndex, pushEvent: vi.fn(), notify: vi.fn(), log: vi.fn(),
+    runtime: {}, analytics: { touchSession: vi.fn(), recordUserInputs: vi.fn(), flush: async () => undefined }, getSecret: async () => undefined
   } as unknown as SessionManagerDeps;
   return { dir, store, settings, manager: new SessionManager(deps), pushSessions };
 }
@@ -38,6 +43,71 @@ function chat(projectRoot: string, source: 'claude' | 'codex' = 'claude', source
 }
 
 describe('chat import persistence', () => {
+  it.each(['retry', 'replacement', 'deletion'] as const)('acknowledges committed import through a search coverage fault (%s)', async (scenario) => {
+    let rows: SessionMeta[] = [];
+    const desktop = new DesktopSessionIndex(() => rows, (next) => { rows = next; });
+    const { dir, store, settings, manager } = await setup((change) => desktop.change(change));
+    const search = new SearchIndex(dir, { store, log: vi.fn() });
+    await search.init();
+    const db = new DatabaseSync(path.join(dir, 'search.db'));
+    try {
+      store.hooks.onRewrite = (id) => {
+        // Keep the obsolete stamp looking current, so a retry that skips invalidation cannot pass.
+        const stat = statSync(path.join(store.sessionDir(id), 'transcript.jsonl'));
+        db.prepare('UPDATE files SET mtime = ?, size = ? WHERE sessionId = ?').run(stat.mtimeMs, stat.size, id);
+        search.resyncSession(id);
+      };
+      store.hooks.onRemove = (id) => search.dropSession(id);
+      const control = await manager.create({ config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' } });
+      desktop.snapshot(manager.sessionIndexSnapshot());
+      const input = chat(path.join(dir, 'imported-project'));
+      const id = `import_${createHash('sha256').update('claude\0external-id').digest('hex').slice(0, 32)}`;
+      // A disposable stale index entry with a coverage stamp. FAIL retains the
+      // attempt counter, so only the first DELETE is faulted on the real SQLite connection.
+      db.prepare('INSERT INTO items(sessionId, itemId, kind, ts, text) VALUES (?, ?, ?, ?, ?)').run(id, 'obsolete', 'user', 0, 'Vanishedword');
+      db.prepare('INSERT INTO files VALUES (?, 0, 0)').run(id);
+      db.exec(`CREATE TABLE stamp_attempts (id TEXT);
+        CREATE TRIGGER fail_stamp_once BEFORE DELETE ON files WHEN NOT EXISTS (SELECT 1 FROM stamp_attempts) BEGIN
+          INSERT INTO stamp_attempts VALUES (old.sessionId);
+          SELECT RAISE(FAIL, 'synthetic coverage stamp fault');
+        END;`);
+      const outcome = await manager.importChats([input]).catch((error: unknown) => error);
+      expect(db.prepare('SELECT id FROM stamp_attempts').all()).toEqual([{ id }]);
+      expect(store.get(id)?.title).toBe('Imported question');
+      await manager.patch(control.id, { title: 'Unrelated save' });
+      expect(rows.map((row) => row.id), 'desktop includes the import committed despite the Search fault').toContain(id);
+      expect(desktop.needsSnapshot).toBe(false);
+      expect(outcome).toMatchObject({ imported: [{ id }], skipped: 0 });
+      expect(settings.get().folders).toContain(input.candidate.projectRoot);
+      expect(await manager.importChats([input])).toEqual({ imported: [], skipped: 1 });
+      expect(await store.readTranscript(id)).toEqual(input.items);
+      expect(await store.readBlob(id, 'fork-context.md')).toContain('Historical answer');
+      if (scenario === 'replacement') {
+        await store.rewriteTranscript(id, [{ kind: 'user', id: 'latest', text: 'Latestword', ts: 3000 }]);
+      } else if (scenario === 'deletion') {
+        await manager.delete(id);
+      }
+      const found = (q: string) => search.search({ q, filters: { category: 'transcript' } }).results.map(({ sessionId }) => sessionId);
+      await vi.waitFor(() => {
+        expect(found('Vanishedword')).toEqual([]);
+        expect(found('Historical')).toEqual(scenario === 'retry' ? [id] : []);
+        expect(found('Latestword')).toEqual(scenario === 'replacement' ? [id] : []);
+        const items = db.prepare('SELECT itemId FROM items WHERE sessionId = ? ORDER BY itemId').all(id);
+        const stamp = db.prepare('SELECT size FROM files WHERE sessionId = ?').get(id);
+        if (scenario === 'deletion') {
+          expect(items).toEqual([]);
+          expect(stamp).toBeUndefined();
+          expect(rows.some((row) => row.id === id)).toBe(false);
+        } else {
+          expect(items.map((item) => item.itemId)).toEqual(scenario === 'replacement' ? ['latest'] : ['assistant', 'user']);
+          expect(stamp).toMatchObject({ size: expect.any(Number) });
+        }
+      }, { timeout: 2_000 });
+    } finally {
+      search.close();
+      db.close();
+    }
+  });
   it('restores complete transcripts, project folders and provenance after restart without owning the source session', async () => {
     const { dir, store, settings, manager, pushSessions } = await setup();
     const input = chat(path.join(dir, 'original-project'));
