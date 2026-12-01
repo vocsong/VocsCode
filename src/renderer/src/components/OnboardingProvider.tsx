@@ -64,12 +64,12 @@ export function OnboardingProvider({ providers, access, providerId, onSelect, on
   };
 
   return <section className="setup-provider" aria-label="API or local connection">
-    <p>API billing is separate from a Claude or ChatGPT subscription. Only add an API key if you intend to use that provider’s API. Local servers do not need a cloud subscription.</p>
+    <p>{providerId === 'cursor' ? 'Use your own Cursor API key instead of the SDK account key.' : 'API billing is separate from a Claude or ChatGPT subscription. Only add an API key if you intend to use that provider’s API. Local servers do not need a cloud subscription.'}</p>
     <Field label="Provider"><select value={providerId} disabled={busy} onChange={(e) => onSelect(e.target.value)}>
       {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
     </select></Field>
     {provider ? <>
-      <div className="row gap8"><Badge tone={configured ? 'neutral' : 'amber'}>{local ? 'Local server' : provider.hasApiKey ? 'Key saved' : source === 'environment' ? 'Environment key detected' : 'API key needed'}</Badge><span className="muted small">{provider.enabled ? 'Provider enabled' : 'Provider disabled'}</span></div>
+      <div className="row gap8"><Badge tone={configured ? 'neutral' : 'amber'}>{local ? 'Local server' : provider.hasApiKey ? 'Key saved' : source === 'environment' ? 'Environment key detected' : providerId === 'cursor' ? 'No manual key configured' : 'API key needed'}</Badge><span className="muted small">{provider.enabled ? 'Provider enabled' : 'Provider disabled'}</span></div>
       {local ? <p className="callout">Start {provider.name} and load a chat model, then check models in the next step. Current endpoint: <code>{provider.baseUrl}</code>. You can change custom endpoints in Settings → Providers &amp; keys.</p> : <>
         <Field label={`${provider.name} API key`} hint="The value goes only to the app’s credential vault, not settings or transcripts.">
           <input type="password" autoComplete="off" spellCheck={false} value={draft} placeholder={provider.hasApiKey ? 'Leave blank to keep the existing key' : 'Paste an API key'} onChange={(e) => setDrafts((values) => ({ ...values, [providerId]: e.target.value }))} />

@@ -5,13 +5,13 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { AppSettings, HarnessAvailability, HarnessId } from '../shared/types';
 import { HARNESSES } from '../shared/harness-meta';
-import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGIN_HARNESS, type HarnessSetupStatus, type LoginHarnessId } from '../shared/harness-setup';
+import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGIN_HARNESS, type CliLoginHarnessId, type HarnessLoginResult, type HarnessSetupStatus } from '../shared/harness-setup';
 import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, which, type RuntimeResolver } from './runtime';
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
 import { withProcessOwner } from './process-context';
 
 const SDKS: Partial<Record<HarnessId, string>> = {
-  claude: '@anthropic-ai/claude-agent-sdk', 'codex-exec': '@openai/codex-sdk', cursor: '@cursor/sdk'
+  claude: '@anthropic-ai/claude-agent-sdk', 'codex-exec': '@openai/codex-sdk'
 };
 
 export function assertHarnessId(id: unknown): asserts id is HarnessId {
@@ -21,7 +21,7 @@ export function assertHarnessId(id: unknown): asserts id is HarnessId {
 /** A CLI probe cannot see API keys held in the app's vault; report configuration, not validity. */
 export function withAppCredentials(harness: HarnessId, status: HarnessAvailability, settings: AppSettings): HarnessAvailability {
   const hasKey = (id: string) => settings.providers.some((p) => p.id === id && (p.hasApiKey || !!(p.envKey && process.env[p.envKey]?.trim())));
-  if (harness === 'cursor' && hasKey('cursor')) return { ...status, authenticated: true, authMethod: 'api-key' };
+  if (harness === 'cursor' && status.available && hasKey('cursor')) return { ...status, authenticated: true, authMethod: 'api-key' };
   if ((harness === 'codex' || harness === 'codex-exec') && status.authenticated !== true && (hasKey('openai') || process.env.CODEX_API_KEY?.trim())) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'OpenAI API credentials are configured for Codex. Key validity and model access have not been verified.' };
   if (harness === 'claude' && settings.claude.useProviderKey && hasKey('anthropic')) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'The Anthropic API-key setting is enabled. API usage is billed separately from a Claude subscription.' };
   if (harness === 'pi' && status.authenticated !== true && ['anthropic', 'openai', 'deepseek', 'openrouter', 'opencode-go', 'gemini', 'groq', 'xai', 'mistral'].some(hasKey)) return { ...status, authenticated: true, authMethod: 'api-key', detail: 'An app API key is configured. Check the model catalog before starting.' };
@@ -37,6 +37,13 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
     id: p.id,
     source: p.hasApiKey ? 'stored' as const : p.envKey && process.env[p.envKey]?.trim() ? 'environment' as const : ['ollama', 'lmstudio'].includes(p.kind) ? 'local' as const : 'none' as const
   }));
+  if (harness === 'cursor') {
+    return {
+      harness, availability, providers, canInstall: false, loginId: 'cursor',
+      requirements: [{ id: 'sdk', name: 'Cursor SDK', available: availability.available,
+        detail: availability.available ? 'Included with Vocs Code. No separate CLI or npm install is needed.' : 'Repair or reinstall Vocs Code to restore its bundled SDK.' }]
+    };
+  }
   if (harness === 'antigravity') {
     return {
       harness, availability, providers, canInstall: false, loginId: 'antigravity',
@@ -86,7 +93,7 @@ function quoteSh(value: string): string { return `'${value.replace(/'/g, `'"'"'`
 function quotePs(value: string): string { return `'${value.replace(/'/g, "''")}'`; }
 
 /** Exposed as a bounded plan for tests; no caller-supplied shell text, cwd, URL, or arguments. */
-export function loginArgs(harness: LoginHarnessId, device = false): string[] {
+export function loginArgs(harness: CliLoginHarnessId, device = false): string[] {
   if (harness === 'claude') return ['auth', 'login', '--claudeai'];
   if (harness === 'codex') return device ? ['login', '--device-auth'] : ['login'];
   if (harness === 'pi') return ['--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes'];
@@ -95,13 +102,13 @@ export function loginArgs(harness: LoginHarnessId, device = false): string[] {
 }
 
 type TerminalLaunchDeps = { platform?: NodeJS.Platform; spawn?: typeof spawn; which?: typeof which };
-type TerminalLaunchResult = { ok: boolean; error?: string };
+type TerminalLaunchResult = HarnessLoginResult;
 const USAGE_LAUNCH_GRACE_MS = 500;
 
 /** Opens the vendor's own interactive flow. Success means launcher started, never authenticated. */
 export async function openHarnessLogin(
   runtime: RuntimeResolver,
-  harness: LoginHarnessId,
+  harness: CliLoginHarnessId,
   device = false,
   deps: TerminalLaunchDeps = {}
 ): Promise<TerminalLaunchResult> {
@@ -132,7 +139,7 @@ export async function openAntigravityUsage(runtime: RuntimeResolver, deps: Termi
 }
 
 async function openInteractiveTerminal(
-  { harness, action, binary, args, cwd }: { harness: LoginHarnessId; action: 'sign-in' | 'usage'; binary: string; args: string[]; cwd: string },
+  { harness, action, binary, args, cwd }: { harness: CliLoginHarnessId; action: 'sign-in' | 'usage'; binary: string; args: string[]; cwd: string },
   deps: TerminalLaunchDeps
 ): Promise<TerminalLaunchResult> {
   const usage = action === 'usage';

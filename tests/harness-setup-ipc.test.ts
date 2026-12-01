@@ -89,6 +89,7 @@ describe('local desktop setup authority', () => {
   });
   it.each([
     { channel: 'harness:login', payload: { harness: 'antigravity' }, reply: { ok: true } },
+    { channel: 'harness:login', payload: { harness: 'cursor' }, reply: { ok: true, kind: 'completed' } },
     { channel: 'subscriptions:read', payload: { provider: 'codex' }, reply: { groups: [{ name: 'Codex', buckets: [{ name: '5-hour limit', remainingFraction: 0.73 }] }] } },
     { channel: 'subscriptions:claudeObserved', payload: { sessionId: 's1' }, reply: [{ name: 'Weekly limit', remainingFraction: 0.25, observedAt: 1000, expiresAt: 2000 }] },
     { channel: 'subscriptions:openUsage', payload: { provider: 'antigravity' }, reply: { kind: 'terminal' } },

@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HarnessId, ModelInfo, ModelRef, ProviderConfig } from '../../../shared/types';
 import { HARNESSES, HARNESS_BY_ID } from '../../../shared/harness-meta';
-import type { HarnessSetupStatus } from '../../../shared/harness-setup';
+import { harnessStatus, type HarnessSetupStatus } from '../../../shared/harness-setup';
 import { invoke } from '../api';
 import { useStore } from '../store';
 import { ModelPicker } from './ModelPicker';
@@ -47,13 +47,15 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
   const [utility, setUtility] = useState(settings.utilityModel);
   const requests = useRef(0);
   const providerRequests = useRef(0);
-  const requiresApi = harness === 'native' || harness === 'cursor' || showApi;
+  const cursor = harness === 'cursor';
+  const requiresApi = harness === 'native' || showApi;
+  const needsModel = requiresApi || cursor;
   const selectedProvider = providers.find((p) => p.id === providerId);
   const access = setup?.providers ?? [];
   const source = access.find((p) => p.id === providerId)?.source;
   const providerConfigured = !!selectedProvider?.enabled && (!!selectedProvider.hasApiKey || source === 'environment' || source === 'local');
   const connectionConfigured = !!setup?.availability.available && (requiresApi ? providerConfigured : setup.availability.authenticated === true);
-  const usableModel = selected ? !!models?.some((m) => m.id === selected.model && m.provider === selected.provider) : !requiresApi;
+  const usableModel = selected ? !!models?.some((m) => m.id === selected.model && m.provider === selected.provider) : !needsModel;
   const antigravity = harness === 'antigravity';
   const catalogChecked = models !== null && models.length > 0 && !modelError && usableModel;
   const checked = connectionConfigured && (antigravity || catalogChecked);
@@ -106,8 +108,8 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
       const providerResult = requiresApi ? await invoke('providers:refreshModels', { id: providerId }) : undefined;
       // For CLI agents, intersect the selected provider with the agent's own catalog rather than
       // assuming every model on a provider's API is usable by that coding agent.
-      let result = providerResult && (harness === 'native' || harness === 'cursor') ? providerResult : await invoke('harness:models', { harness, refresh: true });
-      if (providerResult && harness !== 'native' && harness !== 'cursor') result = { models: result.models.filter((m) => m.provider === providerId), error: providerResult.error ?? result.error };
+      let result = providerResult && harness === 'native' ? providerResult : await invoke('harness:models', { harness, refresh: true });
+      if (providerResult && harness !== 'native') result = { models: result.models.filter((m) => m.provider === providerId), error: providerResult.error ?? result.error };
       if (request !== requests.current) return;
       setModels(result.models);
       setModelError(result.error ?? (result.models.length ? null : 'No models were returned. Check sign-in, your provider or local server, then retry.'));
@@ -169,12 +171,13 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
           <h2>Connect {HARNESS_BY_ID[harness].name}</h2>
           {(harness === 'claude' || harness === 'codex' || harness === 'codex-exec') && <p className="callout">{harness === 'claude' ? 'Claude Code can use an eligible Claude subscription.' : 'Codex can use an eligible ChatGPT subscription.'} Use the sign-in below; an API key is not required for that route. If the runtime is already included and working, do not install another CLI or SDK.</p>}
           {harness === 'pi' && <p className="callout">Pi supports provider sign-ins through <code>/login</code>, including subscription routes offered by its installed version. Or add an API key below. After signing in, use <code>/model</code> in Pi or check models here.</p>}
+          {cursor && <p className="callout">Sign in through Cursor in your browser. The bundled Cursor SDK saves an expiring API key on this computer. You can also enter your own Cursor API key below.</p>}
           {antigravity && <p className="callout">Sign in to Google to use your Antigravity account quota in interactive Vocs Code sessions. The Antigravity CLI keeps your sign-in.</p>}
           {harness === 'acp' && <p className="callout">ACP runs separately configured agents. The default preset uses DeepSeek Harness; install it below or add another command in Settings → ACP agents. Follow that agent’s own provider instructions. This generic check cannot verify its account.</p>}
           <HarnessSetup key={harness} harness={harness} refreshToken={refreshToken} onChange={(value, pending) => { setSetup(value); setSetupPending(!!pending); invalidateModels(); }} />
           {setup?.apiCredentialsMayOverrideLogin && <p className="callout warn">Codex also receives configured OpenAI API keys. Its CLI sign-in status alone does not prove session billing. For subscription-only use, review OpenAI keys in Settings → Providers &amp; keys and your environment; removing a key may affect other agents. This guide does not silently change that credential precedence.</p>}
           {(harness === 'claude' || harness === 'codex' || harness === 'codex-exec' || harness === 'pi') && <Toggle label="Use an API key instead" checked={showApi} disabled={saving} onChange={(v) => void changeApi(v)} />}
-          {requiresApi && <OnboardingProvider providers={apiProviders} access={access} providerId={providerId} onSelect={(id) => { setProviderId(id); setSelected(undefined); invalidateModels(); }} onChanged={connectionChanged} onPending={setSaving} />}
+          {(requiresApi || cursor) && <OnboardingProvider providers={apiProviders} access={access} providerId={providerId} onSelect={(id) => { setProviderId(id); setSelected(undefined); invalidateModels(); }} onChanged={connectionChanged} onPending={setSaving} />}
           {!connectionConfigured && <Toggle label="Continue without a verified connection" checked={acceptUnverified} onChange={setAcceptUnverified} />}
           {!connectionConfigured && <p className="muted small">You can explore the app, but sessions may fail until installation or sign-in is finished. Skip setup is also available.</p>}
         </div>}
@@ -185,7 +188,7 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
           <Button icon="refresh" disabled={loadingModels} onClick={() => void loadModels()}>{loadingModels ? 'Checking models…' : 'Recheck models'}</Button>
           {loadingModels && <p role="status"><Spinner size={13} /> Loading the selected connection’s model catalog…</p>}
           {modelError && <div className="callout warn" role="alert">Catalog check failed: {modelError} Suggestions below may be built-in fallbacks, not verified account access. Recheck sign-in or choose another connection.</div>}
-          {models && <><p role="status">{models.length} {modelError ? 'suggested' : 'catalog'} model{models.length === 1 ? '' : 's'}.</p><Field label="Default model" hint="Applies to new projects. Existing projects keep their remembered New Session choices."><ModelPicker models={models} selected={selected} clearOption={requiresApi ? undefined : { label: 'Let the agent choose its default' }} onSelect={(m) => setSelected(m ? { provider: m.provider, model: m.id } : undefined)} /></Field></>}
+          {models && <><p role="status">{models.length} {modelError ? 'suggested' : 'catalog'} model{models.length === 1 ? '' : 's'}.</p><Field label="Default model" hint="Applies to new projects. Existing projects keep their remembered New Session choices."><ModelPicker models={models} selected={selected} clearOption={needsModel ? undefined : { label: 'Let the agent choose its default' }} onSelect={(m) => setSelected(m ? { provider: m.provider, model: m.id } : undefined)} /></Field></>}
           {(modelError || !models?.length || !usableModel) && <Toggle label="Continue without verified model access" checked={acceptUnverified} onChange={setAcceptUnverified} />}
           <p className="muted small">If the catalog or a later session rejects a model, choose another one or return to the connection step. A subscription does not make every model in a fallback list available.</p>
           </>}
@@ -199,7 +202,7 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
         </section>}
         {step === 4 && harness && <section aria-label="Setup summary">
           <h2>{checked ? 'Your choices are configured' : 'Your choices are saved only when you finish'}</h2>
-          <dl className="setup-summary"><dt>Agent</dt><dd>{HARNESS_BY_ID[harness].name}</dd><dt>Connection</dt><dd>{requiresApi ? selectedProvider?.name ?? 'API/local' : setup?.availability.authMethod === 'subscription' ? 'Subscription sign-in detected' : setup?.availability.authMethod === 'api-key' ? 'API credentials configured' : 'Agent-owned credentials'}</dd><dt>Default model</dt><dd>{selected ? `${selected.provider} / ${selected.model}` : 'Agent default'}</dd><dt>Utility model</dt><dd>{utility ? `${utility.provider} / ${utility.model}` : 'No dedicated model'}</dd></dl>
+          <dl className="setup-summary"><dt>Agent</dt><dd>{HARNESS_BY_ID[harness].name}</dd><dt>Connection</dt><dd>{cursor ? harnessStatus(harness, setup?.availability).label : requiresApi ? selectedProvider?.name ?? 'API/local' : setup?.availability.authMethod === 'subscription' ? 'Subscription sign-in detected' : setup?.availability.authMethod === 'api-key' ? 'API credentials configured' : 'Agent-owned credentials'}</dd><dt>Default model</dt><dd>{selected ? `${selected.provider} / ${selected.model}` : 'Agent default'}</dd><dt>Utility model</dt><dd>{utility ? `${utility.provider} / ${utility.model}` : 'No dedicated model'}</dd></dl>
           {!checked && <><p className="callout warn">Setup is not fully verified. Installation, sign-in or model access still needs attention before you can run reliably.</p><Toggle label="Finish without verification" checked={acceptUnverified} onChange={setAcceptUnverified} /></>}
           <p>After finishing, choose <strong>New session</strong>, pick a project folder, check the agent/model, then send your first prompt. You control when a paid request is made.</p>
           <p className="muted small">Reopen this guide from Home or Settings → Harnesses → Setup guide. Closing it with × does not mark unfinished setup complete.</p>

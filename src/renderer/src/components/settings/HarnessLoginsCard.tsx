@@ -11,7 +11,7 @@ import { useStore } from '../../store';
 import { Badge, Button, Spinner } from '../ui';
 
 const NPM_LOGIN_HARNESSES = ['claude', 'codex', 'pi'] as const;
-const LOGIN_HARNESSES = [...NPM_LOGIN_HARNESSES, 'antigravity'] as const;
+const LOGIN_HARNESSES = [...NPM_LOGIN_HARNESSES, 'antigravity', 'cursor'] as const;
 type NpmLoginHarness = (typeof NPM_LOGIN_HARNESSES)[number];
 
 export function HarnessLoginsCard() {
@@ -23,7 +23,7 @@ export function HarnessLoginsCard() {
   const [updates, setUpdates] = useState<Partial<Record<HarnessId, HarnessUpdate>> | null>(null);
   const [updating, setUpdating] = useState<NpmLoginHarness | null>(null);
   const refreshModels = useStore((s) => s.refreshModelCatalog);
-  const modelRefreshPending = useRef(new Set<NpmLoginHarness>());
+  const modelRefreshPending = useRef(new Set<NpmLoginHarness | 'cursor'>());
   const [modelRefreshes, setModelRefreshes] = useState<Partial<Record<HarnessId, { pending: boolean; text?: string; error?: boolean }>>>({});
   const credHome: Partial<Record<HarnessId, string>> = { claude: '~/.claude', codex: '~/.codex', pi: '~/.pi/agent' };
 
@@ -57,7 +57,7 @@ export function HarnessLoginsCard() {
     } finally { setUpdating(null); }
   };
 
-  const refreshRowModels = async (id: NpmLoginHarness) => {
+  const refreshRowModels = async (id: NpmLoginHarness | 'cursor') => {
     // Ref guard covers a second click before React has committed the disabled button.
     if (modelRefreshPending.current.has(id)) return;
     modelRefreshPending.current.add(id);
@@ -115,9 +115,9 @@ export function HarnessLoginsCard() {
               </span>}
               <span className="muted small">
                 {av?.version ? `${av.version} · ` : ''}
-                {id === 'antigravity' ? 'uses the Antigravity CLI’s Google sign-in' : <>uses its own credentials from {credHome[id]}</>}
+                {id === 'antigravity' ? 'uses the Antigravity CLI’s Google sign-in' : id === 'cursor' ? 'uses the bundled Cursor SDK with browser sign-in or a configured API key' : <>uses its own credentials from {credHome[id]}</>}
               </span>
-              {id !== 'antigravity' && upd?.newer && (
+              {id !== 'antigravity' && id !== 'cursor' && upd?.newer && (
                 <>
                   <span className="spacer" />
                   {upd.updatable ? (
@@ -133,7 +133,7 @@ export function HarnessLoginsCard() {
           );
         })}
         {summary && <p className={`muted small${summary.error ? ' info-error' : ''}`}>{summary.text}</p>}
-        <p className="muted small">Sign in / setup opens the guide for the runtime Vocs Code actually selected, including bundled binaries. Complete the vendor login, then recheck. Refresh models reloads the catalog without updating a runtime or starting a session. A detected login does not guarantee plan access to every model.</p>
+        <p className="muted small">Sign in / setup opens the guide for the runtime Vocs Code actually selected, including bundled binaries. Complete a terminal sign-in, then recheck. Cursor browser sign-in rechecks automatically while the guide stays open. Refresh models reloads the catalog without updating a runtime or starting a session. A detected login does not guarantee plan access to every model.</p>
       </div>
     </div>
   );

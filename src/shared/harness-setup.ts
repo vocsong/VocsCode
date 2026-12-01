@@ -3,7 +3,9 @@ import type { HarnessAvailability, HarnessId } from './types';
 import { HARNESS_BY_ID } from './harness-meta';
 
 export type InstallableHarnessId = 'claude' | 'codex' | 'pi' | 'dsh';
-export type LoginHarnessId = 'claude' | 'codex' | 'pi' | 'antigravity';
+export type CliLoginHarnessId = 'claude' | 'codex' | 'pi' | 'antigravity';
+export type LoginHarnessId = CliLoginHarnessId | 'cursor';
+export type HarnessLoginResult = { ok: true; kind?: 'completed'; error?: never } | { ok: false; error?: string };
 export const ANTIGRAVITY_INSTALL_URL = 'https://antigravity.google/docs/getting-started?tab=cli';
 export const ANTIGRAVITY_MIN_VERSION = '1.5.12';
 
@@ -36,7 +38,7 @@ export const INSTALL_HARNESS: Partial<Record<HarnessId, InstallableHarnessId>> =
   claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh'
 };
 export const LOGIN_HARNESS: Partial<Record<HarnessId, LoginHarnessId>> = {
-  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', antigravity: 'antigravity'
+  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', antigravity: 'antigravity', cursor: 'cursor'
 };
 
 /** A runnable binary and an unknown login must never be presented as a ready account. */
@@ -44,6 +46,7 @@ export function harnessStatus(harness: HarnessId, status?: HarnessAvailability):
   if (!status) return { label: 'Checking…', tone: 'neutral' };
   if (!status.available) return { label: 'Setup needed', tone: 'red' };
   if (harness === 'native') return { label: 'Built in', tone: 'neutral' };
+  if (status.authenticated === true && status.authMethod === 'sdk-account') return { label: 'Cursor SDK sign-in detected', tone: 'green' };
   if (status.authenticated === true) return { label: status.authMethod === 'subscription' ? 'Subscription sign-in detected' : status.authMethod === 'api-key' ? 'API credentials configured' : 'Credentials detected', tone: 'green' };
   if (status.authenticated === false) return { label: 'Sign-in needed', tone: 'amber' };
   return { label: 'Sign-in not verified', tone: 'amber' };
