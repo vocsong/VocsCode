@@ -172,7 +172,7 @@ describe('handler registry', () => {
     deps.sessions.sendSharedSkill = sendSharedSkill;
     const send = vi.fn(async () => undefined);
     deps.sessions.send = send;
-    for (const action of ['list', 'read', 'create', 'save', 'review', 'invoke']) {
+    for (const action of ['list', 'read', 'create', 'save', 'review', 'invoke', 'startSession']) {
       const channel = `sharedSkills:${action}`;
       expect(registry.channels()).toContain(channel);
       expect(isRemoteChannel(channel)).toBe(false);
@@ -190,6 +190,47 @@ describe('handler registry', () => {
     await expect(registry.invoke('sharedSkills:list', undefined, 'desktop')).resolves.toEqual([]);
     await expect(registry.invoke('sharedSkills:invoke', request, 'desktop')).resolves.toEqual({ sent: true });
     expect(sendSharedSkill).toHaveBeenCalledExactlyOnceWith(request.id, request.text, expect.any(Function));
+
+    const createWithSharedSkill = vi.fn();
+    deps.sessions.createWithSharedSkill = createWithSharedSkill;
+    const start = { config: deps.sessions.get(request.id)?.config, initialPrompt: request.text, revision: 'a'.repeat(64) };
+    for (const invalid of [{ ...start, goal: 'Do something else' }, { ...start, config: { projectRoot: '..' } }, { ...start, revision: 'bad' }]) {
+      await expect(registry.invoke('sharedSkills:startSession', invalid, 'desktop')).rejects.toThrow('Invalid Shared skill request.');
+    }
+    expect(createWithSharedSkill).not.toHaveBeenCalled();
+  });
+
+  it('reads only enabled default Pi skill and template commands without consulting a runtime', async () => {
+    const agentDir = tmpDir('pi-commands');
+    const piConfig = new PiConfigStore({ env: { PI_CODING_AGENT_DIR: agentDir } });
+    const { registry, deps } = stubDeps({ piConfig });
+    const resolve = vi.spyOn(deps.runtime, 'resolve');
+    const send = vi.spyOn(deps.sessions, 'send');
+    const command = 'pi:firstPromptCommands';
+    const file = async (name: string, text: string) => {
+      const target = path.join(agentDir, name);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, text);
+    };
+    await file('skills/tile/SKILL.md', '---\nname: museum-tile\ndescription: Inspect a tile\n---\nSkill body');
+    await file('skills/bad/SKILL.md', 'Missing metadata');
+    await file('prompts/review-fixture.md', 'Template body');
+    await file('prompts/disabled.md', 'Disabled body');
+    await file('prompts/nested/no.md', 'Not a default template');
+    await file('settings.json', JSON.stringify({ prompts: ['-prompts/disabled.md'] }));
+    expect(isRemoteChannel(command)).toBe(false);
+    expect(agentChannels()).not.toContain(command);
+    await expect(registry.invoke(command, undefined, 'user')).rejects.toThrow(/desktop owner/);
+    await expect(registry.invoke(command, { path: ws }, 'desktop')).rejects.toThrow();
+    await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([
+      { name: 'review-fixture', kind: 'prompt' },
+      { name: 'skill:museum-tile', kind: 'skill', description: 'Inspect a tile' }
+    ]);
+    await deps.settings.update({ pi: { ...deps.settings.get().pi, extraArgs: ['--no-prompt-templates'] } });
+    await file('settings.json', JSON.stringify({ enableSkillCommands: false }));
+    await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([]);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('keeps playbook skill sync desktop-only and validates the switch before it reaches the service', async () => {
@@ -996,6 +1037,17 @@ describe('handler registry', () => {
     const search = (await registry.invoke('fs:search', { sessionId: 's_test', query: 'txt' })) as string[];
     expect(search).toHaveLength(2);
     expect(search).toEqual(expect.arrayContaining(['a.txt', 'sub/b.txt']));
+  });
+
+  it('searches the chosen project without borrowing the session worktree or arbitrary folders', async () => {
+    const r = await fileResolveRig();
+    await fs.writeFile(path.join(r.projectRoot, 'project-notes.txt'), 'project');
+    await fs.writeFile(path.join(r.cwd, 'worktree-notes.txt'), 'worktree');
+    await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.projectRoot, query: 'notes' }, 'desktop')).resolves.toEqual(['project-notes.txt']);
+    await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.sibling, query: 'notes' }, 'desktop')).rejects.toThrow(/Choose a project folder/);
+    await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.projectRoot, query: 'notes', limit: 1000 }, 'desktop')).rejects.toThrow();
+    expect(isRemoteChannel('fs:searchProject')).toBe(false);
+    expect(agentChannels()).not.toContain('fs:searchProject');
   });
 
   it('saves only desktop text using an exact byte precondition in the session worktree', async () => {

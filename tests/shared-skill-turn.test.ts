@@ -63,7 +63,7 @@ async function fixture(harness: HarnessId = 'codex') {
   const settings = { ...defaultSettings(), providers: [], autoCompactionThreshold: undefined };
   const log = vi.fn();
   const deps: SessionManagerDeps = {
-    store, settings: { get: () => settings } as never, runtime: {} as never, getSecret: async () => undefined,
+    store, settings: { get: () => settings, update: async () => undefined } as never, runtime: {} as never, getSecret: async () => undefined,
     pushEvent: vi.fn(), pushSessions: vi.fn(), notify: vi.fn(), log,
     analytics: { touchSession: vi.fn(), recordUserMessage: vi.fn(), recordTurn: vi.fn() } as never,
     appInstructions: async () => '/skill native-name is plain preamble text.'
@@ -82,6 +82,52 @@ async function fixture(harness: HarnessId = 'codex') {
 }
 
 describe('Shared turn admission and dispatch', () => {
+  it('starts a fresh session with exactly one expanded turn and keeps the typed command after restart', async () => {
+    const f = await fixture();
+    const typed = `${REQUEST} `;
+    const req = { config: f.meta.config, title: 'First Shared skill', initialPrompt: typed };
+    await expect(f.manager.createWithSharedSkill(req, async () => approved, 'b'.repeat(64))).rejects.toThrow(/revision changed/);
+    expect(f.store.list().map(({ id }) => id)).toEqual([f.meta.id]);
+    expect(createAdapter).not.toHaveBeenCalled();
+
+    const fresh = await f.manager.createWithSharedSkill(req, async () => approved, receipt.revision);
+    expect(fresh.id).not.toBe(f.meta.id);
+    await vi.waitFor(() => expect(sent[0]).toHaveBeenCalledTimes(1));
+    expect(sent[0].mock.calls[0][0].text).toBe(`Vocs Code Shared skill turn\n\n/skill native-name is plain preamble text.\n\nShared skill instructions (verify-change):\n\n${CANARY}\n\nUser's task:\n  check status\nand keep this newline `);
+    expect(createAdapter).toHaveBeenCalledTimes(1);
+    await f.manager.stopAll();
+    await f.manager.flushPendingPersists();
+    const reopened = new SessionStore(f.dir);
+    await reopened.load();
+    const items = await reopened.readTranscript(fresh.id);
+    expect(items.map((item) => item.kind)).toEqual(['user', 'turn']);
+    expect(items[0]).toMatchObject({ text: typed, sharedSkill: receipt });
+    expect(JSON.stringify(items)).not.toContain(CANARY);
+  });
+
+  it('keeps a recoverable typed first prompt when startup fails after creation', async () => {
+    const f = await fixture();
+    const boot = deferred<void>();
+    start = () => boot.promise;
+    const typed = `${REQUEST} `;
+    const fresh = await f.manager.createWithSharedSkill({ config: f.meta.config, initialPrompt: typed }, async () => approved, receipt.revision);
+    expect(f.store.get(fresh.id)).toBe(fresh);
+    await vi.waitFor(() => expect(contexts).toHaveLength(1));
+    boot.reject(new Error('Harness is not signed in'));
+    await vi.waitFor(() => expect(fresh.lastError).toContain('Harness is not signed in'));
+    expect(fresh.config.permissionMode).toBe('plan');
+    expect(createAdapter).toHaveBeenCalledTimes(1);
+    expect(sent[0]).not.toHaveBeenCalled();
+    await f.manager.flushPendingPersists();
+    const reopened = new SessionStore(f.dir);
+    await reopened.load();
+    const items = await reopened.readTranscript(fresh.id);
+    const userItems = items.filter((item) => item.kind === 'user');
+    expect(userItems).toEqual([expect.objectContaining({ text: typed })]);
+    expect(userItems[0]).not.toHaveProperty('sharedSkill');
+    expect(JSON.stringify(items)).not.toContain(CANARY);
+  });
+
   it.each(['codex', 'codex-exec', 'claude', 'pi', 'antigravity'] as const)('passes one reviewed ordinary text turn to %s, preserving Plan and the typed row', async (harness) => {
     const f = await fixture(harness);
     await f.invoke();
