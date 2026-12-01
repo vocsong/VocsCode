@@ -312,7 +312,9 @@ in progress instead of publishing it; a clear waits for uploads already on the w
 repeated once after a short delay when one of them failed in transit (its request may still
 arrive). A clear the relay does not confirm is audited (`mirror-clear-failed`) and retried as one
 owed clear (uploads wait for it, reconnect retries it, and a backoff timer retries it while
-remote access is on). The relay's HTTP surface is now a
+remote access is on). Each relay path has one sender, with at most one upload in flight.
+Only the newest waiting publication is kept for that path (latest wins), and it cannot be sent
+until any pending clear is confirmed. The relay's HTTP surface is now a
 **deny-by-default route table** (`relay/src/routes.ts`): every route declares the auth it needs
 (`public`/`account`/`owner`/`enroll`/`device`/`web`/`host`), the dispatcher authorizes before the
 handler runs, and the whole surface is unit-tested in plain Node (`tests/relay-routes.test.ts`) instead
