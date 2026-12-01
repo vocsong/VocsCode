@@ -15,7 +15,7 @@ import { SessionStore } from '../src/main/store';
 import { deferred } from '../src/main/util/async';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import type { RuntimeResolver } from '../src/main/runtime';
-import type { HarnessId, SessionMeta, UserInput } from '../src/shared/types';
+import type { HarnessId, SessionEventEnvelope, SessionMeta, UserInput } from '../src/shared/types';
 
 interface FakeAdapterRecord {
   id: HarnessId;
@@ -93,7 +93,7 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
   settings.defaultModelByHarness.antigravity = { provider: 'antigravity', model: 'gemini-3-pro' };
   settings.defaultModelByHarness.native = { provider: 'openai', model: 'gpt-5' };
   settings.defaultModelByHarness.cursor = { provider: 'cursor', model: 'auto' };
-  const events: unknown[] = [];
+  const events: SessionEventEnvelope[] = [];
   const pushed: SessionMeta[][] = [];
   const manager = new SessionManager({
     store,
@@ -117,6 +117,45 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
 }
 
 describe('SessionManager.switchHarness', () => {
+  it('drains queued usage under the old harness before switching and fences later totals', async () => {
+    const { dir, analytics, manager, events } = await rig();
+    const { id, usage } = await manager.create({ config: { harness: 'claude', projectRoot: dir, permissionMode: 'ask' } });
+    await manager.send(id, { text: 'synthetic turn' });
+    const old = adapterState.created[0]!;
+    const delivered = () => events.flatMap(({ event }) => event.type === 'usage' ? [event.totals.inputTokens] : []);
+
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 10, contextTokens: 100 } });
+      old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 20, contextTokens: 200 } });
+      expect(delivered(), 'old usage tail is queued').toEqual([10]);
+      old.beforeDispose = async () => {
+        expect(delivered(), 'old tail drained before disposal').toEqual([10, 20]);
+        old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 90, contextTokens: 900 } });
+      };
+      const switched = await manager.switchHarness(id, 'antigravity');
+      expect(switched.usage).toMatchObject({ inputTokens: 20 });
+      expect(switched.usage.contextTokens).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(delivered()).toEqual([10, 20]);
+
+      await manager.send(id, { text: 'synthetic follow-up' });
+      const current = adapterState.created[1]!;
+      current.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 25, contextTokens: 25 } });
+      old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 99, contextTokens: 999 } });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(delivered()).toEqual([10, 20, 25]);
+      expect(manager.get(id)?.usage).toMatchObject({ inputTokens: 25, contextTokens: 25 });
+      const ledger = analytics.summary(0).byHarness;
+      expect(ledger.find(({ key }) => key === 'claude')?.usage.inputTokens).toBe(20);
+      expect(ledger.find(({ key }) => key === 'antigravity')?.usage.inputTokens).toBe(5);
+    } finally {
+      await manager.stopAll();
+      await manager.flushPendingPersists();
+      await analytics.flush();
+      vi.useRealTimers();
+    }
+  });
   it('switches an active session in place, preserves its worktree, fences the old adapter, clears stale harness commands, and hands over context once', async () => {
     const { store, manager } = await rig();
     const s = await manager.create({
