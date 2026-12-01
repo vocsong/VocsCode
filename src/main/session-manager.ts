@@ -263,7 +263,11 @@ export class SessionManager {
   }>();
 
   sessionIndexSnapshot(): SessionIndexSnapshot {
-    const rows = this.list().map(({ id }) => structuredClone(this.deps.store.indexRow(id)!));
+    const rows = this.list().map(({ id }) => {
+      const row = this.deps.store.indexRow(id);
+      if (!row) throw new Error(`Missing session index row for ${id}`);
+      return structuredClone(row);
+    });
     return { revision: this.indexRevision, rows };
   }
 

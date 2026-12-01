@@ -71,7 +71,8 @@ export class DesktopSessionIndex {
         for (const id of change.removed) this.order.delete(id);
         next = (next ?? before).filter(({ id }) => !departing.has(id));
         for (const row of insert) {
-          const order = this.order.get(row.id)!;
+          const order = this.order.get(row.id);
+          if (order === undefined) continue;
           const position = next.findIndex((other) => (this.order.get(other.id) ?? 0) < order);
           next.splice(position < 0 ? next.length : position, 0, row);
         }
