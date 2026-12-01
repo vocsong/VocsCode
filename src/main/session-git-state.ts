@@ -17,7 +17,7 @@ export interface SessionGitStateHost {
   sessionDir(id: string): string;
   sessionPrRefs(id: string, opts?: { latestOnly?: boolean }): Promise<PrRef[]>;
   schedulePersist(meta: SessionMeta): void;
-  pushSessions(): void;
+  pushSessions(ids: readonly string[]): void;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
 }
 
@@ -179,7 +179,7 @@ export class SessionGitStateController {
         const prior = meta.pullRequest;
         const ref = prRefs.at(-1);
         const samePr = !ref || prior?.url.toLowerCase() === `https://github.com/${ref.repo}/pull/${ref.number}`.toLowerCase();
-        if (this.updatePullRequest(meta, samePr ? unavailablePr(prior) : undefined)) this.host.pushSessions();
+        if (this.updatePullRequest(meta, samePr ? unavailablePr(prior) : undefined)) this.host.pushSessions([meta.id]);
         return;
       }
       newHeadWithoutChecks = state.pullRequest?.checks === 'none' && state.pullRequest.head !== meta.pullRequest?.head;
@@ -190,11 +190,11 @@ export class SessionGitStateController {
         meta.status = next;
         meta.statusDetail = undefined;
         this.host.schedulePersist(meta);
-        this.host.pushSessions();
-      } else if (changed) this.host.pushSessions();
+        this.host.pushSessions([meta.id]);
+      } else if (changed) this.host.pushSessions([meta.id]);
     } catch (e) {
       if (current()) {
-        if (this.updatePullRequest(meta, unavailablePr(meta.pullRequest))) this.host.pushSessions();
+        if (this.updatePullRequest(meta, unavailablePr(meta.pullRequest))) this.host.pushSessions([meta.id]);
         this.host.log('warn', `pr/merge status check failed: ${errorMessage(e)}`);
       }
     } finally {

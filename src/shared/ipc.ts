@@ -304,6 +304,7 @@ export interface IpcContract {
   'processes:end': [{ targets: ProcessTarget[] }, ProcessEndResult];
 
   'sessions:list': [void, SessionMeta[]];
+  'sessions:index': [void, SessionIndexSnapshot];
   /** Desktop-only explicit discovery; the renderer never supplies filesystem paths. */
   'sessions:importList': [{ source: ChatImportSource }, ChatImportPreview];
   'sessions:import': [{ source: ChatImportSource; ids: string[]; repairOnly?: boolean }, { imported: SessionMeta[]; skipped: number }];
@@ -586,6 +587,7 @@ export type IpcResponse<K extends IpcChannel> = IpcContract[K][1];
 export const PUSH_CHANNELS = {
   sessionEvent: 'push:sessionEvent',
   sessionsChanged: 'push:sessionsChanged',
+  sessionIndex: 'push:sessionIndex',
   settingsChanged: 'push:settingsChanged',
   focusSession: 'push:focusSession',
   notificationSound: 'push:notificationSound',
@@ -603,6 +605,7 @@ export const PUSH_CHANNELS = {
 export type PushPayloads = {
   'push:sessionEvent': SessionEventEnvelope;
   'push:sessionsChanged': SessionMeta[];
+  'push:sessionIndex': SessionIndexChange | null;
   'push:settingsChanged': AppSettings;
   'push:focusSession': { sessionId: string };
   /** Desktop-only live cue; no session or transcript content. */
@@ -633,7 +636,13 @@ export type PushChannel = keyof PushPayloads;
 /** Transport-agnostic renderer bridge: how the renderer reaches its host process.
  *  The preload script binds it to Electron IPC; web/remote builds (docs/REMOTE-ACCESS.md)
  *  bind the same interface to a WebSocket carrying the identical channel contract. */
+export interface SessionIndexRow { session: SessionMeta; order: number }
+export interface SessionIndexSnapshot { revision: number; rows: SessionIndexRow[] }
+export interface SessionIndexChange extends SessionIndexSnapshot { removed: string[] }
+
 export interface Transport {
+  /** Exposed only by the Electron preload, not the paired transport. */
+  desktopSessionIndex?: true;
   invoke<K extends IpcChannel>(channel: K, request: IpcRequest<K>): Promise<IpcResponse<K>>;
   on<K extends PushChannel>(channel: K, listener: (payload: PushPayloads[K]) => void): () => void;
   platform: string;

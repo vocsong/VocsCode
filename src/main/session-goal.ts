@@ -33,7 +33,7 @@ export interface SessionGoalHost {
   settings(): AppSettings;
   upsertSession(meta: SessionMeta): Promise<void>;
   schedulePersist(meta: SessionMeta): void;
-  pushSessions(): void;
+  pushSessions(ids: readonly string[]): void;
   emit(sessionId: string, event: SessionEvent): void;
   sendGoalPrompt(sessionId: string, input: UserInput): Promise<void>;
   notify(sessionId: string, title: string, body: string): void;
@@ -63,7 +63,7 @@ export class SessionGoalController {
       goal.updatedAt = Date.now();
       this.host.log('info', `[${meta.id}] goal complete after ${goal.iterations} continuation(s)`);
       this.host.schedulePersist(meta);
-      this.host.pushSessions();
+      this.host.pushSessions([meta.id]);
       this.host.emit(meta.id, {
         type: 'item.upsert',
         item: {
@@ -105,7 +105,7 @@ export class SessionGoalController {
       goal.updatedAt = Date.now();
       this.host.log('info', `[${meta.id}] goal paused at the ${goal.maxIterations}-iteration guard`);
       this.host.schedulePersist(meta);
-      this.host.pushSessions();
+      this.host.pushSessions([meta.id]);
       this.host.emit(meta.id, {
         type: 'item.upsert',
         item: {
@@ -235,7 +235,7 @@ export class SessionGoalController {
     }
     if (meta.goal) meta.goal.updatedAt = Date.now();
     await this.host.upsertSession(meta);
-    this.host.pushSessions();
+    this.host.pushSessions([meta.id]);
     return meta;
   }
 
@@ -289,14 +289,14 @@ export class SessionGoalController {
 
   /** Recomputes `/goal` ownership everywhere: the preference is app-wide and the advertised lists are per harness. */
   async refreshDrivers(): Promise<void> {
-    let changed = false;
+    const changed: string[] = [];
     for (const meta of this.host.listSessions()) {
       const config = meta.config;
       if (await this.applyDriver(meta, () => this.host.getSession(meta.id) === meta && meta.config === config)) {
         this.host.schedulePersist(meta);
-        changed = true;
+        changed.push(meta.id);
       }
     }
-    if (changed) this.host.pushSessions();
+    if (changed.length) this.host.pushSessions(changed);
   }
 }

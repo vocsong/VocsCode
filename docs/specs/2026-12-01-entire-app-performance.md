@@ -65,7 +65,7 @@ Each row owns its production files and slice-specific new tests; shared coverage
 
 Ready first: S0, then S1; after S1, transport delivery and transcript durability can proceed in parallel. After the page/transport foundations, live-item migration and renderer derivation can proceed in parallel. Checkout/process work feeds boot, and startup and adapter work share the handoff into readiness. Harness preflight and delayed writes can run in parallel after readiness; the preflight merge hold does not block delayed-write work.
 
-- [ ] S0 Pin baseline
+- [x] S0 Pin baseline
 - [ ] S1 Desktop session index
 - [ ] S1R Web delivery
 - [ ] S2 Settled revision persistence

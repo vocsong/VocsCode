@@ -12,6 +12,7 @@ const api: Transport = {
     ipcRenderer.on(channel, wrapped);
     return () => ipcRenderer.removeListener(channel, wrapped);
   },
+  desktopSessionIndex: true,
   platform: process.platform
 };
 

@@ -21,6 +21,7 @@ import type {
 } from '../../../shared/types';
 import type { DropZone, PaneLayout, PaneOrientation, PaneSide } from '../panes';
 import type { Pins, PinSide } from '../pins';
+import type { SessionRowTransition } from './session-index';
 
 export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'usage' | 'terminal';
 /** The Git panel's inner view: the repo, its worktrees, or the two GitHub lists. */
@@ -212,7 +213,7 @@ export interface State {
   reset(): void;
   applyEvent(env: SessionEventEnvelope): void;
   setSettings(s: AppSettings): void;
-  setSessions(list: SessionMeta[]): void;
+  setSessions(list: SessionMeta[], removed?: string[], changed?: SessionRowTransition[]): void;
   setView(v: View): void;
   setAnalyticsView(patch: { tab?: AnalyticsTab; range?: AnalyticsRange }): void;
   navBack(): Promise<void>;
