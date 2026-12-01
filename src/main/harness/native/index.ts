@@ -193,6 +193,9 @@ export class NativeAdapter implements HarnessAdapter {
   }
 
   private async runTurn(needsFollowUp = false): Promise<void> {
+    // Remember which input started setup. A later steer can take priority at dispatch,
+    // but if setup is interrupted, only the original input is consumed.
+    const setupQueue = needsFollowUp ? (this.steer.length ? this.steer : this.queue) : undefined;
     this._busy = true;
     this.abort = new AbortController();
     const signal = this.abort.signal;
@@ -321,19 +324,23 @@ export class NativeAdapter implements HarnessAdapter {
         this.ctx.emit({ type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'error', text: error } });
       }
     } finally {
+      if (status === 'interrupted' && needsFollowUp && setupQueue) {
+        setupQueue.shift();
+        this.reportQueued();
+      }
       // Every tool_use must be answered before the next request, even after an interrupt or error.
       this.repairDanglingToolCalls(status === 'interrupted' ? 'Interrupted by the user before this tool ran.' : 'The tool did not run because the turn failed.');
       const completed = this.usage.finishTurn();
       const completedUsage = completed.usage;
       this.ctx.emit({ type: 'usage', totals: completed.totals });
       this.ctx.emit({ type: 'item.upsert', item: { id: shortId('turn_'), kind: 'turn', ts: Date.now(), status, durationMs: Date.now() - startedAt, costUsd: completedUsage?.costUsd ?? turnCost, usage: completedUsage ? { inputTokens: completedUsage.inputTokens, outputTokens: completedUsage.outputTokens, cacheReadTokens: completedUsage.cacheReadTokens, cacheWriteTokens: completedUsage.cacheWriteTokens, reasoningTokens: completedUsage.reasoningTokens } : turnUsage, error } });
+      this._busy = false;
       this.abort = null;
       try {
         await this.persist();
       } catch (e) {
         this.ctx.log('warn', `native: persist failed: ${errorMessage(e)}`);
       }
-      this._busy = false;
       this.ctx.emit({ type: 'status', status: 'idle' });
       if (!this.disposed && !this._busy && (this.steer.length || this.queue.length)) void this.runTurn(true);
     }
