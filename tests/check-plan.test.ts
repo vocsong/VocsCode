@@ -99,7 +99,7 @@ it.each([
   ['src/main/harness/pi.ts', ['live.harness', 'live.pi-integration', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
   ['src/main/harness/codex-app-server.ts', ['live.harness', 'formal.codex-turn-admission', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
   ['src/main/harness/native/index.ts', ['live.harness', 'formal.session-completion-ownership', 'formal.native-steer-delivery', ...changedTests, ...staticChecks]],
-  ['tests/formal-native-steer-delivery.test.ts', ['formal.native-steer-delivery', ...changedTests]],
+  ['tests/formal-native-steer-delivery.test.ts', ['formal.native-steer-delivery', ...changedTests, ...staticChecks]],
 ] as const)('routes %s according to the coverage map', (file, ids) => {
   withRepo(({ write, commit, run }) => {
     write(file, 'changed\n');
