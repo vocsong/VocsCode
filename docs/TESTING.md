@@ -46,8 +46,8 @@ Before pushing a code or tooling patch to a PR branch (including a draft or CI f
 same full `npm run lint` used in CI and fix lint failures first. `lint:suggest` and post-edit
 feedback are advisory, not substitutes. Pure prose changes don't need local lint.
 
-Verify the final patch before marking the PR ready for review, not necessarily before a local
-commit. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
+Verify the final patch before marking the PR ready for review, except for checks covered by a
+valid owner waiver. A local commit can come first. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
 checks if the final patch changes; reuse the full lint result if its inputs haven't changed.
 If proof is missing, name the gap and follow the [merge hold rules](RELEASING.md#merging-integration-prs).
 An [owner waiver for manual live checks](RELEASING.md#owner-waiver-for-manual-live-checks) leaves the

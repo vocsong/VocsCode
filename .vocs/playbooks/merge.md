@@ -17,8 +17,8 @@
 - **Method:** Follow RELEASING.md's head-matched squash after meeting the integration PR rules below:
   `gh pr merge <n> --squash --match-head-commit <sha> --subject "<conventional title>"`, using the
   reviewed head that meets those rules. The `node scripts/pr-readiness.mjs merge` helper with
-  `--expect-head <sha>` is not required and still refuses `NOT READY`. If relying on a valid waiver, use the regular
-  head-matched squash above once all other gates are met. From a worktree, delete the remote branch
+  `--expect-head <sha>` is not required and still refuses `NOT READY`. With a valid waiver, use the
+  regular head-matched squash above once all other gates are met. From a worktree, delete the remote branch
   separately after confirming the merge.
 
 ## Policy: auto
@@ -26,6 +26,9 @@
 Follow the [integration PR rules](../../docs/RELEASING.md#merging-integration-prs), including human
 holds and the CI recovery loop. Apply `vmerge`'s verdict and review checks as evidence for that
 policy; re-enter verification and review for CI fixes, then return to the check watch on the new head.
+For this repo, a valid owner waiver overrides `vmerge`'s `INCONCLUSIVE` hold only for the named
+manual live checks. The verdict stays `INCONCLUSIVE`; the remaining evidence, review, and waiver
+must all apply to the PR head being merged.
 
 Ship, release-bot, and sync-back PRs are outside `vmerge`; follow
 [Shipping a release](../../docs/RELEASING.md#shipping-a-release).
