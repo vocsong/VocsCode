@@ -73,7 +73,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     return read;
   };
   const readSessions = async () => {
-    if (!window.harness.desktopSessionIndex) return invoke('sessions:list', undefined);
+    if (!window.harness?.desktopSessionIndex) return invoke('sessions:list', undefined);
     await readIndex();
     return undefined;
   };
@@ -111,7 +111,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         if (!rt.subscribed) {
           try {
             on('push:sessionsChanged', (list) => get().setSessions(list));
-            if (window.harness.desktopSessionIndex) {
+            if (window.harness?.desktopSessionIndex) {
               index ??= new DesktopSessionIndex(() => get().sessions, (rows, removed, changed) => get().setSessions(rows, removed, changed));
               on('push:sessionIndex', (change) => {
                 if (!change) return;
@@ -140,7 +140,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
           // A web shell cannot list local terminals: ask only for what this host can serve.
           const terminals = canInvoke('terminal:list') ? await invoke('terminal:list', undefined) : [];
           if (generation !== rt.storeGeneration) return;
-          if (window.harness.desktopSessionIndex && index.needsSnapshot) await readIndex();
+          if (window.harness?.desktopSessionIndex && index.needsSnapshot) await readIndex();
           if (generation !== rt.storeGeneration) return;
           set({ settings, ...(legacySessions ? { sessions: legacySessions } : {}), terminals, terminalsLoaded: true, booted: true, remoteAccess: { viewOnly: settings.remote?.viewOnly === true } });
           const sessions = get().sessions;

@@ -49,21 +49,24 @@ it.each(SESSION_SIZES)('measures S0 session index (%i sessions)', async (size) =
     await fs.writeFile(file, JSON.stringify(sessionFixture(size)), 'utf8');
     const store = new SessionStore(dir);
     const search = new SearchIndex(dir, { store, log: () => undefined });
-    const backfill = vi.spyOn(search as unknown as { backfill(): Promise<void> }, 'backfill');
+    const backfill = assertBaselineCounts ? vi.spyOn(search as unknown as { backfill(): Promise<void> }, 'backfill') : undefined;
     const read = vi.spyOn(fs, 'readFile');
     const rename = vi.spyOn(fs, 'rename');
     let db: DatabaseSync | undefined;
     try {
       const loaded = await store.load();
       const cold = { wholeIndexReads: read.mock.calls.filter(([name]) => name === file).length, loadedRows: loaded.length };
-      expect(cold).toEqual({ wholeIndexReads: 1, loadedRows: size });
+      expect(loaded).toHaveLength(size);
+      if (assertBaselineCounts) expect(cold).toEqual({ wholeIndexReads: 1, loadedRows: size });
       const bootFingerprint = performanceFingerprint(loaded);
       await search.init();
       expect(search.available).toBe(true);
-      expect(backfill).toHaveBeenCalledOnce();
-      const backfillResult = backfill.mock.results[0];
-      if (backfillResult?.type !== 'return') throw new Error('Missing search backfill completion');
-      await backfillResult.value;
+      if (backfill) {
+        expect(backfill).toHaveBeenCalledOnce();
+        const backfillResult = backfill.mock.results[0];
+        if (backfillResult?.type !== 'return') throw new Error('Missing search backfill completion');
+        await backfillResult.value;
+      }
       db = new DatabaseSync(path.join(dir, 'search.db'));
       // BEFORE INSERT includes conflicting upserts; AFTER triggers count actual logical row mutations.
       db.exec(`
@@ -117,7 +120,7 @@ it.each(SESSION_SIZES)('measures S0 session index (%i sessions)', async (size) =
     } finally {
       rename.mockRestore();
       read.mockRestore();
-      backfill.mockRestore();
+      backfill?.mockRestore();
       db?.close();
       search.close();
     }

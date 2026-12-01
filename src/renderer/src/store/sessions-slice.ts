@@ -229,7 +229,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         }
         case 'usage':
           // Desktop metadata arrives on its own revision stream. Legacy clients still use the event.
-          if (window.harness.desktopSessionIndex) break;
+          if (globalThis.window?.harness?.desktopSessionIndex) break;
           set((s) => {
             const current = s.sessions.find((session) => session.id === sessionId);
             if (!current || sameUsageTotals(current.usage, event.totals)) return {};
