@@ -127,11 +127,11 @@ it('L3: admits one Codex turn per thread and delivers each input exactly once', 
     const adapter = makeAdapter();
     await adapter.start();
     const transport = rpc;
-    // Wire-level model: only a completion releases a start, not its reply. Unique input tokens
-    // allow either steering or queueing without using the adapter's queue or busy state as an oracle.
+    // A completion releases a wire-level start, not its reply. Record steer intent at send time,
+    // even if the adapter has not learned the scripted server's turn ID yet.
     const completed = new Set<string>();
     const notifiedStarted = new Set<string>();
-    const undelivered = new Set<string>();
+    const undelivered = new Map<string, string | undefined>();
     const sends: Promise<void>[] = [];
     const errors: unknown[] = [];
     const outstanding = () => transport.starts.filter(({ id }) => !completed.has(id));
@@ -145,7 +145,7 @@ it('L3: admits one Codex turn per thread and delivers each input exactly once', 
         case 'send steer': {
           const text = `input-${sends.length + 1}`;
           const mode = action === 'send steer' ? 'steer' : action === 'send queue' ? 'queue' : 'now';
-          undelivered.add(text);
+          undelivered.set(text, mode === 'steer' ? active?.id : undefined);
           // Do not await here: another send or notification can arrive before the start reply.
           sends.push(adapter.send({ text, mode }).catch((error) => { errors.push(error); }));
           break;
@@ -165,7 +165,8 @@ it('L3: admits one Codex turn per thread and delivers each input exactly once', 
           }
           break;
         case 'complete':
-          if (active && notifiedStarted.has(active.id)) {
+          // Completion can arrive before either the started notification or the start reply.
+          if (active) {
             completed.add(active.id);
             transport.notify('turn/completed', active.id);
           }
@@ -183,11 +184,16 @@ it('L3: admits one Codex turn per thread and delivers each input exactly once', 
         const [input] = params.input;
         if (!input) throw new Error(`Missing ${method} input`);
         expect(input.type).toBe('text');
+        const intendedTurn = undelivered.get(input.text);
         expect(undelivered.delete(input.text), `${method}: duplicate or unsolicited ${input.text}`).toBe(true);
-        if (method === 'turn/steer') {
-          const [target] = live;
-          expect(target, 'steer requires an outstanding turn').toBeDefined();
-          expect(params.expectedTurnId).toBe(target?.id);
+        if (intendedTurn && completed.has(intendedTurn)) {
+          expect(method, `${input.text}: ${intendedTurn} ended before delivery; input must start a later turn`).toBe('turn/start');
+        } else if (method === 'turn/steer') {
+          expect(intendedTurn, `${input.text}: steer requires a target at send time`).toBeDefined();
+          expect(params.expectedTurnId, `${input.text}: steer must target its original turn`).toBe(intendedTurn);
+          expect(live[0]?.id, `${input.text}: steer target must still be outstanding`).toBe(intendedTurn);
+        } else if (intendedTurn) {
+          throw new Error(`${input.text}: cannot start a follow-up while ${intendedTurn} is outstanding`);
         }
       }
       checked = transport.deliveries.length;
@@ -204,13 +210,13 @@ it('L3: admits one Codex turn per thread and delivers each input exactly once', 
       }
       while (transport.starts.some(({ replied }) => !replied)) await run('reply');
       expect(outstanding()).toEqual([]);
-      expect([...undelivered], 'inputs not delivered after draining').toEqual([]);
+      expect([...undelivered.keys()], 'inputs not delivered after draining').toEqual([]);
     } finally {
       await adapter.dispose();
       await Promise.all(sends);
     }
   }), {
-    numRuns: 64,
+    numRuns: 256,
     seed: process.env.CI ? 20261201 : undefined,
     // A notification reveals the turn ID before its reply; steering and queueing both occur
     // before completion, and the completion drains the queue while that first reply is pending.
