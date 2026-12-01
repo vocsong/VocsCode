@@ -64,7 +64,7 @@ async function fixture(harness: HarnessId = 'codex') {
   const log = vi.fn();
   const deps: SessionManagerDeps = {
     store, settings: { get: () => settings, update: async () => undefined } as never, runtime: {} as never, getSecret: async () => undefined,
-    pushEvent: vi.fn(), pushSessions: vi.fn(), notify: vi.fn(), log,
+    pushEvent: vi.fn(), pushSessions: vi.fn(), pushSessionIndex: vi.fn(), notify: vi.fn(), log,
     analytics: { touchSession: vi.fn(), recordUserMessage: vi.fn(), recordTurn: vi.fn() } as never,
     appInstructions: async () => '/skill native-name is plain preamble text.'
   };
@@ -245,6 +245,9 @@ describe('Shared turn admission and dispatch', () => {
       await expect(f.invoke()).resolves.toBeUndefined();
       expect(sent[0]).toHaveBeenCalledTimes(1);
       expect(f.log).toHaveBeenCalledWith('warn', `[${f.meta.id}] session preamble state could not be saved after Shared skill dispatch`);
+      expect(f.deps.pushSessionIndex).toHaveBeenLastCalledWith(expect.objectContaining({
+        rows: [expect.objectContaining({ session: expect.objectContaining({ id: f.meta.id, pendingAppInstructions: undefined }) })]
+      }));
       expect((await f.store.readTranscript(f.meta.id)).map((item) => item.kind)).toEqual(['user', 'turn']);
     } finally {
       upsert.mockRestore();

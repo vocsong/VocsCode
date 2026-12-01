@@ -15,6 +15,8 @@ import { SessionStore } from '../src/main/store';
 import { deferred } from '../src/main/util/async';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import type { RuntimeResolver } from '../src/main/runtime';
+import type { SessionIndexChange } from '../src/shared/ipc';
+import { DesktopSessionIndex } from '../src/renderer/src/store/session-index';
 import type { HarnessId, SessionEventEnvelope, SessionMeta, UserInput } from '../src/shared/types';
 
 interface FakeAdapterRecord {
@@ -81,7 +83,7 @@ afterEach(async () => {
   }
 });
 
-async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
+async function rig(userData?: string, opts: { disposeWaitMs?: number; pushSessionIndex?: (change: SessionIndexChange) => void } = {}) {
   const dir = userData ?? await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-switch-harness-'));
   if (!userData) tempDirs.push(dir);
   const store = new SessionStore(dir);
@@ -103,6 +105,7 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
     getSecret: async () => undefined,
     pushEvent: (env) => events.push(env),
     pushSessions: (list) => pushed.push(list),
+    pushSessionIndex: opts.pushSessionIndex,
     notify: () => undefined,
     log: () => undefined,
     appInstructions: async () => 'Always keep tests green.',
@@ -117,6 +120,45 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
 }
 
 describe('SessionManager.switchHarness', () => {
+  it('publishes accepted handoff consumption even when saving sessions.json fails', async () => {
+    let rows: SessionMeta[] = [];
+    const desktop = new DesktopSessionIndex(() => rows, (next) => { rows = next; });
+    const { dir, store, manager, events } = await rig(undefined, { pushSessionIndex: (change) => desktop.change(change) });
+    const { id } = await manager.create({ config: { harness: 'native', projectRoot: dir, permissionMode: 'ask' } });
+    const control = await manager.create({ config: { harness: 'native', projectRoot: dir, permissionMode: 'ask' } });
+    await manager.send(id, { text: 'synthetic history for handoff' });
+    await manager.switchHarness(id, 'antigravity');
+    desktop.snapshot(manager.sessionIndexSnapshot());
+    const row = () => rows.find((entry) => entry.id === id);
+    expect(row()?.pendingForkContext).toBe(true);
+    const eventStart = events.length;
+    const fault = Object.assign(new Error('synthetic index ENOSPC'), { code: 'ENOSPC' });
+    const rename = fs.rename.bind(fs);
+    const faultWrite = vi.spyOn(fs, 'rename').mockImplementation(async (src, dest) => {
+      if (dest === path.join(dir, 'sessions.json') && !store.get(id)?.pendingForkContext) throw fault;
+      await rename(src, dest);
+    });
+    const send = manager.send(id, { text: 'accepted prompt' });
+    try {
+      await expect(send).rejects.toBe(fault);
+    } finally {
+      faultWrite.mockRestore();
+    }
+    expect(events.slice(eventStart).some(({ event }) => event.type === 'status' && event.status === 'idle')).toBe(true);
+    expect(store.get(id)?.pendingForkContext).toBeUndefined();
+    const saved = async () => (JSON.parse(await fs.readFile(path.join(dir, 'sessions.json'), 'utf8')) as SessionMeta[]).find((entry) => entry.id === id);
+    expect((await saved())?.pendingForkContext).toBe(true);
+    const atFault = row();
+    await manager.patch(control.id, { title: 'Unrelated save' });
+    expect(atFault?.pendingForkContext, 'desktop sees the consumed handoff despite ENOSPC').toBeUndefined();
+    expect(row()).toBe(atFault);
+    expect(rows.find((entry) => entry.id === control.id)?.title).toBe('Unrelated save');
+    expect(desktop.needsSnapshot).toBe(false);
+    expect((await saved())?.pendingForkContext).toBeUndefined();
+    await manager.send(id, { text: 'next prompt' });
+    const replaced = adapterState.created[1];
+    expect(replaced?.sent.map(({ text }) => text)).toEqual([expect.stringContaining('synthetic history for handoff'), 'next prompt']);
+  });
   it('drains queued usage under the old harness before switching and fences later totals', async () => {
     const { dir, analytics, manager, events } = await rig();
     const { id, usage } = await manager.create({ config: { harness: 'claude', projectRoot: dir, permissionMode: 'ask' } });

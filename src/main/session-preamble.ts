@@ -66,9 +66,8 @@ export class SessionPreamble {
   }
 
   /** Call after an accepted send, or when a dispatched controlled turn settles. */
-  async consume(id: string, source?: 'shared-skill'): Promise<boolean> {
-    const meta = this.deps.store.get(id);
-    if (!meta?.pendingForkContext && !meta?.pendingKnowledgeDigest && !meta?.pendingAppInstructions) return false;
+  async consume(meta: SessionMeta, publishChanged: () => void, source?: 'shared-skill'): Promise<void> {
+    if (!meta.pendingForkContext && !meta.pendingKnowledgeDigest && !meta.pendingAppInstructions) return;
     meta.pendingForkContext = undefined;
     meta.pendingForkContextAlternate = undefined;
     meta.pendingKnowledgeDigest = undefined;
@@ -78,8 +77,10 @@ export class SessionPreamble {
     } catch (error) {
       if (source !== 'shared-skill') throw error;
       // An index write cannot turn an already accepted Shared skill into a refused send.
-      this.deps.log('warn', `[${id}] session preamble state could not be saved after Shared skill dispatch`);
+      this.deps.log('warn', `[${meta.id}] session preamble state could not be saved after Shared skill dispatch`);
+    } finally {
+      // Publish the live mutation regardless of durability; the accepted send cannot be undone.
+      publishChanged();
     }
-    return true;
   }
 }

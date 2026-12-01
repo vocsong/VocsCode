@@ -128,6 +128,25 @@ describe('exclusive controlled turns', () => {
     expect(items.find((item) => item.kind === 'user')).toMatchObject({ text: 'Do the task' });
     expect(items.some((item) => item.kind === 'turn')).toBe(outcome === 'succeeded');
   });
+  it('preserves the controlled durability error after consuming first-message context', async () => {
+    const { manager, meta, store } = await fixture();
+    meta.knowledgeDigest = 'Project knowledge.';
+    meta.pendingKnowledgeDigest = true;
+    await store.upsert(meta);
+    const fault = new Error('Cannot save consumed context');
+    const upsert = vi.spyOn(store, 'upsert');
+    script = async (runtime) => {
+      runtime.begin();
+      runtime.finish();
+      upsert.mockRejectedValueOnce(fault);
+    };
+    await expect(run(manager)).rejects.toBe(fault);
+    expect(meta.pendingKnowledgeDigest).toBeUndefined();
+    expect(runtimes[0].adapter.send).toHaveBeenCalledExactlyOnceWith({
+      text: 'Project knowledge.\n\nDo the task', transcriptItemId: 'input_operation'
+    });
+  });
+
   it('binds synchronous completion to one stable input and persists the exact reply before returning', async () => {
     const { manager, restart, deps } = await fixture();
     const result = await run(manager);

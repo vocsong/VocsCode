@@ -493,18 +493,22 @@ export interface ForkSweepAnalytics {
  */
 export async function reconcileForkInheritance(
   analytics: ForkSweepAnalytics,
-  store: Pick<MigrationSessionStore, 'list' | 'readTranscript' | 'repriceTurns' | 'persist'>,
+  store: Pick<MigrationSessionStore, 'get' | 'list' | 'readTranscript' | 'repriceTurns' | 'persist'>,
   log: Logger,
   publishChanged?: (ids: readonly string[]) => void
 ): Promise<void> {
   const started = Date.now();
   const metas = store.list();
   const inheritances = new Map<string, ForkInheritance>();
+  const owners = new Map<string, SessionMeta>();
   let failed = 0;
   for (const meta of metas) {
     try {
       const found = inheritedUsageOf(meta, await store.readTranscript(meta.id));
-      if (found) inheritances.set(meta.id, found);
+      if (found && store.get(meta.id) === meta) {
+        inheritances.set(meta.id, found);
+        owners.set(meta.id, meta);
+      }
     } catch (e) {
       // A transcript that could not be read is one this pass cannot judge. Leaving the version at 2
       // keeps the sweep owed, which costs another read next boot; settling anyway would quietly
@@ -518,15 +522,24 @@ export async function reconcileForkInheritance(
     if (!failed) await analytics.settleForkSweep();
     return;
   }
+  // A deletion or re-import may have overtaken the yielding scan.
+  for (const [id, owner] of owners) {
+    if (store.get(id) !== owner) inheritances.delete(id);
+  }
   const { ids, usd } = analytics.reconcileForks(metas, inheritances);
   let rows = 0;
-  for (const [id, found] of inheritances) {
-    if (!found.carriedIds.length) continue;
-    const carried = new Set(found.carriedIds);
-    rows += await store.repriceTurns(id, (turn) => (carried.has(turn.id) ? 0 : undefined));
+  try {
+    for (const [id, found] of inheritances) {
+      if (!found.carriedIds.length || store.get(id) !== owners.get(id)) continue;
+      const carried = new Set(found.carriedIds);
+      rows += await store.repriceTurns(id, (turn) => (carried.has(turn.id) ? 0 : undefined));
+    }
+    await store.persist();
+  } finally {
+    // Reconciliation already changed live rows. A failed write still leaves the sweep unsettled.
+    const current = ids.filter((id) => store.get(id) === owners.get(id));
+    if (current.length) publishChanged?.(current);
   }
-  await store.persist();
-  if (ids.length) publishChanged?.(ids);
   if (!failed) await analytics.settleForkSweep();
   log(
     'info',
