@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01):** The pre-fix desktop code failed with `publish → publish → complete newest` (seed `20261201`, shrink path `5:2`): draining the oldest PUT left `snapshot-0` instead of `snapshot-1` (`mirror-transport-ordering-finding.log`). The unchanged property passed with the desktop fix (`mirror-transport-ordering-pass.log`). The independent replay (`mirror-transport-ordering-V-replay.log`) confirmed that the deterministic test failed on develop base `4649a117` (`draft` instead of `final transcript`) and passed on fix `5a371435`.
 
-**Synced at:** `5a371435d897c740742b2724fe71f47beb2820b9` (production revision tested; the review follow-up changes only documentation, check registration, and routing tests).
+**Synced at:** `1c8f890a` (production revision tested: the fix rebased onto develop `8fa57e65`, with `src/main/remote/mirror-transport.ts` byte-identical to the verified `5a371435`; the review follow-up changes only documentation, check registration, and routing tests).
