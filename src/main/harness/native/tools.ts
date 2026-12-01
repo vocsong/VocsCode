@@ -299,7 +299,7 @@ async function terminate(child: ChildProcess): Promise<void> {
   }
 }
 
-export async function runBash(cwd: string, command: string, timeoutMs: number, signal: AbortSignal, onOutput?: (chunk: string) => void): Promise<ToolExecResult> {
+export async function runBash(cwd: string, command: string, timeoutMs: number, signal: AbortSignal, onOutput?: (chunk: string) => void, sessionId?: string): Promise<ToolExecResult> {
   if (signal.aborted) return { output: '[interrupted before execution; exit code: not started]', isError: true, exitCode: null };
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { output: 'timeout_ms must be a positive number in milliseconds.', isError: true };
   const duration = Math.min(Math.max(timeoutMs, 1000), 600_000);
@@ -309,7 +309,8 @@ export async function runBash(cwd: string, command: string, timeoutMs: number, s
     let reason = '';
     let done = false;
     let termination: Promise<void> | undefined;
-    const child = spawn(sh.file, sh.args(command), { cwd, env: process.env, windowsHide: true, windowsVerbatimArguments: sh.windowsVerbatimArguments, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    const env = sessionId === undefined ? process.env : { ...process.env, VOCS_CODE_SESSION_ID: sessionId };
+    const child = spawn(sh.file, sh.args(command), { cwd, env, windowsHide: true, windowsVerbatimArguments: sh.windowsVerbatimArguments, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
     const stop = (why: string) => {
       if (done || termination) return;
       reason = why;

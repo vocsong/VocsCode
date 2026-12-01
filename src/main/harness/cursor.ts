@@ -183,6 +183,7 @@ export class CursorAdapter implements HarnessAdapter {
   private buildOptions(): Partial<AgentOptions> {
     const meta = this.ctx.session();
     const plan = this.permissionMode === 'plan';
+    // Cursor's SDK has no env option for passing VOCS_CODE_SESSION_ID to its runtime.
     return {
       apiKey: this.apiKey,
       model: this.model,

@@ -142,7 +142,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     if (provider) assertEndpointUrl(provider.baseUrl);
     const bin = this.ctx.runtime.resolve('codex');
     if (!bin) throw new Error('Codex CLI not found. Install it with `npm install -g @openai/codex` or set the path in Settings.');
-    const env: NodeJS.ProcessEnv = { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env, VOCS_CODE_SESSION_ID: this.ctx.sessionId };
     const key = await this.ctx.getApiKey('openai');
     if (key && !env.OPENAI_API_KEY && !env.CODEX_API_KEY) env.OPENAI_API_KEY = key;
     if (provider?.envKey) {

@@ -29,10 +29,10 @@ export async function resolveAcpLaunch(
       id, name: HARNESS_BY_ID[id].name, description: '',
       command: binary.path, args: [...ANTIGRAVITY_ACP_ARGS]
     };
-    return { preset, command: preset.command, args: preset.args, env: antigravityAccountEnv() };
+    return { preset, command: preset.command, args: preset.args, env: { ...antigravityAccountEnv(), VOCS_CODE_SESSION_ID: ctx.sessionId } };
   }
   const preset = resolveAcpPreset(ctx);
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(preset.env ?? {}) };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...preset.env, VOCS_CODE_SESSION_ID: ctx.sessionId };
   for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
     if (!env[envKey]) {
       const key = await ctx.getApiKey(pid);

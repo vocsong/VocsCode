@@ -99,7 +99,7 @@ export class CodexExecAdapter implements HarnessAdapter {
     }
     const config = Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : undefined;
     this.ctx.log('info', `codex exec SDK: ${exe ? `${exe.path} (${exe.source} runtime${bin && bin.path !== exe.path ? `, in place of the shim ${bin.path}` : ''})` : 'SDK-bundled binary'}${config ? `, ${mcp.length} MCP server(s)` : ''}`);
-    this.codexOptions = { codexPathOverride: override, env, config };
+    this.codexOptions = { codexPathOverride: override, env: { ...env, VOCS_CODE_SESSION_ID: this.ctx.sessionId }, config };
     this.configureFastMode(this.fastMode);
     this.effort = this.ctx.effort();
     this.usage = new TurnUsageTracker(meta.usage);
