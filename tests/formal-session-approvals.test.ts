@@ -104,6 +104,26 @@ it('restores running when interrupt denies the last approval in a busy Pi sessio
   });
 });
 
+it.each([
+  ['user Stop', 'idle'],
+  ['harness exit', 'stopped'],
+  ['fatal error', 'error'],
+] as const)('%s denies pending approvals and preserves the %s status', async (end, status) => {
+  await withScriptedPi(async (manager, root, getRuntime) => {
+    const { id } = await manager.create({ config: { harness: 'pi', projectRoot: root, permissionMode: 'ask' } });
+    await manager.send(id, { text: 'Scripted input' });
+    const runtime = getRuntime();
+    const result = runtime.requestApproval({
+      kind: 'tool', title: 'Scripted operation', options: [{ id: 'deny', label: 'Deny', kind: 'deny' }],
+    });
+    if (end === 'user Stop') await manager.stop(id);
+    else if (end === 'harness exit') runtime.emit({ type: 'status', status: 'stopped' });
+    else runtime.emit({ type: 'error', message: 'Scripted fatal error', fatal: true });
+    await expect(result).resolves.toMatchObject({ optionId: 'deny' });
+    expect(manager.get(id)?.status).toBe(status);
+  });
+});
+
 it('L3: only explicit Allow grants a pending approval, and awaiting means approvals are pending', async () => {
   await withScriptedPi(async (manager, root, getRuntime) => {
     await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 24 }), async (steps) => {

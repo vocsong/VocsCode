@@ -131,6 +131,13 @@
       ]
     },
     {
+      "id": "session-approvals",
+      "paths": ["src/main/session-manager.ts", "tests/formal-session-approvals.test.ts"],
+      "checks": [
+        { "id": "formal.session-approvals", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/session-approvals.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [
