@@ -186,6 +186,19 @@ describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicator
     expect(screen.getByTestId('processes-session-count').textContent).toBe('1');
   });
 
+  it('shows attributed Builder activity on a merged row without a process summary', () => {
+    const session = makeSession({ status: 'merged', ongoing: [
+      { id: 'builder:run/b1', kind: 'builder', label: 'S3 · builder/activity', detail: 'stalled', startedAt: NOW - 1000 }
+    ] });
+    useStore.setState({ sessions: [session] });
+    render(<><Sidebar /><OngoingActivityStrip session={session} /></>);
+    expect(within(screen.getByTestId('session-row')).getByTestId('session-ongoing-status').textContent).toBe('1 builder');
+    expect(screen.getByText('Builder stalled')).toBeTruthy();
+    expect(screen.getByText('S3 · builder/activity')).toBeTruthy();
+    expect(screen.getByText(/stalled · /)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Inspect|Stop/ })).toBeNull();
+  });
+
   it('lets live background work replace a parked git label in the Sidebar row', () => {
     // A lead whose earlier PR merged goes on to watch a builder: the row must not read MERGED.
     useStore.setState({

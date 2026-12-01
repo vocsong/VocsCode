@@ -179,6 +179,21 @@ describe('the tray', () => {
     expect(screen.getByTestId('activity-row').querySelector('.activity-row-time')?.textContent).toBe('Working');
   });
 
+  it('counts a merged Lead with portable Builder activity and does not double-count its supervisor', () => {
+    const { container } = renderSidebar([session('lead', { status: 'merged', ongoing: [
+      { id: 'builder:run/b1', kind: 'builder', label: 'S3 · builder/activity', detail: 'stalled', startedAt: 1 },
+      { id: 'task:t', kind: 'task', label: 'Watch', startedAt: 2 }
+    ] })]);
+    expect(badges(container)).toEqual(['1 running']);
+    fireEvent.click(screen.getByTestId('activity-trigger'));
+    expect(screen.getByTestId('activity-row').querySelector('.activity-row-time')?.textContent).toBe('1 builder');
+    act(() => {
+      const supervisor = { pid: 9, startedAt: 1, name: 'node.exe', label: 'builders.mjs _supervise', command: 'node builders.mjs _supervise', detached: true };
+      useStore.setState({ processSummary: { count: 1, orphaned: 0, bySession: { lead: [supervisor] } } });
+    });
+    expect(screen.getByTestId('activity-row').querySelector('.activity-row-time')?.textContent).toBe('1 builder');
+  });
+
   it('lists a merged session with live builders or tasks as running, with an ongoing dot', () => {
     renderSidebar([
       session('lead', { status: 'merged' }),

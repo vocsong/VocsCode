@@ -2,15 +2,15 @@
  * Normalized ongoing background activity for a session, independent of whether the parent turn
  * is currently running or idle. Keep this file free of Node/Electron/DOM imports.
  *
- * Autonomous agent work (`subagent` | `task` | `hook`) rides on `SessionMeta.ongoing` (ephemeral,
+ * Autonomous harness work and playbook Builders ride on `SessionMeta.ongoing` (ephemeral,
  * never persisted across restarts) and reaches both desktop and paired remote web shells.
  * Desktop-only OS process activity rides separately on `ProcessSummary.bySession` so OS PIDs and
  * command lines stay off remote channels.
  */
-export type OngoingKind = 'subagent' | 'task' | 'hook';
+export type OngoingKind = 'subagent' | 'task' | 'hook' | 'builder';
 
 /** Independent producer channel for `SessionEvent { type: 'ongoing' }` (replace semantics per source). */
-export type OngoingSource = 'tasks' | 'hooks' | 'wakeup' | 'threads' | 'builder-watch';
+export type OngoingSource = 'tasks' | 'hooks' | 'wakeup' | 'threads' | 'builder-watch' | 'builders';
 
 export interface OngoingItem {
   /** Stable per-session key, e.g. `subagent:<runId>`, `task:<taskId>`, `hook:<hookId>`, `thread:<threadId>`. */
@@ -45,6 +45,15 @@ export function runningSubagentCount(session: { ongoing?: readonly OngoingItem[]
   return count;
 }
 
+/** Merge the portable Builder source and the desktop supervisor fallback without double-counting. */
+export function liveBuilderCount(session: { ongoing?: readonly OngoingItem[] } | undefined, supervisors = 0): number {
+  let builders = 0;
+  for (const item of session?.ongoing ?? []) if (item.kind === 'builder') builders++;
+  return Math.max(builders, supervisors);
+}
+
+const builderLabel = (count: number): string => `${count} ${count === 1 ? 'builder' : 'builders'}`;
+
 /** True when a session has either an active parent turn or live autonomous background work. */
 export function isSessionActiveWork(session: { status: 'idle' | 'starting' | 'running' | 'awaiting' | 'error' | 'stopped' | 'pr' | 'merged'; ongoing?: readonly OngoingItem[] }): boolean {
   return session.status === 'starting' || session.status === 'running' || session.status === 'awaiting' || hasOngoingWork(session);
@@ -53,6 +62,8 @@ export function isSessionActiveWork(session: { status: 'idle' | 'starting' | 'ru
 /** Short label for sidebar pills and compact badges (e.g. `1 subagent`, `2 hooks`, `3 ongoing`). */
 export function ongoingBadgeLabel(items: readonly OngoingItem[]): string {
   if (items.length === 0) return '';
+  const builders = liveBuilderCount({ ongoing: items });
+  if (builders > 0) return builders === items.length ? builderLabel(builders) : `${items.length} ongoing`;
   let subagents = 0;
   let tasks = 0;
   let hooks = 0;
@@ -96,9 +107,11 @@ export function sessionActivityBadge(session: { status: string; ongoing?: readon
   if (!isParkedStatus(session.status) || !hasLiveWork(session, builders)) return null;
   const ongoing = session.ongoing ?? [];
   const labels = ongoing.map((i) => i.label).filter(Boolean);
-  if (builders > 0) {
-    const noun = builders === 1 ? 'builder' : 'builders';
-    return { label: `${builders} ${noun}`, title: [`${builders} playbook ${noun} running`, ...labels].join(' · ') };
+  const count = liveBuilderCount(session, builders);
+  if (count > 0) {
+    const noun = count === 1 ? 'builder' : 'builders';
+    const state = ongoing.some((item) => item.kind === 'builder' && item.detail === 'stalled') ? 'active' : 'running';
+    return { label: builderLabel(count), title: [`${count} playbook ${noun} ${state}`, ...labels].join(' · ') };
   }
   return { label: ongoingBadgeLabel(ongoing), title: labels.join(' · ') };
 }
@@ -110,6 +123,7 @@ export function ongoingStripHeadline(items: readonly OngoingItem[]): string {
     const item = items[0]!;
     if (item.kind === 'subagent') return item.agent ? `Background ${item.agent} running` : 'Background subagent running';
     if (item.kind === 'hook') return item.detail ? `${item.detail} hook running` : 'Hook running';
+    if (item.kind === 'builder') return item.detail === 'stalled' ? 'Builder stalled' : 'Builder running';
     if (item.detail === 'wakeup') return 'Delivering subagent result…';
     if (item.detail === 'local_bash' || item.detail === 'terminal') return 'Background command running';
     if (item.detail === 'local_workflow') return 'Background workflow running';
@@ -124,13 +138,18 @@ export function ongoingStripHeadline(items: readonly OngoingItem[]): string {
   for (const item of items) {
     if (item.kind === 'subagent') subagents++;
     else if (item.kind === 'hook') hooks++;
-    else tasks++;
+    else if (item.kind === 'task') tasks++;
   }
+  const builders = liveBuilderCount({ ongoing: items });
+  const stalled = items.filter((item) => item.kind === 'builder' && item.detail === 'stalled').length;
+  if (stalled === items.length) return `${builderLabel(stalled)} stalled`;
   const parts: string[] = [];
+  if (builders > stalled) parts.push(builderLabel(builders - stalled));
   if (subagents) parts.push(`${subagents} ${subagents === 1 ? 'subagent' : 'subagents'}`);
   if (tasks) parts.push(`${tasks} ${tasks === 1 ? 'task' : 'tasks'}`);
   if (hooks) parts.push(`${hooks} ${hooks === 1 ? 'hook' : 'hooks'}`);
-  return `${parts.join(', ')} running in background`;
+  const running = `${parts.join(', ')} running in background`;
+  return stalled > 0 ? `${running} · ${builderLabel(stalled)} stalled` : running;
 }
 
 /** Structural equality for ongoing lists so unchanged updates do not trigger redundant pushes. */

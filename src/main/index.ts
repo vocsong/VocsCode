@@ -45,6 +45,7 @@ import { deliverSessionNotificationSound } from './session-notification-sound';
 import { retireLegacyMissionData } from './legacy-mission';
 import { createProcessSource } from './process-snapshot';
 import { ProcessTracker } from './process-tracker';
+import { createBuilderActivityReader, readBuilderStatusFiles, resolveBuilderCheckout } from './builder-activity';
 import { SettingsStore } from './settings';
 import { AppInstructions } from './app-instructions';
 import { runGracefulShutdown } from './shutdown';
@@ -496,6 +497,13 @@ async function main(): Promise<void> {
     selectGraphSession(desktopFocus.state().sessionId);
   });
 
+  let quitting = false;
+  let scanningBuilders = false;
+  const readBuilderActivity = createBuilderActivityReader({
+    resolveCheckout: resolveBuilderCheckout, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: process.platform
+  });
+  const builderLeads = () => sessionsRef.list({ refreshGit: false }).filter((session) => !session.archived);
+
   // The Processes panel: every process the app starts, through any session, terminal or tool. It
   // observes spawns from here on, before a session, server or shell can start one, and saves what
   // it tracks so the next launch can find anything this run leaves behind.
@@ -510,6 +518,22 @@ async function main(): Promise<void> {
     registryFile: path.join(userData, 'processes.json'),
     cpuCount: os.availableParallelism(),
     onSummary: (summary) => pushAll(PUSH_CHANNELS.processSummary, summary),
+    onSnapshot: (raw) => {
+      if (quitting || scanningBuilders) return;
+      scanningBuilders = true;
+      const leads = builderLeads().map(({ id, cwd }) => ({ id, cwd }));
+      const snapshot = new Map(raw.map(({ pid, startedAt }) => [pid, startedAt]));
+      void readBuilderActivity(leads, snapshot).then((items) => {
+        if (quitting) return;
+        // A move, archive or new session can change cwd fallback while Git or disk reads are pending.
+        const current = new Map(builderLeads().map(({ id, cwd }) => [id, cwd]));
+        if (current.size === leads.length && leads.every(({ id, cwd }) => current.get(id) === cwd)) {
+          sessionsRef.replaceBuilderActivity(items);
+        }
+      }).catch((e) => log('warn', `Builder activity sample failed: ${String(e)}`)).finally(() => {
+        scanningBuilders = false;
+      });
+    },
     log
   });
   processesRef = processes;
@@ -748,7 +772,6 @@ async function main(): Promise<void> {
     log('debug', 'all windows closed');
     if (process.platform !== 'darwin') app.quit();
   });
-  let quitting = false;
   app.on('before-quit', (e) => {
     if (quitting) return;
     quitting = true;

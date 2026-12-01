@@ -22,7 +22,7 @@ import type {
 import { branchNameFromText, branchSlug, normalizeBranchPrefix } from '../shared/branch-prefix';
 import { fastModeSupport } from '../shared/fast-mode';
 import { HARNESS_BY_ID, assertPermissionModeOffered, closestPermissionMode } from '../shared/harness-meta';
-import { hasOngoingWork } from '../shared/ongoing';
+import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/ongoing';
 import { validateQuestionResponse } from '../shared/question-response';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../shared/shared-skills';
 import { createAdapter } from './harness/registry';
@@ -117,6 +117,8 @@ export class SessionManager {
    * they never block the session itself. */
   private retiring = new Map<string, Set<ActiveSession>>();
   private listeners = new Set<(env: SessionEventEnvelope) => void>();
+  // Builders are app-owned, so they can outlive a harness runtime or precede its startup.
+  private builderItems = new Map<string, OngoingItem[]>();
   private persistTimers = new Map<string, NodeJS.Timeout>();
   /**
    * Title calls made for a session this run. A failed call leaves the placeholder, so the next
@@ -173,6 +175,7 @@ export class SessionManager {
     });
     this.stream = new SessionStreamController({
       getActive: (id) => this.active.get(id),
+      getBuilders: (id) => this.builderItems.get(id),
       getSession: (id) => this.get(id),
       isControlled: (id) => this.controlled.has(id),
       isViewing: (id) => this.deps.isViewing?.(id) ?? false,
@@ -195,6 +198,17 @@ export class SessionManager {
 
   get(id: string): SessionMeta | undefined {
     return this.deps.store.get(id);
+  }
+
+  /** Replace the Builders source for every Lead, including those without a live adapter. */
+  replaceBuilderActivity(bySession: ReadonlyMap<string, OngoingItem[]>): void {
+    for (const id of new Set([...this.builderItems.keys(), ...bySession.keys()])) {
+      const meta = this.get(id);
+      const items = meta && !meta.archived ? bySession.get(id) ?? [] : [];
+      if (sameOngoingItems(this.builderItems.get(id), items)) continue;
+      if (meta) this.emit(id, { type: 'ongoing', source: 'builders', items });
+      else this.builderItems.delete(id);
+    }
   }
 
   /** Observers see normalized events only after the manager has updated its own bookkeeping. */
@@ -1638,7 +1652,7 @@ export class SessionManager {
     active.deferredGoalContinuation = null;
     active.ongoingBySource?.clear();
     const metaClearing = this.get(id);
-    if (metaClearing && this.active.get(id) === active) metaClearing.ongoing = undefined;
+    if (metaClearing && this.active.get(id) === active) metaClearing.ongoing = this.builderItems.get(id);
     if (this.active.get(id) === active) this.active.delete(id);
     const retiring = this.retiring.get(id) ?? new Set<ActiveSession>();
     retiring.add(active);
@@ -2068,7 +2082,7 @@ export class SessionManager {
             for (const [childId, child] of active.nativeChildren ?? []) {
               if (child.running) active.nativeChildren.set(childId, { ...child, running: false });
             }
-            meta.ongoing = undefined;
+            meta.ongoing = this.builderItems.get(sessionId);
           }
           // The harness process exiting says nothing about the branch's git state: a session
           // parked on pr/merged keeps its git-derived status instead of flipping to stopped.
@@ -2134,7 +2148,12 @@ export class SessionManager {
         break;
       }
       case 'ongoing': {
-        if (active) {
+        if (event.source === 'builders') {
+          if (runtime || !meta) return;
+          if (event.items.length && !meta.archived) this.builderItems.set(sessionId, event.items);
+          else this.builderItems.delete(sessionId);
+          this.stream.syncOngoing(sessionId, active);
+        } else if (active) {
           const sources = (active.ongoingBySource ??= new Map());
           if (event.items.length) sources.set(event.source, event.items);
           else sources.delete(event.source);
