@@ -16,4 +16,4 @@
 
 Removing the steer reset in `drainQueue` made the strengthened check fail with the same CI seed. It shrank to `send now → send now → send steer → complete`: turn-1 ended before its ID was known, and when turn-2's ID arrived during the drain, the old steer went to turn-2 instead of starting a later turn (`codex-turn-admission-mutant-2.log`, shrink path `100:2:1:8:12:1`). The check passed again after restoring the reset.
 
-**Synced at:** `7f5d7e46da9dc8602f6852f4cfe50e84bed144ba` (production revision tested; this follow-up changes only tests and documentation).
+**Synced at:** `972602e372d471ca3c90ea5cd410c96252c9c57d` (production revision tested: the fix rebased onto develop `8fa57e65`, byte-identical to `7f5d7e46`; this follow-up changes only tests and documentation).
