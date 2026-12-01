@@ -65,7 +65,8 @@ function scenario() {
   const fakeGh = path.join(fixtures, 'fake-gh.cjs');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive)$/i.test(key))),
+      // Keep Windows profile/module discovery available for the real PowerShell CIM probe.
+      /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive|appdata|localappdata|programdata|psmodulepath)$/i.test(key))),
     LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_ALLOW_PROTOCOL: 'file',
     VOCS_READINESS_GH: fakeGh, VOCS_BUILDERS_GH_SCRIPT: fakeGh,
     TEST_GH_CALLS: callsFile, TEST_GH_REPLIES: repliesFile,
