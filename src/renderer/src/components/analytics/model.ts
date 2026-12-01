@@ -22,6 +22,7 @@ export const TABS: { id: AnalyticsTab; label: string; icon: string }[] = [
   { id: 'activity', label: 'Activity', icon: 'activity' },
   { id: 'tools', label: 'Tools & files', icon: 'wrench' },
   { id: 'code', label: 'Code output', icon: 'code' },
+  { id: 'pullRequests', label: 'Pull requests', icon: 'pr' },
   { id: 'reliability', label: 'Reliability', icon: 'shield' },
   { id: 'sessions', label: 'Sessions', icon: 'list' }
 ];
@@ -135,6 +136,8 @@ export interface ChartSeries {
   values: (number | null)[];
   /** A CSS colour, normally a `var(--chart-n)` token so it follows the theme's light/dark base. */
   color: string;
+  /** Optional line marker shape; a dot fits inside a ring when their values coincide. */
+  marker?: 'dot' | 'ring';
 }
 
 export type Metric = 'cost' | 'tokens' | 'turns' | 'toolCalls' | 'duration';
@@ -366,6 +369,19 @@ export function fmtMs(ms: number): string {
   if (m < 60) return `${m}m ${Math.round(s - m * 60)}s`;
   const h = Math.floor(m / 60);
   return `${h}h ${m - h * 60}m`;
+}
+
+/** Elapsed time for multi-day samples; zero is a measurement, null is not. */
+export function fmtDuration(ms: number | null): string {
+  if (ms === null) return '—';
+  if (ms === 0) return '0s';
+  const hours = Math.floor(ms / 3_600_000);
+  return hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : fmtMs(ms);
+}
+
+/** Compact labels for ticks; the tooltip and table keep the full duration. */
+export function fmtDurationAxis(ms: number): string {
+  return fmtDuration(ms).replace(/ 0[smh]$/, '').replace(/\.0s$/, 's');
 }
 
 function fmtMsAxis(ms: number): string {

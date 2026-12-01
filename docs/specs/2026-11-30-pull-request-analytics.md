@@ -1,6 +1,6 @@
 # Pull request analytics
 
-Status: draft for sign-off · 2026-11-30
+Status: shipped to develop · 2026-12-01 (signed off 2026-11-30)
 
 The analytics dashboard says how much an agent cost and did, but nothing about what was delivered.
 This adds a **Pull requests** tab, on desktop and code.vocs.io, with delivery numbers for every PR
@@ -101,9 +101,9 @@ at release. A desktop must keep syncing against a relay that doesn't know PR par
 with PR parts is refused as invalid, retry without them and remember that for the session (or an
 equivalent mechanism with a regression test). Raise `ANALYTICS_MAX_PARTS` for the new part family.
 
-- [ ] S1 PR records, fetch, store, report
-- [ ] S2 Snapshot, relay and web data path
-- [ ] S3 Pull requests tab and Overview tile
+- [x] S1 PR records, fetch, store, report (PR 799)
+- [x] S2 Snapshot, relay and web data path (PR 801)
+- [x] S3 Pull requests tab and Overview tile (PR 803)
 
 ## Out of scope
 

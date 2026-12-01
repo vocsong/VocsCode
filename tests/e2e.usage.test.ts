@@ -12,6 +12,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
+import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
 import { PUSH_CHANNELS } from '../src/shared/ipc';
 import type { SessionEventEnvelope, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, openAnalytics, seedSettings } from './e2e-ui';
@@ -441,6 +442,73 @@ describe.runIf(enabled)('electron e2e: usage repair', () => {
     await again.getByTestId('usage-panel').waitFor({ timeout: 30_000 });
     expect(await again.locator('.usage-hero-value').innerText()).toBe('$0.94');
   }, 240_000);
+});
+
+describe.runIf(enabled)('electron e2e: pull request analytics', () => {
+  it('shows persisted PRs and updates the event counts when the range changes', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-usage-prs-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    const day = 86_400_000;
+    const yesterday = Math.floor(Date.now() / day) * day - day;
+    const repo = 'sample/widget';
+    const merged: PullRequestRecord = {
+      repo, number: 1, url: `https://github.com/${repo}/pull/1`, title: 'Seeded merged PR',
+      state: 'merged', isDraft: false, createdAt: yesterday - day, mergedAt: yesterday, updatedAt: yesterday,
+      additions: 120, deletions: 30, reviewDecision: 'approved', checks: 'passed'
+    };
+    const records: PullRequestRecord[] = [
+      merged,
+      { ...merged, number: 2, url: `https://github.com/${repo}/pull/2`, title: 'Older merged PR', createdAt: yesterday - 10 * day, mergedAt: yesterday - 9 * day, updatedAt: yesterday - 9 * day },
+      { ...merged, number: 3, url: `https://github.com/${repo}/pull/3`, title: 'Current draft', state: 'open', isDraft: true, mergedAt: undefined, createdAt: yesterday - 45 * day, additions: 12, deletions: 3, reviewDecision: 'none', checks: 'none' },
+      { ...merged, number: 4, url: `https://github.com/${repo}/pull/4`, title: 'Closed PR', state: 'closed', mergedAt: undefined, closedAt: yesterday - 3 * day, createdAt: yesterday - 5 * day, additions: 600, reviewDecision: 'changes_requested', checks: 'failed' }
+    ];
+    let prApp: ElectronApplication | undefined;
+    try {
+      await fs.mkdir(userData, { recursive: true });
+      await fs.mkdir(project, { recursive: true });
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+      await fs.writeFile(path.join(userData, 'analytics.json'), JSON.stringify({
+        version: 2,
+        pullRequests: { accountId: '1', reposByOrigin: { [repo]: [repo] }, cursors: { [repo]: yesterday }, records, lastRefreshedAt: yesterday }
+      }));
+      const packaged = process.env.HARNESS_E2E_EXE;
+      prApp = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData, { VOCS_CODE_PR_ANALYTICS_DISABLE: '1' }),
+        timeout: 60_000
+      });
+      const win = await prApp.firstWindow();
+      await expectQuietWindow(prApp);
+      await openAnalytics(win);
+      await win.getByRole('tab', { name: 'Pull requests', exact: true }).click({ timeout: 5_000 });
+      const tile = (label: string) => win.locator('.kpi').filter({ has: win.getByText(label, { exact: true }) });
+      const value = (label: string) => tile(label).locator('.kpi-value').innerText();
+      await expect.poll(() => value('Merged')).toBe('2');
+      expect(await value('Created')).toBe('3');
+      expect(await value('Closed without merging')).toBe('1');
+      expect(await value('Open now')).toBe('1');
+      expect(await tile('Open now').locator('.kpi-sub').innerText()).toBe('1 draft');
+      expect(await value('CI pass rate')).toBe('67%');
+      await win.getByRole('img', { name: 'Time to merge per day' }).waitFor();
+      await fs.mkdir(shots, { recursive: true });
+      await win.screenshot({ path: path.join(shots, 'usage-07-pull-requests.png'), animations: 'disabled' });
+      await win.getByRole('table', { name: 'Pull requests by repository' }).scrollIntoViewIfNeeded();
+      expect(await win.getByRole('cell', { name: repo, exact: true }).innerText()).toBe(repo);
+      await win.screenshot({ path: path.join(shots, 'usage-08-pull-request-breakdowns.png'), animations: 'disabled' });
+
+      await win.getByRole('radio', { name: '7 days' }).click();
+      await expect.poll(() => value('Merged')).toBe('1');
+      expect(await value('Open now')).toBe('1');
+      expect(await value('CI pass rate')).toBe('50%');
+      await win.getByRole('tab', { name: 'Overview', exact: true }).click();
+      expect(await value('PRs merged')).toBe('1');
+    } finally {
+      await prApp?.close();
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }, 120_000);
 });
 
 /**
