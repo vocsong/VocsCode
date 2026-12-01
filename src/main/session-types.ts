@@ -36,7 +36,8 @@ export interface SessionManagerDeps {
   analytics: AnalyticsStore;
   getSecret: (providerId: string) => Promise<string | undefined>;
   pushEvent: (env: SessionEventEnvelope) => void;
-  pushSessions: (sessions: SessionMeta[]) => void;
+  pushSessions?: (sessions: SessionMeta[]) => void;
+  pushSessionIndex?: (change: import('../shared/ipc').SessionIndexChange) => void;
   notify: (sessionId: string, title: string, body: string, soundEvent?: NotificationSoundEvent) => void;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Whether this session is on screen in the focused desktop window (DesktopFocusTracker). A turn

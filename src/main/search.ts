@@ -219,6 +219,8 @@ export class SearchIndex {
     this.coverage.delete(sessionId);
     this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
     this.resync.add(sessionId);
+    const meta = this.deps.store.get(sessionId);
+    if (meta) this.updateMeta(meta);
     this.scheduleFlush();
   }
 
@@ -229,24 +231,40 @@ export class SearchIndex {
     this.coverage.delete(sessionId);
     this.resync.delete(sessionId);
     this.db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
-    this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
+    this.dropMeta(sessionId);
     this.db.prepare('DELETE FROM files WHERE sessionId = ?').run(sessionId);
   }
 
-  /** Keeps the meta tier in sync with the current session list (called on every pushSessions). */
-  syncMeta(list: SessionMeta[]): void {
+  private metaValues = new Map<string, [string, string, string]>();
+
+  dropMeta(id: string): void {
+    if (!this.db || !this.metaValues.has(id)) return;
+    this.stmt('DELETE FROM session_meta WHERE sessionId = ?').run(id);
+    this.metaValues.delete(id);
+  }
+
+  updateMeta(s: SessionMeta): void {
     if (!this.db) return;
-    const upsert = this.stmt(
+    const next: [string, string, string] = [s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n')];
+    const previous = this.metaValues.get(s.id);
+    if (previous && previous.every((value, i) => value === next[i])) return;
+    this.stmt(
       `INSERT INTO session_meta(sessionId, title, goal, context) VALUES (?, ?, ?, ?)
        ON CONFLICT(sessionId) DO UPDATE SET title = excluded.title, goal = excluded.goal, context = excluded.context
        WHERE title <> excluded.title OR goal <> excluded.goal OR context <> excluded.context`
-    );
+    ).run(s.id, ...next);
+    this.metaValues.set(s.id, next);
+  }
+
+  /** Boot reconciliation; subsequent updates and removals name the affected sessions. */
+  syncMeta(list: SessionMeta[]): void {
+    if (!this.db) return;
+    this.metaValues.clear();
     const alive = new Set<string>();
     for (const s of list) {
       alive.add(s.id);
-      upsert.run(s.id, s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n'));
+      this.updateMeta(s);
     }
-    // Meta rows for deleted sessions go too.
     for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
       if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);
     }

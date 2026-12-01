@@ -228,9 +228,8 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           break;
         }
         case 'usage':
-          // Usage is also sent as a session event so the active panel can update without waiting for
-          // a full sessionsChanged snapshot. The main process still publishes that snapshot for the
-          // sidebar and non-renderer clients; ignore an identical value to avoid a duplicate render.
+          // Desktop metadata arrives on its own revision stream. Legacy clients still use the event.
+          if (window.harness.desktopSessionIndex) break;
           set((s) => {
             const current = s.sessions.find((session) => session.id === sessionId);
             if (!current || sameUsageTotals(current.usage, event.totals)) return {};
@@ -251,10 +250,12 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
       }
     },
 
-    setSessions(sessions) {
-      const ids = new Set(sessions.map((x) => x.id));
-      for (const id of rt.transcriptLoads.keys()) {
-        if (!ids.has(id)) {
+    setSessions(sessions, deleted, changed) {
+      const removedIds = deleted ? new Set(deleted) : undefined;
+      const ids = removedIds ? undefined : new Set(sessions.map((x) => x.id));
+      const isRemoved = (id: string) => removedIds?.has(id) ?? !ids!.has(id);
+      for (const id of removedIds ?? rt.transcriptLoads.keys()) {
+        if (isRemoved(id)) {
           rt.transcriptLoads.delete(id);
           dropPendingDeltas(rt, id);
         }
@@ -265,24 +266,26 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
       /** A pane left waiting for a pick after its neighbour closed, filled the way a lone pane would be. */
       let refilled: string | undefined;
       set((s) => {
-        const removed = new Set<string>();
-        for (const id of Object.keys(s.transcripts)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.loaded)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.transcriptErrors)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.transcriptFloors)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.transcriptStarts)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.activeTerminal)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.models)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.drafts)) if (!ids.has(id)) removed.add(id);
-        for (const id of Object.keys(s.composerHistory)) if (!ids.has(id)) removed.add(id);
-        // An in-place harness switch invalidates the old runtime's reported model list.
-        const prevById = new Map(s.sessions.map((x) => [x.id, x]));
+        const removed = removedIds ?? new Set<string>();
+        if (!removedIds) {
+          for (const state of [s.transcripts, s.loaded, s.transcriptErrors, s.transcriptFloors, s.transcriptStarts,
+            s.activeTerminal, s.models, s.drafts, s.draftSharedSkills, s.composerHistory]) {
+            for (const id of Object.keys(state)) if (isRemoved(id)) removed.add(id);
+          }
+        }
+        // An in-place switch invalidates the old runtime's reported model list. Deltas
+        // already carry the previous and next rows; only a snapshot needs to reconcile.
         const harnessChanged = new Set<string>();
-        for (const next of sessions) {
-          const prev = prevById.get(next.id);
-          if (prev && (prev.config.harness !== next.config.harness || prev.config.acpAgent !== next.config.acpAgent) && next.id in s.models) {
+        const checkHarness = (prev: SessionMeta | undefined, next: SessionMeta) => {
+          if (prev && next.id in s.models && (prev.config.harness !== next.config.harness || prev.config.acpAgent !== next.config.acpAgent)) {
             harnessChanged.add(next.id);
           }
+        };
+        if (changed) {
+          for (const { previous, next } of changed) checkHarness(previous, next);
+        } else if (Object.keys(s.models).length) {
+          const prevById = new Map(s.sessions.map((row) => [row.id, row]));
+          for (const next of sessions) checkHarness(prevById.get(next.id), next);
         }
         const activeId = s.activeId;
         const before = activeId ? s.sessions.find((x) => x.id === activeId) : undefined;

@@ -8,6 +8,7 @@ import { canInvoke, invoke, on } from '../api';
 import * as panes from '../panes';
 import { applyLayout, bootErrorMessage } from './helpers';
 import { getStoreOptions, resetStoreRuntime } from './runtime';
+import { DesktopSessionIndex } from './session-index';
 import { modelCatalogKey } from './types';
 import type { Getter, ModelCatalogEntry, Setter, State, StoreRuntime } from './types';
 
@@ -54,6 +55,28 @@ type HostSliceKeys =
   | 'clearComposerInsert';
 
 export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) => void) {
+  let index: DesktopSessionIndex;
+  let indexRead: Promise<void> | undefined;
+  const readIndex = (): Promise<void> => {
+    if (indexRead) return indexRead;
+    const generation = rt.storeGeneration;
+    const read = (async () => {
+      do {
+        const snapshot = await invoke('sessions:index', undefined);
+        if (generation !== rt.storeGeneration) return;
+        index.snapshot(snapshot);
+      } while (index.needsSnapshot);
+    })().finally(() => {
+      if (indexRead === read) indexRead = undefined;
+    });
+    indexRead = read;
+    return read;
+  };
+  const readSessions = async () => {
+    if (!window.harness.desktopSessionIndex) return invoke('sessions:list', undefined);
+    await readIndex();
+    return undefined;
+  };
   return (set: Setter, get: Getter): Pick<State, HostSliceKeys> => ({
     booted: false,
     bootError: null,
@@ -88,6 +111,14 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         if (!rt.subscribed) {
           try {
             on('push:sessionsChanged', (list) => get().setSessions(list));
+            if (window.harness.desktopSessionIndex) {
+              index ??= new DesktopSessionIndex(() => get().sessions, (rows, removed, changed) => get().setSessions(rows, removed, changed));
+              on('push:sessionIndex', (change) => {
+                if (!change) return;
+                index.change(change);
+                if (get().booted && index.needsSnapshot) void readIndex().catch(toastError);
+              });
+            }
             on('push:settingsChanged', (s) => get().setSettings(s));
             on('push:sessionEvent', (env) => get().applyEvent(env));
             on('push:focusSession', ({ sessionId }) => void get().setActive(sessionId).catch(toastError));
@@ -104,10 +135,15 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
           }
         }
         try {
-          const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
+          const generation = rt.storeGeneration;
+          const [settings, legacySessions] = await Promise.all([invoke('settings:get', undefined), readSessions()]);
           // A web shell cannot list local terminals: ask only for what this host can serve.
           const terminals = canInvoke('terminal:list') ? await invoke('terminal:list', undefined) : [];
-          set({ settings, sessions, terminals, terminalsLoaded: true, booted: true, remoteAccess: { viewOnly: settings.remote?.viewOnly === true } });
+          if (generation !== rt.storeGeneration) return;
+          if (window.harness.desktopSessionIndex && index.needsSnapshot) await readIndex();
+          if (generation !== rt.storeGeneration) return;
+          set({ settings, ...(legacySessions ? { sessions: legacySessions } : {}), terminals, terminalsLoaded: true, booted: true, remoteAccess: { viewOnly: settings.remote?.viewOnly === true } });
+          const sessions = get().sessions;
           // Refused channels are never invoked: a browser cannot update the app or read Vesta's state.
           if (canInvoke('update:state')) void invoke('update:state', undefined).then((s) => set({ updateState: s })).catch(() => undefined);
           if (canInvoke('agent:state')) void invoke('agent:state', undefined).then((s) => get().setAgentState(s)).catch(() => undefined);
@@ -142,11 +178,11 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
 
     async resync() {
       const generation = rt.storeGeneration;
-      const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
+      const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), readSessions()]);
       if (generation !== rt.storeGeneration) return;
       // The remote policy is live (`push:remotePolicy`) and boot owns its initial value; a resync
       // must not overwrite a newer push with a settings read that raced it.
-      set({ settings, sessions });
+      set({ settings, ...(sessions ? { sessions } : {}) });
       if (canInvoke('desktop:focus')) {
         void invoke('desktop:focus', undefined).then((focus) => {
           if (generation === rt.storeGeneration) set({ desktopFocus: focus });
@@ -160,6 +196,8 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
 
     reset() {
       resetStoreRuntime(rt);
+      index?.reset();
+      indexRead = undefined;
       // The push subscriptions from boot stay in place: they resolve the store dynamically, and a
       // computer switch must not double-subscribe when the new host boots.
       set({

@@ -26,6 +26,8 @@ export class SessionStore {
   private readonly root: string;
   private readonly indexFile: string;
   private sessions: SessionMeta[] = [];
+  private byId = new Map<string, { session: SessionMeta; order: number }>();
+  private nextOrder = 0;
   private writeQueue: Promise<void> = Promise.resolve();
   /** One shared generation waiting to start, in addition to any in-flight snapshot. */
   private pendingIndexWrite: Promise<void> | null = null;
@@ -75,6 +77,11 @@ export class SessionStore {
       if (s.fastModeStatus || s.config?.fastMode === true) s.fastModeStatus = { state: s.config?.fastMode === true ? 'requested' : 'off' };
       if (sanitizePersistedContextUsage(s.config?.harness, s.usage)) sanitizedContext++;
     }
+    this.byId.clear();
+    this.nextOrder = this.sessions.length;
+    this.sessions.forEach((session, i) => {
+      if (!this.byId.has(session.id)) this.byId.set(session.id, { session, order: this.sessions.length - i });
+    });
     if (sanitizedContext) await this.flushIndex();
     this.log('info', `loaded ${this.sessions.length} session(s)${reset ? `; ${reset} were still running at the last shutdown and are now idle` : ''}${sanitizedContext ? `; cleared inflated context count on ${sanitizedContext} claude session(s)` : ''}`);
     return this.sessions;
@@ -85,7 +92,16 @@ export class SessionStore {
   }
 
   get(id: string): SessionMeta | undefined {
-    return this.sessions.find((s) => s.id === id);
+    return this.byId.get(id)?.session;
+  }
+
+  indexRow(id: string): { session: SessionMeta; order: number } | undefined {
+    return this.byId.get(id);
+  }
+
+  private insert(meta: SessionMeta): void {
+    this.sessions.unshift(meta);
+    this.byId.set(meta.id, { session: meta, order: ++this.nextOrder });
   }
 
   sessionDir(id: string): string {
@@ -96,8 +112,10 @@ export class SessionStore {
   async upsert(meta: SessionMeta): Promise<void> {
     assertValidSessionId(meta.id);
     const idx = this.sessions.findIndex((s) => s.id === meta.id);
-    if (idx >= 0) this.sessions[idx] = meta;
-    else this.sessions.unshift(meta);
+    if (idx >= 0) {
+      this.sessions[idx] = meta;
+      this.byId.set(meta.id, { session: meta, order: this.byId.get(meta.id)!.order });
+    } else this.insert(meta);
     await this.flushIndex();
   }
 
@@ -130,7 +148,7 @@ export class SessionStore {
           // Do not expose the new metadata to concurrent snapshots until its index write succeeds.
           const publish = this.writeQueue.then(async () => {
             await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
-            this.sessions.unshift(meta);
+            this.insert(meta);
           });
           this.writeQueue = publish.catch(() => undefined);
           await publish;
@@ -195,12 +213,16 @@ export class SessionStore {
       const position = this.sessions.findIndex((s) => s.id === id);
       const original = this.sessions[position];
       this.sessions = this.sessions.filter((s) => s.id !== id);
+      this.byId.delete(id);
       try {
         await this.flushIndex();
       } catch (error) {
         // Only a queued import takes over the ID and directory. A queued remove still needs
         // the original entry so it can restore it too if its own index write fails.
-        if (original && this.imports.get(id) !== 'queued' && !this.get(id)) this.sessions.splice(position, 0, original);
+        if (original && this.imports.get(id) !== 'queued' && !this.get(id)) {
+          this.sessions.splice(position, 0, original);
+          this.byId.set(id, original);
+        }
         throw error;
       }
       await (this.transcriptWrites.get(id) ?? Promise.resolve()).catch(() => undefined);

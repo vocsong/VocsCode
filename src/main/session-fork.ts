@@ -16,7 +16,7 @@ export interface SessionForkHost {
   getSession(id: string): SessionMeta | undefined;
   transcript(id: string): Promise<TranscriptItem[]>;
   settings(): AppSettings;
-  pushSessions(): void;
+  pushSessions(ids: readonly string[]): void;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
 }
 
@@ -131,7 +131,7 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
     'info',
     `[${nid}] forked from ${id}${cross ? ` (${src.config.harness} → ${target})` : ''}; ${keep.length} transcript item(s) carried over${own ? `; worktree ${own.branch} at ${own.path}` : '; sharing the source directory'}`
   );
-  host.pushSessions();
+  host.pushSessions([meta.id]);
   return meta;
 }
 

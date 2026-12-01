@@ -130,6 +130,34 @@ async function launch(userData: string, entry = desktopEntry, extraEnv: Record<s
 }
 
 describe.runIf(enabled)('electron e2e: session view layout', () => {
+  it('applies desktop session revisions and picks a replacement after archive', async ({ onTestFinished }) => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-e2e-index-'));
+    onTestFinished(async () => {
+      await app?.close().catch(() => undefined);
+      app = null;
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const project = path.join(tmp, 'project');
+    const userData = path.join(tmp, 'data');
+    await fs.mkdir(project);
+    await fs.mkdir(userData);
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { agent: { enabled: false } }));
+    const sessions: SessionMeta[] = [SID, OTHER].map((id, i) => ({ id, title: `Synthetic ${i}`, createdAt: T, updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' }, cwd: project, status: 'idle', harnessRef: {}, usage: usage() }));
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify(sessions));
+    const win = await launch(userData);
+    await win.locator(`[data-session-id="${SID}"]`).click();
+    const heading = win.locator('.pane.active .header-title');
+    await expect.poll(() => heading.textContent()).toContain('Synthetic 0');
+    const snapshot = await win.evaluate(() => window.harness.invoke('sessions:index', undefined));
+    expect(snapshot.rows.map(({ session }) => session.id)).toEqual([SID, OTHER]);
+    await win.evaluate((id) => window.harness.invoke('sessions:rename', { id, title: 'Synthetic renamed' }), SID);
+    await expect.poll(() => heading.textContent()).toContain('Synthetic renamed');
+    await win.evaluate((id) => window.harness.invoke('sessions:archive', { id, archived: true }), SID);
+    await expect.poll(() => heading.textContent()).toContain('Synthetic 1');
+    await win.evaluate((id) => window.harness.invoke('sessions:delete', { id }), SID);
+    expect((await win.evaluate(() => window.harness.invoke('sessions:index', undefined))).rows.map(({ session }) => session.id)).toEqual([OTHER]);
+  }, 60_000);
   it('runs the built-in Housekeep command with a preview, a protected age window, and one checked archive batch', async ({ onTestFinished }) => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-housekeep-ui-')));
     const userData = path.join(tmp, 'userData');

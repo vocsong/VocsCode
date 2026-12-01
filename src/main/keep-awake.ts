@@ -16,6 +16,7 @@ export interface PowerBlocker {
  */
 export class KeepAwake {
   private optedIn = new Set<string>();
+  private active = new Set<string>();
   private blockerId: number | null = null;
   private quitting = false;
 
@@ -35,18 +36,24 @@ export class KeepAwake {
 
   sync(sessions: readonly SessionMeta[]): void {
     if (this.optedIn.size === 0 && this.blockerId === null) return;
-    let wanted = false;
-    if (!this.quitting) {
-      const eligible = new Set<string>();
-      for (const { id, status, ongoing, archived } of sessions) {
-        if (archived || !this.optedIn.has(id)) continue;
-        eligible.add(id);
-        wanted ||= status === 'starting' || status === 'running' || status === 'awaiting' || hasOngoingWork({ ongoing });
-      }
-      // Deleting or archiving a session revokes the choice rather than leaving stale opt-ins.
-      if (this.optedIn.size) this.optedIn = eligible;
+    const seen = new Set(sessions.map((s) => s.id));
+    this.active.clear();
+    this.apply(sessions, [...this.optedIn].filter((id) => !seen.has(id)));
+  }
+
+  apply(sessions: readonly SessionMeta[], removed: readonly string[]): void {
+    if (this.quitting) return;
+    for (const id of removed) {
+      this.optedIn.delete(id);
+      this.active.delete(id);
     }
-    if (!wanted) this.release();
+    for (const session of sessions) {
+      const { id, status, archived } = session;
+      if (archived) this.optedIn.delete(id);
+      if (this.optedIn.has(id) && (status === 'starting' || status === 'running' || status === 'awaiting' || hasOngoingWork(session))) this.active.add(id);
+      else this.active.delete(id);
+    }
+    if (!this.active.size) this.release();
     else if (this.blockerId === null) {
       try {
         this.blockerId = this.blocker.start('prevent-app-suspension');
@@ -59,6 +66,7 @@ export class KeepAwake {
   quit(): void {
     this.quitting = true;
     this.optedIn.clear();
+    this.active.clear();
     this.release();
   }
 
