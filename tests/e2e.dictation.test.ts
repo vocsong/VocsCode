@@ -144,8 +144,29 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     const shots = path.join(root, 'tests', 'artifacts');
     await fs.mkdir(shots, { recursive: true });
     await win.locator('.composer-box').screenshot({ path: path.join(shots, 'composer-voice-cloud.png') });
+    // Hold device acquisition just for this click, then continue into Chromium's real recorder.
+    const openMic = await win.evaluateHandle(() => {
+      const devices = navigator.mediaDevices;
+      const original = devices.getUserMedia;
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      devices.getUserMedia = async (constraints) => {
+        devices.getUserMedia = original;
+        await gate;
+        return original.call(devices, constraints);
+      };
+      return open;
+    });
     await mic.click();
+    await mic.getByText('Starting mic…', { exact: true }).waitFor();
+    expect(await mic.getAttribute('aria-label')).toBe('Starting mic…');
+    expect(await mic.getAttribute('aria-pressed')).toBe('false');
+    expect(await mic.getByTestId('dictation-clock').count()).toBe(0);
+    await win.locator('.composer-box').screenshot({ path: path.join(shots, 'composer-voice-starting.png') });
+    await openMic.evaluate((open) => open());
+    await openMic.dispose();
     await expect.poll(() => mic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
+    expect(await mic.getByText('Starting mic…', { exact: true }).count()).toBe(0);
     await options.click();
     expect(await engine.isDisabled()).toBe(true);
     await engine.locator('.menu-item-label').dispatchEvent('click');
@@ -343,5 +364,33 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     expect(await cloud.getByLabel(/^Provider/).inputValue()).toBe('stt-fake');
     await win.locator('.settings').screenshot({ path: path.join(shots, 'settings-review-voice-cloud.png') });
     expect(await saved()).toMatchObject({ cloud: { provider: 'stt-fake', model: 'fake-whisper' }, local: { model: 'base.en', compute: 'cpu', idleMinutes: 15 }, language: 'en' });
+
+    // The fake device is now visible to enumerateDevices after successful capture. Choose it
+    // through Sound and let native Chromium satisfy the exact device constraint on the next take.
+    await win.getByRole('button', { name: 'Choose microphone in Sound', exact: true }).click();
+    const picker = win.getByRole('combobox', { name: 'Microphone input', exact: true });
+    expect(await picker.inputValue()).toBe('');
+    const input = picker.locator('option:not([value=""])').first();
+    await input.waitFor({ state: 'attached' });
+    const selected = await input.getAttribute('value');
+    expect(selected).toBeTruthy();
+    await picker.selectOption(selected ?? '');
+    const capturedIds = await win.evaluateHandle(() => {
+      const ids: string[] = [];
+      const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        const stream = await capture(constraints);
+        for (const track of stream.getAudioTracks()) ids.push(track.getSettings().deviceId ?? '');
+        return stream;
+      };
+      return ids;
+    });
+    await win.getByRole('button', { name: 'Back to workspace', exact: true }).click();
+    await mic.click();
+    await expect.poll(() => mic.getAttribute('aria-pressed'), { timeout: 15_000 }).toBe('true');
+    expect(await capturedIds.jsonValue()).toEqual([selected]);
+    await options.click();
+    await win.getByRole('menuitem', { name: 'Discard recording', exact: true }).click();
+    await expect.poll(() => mic.getAttribute('aria-pressed')).toBe('false');
   }, 240_000);
 });

@@ -130,7 +130,7 @@ describe('OngoingActivityStrip', () => {
 });
 
 describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicators', () => {
-  it('surfaces ongoing subagent in Sidebar row, top running badge, Header pill, Composer placeholder, and Subagents tab badge', () => {
+  it('surfaces ongoing subagent in Sidebar row, top running badge, Header status dot, Composer placeholder, and Subagents tab badge', () => {
     const session = makeSession({
       status: 'idle',
       ongoing: [{ id: 'subagent:r1', kind: 'subagent', agent: 'Explore', runId: 'r1', label: 'Check CI', startedAt: NOW - 5_000 }]
@@ -159,13 +159,11 @@ describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicator
     expect(row.getAttribute('data-ongoing')).toBe('true');
     expect(within(row).getByTestId('session-ongoing-status').textContent).toBe('1 subagent');
 
-    // Header shows pulsing ongoing pill and quiet processes pill when idle.
-    expect(screen.getByTestId('header-ongoing').textContent).toBe('1 subagent');
-    const procPill = screen.getByTestId('header-processes');
-    expect(procPill.textContent).toContain('1 process');
-    expect(procPill.getAttribute('title')).toContain('PID 777');
-    fireEvent.click(procPill);
-    expect(useStore.getState().panelBottomTab).toBe('processes');
+    // Header keeps only the ongoing status dot: the strip above the composer already lists the
+    // background tasks and processes, so the header does not repeat them as pills.
+    expect(container.querySelector('header.header .status-dot')?.className).toContain('ongoing');
+    expect(screen.queryByTestId('header-ongoing')).toBeNull();
+    expect(screen.queryByTestId('header-processes')).toBeNull();
 
     // Composer keeps Send enabled with a background-work placeholder hint.
     const textarea = container.querySelector('.composer textarea') as HTMLTextAreaElement;
@@ -176,7 +174,77 @@ describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicator
     expect(screen.getByTestId('processes-session-count').textContent).toBe('1');
   });
 
-  it('hides the quiet Header processes pill while the session is actively running', () => {
+  it('lets live background work replace a parked git label in the Sidebar row', () => {
+    // A lead whose earlier PR merged goes on to watch a builder: the row must not read MERGED.
+    useStore.setState({
+      sessions: [makeSession({
+        status: 'merged',
+        ongoing: [{ id: 'task:t1', kind: 'task', label: 'Watch the builder until it changes state', detail: 'local_bash', startedAt: NOW - 5_000 }]
+      })]
+    });
+    const { unmount } = render(<Sidebar />);
+    const pill = within(screen.getByTestId('session-row')).getByTestId('session-ongoing-status');
+    expect(pill.textContent).toBe('1 task');
+    expect(pill.title).toContain('Watch the builder until it changes state');
+    unmount();
+  });
+
+  it('names a detached builder supervisor even when the watcher task is gone', () => {
+    for (const status of ['merged', 'pr', 'stopped', 'idle'] as const) {
+      useStore.setState({
+        sessions: [makeSession({ status })],
+        processSummary: {
+          count: 1,
+          orphaned: 0,
+          bySession: { s1: [{ pid: 98464, startedAt: NOW - 60_000, name: 'node.exe', label: 'builders.mjs _supervise', command: 'node "C:\\skills\\vcore\\scripts\\builders.mjs" _supervise --status x.json', detached: true }] }
+        }
+      });
+      const { container, unmount } = render(<Sidebar />);
+      const row = screen.getByTestId('session-row');
+      expect(within(row).getByTestId('session-ongoing-status').textContent, status).toBe('1 builder');
+      expect(row.getAttribute('data-ongoing'), status).toBe('true');
+      // The header counter agrees with the row.
+      expect(container.querySelector('.sidebar-status')?.textContent, status).toContain('1 running');
+      unmount();
+    }
+  });
+
+  it('marks the Header dot and Composer hint live for a builder-only merged session', () => {
+    // A Pi lead watches through its builder_watch tool, so the builder process is the only signal.
+    const session = makeSession({ status: 'merged' });
+    useStore.setState({
+      sessions: [session],
+      processSummary: { count: 1, orphaned: 0, bySession: { s1: [{ pid: 98464, startedAt: NOW - 60_000, name: 'node.exe', label: 'builders.mjs _supervise', command: 'node /home/me/.pi/skills/vcore/scripts/builders.mjs _supervise --status b1.json', detached: true }] } }
+    });
+    const { container } = render(<><Header session={session} /><Composer session={session} /></>);
+    expect(container.querySelector('header.header .status-dot')?.className).toContain('ongoing');
+    expect((container.querySelector('.composer textarea') as HTMLTextAreaElement).placeholder).toContain('Background work running');
+  });
+
+  it('keeps the Header error dot even while a builder or harness task runs', () => {
+    const session = makeSession({ status: 'error', ongoing: [{ id: 'task:t', kind: 'task', label: 'Watch', detail: 'local_bash', startedAt: NOW - 1_000 }] });
+    useStore.setState({
+      sessions: [session],
+      processSummary: { count: 1, orphaned: 0, bySession: { s1: [{ pid: 98464, startedAt: NOW - 60_000, name: 'node.exe', label: 'builders.mjs _supervise', command: 'node /x/vcore/scripts/builders.mjs _supervise', detached: true }] } }
+    });
+    const { container } = render(<Header session={session} />);
+    const dot = container.querySelector('header.header .status-dot')!;
+    expect(dot.className).toContain('status-error');
+    expect(dot.className).not.toContain('ongoing');
+  });
+
+  it('leaves a parked label alone beside a plain lingering process', () => {
+    // A dev server left running is listed in the strip, not on the row: it isn't agent work.
+    const procs = { count: 1, orphaned: 0, bySession: { s1: [{ pid: 777, startedAt: NOW - 10_000, name: 'node.exe', label: 'vite' }] } };
+    useStore.setState({ sessions: [makeSession({ status: 'merged' })], processSummary: procs });
+    render(<Sidebar />);
+    const row = screen.getByTestId('session-row');
+    expect(within(row).queryByTestId('session-ongoing-status')).toBeNull();
+    expect(row.getAttribute('data-ongoing')).toBeNull();
+    expect(row.querySelector('.session-status')?.textContent).toBe('Merged');
+  });
+
+  it('never repeats background processes as a Header pill', () => {
     const running = makeSession({ status: 'running' });
     useStore.setState({
       sessions: [running],

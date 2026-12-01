@@ -228,7 +228,7 @@ async function start(input) {
   const main = path.resolve(input.state, '..', '..');
   const base = input.base ?? gitText(main, 'symbolic-ref', '--quiet', '--short', 'HEAD');
   if (!base) throw new Error('Cannot infer base; pass --base <ref>.');
-  if (path.relative(brief, log) === '') throw new Error('Brief and log must be different files.');
+  if (samePath(brief, log)) throw new Error('Brief and log must be different files.');
   fs.mkdirSync(input.dir, { recursive: true });
   currentDir(input.runs);
   currentDir(input.dir);
@@ -395,8 +395,22 @@ function exists(file) {
   return fs.lstatSync(file, { throwIfNoEntry: false });
 }
 
+function pathKey(file, resolveAliases = windows) {
+  let absolute = path.resolve(file);
+  if (resolveAliases) {
+    try {
+      // The JS realpath can preserve 8.3 names on Windows; Git reports the long spelling.
+      absolute = path.resolve(fs.realpathSync.native(absolute));
+    } catch (error) {
+      // Some comparisons involve removed worktrees or logs not yet created.
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    }
+  }
+  return windows ? absolute.toLowerCase() : absolute;
+}
+
 function samePath(a, b) {
-  return path.relative(a, b) === '';
+  return pathKey(a) === pathKey(b);
 }
 
 function inspectTree(root) {
@@ -502,11 +516,14 @@ function removeTree(main, record, dryRun, cache) {
   const stat = exists(worktree);
   if (!stat) return false;
   if (!stat.isDirectory() || !exists(path.join(worktree, '.git'))?.isFile()) throw new Keep('not a linked Git worktree');
-  const common = (cwd) => fs.realpathSync(gitChecked(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
-  if (!samePath(common(main), common(worktree)) || !samePath(fs.realpathSync(worktree), fs.realpathSync(gitChecked(worktree, 'rev-parse', '--show-toplevel')))) {
+  // On POSIX these repository checks already resolved symlinks; other comparisons stay lexical.
+  const repoPath = (file) => windows ? file : fs.realpathSync(file);
+  const common = (cwd) => repoPath(gitChecked(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+  if (!samePath(common(main), common(worktree)) || !samePath(repoPath(worktree), repoPath(gitChecked(worktree, 'rev-parse', '--show-toplevel')))) {
     throw new Keep('not a worktree of this repository');
   }
-  if (!registeredTrees(main).some((tree) => samePath(tree, worktree))) throw new Keep('not a registered Git worktree');
+  const registered = registeredTrees(main).find((tree) => samePath(tree, worktree));
+  if (!registered) throw new Keep('not a registered Git worktree');
   if (gitChecked(worktree, 'rev-parse', '--symbolic-full-name', 'HEAD') !== `refs/heads/${branch}`) throw new Keep('checked-out branch differs');
   if (gitChecked(worktree, 'status', '--porcelain', '--untracked-files=all')) throw new Keep('dirty');
   const links = inspectTree(worktree);
@@ -528,9 +545,10 @@ function removeTree(main, record, dryRun, cache) {
       }
     }
     try {
-      gitChecked(main, 'worktree', 'remove', ...(expected.size ? ['--force'] : []), '--', worktree);
+      gitChecked(main, 'worktree', 'remove', ...(expected.size ? ['--force'] : []), '--', windows ? registered : worktree);
     } catch (error) {
-      if (!registeredTrees(main).some((tree) => samePath(tree, worktree))) {
+      // Recheck Git's spelling, even if the recorded alias has stopped resolving.
+      if (!registeredTrees(main).some((tree) => samePath(tree, registered))) {
         if (!exists(worktree)) return true;
         update(record, { leftover: worktree });
         throw new PartialRemoval(worktree);
@@ -583,7 +601,11 @@ function removeBranch(main, record, dryRun, cache, removedTrees) {
   return true;
 }
 
-function runHistory(state) {
+// Run IDs are validated directory names (no short-name syntax); use a lexical key so
+// a linked directory cannot make independent history entries share a lifecycle.
+const runKey = (runs, id) => pathKey(path.join(runs, id), false);
+
+function runHistory(state, runs) {
   const history = new Map();
   const file = path.join(state, 'runs.jsonl');
   const stat = exists(file);
@@ -595,8 +617,9 @@ function runHistory(state) {
     try {
       const { run, outcome, ts } = JSON.parse(line);
       if (!validId(run)) continue;
-      if (outcome === 'started') history.set(run, { start: Date.parse(ts) || undefined, ended: false });
-      else if (endOutcomes.has(outcome) && history.has(run)) history.get(run).ended = true;
+      const key = runKey(runs, run);
+      if (outcome === 'started') history.set(key, { start: Date.parse(ts) || undefined, ended: false });
+      else if (endOutcomes.has(outcome) && history.has(key)) history.get(key).ended = true;
     } catch (error) { console.error(`Skipping invalid run record: ${error.name}`); }
   }
   return history;
@@ -614,7 +637,7 @@ async function cleanup(input) {
   };
   const main = path.resolve(input.state, '..', '..');
   const sweep = input.action === 'sweep';
-  const history = sweep ? runHistory(input.state) : new Map();
+  const history = sweep ? runHistory(input.state, input.runs) : new Map();
   const cache = new Map();
   const runs = [];
   for (const entry of currentDir(input.runs)) {
@@ -625,14 +648,16 @@ async function cleanup(input) {
       const items = records(dir, (message) => errors.push(message));
       const { mtimeMs, birthtimeMs } = fs.statSync(dir);
       const times = items.map((item) => Date.parse(item.startedAt));
-      runs.push({ id: entry.name, dir, items, errors, start: history.get(entry.name)?.start ?? (times.length ? Math.min(...times) : birthtimeMs),
+      const key = runKey(input.runs, entry.name);
+      runs.push({ id: entry.name, key, dir, items, errors, start: history.get(key)?.start ?? (times.length ? Math.min(...times) : birthtimeMs),
         age: Math.max(mtimeMs, ...times, ...items.map((item) => fs.statSync(item.file).mtimeMs)) });
     } catch (error) { issue('run', entry.name, error); }
   }
-  const current = runs.find((run) => run.id === input.run);
+  const currentKey = runKey(input.runs, input.run);
+  const current = runs.find((run) => run.key === currentKey);
   const selected = sweep ? runs.filter((run) => {
-    if (run === current || run.start >= (current?.start ?? history.get(input.run)?.start ?? Date.now())) return false;
-    const lifecycle = history.get(run.id);
+    if (run === current || run.start >= (current?.start ?? history.get(currentKey)?.start ?? Date.now())) return false;
+    const lifecycle = history.get(run.key);
     if (lifecycle?.ended) return true;
     try {
       if (lifecycle || run.items.some((record) => pendingStatus(record) && processIdentity(record.pid) === record.processStartTime)) {
@@ -661,10 +686,11 @@ async function cleanup(input) {
   const trees = new Map();
   const leftovers = items.filter((item) => item.leftover !== undefined);
   for (const item of items) {
-    if (leftovers.some((other) => samePath(item.worktree, other.worktree))) continue;
-    const key = path.resolve(item.worktree);
-    const location = windows ? key.toLowerCase() : key;
-    if (!trees.has(location)) trees.set(location, item);
+    try {
+      const key = pathKey(item.worktree);
+      if (leftovers.some((other) => samePath(item.worktree, other.worktree))) continue;
+      if (!trees.has(key)) trees.set(key, item);
+    } catch (error) { retained.push(item); issue('worktree', item.worktree, error); }
   }
   for (const record of [...leftovers, ...trees.values()]) {
     try {
@@ -703,7 +729,7 @@ async function cleanup(input) {
       if (!stat) continue;
       const state = fs.realpathSync.native(input.state);
       const log = fs.realpathSync.native(record.log);
-      const relative = path.relative(windows ? state.toLowerCase() : state, windows ? log.toLowerCase() : log);
+      const relative = path.relative(pathKey(state, false), pathKey(log, false));
       if (!relative.startsWith(`logs${path.sep}`) && !relative.startsWith(`builders${path.sep}`)) {
         throw new Keep('log outside state log folders; not removed');
       }

@@ -38,7 +38,7 @@ function isolatedEnv(userData: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (k === 'ELECTRON_RUN_AS_NODE' || k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue;
+    if (k === 'ELECTRON_RUN_AS_NODE' || k === 'CURSOR_BACKEND_URL' || k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) continue;
     if (/^(ANTHROPIC|OPENAI|DEEPSEEK|OPENROUTER|OPENCODE|GEMINI|GROQ|XAI|MISTRAL)_API_KEY$/.test(k)) continue;
     env[k] = v;
   }
@@ -148,6 +148,47 @@ describe.runIf(enabled)('vision capability UI', () => {
     const setup = win.getByRole('dialog', { name: 'Welcome to Vocs Code', exact: true });
     await setup.getByRole('heading', { name: 'Connect Codex (app-server)', exact: true }).waitFor();
     await setup.getByRole('button', { name: 'Close', exact: true }).click();
+    // Drive the real desktop owner IPC and SDK up to polling, without launching the OS browser
+    // or contacting Cursor. A rejected fixture poll can never mint or persist vendor credentials.
+    await app.evaluate(({ shell }) => {
+      const original = globalThis.fetch;
+      const gate = Promise.withResolvers<void>();
+      Reflect.set(globalThis, '__releaseOfflineCursorPoll', gate.resolve);
+      Reflect.set(globalThis, '__offlineCursorOpens', 0);
+      if (!Reflect.set(shell, 'openExternal', async () => {
+        Reflect.set(globalThis, '__offlineCursorOpens', Reflect.get(globalThis, '__offlineCursorOpens') + 1);
+      })) throw new Error('Could not stub the system browser');
+      globalThis.fetch = async (input, options) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname === 'api2.cursor.sh' || url.hostname === 'cursor.com') {
+          Reflect.set(globalThis, '__offlineCursorPollReached', url.pathname === '/auth/poll' && options?.method === 'POST');
+          await gate.promise;
+          return new Response('offline fixture', { status: 403 });
+        }
+        return original(input, options);
+      };
+    });
+    await win.locator(card).getByRole('button', { name: 'Sign in to Cursor', exact: true }).click();
+    await setup.getByLabel(/Cursor API key/).waitFor();
+    const cursorSignIn = setup.getByRole('button', { name: 'Sign in with Cursor', exact: true });
+    await cursorSignIn.click();
+    await setup.getByText(/Complete Cursor sign-in in your browser/).waitFor();
+    expect(await cursorSignIn.isDisabled()).toBe(true);
+    await expect.poll(() => app?.evaluate(() => Reflect.get(globalThis, '__offlineCursorPollReached'))).toBe(true);
+    expect(await app.evaluate(() => Reflect.get(globalThis, '__offlineCursorOpens'))).toBe(1);
+    await win.screenshot({ path: path.join(shots, 'vision-03-cursor-sign-in.png') });
+    await app.evaluate(() => { Reflect.apply(Reflect.get(globalThis, '__releaseOfflineCursorPoll'), null, []); });
+    await setup.getByRole('alert').filter({ hasText: 'Cursor sign-in did not complete.' }).waitFor({ timeout: 15_000 });
+    expect(await cursorSignIn.isEnabled()).toBe(true);
+    expect(await setup.getByText('offline fixture').count()).toBe(0);
+
+    await app.evaluate(() => { process.env.CURSOR_BACKEND_URL = 'https://private-backend.example.invalid'; });
+    await cursorSignIn.click();
+    await setup.getByRole('alert').filter({ hasText: 'Remove the CURSOR_BACKEND_URL override and restart Vocs Code' }).waitFor({ timeout: 15_000 });
+    expect(await app.evaluate(() => Reflect.get(globalThis, '__offlineCursorOpens'))).toBe(1);
+    await app.evaluate(() => { delete process.env.CURSOR_BACKEND_URL; });
+    await setup.getByRole('button', { name: 'Close', exact: true }).click();
+
     await win.locator(card).locator('button', { hasText: 'Check for updates' }).click();
     await win.waitForSelector(
       [

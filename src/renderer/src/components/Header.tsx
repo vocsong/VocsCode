@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { GitSummary, SessionMeta } from '../../../shared/types';
-import { hasOngoingWork, ongoingBadgeLabel } from '../../../shared/ongoing';
-import type { SessionOngoingProcess } from '../../../shared/processes';
-import { invoke, isWeb } from '../api';
+import { hasLiveWork, isParkedStatus } from '../../../shared/ongoing';
+import { invoke } from '../api';
 import { basename } from '../format';
 import { archiveSession } from '../sessionActions';
 import { useGitSummary } from '../gitReads';
+import { useSessionBuilders } from '../live-builders';
 import { useStore } from '../store';
 import { Button, Icon, StatusDot } from './ui';
 import { ForkIntoDropdown } from './ForkInto';
@@ -19,8 +19,6 @@ import { canClosePane, canSplit } from '../panes';
  *
  * `paneId` is the split pane this header sits in; it carries the split and close-pane actions.
  */
-const EMPTY_PROCS: readonly SessionOngoingProcess[] = [];
-
 export function Header({ session, paneId }: { session: SessionMeta; paneId?: string }) {
   const panelVisible = useStore((s) => s.panelOpen || !!s.layout.filePreview);
   const togglePanel = useStore((s) => s.togglePanel);
@@ -32,15 +30,17 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
   const splittable = useStore((s) => canSplit(s.layout));
   // A file preview beside a lone session does not make that session's pane closable.
   const split = useStore((s) => !!paneId && canClosePane(s.layout, paneId));
-  const sessionProcesses = useStore((s) => (isWeb ? EMPTY_PROCS : (s.processSummary?.bySession?.[session.id] ?? EMPTY_PROCS)));
   const { data: summary } = useGitSummary(session.id, changesVersion);
   const branch = summary?.branch;
   const folder = basename(session.cwd);
   const distinctFolder = folder !== basename(session.config.projectRoot);
   const busy = session.status === 'running' || session.status === 'awaiting' || session.status === 'starting';
-  const ongoing = hasOngoingWork(session);
-  const dotStatus = !busy && ongoing ? 'ongoing' : session.status;
-  const firstSubagentRunId = session.ongoing?.find((item) => item.runId)?.runId;
+  const builders = useSessionBuilders(session.id);
+  const ongoing = hasLiveWork(session, builders);
+  // Background tasks and processes are listed in the strip above the composer; the header only
+  // keeps the status dot pulsing for them. Same precedence as the sidebar row: live work outranks
+  // a parked status, while an error keeps its own dot.
+  const dotStatus = isParkedStatus(session.status) && ongoing ? 'ongoing' : session.status;
   const ref = useRef<HTMLElement>(null);
   const width = useHeaderWidth(ref);
 
@@ -61,32 +61,6 @@ export function Header({ session, paneId }: { session: SessionMeta; paneId?: str
           )}
         </span>
         {session.statusDetail && busy && <span className="header-status muted">{session.statusDetail}</span>}
-        {!busy && ongoing && (
-          <button
-            type="button"
-            className="header-ongoing-pill"
-            data-testid="header-ongoing"
-            title={session.ongoing!.map((i) => i.label).join(' · ')}
-            onClick={() => {
-              if (firstSubagentRunId) useStore.getState().revealSubagentRun(session.id, firstSubagentRunId);
-              else useStore.getState().setPanelBottomTab('subagents');
-            }}
-          >
-            {ongoingBadgeLabel(session.ongoing!)}
-          </button>
-        )}
-        {!busy && sessionProcesses.length > 0 && (
-          <button
-            type="button"
-            className="header-processes-pill"
-            data-testid="header-processes"
-            title={sessionProcesses.map((p) => `${p.label} (PID ${p.pid})`).join(' · ')}
-            onClick={() => useStore.getState().setPanelBottomTab('processes')}
-          >
-            <Icon name="activity" size={11} />
-            <span>{sessionProcesses.length === 1 ? '1 process' : `${sessionProcesses.length} processes`}</span>
-          </button>
-        )}
         <span className="spacer" />
         {summary && <ChangesButton summary={summary} onOpen={() => setPanelTab('changes')} />}
         <div className="header-actions">

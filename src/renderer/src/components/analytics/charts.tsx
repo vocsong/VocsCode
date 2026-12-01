@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../ui';
-import { fmtDay, fmtDayLong, fmtPct, type ChartSeries } from './model';
+import { fmtDay, fmtDayLong, fmtDurationAxis, fmtPct, type ChartSeries } from './model';
 
 const M = { top: 10, right: 12, bottom: 24, left: 48 };
 
@@ -28,17 +28,36 @@ function useWidth<T extends HTMLElement>(fallback = 640): [React.RefObject<T | n
   return [ref, width];
 }
 
-/** Clean axis ticks (1, 2, 5 × 10ⁿ steps) from zero to the first tick at or above `max`. */
-export function niceTicks(max: number, count = 4, integer = false): number[] {
-  if (!(max > 0)) return [0];
-  const rough = max / count;
+function niceStep(rough: number): number {
   const pow = Math.pow(10, Math.floor(Math.log10(rough)));
-  let step = [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= rough) ?? pow * 10;
-  if (integer) step = Math.max(1, Math.ceil(step));
+  return [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= rough) ?? pow * 10;
+}
+
+function ticksThrough(max: number, step: number): number[] {
   const ticks: number[] = [];
   for (let i = 0; i * step < max; i++) ticks.push(i * step);
   ticks.push(ticks.length * step);
   return ticks;
+}
+
+/** Clean axis ticks (1, 2, 5 × 10ⁿ steps) from zero to the first tick at or above `max`. */
+export function niceTicks(max: number, count = 4, integer = false): number[] {
+  if (!(max > 0)) return [0];
+  const step = niceStep(max / count);
+  return ticksThrough(max, integer ? Math.max(1, Math.ceil(step)) : step);
+}
+
+const DURATION_STEPS_SECONDS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
+const DURATION_STEPS_HOURS = [1, 2, 3, 6, 12, 24, 48, 72, 168];
+const DURATION_STEPS_MS = [...DURATION_STEPS_SECONDS.map((s) => s * 1000), ...DURATION_STEPS_HOURS.map((h) => h * 3_600_000)];
+
+/** Align duration ticks to elapsed-time units instead of decimal milliseconds. */
+function durationTicks(max: number): number[] {
+  if (max < 4000) return niceTicks(max, 4, true);
+  const rough = max / 4;
+  const day = 86_400_000;
+  const step = DURATION_STEPS_MS.find((s) => s >= rough) ?? niceStep(rough / day) * day;
+  return ticksThrough(max, step);
 }
 
 /** A rect with 4px rounded top corners, square at the baseline. */
@@ -47,7 +66,8 @@ function columnPath(x: number, y: number, w: number, h: number): string {
   return `M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
 }
 
-function Swatch({ color, line }: { color: string; line?: boolean }) {
+function Swatch({ color, line, marker }: { color: string; line?: boolean; marker?: ChartSeries['marker'] }) {
+  if (marker) return <span className="swatch swatch-marker" style={marker === 'ring' ? { border: `2px solid ${color}` } : { background: color }} aria-hidden />;
   return <span className={`swatch ${line ? 'swatch-line' : ''}`} style={{ background: color }} aria-hidden />;
 }
 
@@ -78,6 +98,7 @@ export interface LegendItem {
   key: string;
   label: string;
   color: string;
+  marker?: ChartSeries['marker'];
 }
 
 /** Series keys; clickable entries hide and show a series, static ones only name the colours. */
@@ -87,12 +108,12 @@ export function Legend({ items, hidden, onToggle, line }: { items: LegendItem[];
       {items.map((s) =>
         onToggle ? (
           <button key={s.key} type="button" role="listitem" className={`legend-item ${hidden?.has(s.key) ? 'off' : ''}`} onClick={() => onToggle(s.key)} title={hidden?.has(s.key) ? `Show ${s.label}` : `Hide ${s.label}`} aria-pressed={!hidden?.has(s.key)}>
-            <Swatch color={s.color} line={line} />
+            <Swatch color={s.color} line={line} marker={s.marker} />
             {s.label}
           </button>
         ) : (
           <span key={s.key} role="listitem" className="legend-item static">
-            <Swatch color={s.color} line={line} />
+            <Swatch color={s.color} line={line} marker={s.marker} />
             {s.label}
           </span>
         )
@@ -235,22 +256,27 @@ export interface LineChartProps {
   height?: number;
   ariaLabel: string;
   emptyText?: string;
+  /** Use elapsed-time tick intervals and labels for millisecond samples. */
+  duration?: boolean;
   /** Fill the area under a single series with a wash of its colour. */
   area?: boolean;
+  /** For sampled data: show zero as a valid sample and mark isolated points between gaps. */
+  sparse?: boolean;
 }
 
 /** 2px lines with ≥ 8px ringed markers; a crosshair snaps to the nearest day and lists every series. */
-export function LineChart({ dates, series, format, axis = format, integer, height = 210, ariaLabel, emptyText = 'No samples in this range yet.', area }: LineChartProps) {
+export function LineChart({ dates, series, format, duration, axis = duration ? fmtDurationAxis : format, integer, height = 210, ariaLabel, emptyText = 'No samples in this range yet.', area, sparse }: LineChartProps) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hidden, toggle] = useHidden();
   const [hover, setHover] = useState<number | null>(null);
   const visible = series.filter((s) => !hidden.has(s.key));
   const n = dates.length;
-  const hasData = series.some((s) => s.values.some((v) => v !== null && v > 0));
+  const hasData = series.some((s) => s.values.some((v) => v !== null && (sparse || v > 0)));
   if (n === 0 || !hasData) return <div className="chart-empty">{emptyText}</div>;
 
   const all = visible.flatMap((s) => s.values.filter((v): v is number => v !== null));
-  const ticks = niceTicks(Math.max(0, ...all), 4, integer);
+  const max = Math.max(0, ...all);
+  const ticks = duration ? durationTicks(max) : niceTicks(max, 4, integer);
   const top = ticks[ticks.length - 1] || 1;
   const plotW = Math.max(10, width - M.left - M.right);
   const plotH = height - M.top - M.bottom;
@@ -309,10 +335,18 @@ export function LineChart({ dates, series, format, axis = format, integer, heigh
           ) : null
         )}
         {area && visible.length === 1 && <path className="chart-area" d={areaOf(visible[0].values)} style={{ fill: visible[0].color }} />}
+        {visible.map((s) => <path key={s.key} className="chart-line" d={pathOf(s.values)} style={{ stroke: s.color }} />)}
         {visible.map((s) => (
           <g key={s.key}>
-            <path className="chart-line" d={pathOf(s.values)} style={{ stroke: s.color }} />
-            {s.values.map((v, i) => (v !== null && (markers || hover === i) ? <circle key={i} className="chart-marker" cx={x(i)} cy={y(v)} r={4} style={{ fill: s.color }} /> : null))}
+            {s.values.map((v, i) => {
+              if (v === null) return null;
+              const isolated = sparse && (s.values[i - 1] ?? null) === null && (s.values[i + 1] ?? null) === null;
+              // Mark ties even on a long range: otherwise coincident line segments read as one series.
+              const tied = s.marker && visible.some((other) => other.marker && other.marker !== s.marker && other.values[i] === v);
+              if (!(markers || isolated || tied || hover === i)) return null;
+              const ring = s.marker === 'ring';
+              return <circle key={dates[i]} className="chart-marker" cx={x(i)} cy={y(v)} r={ring ? 7 : 4} style={ring ? { fill: 'none', stroke: s.color } : { fill: s.color }} />;
+            })}
           </g>
         ))}
         {hover !== null && <line className="chart-crosshair" x1={x(hover)} x2={x(hover)} y1={M.top} y2={M.top + plotH} />}
@@ -505,7 +539,10 @@ export interface TableSpec {
   rows: React.ReactNode[][];
 }
 
-export function DataTable({ table, compact, ariaLabel }: { table: TableSpec; compact?: boolean; ariaLabel?: string }) {
+export function DataTable({ table, compact, ariaLabel, limit }: { table: TableSpec; compact?: boolean; ariaLabel?: string; limit?: number }) {
+  const [all, setAll] = useState(false);
+  const capped = limit !== undefined && table.rows.length > limit;
+  const rows = capped && !all ? table.rows.slice(0, limit) : table.rows;
   return (
     <div className="atable-wrap">
       <table className={`atable ${compact ? 'compact' : ''}`} aria-label={ariaLabel}>
@@ -519,7 +556,7 @@ export function DataTable({ table, compact, ariaLabel }: { table: TableSpec; com
           </tr>
         </thead>
         <tbody>
-          {table.rows.map((r, i) => (
+          {rows.map((r, i) => (
             <tr key={i}>
               {r.map((cell, j) => (
                 <td key={j} className={table.columns[j]?.numeric ? 'num' : ''}>
@@ -530,6 +567,11 @@ export function DataTable({ table, compact, ariaLabel }: { table: TableSpec; com
           ))}
         </tbody>
       </table>
+      {capped && (
+        <Button variant="ghost" size="sm" aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? 'Show fewer' : `Show all ${table.rows.length}`}
+        </Button>
+      )}
     </div>
   );
 }

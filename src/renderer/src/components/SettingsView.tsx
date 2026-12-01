@@ -1,7 +1,7 @@
 /** Settings workspace shell: section navigation, search, and page routing. */
 import { useEffect, useRef, useState } from 'react';
 import type { AppSettings } from '../../../shared/types';
-import { invoke, isMac } from '../api';
+import { invoke, isMac, isWeb } from '../api';
 import { SETTINGS_GROUPS, SETTINGS_PAGES, searchSettings, type SettingsSection } from '../settings-catalog';
 import { clearRequestedSettingsSection, openSettings, peekRequestedSettingsSection, subscribeSettingsSection } from '../settings-nav';
 import { useStore } from '../store';
@@ -22,6 +22,7 @@ import { ProvidersSection } from './settings/ProvidersSection';
 import { RemoteSection } from './settings/RemoteSection';
 import { BackgroundModelFields, SessionDefaultsSection } from './settings/SessionDefaultsSection';
 import { ShortcutsSection } from './settings/ShortcutsSection';
+import { SoundSection } from './settings/SoundSection';
 import { TerminalSection } from './settings/TerminalSection';
 import { Button, Icon } from './ui';
 import './settings.css';
@@ -31,11 +32,13 @@ export { openSettings };
 
 type Section = SettingsSection;
 
+const availableSection = (section: Section) => section === 'sound' && isWeb ? 'general' : section;
+
 export function SettingsView() {
   const settings = useStore((s) => s.settings)!;
   const setView = useStore((s) => s.setView);
   const toast = useStore((s) => s.toast);
-  const [section, setSection] = useState<Section>(() => peekRequestedSettingsSection() ?? 'general');
+  const [section, setSection] = useState<Section>(() => availableSection(peekRequestedSettingsSection() ?? 'general'));
   const [query, setQuery] = useState('');
   const [destination, setDestination] = useState<{ anchor?: string } | null>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -45,7 +48,7 @@ export function SettingsView() {
   const searching = !!query.trim();
   const results = searchSettings(query);
   const navigate = (next: Section, anchor?: string, focus = false) => {
-    setSection(next);
+    setSection(availableSection(next));
     setQuery('');
     setDestination(focus ? { anchor } : null);
     if (body.current) body.current.scrollTop = 0;
@@ -149,7 +152,11 @@ export function SettingsView() {
               {section === 'terminal' && <TerminalSection settings={settings} update={update} />}
               {section === 'account' && <VocsAccountSettings />}
               {section === 'providers' && <ProvidersSection settings={settings} />}
-              {section === 'voice' && <VoiceSection settings={settings} />}
+              {section === 'sound' && !isWeb && <SoundSection settings={settings} update={update} />}
+              {section === 'voice' && <>
+                {!isWeb && <Button variant="ghost" onClick={() => navigate('sound', 'sound-microphone', true)}>Choose microphone in Sound</Button>}
+                <VoiceSection settings={settings} />
+              </>}
               {section === 'harnesses' && <HarnessesSection settings={settings} update={update} />}
               {section === 'import' && <ChatImport />}
               {section === 'housekeep' && <HousekeepSection recentDays={settings.housekeepRecentDays} onSave={(days) => update({ housekeepRecentDays: days })} />}

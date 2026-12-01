@@ -94,6 +94,7 @@ None of these are required to run the app; they exist for headless runs and the 
 | --- | --- | --- |
 | `VOCS_CODE_USER_DATA` | main process | Overrides Electron's userData directory, so a run gets isolated settings, sessions and keychain entries. |
 | `VOCS_CODE_SKILL_SYNC` | main process | `0` stops syncing the bundled v* playbook skills into the Claude, Codex and Pi skill folders. A run with `VOCS_CODE_USER_DATA` (every E2E suite) never syncs unless this is `1`, so tests cannot write to the real harness homes. |
+| `VOCS_CODE_PR_ANALYTICS_DISABLE` | main process | `1` disables GitHub pull request analytics refreshes on startup, tab entry, and the sync heartbeat. Cached PR records remain readable; used by offline E2E with a seeded `analytics.json`. |
 | `VOCS_CODE_DEBUG` | main process | `1` keeps debug-level lines (harness stderr, MCP resolution, git probes, renderer `console.log`) in a packaged build. Renderer warnings and errors are logged regardless. |
 | `VOCS_CODE_ACCOUNT_REALM` | main process | `staging` points Settings → Vocs account at the staging identity and Hub services (`vocs-login-staging`, `vocs-mcp-staging`). Anything else, or unset, uses production (`auth.vocs.io`, `mcp.vocs.io`). |
 | `VOCS_CODE_WEB` | main process | `1` starts the localhost web client: serves the built renderer (`npm run build` first) at `http://localhost:5177/?token=…` and bridges the same handler registry to a browser tab. See docs/REMOTE-ACCESS.md. |
@@ -105,6 +106,7 @@ None of these are required to run the app; they exist for headless runs and the 
 | `VOCS_CODE_PERMISSION_MODE` | pi extension | Initial permission mode handed to `resources/pi/vocs-code-approvals.ts`. Set by the app when it spawns pi. |
 | `VOCS_CODE_MODE_FILE` | pi extension | Path the extension re-reads before each approval, so mode changes mid-session take effect. Set by the app. |
 | `VOCS_CODE` | child harnesses | Set to `1` so a spawned agent can tell it is running inside this app. |
+| `VOCS_READINESS_GH` | `scripts/pr-readiness.mjs` | Test-only seam for a fake `gh`; leave unset in normal use. `.js`, `.mjs`, and `.cjs` overrides run with Node. |
 
 ### Test-only switches
 

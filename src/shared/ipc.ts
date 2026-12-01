@@ -5,7 +5,8 @@ import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
-import type { HarnessSetupStatus, LoginHarnessId } from './harness-setup';
+import type { PullRequestRefreshStatus } from './analytics/pull-requests';
+import type { HarnessLoginResult, HarnessSetupStatus, LoginHarnessId } from './harness-setup';
 import type { InlineSubscriptionProvider, ObservedSubscriptionWindow, OpenSubscriptionUsageResult, SubscriptionLimits, SubscriptionProvider } from './subscription-usage';
 import type {
   AnalyticsSummary,
@@ -207,8 +208,8 @@ export interface IpcContract {
   'harness:availability': [{ id?: HarnessId; refresh?: boolean } | void, Partial<Record<HarnessId, HarnessAvailability>>];
   /** Fresh selected-runtime and dependency checks; no model request and no credentials returned. */
   'harness:setup': [{ harness: HarnessId }, HarnessSetupStatus];
-  /** Desktop-owner action only. Opens the selected runtime's vendor login in a terminal. */
-  'harness:login': [{ harness: LoginHarnessId; device?: boolean }, { ok: boolean; error?: string }];
+  /** Desktop-owner action only. Starts terminal sign-in for CLI harnesses; for Cursor, waits for browser-based SDK sign-in to complete. */
+  'harness:login': [{ harness: Exclude<LoginHarnessId, 'cursor'>; device?: boolean } | { harness: 'cursor' }, HarnessLoginResult];
   /** Desktop-owner action only. Reads provider account windows, never credentials or raw output. */
   'subscriptions:read': [{ provider: InlineSubscriptionProvider }, SubscriptionLimits];
   /** Desktop owner only. Reads observations already received from this live Claude session. */
@@ -247,9 +248,11 @@ export interface IpcContract {
   'sharedSkills:review': [{ name: string; revision: string; enabled: boolean }, SharedSkillInfo];
   /** `sent` acknowledges dispatch, not a completed or successful turn. */
   'sharedSkills:invoke': [{ id: string; text: string; revision?: string }, { sent: true }];
+  'sharedSkills:startSession': [Pick<CreateSessionRequest, 'config' | 'title' | 'worktreeName' | 'worktreeBase'> & { initialPrompt: string; revision?: string }, SessionMeta];
 
   /** Base-pi global config for Settings → Pi: agent dir resources, prompt files, curated settings.json keys. */
   'pi:setup': [void, PiSetup];
+  'pi:firstPromptCommands': [void, import('./harness-commands').HarnessCommand[]];
   'pi:preferences': [PiPreferencesPatch, PiSetup];
   'pi:resource': [{ type: PiResourceType; path: string; enabled: boolean }, PiSetup];
   'pi:prompt:write': [{ name: PiPromptName; content: string }, PiSetup];
@@ -379,6 +382,7 @@ export interface IpcContract {
   'agent:reset': [void, void];
 
   'analytics:summary': [{ days?: number } | void, AnalyticsSummary];
+  'analytics:refreshPullRequests': [void, PullRequestRefreshStatus];
   /** Representative executions for a drill-down: by id, by failure signature or by session; redacted at ingest. */
   'analytics:executions': [{ ids?: string[]; signature?: string; sessionId?: string; days?: number; limit?: number }, ExecutionRecord[]];
 
@@ -469,6 +473,7 @@ export interface IpcContract {
 
   'fs:list': [{ sessionId: string; relPath?: string }, FsEntry[]];
   'fs:search': [{ sessionId: string; query: string; limit?: number }, string[]];
+  'fs:searchProject': [{ projectRoot: string; query: string; limit?: number }, string[]];
   /** Exact file first, then a bounded component-suffix search within the session's workspace. */
   'fs:resolve': [{ sessionId: string; path: string }, WorkspaceFileResolution];
   /** `binary` comes with empty content. `readOnly` excludes placeholders and protected files from editing. */

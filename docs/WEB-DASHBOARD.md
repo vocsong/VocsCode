@@ -10,7 +10,7 @@ remaining desktop Remote panel cleanup and the assistant/control plane are separ
 | --- | --- | --- |
 | 1 | How data reaches the web | Each desktop **uploads a snapshot** to its account on the relay. Signing in with Vocs Login is enough to see every computer, including ones that are asleep or off. The relay can read the aggregates (Cloudflare encrypts at rest). This is not end-to-end encryption. |
 | 2 | The existing web remote client | **Removed** (session view, composer, terminal, browser pairing). The relay's pairing, mirror and control endpoints stay for now; the MCP track may build on them. |
-| 3 | What leaves the machine | Desktop parity **minus raw paths**. Projects go by folder name. Session titles stay. Per-file paths are not uploaded. |
+| 3 | What leaves the machine | Desktop parity **minus raw paths**. Projects go by folder name. Session titles and the PR metadata listed below are shared. Per-file paths are not uploaded. |
 | 4 | Projects on several computers | **Merged by folder name**, with a per-computer split. A same-name clash between unrelated projects is an accepted edge case. |
 | 5 | Desktop Analytics screen | **Unchanged** (local only). The combined view is web only. A combined view on the desktop is a possible follow-up. |
 | 6 | Upload default | **On** for every computer connected through Connect with Vocs. A Settings toggle turns it off. Turning it off, disconnecting or revoking the computer deletes that computer's data on the relay. |
@@ -57,6 +57,10 @@ Built on the desktop from `AnalyticsFile` and the computed reports by an allowli
   `by.project` is re-keyed to the folder **basename**. `by.file` is dropped.
 - `sessions`: `id`, `title`, `harness`, `provider`, `model`, `projectRoot` (holding the folder
   name only), `createdAt`, `updatedAt`, `usage`, `toolCalls`, `durationMs`, `speed`.
+- Pull request records: GitHub repository slug (`owner/name`), PR number, URL, title, state,
+  draft flag, created/merged/closed/updated timestamps, additions, deletions, review decision and
+  final checks state. PR bodies, labels, comments, authors, branch names, local paths, and GitHub
+  CLI account or refresh state are not uploaded.
 - Tool maps: `tools`, `modelTools`, `harnessTools`, `harnessModelTools`.
 - `reports[range]` for 7, 30, 90 and 0: `reliability` and `codeOutput`. Reliability project rows
   are cut to folder names, executable rows and signature fields that contain a slash or backslash
@@ -70,20 +74,28 @@ Built on the desktop from `AnalyticsFile` and the computed reports by an allowli
 
 - one part per month of `days`;
 - one part per month of `sessions`, keyed by `createdAt`;
+- one `pulls.YYYY-MM` part per month of PRs, keyed by UTC creation month (absent when empty);
 - one `reports` part;
 - one `tools` part;
 - a `manifest` listing each part's id, content hash and byte size.
 
 The desktop uploads only parts whose hash changed, then the manifest last. A reader never sees a
 manifest that points at a missing part. A part over the cap is a hard error with a test, not
-a silent truncation.
+a silent truncation. Schema 1 manifests without PR parts still load as an empty PR list. If an
+older relay rejects a PR part or a manifest containing PR parts as invalid, or refuses such a
+manifest as too large (its edge capped manifests at 16 KiB), the desktop logs a warning, syncs the
+rest of its analytics and leaves out PR parts until the app restarts.
 
 **Merge (browser).** Sum `UsageDay` by date with the existing `usage-rollup` helpers. Union slice
 session lists. Prefix session ids with the host id, because ids are only unique per machine.
 Compute totals **per computer first** (summarize takes the max of session and day totals),
 then add the computers together. Run the shared `summarize` once over the merged data. The per-computer summaries
 (`combineSnapshots(...).computers`) drive the cards, the by-computer charts and the per-computer
-Reliability and Code sections.
+Reliability and Code sections. Pull request reports use each computer's records for the selected
+range. **All computers** deduplicates by PR URL, keeping the record with the newest `updatedAt`
+before reporting. On the web, PR freshness is the time the computer generated its snapshot, not
+when it last contacted GitHub. The combined view uses the newest snapshot timestamp among computers
+with PR records; if there are no records, no PR freshness timestamp is shown.
 
 ## 4. Relay
 

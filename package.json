@@ -19,7 +19,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "setup": "npm install --include=dev && npm run dev",
-    "update": "git pull && npm install --include=dev && npm run build && npm start",
+    "update": "git pull && npm ci --include=dev && npm run build && npm start",
     "build": "electron-vite build && npm run build:web",
     "build:web": "vite build --config vite.config.web.ts",
     "preview": "electron-vite preview",

@@ -1,21 +1,22 @@
 /** Prompt input: slash commands, @file mentions, and steer-vs-queue while a turn is running. */
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { FileAttachment, ImageAttachment, ProviderConfig, SessionMeta } from '../../../shared/types';
 import { contextWindowUsage } from '../../../shared/compaction';
 import { HARNESS_BY_ID } from '../../../shared/harness-meta';
-import { harnessRoutedText, slashEntries, type HarnessCommand, type SlashEntry } from '../../../shared/harness-commands';
+import { harnessRoutedText, type HarnessCommand } from '../../../shared/harness-commands';
 import { harnessCommandNote, useHarnessCommandList } from '../harness-commands';
 import { MAX_HOUSEKEEP_RECENT_DAYS } from '../../../shared/housekeep';
-import { hasOngoingWork } from '../../../shared/ongoing';
+import { hasLiveWork } from '../../../shared/ongoing';
 import { modelName } from '../../../shared/model-names';
 import { insertTranscript } from '../../../shared/dictation';
-import { isSharedSkillCommand, parseSharedSkillCommand, type SharedSkillInfo } from '../../../shared/shared-skills';
+import { isSharedSkillCommand, parseSharedSkillCommand } from '../../../shared/shared-skills';
 import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
 import { fmtCost } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
 import { openSettings } from './SettingsView';
 import { useSessionModels } from '../models';
+import { useSessionBuilders } from '../live-builders';
 import { NO_COMPOSER_HISTORY, useStore } from '../store';
 import * as host from '../terminal/host';
 import { useUiMode } from '../ui-mode';
@@ -23,10 +24,9 @@ import { Dropdown, Icon, MenuItem } from './ui';
 import { DictationControl, type DictationHandle, type DictationPhase } from './DictationControl';
 import { SessionControls, SessionMeter } from './SessionControls';
 import { FastModeElectric } from './FastModeElectric';
-import { PullRequestStatus } from './PullRequestStatus';
 import { canUseSharedSkills, sharedSkillSessionBlocker } from './SharedSkillsView';
 import { ComposerAttachments, fileToAttachment } from './composer/ComposerAttachments';
-import { MentionPopover, SlashPopover, type MentionState, type SlashState } from './composer/ComposerPopovers';
+import { usePromptCompletion, usePromptSize } from './composer/usePromptCompletion';
 import { ComposerSendControls } from './composer/ComposerSendControls';
 import { runComposerSlashCommand, SLASH_COMMANDS } from './composer/slash-commands';
 
@@ -67,14 +67,6 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [files, setFiles] = useState<FileAttachment[]>([]);
   const readingAttachments = useRef(0);
-  const [mention, setMention] = useState<MentionState | null>(null);
-  const [mentionError, setMentionError] = useState<string | null>(null);
-  const [slash, setSlash] = useState<SlashState | null>(null);
-  const [sharedSkills, setSharedSkills] = useState<SharedSkillInfo[]>([]);
-  const [sharedIndex, setSharedIndex] = useState(0);
-  const [dismissedSharedDraft, setDismissedSharedDraft] = useState<string | null>(null);
-  const sharedListId = useId();
-  const sharedPopoverRef = useRef<HTMLDivElement>(null);
   // History lives in the store, not here: App mounts the composer with `key={session.id}`, so a local
   // copy would be thrown away the moment the user switched sessions and came back.
   const history = useStore((s) => s.composerHistory[session.id] ?? NO_COMPOSER_HISTORY);
@@ -106,6 +98,8 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   const caps = harness.capabilities;
   const archiving = useStore((s) => !!s.archiving[session.id]);
   const uiMode = useUiMode();
+  // A live playbook builder is background work the lead will report on, like a harness task.
+  const builders = useSessionBuilders(session.id);
   const { models } = useSessionModels(session);
   const currentModel = session.activeModel ?? session.config.model;
   const currentInfo = models.find((m) => currentModel && m.id === currentModel.model && m.provider === currentModel.provider);
@@ -131,27 +125,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     }
   };
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 320) + 'px';
-  }, [text]);
-
-  // A split (or a resized window) narrows the box without changing the text: fit it again.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    let width = el.clientWidth;
-    const ro = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
-      width = el.clientWidth;
-      el.style.height = 'auto';
-      el.style.height = Math.min(el.scrollHeight, 320) + 'px';
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  usePromptSize(ref, text, 320);
 
   useEffect(() => {
     const el = ref.current;
@@ -178,86 +152,18 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     });
   }, [composerInsert, clearComposerInsert, session.id, setText]);
 
-  useEffect(() => {
-    if (!mention) return;
-    // Debounced so typing does not fire an uncancellable full-tree walk per keystroke; results are
-    // cleared while a search is in flight instead of seeding the popover with the previous query's.
-    setMention((m) => (m ? { ...m, results: [], index: 0 } : m));
-    setMentionError(null);
-    const query = mention.query;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      invoke('fs:search', { sessionId: session.id, query, limit: 12 })
-        .then((results) => {
-          if (!cancelled) setMention((m) => (m && m.query === query ? { ...m, results, index: 0 } : m));
-        })
-        .catch(() => {
-          if (!cancelled) setMentionError('Search unavailable');
-        });
-    }, 150);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [mention?.query, session.id]);
-
   const reportedCommands = useHarnessCommandList(session);
   const harnessCommands = reportedCommands ?? NO_HARNESS_COMMANDS;
   const nativeGoal = session.nativeGoal?.toLowerCase() === 'goal' ? 'goal' : undefined;
   const canListShared = canUseSharedSkills('sharedSkills:list');
-  // This is a name prefix, not the command's task. Never offers completions for native /skill:name or //skill.
-  const sharedQuery = dismissedSharedDraft === text ? undefined : /^\/skill[ \t]+([a-z0-9-]*)$/.exec(text)?.[1];
-  const suggestShared = sharedQuery !== undefined && canListShared && canUseSharedSkills('sharedSkills:invoke') &&
-    !sharedSkillSessionBlocker(session, archiving);
-  useEffect(() => {
-    setSharedSkills([]);
-    if (!suggestShared) return;
-    let alive = true;
-    void invoke('sharedSkills:list', undefined).then((list) => {
-      if (alive) setSharedSkills(list.filter((skill) => skill.reviewed));
-    }).catch(() => { /* autocomplete is optional; a typed command still goes through the host */ });
-    return () => { alive = false; };
-  }, [suggestShared, session.id]);
-  const sharedMatches = suggestShared ? sharedSkills.filter((skill) => skill.name.startsWith(sharedQuery!))
-    .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 12) : [];
-  const sharedActiveIndex = sharedIndex < sharedMatches.length ? sharedIndex : 0;
-  const sharedActive = sharedMatches[sharedActiveIndex];
-  useEffect(() => {
-    sharedPopoverRef.current?.querySelector<HTMLElement>('.popover-item.active')?.scrollIntoView?.({ block: 'nearest' });
-  }, [sharedActive?.name]);
-  const pickShared = ({ name, revision }: SharedSkillInfo) => {
-    useStore.getState().setDraft(session.id, `/skill ${name} `, { name, revision });
-    setMention(null);
-    setSlash(null);
-    ref.current?.focus();
-  };
-
-  const slashMatches: SlashEntry[] = slash
-    ? slashEntries({
-        query: slash.query,
-        app: SLASH_COMMANDS,
-        harness: harnessCommands,
-        // The app's /compact already asks the harness to compact; a second row would do the same.
-        delegated: ['compact'],
-        nativeGoal
-      }).filter((row) => canListShared || row.source !== 'app' || row.insert !== 'skill')
-    : [];
   const harnessNote = harnessCommandNote(harness, reportedCommands);
-  const popoverRef = useRef<HTMLDivElement>(null);
-  // Arrow keys can walk past the popover's visible rows; keep the highlighted one in view.
-  useEffect(() => {
-    popoverRef.current?.querySelector<HTMLElement>('.popover-item.active')?.scrollIntoView?.({ block: 'nearest' });
-  }, [slash?.index, slash?.query]);
-  const isCompleteCommand = (query: string) => {
-    const q = query.toLowerCase();
-    return SLASH_COMMANDS.some((c) => c.name === q) || harnessCommands.some((c) => c.name.toLowerCase() === q || c.aliases?.some((a) => a.toLowerCase() === q));
-  };
-  /** Puts a picked row in the box: `/name ` (or `//name ` for a shadowed harness command), ready for arguments. */
-  const pickSlash = (entry: SlashEntry) => {
-    setText(`/${entry.insert} `);
-    setSlash(null);
-    ref.current?.focus();
-  };
+  const completion = usePromptCompletion(ref, {
+    text, setText, app: SLASH_COMMANDS, harness: harnessCommands, delegated: ['compact'], nativeGoal,
+    harnessName: harness.name, harnessNote, searchScope: { sessionId: session.id },
+    listShared: canListShared,
+    offerShared: canListShared && canUseSharedSkills('sharedSkills:invoke') && !sharedSkillSessionBlocker(session, archiving),
+    onPickShared: ({ name, revision }) => useStore.getState().setDraft(session.id, `/skill ${name} `, { name, revision })
+  });
 
   /** Runs `!` draft in the session's shell: switch to the Terminal tab and type it in. Nothing reaches the harness. */
   const runShell = async (command: string) => {
@@ -298,9 +204,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
     // alive and swallows ArrowUp/ArrowDown, breaking input history right after a send.
     const clearDraft = () => {
       setText('');
-      setMention(null);
-      setMentionError(null);
-      setSlash(null);
+      completion.clear();
       setHistIdx(-1);
     };
     // Own this namespace before other app commands or ordinary sends. Don't turn leading whitespace
@@ -445,75 +349,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       e.preventDefault();
       return;
     }
-    if (sharedActive && !e.nativeEvent.isComposing) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setDismissedSharedDraft(text);
-        return;
-      }
-      if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          setSharedIndex((sharedActiveIndex + (e.key === 'ArrowDown' ? 1 : -1) + sharedMatches.length) % sharedMatches.length);
-          return;
-        }
-        // Enter completes a partial name; an exact, selected name can be sent in one step.
-        if (e.key === 'Tab' || (e.key === 'Enter' && sharedQuery !== sharedActive.name)) {
-          e.preventDefault();
-          pickShared(sharedActive);
-          return;
-        }
-      }
-    }
-    if (mention && mention.results.length) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setMention({ ...mention, index: (mention.index + 1) % mention.results.length });
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setMention({ ...mention, index: (mention.index - 1 + mention.results.length) % mention.results.length });
-        return;
-      }
-      if (e.key === 'Tab' || e.key === 'Enter') {
-        e.preventDefault();
-        pickMention(mention.results[mention.index]);
-        return;
-      }
-      if (e.key === 'Escape') {
-        setMention(null);
-        return;
-      }
-    }
-    if (slash && slashMatches.length) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlash({ ...slash, index: (slash.index + 1) % slashMatches.length });
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSlash({ ...slash, index: (slash.index - 1 + slashMatches.length) % slashMatches.length });
-        return;
-      }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        pickSlash(slashMatches[slash.index]);
-        return;
-      }
-      // Enter on a partly typed name takes the highlighted row instead of sending `/rev` as a
-      // message; a complete name (`/stop`, `/review`) still runs straight away.
-      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isCompleteCommand(slash.query)) {
-        e.preventDefault();
-        pickSlash(slashMatches[slash.index]);
-        return;
-      }
-      if (e.key === 'Escape') {
-        setSlash(null);
-        return;
-      }
-    }
+    if (completion.handleKey(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void send(busy && caps.steer ? 'steer' : busy ? 'queue' : 'now');
@@ -538,30 +374,6 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
       setHistIdx(i);
       setText(i >= 0 ? history[i] : '');
     }
-  };
-
-  const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const v = e.target.value;
-    setText(v);
-    setSharedIndex(0);
-    setDismissedSharedDraft(null);
-    const pos = e.target.selectionStart ?? v.length;
-    const before = v.slice(0, pos);
-    const at = before.match(/(?:^|\s)@([\w./\\-]*)$/);
-    if (at) setMention({ query: at[1], start: pos - at[1].length - 1, results: mention?.results ?? [], index: 0 });
-    else setMention(null);
-    // Harness names carry `-`, `:` and `.` (`security-review`, `skill:pdf`, `plugin:deploy`).
-    const sl = v.match(/^\/([\w:.-]*)$/);
-    setSlash(sl ? { query: sl[1], index: 0 } : null);
-  };
-
-  const pickMention = (file: string) => {
-    if (!mention) return;
-    const before = text.slice(0, mention.start);
-    const after = text.slice(mention.start + 1 + mention.query.length);
-    setText(`${before}@${file} ${after}`);
-    setMention(null);
-    ref.current?.focus();
   };
 
   const addFiles = async (list: Iterable<File>) => {
@@ -603,22 +415,7 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
 
   return (
     <div className="composer">
-      <MentionPopover mention={mention} mentionError={mentionError} onPick={pickMention} />
-      <SlashPopover slash={slash} slashMatches={slashMatches} harnessName={harness.name} harnessNote={harnessNote} popoverRef={popoverRef} onPick={pickSlash} />
-      {sharedActive && (
-        <div id={sharedListId} ref={sharedPopoverRef} className="popover slash-popover" role="listbox" aria-label="Shared skills">
-          <div className="slash-section" role="presentation">Shared skills</div>
-          {sharedMatches.map((skill, i) => (
-            <button key={skill.name} id={`${sharedListId}-${i}`} type="button" tabIndex={-1} role="option" aria-selected={i === sharedActiveIndex}
-              className={`popover-item slash-item ${i === sharedActiveIndex ? 'active' : ''}`}
-              onPointerDown={(e) => e.preventDefault()} onClick={() => pickShared(skill)}>
-              <span className="mono slash-name">{skill.name}</span>
-              <span className="spacer" />
-              <span className="muted small slash-desc">{skill.description}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {completion.popovers}
       <ComposerAttachments
         images={images}
         files={files}
@@ -627,23 +424,17 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
         onRemoveImage={(i) => setImages((current) => current.filter((_, j) => j !== i))}
         onRemoveFile={(i) => setFiles((current) => current.filter((_, j) => j !== i))}
       />
-      {!session.archived && session.pullRequest && <PullRequestStatus pullRequest={session.pullRequest} />}
       <div className="composer-box">
         {session.config.fastMode && <FastModeElectric />}
         <textarea
           ref={ref}
           value={text}
-          onChange={onChange}
+          {...completion.textareaProps}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
-          onBlur={() => { if (suggestShared) setDismissedSharedDraft(text); }}
-          onFocus={() => setDismissedSharedDraft(null)}
-          aria-autocomplete={suggestShared ? 'list' : undefined}
-          aria-controls={sharedActive ? sharedListId : undefined}
-          aria-activedescendant={sharedActive ? `${sharedListId}-${sharedActiveIndex}` : undefined}
           placeholder={busy
             ? (caps.steer ? 'Steer the agent… (Enter sends now; send menu to queue)' : 'Queue a follow-up… (sent after this turn)')
-            : hasOngoingWork(session) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
+            : hasLiveWork(session, builders) ? ONGOING_PLACEHOLDER[uiMode] : IDLE_PLACEHOLDER[uiMode]}
           rows={1}
           spellCheck
         />

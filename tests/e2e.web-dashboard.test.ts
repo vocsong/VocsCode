@@ -19,6 +19,7 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import { RemoteHost } from '../src/main/remote/host';
 import { AnalyticsSync } from '../src/main/remote/analytics-sync';
 import { buildAnalyticsSnapshot, type AnalyticsSnapshot } from '../src/shared/analytics/snapshot';
+import type { PullRequestRecord } from '../src/shared/analytics/pull-requests';
 import { emptyCodeOutputReport } from '../src/shared/analytics/code-output';
 import { emptyReliabilityReport } from '../src/shared/analytics/reliability';
 import { connectCheckCode } from '../src/shared/pairing';
@@ -166,7 +167,40 @@ function analyticsOf(prefix: string, project: string, cost: number, failures: nu
     reliability.overall.counts.failure = failures;
     return [String(range), { reliability, codeOutput: emptyCodeOutputReport(NOW, range) }];
   }));
-  return () => buildAnalyticsSnapshot({ days, sessions, tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, reports }, { generatedAt: Date.now(), appVersion: '0.11.0', platform: 'win32 x64' });
+  const mergedPr = (number: number, elapsed: number): PullRequestRecord => ({
+    repo: 'example/project', number, url: `https://github.com/example/project/pull/${number}`, title: 'Seeded feature',
+    state: 'merged', isDraft: false, createdAt: NOW - elapsed, mergedAt: NOW, updatedAt: NOW,
+    additions: 15, deletions: 3, reviewDecision: 'approved', checks: 'passed'
+  });
+  // Both snapshots contain PR 1, plus a different merged PR on each computer.
+  const pullRequests = [mergedPr(1, 3_600_000), prefix === 'pc' ? mergedPr(2, 7_200_000) : mergedPr(3, 21_600_000)];
+  return () => buildAnalyticsSnapshot({ days, sessions, pullRequests, tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, reports }, { generatedAt: Date.now(), appVersion: '0.11.0', platform: 'win32 x64' });
+}
+
+async function checkRenderedPullRequests(page: Page): Promise<void> {
+  const computers = page.getByRole('radiogroup', { name: 'Computer', exact: true });
+  const all = computers.getByRole('radio', { name: 'All computers', exact: true });
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+  const tileValue = async (panel: string, label: string) => {
+    const scope = page.getByRole('tabpanel', { name: panel, exact: true });
+    const tile = scope.locator('.kpi').filter({ has: page.getByText(label, { exact: true }) });
+    return tile.locator('.kpi-value').innerText({ timeout: 5_000 });
+  };
+
+  expect(await all.getAttribute('aria-checked')).toBe('true');
+  expect(await tileValue('Overview', 'PRs merged')).toBe('3');
+  await tab('Pull requests').click();
+  // Four records across two computers are three unique URLs, not a sum of the two reports.
+  expect(await tileValue('Pull requests', 'Created')).toBe('3');
+  expect(await tileValue('Pull requests', 'Merged')).toBe('3');
+  await page.evaluate(() => window.scrollTo({ left: 0, top: 0, behavior: 'instant' }));
+  await page.screenshot({ path: path.join(root, 'tests', 'artifacts', 'web-dashboard-pull-requests.png'), fullPage: true, animations: 'disabled', timeout: 10_000 });
+
+  await computers.getByRole('radio', { name: 'Vocs Macmini', exact: true }).click();
+  expect(await tileValue('Pull requests', 'Created')).toBe('2');
+  expect(await tileValue('Pull requests', 'Merged')).toBe('2');
+  await all.click();
+  await tab('Overview').click();
 }
 
 interface Computer {
@@ -338,6 +372,13 @@ describe.runIf(enabled)('web dashboard in a real browser', () => {
     expect(await mac.computer.sync.sync()).toBe('uploaded');
 
     // The dashboard: both computers, combined spend, and the switcher.
+    const fetchedPulls = new Set<string | null>();
+    page.on('response', (res) => {
+      const url = new URL(res.url());
+      if (res.ok() && url.pathname === '/v1/owner/analytics/part' && url.searchParams.get('id')?.startsWith('pulls.')) {
+        fetchedPulls.add(url.searchParams.get('host'));
+      }
+    });
     await page.getByTestId('connect-done').click();
     await page.getByTestId('dashboard').waitFor({ timeout: 30_000 });
     await expect.poll(() => page.getByTestId('computer-card').count(), { timeout: 30_000 }).toBe(2);
@@ -348,7 +389,9 @@ describe.runIf(enabled)('web dashboard in a real browser', () => {
     expect(await page.getByTestId('computer-spend').allInnerTexts()).toEqual(['$4.00', '$3.00']);
     await page.getByTestId('by-computer').waitFor();
     expect(await page.getByText('$7.00').count()).toBeGreaterThan(0);
+    expect(fetchedPulls.size).toBe(2);
     await checkDashboardAppearance(page);
+    await checkRenderedPullRequests(page);
 
     // Sessions name the computer they ran on; reliability is shown per computer.
     await page.getByRole('tab', { name: 'Sessions' }).click();

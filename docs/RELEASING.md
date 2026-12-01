@@ -27,22 +27,47 @@ Because every hand-off in that flow is a rebase, the two branches never share co
 ## Merging integration PRs
 
 Agents merge ordinary PRs into `develop` by default once the final patch passes [required
-verification](TESTING.md#verification-tiers), the applicable review is complete with no unresolved
-blocking findings, and required CI is green. The same bar applies whether or not a skill loaded.
+verification](TESTING.md#verification-tiers) apart from any valid
+[owner waiver](#owner-waiver-for-manual-live-checks), the applicable review is complete with no
+unresolved blocking findings, and required CI is green. The same bar applies whether or not a
+skill loaded.
 Prose-only light-path changes may use self-review; full playbooks also require the evidence and
 review their workflow defines. GitHub enforces required status checks; it doesn't check local proof,
 review findings, or the human approvals below.
 
-Leave the PR open and explain why if a required check didn't run or is inconclusive, an ambiguity
-still needs the owner's decision, the change touches permission gating or secrets handling, the
-change is destructive, a redesign still needs visual approval, or the user asked for a hold.
+Leave the PR open and explain why if required proof is missing without a valid waiver, an
+ambiguity still needs the owner's decision, the change touches permission gating or secrets
+handling, the change is destructive, a redesign still needs visual approval, or the user asked
+for a hold.
 Owner sign-off clears the applicable human hold; it doesn't turn missing proof into a pass.
+
+### Owner waiver for manual live checks
+
+For ordinary PRs targeting `develop` only, the repository owner may explicitly waive named
+required manual live checks that were not run or were blocked, never checks that failed. The
+owner must post the waiver as a GitHub comment on the PR with the full PR head SHA, each waived
+check by name, why the checks could not be run, and what risk the owner accepts. Verify the comment
+author and SHA before relying on it. Any new head requires a new owner comment.
+
+Keep the verification verdict `INCONCLUSIVE` and list the unrun or blocked checks with a link to
+the waiver comment in the PR's **Verification** section. The waiver clears only those checks as
+merge blockers; it is not passing evidence and does not bypass required CI, offline checks,
+reviews, branch protection, or any other hold.
+
+Use the policy on the target base branch. This exception takes effect only after it lands there;
+the PR introducing it cannot use it to approve its own merge.
 
 ### Follow required CI through to merge
 
 For ordinary integration PRs, keep ownership while required checks are pending. Watch them with
-`gh pr checks <n> --required --watch` once the checks are registered. A red check is a recovery
-step, not a reason by itself to hand the PR back:
+`gh pr checks <n> --required --watch` once the checks are registered. Agents must also wait for
+**Windows Builder lifecycle (offline)** when it runs on the PR: use `gh pr checks <n> --watch`,
+then confirm that job concluded `success` before merging. On a develop PR with no Builder lifecycle
+changes, the job succeeds as "not applicable". Treat a failure like a required check failure even
+though GitHub does not enforce it. Adding the job to the develop ruleset's required checks is
+recommended and is a repository owner action.
+
+A red check is a recovery step, not a reason by itself to hand the PR back:
 
 1. Confirm the PR head and read the failed job's logs (`gh run view <run-id> --log-failed` for
    GitHub Actions). Resolve in-scope conflicts or blocking review feedback first if present.
@@ -54,12 +79,14 @@ step, not a reason by itself to hand the PR back:
    fails again, diagnose it as a real failure; don't keep rerunning unchanged jobs.
 4. Continue without waiting for the user while there's an in-scope fix or allowed retry. Stop for
    a human hold, a failure outside the PR's scope with no safe fix, or a check that can't be run
-   or observed. Report the failing check, what was tried, and the remaining blocker.
+   or observed and isn't covered by a valid waiver. Report the check, what was tried, and the
+   remaining blocker.
 
-When required checks are green and local proof, review, and hold rules are satisfied, squash-merge
-against the verified head (`gh pr merge <n> --squash --match-head-commit <sha>`) and confirm the PR
-actually says merged. This is an active-session workflow; GitHub Actions doesn't repair the PR or
-restart a stopped coding session. Ship, release-bot, and sync-back PRs follow
+When required CI and the Windows Builder check (if present) are green and the verification, review,
+and hold rules above are satisfied, squash-merge against the same PR head
+(`gh pr merge <n> --squash --match-head-commit <sha>`) and confirm the PR actually says merged.
+This is an active-session workflow; GitHub Actions doesn't repair the PR or restart a stopped
+coding session. Ship, release-bot, and sync-back PRs follow
 [Shipping a release](#shipping-a-release) instead.
 
 ## Conventions that feed the bot
@@ -232,8 +259,10 @@ that every build and deploy job `needs:`; it has only `actions: read` and `conte
 2. Fetches `master`'s commit history (no trees or blobs) and requires the commit to be an ancestor of,
    or equal to, `origin/master`.
 3. Lists `ci.yml` runs for that head SHA and accepts only a completed, successful run from a `push`
-   to `master` or a `workflow_dispatch`, in which **every** job concluded `success` (a skipped
-   release-tier job does not count). Pull-request runs tested a different commit and are ignored.
+   to `master` or a `workflow_dispatch`. Every job must conclude `success` except
+   **Windows Builder lifecycle (offline)**, which is develop-PR-only and is exempt only when its
+   conclusion is `skipped`. A skipped release-tier job does not count. Pull-request runs tested a
+   different commit and are ignored.
 
 Build, publish and deploy jobs then check out the verified SHA the gate outputs, not the tag name,
 so a tag moved after the check cannot change the code they execute. The publisher also resolves the

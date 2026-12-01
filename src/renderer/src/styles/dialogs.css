@@ -188,6 +188,7 @@
 }
 /* Unified Composer-like card for New Session's first prompt. */
 .ns-composer-box {
+  position: relative;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-strong);
@@ -205,6 +206,10 @@
   border-style: dashed;
   background: color-mix(in srgb, var(--accent-soft) 45%, var(--bg-elev));
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ns-composer-box > .popover {
+  width: 100%;
+  max-height: min(220px, 35vh);
 }
 .ns-composer-box textarea {
   border: none;

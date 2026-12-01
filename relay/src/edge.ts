@@ -31,6 +31,8 @@ export interface EdgeLimiters {
 
 /** Pairing, token, owner and device-control bodies are a few hundred bytes of JSON. */
 export const SMALL_BODY_BYTES = 16 * 1024;
+/** Room for a full analytics manifest (902 refs of roughly 110 bytes each). */
+const ANALYTICS_MANIFEST_BODY_BYTES = 128 * 1024;
 /** The mirror uploads only: a sealed blob is at most 1.9M characters plus its JSON wrapper. */
 export const MAX_BODY_BYTES = 2_500_000;
 /** How long a body may take to arrive in full. Slow senders are cut off, not waited on. */
@@ -61,8 +63,10 @@ export interface EdgeRoute {
    *  devices sharing an address (NAT) each get their own budget under the address ceiling. */
   deviceBinding?: keyof EdgeLimiters;
   credential: Credential;
-  /** Takes a mirror blob; every other route gets the small budget. */
+  /** Takes a mirror blob or a compressed analytics part. */
   bulk?: boolean;
+  /** Override the small body budget without extending its read deadline. */
+  bodyBytes?: number;
 }
 
 const DEVICE = { binding: 'ADDRESS_LIMIT', callerWide: true, deviceBinding: 'DEVICE_LIMIT' } as const;
@@ -106,7 +110,7 @@ const EDGE_ROUTES: EdgeRoute[] = [
   { method: 'DELETE', path: '/v1/mirror/', prefix: true, ...DEVICE, credential: 'device' },
   { method: 'GET', path: '/v1/analytics', ...DEVICE, credential: 'device' },
   { method: 'PUT', path: '/v1/analytics/part', ...DEVICE, credential: 'device', bulk: true },
-  { method: 'PUT', path: '/v1/analytics/manifest', ...DEVICE, credential: 'device' },
+  { method: 'PUT', path: '/v1/analytics/manifest', ...DEVICE, credential: 'device', bodyBytes: ANALYTICS_MANIFEST_BODY_BYTES },
   { method: 'DELETE', path: '/v1/analytics', ...DEVICE, credential: 'device' },
   // The controller endpoint reads and bounds its own body (control-auth.ts); limited here only.
   { method: 'POST', path: CONTROL_PATH, binding: 'POLL_LIMIT', credential: 'none' }
@@ -211,7 +215,7 @@ export async function admit(request: Request, limiters: EdgeLimiters): Promise<A
   if (route.method === 'GET' && (request.body !== null || request.headers.has('transfer-encoding') || (declared !== null && declared !== '0'))) {
     return refuse(json({ error: 'invalid' }, 400));
   }
-  const maxBody = route.bulk ? MAX_BODY_BYTES : SMALL_BODY_BYTES;
+  const maxBody = route.bodyBytes ?? (route.bulk ? MAX_BODY_BYTES : SMALL_BODY_BYTES);
   if (declared !== null && (!/^\d{1,15}$/.test(declared) || Number(declared) > maxBody)) return refuse(json({ error: 'too large' }, 413));
   const refused = credentialRefusal(route, url, request);
   if (refused) return refuse(refused);

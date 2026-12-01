@@ -13,8 +13,10 @@ or code identifiers when citing them.
 | **Harness adapter** | Vocs Code code that bridges a harness and translates its native events into the normalized `SessionEvent` stream. | The harness itself, or its native event protocol. |
 | **Pi runtime** | The way a Pi chat runs: **Pi CLI (RPC)** or the opt-in **Pi SDK**. Both choices use the `pi` harness. | A runtime choice is not a separate harness or Pi profile. |
 | **Pi profile** | Pi's agent directory and the credentials, models, and settings Pi manages there. | The Pi installation (CLI and SDK), or the Vocs Code session and its working directory. |
+| **Cursor SDK account sign-in** | Desktop browser sign-in that lets the bundled Cursor SDK save an expiring API key. See [Onboarding](ONBOARDING.md#subscription-and-api-routes). | Not a Cursor CLI login, a manually configured API key, or proof of subscription entitlement. |
 | **Project folder** | The folder selected as a session's project. | The session's **working directory** (`cwd`), which can point to a separate checkout. |
 | **Worktree** | A Git checkout with its own working directory, used to isolate work when needed. | A **branch** is a Git ref; a worktree is a checkout. Don't use “worktree” as a synonym for project folder. |
+| **Microphone input** | The device Vocs Code records from on the desktop, chosen in **Sound**. | The **dictation engine** in **Voice** transcribes the recording; it does not choose the device. See [Settings](SETTINGS.md#find-the-right-page). |
 
 See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness and worktree rules.
 
@@ -24,6 +26,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness
 | --- | --- | --- |
 | **Turn** | One unit of harness execution in a session, including the replies and tool activity it produces. | A single message, the whole session, or a queued follow-up that hasn't started. |
 | **Transcript** | The recorded conversation and activity Vocs Code shows for a session. | The model's current context, which need not contain everything in the transcript. |
+| **Merged PR** | A pull request merged into any branch; this is what “shipped” means in Pull requests analytics. The analytics cover PRs you authored (as the GitHub CLI account) in project repos and their fork parents. | Reaching a release branch or tag is not required. See the [Pull request analytics spec](specs/2026-11-30-pull-request-analytics.md). |
 | **Merge readiness** | The GitHub-reported state of the PR's merge requirements for the observed head commit. | **CI status** summarizes reported checks; passing checks alone don't prove reviews or other merge requirements are satisfied. |
 | **Text handoff** | Bounded conversation text supplied to a fresh harness conversation when continuing a fork or an import. | The full displayed transcript or a provider-native resume. Seeing earlier messages doesn't prove the provider resumed them. |
 | **Context window** | The token capacity available to the model for the current conversation. | **Context usage** is how much is currently occupied; cumulative token usage and spend measure work over time. |
@@ -62,6 +65,10 @@ See [Remote access](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
 | **Lead** | The session running a v* playbook; in `vfeature` it plans the work, dispatches Builders and owns verdicts. | A Builder implements the work rather than coordinating the run. |
 | **Feature map** | The [repo overlay's map](../.vocs/playbooks/feature-map.md) of areas to required verification layers and commands. | A feature inventory or a glossary. The map answers how to prove the change. |
 | **Repo overlay** | The repo-specific instructions in [`.vocs/playbooks/`](../.vocs/playbooks/) for applying bundled skills. | The always-on rules in `AGENTS.md` apply even when no skill loads. |
+| **Check plan** | The [list of required and optional checks](TESTING.md#playbook-verification-tools) for a pinned base and candidate. | Selection is not evidence. |
+| **Readiness** | A [report](VERIFICATION-RECORDS.md#replay-and-readiness) on whether proof and review still apply to the observed PR head. | Not GitHub merge readiness or permission to merge. |
+| **Integrated acceptance** | A [spec-wide check](TESTING.md#offline-integrated-acceptance) of how the Slices work together. | Not each Slice's verification. |
+| **Merged vs accepted** | Merged records that a Slice landed; accepted means integrated acceptance has a recorded pass. | A merge, or a [rollout gate](../resources/skills/vfeature/SKILL.md#done-means), is not an acceptance pass. |
 | **Report tight** | The fixed [final task report and PR format](../AGENTS.md#report-tight), shared across tasks with or without skills. | Intermediate skill outputs feed the final report; they aren't additional final reports. |
 
 ## Maintenance

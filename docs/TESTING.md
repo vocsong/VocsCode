@@ -13,6 +13,7 @@ npm run lint                   # type-aware oxlint across src, relay/src, tests,
 npm run lint:suggest           # diff-scoped advisor: local ratchet debt and determinism hints on touched files
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
+npm --silent run test:changed -- --plan # emit only the local selection plan as JSON
 npm run test:pr                # reproduce the hosted develop test gate: allowlist + affected files (not another local requirement)
 npm test                       # full offline suite — release gate
 npm run build                  # desktop out/ and web relay/public/app/
@@ -45,10 +46,12 @@ Before pushing a code or tooling patch to a PR branch (including a draft or CI f
 same full `npm run lint` used in CI and fix lint failures first. `lint:suggest` and post-edit
 feedback are advisory, not substitutes. Pure prose changes don't need local lint.
 
-Verify the final patch before marking the PR ready for review, not necessarily before a local
-commit. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
+Verify the final patch before marking the PR ready for review, except for checks covered by a
+valid owner waiver. A local commit can come first. `vverify` commits first so the evidence can identify the exact patch. Rerun affected
 checks if the final patch changes; reuse the full lint result if its inputs haven't changed.
 If proof is missing, name the gap and follow the [merge hold rules](RELEASING.md#merging-integration-prs).
+An [owner waiver for manual live checks](RELEASING.md#owner-waiver-for-manual-live-checks) leaves the
+verdict `INCONCLUSIVE`; link the owner's comment in **Verification**.
 
 | Tier | When | Local, before the PR is ready for review | CI |
 | --- | --- | --- | --- |
@@ -78,6 +81,24 @@ and untracked edits. Fetch to refresh the base; set `VOCS_CODE_TEST_BASE` to use
 `package.json`, lockfile, `tsconfig*.json`, or Vite/Vitest/Electron-Vite config change **on your
 branch or worktree** falls back to the full offline suite: it can affect tests that don't import it.
 An upstream-only edit no longer triggers that fallback.
+
+Use `npm run test:changed -- --plan` to inspect the unfiltered local selection without executing
+suites. Use `npm --silent run test:changed -- --plan` for machine consumers: `--silent` suppresses
+npm's script banner. `--plan` must be the only argument after the npm separator; it does not accept
+`--list`, filename filters, or Vitest options. `VOCS_CODE_TEST_BASE` still applies.
+
+The JSON object contains `criterion` (`offline.changed-tests`), `base` (the resolved base commit
+passed to selection, not necessarily the merge base), `mode` (`affected` or `full-toolchain`),
+`reason` (`changed-files` or the first lexicographically sorted toolchain path that triggered
+fallback), `suites` (sorted, unique repo-relative paths with `/` separators), and `platform`,
+`nodeVersion`, and `vitestVersion`. Selection comes from the same Vitest file listing as `--list`,
+including the remote-live exclusion. It describes discovery, not which tests will run or skip.
+An empty plan has `suites: []` and exits `1`; a missing base or failed discovery exits nonzero with
+a diagnostic and no plan JSON. A nonempty plan exits `0`, which is not a test result.
+
+This is a local runner aid, not a replacement for the feature map, hosted `test:pr`, or release
+verification. See [portable verification records](VERIFICATION-RECORDS.md#local-changed-test-evidence)
+for how to record an actual run.
 
 `tests/workspace-files.test.ts` exercises real directory junctions on Windows and directory
 symlinks on POSIX for exact resolution, escapes, fallback non-traversal and dangling links. POSIX
@@ -128,6 +149,35 @@ cookie fails loudly before network access. `npm test` excludes it, so a green of
 verification. Run it
 after any production relay/landing deploy and after pairing, socket or mirror changes; if no
 credentials or deployment are available, report the live tier as unverified.
+
+## Playbook verification tools
+
+- [Check plan](../scripts/check-plan.mjs): choose required checks from trusted base policy before
+  running tests. A plan is not evidence.
+- [Readiness](../scripts/pr-readiness.mjs): report-only pilot for proof freshness and PR head
+  checks, with a separate head-matched merge helper. Follow [Releasing](RELEASING.md#merging-integration-prs).
+- [Regression replay](../scripts/regression-replay.mjs): prove a named assertion fails for the
+  expected reason at a pinned baseline and passes at a pinned candidate. See
+  [portable verification records](VERIFICATION-RECORDS.md#replay-and-readiness) for the handoff.
+- [Skill-pack version](../scripts/skill-pack-version.mjs): the develop PR gate requires a version
+  bump when the pack hash changes against the merge base and rejects any version decrease.
+- [Builder lifecycle scope](../scripts/builder-lifecycle-scope.mjs): selects when the develop PR
+  job **Windows Builder lifecycle (offline)** runs and which suites it runs.
+
+After a hard kill, remove only the stranded replay worktrees under `vocs-regression-*` with
+`git worktree remove` from the source repo (use `--force` for a dirty replay checkout), then
+`git worktree prune` if a checkout is already gone. Git worktree removal does not traverse the
+ancestor `node_modules` link. Before deleting the temp folder recursively, unlink that junction
+first (plain `rmdir` without `/s` in `cmd.exe`): PowerShell 5.1 `Remove-Item -Recurse` follows
+junctions and could delete the linked dependencies.
+
+### Offline integrated acceptance
+
+Run `npx vitest run tests/playbook-acceptance.test.ts` for playbook or Builder lifecycle changes.
+It uses a scripted Builder, a throwaway repo and bare remote, and a fake `gh` to exercise dispatch,
+wake, proof handoff, readiness, merge readback, and cleanup. It does not cover model behavior, real
+harness wake behavior, provider authentication, or GitHub's live API and branch protection.
+Live acceptance with a real harness is a separate opt-in gate.
 
 ## Opt-in Electron suites (no provider key)
 
@@ -209,12 +259,14 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Shared Skills catalog, owner IPC, and `/skill` | `tests/shared-skills.test.ts`, `tests/shared-skill-turn.test.ts`, `tests/handler-registry.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/composer-harness-commands.test.tsx` + `e2e.shared-skills` and `e2e.session-view` (built-in skill navigation). The new E2E launches real Electron and a scripted ACP agent, verifies exactly one prompt, then relaunches with the same profile. Run the separate [live Shared Skills smoke](SHARED-SKILLS.md#verification) to certify logged-in runtimes. |
 | Portable verification record evaluation (`scripts/verify-evidence.mjs`) | `tests/verify-evidence.test.ts`; run the standalone example in [Verification records](VERIFICATION-RECORDS.md) |
 | Harness-native slash commands (adapter reporting, `/` popover, `//name` route) | `tests/harness-commands.test.ts`, `tests/composer-harness-commands.test.tsx`, `tests/claude-goal-commands.test.ts`, `tests/pi-startup-compatibility.test.ts`, `tests/acp-turn-state.test.ts`, `tests/codex-skills.test.ts` + `e2e.harness-commands` |
-| Bundled v* playbook skills — content (`resources/skills/v*`), the repo overlay (`.vocs/playbooks/`), sync into harness skill folders (`main/skill-pack*.ts`, `skillPack:*` IPC), the Skills page switch and first-run notice (`SkillPackControls.tsx`) | `tests/v-playbooks.test.ts`, `tests/varchitect-report.test.ts` (the varchitect report template renders its example data and reports bad data), `tests/skill-pack-ui.test.tsx`, `tests/skill-pack.test.ts` (editing any v* file fails its version pin until `SKILL_PACK_VERSION` and `SKILL_PACK_HASH` are bumped), `tests/skills.test.ts`, `tests/handler-registry.test.ts` + `e2e.session-view` (isolated harness homes with `VOCS_CODE_SKILL_SYNC=1`: install, name clash left alone, notice once, switch off/on across a restart) |
+| Playbook check planning, readiness, replay and pack version gate | `tests/check-plan.test.ts`, `tests/pr-readiness.test.ts`, `tests/regression-replay.test.ts`, `tests/skill-pack-version.test.ts` |
+| Playbook or Builder lifecycle changes | `tests/builder-lifecycle-scope.test.ts`, `tests/playbook-acceptance.test.ts`; see [offline integrated acceptance](#offline-integrated-acceptance) and the focused Windows Builder job |
+| Bundled v* playbook skills — content (`resources/skills/v*`), the repo overlay (`.vocs/playbooks/`), sync into harness skill folders (`main/skill-pack*.ts`, `skillPack:*` IPC), the Skills page switch and first-run notice (`SkillPackControls.tsx`) | `tests/v-playbooks.test.ts` (also pins `docs/playbook-flows.html` and its History row to `SKILL_PACK_VERSION`), `tests/varchitect-report.test.ts` (the varchitect report template renders its example data and reports bad data), `tests/skill-pack-ui.test.tsx`, `tests/skill-pack.test.ts` (checks `SKILL_PACK_HASH` against the bundle; the PR gate enforces `SKILL_PACK_VERSION`), `tests/skill-pack-upgrade.test.ts` (offline Claude install, upgrade, and discovery), `tests/skills.test.ts`, `tests/handler-registry.test.ts` + `e2e.session-view` (isolated harness homes with `VOCS_CODE_SKILL_SYNC=1`: install, name clash left alone, notice once, switch off/on across a restart) |
 | Usage panel, `/usage` shortcut, and desktop subscription limits | `tests/session-usage.test.ts`, `tests/usage-panel.test.tsx`, `tests/composer-harness-commands.test.tsx`, `tests/codex-quota.test.ts`, `tests/claude-usage-accounting.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/handler-registry.test.ts` + `e2e.usage` (automatic inline Codex limits, passive Claude observations, and manual vendor launches; no harness prompt) |
-| Analytics dashboard, `src/main/analytics*.ts`, `src/shared/analytics/**` | `tests/analytics*.test.ts(x)` + `e2e.vision` |
+| Analytics dashboard, `src/main/analytics*.ts`, `src/shared/analytics/**` | `tests/analytics*.test.ts(x)` + `e2e.vision`, `e2e.usage` (PR analytics, seeded and offline) |
 | Settings navigation/search, `settings-catalog.ts`, `SettingsPrimitives.tsx`, `components/settings.css` | `tests/settings-navigation.test.tsx`, `tests/branch-prefix-settings-ui.test.tsx`, `tests/context-ui.test.tsx` + `e2e.layout`; update and run the affected section’s E2E below. The layout suite captures isolated light/dark review screenshots in `tests/artifacts/settings-redesign-*.png`; see [Settings UX](SETTINGS.md). |
 | Session search (`SearchModal.tsx`, `src/main/search.ts`) | `tests/search.test.ts`, `tests/search-modal.test.tsx`, `tests/handler-registry.test.ts` + `e2e.files` (switch categories with the same query and jump to a historical transcript match) |
-| Desktop notification sounds | `tests/notification-sounds.test.ts`, `tests/session-unseen.test.ts`, `tests/ongoing-activity.test.ts` + `e2e.notification-sounds` (preview, live cue playback, Off and restart persistence). |
+| Desktop Sound settings and notification tones | `tests/notification-sounds.test.ts`, `tests/session-unseen.test.ts`, `tests/ongoing-activity.test.ts`, `tests/settings-navigation.test.tsx` + `e2e.notification-sounds` (Preview alignment, live cue playback, Off and restart persistence), `e2e.layout` (compact geometry, light/dark Sound screenshots). |
 | Themes, `styles.css`, terminal colours | `e2e.themes`, `e2e.ui-modes` (Zen restyles the standard tree, so a `styles.css` change can move it) |
 | Text & fonts — `shared/typography.ts`, `TypographySettings.tsx`, `applyTypography` (`theme.ts`), the interface-size zoom in `src/main/index.ts`, the `--content-*` / `--code-size` / `data-width` rules | `tests/typography.test.ts` + `e2e.typography` |
 | Interface modes — `shared/ui-modes.ts`, `ui-zen.css`, `ui-mode.ts`, `applyUiMode` (`theme.ts`), Appearance → Interface, Zen's one-button title-bar menu, the CSS hooks on session rows and work chips (`data-status`, `data-tone`, `data-pinned`, `data-short`) | `tests/ui-modes.test.tsx`, `tests/ui-modes-settings.test.ts`, `tests/zen-panel-rail.test.tsx` (Zen's side-panel rail, peek and pins) + `e2e.ui-modes` (review screenshots `tests/artifacts/ui-modes-*.png`). A change to a component either mode restyles (sidebar, header, transcript, composer, side panel, settings) needs a look in Zen too |
@@ -251,7 +303,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
 | Session view chrome — the one-row header and its changes chip, the run controls under the composer (`SessionControls.tsx`), the title bar's search and Vox Bot launcher, the sidebar's views, the sidebar's top row (Projects / Recent switch, Archived filter, New session icon) and the list it shapes (`settings.sidebarView`), the welcome screen (`Header.tsx`, `Composer.tsx`, `TitleBar.tsx`, `Sidebar.tsx`, `Welcome.tsx`) | `tests/header-actions.test.tsx`, `tests/fast-mode-ui.test.tsx`, `tests/session-view-chrome.test.tsx`, `tests/sidebar-recent-view.test.tsx`, `tests/sidebar-nav.test.tsx`, `tests/sidebar-view-settings.test.ts` + `e2e.session-view` (review screenshots in `tests/artifacts/session-view-*.png`), `e2e.models` |
 | Processes panel — process tracking, attribution and ending (`process-tracker.ts`, `process-snapshot.ts`, `process-context.ts`, `resources/processes/**`, `shared/processes.ts`, `ProcessesTab.tsx`) | `tests/process-tracker.test.ts`, `tests/process-snapshot.test.ts` (its real-reader cases are gated to their platform: Ubuntu CI runs the POSIX one, the Windows offline job the Windows one), `tests/process-context.test.ts`, `tests/session-process-owner.test.ts`, `tests/processes-shared.test.ts`, `tests/processes-tab.test.tsx` + `e2e.processes` |
-| Composer dictation and Settings → Voice (`src/main/dictation/**`, `src/shared/dictation.ts`, `renderer/src/dictation.ts`, `DictationControl.tsx`, `VoiceSettings.tsx`) | `tests/dictation-cloud.test.ts`, `tests/dictation-local.test.ts`, `tests/dictation-service.test.ts`, `tests/composer-dictation.test.tsx` + `e2e.dictation`; a change to downloads, the pinned whisper.cpp release or the server launch also runs `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts` (real download and transcription; add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build) |
+| Composer dictation and Settings → Voice (`src/main/dictation/**`, `src/shared/dictation.ts`, `renderer/src/dictation.ts`, `DictationControl.tsx`, `VoiceSettings.tsx`) | `tests/dictation-cloud.test.ts`, `tests/dictation-local.test.ts`, `tests/dictation-service.test.ts`, `tests/dictation-capture.test.ts`, `tests/composer-dictation.test.tsx` + `e2e.dictation` (including real Chromium with a fake input selected in Sound); a change to downloads, the pinned whisper.cpp release or the server launch also runs `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts` (real download and transcription; add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build) |
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
 `.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable
@@ -400,7 +452,8 @@ Run the matching live smoke or e2e whenever `src/main/harness/**` changes. Live 
 require an exact successful response, one completed turn, a final idle status, and no error/stopped
 outcome; requested but unavailable harnesses fail loudly instead of reporting a green skipped run.
 The live suites need the corresponding runtime installed and logged in, and they spend real API
-credit. If the runtime is unavailable, leave the PR open and explain why verification is incomplete.
+credit. If the runtime is unavailable, record the gap and leave the PR open unless it has a valid
+[owner waiver](RELEASING.md#owner-waiver-for-manual-live-checks).
 
 `HARNESS_SMOKE_MODEL` overrides the model without editing the user's CLI configuration; use an
 account-advertised id. `HARNESS_SMOKE_FAST_MODE=1` explicitly requests premium speed and refuses

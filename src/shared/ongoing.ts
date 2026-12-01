@@ -69,6 +69,40 @@ export function ongoingBadgeLabel(items: readonly OngoingItem[]): string {
   return `${tasks} ${tasks === 1 ? 'task' : 'tasks'}`;
 }
 
+/**
+ * Statuses that only describe the parked branch or the finished parent turn, not live work. Live
+ * work outranks them; running, starting, awaiting and error already say more and keep their own.
+ */
+export function isParkedStatus(status: string): boolean {
+  return status === 'idle' || status === 'pr' || status === 'merged' || status === 'stopped';
+}
+
+/** True when the session has harness background work or a live playbook builder. */
+export function hasLiveWork(session: { ongoing?: readonly OngoingItem[] }, builders = 0): boolean {
+  return hasOngoingWork(session) || builders > 0;
+}
+
+export interface SessionActivityBadge {
+  label: string;
+  title: string;
+}
+
+/**
+ * The pill a sidebar row shows instead of its status, or null to show the status itself. Live work
+ * outranks a parked status: a lead whose earlier PR merged is still busy while it waits on a builder.
+ * Builders lead the label because a harness task beside them is usually only the lead's watcher.
+ */
+export function sessionActivityBadge(session: { status: string; ongoing?: readonly OngoingItem[] }, builders = 0): SessionActivityBadge | null {
+  if (!isParkedStatus(session.status) || !hasLiveWork(session, builders)) return null;
+  const ongoing = session.ongoing ?? [];
+  const labels = ongoing.map((i) => i.label).filter(Boolean);
+  if (builders > 0) {
+    const noun = builders === 1 ? 'builder' : 'builders';
+    return { label: `${builders} ${noun}`, title: [`${builders} playbook ${noun} running`, ...labels].join(' · ') };
+  }
+  return { label: ongoingBadgeLabel(ongoing), title: labels.join(' · ') };
+}
+
 /** Headline for the transcript tail's ongoing-activity strip. */
 export function ongoingStripHeadline(items: readonly OngoingItem[]): string {
   if (items.length === 0) return '';

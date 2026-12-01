@@ -79,7 +79,8 @@ function renderSidebar(sessions: SessionMeta[], opts: { activeId?: string | null
     sessions,
     settings: settings({ collapsedFolders: opts.collapsed ?? [] }),
     activeId: opts.activeId ?? null,
-    view: 'chat'
+    view: 'chat',
+    processSummary: null
   });
   return render(<Sidebar />);
 }
@@ -176,6 +177,24 @@ describe('the tray', () => {
     renderSidebar([session('r1', { status: 'running', lastUserMessageAt: Date.now() - 3 * 3_600_000 })]);
     fireEvent.click(screen.getByTestId('activity-trigger'));
     expect(screen.getByTestId('activity-row').querySelector('.activity-row-time')?.textContent).toBe('Working');
+  });
+
+  it('lists a merged session with live builders or tasks as running, with an ongoing dot', () => {
+    renderSidebar([
+      session('lead', { status: 'merged' }),
+      session('watch', { status: 'pr', ongoing: [{ id: 'task:t', kind: 'task', label: 'Watch', detail: 'local_bash', startedAt: 1 }] })
+    ]);
+    act(() => {
+      useStore.setState({
+        processSummary: { count: 1, orphaned: 0, bySession: { lead: [{ pid: 9, startedAt: 1, name: 'node.exe', label: 'builders.mjs _supervise', command: '"C:\\Program Files\\nodejs\\node.exe" C:\\skills\\vcore\\scripts\\builders.mjs _supervise', detached: true }] } }
+      });
+    });
+    fireEvent.click(screen.getByTestId('activity-trigger'));
+    const tray = screen.getByTestId('activity-tray');
+    expect([...tray.querySelectorAll('.activity-section-label')].map((el) => el.textContent)).toEqual(['Running']);
+    const rows = screen.getAllByTestId('activity-row');
+    expect(rows.map((r) => r.querySelector('.activity-row-time')?.textContent)).toEqual(['1 builder', '1 task']);
+    for (const r of rows) expect(r.querySelector('.status-dot')?.classList.contains('status-ongoing')).toBe(true);
   });
 
   it('says so when there is nothing to show', () => {

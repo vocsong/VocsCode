@@ -2,10 +2,11 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { normalizeHarnessCommands, type HarnessCommand } from '../../shared/harness-commands';
 import type { PiAgentInfo, PiPackageItem, PiPromptFile, PiPromptName, PiResourceType } from '../../shared/types';
 import { parseFrontmatter } from '../skills';
 import { errorMessage } from '../util/async';
-import { applyPatternsToFiles, matchPiGlob, normalizePattern, packageLocation, packageResourceEnabled, stringArray, toPosix } from './patterns';
+import { applyPatternsToFiles, matchPiGlob, normalizePattern, packageLocation, packageResourceEnabled, piResourceEnabled, stringArray, toPosix } from './patterns';
 import { str } from './preferences';
 
 export const PI_RESOURCE_TYPES: PiResourceType[] = ['extensions', 'skills', 'prompts', 'themes'];
@@ -22,6 +23,7 @@ export interface FoundResource {
   name: string;
   description?: string;
   path: string;
+  unreadable?: boolean;
 }
 
 export interface SettingsRead {
@@ -91,7 +93,7 @@ async function describeFile(type: PiResourceType, file: string): Promise<FoundRe
       const fm = parseFrontmatter(await fs.readFile(file, 'utf8'));
       if (fm.description?.trim()) description = fm.description.trim();
     } catch {
-      /* unreadable template still lists by filename */
+      return { type, name: base, path: file, unreadable: true };
     }
     return { type, name: base, description, path: file };
   }
@@ -126,24 +128,26 @@ async function discoverExtensions(dir: string): Promise<FoundResource[]> {
   return out;
 }
 
-async function discoverSkills(dir: string): Promise<FoundResource[]> {
+async function discoverSkills(dir: string, limit = Infinity): Promise<FoundResource[]> {
   const out: FoundResource[] = [];
   for (const entry of await readdirSafe(dir)) {
     if (entry.name.startsWith('.')) continue;
     // Symlinked skill folders are common (dotfile managers), so isSymbolicLink counts too.
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     const file = path.join(dir, entry.name, 'SKILL.md');
-    if (!(await statFile(file))) continue;
+    if (!(await statFile(file))?.isFile()) continue;
     out.push(await describeFile('skills', file));
+    if (out.length >= limit) break;
   }
   return out;
 }
 
-async function discoverPrompts(dir: string): Promise<FoundResource[]> {
+async function discoverPrompts(dir: string, limit = Infinity): Promise<FoundResource[]> {
   const out: FoundResource[] = [];
   for (const entry of await readdirSafe(dir)) {
     if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
     out.push(await describeFile('prompts', path.join(dir, entry.name)));
+    if (out.length >= limit) break;
   }
   return out;
 }
@@ -163,6 +167,29 @@ export const DISCOVERERS: Record<PiResourceType, (dir: string) => Promise<FoundR
   prompts: discoverPrompts,
   themes: discoverThemes
 };
+
+/** A first-prompt subset, not Pi's live catalog. Never reads project resources or loads packages. */
+export async function discoverDefaultPiCommands(agentDir: string, settingsPath: string, args: readonly string[]): Promise<HarnessCommand[]> {
+  const { settings, error } = await readSettingsFile(settingsPath);
+  if (error) return [];
+  const limit = 100;
+  const commands: HarnessCommand[] = [];
+  if (!args.includes('--no-skills') && settings.enableSkillCommands !== false) {
+    for (const resource of await discoverSkills(path.join(agentDir, 'skills'), limit)) {
+      if (!resource.description || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(resource.name) || resource.name.length > 64) continue;
+      if (!piResourceEnabled('skills', resource.path, agentDir, settings).enabled) continue;
+      commands.push({ name: `skill:${resource.name}`, kind: 'skill', description: resource.description });
+    }
+  }
+  if (!args.includes('--no-prompt-templates')) {
+    for (const resource of await discoverPrompts(path.join(agentDir, 'prompts'), limit)) {
+      if (resource.unreadable || !/^[\w][\w.-]*\.md$/.test(resource.name)) continue;
+      if (!piResourceEnabled('prompts', resource.path, agentDir, settings).enabled) continue;
+      commands.push({ name: resource.name.slice(0, -3), kind: 'prompt', description: resource.description });
+    }
+  }
+  return normalizeHarnessCommands(commands.sort((a, b) => a.name.localeCompare(b.name)));
+}
 
 /** Also surfaces exact files a plain settings entry adds from outside the default dirs (no globs). */
 export async function configuredResources(type: PiResourceType, agentDir: string, settings: Record<string, unknown>, found: FoundResource[]): Promise<FoundResource[]> {

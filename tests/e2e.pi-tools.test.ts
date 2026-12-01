@@ -10,7 +10,7 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
 import type { TranscriptItem } from '../src/shared/types';
 import { piIntegrationPaths, type ScriptedCall } from './pi-offline-runner';
-import { seedSettings } from './e2e-ui';
+import { isolatedEnv, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_PI_INTEGRATION === '1';
 const root = path.resolve(__dirname, '..');
@@ -72,6 +72,84 @@ function tool(items: TranscriptItem[], id: string): Extract<TranscriptItem, { ki
 
 // Selecting this suite without its Electron opt-in or installed runtime is a failure, not a skip.
 describe.runIf(enabled)('electron e2e: Pi tool compatibility', () => {
+  it('selects an installed Pi template in New Session and expands it on the real first turn', async () => {
+    expect(process.env.VOCS_CODE_E2E_UI).toBe('1');
+    const { cli } = piIntegrationPaths();
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-first-prompt-'));
+    const userData = path.join(tmp, 'userData');
+    const home = path.join(tmp, 'home');
+    const appData = path.join(home, 'AppData', 'Roaming');
+    const localAppData = path.join(home, 'AppData', 'Local');
+    const project = path.join(tmp, 'project');
+    const agentDir = path.join(home, 'pi');
+    const audit = path.join(tmp, 'turns.jsonl');
+    const trace = path.join(tmp, 'trace.mjs');
+    let app: ElectronApplication | undefined;
+    try {
+      await Promise.all([userData, appData, localAppData, project, path.join(agentDir, 'prompts')].map((dir) => fs.mkdir(dir, { recursive: true })));
+      await fs.writeFile(path.join(agentDir, 'prompts', 'review-tile.md'), '---\ndescription: Review a museum tile\n---\nReview this museum tile: $1.');
+      await fs.writeFile(audit, '');
+      await fs.writeFile(trace, `import { appendFileSync } from 'node:fs';
+export default (pi) => {
+  const record = (event) => appendFileSync(${JSON.stringify(audit)}, JSON.stringify(event) + '\\n');
+  pi.on('session_start', () => record('runtime start'));
+  pi.on('before_agent_start', (event) => record(event.prompt));
+};`);
+      const shim = path.join(tmp, process.platform === 'win32' ? 'pi.cmd' : 'pi');
+      const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+      await fs.writeFile(shim, process.platform === 'win32'
+        ? `@echo off\r\n"${process.execPath}" "${cli}" %*\r\n`
+        : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(cli)} "$@"\n`, { mode: 0o755 });
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+        defaultHarness: 'pi', binaries: { pi: shim }, agent: { enabled: false },
+        pi: { extraArgs: ['--offline', '--no-extensions', '--no-context-files', '--no-themes', '--no-approve',
+          '-e', path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), '-e', trace,
+          '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'] }
+      }));
+      const packaged = process.env.HARNESS_E2E_EXE;
+      const dataArg = `--user-data-dir=${userData}`;
+      app = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [dataArg] : [path.join(root, 'out', 'main', 'index.js'), dataArg],
+        env: isolatedEnv(userData, {
+          HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData,
+          CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
+          PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0'
+        }),
+        timeout: 60_000
+      });
+      const win = await app.firstWindow();
+      await win.getByTestId('new-session').first().click();
+      const dialog = win.getByRole('dialog', { name: /^New session/ });
+      const first = dialog.getByRole('textbox', { name: 'First prompt (optional)' });
+      await expect.poll(() => dialog.getByRole('button', { name: /Start session/ }).isEnabled(), { timeout: 30_000 }).toBe(true);
+      await first.fill('/rev');
+      await dialog.getByRole('option', { name: /review-tile/ }).waitFor();
+      await win.screenshot({ path: path.join(root, 'tests', 'artifacts', 'pi-first-prompt-menu.png') });
+      await first.press('Enter');
+      expect(await first.inputValue()).toBe('/review-tile ');
+      expect(await invoke(win, 'sessions:list', undefined)).toEqual([]);
+      expect(await fs.readFile(audit, 'utf8')).toBe('');
+      const typed = '/review-tile blue';
+      await first.fill(typed);
+      await fs.appendFile(audit, '"Start"\n');
+      await first.press('Enter');
+      await dialog.waitFor({ state: 'hidden' });
+      const sessions = await invoke(win, 'sessions:list', undefined);
+      expect(sessions).toHaveLength(1);
+      const items = await completed(win, sessions[0]!.id, 1);
+      expect(items.find((item) => item.kind === 'user')).toMatchObject({ text: typed });
+      expect(items.find((item) => item.kind === 'user')).not.toHaveProperty('sharedSkill');
+      expect((await fs.readFile(audit, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+        'Start', 'runtime start', 'Review this museum tile: blue.'
+      ]);
+    } finally {
+      try { await app?.close(); } finally {
+        await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    }
+  }, 120_000);
+
   it('loads app resources, denies/executes aliases exactly once, and resumes after a real restart', async () => {
     expect(process.env.VOCS_CODE_E2E_UI, 'Set VOCS_CODE_E2E_UI=1 to launch Electron').toBe('1');
     const { cli } = piIntegrationPaths();

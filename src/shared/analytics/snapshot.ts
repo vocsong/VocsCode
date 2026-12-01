@@ -4,16 +4,17 @@
  * Built by an allowlist projection: only the fields named here leave the machine. Projects are
  * reduced to their folder name, per-file paths and replay receipts are never copied, and path-like
  * text in reliability rows and signatures is cut to its last segment. The snapshot is split into
- * parts (one per month of days and of sessions, plus tools and reports) so each stays under the
+ * parts (one per month of days, sessions and pull requests, plus tools and reports) so each stays under the
  * relay's value cap and an upload only resends what changed.
  *
  * Keep this file free of Node/Electron/DOM imports.
  */
 import type { ToolUsage, UsageCounters, UsageDay, UsageDayDimensions, UsageSessionRecord, UsageSlice, UsageTotals } from '../usage-types';
 import type { CodeOutputReport } from './code-output';
+import type { PullRequestRecord } from './pull-requests';
 import type { ReliabilityReport, ReliabilityRow } from './reliability';
 import { addCounters, addToolUsage, COUNTER_FIELDS, emptyCounters, emptySlice, emptyToolUsage } from '../usage-rollup';
-import { ANALYTICS_SNAPSHOT_SCHEMA, type AnalyticsSnapshotManifest, type AnalyticsSnapshotMeta } from './snapshot-wire';
+import { ANALYTICS_SNAPSHOT_SCHEMA, PULL_REQUEST_PART_PREFIX, type AnalyticsSnapshotManifest, type AnalyticsSnapshotMeta } from './snapshot-wire';
 
 export { ANALYTICS_SNAPSHOT_SCHEMA, SNAPSHOT_PART_ID, type AnalyticsSnapshotManifest, type AnalyticsSnapshotMeta, type SnapshotPartRef } from './snapshot-wire';
 
@@ -37,6 +38,7 @@ export interface SnapshotToolMaps {
 export interface AnalyticsSnapshotSource extends SnapshotToolMaps {
   days: Record<string, UsageDay>;
   sessions: UsageSessionRecord[];
+  pullRequests?: readonly PullRequestRecord[];
   /** Keyed by range (`'7'`, `'30'`, `'90'`, `'0'`). */
   reports: Record<string, SnapshotReports>;
 }
@@ -47,6 +49,7 @@ export interface AnalyticsSnapshotSource extends SnapshotToolMaps {
  */
 export interface AnalyticsSnapshot extends AnalyticsSnapshotMeta, AnalyticsSnapshotSource {
   schemaVersion: number;
+  pullRequests: PullRequestRecord[];
 }
 
 /** The last segment of a path in either separator style: `G:\Work\Vocs-Code\` → `Vocs-Code`. */
@@ -151,6 +154,26 @@ function projectSession(s: UsageSessionRecord): UsageSessionRecord {
   return out;
 }
 
+/** A fixed field order also keeps the part hash independent of the source object's key order. */
+function projectPullRequest(pr: PullRequestRecord): PullRequestRecord {
+  return {
+    repo: pr.repo,
+    number: pr.number,
+    url: pr.url,
+    title: pr.title,
+    state: pr.state,
+    isDraft: pr.isDraft,
+    createdAt: pr.createdAt,
+    mergedAt: pr.mergedAt,
+    closedAt: pr.closedAt,
+    updatedAt: pr.updatedAt,
+    additions: pr.additions,
+    deletions: pr.deletions,
+    reviewDecision: pr.reviewDecision,
+    checks: pr.checks
+  };
+}
+
 function redactRows(rows: ReliabilityRow[], name: (text: string) => string): ReliabilityRow[] {
   return rows.map((r) => ({ ...r, key: name(r.key), label: name(r.label) }));
 }
@@ -184,6 +207,7 @@ export function buildAnalyticsSnapshot(source: AnalyticsSnapshotSource, meta: An
     platform: meta.platform,
     days,
     sessions: source.sessions.map(projectSession),
+    pullRequests: (source.pullRequests ?? []).map(projectPullRequest),
     tools: toolMap(source.tools),
     modelTools: nestedToolMap(source.modelTools),
     harnessTools: nestedToolMap(source.harnessTools),
@@ -226,6 +250,15 @@ export function partitionSnapshot(snapshot: AnalyticsSnapshot): SnapshotPart[] {
   const tools: SnapshotToolMaps = { tools: snapshot.tools, modelTools: snapshot.modelTools, harnessTools: snapshot.harnessTools, harnessModelTools: snapshot.harnessModelTools };
   parts.push({ id: 'tools', json: JSON.stringify(tools) });
   parts.push({ id: 'reports', json: JSON.stringify(snapshot.reports) });
+  const pullMonths = new Map<string, PullRequestRecord[]>();
+  // Chronological month order, with URLs as a locale-independent tie-break for same-time PRs.
+  for (const pr of [...snapshot.pullRequests].sort((a, b) => a.createdAt - b.createdAt || (a.url < b.url ? -1 : a.url > b.url ? 1 : 0))) {
+    const month = monthOf(pr.createdAt);
+    const bucket = pullMonths.get(month) ?? [];
+    bucket.push(pr);
+    pullMonths.set(month, bucket);
+  }
+  for (const [month, pulls] of pullMonths) parts.push({ id: `${PULL_REQUEST_PART_PREFIX}${month}`, json: JSON.stringify(pulls) });
   return parts;
 }
 
@@ -241,6 +274,7 @@ export function assembleSnapshot(manifest: AnalyticsSnapshotManifest, parts: Rea
     platform: manifest.platform,
     days: {},
     sessions: [],
+    pullRequests: [],
     tools: {},
     modelTools: {},
     harnessTools: {},
@@ -253,7 +287,9 @@ export function assembleSnapshot(manifest: AnalyticsSnapshotManifest, parts: Rea
     const value: unknown = JSON.parse(json);
     if (ref.id.startsWith('days.')) Object.assign(snapshot.days, value as Record<string, UsageDay>);
     else if (ref.id.startsWith('sessions.')) snapshot.sessions.push(...(value as UsageSessionRecord[]));
-    else if (ref.id === 'tools') Object.assign(snapshot, value as SnapshotToolMaps);
+    else if (ref.id.startsWith(PULL_REQUEST_PART_PREFIX)) {
+      for (const pr of value as PullRequestRecord[]) snapshot.pullRequests.push(pr);
+    } else if (ref.id === 'tools') Object.assign(snapshot, value as SnapshotToolMaps);
     else if (ref.id === 'reports') snapshot.reports = value as Record<string, SnapshotReports>;
     else throw new SnapshotAssemblyError(`unknown part ${ref.id}`);
   }

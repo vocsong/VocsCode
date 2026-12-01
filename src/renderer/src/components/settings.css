@@ -69,6 +69,10 @@
 .settings .row > .field { flex: 1; }
 .settings .row { flex-wrap: wrap; }
 .settings .field-inline { flex-wrap: wrap; }
+.sound-tone-row { display: grid; grid-template-columns: minmax(0, 128px) minmax(0, 230px); align-items: center; gap: 8px; margin: 8px 0; }
+.sound-tone-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sound-tone-controls select { flex: 1; min-width: 0; }
+.sound-tone-controls button { flex-shrink: 0; }
 .settings .toggle { margin: 15px 0; align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.7; }
 .settings .toggle-label { flex: 1; min-width: 0; }
 .settings .toggle-track, .settings .toggle-state { flex-shrink: 0; }

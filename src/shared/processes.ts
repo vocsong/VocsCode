@@ -82,6 +82,54 @@ export interface ProcessSummary {
   bySession?: Record<string, SessionOngoingProcess[]>;
 }
 
+/** The fields of a `SessionOngoingProcess` builder detection reads. */
+export interface SessionProcessLike {
+  label: string;
+  command?: string;
+}
+
+/**
+ * True for the detached `node …/builders.mjs _supervise` process the v* playbooks start per builder
+ * (`resources/skills/vcore/scripts/builders.mjs`). It lives exactly as long as the builder does,
+ * whichever harness leads and whether or not the lead is watching. The command line is parsed, so a
+ * shell that merely mentions the words, or `notbuilders.mjs`, does not count.
+ *
+ * Attribution comes from the process tracker, which keeps a detached child only through the
+ * session's Windows Job Object; elsewhere a supervisor may be unattributed and this never sees it.
+ */
+export function isBuilderSupervisor(proc: SessionProcessLike): boolean {
+  if (!proc.command) return false;
+  const argv = splitCommandLine(proc.command);
+  const exe = (argv[0] ?? '').split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  if (exe !== 'node' && exe !== 'node.exe') return false;
+  const script = argv.findIndex((arg, i) => i > 0 && /(?:^|[\\/])builders\.mjs$/i.test(arg));
+  return script > 0 && argv[script + 1] === '_supervise';
+}
+
+/**
+ * Sorted `id<TAB>count` lines for sessions with live builders: a primitive that only changes when
+ * those counts do, so a store selector can return it without re-rendering on every process sample.
+ */
+export function builderCountKey(bySession: Readonly<Record<string, readonly SessionProcessLike[]>> | undefined): string {
+  if (!bySession) return '';
+  const lines: string[] = [];
+  for (const id of Object.keys(bySession).sort()) {
+    const count = (bySession[id] ?? []).filter(isBuilderSupervisor).length;
+    if (count > 0) lines.push(`${id}\t${count}`);
+  }
+  return lines.join('\n');
+}
+
+/** Parses {@link builderCountKey} back into session id → live builder count. */
+export function parseBuilderCountKey(key: string): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  for (const line of key ? key.split('\n') : []) {
+    const [id, count] = line.split('\t');
+    if (id && count) out.set(id, Number(count));
+  }
+  return out;
+}
+
 export function processKey(p: ProcessTarget): string {
   return `${p.pid}:${p.startedAt}`;
 }

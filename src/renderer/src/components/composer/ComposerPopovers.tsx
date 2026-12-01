@@ -53,7 +53,8 @@ export function SlashPopover({
   popoverRef: React.RefObject<HTMLDivElement | null>;
   onPick: (entry: SlashEntry) => void;
 }) {
-  if (!slash || slashMatches.length === 0) return null;
+  if (!slash) return null;
+  if (slashMatches.length === 0) return harnessNote ? <div className="popover slash-note muted small" role="note">{harnessNote}</div> : null;
   return (
     <div className="popover slash-popover" ref={popoverRef} role="listbox" aria-label="Slash commands">
       {slashMatches.map((c, i) => (

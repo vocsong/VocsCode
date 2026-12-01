@@ -906,28 +906,27 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     }, list.map((session) => session.id === SID ? { ...session, pullRequest } : session));
     const prPane = win.getByTestId('session-pane').filter({ has: win.locator('.header-title').getByText(claude.name, { exact: true }) });
     const prTranscript = prPane.locator('.transcript-wrap > .transcript');
-    const transcriptBefore = await prTranscript.innerText();
-    const status = prPane.getByRole('status', { name: 'Pull request status' });
-    const prComposer = prPane.locator('.composer');
-    const row = prComposer.locator(':scope > .pull-request-status');
-    const box = prComposer.locator(':scope > .composer-box');
+    const transcriptRows = prTranscript.locator(':scope > .transcript-row');
+    const transcriptBefore = await transcriptRows.allInnerTexts();
+    const card = prTranscript.locator(':scope > .ongoing-stack > .ongoing-strip.pull-request-status');
+    const status = card.getByRole('status', { name: 'Pull request status' });
     const expectPrPlacement = async (mode: 'standard' | 'zen') => {
-      const [statusRect, boxRect] = await Promise.all([row.boundingBox(), box.boundingBox()]);
-      if (!statusRect || !boxRect) throw new Error(`${mode}: PR status row and prompt box must both be visible`);
-      expect(statusRect.y + statusRect.height, `${mode}: PR row ends above the prompt box`).toBeLessThanOrEqual(boxRect.y);
-      expect(Math.abs(statusRect.x - boxRect.x), `${mode}: PR row shares the prompt gutter`).toBeLessThanOrEqual(1);
-      expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-      await prComposer.screenshot({ path: path.join(shots, `session-view-pr-composer-${mode}.png`) });
+      expect(await prPane.locator('.composer .pull-request-status').count()).toBe(0);
+      const [cardRect, boxRect] = await Promise.all([card.boundingBox(), prPane.locator('.composer-box').boundingBox()]);
+      if (!cardRect || !boxRect) throw new Error(`${mode}: PR card and prompt box must both be visible`);
+      expect(cardRect.y + cardRect.height, `${mode}: PR card ends above the prompt box`).toBeLessThanOrEqual(boxRect.y);
+      expect(Math.abs(cardRect.x - boxRect.x), `${mode}: PR card shares the prompt gutter`).toBeLessThanOrEqual(1);
+      expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     };
     await publish(pr);
     await status.getByText('Checks running', { exact: true }).waitFor();
     expect(await status.getByText('Blocked', { exact: true }).isVisible()).toBe(true);
-    expect(await row.getByRole('button', { name: 'Open PR #42 on GitHub' }).isVisible()).toBe(true);
+    expect(await card.getByRole('button', { name: 'Open PR #42 on GitHub' }).isVisible()).toBe(true);
     expect(await win.getByRole('status', { name: 'Pull request status' }).count()).toBe(1);
     await publish({ ...pr, checks: 'passed' });
     await status.getByText('Checks passed', { exact: true }).waitFor();
     expect(await status.getByText('Blocked', { exact: true }).isVisible()).toBe(true);
-    expect(await prTranscript.innerText()).toBe(transcriptBefore);
+    expect(await transcriptRows.allInnerTexts()).toEqual(transcriptBefore);
     await expectPrPlacement('standard');
 
     const settings = await win.evaluate(() => window.harness.invoke('settings:get', undefined));
@@ -937,15 +936,89 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     }, zen);
     await expect.poll(() => win.locator('html').getAttribute('data-ui')).toBe('zen');
     // Zen hides some transcript metadata; compare text before and after the push in the same mode.
-    const zenTranscriptBefore = await prTranscript.innerText();
+    const zenTranscriptBefore = await transcriptRows.allInnerTexts();
     await publish({ ...pr, checks: 'passed', merge: 'ready' });
     await status.getByText('Ready to merge', { exact: true }).waitFor();
-    expect(await prTranscript.innerText()).toBe(zenTranscriptBefore);
+    expect(await transcriptRows.allInnerTexts()).toEqual(zenTranscriptBefore);
     await expectPrPlacement('zen');
     await publish(undefined);
-    await row.waitFor({ state: 'detached' });
-    expect(await prTranscript.innerText()).toBe(zenTranscriptBefore);
+    await card.waitFor({ state: 'detached' });
+    expect(await transcriptRows.allInnerTexts()).toEqual(zenTranscriptBefore);
   }, 180_000);
+
+  it('follows new PR activity only at the end of the transcript and stacks it after background work', async ({ onTestFinished }) => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pr-activity-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    onTestFinished(async () => {
+      await app?.close().catch(() => undefined);
+      app = null;
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    });
+    await seedProject(project);
+    const folder = path.join(userData, 'sessions', SID);
+    await fs.mkdir(folder, { recursive: true });
+    await fs.mkdir(shots, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+      theme: 'dark', uiMode: 'standard', windowBounds: { width: 1440, height: 680 }, agent: { enabled: false }
+    }));
+    const session: SessionMeta = {
+      id: SID, title: 'Add rate limiting to the public API', createdAt: T, updatedAt: T + 10, lastUserMessageAt: T,
+      config: { harness: 'claude', projectRoot: project, permissionMode: 'accept-edits', model: { provider: 'anthropic', model: 'claude-opus-5-5' } },
+      cwd: project, status: 'idle', harnessRef: {}, usage: usage()
+    };
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    const items: TranscriptItem[] = [
+      ...Array.from({ length: 16 }, (_, i): TranscriptItem => ({ id: `history-${i}`, kind: 'assistant', ts: T - 16 + i, text: `Earlier progress update ${i + 1}.` })),
+      ...transcript(),
+      { id: 'u2', kind: 'user', ts: T + 11, text: 'Open the PR and check that the integration suite starts.' },
+      { id: 'a2', kind: 'assistant', ts: T + 12, text: 'Opened PR #789. The local dev server is still running, and a subagent is reviewing the integration coverage.', phase: 'final' }
+    ];
+    await fs.writeFile(path.join(folder, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+    const win = await launch(userData);
+    await win.setViewportSize({ width: 1440, height: 680 });
+    await win.locator(`[data-session-id="${SID}"]`).click();
+    const pane = win.getByTestId('session-pane');
+    const transcriptView = pane.locator('.transcript-wrap > .transcript');
+    const stack = transcriptView.locator(':scope > .ongoing-stack');
+    const card = stack.locator(':scope > .ongoing-strip.pull-request-status');
+    const jump = pane.getByRole('button', { name: 'Jump to latest' });
+    const distanceFromBottom = () => transcriptView.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    // Feed the real preload pushes with fixtures, without contacting GitHub or starting a process.
+    const pr = { url: 'https://github.com/example/project/pull/789', number: 789, checks: 'running', merge: 'blocked' } as const;
+    const publish = (sample: SessionMeta, summary?: PushPayloads['push:processSummary']) => app!.evaluate(({ BrowserWindow }, { sample, summary }) => {
+      const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+      contents.send('push:sessionsChanged', [sample]);
+      if (summary) contents.send('push:processSummary', summary);
+    }, { sample, summary });
+    await transcriptView.getByText('Open the PR and check that the integration suite starts.').waitFor();
+    if (await win.locator('.panel-tab.active').isVisible()) await win.getByRole('button', { name: 'Toggle panel', exact: true }).click();
+    await win.locator('.work-head').click();
+    await transcriptView.evaluate((el) => { el.scrollTop = 0; });
+    await jump.waitFor();
+    const before = await transcriptView.evaluate((el) => el.scrollTop);
+    await publish({ ...session, pullRequest: pr });
+    await card.waitFor();
+    expect(await transcriptView.evaluate((el) => el.scrollTop)).toBe(before);
+    expect(await jump.isVisible()).toBe(true);
+    await publish(session);
+    await card.waitFor({ state: 'detached' });
+    await jump.click();
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+    await publish({ ...session, pullRequest: pr });
+    await card.waitFor();
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+
+    await publish({ ...session, pullRequest: pr, ongoing: [
+      { id: 'subagent:review', kind: 'subagent', label: 'Review integration coverage', runId: 'review', agent: 'Explore', startedAt: 0, toolUses: 5, canStop: true }
+    ] }, { count: 1, orphaned: 0, bySession: { [SID]: [{ pid: 4242, startedAt: 0, name: 'node.exe', label: 'npm run dev', detached: true }] } });
+    await stack.getByTestId('ongoing-autonomous').getByText('Review integration coverage').waitFor();
+    await stack.getByTestId('ongoing-processes').getByText('npm run dev').waitFor();
+    expect(await stack.locator(':scope > .ongoing-strip').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid') ?? el.querySelector('.ongoing-headline')?.textContent)))
+      .toEqual(['ongoing-autonomous', 'ongoing-processes', 'PR #789']);
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
+    await win.screenshot({ path: path.join(shots, 'session-view-pr-activity-standard-dark.png'), animations: 'disabled', scale: 'css' });
+  }, 90_000);
 
   it('keeps a crowded busy composer on one row with every action reachable at wide and narrow widths', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-composer-crowded-'));

@@ -34,7 +34,8 @@ async function fixture() {
   const events: SessionEvent[] = [];
   const meta = { id: 'steering', config: { harness: 'pi', permissionMode: 'full-auto' }, usage: emptyUsage(), cwd, harnessRef: {} } as SessionMeta;
   const ctx = {
-    session: () => meta, settings: defaultSettings, permissionMode: () => 'full-auto', emit: (event: SessionEvent) => events.push(event),
+    settings: defaultSettings,
+    session: () => meta, permissionMode: () => 'full-auto', emit: (event: SessionEvent) => events.push(event),
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch), updateRef: () => {}, log: () => {},
     requestApproval: async () => ({ optionId: 'deny' }),
   } as unknown as HarnessContext;

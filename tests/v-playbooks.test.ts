@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SKILL_PACK_VERSION } from '../src/main/skill-pack-bundle';
 import { parseFrontmatter } from '../src/main/skills';
 
 const root = path.resolve(__dirname, '..');
@@ -41,6 +42,32 @@ describe('bundled v* playbook skills', () => {
     expect(vSkills).toEqual([...PLAYBOOKS, ...BLOCKS].sort());
   });
 
+  it('pins the playbook flows page and its latest history entry to the skill pack', () => {
+    const page = 'docs/playbook-flows.html';
+    const history = 'docs/PLAYBOOK-FLOWS.md';
+    const fix = `Refresh ${page}, set its vocs-skill-pack-version and vocs-flow-updated metas, and add a History row in ${history}.`;
+    expect(existsSync(path.join(root, page)), `${page} is missing. ${fix}`).toBe(true);
+
+    const html = readFileSync(path.join(root, page), 'utf8');
+    const version = html.match(/<meta name="vocs-skill-pack-version" content="([^"]+)"\s*\/?\s*>/)?.[1];
+    const updated = html.match(/<meta name="vocs-flow-updated" content="([^"]+)"\s*\/?\s*>/)?.[1] ?? '';
+    expect(version, `Skill pack is v${SKILL_PACK_VERSION} but ${page} has version ${version ?? '(missing)'}. ${fix}`)
+      .toBe(String(SKILL_PACK_VERSION));
+    const dateFix = `Set a valid YYYY-MM-DD date in ${page}'s vocs-flow-updated meta and the first History row in ${history}.`;
+    expect(updated, dateFix).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const date = new Date(`${updated}T00:00:00Z`);
+    expect(Number.isFinite(date.getTime()), dateFix).toBe(true);
+    expect(date.toISOString().slice(0, 10), dateFix).toBe(updated);
+
+    expect(existsSync(path.join(root, history)), `${history} is missing. ${fix}`).toBe(true);
+    const markdown = readFileSync(path.join(root, history), 'utf8');
+    const section = markdown.split(/^## History\r?$/m)[1]?.split(/^## /m)[0];
+    const firstRow = section?.trim().split(/\r?\n/)[2];
+    const row = firstRow?.match(/^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|/);
+    expect(row?.slice(1), `Add or update the first History row in ${history} to match v${version} and ${updated} in ${page}.`)
+      .toEqual([String(SKILL_PACK_VERSION), updated]);
+  });
+
   it.each(vSkills)('%s has frontmatter every harness can load', (name) => {
     const text = readFileSync(path.join(skillsDir, name, 'SKILL.md'), 'utf8');
     const meta = parseFrontmatter(text);
@@ -79,11 +106,62 @@ describe('bundled v* playbook skills', () => {
     },
   );
 
+  it('binds reviewer models to their own authenticated, read-only harnesses', () => {
+    const text = readFileSync(path.join(skillsDir, 'vreview', 'SKILL.md'), 'utf8');
+    const commands = text.split('```bash')[1]?.split('```')[0] ?? '';
+    expect(commands).toContain('claude -p --model claude-opus-5-5 --effort high --permission-mode plan --tools Read,Grep,Glob');
+    expect(commands).toContain('pi -p --provider openai-codex --model gpt-6.2-sol --thinking high --no-session --no-extensions --tools read,grep,find,ls');
+    expect(text).toContain('Do not pass a Claude model to a Pi subagent');
+    expect(text).toContain('`sameFamily: true`');
+    expect(text).toContain('Do not advance an incomplete review');
+  });
+
   it('routes the small and large vfeature paths through builder dispatch', () => {
     const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
     for (const size of ['Small', 'Large']) {
       const section = text.split(new RegExp(`^## .*${size} path`, 'm'))[1]?.split(/^## /m)[0];
       expect(section).toContain('[Dispatch a builder](#dispatch-builders)');
+    }
+  });
+
+  it('keeps integrated acceptance separate from slice merges', () => {
+    const feature = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
+    const done = feature.split('## Done means')[1]?.replace(/\s+/g, ' ');
+    expect(done).toMatch(/integrated acceptance.*recorded \*\*passing\*\* result.*rollout gate/);
+    expect(done).toMatch(/small.path.*Feature map.*"acceptance":"pending".*"gated".*reason/);
+    expect(feature).toContain('"acceptance":"passed|failed|pending|gated"');
+  });
+
+  it('shows a generic start or end run record with optional vfeature acceptance', () => {
+    const text = readFileSync(path.join(skillsDir, 'vcore', 'SKILL.md'), 'utf8').split('## Run record')[1]?.split('## Report')[0];
+    const sample = text?.split('```json')[1]?.split('```')[0];
+    expect(sample).toContain('"playbook":"<name>"');
+    expect(sample).toContain('"outcome":"started|merged|held|done|escalated|abandoned"');
+    expect(sample).not.toContain('"acceptance"');
+    expect(text).toContain('Other playbooks and start lines omit `acceptance`');
+    expect(text).toContain('"acceptance":"passed|failed|pending|gated"');
+  });
+
+  it('requires the remote head to match verification and review before merging', () => {
+    const text = readFileSync(path.join(skillsDir, 'vmerge', 'SKILL.md'), 'utf8');
+    const preconditions = text.split('## 1. Preconditions')[1]?.split('## 2.')[0]?.replace(/\s+/g, ' ');
+    expect(preconditions).toContain('observed remote head must equal both the verified head and the reviewed head');
+    expect(preconditions).toContain('run it and record its result');
+    expect(preconditions).toMatch(/only when the overlay makes it the merge path; otherwise re-read the remote head.*--match-head-commit/);
+  });
+
+  it('binds each material spec criterion to an observable check and an owner', () => {
+    const text = readFileSync(path.join(skillsDir, 'vspec', 'SKILL.md'), 'utf8');
+    const shape = text.split('## Shape')[1]?.split('```')[1]?.replace(/\s+/g, ' ');
+    expect(shape).toMatch(/material acceptance criterion.*ID.*fixture or starting state.*observable expected outcome.*owner/);
+  });
+
+  it('keeps repository-specific verification commands out of bundled skills', () => {
+    for (const name of vSkills) {
+      for (const file of markdownFiles(path.join(skillsDir, name))) {
+        expect(readFileSync(file, 'utf8'), path.relative(root, file))
+          .not.toMatch(/scripts\/(?:check-plan|pr-readiness|regression-replay)/);
+      }
     }
   });
 
@@ -201,5 +279,19 @@ describe('Vocs Code repo overlay', () => {
     const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8');
     expect(merge).toMatch(/^## Policy: (auto|hold)$/m);
     expect(merge).toContain('**Base branch:** `develop`');
+  });
+
+  it('reports readiness without making the helper the only merge path', () => {
+    const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(merge).toMatch(/report-only pilot.*pr-readiness\.mjs check.*Verification/);
+    expect(merge).toMatch(/NOT READY.*resolve or explain.*not an automatic block/);
+    expect(merge).toContain('--match-head-commit <sha> --subject "<conventional title>"');
+    expect(merge).toMatch(/pr-readiness\.mjs merge.*is not required/);
+  });
+
+  it('shows how to run the trusted base planner', () => {
+    const map = readFileSync(path.join(overlayDir, 'feature-map.md'), 'utf8');
+    expect(map).toContain('git show <base>:scripts/check-plan.mjs > <tmp>/check-plan.mjs');
+    expect(map).toContain('node <tmp>/check-plan.mjs --repo . --base <sha> --candidate <sha>');
   });
 });

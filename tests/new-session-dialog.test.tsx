@@ -194,6 +194,80 @@ describe('NewSessionDialog', () => {
     );
   });
 
+  it('completes a reviewed Shared skill without creating a session until the user starts', async () => {
+    const skill = { name: 'verify-change', revision: 'a'.repeat(64), description: 'Check the change', reviewed: true };
+    const defaults = invoke.getMockImplementation();
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'sharedSkills:list') return [skill, { ...skill, name: 'unreviewed', reviewed: false }];
+      if (channel === 'sharedSkills:startSession') return createdSession;
+      return defaults?.(channel);
+    });
+    useStore.setState({ sessions: [{ ...createdSession, harnessCommandList: [{ name: 'sibling-only' }] }] });
+    render(<NewSessionDialog />);
+    const prompt = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'First prompt (optional)' });
+    const start = screen.getByTitle<HTMLButtonElement>('Start from the prompt area with Enter');
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.change(prompt, { target: { value: '/' } });
+    expect(screen.getAllByRole('option', { name: /^\// }).map((row) => row.querySelector('.slash-name')?.textContent)).toEqual(['/skill']);
+    fireEvent.keyDown(prompt, { key: 'Tab' });
+    expect(prompt.value).toBe('/skill ');
+    fireEvent.change(prompt, { target: { value: '/skill ver' } });
+    await screen.findByRole('option', { name: /verify-change/ });
+    fireEvent.keyDown(prompt, { key: 'Enter' });
+    expect(prompt.value).toBe('/skill verify-change ');
+    expect(invoke.mock.calls.filter(([name]) => /^(sessions:create|sharedSkills:startSession)$/.test(name))).toEqual([]);
+
+    const typed = '/skill verify-change   check it\nwith spacing. ';
+    fireEvent.change(prompt, { target: { value: typed } });
+    fireEvent.keyDown(prompt, { key: 'Enter' });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sharedSkills:startSession', expect.objectContaining({ initialPrompt: typed, revision: skill.revision })));
+    expect(invoke.mock.calls.filter(([name]) => /^(sessions:create|sharedSkills:startSession)$/.test(name))).toHaveLength(1);
+  });
+
+  it('selects a local Pi prompt template without sending until Start', async () => {
+    const defaults = invoke.getMockImplementation();
+    invoke.mockImplementation(async (channel: string) => channel === 'pi:firstPromptCommands'
+      ? [{ name: 'review-fixture', kind: 'prompt', description: 'Review the fixture' }]
+      : defaults?.(channel));
+    useStore.setState({ settings: { ...settings, defaultHarness: 'pi' } });
+    render(<NewSessionDialog />);
+    const prompt = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'First prompt (optional)' });
+    const start = screen.getByTitle<HTMLButtonElement>('Start from the prompt area with Enter');
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(invoke).not.toHaveBeenCalledWith('pi:firstPromptCommands', undefined);
+    fireEvent.change(prompt, { target: { value: '/rev' } });
+    await screen.findByRole('option', { name: /review-fixture/ });
+    fireEvent.keyDown(prompt, { key: 'Enter' });
+    expect(prompt.value).toBe('/review-fixture ');
+    expect(invoke).not.toHaveBeenCalledWith('sessions:create', expect.anything());
+    fireEvent.change(prompt, { target: { value: '/review-fixture tile' } });
+    fireEvent.keyDown(prompt, { key: 'Enter' });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({
+      config: expect.objectContaining({ harness: 'pi', projectRoot: 'G:/project' }), initialPrompt: '/review-fixture tile'
+    })));
+    expect(invoke).not.toHaveBeenCalledWith('sharedSkills:startSession', expect.anything());
+  });
+
+  it.each([
+    ['/skill:pdf extract page two', '/skill:pdf extract page two'],
+    ['//usage run the harness version', '/usage run the harness version'],
+    ['// ordinary code comment', '// ordinary code comment']
+  ])('keeps typed harness prompt %s on the ordinary first-turn path', async (typed, initialPrompt) => {
+    render(<NewSessionDialog />);
+    const prompt = screen.getByRole('textbox', { name: 'First prompt (optional)' });
+    const start = screen.getByTitle<HTMLButtonElement>('Start from the prompt area with Enter');
+    await waitFor(() => expect(start.disabled).toBe(false));
+    fireEvent.change(prompt, { target: { value: '/usage' } });
+    fireEvent.click(start);
+    expect(invoke).not.toHaveBeenCalledWith('sessions:create', expect.anything());
+    expect(useStore.getState().toast).toHaveBeenCalledWith(expect.stringContaining('after the session starts'), 'info');
+    fireEvent.change(prompt, { target: { value: '/unlisted' } });
+    expect(screen.getByRole('note').textContent).toContain('You can still type a native invocation.');
+    fireEvent.change(prompt, { target: { value: typed } });
+    fireEvent.click(start);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:create', expect.objectContaining({ initialPrompt })));
+  });
+
   it('puts focus in the first prompt when it opens, not in the model search', async () => {
     render(<NewSessionDialog />);
     const prompt = screen.getByRole('textbox', { name: 'First prompt (optional)' });

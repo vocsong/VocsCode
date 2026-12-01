@@ -37,6 +37,8 @@ Defaults: …
 ## Behaviour
 What the user can do and see when this is done, as testable statements, in the project's own
 vocabulary. Describe behaviour and interfaces, not file paths or line numbers (they rot).
+Give each material acceptance criterion a stable ID, a fixture or starting state, an observable
+expected outcome and an owner so verification and readiness can bind to it.
 
 ## Test seams
 For each behaviour: the seam where a test catches it (highest existing seam, ideally one), what it

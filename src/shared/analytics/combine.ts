@@ -12,6 +12,7 @@ import type { ToolUsage, UsageDay, UsageDayDimensions, UsageSessionRecord, Usage
 import type { AnalyticsSummary } from './summary';
 import { emptyCodeOutputReport } from './code-output';
 import { emptyReliabilityReport } from './reliability';
+import { mergePullRequestRecords, pullRequestReport } from './pull-requests';
 import { addCounters, emptyCounters, emptyDimensions, emptySlice } from '../usage-rollup';
 import { addToolMap, type AnalyticsSnapshot } from './snapshot';
 import { addTotals, summarize, type UsageSummary } from './usage-summary';
@@ -30,7 +31,7 @@ export interface ComputerAnalytics {
 
 export interface CombinedAnalytics {
   /** Every computer added together; reports stay per computer in `computers`. */
-  summary: UsageSummary;
+  summary: UsageSummary & Pick<AnalyticsSummary, 'pullRequests'>;
   computers: ComputerAnalytics[];
 }
 
@@ -38,7 +39,10 @@ export interface CombinedAnalytics {
 export function summarizeSnapshot(snapshot: AnalyticsSnapshot, dayLimit: number, now: number): AnalyticsSummary {
   const usage = summarize(snapshot.sessions, snapshot.days, snapshot.tools, snapshot.modelTools, snapshot.harnessModelTools, {}, dayLimit, now, snapshot.harnessTools);
   const reports = snapshot.reports[String(dayLimit)];
-  return { ...usage, reliability: reports?.reliability ?? emptyReliabilityReport(now, dayLimit), codeOutput: reports?.codeOutput ?? emptyCodeOutputReport(now, dayLimit) };
+  const pullRequests = pullRequestReport(snapshot.pullRequests, dayLimit, now);
+  // The wire carries records, not gh status. Use the time this computer captured its PR data.
+  if (snapshot.pullRequests.length) pullRequests.status.lastRefreshedAt = snapshot.generatedAt;
+  return { ...usage, reliability: reports?.reliability ?? emptyReliabilityReport(now, dayLimit), codeOutput: reports?.codeOutput ?? emptyCodeOutputReport(now, dayLimit), pullRequests };
 }
 
 /** Session id as it appears in a combined view: `<hostId>:<sessionId>`. */
@@ -100,5 +104,12 @@ export function combineSnapshots(list: ComputerSnapshot[], dayLimit: number, now
   for (const c of computers) addTotals(totals, c.summary.totals);
   summary.totals = totals;
   summary.toolTotals.calls = computers.reduce((acc, c) => acc + c.summary.toolTotals.calls, 0);
-  return { summary, computers };
+  const pullRequests = pullRequestReport(mergePullRequestRecords(...list.map(({ snapshot }) => snapshot.pullRequests)), dayLimit, now);
+  for (const { summary: computer } of computers) {
+    const capturedAt = computer.pullRequests.status.lastRefreshedAt;
+    if (capturedAt !== null && (pullRequests.status.lastRefreshedAt === null || capturedAt > pullRequests.status.lastRefreshedAt)) {
+      pullRequests.status.lastRefreshedAt = capturedAt;
+    }
+  }
+  return { summary: { ...summary, pullRequests }, computers };
 }

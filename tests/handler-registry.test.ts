@@ -24,6 +24,7 @@ import { PiConfigStore } from '../src/main/pi-config';
 import { AppInstructions } from '../src/main/app-instructions';
 import { openAntigravityUsage, openHarnessLogin, readHarnessSetup } from '../src/main/harness-setup';
 import { readCodexSubscriptionQuota } from '../src/main/harness/codex-quota';
+import { Cursor, FileCredentialStore } from '@cursor/sdk';
 import type { SubscriptionLimits } from '../src/shared/subscription-usage';
 import type { SearchIndex } from '../src/main/search';
 import type { TerminalManager } from '../src/main/terminal';
@@ -123,6 +124,30 @@ function stubDeps(overrides: Partial<Deps> = {}): { registry: HandlerRegistry; d
   return { registry: createHandlerRegistry(deps), deps, calls, pushes, logs };
 }
 
+it('dispatches a local-only staleness-gated PR refresh without accepting caller-supplied repos or paths', async () => {
+  const status = { state: 'ok' as const, failedRepos: 0, lastRefreshedAt: 1, backfillInProgress: false };
+  const refresh = vi.fn(async () => status);
+  const { registry } = stubDeps({ pullRequests: { refresh } });
+  const channel = 'analytics:refreshPullRequests';
+  expect(isRemoteChannel('analytics:summary')).toBe(true);
+  expect(isRemoteChannel(channel)).toBe(false);
+  await expect(registry.invoke(channel, undefined, 'user')).rejects.toThrow(/desktop owner/);
+  await expect(registry.invoke(channel, undefined, 'agent')).rejects.toThrow(/desktop owner/);
+  await expect(registry.invoke(channel, { folder: '/unexpected' }, 'desktop')).rejects.toThrow('does not take arguments');
+  expect(refresh).not.toHaveBeenCalled();
+  await expect(registry.invoke(channel, undefined, 'desktop')).resolves.toEqual(status);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith({ ifStale: true });
+});
+
+it('defaults non-finite analytics summary days and clamps finite extremes before dispatch to the store', async () => {
+  const { registry, deps } = stubDeps();
+  const summary = vi.spyOn(deps.analytics, 'summary');
+  for (const days of [NaN, Infinity, -Infinity, Number.MAX_VALUE, -Number.MAX_VALUE, 0, 7]) {
+    await registry.invoke('analytics:summary', { days });
+  }
+  expect(summary.mock.calls).toEqual([[30], [30], [30], [3650], [0], [0], [7]]);
+});
+
 async function fileResolveRig() {
   const dir = tmpDir('resolve');
   const cwd = path.join(dir, 'current');
@@ -147,7 +172,7 @@ describe('handler registry', () => {
     deps.sessions.sendSharedSkill = sendSharedSkill;
     const send = vi.fn(async () => undefined);
     deps.sessions.send = send;
-    for (const action of ['list', 'read', 'create', 'save', 'review', 'invoke']) {
+    for (const action of ['list', 'read', 'create', 'save', 'review', 'invoke', 'startSession']) {
       const channel = `sharedSkills:${action}`;
       expect(registry.channels()).toContain(channel);
       expect(isRemoteChannel(channel)).toBe(false);
@@ -165,6 +190,47 @@ describe('handler registry', () => {
     await expect(registry.invoke('sharedSkills:list', undefined, 'desktop')).resolves.toEqual([]);
     await expect(registry.invoke('sharedSkills:invoke', request, 'desktop')).resolves.toEqual({ sent: true });
     expect(sendSharedSkill).toHaveBeenCalledExactlyOnceWith(request.id, request.text, expect.any(Function));
+
+    const createWithSharedSkill = vi.fn();
+    deps.sessions.createWithSharedSkill = createWithSharedSkill;
+    const start = { config: deps.sessions.get(request.id)?.config, initialPrompt: request.text, revision: 'a'.repeat(64) };
+    for (const invalid of [{ ...start, goal: 'Do something else' }, { ...start, config: { projectRoot: '..' } }, { ...start, revision: 'bad' }]) {
+      await expect(registry.invoke('sharedSkills:startSession', invalid, 'desktop')).rejects.toThrow('Invalid Shared skill request.');
+    }
+    expect(createWithSharedSkill).not.toHaveBeenCalled();
+  });
+
+  it('reads only enabled default Pi skill and template commands without consulting a runtime', async () => {
+    const agentDir = tmpDir('pi-commands');
+    const piConfig = new PiConfigStore({ env: { PI_CODING_AGENT_DIR: agentDir } });
+    const { registry, deps } = stubDeps({ piConfig });
+    const resolve = vi.spyOn(deps.runtime, 'resolve');
+    const send = vi.spyOn(deps.sessions, 'send');
+    const command = 'pi:firstPromptCommands';
+    const file = async (name: string, text: string) => {
+      const target = path.join(agentDir, name);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, text);
+    };
+    await file('skills/tile/SKILL.md', '---\nname: museum-tile\ndescription: Inspect a tile\n---\nSkill body');
+    await file('skills/bad/SKILL.md', 'Missing metadata');
+    await file('prompts/review-fixture.md', 'Template body');
+    await file('prompts/disabled.md', 'Disabled body');
+    await file('prompts/nested/no.md', 'Not a default template');
+    await file('settings.json', JSON.stringify({ prompts: ['-prompts/disabled.md'] }));
+    expect(isRemoteChannel(command)).toBe(false);
+    expect(agentChannels()).not.toContain(command);
+    await expect(registry.invoke(command, undefined, 'user')).rejects.toThrow(/desktop owner/);
+    await expect(registry.invoke(command, { path: ws }, 'desktop')).rejects.toThrow();
+    await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([
+      { name: 'review-fixture', kind: 'prompt' },
+      { name: 'skill:museum-tile', kind: 'skill', description: 'Inspect a tile' }
+    ]);
+    await deps.settings.update({ pi: { ...deps.settings.get().pi, extraArgs: ['--no-prompt-templates'] } });
+    await file('settings.json', JSON.stringify({ enableSkillCommands: false }));
+    await expect(registry.invoke(command, undefined, 'desktop')).resolves.toEqual([]);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('keeps playbook skill sync desktop-only and validates the switch before it reaches the service', async () => {
@@ -326,7 +392,7 @@ describe('handler registry', () => {
     const { registry } = stubDeps();
     const login = vi.mocked(openHarnessLogin).mockReset().mockResolvedValue({ ok: true });
     for (const actor of ['agent', 'user'] as const) await expect(registry.invoke('harness:login', { harness: 'claude' }, actor)).rejects.toThrow(/desktop owner/);
-    for (const input of [{ harness: 'cursor' }, { harness: 'claude', args: ['--dangerous'] }, { harness: 'codex', device: 'true' }, { harness: 'pi', cwd: '/project' }]) {
+    for (const input of [{ harness: 'cursor', device: true }, { harness: 'claude', args: ['--dangerous'] }, { harness: 'codex', device: 'true' }, { harness: 'pi', cwd: '/project' }]) {
       await expect(registry.invoke('harness:login', input, 'desktop')).rejects.toThrow();
     }
     expect(login).not.toHaveBeenCalled();
@@ -335,6 +401,123 @@ describe('handler registry', () => {
     expect(login.mock.calls[0]!.slice(1)).toEqual(['codex', true]);
     expect(isRemoteChannel('harness:login')).toBe(false);
     expect(agentChannels().includes('harness:login' as never)).toBe(false);
+  });
+
+  it('completes Cursor SDK browser sign-in once for concurrent desktop requests without returning credentials', async () => {
+    const { registry, calls, logs } = stubDeps();
+    const url = 'https://cursor.com/loginDeepControl?challenge=fixture&uuid=fixture&mode=login&redirectTarget=sdk';
+    const login = vi.spyOn(Cursor.auth, 'login').mockImplementation(async (options) => {
+      if (typeof options?.openBrowser !== 'function') throw new Error('Missing desktop opener');
+      expect(options).toMatchObject({ backendUrl: 'https://api2.cursor.sh', websiteUrl: 'https://cursor.com', signal: expect.any(AbortSignal) });
+      await options.openBrowser(url);
+      return { apiKey: 'fixture-key', email: 'fixture@example.invalid', apiKeyExpiresAtMs: 10 };
+    });
+    const input = { harness: 'cursor' };
+    try {
+      for (const actor of ['agent', 'user'] as const) await expect(registry.invoke('harness:login', input, actor)).rejects.toThrow(/desktop owner/);
+      expect(login).not.toHaveBeenCalled();
+      const result = await Promise.all([registry.invoke('harness:login', input, 'desktop'), registry.invoke('harness:login', input, 'desktop')]);
+      expect(result).toEqual([{ ok: true, kind: 'completed' }, { ok: true, kind: 'completed' }]);
+      expect(login).toHaveBeenCalledOnce();
+      expect(calls).toEqual([`openExternal:${url}`]);
+      expect(JSON.stringify(logs)).not.toMatch(/fixture-key|example.invalid|challenge=/);
+    } finally {
+      login.mockRestore();
+    }
+  });
+
+  it('blocks Cursor browser sign-in for a different backend without disclosing the override', async () => {
+    const { registry, calls, logs } = stubDeps();
+    const login = vi.spyOn(Cursor.auth, 'login').mockRejectedValue(new Error('unexpected sign-in'));
+    vi.stubEnv('CURSOR_BACKEND_URL', 'https://private-backend.example.invalid');
+    try {
+      await expect(registry.invoke('harness:login', { harness: 'cursor' }, 'desktop')).resolves.toEqual({
+        ok: false, error: 'Cursor browser sign-in requires the default Cursor backend. Remove the CURSOR_BACKEND_URL override and restart Vocs Code, or use a configured Cursor API key.'
+      });
+      expect(login).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      expect(logs).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      login.mockRestore();
+    }
+  });
+
+  it('reports repair if the Cursor SDK login API is missing, without trying a CLI', async () => {
+    const { registry, calls, logs } = stubDeps();
+    const original = Cursor.auth.login;
+    Reflect.set(Cursor.auth, 'login', undefined);
+    try {
+      await expect(registry.invoke('harness:login', { harness: 'cursor' }, 'desktop')).resolves.toEqual({
+        ok: false, error: expect.stringMatching(/Repair or reinstall Vocs Code; installing Cursor CLI will not fix this/)
+      });
+      expect(calls).toEqual([]);
+      expect(logs).toEqual([]);
+    } finally {
+      Cursor.auth.login = original;
+    }
+  });
+
+  it('allows retry after Cursor vendor or browser errors and opens no off-site URL', async () => {
+    const { registry, calls, logs } = stubDeps();
+    const url = 'https://cursor.com.evil.invalid/loginDeepControl?challenge=private&uuid=fixture&mode=login&redirectTarget=sdk';
+    const login = vi.spyOn(Cursor.auth, 'login')
+      .mockRejectedValueOnce(new Error('vendor failure containing private fixture@example.invalid'))
+      .mockImplementationOnce(async (options) => {
+        if (typeof options?.openBrowser === 'function') await options.openBrowser(url);
+        return { apiKey: 'fixture-key', apiKeyExpiresAtMs: 10 };
+      });
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(registry.invoke('harness:login', { harness: 'cursor' }, 'desktop')).resolves.toEqual({
+          ok: false, error: 'Cursor sign-in did not complete. Check your browser and connection, then retry.'
+        });
+      }
+      expect(login).toHaveBeenCalledTimes(2);
+      expect(calls).toEqual([]);
+      expect(JSON.stringify(logs)).not.toMatch(/vendor failure|example.invalid|challenge=/);
+    } finally {
+      login.mockRestore();
+    }
+  });
+
+  it('aborts Cursor sign-in at its deadline, blocks a late write, and allows retry after settlement', async () => {
+    const { registry, calls } = stubDeps();
+    const start = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<boolean>();
+    const login = vi.spyOn(Cursor.auth, 'login').mockImplementationOnce(async (options) => {
+      start.resolve();
+      await release.promise;
+      stopped.resolve(options?.signal?.aborted === true);
+      if (!options?.store) throw new Error('Missing store guard');
+      await options.store.save({ version: 1, backendUrl: 'https://api2.cursor.sh', apiKey: 'late-key', createdAtMs: 0 });
+      return { apiKey: 'late-key', apiKeyExpiresAtMs: 10 };
+    }).mockRejectedValue(new Error('fixture retry'));
+    // Never touch the real SDK credential file, even if the late-write guard regresses.
+    const save = vi.spyOn(FileCredentialStore.prototype, 'save').mockResolvedValue(undefined);
+    vi.useFakeTimers();
+    try {
+      const run = () => registry.invoke('harness:login', { harness: 'cursor' }, 'desktop');
+      const pending = run();
+      await start.promise;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await expect(pending).resolves.toMatchObject({ ok: false });
+      await expect(run()).resolves.toMatchObject({ ok: false });
+      expect(login).toHaveBeenCalledOnce();
+      release.resolve();
+      await expect(stopped.promise).resolves.toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(save).not.toHaveBeenCalled();
+      await expect(run()).resolves.toMatchObject({ ok: false });
+      expect(login).toHaveBeenCalledTimes(2);
+      expect(calls).toEqual([]);
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+      save.mockRestore();
+      login.mockRestore();
+    }
   });
 
   it('keeps subscription actions desktop-only and rejects config and non-listed providers before dispatch', async () => {
@@ -854,6 +1037,17 @@ describe('handler registry', () => {
     const search = (await registry.invoke('fs:search', { sessionId: 's_test', query: 'txt' })) as string[];
     expect(search).toHaveLength(2);
     expect(search).toEqual(expect.arrayContaining(['a.txt', 'sub/b.txt']));
+  });
+
+  it('searches the chosen project without borrowing the session worktree or arbitrary folders', async () => {
+    const r = await fileResolveRig();
+    await fs.writeFile(path.join(r.projectRoot, 'project-notes.txt'), 'project');
+    await fs.writeFile(path.join(r.cwd, 'worktree-notes.txt'), 'worktree');
+    await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.projectRoot, query: 'notes' }, 'desktop')).resolves.toEqual(['project-notes.txt']);
+    await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.sibling, query: 'notes' }, 'desktop')).rejects.toThrow(/Choose a project folder/);
+    await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.projectRoot, query: 'notes', limit: 1000 }, 'desktop')).rejects.toThrow();
+    expect(isRemoteChannel('fs:searchProject')).toBe(false);
+    expect(agentChannels()).not.toContain('fs:searchProject');
   });
 
   it('saves only desktop text using an exact byte precondition in the session worktree', async () => {
@@ -1530,6 +1724,49 @@ describe('harness:models catalog cache', () => {
     expect(await registry.invoke('harness:models', sdkRequest)).toEqual({ models: [], error: 'Pi SDK unavailable' });
     expect(ids(await rig(userData).registry.invoke('harness:models', { harness: 'pi', piRuntime: 'cli' }))).toEqual([cli.id]);
     expect(discover.mock.calls.map(([opts]) => [opts.harness, opts.piRuntime])).toEqual([['pi', undefined], ['pi', 'sdk'], ['pi', 'sdk']]);
+  });
+
+  it('returns built-in Cursor models without exposing the SDK failure through IPC', async () => {
+    const actual = await vi.importActual<typeof import('../src/main/harness/registry')>('../src/main/harness/registry');
+    vi.mocked(listHarnessModels).mockImplementationOnce(actual.listHarnessModels);
+    const list = vi.spyOn(Cursor.models, 'list').mockRejectedValueOnce(new Error('fixture vendor diagnostic (private)'));
+    try {
+      const { registry } = rig(tmpDir('cursor-models-failure'));
+      const result = await registry.invoke('harness:models', { harness: 'cursor' }, 'desktop');
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(ids(result)).toContain('auto');
+      expect(result).toMatchObject({ error: 'Could not check Cursor models. Showing built-in suggestions when available. Check your Cursor connection and retry.' });
+      expect(JSON.stringify(result)).not.toContain('fixture vendor diagnostic');
+    } finally {
+      list.mockRestore();
+    }
+  });
+
+  it('clears only the Cursor catalog and re-probes availability on completed SDK sign-in', async () => {
+    const discover = vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });
+    const { registry, deps } = rig(tmpDir('cursor-models'));
+    const availability = vi.spyOn(deps.runtime, 'availability').mockResolvedValue({ available: true, authenticated: false });
+    const signIn = vi.spyOn(Cursor.auth, 'login').mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ apiKey: 'fixture', apiKeyExpiresAtMs: 10 });
+    try {
+      await registry.invoke('harness:availability', undefined);
+      await registry.invoke('harness:models', { harness: 'cursor' });
+      await registry.invoke('harness:models', { harness: 'claude' });
+      const input = { harness: 'cursor' };
+      await expect(registry.invoke('harness:login', input, 'desktop')).resolves.toMatchObject({ ok: false });
+      await registry.invoke('harness:models', input);
+      expect(discover).toHaveBeenCalledTimes(2);
+      availability.mockClear().mockResolvedValue({ available: true, authenticated: true, authMethod: 'sdk-account' });
+      await expect(registry.invoke('harness:login', input, 'desktop')).resolves.toEqual({ ok: true, kind: 'completed' });
+      await expect(registry.invoke('harness:availability', undefined)).resolves.toMatchObject({ cursor: { authMethod: 'sdk-account' } });
+      expect(availability).toHaveBeenCalledWith('cursor');
+      await registry.invoke('harness:models', { harness: 'claude' });
+      expect(discover).toHaveBeenCalledTimes(2);
+      await registry.invoke('harness:models', input);
+      expect(discover).toHaveBeenCalledTimes(3);
+      expect(discover).toHaveBeenLastCalledWith(expect.objectContaining(input));
+    } finally {
+      signIn.mockRestore();
+    }
   });
 
   it('never caches a failed discovery, and a key, sign-in or catalog-settings change rediscovers', async () => {

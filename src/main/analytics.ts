@@ -1,5 +1,6 @@
 /** Collects usage data into daily buckets and per-session records, powering the analytics dashboard. */
 import path from 'node:path';
+import { z } from 'zod';
 import type {
   AnalyticsSummary,
   FileUsage,
@@ -23,6 +24,7 @@ import { addSpeed, addTotals, dayKey, emptySpeed, summarize, type UsageSummary }
 import { buildAnalyticsSnapshot, SNAPSHOT_RANGES, type AnalyticsSnapshot, type AnalyticsSnapshotMeta, type SnapshotReports } from '../shared/analytics/snapshot';
 import { codeOutputReport, type CodeOutputReport } from '../shared/analytics/code-output';
 import type { ExecutionRecord } from '../shared/analytics/records';
+import { emptyPullRequestStatus, mergePullRequestRecords, pullRequestReport, type PullRequestRecord, type PullRequestRefreshStatus } from '../shared/analytics/pull-requests';
 import { reliabilityReport, type ReliabilityReport } from '../shared/analytics/reliability';
 import { ExecutionLog, type ExecutionContext, type ExecutionQuery } from './analytics-executions';
 import {
@@ -36,7 +38,8 @@ import {
   recoverHarnessModelDays,
   usageDelta,
   type AnalyticsFile,
-  type Attribution
+  type Attribution,
+  type StoredPullRequests
 } from './analytics-migrations';
 import type { ForkInheritance } from './util/usage-repair';
 import { readJson, writeJson } from './util/fs';
@@ -69,6 +72,37 @@ const EMPTY_FILE: AnalyticsFile = {
   scannedTranscripts: {},
   files: {}
 };
+
+const prRepo = z.string().regex(/^[\w.-]+\/[\w.-]+$/);
+const prTime = z.number().int().min(0).max(8_640_000_000_000_000);
+const prRecord = z.object({
+  url: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/i),
+  repo: prRepo, number: z.number().int().positive(), title: z.string(),
+  state: z.enum(['open', 'merged', 'closed']), isDraft: z.boolean(),
+  createdAt: prTime, updatedAt: prTime, mergedAt: prTime.optional(), closedAt: prTime.optional(),
+  additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative(),
+  reviewDecision: z.enum(['approved', 'changes_requested', 'review_required', 'none']),
+  checks: z.enum(['passed', 'failed', 'running', 'none'])
+}).refine((r) => r.url.toLowerCase() === `https://github.com/${r.repo.toLowerCase()}/pull/${r.number}`);
+const storedPrs = z.object({
+  accountId: z.string().min(1), reposByOrigin: z.record(prRepo, z.array(prRepo)), records: z.array(z.unknown()),
+  cursors: z.record(prRepo, prTime.nullable()), lastRefreshedAt: prTime.nullable().optional()
+});
+
+function loadPullRequests(value: unknown): StoredPullRequests | undefined {
+  const parsed = storedPrs.safeParse(value);
+  if (!parsed.success) return undefined;
+  const { accountId, reposByOrigin, records, cursors, lastRefreshedAt } = parsed.data;
+  const valid = records.flatMap((record) => {
+    const result = prRecord.safeParse(record);
+    return result.success ? [result.data] : [];
+  });
+  // A missing refresh timestamp identifies the old wall-clock cursors. Rebuild them, also
+  // allowing a backfill to recover any records discarded due to corruption.
+  const trustCursors = lastRefreshedAt !== undefined && valid.length === records.length;
+  return { accountId, reposByOrigin, records: valid, cursors: trustCursors ? cursors : {},
+    lastRefreshedAt: trustCursors ? lastRefreshedAt : null };
+}
 
 /** Older calls remain deduped in memory; only this recent window survives restart. */
 const RECENT_TOOL_LIMIT = 10_000;
@@ -200,6 +234,7 @@ export class AnalyticsStore {
   forkSweepPending = false;
   private reliabilityCache?: { key: string; report: ReliabilityReport };
   private codeOutputCache?: { key: string; report: CodeOutputReport };
+  private prStatus = emptyPullRequestStatus();
 
   constructor(userData: string, private readonly deps: AnalyticsDeps) {
     this.file = path.join(userData, 'analytics.json');
@@ -241,8 +276,11 @@ export class AnalyticsStore {
       scannedTranscripts,
       harnessModelTools: stored?.harnessModelTools && typeof stored.harnessModelTools === 'object' ? stored.harnessModelTools : {},
       files: stored?.files && typeof stored.files === 'object' ? stored.files : {},
-      harnessVersions: stored?.harnessVersions && typeof stored.harnessVersions === 'object' ? stored.harnessVersions : {}
+      harnessVersions: stored?.harnessVersions && typeof stored.harnessVersions === 'object' ? stored.harnessVersions : {},
+      pullRequests: loadPullRequests(stored?.pullRequests)
     };
+    this.prStatus = emptyPullRequestStatus();
+    this.prStatus.lastRefreshedAt = this.data.pullRequests?.lastRefreshedAt ?? null;
     this.recordedTools = new Set(this.data.recordedTools);
     this.recordedUserInputs = new Set(this.data.recordedUserInputs);
     await this.executions.load();
@@ -702,10 +740,60 @@ export class AnalyticsStore {
     return strict ? write : this.writeQueue;
   }
 
+  pullRequestScope(accountId: string): Readonly<Record<string, string[]>> {
+    const stored = this.data.pullRequests;
+    return stored?.accountId === accountId ? stored.reposByOrigin : {};
+  }
+
+  setPullRequestScope(accountId: string, reposByOrigin: Record<string, string[]>): void {
+    const stored = this.data.pullRequests;
+    if (stored?.accountId !== accountId) {
+      this.data.pullRequests = { accountId, reposByOrigin, records: [], cursors: {}, lastRefreshedAt: null };
+      this.prStatus = { ...this.prStatus, lastRefreshedAt: null };
+    } else if (JSON.stringify(stored.reposByOrigin) !== JSON.stringify(reposByOrigin)) {
+      stored.reposByOrigin = reposByOrigin;
+    } else return;
+    this.scheduleWrite();
+  }
+
+  pullRequestCursor(repo: string): number | null | undefined {
+    return this.data.pullRequests?.cursors[repo];
+  }
+
+  /** Commit the records and the repo's start-of-search watermark together. */
+  upsertPullRequests(repo: string, records: readonly PullRequestRecord[], highWater: number): void {
+    const stored = this.data.pullRequests;
+    if (!stored) throw new Error('Set the PR scope before refreshing a repo');
+    if (!records.length && stored.cursors[repo] === highWater) return;
+    if (records.length) stored.records = mergePullRequestRecords(stored.records, records);
+    stored.cursors[repo] = highWater;
+    this.scheduleWrite();
+  }
+
+  pullRequestRecords(): PullRequestRecord[] {
+    const stored = this.data.pullRequests;
+    if (!stored || this.prStatus.state === 'gh-missing' || this.prStatus.state === 'signed-out') return [];
+    const scope = new Set(Object.values(stored.reposByOrigin).flat());
+    return stored.records.filter((record) => scope.has(record.repo.toLowerCase()));
+  }
+
+  pullRequestStatus(): PullRequestRefreshStatus {
+    return this.prStatus;
+  }
+
+  setPullRequestStatus(status: PullRequestRefreshStatus): void {
+    this.prStatus = status;
+    const stored = this.data.pullRequests;
+    if (stored && stored.lastRefreshedAt !== status.lastRefreshedAt) {
+      stored.lastRefreshedAt = status.lastRefreshedAt;
+      this.scheduleWrite();
+    }
+  }
+
   /** Summary over the last `dayLimit` days (0 = all time), with the preceding window for comparison. */
   summary(dayLimit = 30, now = Date.now()): AnalyticsSummary {
     const sessions = Object.values(this.data.sessions);
-    return { ...summarize(sessions, this.data.days, this.data.tools, this.data.modelTools, this.data.harnessModelTools, this.data.files, dayLimit, now, this.data.harnessTools), reliability: this.reliability(dayLimit, now), codeOutput: this.codeOutput(dayLimit, now) };
+    return { ...summarize(sessions, this.data.days, this.data.tools, this.data.modelTools, this.data.harnessModelTools, this.data.files, dayLimit, now, this.data.harnessTools), reliability: this.reliability(dayLimit, now), codeOutput: this.codeOutput(dayLimit, now), pullRequests: { ...pullRequestReport(this.pullRequestRecords(), dayLimit, now), status: this.prStatus } };
   }
 
   /** The reliability report for a range, rebuilt only when the log or the day changed. */
@@ -744,6 +832,6 @@ export class AnalyticsStore {
     const reports: Record<string, SnapshotReports> = {};
     for (const range of SNAPSHOT_RANGES) reports[String(range)] = { reliability: this.reliability(range, now), codeOutput: this.codeOutput(range, now) };
     const d = this.data;
-    return buildAnalyticsSnapshot({ days: d.days, sessions: Object.values(d.sessions), tools: d.tools, modelTools: d.modelTools, harnessTools: d.harnessTools, harnessModelTools: d.harnessModelTools, reports }, { ...meta, generatedAt: now });
+    return buildAnalyticsSnapshot({ days: d.days, sessions: Object.values(d.sessions), tools: d.tools, modelTools: d.modelTools, harnessTools: d.harnessTools, harnessModelTools: d.harnessModelTools, reports, pullRequests: this.pullRequestRecords() }, { ...meta, generatedAt: now });
   }
 }
