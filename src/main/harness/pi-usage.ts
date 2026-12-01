@@ -113,6 +113,10 @@ export class PiUsageAndFastMode {
     this.deps.updateMeta({ fastModeStatus: { state: this.fastModeRequested ? 'requested' : 'off' } });
   }
 
+  beginProcess(): void {
+    this.usage.beginProcess();
+  }
+
   beginTurn(): void {
     this.usage.beginTurn();
   }

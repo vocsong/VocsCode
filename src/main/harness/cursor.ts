@@ -160,7 +160,8 @@ export class CursorAdapter implements HarnessAdapter {
 
   constructor(private readonly ctx: HarnessContext) {
     this.permissionMode = ctx.permissionMode();
-    this.usage = new TurnUsageTracker({ ...ctx.session().usage, costUsd: 0 });
+    // Preserve prior costUsd (e.g., after an in-place harness switch); Cursor itself adds $0.
+    this.usage = new TurnUsageTracker(ctx.session().usage);
   }
 
   get busy(): boolean {
@@ -170,7 +171,7 @@ export class CursorAdapter implements HarnessAdapter {
   async start(): Promise<void> {
     const meta = this.ctx.session();
     this.model = toModelSelection(meta.config.model);
-    this.usage = new TurnUsageTracker({ ...meta.usage, costUsd: 0 });
+    this.usage = new TurnUsageTracker(meta.usage);
     this.apiKey = await this.ctx.getApiKey('cursor');
     this.ctx.emit({ type: 'status', status: 'idle' });
     // Best-effort live catalog for the header picker; the New Session dialog uses the registry path.

@@ -13,6 +13,7 @@ const invokeMock = vi.fn().mockResolvedValue({});
 };
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Composer } from '../src/renderer/src/components/Composer';
 import { Header } from '../src/renderer/src/components/Header';
 import { SessionControls } from '../src/renderer/src/components/SessionControls';
 import { ConfirmHost } from '../src/renderer/src/components/ui';
@@ -90,9 +91,10 @@ describe('header actions', () => {
   it('toggles thinking from the actions group, ahead of the panel toggle in the same row', () => {
     const { container } = setup();
     const actions = container.querySelector('.header-actions') as HTMLElement;
-    // Order in the actions group: hide thinking, fork, archive.
+    // Order in the actions group: hide thinking, switch harness, fork, archive.
     const labels = [...actions.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? '');
     expect(labels[0]).toBe('Hide thinking');
+    expect(labels).toContain('Switch harness');
     expect(labels).toContain('Fork session');
     expect(labels).toContain('Archive session');
     fireEvent.click(actions.querySelector('[aria-label="Hide thinking"]') as HTMLElement);
@@ -340,5 +342,123 @@ describe('composer run controls', () => {
       ['sessions:setEffort', { id: 's_h', effort: 'high' }],
       ['settings:update', { defaultEffort: 'max' }]
     ]);
+  });
+
+  it('switches harness in place from the header button and composer model menu, and clears stale reported models on harness change', async () => {
+    const { container, unmount } = setup({ config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    fireEvent.click(container.querySelector('[aria-label="Switch harness"]') as HTMLElement);
+    const headerItems = [...document.querySelectorAll('.dropdown-menu .menu-item')];
+    expect(headerItems[0]?.textContent).toContain('Switch harness');
+    const ag = headerItems.find((i) => (i.textContent ?? '').includes('Antigravity')) as HTMLElement;
+    invokeMock.mockResolvedValueOnce(session('s_h', { config: { harness: 'antigravity', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
+    fireEvent.click(ag);
+    expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'antigravity' });
+    unmount();
+
+    // Composer model menu also exposes the Harness -> Switch harness drill-in view.
+    const controls = setupControls({ config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    fireEvent.click(controls.container.querySelector('[title="Model"]') as HTMLElement);
+    const harnessGroup = within(screen.getByRole('group', { name: 'Harness' }));
+    fireEvent.click(harnessGroup.getByRole('menuitem', { name: /Switch harness/ }));
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
+    invokeMock.mockResolvedValueOnce(session('s_h', { config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Native/ }));
+    expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'native' });
+
+    // Store invalidates the previous runtime's reported model list when config.harness changes.
+    const before = session('s_h', { config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    const after = session('s_h', { config: { harness: 'antigravity', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    act(() => {
+      useStore.setState({
+        sessions: [before],
+        models: { s_h: [{ id: 'claude-sonnet-4-5', provider: 'anthropic', displayName: 'Sonnet' }] }
+      });
+      useStore.getState().setSessions([after]);
+    });
+    expect(useStore.getState().models.s_h).toBeUndefined();
+  });
+
+  it('disables switching harness while a turn is running or ongoing background work is active', () => {
+    const running = setupControls({ status: 'running', config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    fireEvent.click(running.container.querySelector('[title="Model"]') as HTMLElement);
+    const harnessGroup = within(screen.getByRole('group', { name: 'Harness' }));
+    expect((harnessGroup.getByRole('menuitem', { name: /Switch harness/ }) as HTMLButtonElement).disabled).toBe(true);
+    running.unmount();
+
+    const ongoing = setupControls({
+      status: 'idle',
+      ongoing: [{ id: 'bg_1', kind: 'task', label: 'Build', startedAt: 1 }],
+      config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config']
+    });
+    fireEvent.click(ongoing.container.querySelector('[title="Model"]') as HTMLElement);
+    const ongoingGroup = within(screen.getByRole('group', { name: 'Harness' }));
+    expect((ongoingGroup.getByRole('menuitem', { name: /Switch harness/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('drills into ACP presets with a single back button and sends the selected acpAgent id', () => {
+    const presets = [
+      { id: 'dsh', name: 'DeepSeek Harness', description: 'DeepSeek ACP', command: 'dsh', args: [] },
+      { id: 'gemini-cli', name: 'Gemini CLI', description: 'Gemini ACP', command: 'gemini', args: [] }
+    ];
+    const { container, unmount } = setup({ config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    act(() => {
+      useStore.setState({ settings: { acpAgents: presets } as never });
+    });
+    fireEvent.click(container.querySelector('[aria-label="Switch harness"]') as HTMLElement);
+    fireEvent.click(screen.getByRole('menuitem', { name: /^ACP/ }));
+    expect(screen.getByRole('button', { name: 'Back to harnesses' })).toBeTruthy();
+    invokeMock.mockResolvedValueOnce(session('s_h', { config: { harness: 'acp', acpAgent: 'gemini-cli', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Gemini CLI/ }));
+    expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'acp', acpAgent: 'gemini-cli' });
+    unmount();
+
+    // Drilling into ACP from ModelMenu must replace the Back button rather than stacking two.
+    const controls = setupControls({ config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    act(() => {
+      useStore.setState({ settings: { acpAgents: presets } as never });
+    });
+    fireEvent.click(controls.container.querySelector('[title="Model"]') as HTMLElement);
+    fireEvent.click(within(screen.getByRole('group', { name: 'Harness' })).getByRole('menuitem', { name: /Switch harness/ }));
+    expect(document.querySelectorAll('.model-menu-back')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('menuitem', { name: /^ACP/ }));
+    expect(document.querySelectorAll('.model-menu-back')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Back to harnesses' })).toBeTruthy();
+  });
+
+  it('shows the receiving harness handoff banner in the composer and lets the user continue without prior chat', async () => {
+    reset();
+    const s = session('s_h', {
+      config: { harness: 'antigravity', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'],
+      pendingForkContext: true
+    });
+    useStore.setState({ sessions: [s], layout: { panes: [{ id: 'p1', sessionId: 's_h' }], activePaneId: 'p1', split: null } as never });
+    render(<Composer session={s} />);
+    const banner = screen.getByTestId('composer-handoff-banner');
+    expect(banner.textContent).toContain('Google Antigravity');
+    expect(banner.textContent).toContain('prior chat context');
+    fireEvent.click(within(banner).getByRole('button', { name: 'Continue without prior chat' }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('sessions:discardHandoff', { id: 's_h' }));
+  });
+
+  it('hides desktop-only switch and handoff-discard controls when the transport disallows them', () => {
+    const h = window.harness as unknown as { can?: (channel: string) => boolean };
+    h.can = (channel: string) => channel !== 'sessions:switchHarness' && channel !== 'sessions:discardHandoff';
+    try {
+      const { container, unmount } = setup();
+      expect(container.querySelector('[aria-label="Switch harness"]')).toBeNull();
+      unmount();
+
+      reset();
+      const s = session('s_h', {
+        config: { harness: 'antigravity', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'],
+        pendingForkContext: true
+      });
+      useStore.setState({ sessions: [s], layout: { panes: [{ id: 'p1', sessionId: 's_h' }], activePaneId: 'p1', split: null } as never });
+      render(<Composer session={s} />);
+      const banner = screen.getByTestId('composer-handoff-banner');
+      expect(within(banner).queryByRole('button', { name: 'Continue without prior chat' })).toBeNull();
+    } finally {
+      delete h.can;
+    }
   });
 });

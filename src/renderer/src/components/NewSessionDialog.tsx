@@ -15,6 +15,7 @@ import { extractDroppedFiles, isFileDrag, readAttachments } from '../attachments
 import { rememberEffort, rememberWithoutEffort } from '../sessionActions';
 import { useStore } from '../store';
 import { Badge, Button, Field, Icon, Kbd, MenuItem, Modal, Spinner, Toggle } from './ui';
+import { AcpPresetSelect } from './AcpPresetSelect';
 import { ComposerAttachments } from './composer/ComposerAttachments';
 import { usePromptCompletion, usePromptSize } from './composer/usePromptCompletion';
 import { DictationControl, type DictationHandle } from './DictationControl';
@@ -592,16 +593,7 @@ export function NewSessionDialog() {
             </>
           )}
           {harness === 'acp' && (
-            <Field label="ACP agent">
-              <select value={acpAgent} onChange={(e) => setAcpAgent(e.target.value)}>
-                {settings.acpAgents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-              <span className="field-hint">{settings.acpAgents.find((a) => a.id === acpAgent)?.description}</span>
-            </Field>
+            <AcpPresetSelect presets={settings.acpAgents} value={acpAgent} onChange={setAcpAgent} />
           )}
         </section>
 

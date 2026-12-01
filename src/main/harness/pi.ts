@@ -107,6 +107,7 @@ export class PiAdapter implements HarnessAdapter {
     this.subagents.reset();
     const meta = this.ctx.session();
     this.usage.initLaunch(meta.config.fastMode === true);
+    if (!meta.harnessRef.piSessionFile) this.usage.beginProcess();
 
     const launch = await preparePiLaunch(this.ctx, {
       extensionNonce: this.extensionNonce,
