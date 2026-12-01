@@ -725,10 +725,16 @@ export class PiAdapter implements HarnessAdapter {
   private advanceInputs(): void {
     if (this._busy || this.pendingInputs || this.turnFinishing || this.stopping || this.exited || this.transportError) return;
     const next = this.followUps.shift();
-    this.updateQueued();
     if (next) {
-      void this.send({ ...next, mode: 'queue' }).catch((error) => this.ctx.emit({ type: 'error', message: `Pi queued input failed: ${errorMessage(error)}`, fatal: false }));
-    } else if (!this.idleReported) {
+      // Let send publish after it counts the follow-up as pending, not during the handoff.
+      void this.send({ ...next, mode: 'queue' }).catch((error) => {
+        this.updateQueued();
+        this.ctx.emit({ type: 'error', message: `Pi queued input failed: ${errorMessage(error)}`, fatal: false });
+      });
+      return;
+    }
+    this.updateQueued();
+    if (!this.idleReported) {
       this.idleReported = true;
       this.ctx.emit({ type: 'status', status: 'idle' });
     }
