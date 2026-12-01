@@ -457,7 +457,7 @@
   border: 1px solid var(--border);
   background: var(--bg-elev);
   border-radius: var(--radius-sm);
-  padding: 4px 8px;
+  padding: 3px 8px;
   cursor: pointer;
 }
 .harness-card:hover {

@@ -10,8 +10,12 @@ import type { UsageTotals } from './usage-types';
 
 export type SessionStatus = 'idle' | 'starting' | 'running' | 'awaiting' | 'error' | 'stopped' | 'pr' | 'merged';
 
+export type PiRuntime = 'cli' | 'sdk';
+
 export interface SessionConfig {
   harness: HarnessId;
+  /** Pi main chat only. Set at creation; only an explicit 'sdk' opts out of CLI RPC. */
+  readonly piRuntime?: PiRuntime;
   /** Project root chosen by the user (the git repo or folder). */
   projectRoot: string;
   model?: ModelRef;
