@@ -1216,3 +1216,154 @@ describe('codex cached-input migration', () => {
     expect(day.cacheReadTokens).toBe(190 + 60);
   });
 });
+
+describe('in-place harness switch attribution', () => {
+  it('preserves prior harness and model spend across byHarness, byModel, and byHarnessModel before/after new turns and across reload', async () => {
+    const dir = tmpDir();
+    const store = new AnalyticsStore(dir, { log });
+    await store.load([]);
+    const t0 = Date.UTC(2026, 4, 10, 12, 0, 0);
+    const s = meta('s_multi', 'claude', usage({}), { activeModel: { provider: 'anthropic', model: 'claude-sonnet-4-5' } });
+    store.touchSession(s);
+
+    // Spend $2.00 across 2 turns and 2 tool calls on Claude / Sonnet.
+    s.usage = usage({ inputTokens: 1_000, outputTokens: 200, costUsd: 2.0, turns: 2, contextTokens: 50_000, contextWindow: 200_000 });
+    store.recordUsage(s, s.usage, t0);
+    store.recordTurn(s, turn({ id: 'turn_c1', durationMs: 2_000, usage: { outputTokens: 200 } }), t0);
+    store.recordToolCall(s.id, { id: 'tool_c1', kind: 'tool', ts: t0, name: 'Read', status: 'done', durationMs: 10 }, t0);
+    store.recordToolCall(s.id, { id: 'tool_c2', kind: 'tool', ts: t0, name: 'Edit', status: 'done', durationMs: 20 }, t0);
+
+    // Switch the same session in place to Antigravity with NO model selected yet: prior Claude/Sonnet bucket must stay intact.
+    s.config = { ...s.config, harness: 'antigravity' };
+    s.activeModel = undefined;
+    delete s.usage.contextTokens;
+    delete s.usage.contextWindow;
+    store.touchSession(s);
+
+    const beforeModelSelected = store.summary(0, t0);
+    expect(beforeModelSelected.byHarness.map((b) => [b.key, b.usage.costUsd, b.toolCalls])).toEqual([['claude', 2, 2]]);
+    expect(beforeModelSelected.byModel.map((b) => [b.key, b.usage.costUsd, b.toolCalls])).toEqual([['anthropic/claude-sonnet-4-5', 2, 2]]);
+    expect(beforeModelSelected.byHarnessModel.map((b) => [b.key, b.usage.costUsd, b.toolCalls])).toEqual([['claude|anthropic/claude-sonnet-4-5', 2, 2]]);
+
+    // Selecting Gemini before Gemini runs a turn must NOT move Claude's $2.00 onto Gemini.
+    s.activeModel = { provider: 'antigravity', model: 'gemini-3-pro' };
+    store.touchSession(s);
+
+    const beforeWork = store.summary(0, t0);
+    expect(beforeWork.byHarness.map((b) => [b.key, b.usage.costUsd, b.toolCalls])).toEqual([['claude', 2, 2]]);
+    expect(beforeWork.byModel.map((b) => [b.key, b.usage.costUsd, b.toolCalls])).toEqual([['anthropic/claude-sonnet-4-5', 2, 2]]);
+    expect(beforeWork.byHarnessModel.map((b) => [b.key, b.usage.costUsd, b.toolCalls])).toEqual([['claude|anthropic/claude-sonnet-4-5', 2, 2]]);
+
+    // Now Antigravity / Gemini runs 1 turn ($0.50) and 1 tool call on top of the session's cumulative totals.
+    s.usage = usage({ inputTokens: 1_500, outputTokens: 300, costUsd: 2.5, turns: 3 });
+    store.recordUsage(s, s.usage, t0 + 1_000);
+    store.recordTurn(s, turn({ id: 'turn_a1', durationMs: 1_000, usage: { outputTokens: 100 } }), t0 + 1_000);
+    store.recordToolCall(s.id, { id: 'tool_a1', kind: 'tool', ts: t0 + 1_000, name: 'Read', status: 'done', durationMs: 15 }, t0 + 1_000);
+
+    // Switch back to Claude and spend another $0.75: Claude's slice should accumulate to $2.75 without disturbing Gemini.
+    s.config = { ...s.config, harness: 'claude' };
+    s.activeModel = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+    store.touchSession(s);
+    s.usage = usage({ inputTokens: 2_000, outputTokens: 400, costUsd: 3.25, turns: 4 });
+    store.recordUsage(s, s.usage, t0 + 2_000);
+    store.recordTurn(s, turn({ id: 'turn_c2', durationMs: 500, usage: { outputTokens: 100 } }), t0 + 2_000);
+
+    await store.flush();
+
+    const check = (summary: ReturnType<AnalyticsStore['summary']>) => {
+      expect(summary.totals.costUsd).toBeCloseTo(3.25);
+      expect(summary.totals.turns).toBe(4);
+      const claude = summary.byHarness.find((b) => b.key === 'claude')!;
+      const ag = summary.byHarness.find((b) => b.key === 'antigravity')!;
+      expect(claude.usage.costUsd).toBeCloseTo(2.75);
+      expect(claude.usage.turns).toBe(3);
+      expect(claude.toolCalls).toBe(2);
+      expect(claude.durationMs).toBe(2_500);
+      expect(ag.usage.costUsd).toBeCloseTo(0.5);
+      expect(ag.usage.turns).toBe(1);
+      expect(ag.toolCalls).toBe(1);
+      expect(ag.durationMs).toBe(1_000);
+
+      const sonnet = summary.byModel.find((b) => b.key === 'anthropic/claude-sonnet-4-5')!;
+      const gemini = summary.byModel.find((b) => b.key === 'antigravity/gemini-3-pro')!;
+      expect(sonnet.usage.costUsd).toBeCloseTo(2.75);
+      expect(sonnet.usage.turns).toBe(3);
+      expect(sonnet.toolCalls).toBe(2);
+      expect(sonnet.durationMs).toBe(2_500);
+      expect(gemini.usage.costUsd).toBeCloseTo(0.5);
+      expect(gemini.usage.turns).toBe(1);
+      expect(gemini.toolCalls).toBe(1);
+      expect(gemini.durationMs).toBe(1_000);
+
+      const claudeSonnet = summary.byHarnessModel.find((b) => b.key === 'claude|anthropic/claude-sonnet-4-5')!;
+      const agGemini = summary.byHarnessModel.find((b) => b.key === 'antigravity|antigravity/gemini-3-pro')!;
+      expect(claudeSonnet.usage.costUsd).toBeCloseTo(2.75);
+      expect(claudeSonnet.usage.turns).toBe(3);
+      expect(claudeSonnet.toolCalls).toBe(2);
+      expect(agGemini.usage.costUsd).toBeCloseTo(0.5);
+      expect(agGemini.usage.turns).toBe(1);
+      expect(agGemini.toolCalls).toBe(1);
+
+      // Context tokens/window must not leak into frozen slices.
+      const rec = summary.sessions.find((r) => r.id === 's_multi')!;
+      expect(rec.byHarness?.claude?.usage.contextTokens).toBeUndefined();
+      expect(rec.byHarness?.claude?.usage.contextWindow).toBeUndefined();
+    };
+
+    check(store.summary(0, t0 + 3_000));
+
+    // Reload from disk and verify the multi-harness and multi-model splits survive restart.
+    const reloaded = new AnalyticsStore(dir, { log });
+    await reloaded.load([s]);
+    check(reloaded.summary(0, t0 + 3_000));
+  });
+
+  it('keeps initial same-harness model discovery attributed, isolates unknown-model spend across harness switches, and closes stale open execution turns', async () => {
+    const dir = tmpDir();
+    const store = new AnalyticsStore(dir, { log });
+    await store.load([]);
+    const t0 = Date.UTC(2026, 4, 10, 12, 0, 0);
+
+    // 1. Same harness discovers its initial model after initial usage: spend stays attributed to that model.
+    const s1 = meta('s_discover', 'claude', usage({}));
+    store.touchSession(s1);
+    s1.usage = usage({ inputTokens: 500, outputTokens: 100, costUsd: 0.75, turns: 1 });
+    store.recordUsage(s1, s1.usage, t0);
+    s1.activeModel = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+    store.touchSession(s1);
+    expect(store.summary(0, t0).byModel.find((b) => b.key === 'anthropic/claude-sonnet-4-5')?.usage.costUsd).toBeCloseTo(0.75);
+
+    // 2. Switching harnesses after unknown-model spend must NOT leak that spend onto the new harness's model.
+    const s2 = meta('s_unknown', 'claude', usage({}));
+    store.touchSession(s2);
+    store.recordUserMessage(s2, { id: 'u_open', kind: 'user', ts: t0, text: 'open turn that errored' }, t0);
+    s2.usage = usage({ inputTokens: 800, outputTokens: 100, costUsd: 1.5, turns: 1 });
+    store.recordUsage(s2, s2.usage, t0);
+    s2.config = { ...s2.config, harness: 'native' };
+    s2.activeModel = { provider: 'openai', model: 'gpt-5' };
+    store.touchSession(s2);
+    // An unclosed turn from Claude must not absorb Native's next completed turn in the execution log.
+    store.recordTurn(s2, turn({ id: 'turn_native_1', durationMs: 400, usage: { outputTokens: 80 } }), t0 + 1_000);
+    s2.usage = usage({ inputTokens: 1_000, outputTokens: 180, costUsd: 1.75, turns: 2 });
+    store.recordUsage(s2, s2.usage, t0 + 1_000);
+
+    const summary = store.summary(0, t0 + 2_000);
+    expect(summary.byModel.find((b) => b.key === 'openai/gpt-5')?.usage.costUsd).toBeCloseTo(0.25);
+    expect(summary.byHarnessModel.find((b) => b.key === 'native|openai/gpt-5')?.usage.costUsd).toBeCloseTo(0.25);
+    const turns = [...store.executions.allTurns()].filter((tr) => tr.sessionId === 's_unknown');
+    expect(turns.map((tr) => [tr.harness, tr.status])).toEqual([
+      ['claude', 'open'],
+      ['native', 'completed']
+    ]);
+
+    // 3. Switching an empty session creates no spurious slice maps.
+    const s3 = meta('s_empty', 'claude', usage({}));
+    store.touchSession(s3);
+    s3.config = { ...s3.config, harness: 'native' };
+    store.touchSession(s3);
+    const rec3 = store.summary(0, t0 + 2_000).sessions.find((r) => r.id === 's_empty')!;
+    expect(rec3.byHarness).toBeUndefined();
+    expect(rec3.byModel).toBeUndefined();
+    expect(rec3.byHarnessModel).toBeUndefined();
+  });
+});

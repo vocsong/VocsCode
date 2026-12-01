@@ -789,4 +789,36 @@ describe('analytics dashboard', () => {
     ]);
     expect(container.textContent).toContain('their 1.00M tokens are left out of every rate');
   });
+
+  it('filters and searches switched sessions by both their earlier and current harnesses and models', async () => {
+    reset();
+    const switched = {
+      ...summary.sessions[0],
+      id: 's_switched',
+      title: 'Switched session',
+      harness: 'antigravity' as const,
+      provider: 'antigravity',
+      model: 'gemini-3-pro',
+      byHarness: {
+        claude: { usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 2, turns: 1 }, toolCalls: 1, durationMs: 1_000, speed: { tokens: 200, ms: 1_000 } },
+        antigravity: { usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.5, turns: 1 }, toolCalls: 1, durationMs: 1_000, speed: { tokens: 100, ms: 1_000 } }
+      },
+      byModel: {
+        'anthropic/claude-sonnet-4-5': { usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 2, turns: 1 }, toolCalls: 1, durationMs: 1_000, speed: { tokens: 200, ms: 1_000 } },
+        'antigravity/gemini-3-pro': { usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.5, turns: 1 }, toolCalls: 1, durationMs: 1_000, speed: { tokens: 100, ms: 1_000 } }
+      }
+    };
+    summary.sessions = [switched];
+    const { container } = render(<AnalyticsDashboard />);
+    const ui = within(container);
+    expect(await ui.findByText('$6.50')).toBeTruthy();
+    fireEvent.click(ui.getByRole('radio', { name: 'All time' }));
+    fireEvent.click(ui.getByRole('tab', { name: 'Sessions' }));
+    const group = ui.getByRole('group', { name: 'Filter by harness' });
+    fireEvent.click(within(group).getByRole('button', { name: 'Claude' }));
+    expect(container.textContent).toContain('Switched session');
+    fireEvent.click(within(group).getByRole('button', { name: 'All harnesses' }));
+    fireEvent.change(ui.getByRole('searchbox', { name: 'Search sessions' }), { target: { value: 'claude-sonnet-4-5' } });
+    expect(container.textContent).toContain('Switched session');
+  });
 });

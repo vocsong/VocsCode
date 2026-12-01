@@ -48,8 +48,10 @@ import { SessionGoalController, type GoalAction, type GoalActionOpts } from './s
 import { seedSessionPreamble, SessionPreamble } from './session-preamble';
 import { SessionStreamController } from './session-stream';
 import {
+  ALTERNATE_FORK_CONTEXT_FILE,
   describeModel,
   describeResume,
+  FORK_CONTEXT_FILE,
   isPlaceholderTitle,
   measureUserInput,
   type ActiveSession,
@@ -99,8 +101,12 @@ export class SessionManager {
   private fastModeUpdates = new Set<string>();
   /** Hold turn admission while Antigravity acknowledges and persists a permission change. */
   private antigravityModeUpdates = new Set<string>();
-  /** Reserve send-first dispatches before startup/preamble awaits expose an idle gap. */
+  /** Count ordinary operations across awaits; callers do not exclude one another. */
   private configDispatches = new Map<string, number>();
+  /** Exclusive admission across in-place harness switch and handoff discard persistence. */
+  private harnessSwitches = new Map<string, symbol>();
+  /** Sessions whose previous runtime disposal failed or left writers unproven; cleared on explicit Stop or deletion. */
+  private unprovenDisposals = new Set<string>();
   /** Occupies ordinary admission even before an idle runtime has been started. */
   private sharedSkillAdmissions = new Map<string, { canceled: boolean }>();
   /** Blocks turn admission and ordinary edits during the checked housekeeping commit. */
@@ -587,6 +593,7 @@ export class SessionManager {
     this.gitState.cancel(id);
     this.titleAttempts.delete(id);
     this.titleInFlight.delete(id);
+    this.unprovenDisposals.delete(id);
     const tStop = Date.now();
     if (meta.worktreeBranch && removeWt) {
       try {
@@ -690,7 +697,7 @@ export class SessionManager {
   private housekeepIdle(id: string): boolean {
     const meta = this.get(id);
     if (!meta || meta.archived || meta.pinned || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
-        this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id)) return false;
+        this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) || this.harnessSwitches.has(id)) return false;
     const activity = this.activity(id);
     return !activity.active && activity.quiescent;
   }
@@ -1150,8 +1157,13 @@ export class SessionManager {
     }
   }
 
+  private assertNotSwitchingHarness(id: string): void {
+    if (this.harnessSwitches.has(id)) throw new Error('Wait for the harness switch to finish.');
+  }
+
   private assertNotControlled(id: string): void {
     this.assertNotHousekeeping(id);
+    this.assertNotSwitchingHarness(id);
     if (this.controlled.has(id)) throw new Error('Session is busy with a controlled turn');
     if (this.sharedSkillAdmissions.has(id)) throw new Error('A Shared skill is being sent in this session.');
   }
@@ -1160,6 +1172,10 @@ export class SessionManager {
   private async withoutControlled<T>(id: string, operation: () => Promise<T>): Promise<T> {
     this.assertNotControlled(id);
     if (this.antigravityModeUpdates.has(id)) throw new Error('Wait for the Antigravity permission update to finish.');
+    return this.withConfigDispatch(id, operation);
+  }
+
+  private async withConfigDispatch<T>(id: string, operation: () => Promise<T>): Promise<T> {
     this.configDispatches.set(id, (this.configDispatches.get(id) ?? 0) + 1);
     try {
       return await operation();
@@ -1469,15 +1485,9 @@ export class SessionManager {
   }
 
   private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
+    this.assertNotSwitchingHarness(id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
-    this.configDispatches.set(id, (this.configDispatches.get(id) ?? 0) + 1);
-    try {
-      await this.dispatchReservedInput(id, input, shared);
-    } finally {
-      const count = (this.configDispatches.get(id) ?? 1) - 1;
-      if (count) this.configDispatches.set(id, count);
-      else this.configDispatches.delete(id);
-    }
+    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared));
   }
 
   private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
@@ -1613,7 +1623,18 @@ export class SessionManager {
       await this.stream.flushLive(id, active, true).catch((e) => this.deps.log('warn', `[${id}] live flush on stop failed: ${errorMessage(e)}`));
       const settled = Promise.resolve()
         .then(() => active.adapter.dispose())
-        .catch((e) => this.deps.log('warn', `[${id}] dispose failed: ${errorMessage(e)}`))
+        .then(() => {
+          const writers = active.adapter.workspaceWriterState?.();
+          const quiescent = writers === undefined || writers === 'quiescent';
+          if (!quiescent) {
+            active.disposalFailed = true;
+            this.unprovenDisposals.add(id);
+          }
+        }, (e) => {
+          active.disposalFailed = true;
+          this.unprovenDisposals.add(id);
+          this.deps.log('warn', `[${id}] dispose failed: ${errorMessage(e)}`);
+        })
         .finally(() => {
           retiring.delete(active);
           if (!retiring.size && this.retiring.get(id) === retiring) this.retiring.delete(id);
@@ -1644,6 +1665,7 @@ export class SessionManager {
   }
 
   async interrupt(id: string): Promise<void> {
+    this.assertNotSwitchingHarness(id);
     const skill = this.sharedSkillAdmissions.get(id);
     if (skill) skill.canceled = true;
     const controlled = this.controlled.get(id);
@@ -1653,16 +1675,23 @@ export class SessionManager {
     }
     const active = this.active.get(id);
     if (!active) return;
-    this.deps.log('info', `[${id}] interrupt requested`);
-    this.cancelApprovals(id, active, 'Interrupted');
-    await active.adapter.interrupt();
+    return this.withConfigDispatch(id, async () => {
+      this.deps.log('info', `[${id}] interrupt requested`);
+      this.cancelApprovals(id, active, 'Interrupted');
+      await active.adapter.interrupt();
+    });
   }
 
   /** User Stop (also Archive, Delete and Move): never fails or wedges an ordinary session. */
   async stop(id: string): Promise<void> {
-    const controlled = this.controlled.get(id);
-    if (controlled) controlled.canceled = true;
-    await this.stopOrdinary(id);
+    this.assertNotSwitchingHarness(id);
+    return this.withConfigDispatch(id, async () => {
+      // An explicit Stop acknowledges earlier failed disposals when nothing is still retiring.
+      if (!this.retiring.get(id)?.size) this.unprovenDisposals.delete(id);
+      const controlled = this.controlled.get(id);
+      if (controlled) controlled.canceled = true;
+      await this.stopOrdinary(id);
+    });
   }
 
   private async stopOrdinary(id: string): Promise<void> {
@@ -2210,6 +2239,210 @@ export class SessionManager {
     return this.withoutControlled(id, () => this.moveUncontrolled(id, cwd));
   }
 
+  /**
+   * Switches a session to another harness in place, keeping its workspace, worktree, and transcript.
+   * Any running harness is stopped first and prior conversation is handed over on the next message.
+   */
+  async switchHarness(id: string, harness: HarnessId, opts: { model?: ModelRef; acpAgent?: string } = {}): Promise<SessionMeta> {
+    this.assertNotControlled(id);
+    if (this.antigravityModeUpdates.has(id)) throw new Error('Wait for the Antigravity permission update to finish.');
+    const meta = this.get(id);
+    if (!meta) throw new Error('Session not found');
+    if (meta.archived) throw new Error('Restore this session before switching harnesses.');
+    if (!HARNESS_BY_ID[harness]) throw new Error('Unknown harness');
+    if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
+    const settings = this.settings();
+    let targetAcpAgent: string | undefined;
+    if (harness === 'acp') {
+      const requested = opts.acpAgent ?? settings.acpAgents[0]?.id;
+      const preset = requested ? settings.acpAgents.find((a) => a.id === requested) : undefined;
+      if (!preset) {
+        throw new Error(opts.acpAgent ? `Unknown ACP agent preset: ${opts.acpAgent}` : 'No ACP agent preset configured.');
+      }
+      targetAcpAgent = preset.id;
+    }
+    if (meta.config.harness === harness && (harness !== 'acp' || targetAcpAgent === meta.config.acpAgent)) {
+      if (opts.model && (!meta.activeModel || meta.activeModel.provider !== opts.model.provider || meta.activeModel.model !== opts.model.model)) {
+        return this.setModel(id, opts.model);
+      }
+      return meta;
+    }
+    if (this.unprovenDisposals.has(id)) {
+      throw new Error('Previous runtime disposal did not complete cleanly; stop the session or restart before switching harnesses.');
+    }
+    const active = this.active.get(id);
+    const activity = this.activity(id);
+    if (
+      this.configDispatches.has(id) ||
+      active?.starting ||
+      active?.sharedSkillTurn ||
+      active?.goalContinuationTimer ||
+      active?.pendingGoalKickoff ||
+      active?.deferredGoalContinuation ||
+      hasOngoingWork(meta) ||
+      activity.turn ||
+      activity.tools ||
+      activity.nativeChildren ||
+      activity.processes ||
+      activity.approvals ||
+      activity.compacting ||
+      activity.queued ||
+      activity.tearingDown ||
+      activity.uncertain ||
+      meta.status === 'running' ||
+      meta.status === 'starting' ||
+      meta.status === 'awaiting'
+    ) {
+      throw new Error('Wait for the current turn to finish before switching harnesses.');
+    }
+    const token = Symbol();
+    this.harnessSwitches.set(id, token);
+    try {
+      return await this.commitHarnessSwitch(meta, harness, targetAcpAgent, opts.model ?? settings.defaultModelByHarness[harness]);
+    } finally {
+      if (this.harnessSwitches.get(id) === token) this.harnessSwitches.delete(id);
+    }
+  }
+
+  private async commitHarnessSwitch(meta: SessionMeta, harness: HarnessId, targetAcpAgent: string | undefined, nextModel: ModelRef | undefined): Promise<SessionMeta> {
+    const { id } = meta;
+    // Fence even a previously stopped runtime: ordinary Stop alone permits late callbacks.
+    this.runtimeSeq.set(id, (this.runtimeSeq.get(id) ?? 0) + 1);
+    const priorActive = this.active.get(id);
+    await this.stopOrdinary(id);
+    const activity = this.activity(id);
+    if (activity.tearingDown || activity.uncertain || priorActive?.disposalFailed || this.unprovenDisposals.has(id)) {
+      throw new Error('Previous runtime disposal did not complete cleanly; wait for it to stop before switching harnesses.');
+    }
+
+    const fromHarness = meta.config.harness;
+    const fromAcpAgent = meta.config.acpAgent;
+    const items = await this.deps.store.readTranscript(id);
+    const hasConversation = items.some((item) => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'tool' || item.kind === 'plan');
+    // Don't overwrite the prior pending handoff: the persisted index selects the slot only on success.
+    const alternate = !!meta.pendingForkContext && !meta.pendingForkContextAlternate;
+    if (hasConversation) {
+      await this.deps.store.writeBlob(id, alternate ? ALTERNATE_FORK_CONTEXT_FILE : FORK_CONTEXT_FILE, renderForkContext(items, fromHarness, harness, 'switch'));
+    }
+    // Native reads its history even without a resume ref. Enter it only with a clean slate.
+    if (harness === 'native') await this.deps.store.clearNativeHistory(id);
+    const nativeGoal = (await this.goals.harnessGoal(harness)) ?? undefined;
+    const systemPrompt = HARNESS_BY_ID[harness].capabilities.systemPrompt;
+    const nextPermission = closestPermissionMode(harness, meta.config.permissionMode);
+    const permissionClamped = nextPermission !== meta.config.permissionMode;
+    const goalPaused = harness === 'antigravity' && meta.goal?.status === 'active';
+    const nextUsage = { ...meta.usage };
+    delete nextUsage.contextTokens;
+    delete nextUsage.contextWindow;
+    await this.deps.store.commitSessionPatch(meta, {
+      config: {
+        ...meta.config,
+        harness,
+        model: nextModel,
+        effort: undefined,
+        fastMode: false,
+        permissionMode: nextPermission,
+        acpAgent: targetAcpAgent,
+        codexModelProvider: undefined
+      },
+      activeModel: nextModel,
+      activeEffort: undefined,
+      fastModeStatus: { state: 'off' },
+      harnessRef: {},
+      harnessCommands: undefined,
+      harnessCommandList: undefined,
+      ongoing: undefined,
+      lastError: undefined,
+      usage: nextUsage,
+      ...(meta.status === 'error' || meta.status === 'stopped' ? { status: 'idle', statusDetail: undefined } : {}),
+      ...(goalPaused && meta.goal ? { goal: { ...meta.goal, status: 'paused', updatedAt: Date.now() } } : {}),
+      nativeGoal,
+      pendingAppInstructions: !systemPrompt ? true : undefined,
+      pendingKnowledgeDigest: meta.knowledgeDigest && !systemPrompt ? true : undefined,
+      pendingForkContext: hasConversation ? true : undefined,
+      pendingForkContextAlternate: hasConversation && alternate ? true : undefined,
+      updatedAt: Date.now()
+    });
+    // Don't delete the source's resume history until the new configuration is durable.
+    if (fromHarness === 'native') {
+      await this.deps.store.clearNativeHistory(id).catch((e) => this.deps.log('warn', `[${id}] clear native history after switch failed: ${errorMessage(e)}`));
+    }
+    this.deps.analytics.touchSession(meta);
+    this.pushSessions();
+    const acpPresets = this.settings().acpAgents;
+    const fromPreset = fromHarness === 'acp' && fromAcpAgent ? acpPresets.find((a) => a.id === fromAcpAgent) : undefined;
+    const toPreset = harness === 'acp' && targetAcpAgent ? acpPresets.find((a) => a.id === targetAcpAgent) : undefined;
+    const fromName = fromPreset ? `ACP (${fromPreset.name})` : HARNESS_BY_ID[fromHarness].name;
+    const toName = toPreset ? `ACP (${toPreset.name})` : HARNESS_BY_ID[harness].name;
+    const parts = [`Switched harness from ${fromName} to ${toName} in the same workspace.`];
+    if (hasConversation) parts.push('The conversation above will be handed over as context on your next message unless you choose to continue without prior chat.');
+    if (permissionClamped) parts.push(`Permission mode tightened to ${nextPermission}.`);
+    if (goalPaused) parts.push('Active goal paused (Antigravity requires direct user prompts).');
+    this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'info', text: parts.join(' ') } });
+    this.deps.log('info', `[${id}] harness switched ${fromHarness} → ${harness}${targetAcpAgent ? `:${targetAcpAgent}` : ''} (model=${describeModel(meta.activeModel)} permissions=${meta.config.permissionMode} cwd=${meta.cwd}${hasConversation ? '; handoff queued' : ''})`);
+    return meta;
+  }
+
+  /** Clears a pending cross-harness/fork conversation handoff while keeping the workspace and local transcript. */
+  async discardPendingHandoff(id: string): Promise<SessionMeta> {
+    this.assertNotControlled(id);
+    if (this.antigravityModeUpdates.has(id)) throw new Error('Wait for the Antigravity permission update to finish.');
+    if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
+    const meta = this.get(id);
+    if (!meta) throw new Error('Session not found');
+    if (meta.archived) throw new Error('Restore this session before changing its handoff.');
+    if (!meta.pendingForkContext) return meta;
+    const active = this.active.get(id);
+    const activity = this.activity(id);
+    if (
+      this.configDispatches.has(id) ||
+      active?.starting ||
+      active?.sharedSkillTurn ||
+      hasOngoingWork(meta) ||
+      activity.turn ||
+      activity.tools ||
+      activity.nativeChildren ||
+      activity.approvals ||
+      activity.compacting ||
+      activity.queued ||
+      activity.tearingDown ||
+      activity.uncertain ||
+      meta.status === 'running' ||
+      meta.status === 'starting' ||
+      meta.status === 'awaiting'
+    ) {
+      throw new Error('Wait for the current turn to finish before changing the pending handoff.');
+    }
+    const token = Symbol();
+    this.harnessSwitches.set(id, token);
+    try {
+      await this.deps.store.commitSessionPatch(meta, {
+        pendingForkContext: undefined,
+        pendingForkContextAlternate: undefined,
+        updatedAt: Date.now()
+      });
+      await Promise.all([
+        this.deps.store.deleteBlob(id, FORK_CONTEXT_FILE).catch((e) => this.deps.log('warn', `[${id}] delete handoff blob failed: ${errorMessage(e)}`)),
+        this.deps.store.deleteBlob(id, ALTERNATE_FORK_CONTEXT_FILE).catch((e) => this.deps.log('warn', `[${id}] delete alternate handoff blob failed: ${errorMessage(e)}`))
+      ]);
+      this.pushSessions();
+      this.emit(id, {
+        type: 'item.upsert',
+        item: {
+          id: shortId('i_'),
+          kind: 'info',
+          ts: Date.now(),
+          level: 'info',
+          text: 'Continuing without sending prior chat context. Your workspace and local transcript are unchanged.'
+        }
+      });
+      this.deps.log('info', `[${id}] pending conversation handoff discarded by user`);
+      return meta;
+    } finally {
+      if (this.harnessSwitches.get(id) === token) this.harnessSwitches.delete(id);
+    }
+  }
+
   private async moveUncontrolled(id: string, cwd: string): Promise<SessionMeta> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
@@ -2254,18 +2487,21 @@ export class SessionManager {
     return named ? { name: named, source: 'model' } : { name: branchNameFromText(text), source: 'prompt' };
   }
 
-  fork(id: string, harness?: HarnessId): Promise<SessionMeta | null> {
-    return forkSession(
-      {
-        store: this.deps.store,
-        getSession: (sessionId) => this.get(sessionId),
-        transcript: (sessionId) => this.transcript(sessionId),
-        settings: () => this.settings(),
-        pushSessions: () => this.pushSessions(),
-        log: (level, message) => this.deps.log(level, message)
-      },
-      id,
-      harness
+  async fork(id: string, harness?: HarnessId): Promise<SessionMeta | null> {
+    this.assertNotSwitchingHarness(id);
+    return this.withConfigDispatch(id, () =>
+      forkSession(
+        {
+          store: this.deps.store,
+          getSession: (sessionId) => this.get(sessionId),
+          transcript: (sessionId) => this.transcript(sessionId),
+          settings: () => this.settings(),
+          pushSessions: () => this.pushSessions(),
+          log: (level, message) => this.deps.log(level, message)
+        },
+        id,
+        harness
+      )
     );
   }
 

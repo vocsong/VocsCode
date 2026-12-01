@@ -228,9 +228,11 @@ export class CodexAppServerAdapter implements HarnessAdapter {
         } catch (e) {
           this.threadId = null;
           this.info(`Could not resume Codex thread (${errorMessage(e)}); starting a new one.`, 'warn');
+          this.usage.beginProcess();
           res = await withTimeout(this.rpc.request('thread/start', { ...common, sessionStartSource: null }), 30_000, 'thread/start');
         }
       } else {
+        this.usage.beginProcess();
         res = await withTimeout(this.rpc.request('thread/start', common), 30_000, 'thread/start');
       }
       this.threadId = res.thread.id;

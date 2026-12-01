@@ -314,4 +314,58 @@ describe('combining computers', () => {
     expect(empty.summary.sessionCount).toBe(0);
     expect(empty.computers).toEqual([]);
   });
+
+  it('preserves multi-harness and multi-model session slices across snapshot encoding, assembly, and combination with stable hashes', async () => {
+    const claudeSlice = {
+      usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 2, turns: 2, contextTokens: 99_000, contextWindow: 200_000 },
+      toolCalls: 2,
+      durationMs: 2_000,
+      speed: { tokens: 200, ms: 2_000 }
+    };
+    const agSlice = {
+      usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0.5, turns: 1 },
+      toolCalls: 1,
+      durationMs: 1_000,
+      speed: { tokens: 100, ms: 1_000 }
+    };
+    const switchedA = {
+      ...session('s_sw', 'Vocs-Code', 2.5),
+      harness: 'antigravity' as const,
+      provider: 'antigravity',
+      model: 'gemini-3-pro',
+      byHarness: { claude: claudeSlice, antigravity: agSlice },
+      byModel: { 'anthropic/claude-sonnet-4-5': claudeSlice, 'antigravity/gemini-3-pro': agSlice },
+      byHarnessModel: { 'claude|anthropic/claude-sonnet-4-5': claudeSlice, 'antigravity|antigravity/gemini-3-pro': agSlice }
+    };
+    // Reverse map key insertion order: projected JSON and part hashes must stay identical.
+    const switchedB = {
+      ...switchedA,
+      byHarness: { antigravity: agSlice, claude: claudeSlice },
+      byModel: { 'antigravity/gemini-3-pro': agSlice, 'anthropic/claude-sonnet-4-5': claudeSlice },
+      byHarnessModel: { 'antigravity|antigravity/gemini-3-pro': agSlice, 'claude|anthropic/claude-sonnet-4-5': claudeSlice }
+    };
+    const snapA = buildAnalyticsSnapshot({ days: {}, sessions: [switchedA], tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, reports: {} }, { generatedAt: T0, appVersion: '0.1.0', platform: 'win32' });
+    const snapB = buildAnalyticsSnapshot({ days: {}, sessions: [switchedB], tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, reports: {} }, { generatedAt: T0, appVersion: '0.1.0', platform: 'win32' });
+
+    const encA = await encodeSnapshot(snapA);
+    const encB = await encodeSnapshot(snapB, new Map(encA.manifest.parts.map((p) => [p.id, p])));
+    expect(encB.changed).toEqual([]);
+
+    const texts = new Map(await Promise.all(encA.changed.map(async (p) => [p.id, await gunzipText(p.body)] as const)));
+    const assembled = assembleSnapshot(encA.manifest, texts);
+    expect(assembled.sessions[0].byHarness?.claude?.usage.contextTokens).toBeUndefined();
+    const combinedSwitched = combineSnapshots([{ hostId: 'pc', name: 'PC', snapshot: assembled }], 0, T0);
+    expect(combinedSwitched.summary.byHarness.map((b) => [b.key, b.usage.costUsd])).toEqual([
+      ['claude', 2],
+      ['antigravity', 0.5]
+    ]);
+    expect(combinedSwitched.summary.byModel.map((b) => [b.key, b.usage.costUsd])).toEqual([
+      ['anthropic/claude-sonnet-4-5', 2],
+      ['antigravity/gemini-3-pro', 0.5]
+    ]);
+    expect(combinedSwitched.summary.byHarnessModel.map((b) => [b.key, b.usage.costUsd])).toEqual([
+      ['claude|anthropic/claude-sonnet-4-5', 2],
+      ['antigravity|antigravity/gemini-3-pro', 0.5]
+    ]);
+  });
 });
