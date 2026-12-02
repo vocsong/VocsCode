@@ -861,11 +861,16 @@ export class SessionManager {
     // must stay frozen at `seq`, while later deltas keep mutating the live map in place. Copying
     // it and reading the counter happen in one synchronous block, so everything at or before `seq`
     // is in `items` and nothing after it is.
-    const map = new Map(items.map((i) => [i.id, i]));
-    for (const [k, v] of live!) map.set(k, { ...v });
-    const persistedIds = new Set(items.map((i) => i.id));
-    const order = [...persistedIds, ...[...live!.keys()].filter((k) => !persistedIds.has(k))];
-    return { items: order.map((k) => map.get(k) as TranscriptItem), seq: this.seq };
+    const firstUpserts = active.firstUpsertSeq;
+    if (!firstUpserts?.size) return { items, seq: this.seq };
+    // Preserve the disk order of history from before this runtime. For its live items, use
+    // first-upsert order even after a checkpoint lands; disk order reflects first write instead.
+    const ordered = items.filter((item) => !firstUpserts.has(item.id));
+    for (const id of firstUpserts.keys()) {
+      const item = active.liveItems.get(id);
+      if (item) ordered.push({ ...item });
+    }
+    return { items: ordered, seq: this.seq };
   }
 
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
@@ -1471,6 +1476,7 @@ export class SessionManager {
     };
     // Context is now safely at the same boundary, so the persistence rewrite cannot diverge.
     active.liveItems.clear();
+    active.firstUpsertSeq?.clear();
     active.dirty.clear();
     this.stream.resetCheckpoints(active);
     active.lastAssistantText = '';
@@ -1898,6 +1904,7 @@ export class SessionManager {
     const active = this.active.get(id);
     if (active) {
       active.liveItems.clear();
+      active.firstUpsertSeq?.clear();
       this.stream.resetCheckpoints(active);
     }
     await this.deps.store.rewriteTranscript(id, []);
@@ -2167,6 +2174,13 @@ export class SessionManager {
     const lease = this.controlled.get(sessionId);
     const control = lease?.dispatched ? { operationId: lease.operationId, inputId: lease.inputId, runtimeId: lease.runtimeId, ...(lease.turnId ? { turnId: lease.turnId } : {}) } : undefined;
     const env: SessionEventEnvelope = { sessionId, event, ts: Date.now(), seq: ++this.seq, ...(control ? { control } : {}) };
+    if (event.type === 'item.upsert') {
+      const active = this.active.get(sessionId);
+      if (active?.liveItems.has(event.item.id)) {
+        const firstUpserts = (active.firstUpsertSeq ??= new Map());
+        if (!firstUpserts.has(event.item.id)) firstUpserts.set(event.item.id, env.seq);
+      }
+    }
     this.deps.pushEvent(env);
     for (const listener of [...this.listeners]) {
       try { listener(env); }

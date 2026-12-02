@@ -141,6 +141,8 @@ export interface ActiveSession {
   ongoingSettleTimer: NodeJS.Timeout | null;
   approvals: Map<string, Deferred<ApprovalDecision>>;
   liveItems: Map<string, TranscriptItem>;
+  /** First published upsert for each live item, in ascending sequence order. */
+  firstUpsertSeq?: Map<string, number>;
   /** Model active when each running tool call began, retained until its terminal upsert. */
   toolModels: Map<string, ModelRef>;
   dirty: Set<string>;
