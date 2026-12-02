@@ -89,6 +89,46 @@ it('keeps a streaming reply ahead of a later note in live snapshots', async () =
   }
 });
 
+it('keeps a non-fatal error card after the prompt and reply that preceded it', async () => {
+  const id = 's';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-snapshot-error-'));
+  const store = new SessionStore(root);
+  const harness = captureHarness();
+  const manager = new SessionManager({
+    store,
+    settings: { get: () => defaultSettings() } as SettingsStore,
+    runtime: undefined as unknown as RuntimeResolver,
+    analytics: { recordUserMessage: vi.fn(), touchSession: vi.fn() } as unknown as AnalyticsStore,
+    getSecret: async () => undefined,
+    pushEvent: vi.fn(), pushSessions: vi.fn(), notify: vi.fn(), log: vi.fn(),
+  });
+  try {
+    await store.load();
+    await store.upsert({
+      id, title: 'Error order', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
+      config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+    });
+    await manager.send(id, { text: 'go' });
+    harness().emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'reply', streaming: false } });
+    harness().emit({ type: 'error', message: 'boom', fatal: false });
+    const replay = await store.readTranscript(id);
+    expect(replay).toMatchObject([
+      { kind: 'user', text: 'go' },
+      { kind: 'assistant', id: 'A', text: 'reply' },
+      { kind: 'info', level: 'error', text: 'boom' },
+    ]);
+    expect((await manager.transcriptSnapshot(id)).items.map((item) => item.id), 'error card order').toEqual(replay.map((item) => item.id));
+  } finally {
+    try {
+      await manager.stopAll();
+      await manager.flushPendingPersists();
+      await store.readTranscript(id);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
 it('L3: a transcript snapshot plus its event suffix equals replay from the start', async () => {
   const id = 's';
   const frames: FrameRequestCallback[] = [];
