@@ -117,6 +117,13 @@
       ]
     },
     {
+      "id": "e2e-frame-replay",
+      "paths": ["relay/src/{hub,worker,web-client}.ts", "src/main/remote/host-session-bridge.ts", "src/shared/e2e-session.ts", "tests/formal-e2e-frame-replay.test.ts"],
+      "checks": [
+        { "id": "formal.e2e-frame-replay", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/e2e-frame-replay.md" }
+      ]
+    },
+    {
       "id": "compaction-window",
       "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
       "checks": [
