@@ -1,17 +1,17 @@
 # Remote host reconnect
 
-**Property:** At most one relay socket is open or opening at a time, disable or shutdown fences off earlier connection attempts, and a relay REST 401 is retried exactly once with a fresh access token.
+**Property:** Only the current user-authorized start may own a relay socket: at most one socket is open or opening at a time, and neither disable nor shutdown permits another socket until a new start.
 
-**Tool:** fast-check model-based property tests in `tests/formal-remote-host-reconnect.test.ts`, with a deterministic shutdown regression.
+**Tool:** fast-check model-based property test in `tests/formal-remote-host-reconnect.test.ts`, with deterministic cancellation regressions.
 
-**Covers:** Real `RemoteHost` enable, disable, close, and reconnect logic with deferred secret-store reads, fake timers, and socket lifecycle events; real `RelayClient` single-flight token refresh and REST retry with mocked fetch. The socket model uses user intent and socket construction counts, not the host's generation. This does not model pairing/sign-in timelines, simultaneous enable calls, enrolled socket authentication, or a deployed relay.
+**Covers:** Real `RemoteHost` and `HostPairingController` through enable, browser sign-in enrollment, approved `pair.result` enrollment, reconnect, disable and shutdown. The model uses user intent and observed socket lifetimes, not production generation counters. It defers secret-store reads and enrollment writes, uses fake timers and relay REST/WebSocket fixtures, and runs real credential sealing and token signing. It does not model simultaneous starts, socket failures during a blocked enrollment write, token-service faults, or a deployed relay.
 
-**Paths:** `src/main/remote/host.ts`, `src/main/remote/host-pairing.ts`, `src/main/remote/relay-client.ts`, `tests/formal-remote-host-reconnect.test.ts`.
+**Paths:** `src/main/remote/host.ts`, `src/main/remote/host-pairing.ts`, `tests/formal-remote-host-reconnect.test.ts`.
 
-**Bounds:** 64 cases per property, including a fixed example per property, up to 24 steps and 2–5 concurrent initial token callers. CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path, and counterexample. This is bounded generated testing, not exhaustive proof.
+**Bounds:** 64 cases including fixed shutdown, sign-in and pairing examples, up to 24 steps per case. CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path and counterexample. This is bounded generated testing, not exhaustive proof.
 
 **Recheck:** `CI=1 npx vitest run tests/formal-remote-host-reconnect.test.ts`.
 
-**Broken-variant proof (2026-12-01 finding, rechecked 2026-12-02):** The pre-fix production code at `c0f4fb682fd00fdce74950df7064415f8309ff2c` fails the lifecycle property (`seed: 20261201`, shrink path `0:1:0`): `start enable → close → finish enable` constructs one socket instead of zero. The deterministic replay also fails (`connecting` instead of `off`). Both properties and the regression pass with the production fix below.
+**Broken-variant proof (2026-12-01 finding, rechecked 2026-12-02):** The original pre-fix property failed on `start enable → close → finish enable` (one socket instead of zero; `remote-host-reconnect-finding.log`). The deterministic replay against rebased base `6dc746e3` also failed (`connecting` instead of `off`). Restoring the pre-fix `signIn` continuation in isolation failed on `start sign-in → disable → finish start` (status `connecting` instead of `off`, and the regression observed a browser launch; `remote-host-reconnect-mutant-2.log`). Bypassing the post-write cancellation guards separately for sign-in and `pair.result` constructed a socket after disable (`remote-host-reconnect-R1-sign-in-enroll-mutant.log`, `remote-host-reconnect-R1-pairing-mutant.log`). The unmutated check passes.
 
-**Synced at:** `c5bed25ad457b6f00b60bf73106636d9250d4dde` (production revision tested; the fix carries the initiating generation through preparation, pairing, and reconnect).
+**Synced at:** `228a7b0a73b82acff602612c09dd13653057ac17` (production revision tested; completed credential writes still get audited when the connection continuation is canceled).

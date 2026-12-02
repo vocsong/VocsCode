@@ -333,9 +333,11 @@ it('L3: owns at most one relay socket and stays stopped until a new start', asyn
     } finally {
       host.close();
       f.releaseRead();
-      f.cancelWriteHold();
+      if (enrolling) await f.finishEnrollment();
+      else f.cancelWriteHold();
       await pending?.done;
       await setImmediate();
+      host.close();
       vi.clearAllTimers();
     }
   }), {
