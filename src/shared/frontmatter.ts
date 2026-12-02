@@ -3,10 +3,9 @@
  * the block into keys and values stays with each reader, because their YAML subsets differ.
  *
  * The readers disagree on the fences (a BOM, spaces after `---`, a closing fence at end of file, an
- * empty block, `----` or `--- text` as a close). Each keeps its own rules as a named dialect below,
- * so the differences sit in one table instead of in separate regexes. `tests/frontmatter.test.ts`
- * pins every reader on one table of edge cases, and checks the copies that run outside the app
- * bundle (`resources/mcp/vocs-memory.mjs`, `resources/pi/subagent-agents.ts`) against it.
+ * empty block, `----` or `--- text` as a close). Readers that can find fences before reading
+ * values keep their own rules as named dialects here. The Pi agent readers find the fence while
+ * parsing scalar values and are tested directly against each other in `tests/frontmatter.test.ts`.
  */
 
 /**
@@ -44,13 +43,7 @@ export const FRONTMATTER_DIALECTS = {
   /** Claude Code subagent definitions (`src/shared/claude-agent-files.ts`). */
   claudeAgent: { bom: true, crlf: true, open: 'exact', close: 'prefix', closeAtEnd: 'prefix', allowEmpty: false, unclosed: false },
   /** The shared-skill catalog's strict reader (`src/main/shared-skills.ts`). */
-  sharedSkill: { bom: true, crlf: true, open: 'spaced', close: 'spaced', closeAtEnd: null, allowEmpty: true, unclosed: false },
-  /**
-   * Pi subagent definitions, after `\r\n` is normalised (`src/shared/agent-files.ts`,
-   * `resources/pi/subagent-agents.ts`). Both find the fence while parsing values, so a block scalar
-   * can swallow an indented `---`; they keep their own walk and are checked against this dialect.
-   */
-  piAgent: { bom: true, crlf: false, open: 'trimmed', close: 'trimmed', closeAtEnd: 'trimmed', allowEmpty: true, unclosed: true }
+  sharedSkill: { bom: true, crlf: true, open: 'spaced', close: 'spaced', closeAtEnd: null, allowEmpty: true, unclosed: false }
 } as const satisfies Record<string, FrontmatterRules>;
 
 export interface FrontmatterBlock {

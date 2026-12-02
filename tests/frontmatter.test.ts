@@ -3,14 +3,14 @@
  * can replace their copies without moving a byte. Two file snapshots carry the pins:
  * `consumers.json` (a shared table of edge cases, run through every consumer) and `real-inputs.json`
  * (the bundled skills, the built-in skill, the Pi agent templates and a sample of real wiki pages).
- * A diff in either is a behaviour change, not a refactor. The last block holds the copies that run
- * outside the app bundle (and so cannot import `src/shared/frontmatter.ts`) to the same table.
+ * A diff in either is a behaviour change, not a refactor. The last block checks the standalone
+ * scripts against the corresponding app readers on the same inputs.
  */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { loadPages, parseFrontmatter as parseMcpFrontmatter } from '../resources/mcp/vocs-memory.mjs';
 import { SharedSkillsStore } from '../src/main/shared-skills';
 import { parseFrontmatter as parseSkillFrontmatter } from '../src/main/skills';
 import { parseAgentFile as parseAppAgentFile } from '../src/shared/agent-files';
@@ -18,8 +18,6 @@ import { parseClaudeAgentFile, withClaudeAgentModel } from '../src/shared/claude
 import { FRONTMATTER_DIALECTS, splitFrontmatter } from '../src/shared/frontmatter';
 import { parseFrontmatter as parseKnowledgeFrontmatter, parseKnowledgeDocument } from '../src/shared/knowledge';
 import { parseAgentFile as parsePiAgentFile, parseFrontmatter as parsePiFrontmatter } from '../resources/pi/subagent-agents';
-
-type McpModule = { parseFrontmatter: (text: string) => { raw: Record<string, unknown>; body: string } | null };
 
 const REPO = process.cwd();
 const FIXTURES = path.join(REPO, 'tests', 'fixtures', 'frontmatter');
@@ -51,6 +49,7 @@ const FRONTMATTER_CASES: Record<string, string> = {
   'closing-with-text': `---\n${FM}\n--- end\n${BODY}`,
   'body-glued-to-fence': `---\n${FM}\n---${BODY}`,
   'block-scalar-swallows-indented-fence': `---\nname: demo\ndescription: >\n  folded\n  ---\nmodel: a/b\n---\n${BODY}`,
+  'explicit-powershell': `---\n${FM}\ntools: read, powershell\n---\n${BODY}`,
   'no-frontmatter': BODY,
   'fence-only': '---',
   'fence-and-newline': '---\n',
@@ -75,11 +74,9 @@ async function housekeepFrom(document: string): Promise<string> {
 }
 
 let tmp: string;
-let mcp: McpModule;
 
 beforeAll(async () => {
   tmp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'vocs-frontmatter-'));
-  mcp = (await import(pathToFileURL(path.join(REPO, 'resources', 'mcp', 'vocs-memory.mjs')).href)) as McpModule;
 });
 
 afterAll(async () => {
@@ -102,10 +99,16 @@ async function sharedSkill(name: string, text: string): Promise<unknown> {
   }
 }
 
-/** The runtime's default tool set adds `powershell` only on Windows; that is not a frontmatter rule. */
+function piUsesDefaultTools(fields: Record<string, string>): boolean {
+  const declared = fields.tools?.trim();
+  return !declared || declared === '*';
+}
+
+/** Normalize the platform difference only for the default, never for explicit frontmatter tools. */
 function piRuntimeAgent(...args: Parameters<typeof parsePiAgentFile>): unknown {
   const agent = parsePiAgentFile(...args);
-  return agent && { ...agent, tools: agent.tools.filter((tool) => tool !== 'powershell') };
+  if (!agent || !piUsesDefaultTools(parsePiFrontmatter(args[0]).fields)) return agent;
+  return { ...agent, tools: agent.tools.filter((tool) => tool !== 'powershell') };
 }
 
 async function everyConsumer(text: string, skillName = 'demo'): Promise<Record<string, unknown>> {
@@ -113,7 +116,7 @@ async function everyConsumer(text: string, skillName = 'demo'): Promise<Record<s
     skills: parseSkillFrontmatter(text),
     builtInSkill: await housekeepFrom(text),
     knowledge: parseKnowledgeFrontmatter(text),
-    memoryMcp: mcp.parseFrontmatter(text),
+    memoryMcp: parseMcpFrontmatter(text),
     piRuntime: parsePiFrontmatter(text),
     piRuntimeAgent: piRuntimeAgent(text, 'agent.md'),
     appAgentFile: parseAppAgentFile(text),
@@ -154,48 +157,68 @@ describe('frontmatter consumers today', () => {
     for (const file of await files(path.join(FIXTURES, 'wiki'), (name) => name.endsWith('.md'))) {
       const text = await fs.readFile(file, 'utf8');
       const page = path.relative(path.join(FIXTURES, 'wiki'), file).replace(/\\/g, '/');
-      out[rel(file)] = { knowledge: parseKnowledgeDocument(text, page), memoryMcp: mcp.parseFrontmatter(text) };
+      out[rel(file)] = { knowledge: parseKnowledgeDocument(text, page), memoryMcp: parseMcpFrontmatter(text) };
     }
     expect(Object.keys(out).filter((key) => key.includes('/wiki/')).length).toBeGreaterThanOrEqual(5);
     await expect(stable(out)).toMatchFileSnapshot('./fixtures/frontmatter/real-inputs.json');
   });
 });
 
-/** The one case where the Pi readers' fence walk and the shared splitter part ways (see `piAgent`). */
-const SWALLOWED_FENCE = 'block-scalar-swallows-indented-fence';
-
 async function inputs(dir: string): Promise<[string, string][]> {
   const found = await files(dir, (name) => name.endsWith('.md'));
   return Promise.all(found.map(async (file): Promise<[string, string]> => [rel(file), await fs.readFile(file, 'utf8')]));
 }
 
-describe('copies outside the app bundle match the shared splitter', () => {
+describe('standalone scripts match the corresponding app readers', () => {
   it('resources/mcp/vocs-memory.mjs reads every case and wiki page like src/shared/knowledge.ts', async () => {
     const all = [...Object.entries(FRONTMATTER_CASES), ...await inputs(path.join(FIXTURES, 'wiki'))];
     for (const [name, text] of all) {
       const block = splitFrontmatter(text.replace(/\r\n/g, '\n'), FRONTMATTER_DIALECTS.knowledge);
-      const copy = mcp.parseFrontmatter(text);
+      const copy = parseMcpFrontmatter(text);
       expect(copy, name).toEqual(parseKnowledgeFrontmatter(text));
       expect(copy === null, name).toBe(block === null);
     }
   });
 
-  it('the Pi runtime and the app agent-file reader find the block the piAgent dialect finds', async () => {
+  it('the standalone wiki loader preserves the identity, scope, evidence count and body of the fixture pages', async () => {
+    const root = path.join(FIXTURES, 'wiki');
+    const fixtures = await inputs(root);
+    const loaded = new Map((await loadPages({ root })).map((page) => [page.abs, page]));
+    expect(loaded.size).toBe(fixtures.length);
+    for (const [name, text] of fixtures) {
+      const file = path.join(REPO, name);
+      const knowledge = parseKnowledgeDocument(text, path.relative(root, file));
+      if (!knowledge) throw new Error(`Invalid wiki fixture: ${name}`);
+      const { id, title, kind, status, scope, branch, evidenceCount } = knowledge.meta;
+      expect(loaded.get(file), name).toMatchObject({
+        id, title, kind, status, scope, branch, evidenceCount, body: knowledge.body
+      });
+    }
+  });
+
+  it('the Pi runtime and the app agent-file reader agree on every case and template', async () => {
     const all = [...Object.entries(FRONTMATTER_CASES), ...await inputs(path.join(REPO, 'resources', 'pi', 'agents'))];
     for (const [name, text] of all) {
-      const normalized = text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
-      const block = splitFrontmatter(normalized, FRONTMATTER_DIALECTS.piAgent);
-      const runtime = parsePiFrontmatter(text);
+      const raw = parsePiFrontmatter(text);
+      const runtime = parsePiAgentFile(text);
       const app = parseAppAgentFile(text);
-      if (name === SWALLOWED_FENCE) {
-        // The walkers fold `  ---` into the block scalar and close on the later fence.
-        expect(block?.body).toBe(`model: a/b\n---\n${BODY}`);
-        expect(runtime.body).toBe(BODY.trim());
-        continue;
+      expect(app?.fields.name ?? null, name).toBe(runtime?.name ?? null);
+      if (app && runtime) {
+        // The editor preserves an empty prompt/description and a raw model reference rather than applying runtime defaults.
+        const { tools, ...fields } = app.fields;
+        expect(app.prompt, name).toBe(raw.body);
+        expect(fields, name).toEqual({
+          name: runtime.name,
+          description: raw.fields.description?.trim() ?? '',
+          model: raw.fields.model?.trim() || undefined,
+          promptMode: runtime.promptMode,
+          mcp: runtime.mcp
+        });
+        const runtimeTools = piUsesDefaultTools(raw.fields) && process.platform !== 'win32'
+          ? tools.filter((tool) => tool !== 'powershell')
+          : tools;
+        expect(runtime.tools, name).toEqual(runtimeTools);
       }
-      expect(runtime.body, name).toBe(block ? block.body.trim() : normalized.trim());
-      expect(app !== null, name).toBe(block !== null && /^\s*name\s*:\s*\S/m.test(block.frontmatter));
-      if (app) expect(app.prompt, name).toBe(runtime.body);
     }
   });
 
@@ -203,9 +226,6 @@ describe('copies outside the app bundle match the shared splitter', () => {
     const text = '﻿---\r\nname: a\r\n--- note\r\nbody\r\n';
     expect(splitFrontmatter(text, FRONTMATTER_DIALECTS.claudeAgent)).toEqual({
       bom: '﻿', newline: '\r\n', frontmatter: 'name: a', fenceEnd: text.indexOf('--- note') + 3, bodyStart: text.indexOf('body'), body: 'body\r\n'
-    });
-    expect(splitFrontmatter('---\nname: a\n', FRONTMATTER_DIALECTS.piAgent)).toEqual({
-      bom: '', newline: '\n', frontmatter: 'name: a\n', fenceEnd: 12, bodyStart: 12, body: ''
     });
   });
 });

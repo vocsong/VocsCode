@@ -4,8 +4,8 @@
  * The runtime reads the same format in `resources/pi/subagent-agents.ts` (it cannot import from here:
  * it is copied into the packaged app and loaded by pi). `tests/agent-files.test.ts` round-trips a
  * file through both so the two parsers cannot drift apart silently. Both find the closing fence
- * while parsing values, so they keep that walk rather than `src/shared/frontmatter.ts`; its `piAgent`
- * dialect describes the same fences and `tests/frontmatter.test.ts` checks all three agree.
+ * while parsing values: a block scalar can consume an indented `---`. `tests/frontmatter.test.ts`
+ * compares the real readers directly rather than duplicating that parsing rule in a splitter.
  */
 
 /** Built-in tool names a definition may allow. `bash` stays permission-gated at run time. */
