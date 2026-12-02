@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01–2026-12-02):** Pre-fix production failed the clear-ordering property with `relay refuses clear → disable sharing → enable sharing` (seed `20261201`, path `7:6:8:9`): it sent `PUT /v1/analytics/part?id=tools` without a confirmed DELETE. The unchanged properties and the deterministic regression passed on the production fix on 2026-12-02. The deterministic assertion also replayed red on base `b93071b87e4bc1a3322c9471fb9620bc73a5265e` and green on the fix.
 
-**Synced at:** `601985aac60df4926f916d45b28f7c0dfce26b8d` (production revision tested; uploads wait for confirmation of any owed clear).
+**Synced at:** `68244c69ee0f239fc962078a528e8a16f786b3c0` (production revision tested; uploads wait for confirmation of any owed clear).
