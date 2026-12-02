@@ -30,6 +30,7 @@ that alter the flow should also refresh the page; the test does not enforce over
 
 | Version | Updated | Flow changes |
 | --- | --- | --- |
+| 14 | 2026-12-03 | Only the lead writes `runs.jsonl`. Pi builders stream with `--mode json`; new descendant processes count as builder activity; stop kills the whole live tree; held runs keep worktrees through sweep. Review rounds 2+ are scoped to prior findings and the changed hunks. |
 | 13 | 2026-12-03 | No flow change. Builder status records include the supervisor creation timestamp on Windows and Linux. |
 | 12 | 2026-12-02 | No flow change. Builder status records now include Lead attribution. |
 | 11 | 2026-12-01 | Pi builder watches appear above the composer while they are active. |
