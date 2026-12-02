@@ -62,6 +62,7 @@ function fixture(observe: { queued(count: number): void; prompt(text: string): v
   };
   return {
     adapter, meta, errors, settleTurn, reply,
+    clearExtensionCapabilities: () => rpc.extensionCapabilities.clear(),
     // An abort can be acknowledged after the settled signal, before or after its stats reply.
     ackAbort: () => { if (!active) reply('abort'); },
     async close() {
@@ -106,6 +107,29 @@ describe('Pi input ordering', () => {
       await tick();
       expect(f.meta.queued).toBe(0);
       expect(f.errors).toEqual([]);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('clears the queued count when a draining follow-up is rejected before dispatch', async () => {
+    const f = fixture({ queued: () => {}, prompt: () => {}, acknowledge: () => {} });
+    try {
+      const first = f.adapter.send({ text: 'first', mode: 'queue' });
+      await tick();
+      await f.adapter.send({ text: 'follow-up', mode: 'queue' });
+      expect(f.meta.queued).toBe(2);
+      f.reply('prompt');
+      await first;
+      expect(f.meta.queued).toBe(1);
+
+      f.clearExtensionCapabilities();
+      f.settleTurn();
+      f.reply('get_session_stats');
+      await tick();
+
+      expect(f.errors).toEqual([expect.stringContaining('Pi queued input failed')]);
+      expect(f.meta.queued).toBe(0);
     } finally {
       await f.close();
     }
