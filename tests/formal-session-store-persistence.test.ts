@@ -15,6 +15,7 @@ const actions = [
   'import', 'remove', 'append then rewrite', 'import then remove', 'append then replace session',
   'index update then remove', 'reject rewrite then retry', 'reject index update then persist',
   'reject removal then persist', 'reject removal with queued replacement',
+  'reject first of duplicate removes', 'reject both duplicate removes',
 ] as const;
 const step = fc.tuple(fc.constantFrom(...actions), fc.constantFrom(...ids));
 
@@ -88,6 +89,20 @@ async function rejectWrite(write: () => Promise<void>): Promise<void> {
   }
 }
 
+async function duplicateRemoves(store: SessionStore, id: Id, failures: 1 | 2): Promise<void> {
+  const restore = await injectDiskFull(failures);
+  try {
+    const r1 = store.remove(id);
+    const r2 = store.remove(id);
+    const rejected = { status: 'rejected', reason: expect.objectContaining({ code: 'ENOSPC' }) };
+    expect(await Promise.allSettled([r1, r2])).toEqual([
+      rejected, failures === 2 ? rejected : { status: 'fulfilled', value: undefined },
+    ]);
+  } finally {
+    restore();
+  }
+}
+
 function meta(id: Id, root: string, version: number): SessionMeta {
   return {
     id, title: `${id}-${version}`, createdAt: 1, updatedAt: version,
@@ -118,6 +133,26 @@ it('keeps a failed deletion visible, loadable and retryable after persisting', a
     await store.remove(original.id);
     expect((await restarted.load()).map(({ id }) => id)).toEqual(['b']);
     await expect(fs.access(store.sessionDir(original.id))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps the session visible when two queued removes both fail', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-regression-store-'));
+  try {
+    const store = new SessionStore(root);
+    await store.load();
+    const original = meta('a', root, 1);
+    const item: TranscriptItem = { id: 'original', kind: 'user', text: 'Keep this history', ts: 1 };
+    await store.importSession(original, [item], 'context');
+
+    await duplicateRemoves(store, 'a', 2);
+    expect(store.list(), 'two failed deletes must leave the session visible').toEqual([original]);
+    await store.persist();
+    const restarted = new SessionStore(root);
+    expect(await restarted.load()).toEqual([original]);
+    expect(await restarted.readTranscript('a')).toEqual([item]);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -193,6 +228,14 @@ it('L3: settled session and transcript writes converge, including after a write 
           expect(await fs.readFile(file, 'utf8')).toBe(previousTranscript);
           await store.persist();
           expect(await store.readTranscript(id)).toEqual(transcripts.get(id));
+        } else if (action === 'reject first of duplicate removes' && exists) {
+          await duplicateRemoves(store, id, 1);
+          drop(id);
+        } else if (action === 'reject both duplicate removes' && exists) {
+          const before = await fs.readFile(indexFile, 'utf8');
+          await duplicateRemoves(store, id, 2);
+          expect(await fs.readFile(indexFile, 'utf8')).toBe(before);
+          await store.persist();
         } else if (action === 'reject removal with queued replacement' && exists) {
           const restore = await injectDiskFull();
           try {
@@ -227,8 +270,9 @@ it('L3: settled session and transcript writes converge, including after a write 
     examples: [[[
       ['import', 'a'], ['append then rewrite', 'a'], ['append then replace session', 'a'],
       ['reject rewrite then retry', 'a'], ['reject index update then persist', 'a'],
-      ['import', 'b'], ['reject removal then persist', 'a'], ['reject removal with queued replacement', 'a'],
-      ['index update then remove', 'a'], ['remove', 'b'], ['import then remove', 'b'],
+      ['import', 'b'], ['reject removal then persist', 'a'], ['reject both duplicate removes', 'a'],
+      ['reject removal with queued replacement', 'a'], ['index update then remove', 'a'],
+      ['reject first of duplicate removes', 'b'], ['import', 'b'], ['remove', 'b'], ['import then remove', 'b'],
     ]]],
   });
 }, 20_000);
