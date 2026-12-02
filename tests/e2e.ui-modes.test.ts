@@ -429,19 +429,22 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
       expect(box.width, `roomy ${label} uses more than the old reading column`).toBeGreaterThan(1000);
       expect(box.width, `roomy ${label} still caps its width`).toBeLessThan(1180);
     }
-    const proseLines = () => prose.evaluate((el) => {
+    const proseMeasure = () => prose.evaluate((el) => {
       const range = document.createRange();
       range.selectNodeContents(el);
-      return Array.from(range.getClientRects(), (line) => line.width);
+      return { width: el.getBoundingClientRect().width, lines: Array.from(range.getClientRects(), (line) => line.width) };
     });
-    // Prose wraps at the composer's width in every transcript width, not at a narrower measure.
+    // Prose wraps at the composer's width in every transcript width, not at a narrower measure. Check
+    // the paragraph's own box: where its words break moves with glyph metrics, by up to a long word.
     for (const width of ['narrow', 'wide', 'normal']) {
       await win.evaluate((w) => document.documentElement.setAttribute('data-width', w), width);
       const box = await readLayout(1600);
       expect(Math.abs(box.row.width - box.composer.width), `${width}: the transcript row matches the composer`).toBeLessThanOrEqual(2);
-      const lines = await proseLines();
+      const { width: measure, lines } = await proseMeasure();
       expect(lines.length, `${width}: the long paragraph still wraps`).toBeGreaterThan(1);
-      expect(Math.max(...lines), `${width}: prose fills the composer's width`).toBeGreaterThan(box.composer.width - 120);
+      expect(Math.abs(measure - box.composer.width), `${width}: prose wraps at the composer's width`).toBeLessThanOrEqual(2);
+      expect(Math.max(...lines), `${width}: no prose line overflows its paragraph`).toBeLessThanOrEqual(measure + 1);
+      expect(Math.max(...lines), `${width}: prose lines run to the paragraph's edge`).toBeGreaterThan(measure * 0.75);
     }
 
     await wide.waitFor();
