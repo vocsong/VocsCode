@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: {}, BrowserWindow: {}, dialog: {}, shell: {}, ipcMain: { handle: vi.fn() } }));
@@ -16,14 +17,18 @@ const { desktopOwnerRefusal } = await import('../src/main/handlers');
 /** Every request channel in the typed IPC contract. */
 function contractChannels(): string[] {
   const source = fs.readFileSync(path.join(process.cwd(), 'src/shared/ipc.ts'), 'utf8');
-  const start = source.indexOf('export interface IpcContract {');
-  const end = source.indexOf('\n}\n', start);
-  expect(start).toBeGreaterThan(-1);
-  return [...source.slice(start, end).matchAll(/^ {2}'([^']+)':/gm)].map((m) => m[1]!).sort();
+  const file = ts.createSourceFile('ipc.ts', source, ts.ScriptTarget.Latest);
+  const contracts = file.statements.filter(ts.isInterfaceDeclaration).filter((node) => node.name.text === 'IpcContract');
+  expect(contracts).toHaveLength(1);
+  return contracts.flatMap((contract) => contract.members.map((member) => {
+    if (!ts.isPropertySignature(member) || !ts.isStringLiteral(member.name)) {
+      throw new Error(`Unhandled IpcContract channel declaration: ${member.getText(file)}`);
+    }
+    return member.name.text;
+  })).sort();
 }
 
-// Shared Skills runs its own stricter main-frame and document check in ipc.ts, before the owner set.
-const frameOwnerOnly = (channel: string, req: unknown) => frameOwnerRefusal(channel, req) !== undefined || channel.startsWith('sharedSkills:');
+const frameOwnerOnly = (channel: string, req: unknown) => frameOwnerRefusal(channel, req) !== undefined;
 const actorOwnerOnly = (channel: string, req: unknown) => desktopOwnerRefusal(channel, req) !== undefined;
 
 describe('desktop owner classification', () => {
