@@ -1370,6 +1370,75 @@
       "refused": "Shared skill needs valid name and description frontmatter and a non-empty body."
     }
   },
+  "explicit-powershell": {
+    "skills": {
+      "name": "demo",
+      "description": "A demo skill",
+      "tools": "read, powershell"
+    },
+    "builtInSkill": "# Demo\n\nBody text.",
+    "knowledge": {
+      "raw": {
+        "name": "demo",
+        "description": "A demo skill",
+        "tools": "read, powershell"
+      },
+      "body": "# Demo\n\nBody text."
+    },
+    "memoryMcp": {
+      "raw": {
+        "name": "demo",
+        "description": "A demo skill",
+        "tools": "read, powershell"
+      },
+      "body": "# Demo\n\nBody text."
+    },
+    "piRuntime": {
+      "fields": {
+        "name": "demo",
+        "description": "A demo skill",
+        "tools": "read, powershell"
+      },
+      "body": "# Demo\n\nBody text."
+    },
+    "piRuntimeAgent": {
+      "name": "demo",
+      "description": "A demo skill",
+      "tools": [
+        "read",
+        "powershell"
+      ],
+      "prompt": "# Demo\n\nBody text.",
+      "promptMode": "append",
+      "mcp": true,
+      "source": "agent.md",
+      "origin": "project"
+    },
+    "appAgentFile": {
+      "fields": {
+        "name": "demo",
+        "description": "A demo skill",
+        "tools": [
+          "read",
+          "powershell"
+        ],
+        "promptMode": "append",
+        "mcp": true
+      },
+      "prompt": "# Demo\n\nBody text."
+    },
+    "claudeAgentFile": {
+      "fields": {
+        "name": "demo",
+        "description": "A demo skill"
+      },
+      "prompt": "# Demo\n\nBody text."
+    },
+    "claudeAgentModel": "---\nname: demo\ndescription: A demo skill\ntools: read, powershell\nmodel: sonnet\n---\n# Demo\n\nBody text.\n",
+    "sharedSkill": {
+      "refused": "Shared skill needs valid name and description frontmatter and a non-empty body."
+    }
+  },
   "no-frontmatter": {
     "skills": {},
     "builtInSkill": "# Demo\n\nBody text.",
