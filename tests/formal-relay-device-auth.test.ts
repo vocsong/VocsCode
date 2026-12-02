@@ -9,9 +9,13 @@ import { generateIdentity, publicOf, sign, tokenProofPayload } from '../src/shar
 import { memStore } from './fake-relay';
 
 const T0 = 1_700_000_000_000;
-const step = fc.constantFrom(
-  'challenge', 'redeem challenge', 'redeem challenge concurrently',
-  'issue ticket', 'consume ticket', 'consume ticket concurrently',
+const maxSteps = 24;
+const step = fc.oneof(
+  fc.constantFrom(
+    'challenge', 'redeem challenge', 'redeem challenge concurrently',
+    'issue ticket', 'consume ticket', 'consume ticket concurrently',
+  ),
+  fc.tuple(fc.constantFrom('resubmit proof', 'resubmit ticket'), fc.nat(maxSteps - 1)),
 );
 
 async function browserFixture() {
@@ -40,52 +44,58 @@ function checkSuccesses<T>(results: PromiseSettledResult<T>[], expected: number,
 }
 
 it('L3: relay device challenges and socket tickets are single-use', async () => {
-  await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
+  await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: maxSteps }), async (steps) => {
     const { store, device, refresh, proofFor } = await browserFixture();
 
-    // The model tracks whether a fresh capability is available; it never reads storage.
-    let pendingChallenge = false;
-    let pendingTicket = false;
-    // Keep the latest inputs after redemption so subsequent attempts actually replay them.
-    let proof: Awaited<ReturnType<typeof proofFor>> | undefined;
+    const proofs: Awaited<ReturnType<typeof proofFor>>[] = [];
+    const tickets: string[] = [];
+    // The model tracks the current unredeemed issuance index, never reading relay storage.
+    let pendingProof: number | undefined;
+    let pendingTicket: number | undefined;
     let access: string | undefined;
-    let ticket: string | undefined;
 
-    for (const [index, action] of steps.entries()) {
+    for (const [index, command] of steps.entries()) {
+      const [action, slot] = typeof command === 'string' ? [command] as const : command;
       const now = T0 + index + 1;
       const label = `step ${index}: ${action}`;
       switch (action) {
         case 'challenge': {
           const { challenge } = await issueChallenge(store, refresh, now);
-          proof = await proofFor(challenge);
-          pendingChallenge = true;
+          pendingProof = proofs.push(await proofFor(challenge)) - 1;
           break;
         }
         case 'redeem challenge':
-        case 'redeem challenge concurrently': {
-          if (!proof) break;
-          const input = proof;
+        case 'redeem challenge concurrently':
+        case 'resubmit proof': {
+          if (proofs.length === 0) break;
+          // Wrap generated slots so every resubmission selects an issued credential.
+          const selected = slot === undefined ? proofs.length - 1 : slot % proofs.length;
+          const input = proofs[selected]!;
+          const expected = selected === pendingProof;
           const redeem = () => issueAccessToken(store, input, now);
-          const calls = action === 'redeem challenge' ? [redeem()] : [redeem(), redeem()];
-          const [issued] = checkSuccesses(await Promise.allSettled(calls), Number(pendingChallenge), label);
-          pendingChallenge = false;
+          const calls = action === 'redeem challenge concurrently' ? [redeem(), redeem()] : [redeem()];
+          const [issued] = checkSuccesses(await Promise.allSettled(calls), Number(expected), `${label} [${selected}]`);
+          if (expected) pendingProof = undefined;
           if (issued) access = issued.accessToken;
           break;
         }
         case 'issue ticket': {
           if (access === undefined) break;
-          ({ ticket } = await issueSocketTicket(store, { ...device, token: access }, now));
-          pendingTicket = true;
+          const { ticket } = await issueSocketTicket(store, { ...device, token: access }, now);
+          pendingTicket = tickets.push(ticket) - 1;
           break;
         }
         case 'consume ticket':
-        case 'consume ticket concurrently': {
-          if (ticket === undefined) break;
-          const input = { ...device, ticket };
+        case 'consume ticket concurrently':
+        case 'resubmit ticket': {
+          if (tickets.length === 0) break;
+          const selected = slot === undefined ? tickets.length - 1 : slot % tickets.length;
+          const input = { ...device, ticket: tickets[selected]! };
+          const expected = selected === pendingTicket;
           const consume = () => consumeSocketTicket(store, input, now);
-          const calls = action === 'consume ticket' ? [consume()] : [consume(), consume()];
-          checkSuccesses(await Promise.allSettled(calls), Number(pendingTicket), label);
-          pendingTicket = false;
+          const calls = action === 'consume ticket concurrently' ? [consume(), consume()] : [consume()];
+          checkSuccesses(await Promise.allSettled(calls), Number(expected), `${label} [${selected}]`);
+          if (expected) pendingTicket = undefined;
           break;
         }
       }
@@ -93,10 +103,16 @@ it('L3: relay device challenges and socket tickets are single-use', async () => 
   }), {
     numRuns: 64,
     seed: process.env.CI ? 20261201 : undefined,
-    examples: [[[
-      'challenge', 'redeem challenge concurrently', 'redeem challenge',
-      'issue ticket', 'consume ticket concurrently', 'consume ticket',
-    ]]],
+    examples: [
+      [['challenge', 'challenge', ['resubmit proof', 0]]],
+      [['challenge', 'redeem challenge', 'issue ticket', 'issue ticket', ['resubmit ticket', 0]]],
+      [[
+        'challenge', 'redeem challenge concurrently', 'redeem challenge',
+        'challenge', 'challenge', ['resubmit proof', 0], ['resubmit proof', 1], ['resubmit proof', 2],
+        'issue ticket', 'consume ticket concurrently', 'consume ticket',
+        'issue ticket', 'issue ticket', ['resubmit ticket', 0], ['resubmit ticket', 1], ['resubmit ticket', 2],
+      ]],
+    ],
   });
 }, 15_000);
 
