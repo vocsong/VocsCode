@@ -11,6 +11,36 @@ const bounds = { numRuns: 64, seed: process.env.CI ? 20261201 : undefined };
 const ok = () => new Response(null, { status: 204 });
 
 describe('L3: analytics sync', () => {
+  it('waits for a refused clear before uploading when sharing is re-enabled', async () => {
+    let sharing = true;
+    let clearStatus = 503;
+    const requests: string[] = [];
+    const sync = new AnalyticsSync({
+      sharing: () => sharing,
+      snapshot: () => snapshot,
+      request: async (path, init) => {
+        const method = init?.method ?? 'GET';
+        requests.push(`${method} ${path}`);
+        if (method === 'DELETE') return new Response(null, { status: clearStatus });
+        return method === 'PUT' ? ok() : Response.json({ manifest: null });
+      },
+      log: () => undefined,
+    });
+
+    sharing = false;
+    expect(await sync.sharingChanged()).toBe('failed');
+    sharing = true;
+    await sync.sharingChanged();
+    expect(requests.filter((request) => request.startsWith('PUT ')), 'upload before clear confirmation').toEqual([]);
+    expect(requests).toEqual(['DELETE /v1/analytics', 'DELETE /v1/analytics']);
+
+    clearStatus = 204;
+    requests.length = 0;
+    expect(await sync.sync()).toBe('uploaded');
+    expect(requests.slice(0, 2)).toEqual(['DELETE /v1/analytics', 'PUT /v1/analytics/part?id=tools']);
+    expect(requests.at(-1)).toBe('PUT /v1/analytics/manifest');
+  });
+
   it('serializes uploads and gives each overlapping burst exactly one follow-up', async () => {
     const step = fc.constantFrom('sync', 'reconnect timer fires', 'confirm manifest');
     await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
