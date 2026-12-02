@@ -102,7 +102,9 @@ if (planOnly) {
   // Extra arguments keep the plain --changed run, so filters still narrow it (Vitest ORs file filters).
   const addScanned = scanned.length > 0 && args.length === 0;
   if (scanned.length && !addScanned) console.error(`Arguments given, so suites that read the changed files from disk are not added: ${scanned.join(', ')}`);
-  const selection = addScanned ? [...new Set([...discoverSuites(), ...scanned])].sort(compareCodeUnits) : scope;
+  // Absolute paths: Vitest matches file filters by substring, so a relative one could also pick a
+  // nested look-alike (tests/x/tests/a.test.ts).
+  const selection = addScanned ? [...new Set([...discoverSuites(), ...scanned])].sort(compareCodeUnits).map((suite) => path.join(root, suite)) : scope;
   const run = spawnSync(process.execPath, [vitest, ...command, ...selection, ...excludeLive, ...args], { cwd: root, stdio: 'inherit' });
   if (run.error) throw run.error;
   process.exit(run.status ?? 1);

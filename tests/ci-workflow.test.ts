@@ -334,6 +334,14 @@ describe('workflow action pins', () => {
 });
 
 describe('develop-tier local test scope', () => {
+  it('runs the static budget and import checks inside npm run lint, oxlint last so options reach it', () => {
+    const scripts = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts as Record<string, string>;
+    // oxlint runs directly (not through a nested npm run), so `npm run lint -- <options>` reaches it.
+    expect(scripts.lint).toBe(`npm run lint:static && ${scripts['lint:oxlint']}`);
+    expect(scripts['lint:static']).toBe('node scripts/static-budget.mjs && node scripts/check-imports.mjs');
+    expect(scripts['lint:oxlint']).toMatch(/^oxlint --type-aware --report-unused-disable-directives /);
+  });
+
   it('is the command the verification bar names', () => {
     const scripts = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts as Record<string, string>;
     expect(scripts['test:changed']).toBe('node scripts/test-changed.mjs');
