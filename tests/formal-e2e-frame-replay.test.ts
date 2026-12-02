@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import type { DeviceRecord } from '../relay/src/core';
+import type { DeviceRecord, RelayStorage, RelayStore } from '../relay/src/core';
 import { HubRouter, type HubSocket, type SocketRegistry } from '../relay/src/hub';
 import { BROADCAST_TAG } from '../relay/src/routes';
 import { memoryVault, RelayClient } from '../relay/src/web-client';
@@ -18,13 +18,46 @@ const bounds = { numRuns: 64, seed: process.env.CI ? 20261201 : undefined };
 type Wire = { t: string; from: string; seq: number; payload: unknown };
 const parse = (raw: string) => JSON.parse(raw) as Wire;
 
+const deviceKey = `device:${ACCOUNT}:${browserId}`;
+const queueKey = `q:${browserId}`;
+const drainPoints = ['first device read', 'queue read', 'queue delete', 'transaction commit', 'final device read'] as const;
+type DrainPoint = typeof drainPoints[number];
+
+/** Run host events while the selected storage operation is still awaited by the router. */
+function duringDrain(store: RelayStore, run: (point: DrainPoint) => Promise<void>) {
+  const { get, transaction } = store;
+  let reads = 0;
+  const read = vi.spyOn(store, 'get').mockImplementation(async <T,>(key: string) => {
+    const value = await get<T>(key);
+    if (key === deviceKey && ++reads <= 2) await run(reads === 1 ? 'first device read' : 'final device read');
+    return value;
+  });
+  const claim = vi.spyOn(store, 'transaction').mockImplementationOnce(async <T,>(work: (tx: RelayStorage) => Promise<T>) => {
+    const result = await transaction((tx) => work({
+      ...tx,
+      get: async <V,>(key: string) => {
+        const value = await tx.get<V>(key);
+        if (key === queueKey) await run('queue read');
+        return value;
+      },
+      delete: async (key) => {
+        await tx.delete(key);
+        if (key === queueKey) await run('queue delete');
+      }
+    }));
+    await run('transaction commit');
+    return result;
+  });
+  return () => { read.mockRestore(); claim.mockRestore(); };
+}
+
 async function relayBoundary(browserPub: DeviceRecord['pub']) {
   const store = memStore();
   const device: DeviceRecord = {
     deviceId: browserId, kind: 'web', name: browserId, platform: 'test', pub: browserPub,
     tokenHash: 'fixture', hostDeviceId: hostId, createdAt: 0, lastSeen: 0
   };
-  await store.put(`device:${ACCOUNT}:${browserId}`, device);
+  await store.put(deviceKey, device);
   const meta = new Map<HubSocket, { tags: string[]; attachment: unknown }>();
   const sockets: SocketRegistry<HubSocket> = {
     byTag: (tag) => [...meta.keys()].filter((ws) => meta.get(ws)?.tags.includes(tag)),
@@ -202,12 +235,76 @@ describe('L3: e2e frame delivery', () => {
     expect(browser.close).toHaveBeenCalledWith(1008, 'device revoked');
   });
 
+  it.each(['queue delete', 'final device read'] as const)('recovers the queue on reconnect after a failed %s', async (failure) => {
+    const { hub, register, unregister, store } = await relayBoundary(publicOf(await generateIdentity()));
+    const host = { send: vi.fn(), close: vi.fn() };
+    const failed = { send: vi.fn(), close: vi.fn(() => { unregister(failed); }) };
+    const delivered: number[] = [];
+    const browser = { send: (raw: string) => { delivered.push(parse(raw).seq); }, close: vi.fn() };
+    const wire = (seq: number) => JSON.stringify({ t: 'd', to: browserId, seq, payload: { salt: 's', seq, ct: 'AAAA' } });
+    register(host, 'host', hostId);
+    await hub.message(host, wire(0));
+    const restore = duringDrain(store, async (point) => {
+      if (point === 'queue read') await hub.message(host, wire(1));
+      if (point === failure) throw new Error('injected storage failure');
+    });
+    register(failed, 'client', browserId);
+    try {
+      await expect(hub.clientOpened(failed, browserId)).rejects.toThrow('injected storage failure');
+    } finally {
+      restore();
+    }
+    expect(failed.close).toHaveBeenCalledWith(1011, 'queue drain failed');
+    expect(failed.send).not.toHaveBeenCalled();
+    register(browser, 'client', browserId);
+    await hub.clientOpened(browser, browserId);
+    expect(delivered).toEqual([0, 1]);
+  });
+
+  it('claims an offline batch only once across concurrent upgrades', async () => {
+    const { hub, register } = await relayBoundary(publicOf(await generateIdentity()));
+    const host = { send: vi.fn(), close: vi.fn() };
+    const first = { send: vi.fn(), close: vi.fn() };
+    const second = { send: vi.fn(), close: vi.fn() };
+    register(host, 'host', hostId);
+    await hub.message(host, JSON.stringify({ t: 'd', to: browserId, seq: 0, payload: { salt: 's', seq: 0, ct: 'AAAA' } }));
+    register(first, 'client', browserId);
+    register(second, 'client', browserId);
+    await Promise.all([hub.clientOpened(first, browserId), hub.clientOpened(second, browserId)]);
+    expect([...first.send.mock.calls, ...second.send.mock.calls].map(([raw]) => parse(raw).seq)).toEqual([0]);
+  });
+
+  it('forwards all live frames during the drain, including frames above the offline byte cap', async () => {
+    const { hub, register, store } = await relayBoundary(publicOf(await generateIdentity()));
+    const host = { send: vi.fn(), close: vi.fn() };
+    const delivered: Wire[] = [];
+    const browser = { send: (raw: string) => { delivered.push(parse(raw)); }, close: vi.fn() };
+    const live = Array.from({ length: 66 }, (_, i) => ({ salt: 's', seq: i + 1, ct: i === 0 ? 'A'.repeat(600 * 1024) : 'AAAA' }));
+    const wire = (payload: typeof live[number]) => JSON.stringify({ t: 'd', to: browserId, seq: payload.seq, payload });
+    register(host, 'host', hostId);
+    await hub.message(host, wire({ salt: 's', seq: 0, ct: 'AAAA' }));
+    const restore = duringDrain(store, async (point) => {
+      if (point === 'final device read') for (const payload of live) await hub.message(host, wire(payload));
+    });
+    register(browser, 'client', browserId);
+    try {
+      await hub.clientOpened(browser, browserId);
+    } finally {
+      restore();
+    }
+    expect(delivered.map(({ seq }) => seq)).toEqual([0, ...live.map(({ seq }) => seq)]);
+    expect(delivered.slice(1).map(({ payload }) => payload)).toEqual(live);
+  });
+
   it('drains the offline queue before forwarding newer live frames', async () => {
-    const step = fc.constantFrom('send', 'close', 'open', 'open while live');
+    const step = fc.oneof(
+      fc.constantFrom('send', 'close', 'open'),
+      fc.subarray(drainPoints, { minLength: 1 }).map((points) => ({ points }))
+    );
     const identity = await generateIdentity();
     const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, false, ['encrypt']);
     await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
-      const { hub, register, unregister } = await relayBoundary(publicOf(identity));
+      const { hub, register, unregister, store } = await relayBoundary(publicOf(identity));
       const salt = crypto.getRandomValues(new Uint8Array(16));
       const host = { send: () => undefined, close: () => undefined };
       const delivered: number[] = [];
@@ -227,19 +324,32 @@ describe('L3: e2e frame delivery', () => {
           hub.closed(browser);
           unregister(browser);
           online = false;
-        } else if ((action === 'open' || action === 'open while live') && !online) {
-          // Observe the browser socket before decryption: reconnect negotiates a new E2E key.
-          // A host frame can already be sealed and in flight when the browser socket registers.
-          const live = action === 'open while live' ? { seq: next, raw: await wire(next++) } : undefined;
+        } else if ((action === 'open' || typeof action === 'object') && !online) {
+          // Observe the socket before decryption: reconnect negotiates a new E2E key.
+          // Pre-seal sends so the storage boundary, not encryption timing, sets their order.
+          const points = typeof action === 'object' ? action.points : [];
+          const live = await Promise.all(points.filter((point) => point !== 'queue delete' || queued.length > 0).map(async (point) => {
+            const seq = next++;
+            return { point, seq, raw: await wire(seq) };
+          }));
+          const restore = duringDrain(store, async (point) => {
+            const frame = live.find((f) => f.point === point);
+            if (frame) await hub.message(host, frame.raw);
+          });
           register(browser, 'client', browserId);
-          const drain = hub.clientOpened(browser, browserId);
-          await Promise.all([drain, live && hub.message(host, live.raw)]);
-          expected.push(...queued.splice(0));
-          if (live) expected.push(live.seq);
+          try {
+            await hub.clientOpened(browser, browserId);
+          } finally {
+            restore();
+          }
+          expected.push(...queued.splice(0), ...live.map(({ seq }) => seq));
           online = true;
         }
-        expect(delivered, `at browser socket after step ${index}: ${action}`).toEqual(expected);
+        expect(delivered, `at browser socket after step ${index}: ${JSON.stringify(action)}`).toEqual(expected);
       }
-    }), { ...bounds, examples: [[['send', 'send', 'open', 'send', 'close', 'send', 'open while live']]] });
+    }), {
+      ...bounds,
+      examples: [[['send', 'send', 'open', 'send', 'close', 'send', { points: [...drainPoints] }]]]
+    });
   }, 15_000);
 });
