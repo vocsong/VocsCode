@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01 finding, rechecked 2026-12-02):** The pre-fix production code at `c0f4fb682fd00fdce74950df7064415f8309ff2c` fails the lifecycle property (`seed: 20261201`, shrink path `0:1:0`): `start enable → close → finish enable` constructs one socket instead of zero. The deterministic replay also fails (`connecting` instead of `off`). Both properties and the regression pass with the production fix below.
 
-**Synced at:** `3e08581e9ea05c7b30cb01fec4bbf5a9e51fec0a` (production revision tested; the fix carries the initiating generation through preparation, pairing, and reconnect).
+**Synced at:** `c5bed25ad457b6f00b60bf73106636d9250d4dde` (production revision tested; the fix carries the initiating generation through preparation, pairing, and reconnect).
