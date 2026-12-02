@@ -17,8 +17,10 @@ import type { SessionMeta } from '../src/shared/types';
 const hour = 3_600_000;
 const grace = 24 * hour;
 const target = { window: fc.constantFrom(0, 1), key: fc.constantFrom('a', 'b') };
+const completionModes = ['succeeded', 'failed', 'interrupted', 'unknown', 'throw before dispatch', 'throw after dispatch'] as const;
+const completion = fc.constantFrom(...completionModes);
 const step = fc.oneof(
-  fc.record({ kind: fc.constantFrom('send', 'race', 'fail write'), ...target, text: fc.constantFrom('alpha', 'beta') }),
+  fc.record({ kind: fc.constantFrom('send', 'race', 'fail write'), ...target, text: fc.constantFrom('alpha', 'beta'), completion }),
   fc.record({ kind: fc.constant('rewrite'), ...target }),
   fc.record({ kind: fc.constant('advance'), ms: fc.constantFrom(1, hour, grace - 1, grace), via: fc.constantFrom('transaction', 'reload') }),
   fc.record({ kind: fc.constant('reload') }),
@@ -39,15 +41,22 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
         config: { harness: 'native', permissionMode: 'ask', projectRoot: root },
         status: 'idle', harnessRef: {}, usage: emptyUsage(),
       };
+      const attempts: string[] = [];
       const effects: string[] = [];
+      // Only send steps schedule work, and each step settles it before the mode can change.
+      let nextCompletion: (typeof completionModes)[number] = 'succeeded';
       const sessions: Pick<SessionManager, 'list' | 'get' | 'runControlled'> = {
         list: () => [meta], get: (id) => id === meta.id ? meta : undefined,
         runControlled: async (_id, { text }, control) => {
+          attempts.push(control.operationId);
+          const outcome = nextCompletion;
           await control.beforeStart();
           control.startAllowed();
+          if (outcome === 'throw before dispatch') throw new Error('injected pre-dispatch failure');
           await control.beforeDispatch();
           effects.push(control.operationId);
-          return { outcome: 'succeeded', inputId: control.inputId, runtimeId: 'runtime', turnId: 'turn', outputIds: [`result-${text}`] };
+          if (outcome === 'throw after dispatch') throw new Error('injected post-dispatch failure');
+          return { outcome, inputId: control.inputId, runtimeId: 'runtime', turnId: 'turn', outputIds: [`result-${text}`] };
         },
       };
       const open = async () => {
@@ -73,6 +82,7 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       const first = await openWindow();
       now++; // The first window can be pruned while the second still has retry evidence.
       const windows = [first, await openWindow()];
+      const expectedAttempts: string[] = [];
       const expectedEffects: string[] = [];
 
       for (const [index, action] of steps.entries()) {
@@ -101,28 +111,45 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
             const error = prior ? (prior.text === action.text ? undefined : 'conflict') : now >= window.closes ? 'expired' : undefined;
             const calls = action.kind === 'race' ? 2 : 1;
             failWrite = action.kind === 'fail write';
+            nextCompletion = action.completion;
             const replies = await Promise.allSettled(Array.from({ length: calls }, send));
             failWrite = false;
             await service.settle();
-            if (error || action.kind === 'fail write') {
+            if (error || (action.kind === 'fail write' && !prior)) {
               for (const reply of replies) expect(reply, label).toMatchObject({ status: 'rejected', reason: { code: error ?? 'storage_unavailable' } });
             } else if (prior) {
-              for (const reply of replies) expect(reply, label).toEqual({ status: 'fulfilled', value: prior.result });
+              for (const reply of replies) {
+                // A replay need not write. If it does and that write fails, it may fail closed.
+                if (action.kind === 'fail write' && reply.status === 'rejected') {
+                  expect(reply.reason, label).toMatchObject({ code: 'storage_unavailable' });
+                } else {
+                  expect(reply, label).toEqual({ status: 'fulfilled', value: prior.result });
+                }
+              }
             } else {
               const admitted = replies.flatMap((reply) => reply.status === 'fulfilled' ? [reply.value] : []);
               expect(admitted, label).toHaveLength(calls);
               const accepted = admitted.find((receipt) => receipt.state === 'accepted');
               if (!accepted) throw new Error(`${label}: no accepted receipt for fresh intent`);
               for (const receipt of admitted) expect(receipt.id, label).toBe(accepted.id);
-              expectedEffects.push(accepted.id);
+              const beforeDispatchFailure = action.completion === 'throw before dispatch';
+              const afterDispatchFailure = action.completion === 'throw after dispatch';
+              const state = beforeDispatchFailure ? 'failed' : afterDispatchFailure ? 'unknown' : action.completion;
+              expectedAttempts.push(accepted.id);
+              if (!beforeDispatchFailure) expectedEffects.push(accepted.id);
               const result = await invoke('operations.get', { operationId: accepted.id }) as ControlOperation;
-              expect(result, label).toMatchObject({ id: accepted.id, state: 'succeeded', admissionWindowId: window.id,
-                idempotencyKey: action.key, sessionId: meta.id, runtimeId: 'runtime', turnId: 'turn', outputIds: [`result-${action.text}`] });
+              expect(result, label).toMatchObject({ id: accepted.id, state, admissionWindowId: window.id,
+                idempotencyKey: action.key, sessionId: meta.id });
+              const output = beforeDispatchFailure || afterDispatchFailure
+                ? [undefined, undefined, undefined]
+                : ['runtime', 'turn', [`result-${action.text}`]];
+              expect([result.runtimeId, result.turnId, result.outputIds], label).toEqual(output);
               // Bind opaque receipt metadata once; never replace the model's finished receipt on replay or reload.
               window.receipts.set(action.key, { text: action.text, result: structuredClone(result) });
             }
           }
         }
+        expect(attempts, label).toEqual(expectedAttempts);
         expect(effects, label).toEqual(expectedEffects);
         const expected = windows.filter((window) => now < window.closes + grace)
           .flatMap((window) => [...window.receipts.values()].map(({ result }) => [result.id, result] as const));
@@ -141,16 +168,27 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
     numRuns: 64,
     seed: process.env.CI ? 20261201 : undefined,
     examples: [[[
-      { kind: 'race', window: 0, key: 'a', text: 'alpha' },
-      { kind: 'fail write', window: 1, key: 'a', text: 'beta' },
-      { kind: 'send', window: 1, key: 'a', text: 'beta' },
+      { kind: 'race', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
+      { kind: 'fail write', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
+      { kind: 'fail write', window: 1, key: 'a', text: 'beta', completion: 'interrupted' },
+      { kind: 'send', window: 1, key: 'a', text: 'beta', completion: 'interrupted' },
       { kind: 'advance', ms: hour, via: 'transaction' },
       { kind: 'reload' },
-      { kind: 'send', window: 0, key: 'a', text: 'beta' },
-      { kind: 'send', window: 0, key: 'a', text: 'alpha' },
+      { kind: 'send', window: 0, key: 'a', text: 'beta', completion: 'succeeded' },
+      { kind: 'send', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
       { kind: 'advance', ms: grace - 1, via: 'reload' },
-      { kind: 'send', window: 0, key: 'a', text: 'alpha' },
-      { kind: 'send', window: 1, key: 'a', text: 'beta' },
+      { kind: 'send', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
+      { kind: 'send', window: 1, key: 'a', text: 'beta', completion: 'succeeded' },
+    ]], [[
+      { kind: 'send', window: 0, key: 'a', text: 'alpha', completion: 'throw after dispatch' },
+      { kind: 'send', window: 0, key: 'b', text: 'alpha', completion: 'throw before dispatch' },
+      { kind: 'send', window: 1, key: 'a', text: 'beta', completion: 'failed' },
+      { kind: 'send', window: 1, key: 'b', text: 'beta', completion: 'unknown' },
+      { kind: 'reload' },
+      { kind: 'send', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
+      { kind: 'send', window: 0, key: 'b', text: 'alpha', completion: 'succeeded' },
+      { kind: 'send', window: 1, key: 'a', text: 'beta', completion: 'succeeded' },
+      { kind: 'send', window: 1, key: 'b', text: 'beta', completion: 'succeeded' },
     ]]],
   });
 }, 30_000);
