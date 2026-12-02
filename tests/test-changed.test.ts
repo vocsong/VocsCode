@@ -113,8 +113,10 @@ it('adds suites that read a changed stylesheet from disk, unless arguments narro
 
     const excludeLive = ['--exclude', 'tests/smoke.remote-live.test.ts'];
     const scannedSuite = 'tests/store-reset-and-layers.test.ts';
-    expect(selected().argv).toEqual(['run', 'tests/graph.test.ts', scannedSuite, ...excludeLive]);
-    expect(selected('--list').argv).toEqual(['list', '--filesOnly', 'tests/graph.test.ts', scannedSuite, ...excludeLive]);
+    // Absolute paths, because Vitest matches file filters by substring (tests/x/tests/graph.test.ts).
+    const named = [file('tests/graph.test.ts'), file(scannedSuite)];
+    expect(selected().argv).toEqual(['run', ...named, ...excludeLive]);
+    expect(selected('--list').argv).toEqual(['list', '--filesOnly', ...named, ...excludeLive]);
 
     // A filename filter keeps narrowing the plain --changed run instead of widening the selection.
     const filtered = selected('tests/other.test.ts');

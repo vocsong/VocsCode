@@ -71,7 +71,9 @@ verdict `INCONCLUSIVE`; link the owner's comment in **Verification**.
    `npm run test:changed -- --list` to see the selection before committing to a long run. Still run
    required tests not in the list: Vitest's import graph can't see every subprocess input, disk
    fixture, or opt-in suite. (Suites that read changed files from disk, listed in
-   `scannedSuites` in `scripts/test-changed-scope.mjs`, are added for you.) Appending test filenames to `test:changed` *filters* its selection; it
+   `scannedSuites` in `scripts/test-changed-scope.mjs`, are added for you when you pass no other
+   arguments; any filter or option, even an output one such as `--json`, keeps the plain import-graph run
+   and prints which scanned suites it left out.) Appending test filenames to `test:changed` *filters* its selection; it
    doesn't add extra files. An empty selection or a skipped test is not verification of a change.
 3. **Final code/tooling diff:** Run `npm run lint` before push, and run `npm run typecheck` and `npm run build`. Reuse that build
    and pass just the new/edited no-provider E2E files to `node scripts/e2e-guard.mjs`. Run manual/opt-in
@@ -336,7 +338,7 @@ Paid/live tiers remain manual.
 
 Type-aware linting and zero-dependency AST checks run in every develop PR gate:
 
-- **Type-aware linter**: `npm run lint` runs `npm run lint:oxlint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`), then `npm run lint:static` (the escape-hatch budget and import graph below, under a second together).
+- **Type-aware linter**: `npm run lint` runs `npm run lint:static` (the escape-hatch budget and import graph below, under a second together), then the same command as `npm run lint:oxlint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`), called directly so `npm run lint -- <oxlint options>` still reaches oxlint.
   - Runs in the CI `gate` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
   - `npm run lint:fix` applies safe auto-fixes.
 - **Diff-scoped lint advisor**: `npm run lint:suggest` (`scripts/lint-suggest.mjs`, tested by `tests/lint-suggest.test.ts`).
