@@ -190,9 +190,17 @@ export class SessionStore {
 
   async remove(id: string): Promise<void> {
     assertValidSessionId(id);
-    await this.queueSessionLifecycle(id, async () => {
+    await this.queueSessionLifecycle(id, async (isLast) => {
+      const position = this.sessions.findIndex((s) => s.id === id);
+      const original = this.sessions[position];
       this.sessions = this.sessions.filter((s) => s.id !== id);
-      await this.flushIndex();
+      try {
+        await this.flushIndex();
+      } catch (error) {
+        // A queued successor takes over the ID. Otherwise keep the uncommitted delete retryable.
+        if (original && isLast() && !this.get(id)) this.sessions.splice(position, 0, original);
+        throw error;
+      }
       await (this.transcriptWrites.get(id) ?? Promise.resolve()).catch(() => undefined);
       this.transcriptWrites.delete(id);
       await rmrf(this.sessionDir(id));
@@ -200,10 +208,12 @@ export class SessionStore {
     });
   }
 
-  private queueSessionLifecycle(id: string, run: () => Promise<void>): Promise<void> {
+  private queueSessionLifecycle(id: string, run: (isLast: () => boolean) => Promise<void>): Promise<void> {
     const previous = this.sessionLifecycles.get(id);
+    // The operation can check queue ownership after awaiting, once its tail has been registered.
+    const start = (): Promise<void> => run(() => this.sessionLifecycles.get(id) === settled);
     // Start an uncontended operation synchronously to preserve ordinary upsert/remove batching.
-    const next = previous ? previous.then(run) : run();
+    const next = previous ? previous.then(start) : start();
     const settled = next.catch(() => undefined);
     this.sessionLifecycles.set(id, settled);
     void settled.then(() => {

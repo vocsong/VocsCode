@@ -14,7 +14,7 @@ type Id = (typeof ids)[number];
 const actions = [
   'import', 'remove', 'append then rewrite', 'import then remove', 'append then replace session',
   'index update then remove', 'reject rewrite then retry', 'reject index update then persist',
-  'reject removal then persist',
+  'reject removal then persist', 'reject removal with queued replacement',
 ] as const;
 const step = fc.tuple(fc.constantFrom(...actions), fc.constantFrom(...ids));
 
@@ -52,7 +52,7 @@ vi.mock('../src/main/util/fs', async (importOriginal) => {
   };
 });
 
-async function overlap(file: string, start: () => Promise<void>, enqueue: () => Promise<void>): Promise<void> {
+async function overlap(file: string, start: () => Promise<void>, enqueue: () => Promise<void>, firstErrorCode?: string): Promise<void> {
   const entered = deferred<void>();
   const release = deferred<void>();
   const overtaking: Promise<void>[] = [];
@@ -66,7 +66,12 @@ async function overlap(file: string, start: () => Promise<void>, enqueue: () => 
     await Promise.allSettled(overtaking);
     heldWrite = undefined;
     release.resolve();
-    expect(await settled).toEqual([{ status: 'fulfilled', value: undefined }, { status: 'fulfilled', value: undefined }]);
+    expect(await settled).toEqual([
+      firstErrorCode
+        ? { status: 'rejected', reason: expect.objectContaining({ code: firstErrorCode }) }
+        : { status: 'fulfilled', value: undefined },
+      { status: 'fulfilled', value: undefined },
+    ]);
   } finally {
     heldWrite = undefined;
     release.resolve();
@@ -186,8 +191,17 @@ it('L3: settled session and transcript writes converge, including after a write 
           await rejectWrite(remove);
           expect(await fs.readFile(indexFile, 'utf8')).toBe(before);
           expect(await fs.readFile(file, 'utf8')).toBe(previousTranscript);
-          drop(id);
           await store.persist();
+          expect(await store.readTranscript(id)).toEqual(transcripts.get(id));
+        } else if (action === 'reject removal with queued replacement' && exists) {
+          const restore = await injectDiskFull();
+          try {
+            await overlap(indexFile, remove, importEntry, 'ENOSPC');
+          } finally {
+            restore();
+          }
+          drop(id);
+          recordImport();
         }
 
         const label = `after ${action} (${id})`;
@@ -213,7 +227,8 @@ it('L3: settled session and transcript writes converge, including after a write 
     examples: [[[
       ['import', 'a'], ['append then rewrite', 'a'], ['append then replace session', 'a'],
       ['reject rewrite then retry', 'a'], ['reject index update then persist', 'a'],
-      ['import then remove', 'b'], ['index update then remove', 'a'],
+      ['import', 'b'], ['reject removal then persist', 'a'], ['reject removal with queued replacement', 'a'],
+      ['index update then remove', 'a'], ['remove', 'b'], ['import then remove', 'b'],
     ]]],
   });
 }, 20_000);
