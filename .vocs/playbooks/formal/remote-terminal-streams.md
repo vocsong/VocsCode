@@ -16,4 +16,4 @@
 
 **Broken-variant proof (2026-12-02):** Removing `stream.held = true;` from `takeSnapshot` exited 1 and shrank twice to `finish snapshots → flush → ack snapshot a → clear → write 32,768 chars → finish snapshots` (seed `20261201`, path `2:0:0`). The replay sent a full data chunk before the reset, so the reset arrived with 32,768 characters still unacknowledged. The mutation was reverted and the strengthened check passed on unchanged production code.
 
-**Synced at:** `9a12dc7f5fce5b5f2881299858a032313dbbd98f` (production revision tested; round 2 changes only the test and this playbook).
+**Synced at:** `e08bc44f12e193b33e5565cf1d3b7cf0f0c9717b` (production revision tested; round 2 changes only the test and this playbook).
