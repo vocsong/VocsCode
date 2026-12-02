@@ -83,6 +83,7 @@ export class Hub {
   private readonly rate = new FixedWindowLimiter();
   private readonly controlHosts: ControlHostBridge<WebSocket>;
   private readonly control: ControlMcpGateway<WebSocket>;
+  private frameRouter?: HubRouter<WebSocket>;
   private accountId: string | null = null;
   private accountInit: Promise<boolean> | null = null;
 
@@ -128,7 +129,7 @@ export class Hub {
   }
 
   private router(accountId: string): HubRouter<WebSocket> {
-    return new HubRouter({
+    return this.frameRouter ??= new HubRouter({
       store: this.store,
       accountId,
       deviceRouteSecret: this.env.DEVICE_ROUTE_SECRET,

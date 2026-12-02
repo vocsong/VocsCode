@@ -38,7 +38,7 @@ async function relayBoundary(browserPub: DeviceRecord['pub']) {
   };
   const hub = new HubRouter({ store, sockets, accountId: ACCOUNT, now: () => 0 });
   return {
-    hub,
+    hub, store,
     register: (ws: HubSocket, role: 'host' | 'client', id: string) => {
       meta.set(ws, { tags: [`${role}:${id}`, BROADCAST_TAG[role]], attachment: null });
     },
@@ -180,6 +180,26 @@ describe('L3: e2e frame delivery', () => {
     register(browser, 'client', browserId);
     await Promise.all([hub.clientOpened(browser, browserId), hub.message(host, live)]);
     expect(delivered.map(({ seq }) => seq)).toEqual([0, 1]);
+  });
+
+  it('withholds offline and buffered live frames if the device is revoked during drain', async () => {
+    const { hub, register, store } = await relayBoundary(publicOf(await generateIdentity()));
+    const host = { send: () => undefined, close: () => undefined };
+    const browser = { send: vi.fn(), close: vi.fn() };
+    const wire = (seq: number) => JSON.stringify({ t: 'd', to: browserId, seq, payload: { salt: 's', seq, ct: 'AAAA' } });
+    register(host, 'host', hostId);
+    await hub.message(host, wire(0));
+    const transaction = store.transaction;
+    vi.spyOn(store, 'transaction').mockImplementation(async (work) => {
+      const batch = await transaction(work);
+      await hub.message(host, wire(2));
+      await store.delete(`device:${ACCOUNT}:${browserId}`);
+      return batch;
+    });
+    register(browser, 'client', browserId);
+    await Promise.all([hub.clientOpened(browser, browserId), hub.message(host, wire(1))]);
+    expect(browser.send).not.toHaveBeenCalled();
+    expect(browser.close).toHaveBeenCalledWith(1008, 'device revoked');
   });
 
   it('drains the offline queue before forwarding newer live frames', async () => {
