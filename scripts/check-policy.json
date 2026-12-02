@@ -125,7 +125,7 @@
     },
     {
       "id": "remote-terminal-streams",
-      "paths": ["src/main/remote/terminal-streams.ts", "tests/formal-remote-terminal-streams.test.ts"],
+      "paths": ["src/main/remote/terminal-streams.ts", "src/shared/remote-terminal.ts", "tests/formal-remote-terminal-streams.test.ts"],
       "checks": [
         { "id": "formal.remote-terminal-streams", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/remote-terminal-streams.md" }
       ]

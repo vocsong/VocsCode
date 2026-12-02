@@ -21,8 +21,8 @@ function viewer() {
 
 it('L3: each remote terminal viewer reconstructs the source without gaps or duplicates', async () => {
   const command = fc.constantFrom(
-    'finish snapshots', 'write', 'write', 'flush', 'flood',
-    'ack data a', 'ack snapshot a', 'ack data b', 'ack snapshot b',
+    'finish snapshots', 'write', 'write', 'flush', 'flood', 'clear',
+    'ack data a', 'ack chunk a', 'ack snapshot a', 'ack data b', 'ack chunk b', 'ack snapshot b',
     'watch b', 'unwatch b',
   );
   await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 40 }), async (steps) => {
@@ -68,11 +68,11 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
       ends.push(output.length);
       for (const watcher of watchers) watcher.data(ends.length - 1, data);
     };
-    const ack = (client: Client, kind: 'data' | 'snapshot') => {
+    const ack = (client: Client, kind: 'data' | 'chunk' | 'snapshot') => {
       const v = viewers[client];
-      if (kind === 'data' && v.charsDue > 0) {
-        const chars = v.charsDue;
-        v.charsDue = 0;
+      if (kind !== 'snapshot' && v.charsDue > 0) {
+        const chars = kind === 'chunk' ? Math.min(v.charsDue, REMOTE_TERMINAL_CHUNK) : v.charsDue;
+        v.charsDue -= chars;
         streams.ack(client, info.id, chars);
       } else if (kind === 'snapshot' && v.snapshotDue) {
         v.snapshotDue = false;
@@ -134,8 +134,14 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
               write(Array.from({ length: blocks }, (_, b) => String(b).repeat(REMOTE_TERMINAL_CHUNK)).join('') + '!');
             }
             break;
+          case 'clear':
+            // Exercise reset scheduling, not the PTY's screen contents. Captures may be pending.
+            for (const watcher of watchers) watcher.reset(false);
+            break;
           case 'ack data a': ack('a', 'data'); break;
           case 'ack data b': ack('b', 'data'); break;
+          case 'ack chunk a': ack('a', 'chunk'); break;
+          case 'ack chunk b': ack('b', 'chunk'); break;
           case 'ack snapshot a': ack('a', 'snapshot'); break;
           case 'ack snapshot b': ack('b', 'snapshot'); break;
           case 'watch b': if (!viewers.b.watching) watch('b'); break;
@@ -177,7 +183,8 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
     seed: process.env.CI ? 20261201 : undefined,
     examples: [[[
       'write', 'finish snapshots', 'watch b', 'write', 'flush', 'finish snapshots', 'flush',
-      'ack snapshot a', 'ack snapshot b', 'flood', 'ack data a', 'write', 'finish snapshots',
+      'ack snapshot a', 'ack snapshot b', 'flood', 'ack chunk a', 'finish snapshots',
+      'ack data a', 'clear', 'write', 'finish snapshots',
       'ack data b', 'write', 'finish snapshots', 'flush',
     ]]],
   });

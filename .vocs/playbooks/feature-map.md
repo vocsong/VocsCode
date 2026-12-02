@@ -37,6 +37,8 @@ use the linked commands and coverage rules instead of copying them here.
 | Updater phases (`src/main/updater.ts`, `src/main/updater-electron.ts`, `tests/formal-updater-phases.test.ts`) | + L3 | Run the [updater phases check](formal/updater-phases.md). |
 
 | Remote terminal streams (`src/main/remote/terminal-streams.ts`, `tests/formal-remote-terminal-streams.test.ts`) | + L3 | Run the [remote terminal streams check](formal/remote-terminal-streams.md). |
+
+| Remote terminal streams (`src/main/remote/terminal-streams.ts`, `src/shared/remote-terminal.ts`, `tests/formal-remote-terminal-streams.test.ts`) | + L3 | Run the [remote terminal streams check](formal/remote-terminal-streams.md). |
 | Compaction window (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction window check](formal/compaction-window.md). |
 | Compaction exclusivity (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction exclusivity check](formal/compaction-exclusivity.md). |
 | Codex turn admission (`src/main/harness/codex-app-server.ts`, `tests/formal-codex-turn-admission.test.ts`, `tests/codex-turn-state.test.ts`) | + L3 | Run the [Codex turn admission check](formal/codex-turn-admission.md). |
