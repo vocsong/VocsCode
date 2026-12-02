@@ -425,14 +425,14 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')).skillPack.disabled).toEqual(['codex']);
     expect(await exists(path.join(skills.claude, 'vfeature', 'SKILL.md'))).toBe(true);
     await win.screenshot({ path: path.join(shots, 'session-view-08-skill-pack-switch.png') });
-    await win.getByRole('tabpanel', { name: 'Native & built-in', exact: true }).getByRole('button', { name: /^Claude Agent SDK/ }).click();
-    await claudePack.getByText(/1 name clash \(left alone\)/).waitFor();
 
-    // Switched off survives a restart (startup sync skips Codex) and the notice stays dismissed.
+    // Restart without the early click: Claude still opens by default and shows the name clash.
+    // Startup sync skips the disabled Codex pack and the notice stays dismissed.
     await app?.close();
     win = await launch(userData, desktopEntry, sync);
     await win.getByRole('button', { name: 'Skills', exact: true }).click();
     await win.getByRole('tab', { name: 'Native & built-in', exact: true }).click();
+    await win.getByTestId('skill-pack-claude').getByText(/1 name clash \(left alone\)/).waitFor();
     await win.locator('.skills-tabs .atab', { hasText: 'Codex' }).click();
     const again = win.getByTestId('skill-pack-codex');
     expect(await again.getByRole('checkbox', { name: 'Vocs playbooks for Codex', exact: true }).isChecked()).toBe(false);
