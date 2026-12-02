@@ -48,7 +48,16 @@ vi.mock('ws', async () => {
     }
 
     close(): void {
-      if (this.readyState < wire.CLOSING) this.readyState = wire.CLOSING;
+      if (this.readyState >= wire.CLOSING) return;
+      const abortHandshake = this.readyState === wire.CONNECTING;
+      this.readyState = wire.CLOSING;
+      if (abortHandshake) {
+        // ws aborts a pending HTTP upgrade on the next tick: error first, then abnormal close.
+        process.nextTick(() => {
+          this.emit('error', new Error('WebSocket was closed before the connection was established'));
+          this.finishClose();
+        });
+      }
     }
 
     finishClose(): void {
@@ -111,6 +120,7 @@ function enrollmentFixture(initial: HostCredentials, audit?: RemoteAudit) {
   let save = gate();
   let saved: HostCredentials | undefined;
   let challenges = 0;
+  let tokenFetch: ReturnType<typeof gate> | undefined;
   const log = vi.fn();
   const openBrowser = vi.fn(async () => undefined);
   const fetch = vi.fn(async (input: string, init: RequestInit) => {
@@ -124,6 +134,8 @@ function enrollmentFixture(initial: HostCredentials, audit?: RemoteAudit) {
       case '/v1/pair/start': return Response.json({ code, expiresAt: Date.now() + 300_000 });
       case '/v1/token/challenge':
         challenges++;
+        tokenFetch?.started.resolve();
+        await tokenFetch?.release.promise;
         return Response.json({ challenge: 'fixture-challenge' });
       case '/v1/token': return Response.json({ accessToken: 'fixture-access', expiresAt: Date.now() + 3_600_000 });
       case '/v1/devices': return Response.json([{ deviceId }, { deviceId: 'fixture-browser' }]);
@@ -176,6 +188,10 @@ function enrollmentFixture(initial: HostCredentials, audit?: RemoteAudit) {
     waitForRead: () => read.started.promise,
     releaseRead: () => read.release.resolve(),
     cancelWriteHold: () => save.release.resolve(),
+    holdTokenFetch: () => {
+      const held = tokenFetch = gate();
+      return { started: held.started.promise, release: () => held.release.resolve() };
+    },
     waitForEnrollment: () => save.started.promise,
     finishEnrollment: async () => {
       await settle(() => save.release.resolve());
@@ -191,6 +207,71 @@ function enrollmentFixture(initial: HostCredentials, audit?: RemoteAudit) {
     },
   };
 }
+
+it('stays off without scheduling reconnect when disable aborts the opening handshake', async () => {
+  const f = enrollmentFixture({ identity: await generateIdentity(), relayUrl, clients: {} });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    f.releaseRead();
+    await f.host.enable(relayUrl, 'fixture-enrollment');
+    const [socket] = wire.sockets;
+    expect(socket.readyState).toBe(wire.CONNECTING);
+    await f.host.disable();
+    await setImmediate(); // Drain the mock's next-tick handshake error and close.
+    expect(socket.readyState).toBe(wire.CLOSED);
+    expect(f.host.state().status).toBe('off');
+    expect(f.host.state().detail).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+    await f.tick();
+    expect(wire.sockets).toEqual([socket]);
+  } finally {
+    f.host.close();
+  }
+});
+
+it('audits a completed enable write even when disabled before it finishes', async () => {
+  wire.sockets.length = 0;
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vocs-enable-audit-'));
+  const audit = new RemoteAudit({ dir, log: () => undefined });
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let saved: HostCredentials | undefined;
+  const log = vi.fn();
+  const host = new RemoteHost({
+    registry: () => { throw new Error('no browser sessions in this test'); },
+    secrets: {
+      get: async () => null,
+      set: async (_key, value) => {
+        started.resolve();
+        await release.promise;
+        saved = JSON.parse(value) as HostCredentials;
+      },
+    },
+    pushState: () => undefined,
+    log,
+    broadcast: () => undefined,
+    audit,
+  });
+  const enabling = host.enable(relayUrl, 'fixture-enrollment');
+  try {
+    await started.promise;
+    await host.disable();
+    expect(saved).toBeUndefined();
+    release.resolve();
+    await enabling;
+    expect(saved?.relayUrl).toBe(relayUrl);
+    expect(host.auditEntries().filter((e) => e.action === 'enable').map((e) => e.detail)).toEqual([relayUrl]);
+    expect(log).toHaveBeenCalledWith('info', `remote: enabled for ${relayUrl} (new identity, not yet enrolled)`);
+    expect(host.state().status).toBe('off');
+    expect(wire.sockets).toHaveLength(0);
+  } finally {
+    host.close();
+    release.resolve();
+    await enabling;
+    await audit.flush();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 it('does not launch sign-in or open a socket when disabled during credential loading', async () => {
   const f = enrollmentFixture({ identity: await generateIdentity(), relayUrl, clients: {} });
@@ -260,6 +341,38 @@ it('does not reconnect when disabled during the pairing result credential write'
   }
 });
 
+it('does not start a second socket when a reconnect timer fires during enrollment token fetch', async () => {
+  const webPub = publicOf(await generateIdentity());
+  const f = enrollmentFixture({ identity: await generateIdentity(), relayUrl, clients: {} });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const token = f.holdTokenFetch();
+  let enrollment: Promise<void> | undefined;
+  try {
+    f.releaseRead();
+    await f.host.enable(relayUrl, 'fixture-enrollment');
+    const [socket] = wire.sockets;
+    socket.open();
+    await f.pairResult(socket, webPub);
+    enrollment = f.finishEnrollment();
+    await token.started;
+    expect(socket.readyState).toBe(wire.CLOSING);
+    socket.finishClose();
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect(wire.sockets).toEqual([socket]);
+    token.release();
+    await enrollment;
+    await setImmediate(); // A duplicate connect would resume from the same access token.
+    expect(wire.sockets).toHaveLength(2);
+    expect(wire.peak).toBe(1);
+  } finally {
+    token.release();
+    if (!enrollment) f.cancelWriteHold();
+    await enrollment;
+    f.host.close();
+    await setImmediate();
+  }
+});
+
 it('L3: owns at most one relay socket and stays stopped until a new start', async () => {
   const initial = { identity: await generateIdentity(), relayUrl, clients: {} };
   const webPub = publicOf(await generateIdentity());
@@ -323,6 +436,7 @@ it('L3: owns at most one relay socket and stays stopped until a new start', asyn
           if (action === 'ack close') sockets.find((socket) => socket.readyState === wire.CLOSING)?.finishClose();
           if (action === 'tick') await f.tick();
         }
+        await setImmediate(); // Observe next-tick handshake aborts before checking the invariant.
         expect(wire.peak, label).toBeLessThanOrEqual(1);
         if (stoppedAt !== undefined) {
           expect(sockets, `${label}: sockets constructed while stopped`).toHaveLength(stoppedAt);
@@ -345,6 +459,7 @@ it('L3: owns at most one relay socket and stays stopped until a new start', asyn
     seed,
     examples: [
       [['start enable', 'finish start', 'open', 'drop', 'tick', 'drop', 'disable', 'tick', 'start enable', 'close', 'finish start']],
+      [['start enable', 'finish start', 'disable', 'tick']],
       [['start sign-in', 'disable', 'finish start']],
       [['start sign-in', 'finish start', 'disable', 'finish enroll']],
       [['start enable', 'finish start', 'open', 'pair.result', 'disable', 'finish enroll']],
