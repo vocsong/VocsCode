@@ -13,6 +13,7 @@
  * file claims, and it creates one for a built-in name only when the caller explicitly overrides it,
  * because that file takes the built-in's instructions with it.
  */
+import { FRONTMATTER_DIALECTS, splitFrontmatter } from './frontmatter';
 
 /**
  * Claude Code's own delegation targets. A project definition with one of these names does not extend
@@ -59,9 +60,6 @@ export interface ClaudeAgentFileInfo {
   path: string;
 }
 
-/** `---` … `---` opening the file, capturing the body and the newline style actually in use. */
-const FRONTMATTER = /^(﻿?)---(\r?\n)([\s\S]*?)(\r?\n)---/;
-
 function unquote(value: string): string {
   const v = value.trim();
   if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) return v.slice(1, -1).replace(/''/g, "'");
@@ -80,10 +78,10 @@ function quote(value: string): string {
  * with no frontmatter is not a definition at all, so a hand-edited file still opens.
  */
 export function parseClaudeAgentFile(text: string): ParsedClaudeAgentFile | null {
-  const match = FRONTMATTER.exec(text);
-  if (!match) return null;
+  const block = splitFrontmatter(text, FRONTMATTER_DIALECTS.claudeAgent);
+  if (!block) return null;
   const fields: Record<string, string> = {};
-  for (const line of (match[3] as string).split(/\r?\n/)) {
+  for (const line of block.frontmatter.split(/\r?\n/)) {
     if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
     const colon = line.indexOf(':');
     if (colon === -1) continue;
@@ -98,7 +96,7 @@ export function parseClaudeAgentFile(text: string): ParsedClaudeAgentFile | null
       description: (fields.description ?? '').trim(),
       ...(fields.model?.trim() ? { model: fields.model.trim() } : {})
     },
-    prompt: text.slice(match.index + match[0].length).replace(/^[\r\n]+/, '').trim()
+    prompt: text.slice(block.fenceEnd).replace(/^[\r\n]+/, '').trim()
   };
 }
 
@@ -121,10 +119,10 @@ export function serializeClaudeAgentFile(fields: ClaudeAgentFields, prompt: stri
  * prompt this app has no business rewriting. Returns null when the file has no frontmatter to edit.
  */
 export function withClaudeAgentModel(text: string, model: string | undefined): string | null {
-  const match = FRONTMATTER.exec(text);
-  if (!match) return null;
-  const [opening, newline, body] = [match[1] as string, match[2] as string, match[3] as string];
-  const lines = body.split(/\r?\n/);
+  const block = splitFrontmatter(text, FRONTMATTER_DIALECTS.claudeAgent);
+  if (!block) return null;
+  const { bom, newline } = block;
+  const lines = block.frontmatter.split(/\r?\n/);
   const at = lines.findIndex((line) => /^\s*model\s*:/.test(line));
   const replacement = model ? `model: ${quote(model)}` : undefined;
 
@@ -137,6 +135,5 @@ export function withClaudeAgentModel(text: string, model: string | undefined): s
     lines[at] = replacement;
   }
 
-  const rest = text.slice(match.index + match[0].length);
-  return `${opening}---${newline}${lines.join(newline)}${newline}---${rest}`;
+  return `${bom}---${newline}${lines.join(newline)}${newline}---${text.slice(block.fenceEnd)}`;
 }

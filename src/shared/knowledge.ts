@@ -9,6 +9,7 @@
  * No runtime dependencies and no imports outside this folder: the stdio MCP server script loads
  * this file too.
  */
+import { FRONTMATTER_DIALECTS, splitFrontmatter } from './frontmatter';
 
 /** Where a project's working wiki lives, relative to a project root or worktree. */
 export const KNOWLEDGE_DIR = '.vocs-code/wiki';
@@ -433,14 +434,13 @@ function parseInlineList(value: string): string[] {
  */
 export function parseFrontmatter(text: string): { raw: Record<string, unknown>; body: string } | null {
   const normalized = text.replace(/\r\n/g, '\n');
-  if (!normalized.startsWith('---\n')) return null;
-  const end = normalized.indexOf('\n---', 4);
-  if (end < 0) return null;
+  const block = splitFrontmatter(normalized, FRONTMATTER_DIALECTS.knowledge);
+  if (!block) return null;
   const raw: Record<string, unknown> = {};
   let key: string | null = null;
   let item: Record<string, string> | null = null;
   let list: unknown[] | null = null;
-  for (const line of normalized.slice(4, end).split('\n')) {
+  for (const line of block.frontmatter.split('\n')) {
     if (!line.trim() || line.trimStart().startsWith('#')) continue;
     const indent = line.length - line.trimStart().length;
     const trimmed = line.trim();
@@ -481,7 +481,7 @@ export function parseFrontmatter(text: string): { raw: Record<string, unknown>; 
     }
   }
   // Trailing whitespace is not content: it keeps parse(serialize(page)) === page.
-  const body = normalized.slice(end + 4).replace(/^\n+/, '').replace(/\s+$/, '');
+  const body = normalized.slice(block.fenceEnd).replace(/^\n+/, '').replace(/\s+$/, '');
   return { raw, body };
 }
 
