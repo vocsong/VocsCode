@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-02):** Before the fix, the CI-seeded property failed on `open A → note → request`: the loaded transcript placed the note before A, unlike full replay. The same property passed after the fix. Pinned regression replay also confirmed that the deterministic example failed at the pre-checkpoint snapshot on `8fa57e6572d51bc9fb00235069ae417b6c46d3eb` and passed on the production fix.
 
-**Synced at:** `d458f99bc2fe2c6e6efaa09af03ab21b9a5a27a1` (production revision tested; snapshots retain first-upsert order in memory while preserving the earlier disk history).
+**Synced at:** `c8597f2722352399cd9b85be316bd8a4b55a3064` (production revision tested; snapshots retain first-upsert order in memory while preserving the earlier disk history).
