@@ -41,6 +41,8 @@ use the linked commands and coverage rules instead of copying them here.
 | Remote terminal streams (`src/main/remote/terminal-streams.ts`, `src/shared/remote-terminal.ts`, `tests/formal-remote-terminal-streams.test.ts`) | + L3 | Run the [remote terminal streams check](formal/remote-terminal-streams.md). |
 
 | Control journal idempotency (`src/main/control/journal.ts`, `src/main/control/service.ts`, `tests/formal-control-journal-idempotency.test.ts`) | + L3 | Run the [control journal idempotency check](formal/control-journal-idempotency.md). |
+
+| Relay control RPC (`relay/src/control-host.ts`, `tests/formal-relay-control-rpc.test.ts`) | + L3 | Run the [relay-control-rpc check](formal/relay-control-rpc.md). |
 | Compaction window (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction window check](formal/compaction-window.md). |
 | Compaction exclusivity (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction exclusivity check](formal/compaction-exclusivity.md). |
 | Codex turn admission (`src/main/harness/codex-app-server.ts`, `tests/formal-codex-turn-admission.test.ts`, `tests/codex-turn-state.test.ts`) | + L3 | Run the [Codex turn admission check](formal/codex-turn-admission.md). |
