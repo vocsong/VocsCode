@@ -97,6 +97,7 @@ it.each([
   ['src/main/remote/project.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/types.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/harness/pi.ts', ['live.harness', 'live.pi-integration', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
+  ['src/main/harness/codex-app-server.ts', ['live.harness', 'formal.codex-turn-admission', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
 ] as const)('routes %s according to the coverage map', (file, ids) => {
   withRepo(({ write, commit, run }) => {
     write(file, 'changed\n');
