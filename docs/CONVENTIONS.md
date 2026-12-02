@@ -57,9 +57,9 @@ whatever issue or PR 3 happens to be.
   `gh api -H "Accept: application/vnd.github.full+json" <api path> --jq .body_html`.
 
 The **PR metadata** workflow (`scripts/pr-metadata.mjs`) checks develop PRs for these rules and
-the Report tight fields: a Conventional Commits title with a lowercase description, no
-Co-Authored-By or AI-attribution trailers, and Task / Done / Files / Verification / PR in order. It
-lists every `#` + digits it finds as a warning for you to confirm. It is not a required check yet.
+the Report tight field order. It checks the Conventional Commits subject on the PR title and,
+for one-commit PRs, on the commit that supplies the default squash subject. Possible issue or PR
+references are warnings for you to confirm. The workflow is not a required check yet.
 
 ## What never gets committed
 
