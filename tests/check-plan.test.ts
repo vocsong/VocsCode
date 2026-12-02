@@ -104,6 +104,8 @@ it.each([
 
   ['src/main/remote/terminal-streams.ts', ['e2e.remote', 'formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
   ['src/shared/remote-terminal.ts', ['formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
+
+  ['src/main/remote/host.ts', ['e2e.remote', 'formal.remote-host-reconnect', ...changedTests, ...staticChecks]],
   ['src/main/remote/relay-url.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/project.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/types.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
