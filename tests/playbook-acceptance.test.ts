@@ -65,7 +65,9 @@ function scenario() {
   const fakeGh = path.join(fixtures, 'fake-gh.cjs');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive)$/i.test(key))),
+      // Preserve the hosted Windows environment for PowerShell/CIM, but never inherit Git overrides.
+      process.platform === 'win32' ? !/^git_/i.test(key) :
+        /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive)$/i.test(key))),
     LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_ALLOW_PROTOCOL: 'file',
     VOCS_READINESS_GH: fakeGh, VOCS_BUILDERS_GH_SCRIPT: fakeGh,
     TEST_GH_CALLS: callsFile, TEST_GH_REPLIES: repliesFile,
@@ -74,17 +76,6 @@ function scenario() {
   const options = { cwd: repo, env, windowsHide: true, encoding: 'utf8' as const, timeout: 15_000 };
   function run(cwd: string, command: string, args: string[], exit = 0, input?: string) {
     const result = spawnSync(command, args, { ...options, cwd, input });
-    if (process.platform === 'win32' && result.stderr?.includes('Windows process query failed (ETIMEDOUT)')) {
-      // Compare on the same worker, after the real failure, without dumping environment values.
-      const query = `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId=${process.pid}' | ForEach-Object { $_.CreationDate.ToUniversalTime().Ticks }`;
-      for (const [label, probeEnv] of [['restricted', env], ['inherited', process.env]] as const) {
-        const started = Date.now();
-        const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], {
-          ...options, cwd, env: { ...probeEnv, LC_ALL: 'C', GH_PROMPT_DISABLED: '1', GIT_OPTIONAL_LOCKS: '0' }, timeout: 8_000
-        });
-        console.warn(`Windows CIM (${label}): ${Date.now() - started}ms, exit=${probe.status}, error=${probe.error?.code ?? 'none'}, identity=${/^\d+$/.test(probe.stdout?.trim() ?? '')}`);
-      }
-    }
     expect(result.status, `${path.basename(command)} ${args.join(' ')}\n${result.error ?? ''}\n${result.stderr}\n${result.stdout}`).toBe(exit);
     return result.stdout.trimEnd();
   }
