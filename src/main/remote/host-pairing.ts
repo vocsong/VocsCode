@@ -138,11 +138,11 @@ export class HostPairingController {
           creds.deviceId = body.hostDeviceId;
           creds.deviceToken = token;
           await this.deps.saveCreds();
+          this.deps.log('info', `remote: this computer was added in the browser (device ${body.hostDeviceId})`);
+          this.deps.audit?.record('sign-in-registered', { device: body.hostDeviceId });
           if (gen !== this.deps.generation() || this.deps.getCreds() !== creds) return;
           this.signingIn = undefined;
           this.deps.setDetail(undefined);
-          this.deps.log('info', `remote: this computer was added in the browser (device ${body.hostDeviceId})`);
-          this.deps.audit?.record('sign-in-registered', { device: body.hostDeviceId });
           await this.deps.connect(gen);
           return;
         }

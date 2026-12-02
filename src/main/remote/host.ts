@@ -346,10 +346,11 @@ export class RemoteHost implements RemoteHostPort {
     this.pairing.clearPairing();
     this.relayClient.clearAccess();
     await this.saveCreds();
-    if (gen !== this.generation || this.creds !== creds) return;
-    this.detail = detail;
+    // The write happened even if the connection that initiated it is no longer current.
     this.deps.log('warn', `remote: ${detail}`);
     this.deps.audit?.record('host-revoked');
+    if (gen !== this.generation || this.creds !== creds) return;
+    this.detail = detail;
     // Sessions keyed to the old registration are dead; reconnect in enrolling mode.
     this.ws?.close();
     this.push();
