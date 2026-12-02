@@ -84,7 +84,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const openFile = useCallback(
     (path: string, line?: number) => {
       if (/\.(?:html?|xhtml)$/i.test(path)) {
-        void invoke('app:openPath', { path, sessionId: session.id });
+        void invoke('app:openLocalDocument', { path, sessionId: session.id });
         return;
       }
       useStore.getState().revealFile(session.id, path, line);

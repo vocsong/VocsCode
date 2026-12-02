@@ -117,9 +117,13 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       const pending = pendingWrites.get(key);
       if (pending) await pending;
       if (!current(seq)) return;
-      const r = imageMimeType(rel)
-        ? { content: '', truncated: false, image: await invoke('fs:readImage', { sessionId, path: rel }) }
-        : await invoke('fs:read', { sessionId, path: rel, maxBytes: FILE_PREVIEW_MAX_BYTES });
+      const r = target.external
+        ? imageMimeType(rel)
+          ? { content: '', truncated: false, image: await invoke('fs:readImageExternal', { path: rel }) }
+          : await invoke('fs:readExternal', { path: rel, maxBytes: FILE_PREVIEW_MAX_BYTES })
+        : imageMimeType(rel)
+          ? { content: '', truncated: false, image: await invoke('fs:readImage', { sessionId, path: rel }) }
+          : await invoke('fs:read', { sessionId, path: rel, maxBytes: FILE_PREVIEW_MAX_BYTES });
       if (!current(seq)) return;
       if (discard) updateDraft(key);
       // Don't carry undo history across files, an explicit discard, or a changed disk baseline.
@@ -141,7 +145,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
     setFailure(null);
     setMatches(null);
     setReading(false);
-    if (target.exact || !canInvoke('fs:resolve')) {
+    if (target.exact || target.external || !canInvoke('fs:resolve')) {
       setResolving(false);
       void openFile(target.path, target.line, seq);
       return;
@@ -257,7 +261,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
         {isMd && (
           <Button size="sm" variant="ghost" icon={mdView ? 'file' : 'eye'} onClick={() => setMdView((v) => !v)} title={mdView ? 'Show source' : 'Show markdown preview'} aria-label={mdView ? 'Show source' : 'Show markdown preview'} />
         )}
-        {preview && canInvoke('app:openInEditor') && (
+        {preview && !target.external && canInvoke('app:openInEditor') && (
           <Button
             size="sm"
             variant="ghost"

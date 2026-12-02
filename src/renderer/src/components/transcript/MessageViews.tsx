@@ -4,7 +4,6 @@ import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-reques
 import type { TranscriptItem } from '../../../../shared/types';
 import { invoke, isWeb } from '../../api';
 import { useCanInvoke, useTranscriptCapabilities } from '../../capabilities';
-import { fileManagerName } from '../../file-open';
 import { useStore } from '../../store';
 import { useMarkdownImages } from '../../use-markdown-images';
 import { useStreamingMarkdown } from '../../use-streaming-markdown';
@@ -153,6 +152,10 @@ function AssistantMessageBody({
   const markup = useMemo(() => ({ __html: html }), [html]);
   const { openFile } = useTranscriptCapabilities();
   const canRevealOutside = useCanInvoke('app:showInFolder');
+  const canReadOutside = useCanInvoke('fs:readExternal');
+  const canOpenDocument = useCanInvoke('app:openLocalDocument');
+  // Any way out of the session folder is enough to colour the reference; the click picks one.
+  const canOpenOutside = canRevealOutside || canReadOutside || canOpenDocument;
   const root = !isWeb && openFile && cwd !== undefined ? cwd : undefined;
   const body = useMarkdownImages(html, sessionId, cwd, onImageExpand);
   useLayoutEffect(() => {
@@ -161,7 +164,7 @@ function AssistantMessageBody({
     for (const el of body.current?.querySelectorAll<HTMLElement>('a[href], [data-file]') ?? []) {
       const path = el.getAttribute('data-file');
       const href = el.getAttribute('href');
-      const kind = path && root !== undefined ? transcriptFileKind(path, root, canRevealOutside)
+      const kind = path && root !== undefined ? transcriptFileKind(path, root, canOpenOutside)
         : path === null && href && /^https?:\/\//i.test(href) ? (canOpenPr && parseGitHubPullRequestUrl(href) ? 'pr' : 'external')
         : undefined;
       if (kind) el.dataset.linkKind = kind;
@@ -171,8 +174,7 @@ function AssistantMessageBody({
           el.setAttribute('role', 'link');
           el.tabIndex = 0;
           const line = el.getAttribute('data-line');
-          el.title = kind === 'explorer' ? `Show ${path} in ${fileManagerName()}`
-            : kind === 'folder' ? `Show ${path} in the Files panel`
+          el.title = kind === 'folder' ? `Show ${path} in the Files panel`
             : kind === 'html-file' ? `Open ${path} in the browser`
             : `Preview ${path}${line ? ` at line ${line}` : ''}`;
         } else {
@@ -182,7 +184,7 @@ function AssistantMessageBody({
         }
       }
     }
-  }, [body, markup, cwd, root, canOpenPr, canRevealOutside]);
+  }, [body, markup, cwd, root, canOpenPr, canOpenOutside]);
   // A deep-search jump into a row that is only reasoning matched that reasoning: show it.
   const jumpHere = useStore((s) => !!s.searchJump && s.searchJump.sessionId === sessionId && s.searchJump.itemId === item.id);
   const proseless = !item.text;

@@ -121,6 +121,12 @@ describe('renderMarkdown file references', () => {
     const html = renderMarkdown('Choose either/or and read/skip as you like.', { fileLinks: true });
     expect(html).not.toContain('data-file');
   });
+
+  it('does not start a path inside a URL', () => {
+    // `file:///G:/x` must not be read as a drive path beginning at its last `e`.
+    const html = renderMarkdown('Open file:///G:/proj/report.html and https://example.com/a/b.ts directly.', { fileLinks: true });
+    expect(html).not.toContain('data-file');
+  });
 });
 
 describe('every coloured link opens something', () => {
@@ -479,21 +485,21 @@ describe('file mentions open the right-panel preview', () => {
     expect(reads()).toEqual([['fs:read', { sessionId: session.id, path: 'src/hello.ts', maxBytes: 200_000 }]]);
   });
 
-  it('shows a file outside the session folder in File Explorer without reading or previewing it', async () => {
-    invokeMock.mockImplementation(async (channel: string) => (channel === 'app:showInFolder' ? { ok: true } : {}));
-    act(() => useStore.getState().revealFile(session.id, 'G:/elsewhere/SideGuard-Q-2026-10.zip'));
-    // The file manager's name follows the platform, which the hoisted imports read before the stub above.
-    await waitFor(() => expect(useStore.getState().toasts.map((t) => [t.kind, t.text])).toEqual([
-      ['info', expect.stringMatching(/^Showing SideGuard-Q-2026-10\.zip in .+: files outside this session cannot be previewed here$/)]
-    ]));
-    expect(invokeMock).toHaveBeenCalledWith('app:showInFolder', { sessionId: session.id, path: 'G:/elsewhere/SideGuard-Q-2026-10.zip' });
+  it('previews a file outside the session folder read-only instead of bouncing to File Explorer', async () => {
+    invokeMock.mockImplementation(async (channel: string) => (channel === 'fs:readExternal' ? { content: 'outside', truncated: false, readOnly: true } : {}));
+    render(<FilePreviewPane />);
+    act(() => useStore.getState().revealFile(session.id, 'G:/elsewhere/notes.txt'));
+    await expectEditor('outside');
+    expect(invokeMock).toHaveBeenCalledWith('fs:readExternal', expect.objectContaining({ path: 'G:/elsewhere/notes.txt' }));
+    // Never through the workspace-scoped channel, never launched, and not editable here.
     expect(reads()).toHaveLength(0);
-    expect(target()).toBeUndefined();
+    expect(invokeMock).not.toHaveBeenCalledWith('app:showInFolder', expect.anything());
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
   });
 
-  it('refuses a mention outside the session folder where the host cannot show it', async () => {
+  it('refuses a mention outside the session folder where the host can neither read nor show it', async () => {
     const harness = window.harness as unknown as { can?: (channel: string) => boolean };
-    harness.can = (channel) => channel !== 'app:showInFolder';
+    harness.can = (channel) => !['app:showInFolder', 'fs:readExternal', 'app:openLocalDocument'].includes(channel);
     try {
       act(() => useStore.getState().revealFile(session.id, 'G:/elsewhere/secrets.ts'));
       await waitFor(() => expect(useStore.getState().toasts.map((t) => [t.kind, t.text])).toEqual([['error', 'Cannot open files outside G:/proj/a']]));

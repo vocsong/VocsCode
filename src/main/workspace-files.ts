@@ -212,6 +212,43 @@ export async function readWorkspaceFile(
   }
 }
 
+/**
+ * One read-only preview of a file outside the session folder. The caller has already refused
+ * network, device and relative forms (`localAbsolutePath` at the IPC boundary); nothing here
+ * writes, launches, or re-reads a path the renderer composed after a click.
+ */
+export async function readLocalFile(absolute: string, maxBytes?: number): Promise<IpcResponse<'fs:readExternal'>> {
+  const initial = await fs.lstat(absolute);
+  if (!initial.isFile()) throw new Error('Only a regular file can be previewed.');
+  const requested = typeof maxBytes === 'number' && Number.isFinite(maxBytes) ? maxBytes : DEFAULT_MAX_BYTES;
+  const limit = Math.min(Math.max(0, Math.trunc(requested)), MAX_BYTES);
+  const handle = await fs.open(absolute, constants.O_RDONLY | SAFE_OPEN_FLAGS);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile()) throw new Error('Only a regular file can be previewed.');
+    const bytes = await readPrefix(handle, Math.min(opened.size, limit));
+    const truncated = (await handle.stat()).size > bytes.length;
+    // Same rule as a workspace preview: a complete non-UTF-8 file is binary, a cut one is text.
+    if (truncated ? bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0) : !isText(bytes)) {
+      return { content: '', truncated: false, binary: true };
+    }
+    return { content: bytes.toString('utf8'), truncated, readOnly: true };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The workspace image caps and MIME allowlist, applied to a picture outside the session folder. */
+export async function readLocalImage(absolute: string): Promise<WorkspaceImage | null> {
+  const mimeType = imageMimeType(absolute);
+  if (!mimeType) return null;
+  const stat = await fs.lstat(absolute);
+  if (!stat.isFile()) return null;
+  if (stat.size > MAX_IMAGE_BYTES) return { mimeType, data: '', size: stat.size, tooLarge: true };
+  const bytes = await fs.readFile(absolute);
+  return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false };
+}
+
 function assertWritableTextFile(stat: BigIntStats): void {
   if (!stat.isFile() || stat.nlink !== 1n) throw new Error('Only existing regular files without hard links can be saved.');
   if (stat.size > FILE_PREVIEW_MAX_BYTES) throw new Error('File is too large to edit in the preview.');

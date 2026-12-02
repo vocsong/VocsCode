@@ -487,6 +487,12 @@ export interface IpcContract {
   'fs:writeText': [{ sessionId: string; path: string; content: string; expectedContent: string }, void];
   /** An image file as base64 for the Files panel preview; null outside the workspace or for a non-image path. */
   'fs:readImage': [{ sessionId: string; path: string }, WorkspaceImage | null];
+  /** Read-only preview of a local file outside the session folder. The path is absolute and the
+   *  main process refuses network, device and relative forms before touching the filesystem. */
+  'fs:readExternal': [{ path: string; maxBytes?: number }, { content: string; truncated: boolean; binary?: boolean; readOnly?: boolean }];
+  'fs:readImageExternal': [{ path: string }, WorkspaceImage | null];
+  /** Open a local HTML file in the default browser, inside or outside the session folder. */
+  'app:openLocalDocument': [{ sessionId: string; path: string }, void];
 
   /** Layer 2 project knowledge for one session's project: pages, proposals and review state. */
   'knowledge:view': [{ sessionId: string }, KnowledgeView];

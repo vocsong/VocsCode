@@ -50,7 +50,7 @@ function linkFileRef(href: string): FileRef | null {
  * filter stays stricter than `any` in `file-refs`: no separator-only folders, no unknown
  * extensions. A token that would only confuse a reader stays text.
  */
-const PROSE_PATH = /[A-Za-z]:[\\/][^\s<>"'`|?*]+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,9}/g;
+const PROSE_PATH = /(?<![\w/.@-])(?:[A-Za-z]:[\\/][^\s<>"'`|?*]+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,9})/g;
 
 /** Escapes everything the prose did not turn into a file reference. */
 function linkProsePaths(text: string): string {

@@ -44,15 +44,18 @@ export function canOpenTranscriptPullRequest(session: SessionMeta | undefined, a
 }
 
 /** Mirrors revealFile's routing without reading or resolving files ahead of a click. */
-export function transcriptFileKind(path: string, root: string, canRevealOutside: boolean) {
+export function transcriptFileKind(path: string, root: string, canOpenOutside: boolean) {
   const target = path.trim();
   if (!target || /^[\\/]{2}/.test(target)) return;
   const relative = workspaceRelativePath(root, target);
   if (relative === null) {
     const drivePath = /^[A-Za-z]:[\\/]/.test(target);
     const local = platform === 'win32' ? drivePath : target.startsWith('/') || (platform === 'unknown' && drivePath);
-    if (canRevealOutside && local) return 'explorer';
-    return;
+    if (!canOpenOutside || !local) return;
+    // A page opens in the browser; a picture opens in the lightbox; anything else previews here
+    // read-only. None of them is left as dead text for being outside the session folder.
+    if (/\.(?:html?|xhtml)$/i.test(target)) return 'html-file';
+    return imageMimeType(target) ? 'external-image' : 'external-file';
   }
   if (relative === '' || /[\\/]$/.test(target)) return 'folder';
   if (imageMimeType(relative)) return 'image-file';

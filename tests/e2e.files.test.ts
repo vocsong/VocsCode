@@ -161,7 +161,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     const markdown = message.locator('.md');
     const actions = [
       ['external', 'External site'], ['pr', 'Demo pull request'], ['file', 'Workspace readme'],
-      ['folder', 'Artifact folder'], ['image-file', 'Screenshot file'], ['explorer', 'Outside file'],
+      ['folder', 'Artifact folder'], ['image-file', 'Screenshot file'], ['external-image', 'Outside file'],
       ['image-preview', 'Preview Relative screenshot'],
     ] as const;
     const colors = await Promise.all(actions.map(async ([kind, name]) => {

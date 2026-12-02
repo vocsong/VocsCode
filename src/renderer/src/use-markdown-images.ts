@@ -21,6 +21,16 @@ function localPath(cwd: string, raw: string): string | null {
   return rel && imageMimeType(rel) ? rel : null;
 }
 
+/** An absolute local picture outside the session folder, read read-only on demand. */
+function externalPath(raw: string): string | null {
+  let path: string;
+  try { path = decodeURIComponent(raw).trim(); } catch { return null; }
+  if (!path || path.length > 4096 || /[\x00-\x1f\x7f%?#]/.test(path) || /^[\\/]{2}/.test(path)) return null;
+  if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(path)) return null;
+  if ((/^[a-z]:[\\/]/i.test(path) ? path.slice(2) : path).includes(':')) return null;
+  return imageMimeType(path) ? path : null;
+}
+
 function dataSource(image: WorkspaceImage | null, path: string): string | null {
   if (!image || image.tooLarge || image.mimeType !== imageMimeType(path) || !Number.isFinite(image.size) || image.size <= 0 || image.size > MAX_IMAGE_BYTES) return null;
   if (!image.data || image.data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || image.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data)) return null;
@@ -61,9 +71,28 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
       const alt = placeholder.getAttribute('data-image-alt') || 'Image';
       const unavailable = () => { placeholder.textContent = `${alt} (image unavailable)`; };
       unavailable();
-      const path = localPath(cwd, placeholder.getAttribute('data-local-image') ?? '');
-      if (!path) continue;
-      let pending = scope.cache.get(path);
+      const raw = placeholder.getAttribute('data-local-image') ?? '';
+      // A remote picture is not fetched (that would leak the page view to its host); the name
+      // becomes a link that opens it in the browser instead of a line of dead text.
+      if (/^https?:\/\//i.test(raw.trim())) {
+        const url = raw.trim();
+        const link = document.createElement('a');
+        // A real href so the transcript labels it like any other web link and the shared click
+        // handler opens it; the page still never fetches the picture itself.
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noreferrer';
+        link.className = 'file-ref';
+        link.textContent = alt;
+        link.title = 'Open image in the browser';
+        placeholder.replaceChildren(link);
+        continue;
+      }
+      const inside = localPath(cwd, raw);
+      const outside = inside ? null : externalPath(raw);
+      const key = inside ?? outside;
+      if (!key) continue;
+      let pending = scope.cache.get(key);
       if (!pending) {
         if (scope.cache.size >= MAX_IMAGES) continue;
         // Serialize reads so a message cannot have eight 20 MB IPC responses in flight.
@@ -72,13 +101,16 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         pending = scope.queue.then(async () => {
           if (!scope.active || scope.generation !== generation || scope.chars >= MAX_DATA_CHARS) return null;
           try {
-            const src = dataSource(await invoke('fs:readImage', { sessionId, path }), path);
+            const image = inside
+              ? await invoke('fs:readImage', { sessionId, path: inside })
+              : await invoke('fs:readImageExternal', { path: key });
+            const src = dataSource(image, key);
             if (!scope.active || scope.generation !== generation || !src || scope.chars + src.length > MAX_DATA_CHARS) return null;
             scope.chars += src.length;
             return src;
           } catch { return null; }
         });
-        scope.cache.set(path, pending);
+        scope.cache.set(key, pending);
         scope.queue = pending.then(() => undefined);
       }
       placeholder.textContent = `${alt} (Loading image…)`;
@@ -91,7 +123,7 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         image.style.height = 'auto';
         image.onerror = () => {
           if (!live || !scope.active) return;
-          scope.cache.set(path, Promise.resolve(null));
+          scope.cache.set(key, Promise.resolve(null));
           unavailable();
         };
         image.src = src;
