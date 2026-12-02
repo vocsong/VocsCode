@@ -6,8 +6,8 @@
  * - the title is a Conventional Commits subject whose description starts lowercase;
  * - no commit carries a Co-Authored-By or AI-attribution trailer;
  * - the description has the Task / Done / Files / Verification / PR fields in that order (Notes is optional);
- * - every `#` + digits outside a code span is listed as a warning, so the author can confirm it is
- *   an intended reference (GitHub links and backlinks them all).
+ * - every `#` + digits outside Markdown code is listed as a warning, so the author can confirm it is
+ *   an intended reference. Commit messages are plain text, not Markdown.
  *
  * Usage (CI): node scripts/pr-metadata.mjs --event "$GITHUB_EVENT_PATH" --range <base-sha>..<head-sha>
  * Exits 1 when there are errors, 0 otherwise (warnings never fail).
@@ -21,9 +21,25 @@ const TITLE = new RegExp(`^(?:${TYPES.join('|')})(?:\\([^()\\s]+\\))?!?: (\\S)`)
 export const REPORT_FIELDS = ['Task', 'Done', 'Files', 'Verification', 'PR'];
 const ATTRIBUTION = [/^co-authored-by:/im, /^generated (?:with|by) .*(?:claude|codex|copilot|cursor|gemini|chatgpt|ai\b)/im, /🤖 generated/i];
 
-/** Drop fenced blocks and inline code spans, where GitHub does not autolink. */
-function withoutCode(text) {
-  return text.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+/** Ignore top-level Markdown fences, including unclosed ones, without joining surrounding lines. */
+function withoutFences(text) {
+  let fence;
+  return text.split(/\r?\n/).map((line) => {
+    const marker = /^ {0,3}(`{3,}(?!`)|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
+      return '';
+    }
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      return '';
+    }
+    return line;
+  }).join('\n');
+}
+
+function withoutInlineCode(text) {
+  return text.replace(/`[^`\n]*`/g, '');
 }
 
 /**
@@ -44,7 +60,7 @@ export function checkPrMetadata({ title, body, commits }) {
     }
   });
 
-  const text = body ?? '';
+  const text = withoutFences(body ?? '');
   let last = -1;
   for (const field of REPORT_FIELDS) {
     // A bold field (`- **Task** — …`) or a heading (`## Task`).
@@ -54,15 +70,15 @@ export function checkPrMetadata({ title, body, commits }) {
     else last = at;
   }
 
-  for (const source of [['title', title], ['description', text], ...commits.map((message, i) => [`commit ${i + 1}`, message])]) {
-    const refs = [...new Set(withoutCode(source[1]).match(/(?<![\w&/])#\d+\b/g) ?? [])];
+  for (const source of [['title', withoutInlineCode(title)], ['description', withoutInlineCode(text)], ...commits.map((message, i) => [`commit ${i + 1}`, message])]) {
+    const refs = [...new Set(source[1].match(/(?<![\w&/])#\d+\b/g) ?? [])];
     if (refs.length) warnings.push(`${source[0]} links ${refs.join(', ')}; confirm each is an intended issue or PR reference`);
   }
   return { errors, warnings };
 }
 
 function commitMessages(range) {
-  const run = spawnSync('git', ['log', '--no-merges', '--format=%B%x00', range], { encoding: 'utf8' });
+  const run = spawnSync('git', ['log', '--format=%B%x00', range], { encoding: 'utf8' });
   if (run.status !== 0) throw new Error(run.stderr.trim() || `git log ${range} failed`);
   return run.stdout.split('\0').map((message) => message.trim()).filter(Boolean);
 }
