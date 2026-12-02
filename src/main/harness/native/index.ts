@@ -194,7 +194,7 @@ export class NativeAdapter implements HarnessAdapter {
 
   private async runTurn(needsFollowUp = false): Promise<void> {
     // Remember which input started setup. A later steer can take priority at dispatch,
-    // but if setup is interrupted, only the original input is consumed.
+    // but if setup is interrupted, only the original input is retained in history.
     const setupQueue = needsFollowUp ? (this.steer.length ? this.steer : this.queue) : undefined;
     this._busy = true;
     this.abort = new AbortController();
@@ -325,7 +325,8 @@ export class NativeAdapter implements HarnessAdapter {
       }
     } finally {
       if (status === 'interrupted' && needsFollowUp && setupQueue) {
-        setupQueue.shift();
+        const input = setupQueue.shift();
+        if (input) this.appendInput(input);
         this.reportQueued();
       }
       // Every tool_use must be answered before the next request, even after an interrupt or error.
