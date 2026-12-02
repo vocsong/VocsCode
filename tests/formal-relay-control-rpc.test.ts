@@ -73,7 +73,7 @@ const step = fc.oneof(
   fc.record({ kind: fc.constant('call' as const), count: fc.constantFrom(1, 9, 33),
     controller: fc.integer({ min: 0, max: 4 }), host: fc.integer({ min: 0, max: 1 }), spread: fc.boolean() }),
   fc.record({ kind: fc.constant('reply' as const), newest: fc.boolean(),
-    via: fc.constantFrom('original', 'current'), closeDuringReply: fc.boolean() }),
+    via: fc.constantFrom('original', 'current', 'otherHost', 'superseded', 'closing'), closeDuringReply: fc.boolean() }),
   fc.record({ kind: fc.constant('replace' as const), host: fc.integer({ min: 0, max: 1 }) }),
   fc.record({ kind: fc.constant('close' as const), host: fc.integer({ min: 0, max: 1 }) }),
   fc.record({ kind: fc.constant('tick' as const), ms: fc.constantFrom(1, TIMEOUT - 1, TIMEOUT) }),
@@ -86,6 +86,7 @@ it('L3: forwarded control calls settle exactly once, with matching replies and b
       const { bridge, sockets, wire, open } = await fixture();
       const calls: Call[] = [];
       const current = new Map([[0, 0], [1, 1]]);
+      const superseded = new Map<number, number>(); // socket -> host
       const signal = new AbortController().signal;
       let now = 0;
       const retire = (host: number, socket: number) => {
@@ -93,6 +94,7 @@ it('L3: forwarded control calls settle exactly once, with matching replies and b
         for (const call of calls) if (call.socket === socket) call.expected ??= UNAVAILABLE;
       };
       const close = (host: number, socket: number) => {
+        superseded.delete(socket);
         retire(host, socket);
         const ws = sockets[socket];
         ws.close();
@@ -116,6 +118,7 @@ it('L3: forwarded control calls settle exactly once, with matching replies and b
         }
       };
       for (const [index, action] of steps.entries()) {
+        const label = `step ${index}: ${JSON.stringify(action)}`;
         switch (action.kind) {
           case 'call':
             // Start a burst without awaiting outstanding RPCs, including calls competing for the last slot.
@@ -138,29 +141,48 @@ it('L3: forwarded control calls settle exactly once, with matching replies and b
             }
             break;
           case 'reply': {
-            // Keep settled requests selectable so duplicate and late replies are ordinary steps.
-            const forwarded = calls.filter((call) => call.deadline !== undefined);
-            const target = action.newest ? forwarded.at(-1) : forwarded[0];
+            // Keep settled requests selectable for duplicate/late replies, but challenge
+            // the socket fence with IDs that still have a pending caller.
+            const allowSettled = action.via === 'original' || action.via === 'current';
+            const candidates = calls.filter((call) => call.socket !== undefined && (allowSettled || !call.expected));
+            const target = action.newest ? candidates.at(-1) : candidates[0];
             if (target?.socket === undefined) break;
-            const socket = action.via === 'original' ? target.socket : current.get(target.host);
+            const replyHost = action.via === 'otherHost' ? 1 - target.host : target.host;
+            const socket = action.via === 'original' || action.via === 'closing' ? target.socket
+              : action.via === 'superseded' ? [...superseded].find(([, host]) => host === replyHost)?.[0]
+                : current.get(replyHost);
             if (socket === undefined) break;
             const sent = wire.get(target.key)?.[0];
             if (!sent) throw new Error(`No frame for ${target.key}`);
             const ws = sockets[socket];
             const result = { key: target.key, step: index };
+            if (action.via === 'closing') {
+              // A queued message can reach the bridge after readyState changes but before
+              // the close callback. It must not settle the call ahead of that callback.
+              ws.close();
+              current.delete(replyHost);
+            }
             const response = bridge.response(ws, ws.id, ACCOUNT,
               JSON.stringify({ t: 'control.response', id: sent.frame.id, ok: true, result }));
-            if (action.closeDuringReply) close(target.host, socket);
+            if (action.via !== 'closing' && action.closeDuringReply) close(replyHost, socket);
             else if (socket === target.socket && current.get(target.host) === socket) {
               target.expected ??= { kind: 'resolved', reply: { ok: true, result } };
             }
             await response;
+            if (action.via === 'closing') {
+              await vi.advanceTimersByTimeAsync(0);
+              check(`${label} before close callback`);
+              close(replyHost, socket);
+            }
             break;
           }
           case 'replace': {
             const previous = current.get(action.host);
             // Supersession settles work without physically closing the previous connection.
-            if (previous !== undefined) retire(action.host, previous);
+            if (previous !== undefined) {
+              superseded.set(previous, action.host);
+              retire(action.host, previous);
+            }
             current.set(action.host, open(action.host));
             break;
           }
@@ -178,7 +200,7 @@ it('L3: forwarded control calls settle exactly once, with matching replies and b
             break;
         }
         await vi.advanceTimersByTimeAsync(0);
-        check(`step ${index}: ${JSON.stringify(action)}`);
+        check(label);
       }
       // Leave no generated request pending; missing settlements must fail without hanging the test.
       for (const call of calls) call.expected ??= UNAVAILABLE;
@@ -211,6 +233,15 @@ it('L3: forwarded control calls settle exactly once, with matching replies and b
         { kind: 'reply', newest: false, via: 'current', closeDuringReply: false },
         { kind: 'reply', newest: false, via: 'original', closeDuringReply: true },
         { kind: 'reply', newest: true, via: 'original', closeDuringReply: false },
+      ]],
+      [[
+        { kind: 'replace', host: 0 },
+        { kind: 'call', count: 1, host: 0, controller: 0, spread: false },
+        { kind: 'call', count: 1, host: 1, controller: 1, spread: false },
+        { kind: 'reply', newest: false, via: 'otherHost', closeDuringReply: false },
+        { kind: 'reply', newest: false, via: 'superseded', closeDuringReply: false },
+        { kind: 'reply', newest: false, via: 'original', closeDuringReply: false },
+        { kind: 'reply', newest: true, via: 'closing', closeDuringReply: false },
       ]],
     ],
   });
