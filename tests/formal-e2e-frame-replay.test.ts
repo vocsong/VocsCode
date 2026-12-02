@@ -164,6 +164,24 @@ describe('L3: e2e frame delivery', () => {
     }
   }, 15_000);
 
+  it('delivers an offline frame before a live frame on reconnect', async () => {
+    const identity = await generateIdentity();
+    const { hub, register } = await relayBoundary(publicOf(identity));
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, false, ['encrypt', 'decrypt']);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const wire = (seq: number) => sealFrame(key, salt, seq, { seq }).then((payload) =>
+      JSON.stringify({ t: 'd', to: browserId, seq, payload }));
+    const [offline, live] = await Promise.all([wire(0), wire(1)]);
+    const host = { send: () => undefined, close: () => undefined };
+    const delivered: Wire[] = [];
+    const browser = { send: (raw: string) => { delivered.push(parse(raw)); }, close: () => undefined };
+    register(host, 'host', hostId);
+    await hub.message(host, offline);
+    register(browser, 'client', browserId);
+    await Promise.all([hub.clientOpened(browser, browserId), hub.message(host, live)]);
+    expect(delivered.map(({ seq }) => seq)).toEqual([0, 1]);
+  });
+
   it('drains the offline queue before forwarding newer live frames', async () => {
     const step = fc.constantFrom('send', 'close', 'open', 'open while live');
     const identity = await generateIdentity();
