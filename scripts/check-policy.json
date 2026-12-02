@@ -103,6 +103,13 @@
       ]
     },
     {
+      "id": "oauth-grant-custody",
+      "paths": ["src/main/mcp/oauth.ts", "tests/formal-oauth-grant-custody.test.ts"],
+      "checks": [
+        { "id": "formal.oauth-grant-custody", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/oauth-grant-custody.md" }
+      ]
+    },
+    {
       "id": "compaction-window",
       "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
       "checks": [

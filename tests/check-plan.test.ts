@@ -88,6 +88,8 @@ it.each([
   ['tests/playbook-builders-cleanup.test.ts', [...changedTests, ...staticChecks, 'windows.builder']],
   ['src/main/process-tracker.ts', ['e2e.processes', ...changedTests, 'offline.processes', ...staticChecks, 'windows.offline']],
   ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
+  ['src/main/mcp/oauth.ts', ['e2e.vocs-account', 'formal.oauth-grant-custody', ...changedTests, ...staticChecks]],
+  ['tests/formal-oauth-grant-custody.test.ts', ['formal.oauth-grant-custody', ...changedTests, ...staticChecks]],
   ['src/main/session-compaction.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-compaction-window.test.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-session-approvals.test.ts', ['formal.session-approvals', ...changedTests, ...staticChecks]],
