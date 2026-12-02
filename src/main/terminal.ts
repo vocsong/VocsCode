@@ -15,6 +15,7 @@ import type * as HeadlessModule from '@xterm/headless';
 import type * as SerializeModule from '@xterm/addon-serialize';
 import { FLOW_HIGH_WATER, FLOW_LOW_WATER, baseName, cleanTitle, parseOscCwd, type ShellKind, type ShellOption, type TerminalInfo, type TerminalSettings } from '../shared/terminal';
 import { which } from './runtime';
+import { scrubInheritedSessionId, withSessionId } from './session-env';
 import { errorMessage, shortId } from './util/async';
 import { ensureDir, readJson, writeJson } from './util/fs';
 
@@ -129,14 +130,18 @@ export function resolveShell(ts: TerminalSettings, override?: ShellKind, shells:
 }
 
 /** The PTY's environment: the app's, minus Electron's node-mode switch, plus what terminals advertise. */
-export function terminalEnv(base: NodeJS.ProcessEnv, version: string): Record<string, string> {
+export function terminalEnv(base: NodeJS.ProcessEnv, version: string, sessionId?: string): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(base)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_NO_ATTACH_CONSOLE') env[k] = v;
+  for (const [k, v] of Object.entries(base)) {
+    if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_NO_ATTACH_CONSOLE') env[k] = v;
+  }
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
   env.TERM_PROGRAM = 'vocs-code';
   env.TERM_PROGRAM_VERSION = version;
   env.VOCS_CODE = '1';
+  if (sessionId) return withSessionId(env, sessionId);
+  scrubInheritedSessionId(env);
   return env;
 }
 
@@ -620,7 +625,7 @@ export class TerminalManager {
     }
     let proc: IPty;
     try {
-      proc = spawn(shell.file, shell.args, { name: 'xterm-256color', cols: t.cols, rows: t.rows, cwd: t.info.cwd, env: terminalEnv(process.env, this.deps.version) });
+      proc = spawn(shell.file, shell.args, { name: 'xterm-256color', cols: t.cols, rows: t.rows, cwd: t.info.cwd, env: terminalEnv(process.env, this.deps.version, t.info.sessionId) });
     } catch (e) {
       const message = `Could not start ${shell.name} (${shell.file}) in ${t.info.cwd}: ${errorMessage(e)}`;
       this.deps.log('warn', `terminal ${t.info.id}: ${message}`);
