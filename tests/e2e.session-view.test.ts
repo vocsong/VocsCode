@@ -1090,11 +1090,15 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
       const readBolts = (animated: boolean) => electric.evaluate(async (el, animated) => {
         const svg = el as SVGSVGElement;
+        // The viewBox follows a ResizeObserver, so a resize just before this read leaves it a callback
+        // behind. Wait for it to catch up, then read everything in one synchronous pass.
+        const sized = () => svg.viewBox.baseVal.width === svg.clientWidth && svg.viewBox.baseVal.height === svg.clientHeight;
+        const settleBy = performance.now() + 5000;
+        while (!sized() && performance.now() < settleBy) await new Promise((resolve) => setTimeout(resolve, 16));
         const rim = svg.querySelector<SVGRectElement>('rect')!;
         const bounds = rim.getBBox();
         const radius = rim.rx.baseVal.value;
-        const { width, height } = svg.viewBox.baseVal;
-        if (width !== svg.clientWidth || height !== svg.clientHeight || getComputedStyle(rim).visibility !== 'hidden') {
+        if (!sized() || getComputedStyle(rim).visibility !== 'hidden') {
           throw new Error('Fast rim sampler must be hidden and measured in CSS pixels');
         }
         // Where the rim sits against the composer's visible border line, in CSS pixels per side.
