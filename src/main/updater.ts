@@ -24,6 +24,7 @@ export interface UpdaterFacade {
   onNotAvailable(cb: () => void): void;
   onProgress(cb: (progress: UpdateProgress) => void): void;
   onDownloaded(cb: (version: string) => void): void;
+  /** Global errors: these events do not carry a request identity. */
   onError(cb: (message: string) => void): void;
 }
 
@@ -44,8 +45,7 @@ export class UpdateService {
   private state: UpdateState = { status: 'idle' };
   /** Which awaitable the state machine is inside of; events are only honored in-phase. */
   private phase: 'none' | 'checking' | 'downloading' = 'none';
-  /** Bumped on every phase change so late resolutions (a stale promise rejection) cannot clobber
-   *  the state a newer phase already produced. */
+  /** Advanced on phase start and terminal events so stale promises cannot clobber newer state. */
   private epoch = 0;
   private timer: NodeJS.Timeout | null = null;
   private nextCheck: NodeJS.Timeout | undefined;
@@ -70,6 +70,9 @@ export class UpdateService {
       this.deps.log('info', 'no update available');
       this.setState({ status: 'up-to-date', version: undefined, progress: undefined, error: undefined, deferred: undefined, checkedAt: Date.now() });
     });
+    // electron-updater has one download in flight. If a retry after a watchdog timeout
+    // reaches download() before that transfer settles, it joins that same request, so
+    // these events still belong to the active download. While checking, ignore them.
     deps.facade.onProgress((progress) => {
       if (this.phase !== 'downloading') return;
       // Progress ticks reset the stall timer.
@@ -83,7 +86,17 @@ export class UpdateService {
       this.deps.log('info', `update ${version} downloaded${deferred ? '; restart prompt deferred while a session is live' : ''}`);
       this.setState({ status: 'restart-pending', version, progress: undefined, error: undefined, deferred: deferred || undefined });
     });
-    deps.facade.onError((m) => this.fail(m));
+    // A current check/download owns failures through its epoch-fenced promise, not this
+    // untagged event (which can come from an expired download). With no active phase,
+    // restart-pending owns staging and installer errors, including during quitAndInstall()
+    // which leaves that state in place and returns no promise.
+    deps.facade.onError((m) => {
+      if (this.phase === 'none' && this.state.status === 'restart-pending') {
+        this.fail(m, this.epoch);
+      } else {
+        this.deps.log('debug', `updater error event: ${m}`);
+      }
+    });
   }
 
   get(): UpdateState {
@@ -182,10 +195,11 @@ export class UpdateService {
 
   /** Errors and timeouts land here; a failure from an older epoch (or after a newer phase already
    *  replaced this one) is dropped so a stale error cannot clobber fresher state. */
-  private fail(m: string, at?: number): void {
-    if (at !== undefined && at !== this.epoch) return;
+  private fail(m: string, at: number): void {
+    if (at !== this.epoch) return;
     this.phase = 'none';
-    this.epoch++;
+    // A watchdog doesn't cancel the request. Its rejection may replace the timeout message
+    // until a new phase starts and takes ownership. Success events still require an active phase.
     this.clearTimer();
     this.setState({ status: 'error', error: m, progress: undefined });
     this.deps.log('warn', `update failed: ${m}`);
