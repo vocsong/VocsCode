@@ -93,6 +93,133 @@ it('keeps the desktop and Search session on a failed delete and removes it once 
   }
 });
 
+it('converges a desktop recovery snapshot taken during a failed delete without refreshing', async () => {
+  let rows: SessionMeta[] = [];
+  let passiveRows: SessionMeta[] = [];
+  const desktop = new DesktopSessionIndex(() => rows, (next) => { rows = next; });
+  const passive = new DesktopSessionIndex(() => passiveRows, (next) => { passiveRows = next; });
+  const changes: SessionIndexChange[] = [];
+  let search: SearchIndex | undefined;
+  const { dir, store, manager } = await setup((change) => {
+    changes.push(change);
+    desktop.change(structuredClone(change));
+    passive.change(structuredClone(change));
+    for (const { session } of change.rows) search?.updateMeta(session);
+    for (const id of change.removed) search?.dropMeta(id);
+  });
+  const control = await manager.create({ config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' } });
+  const input = chat(dir);
+  const { imported: [{ id }] } = await manager.importChats([input]);
+  const index = search = new SearchIndex(dir, { store, log: vi.fn() });
+  await index.init();
+  store.hooks.onRemove = (gone) => index.dropSession(gone);
+  const ids = (list: SessionMeta[]) => list.map((row) => row.id);
+  const hits = (q: string, category: 'title' | 'transcript') =>
+    index.search({ q, filters: { category } }).results.map((hit) => hit.sessionId);
+  try {
+    await vi.waitFor(() => expect(hits('Historical', 'transcript')).toEqual([id]));
+    expect(hits('Imported', 'title')).toEqual([id]);
+    const before = manager.sessionIndexSnapshot();
+    desktop.snapshot(structuredClone(before));
+    passive.snapshot(structuredClone(before));
+    const controlRow = rows[1];
+    const passiveTarget = passiveRows[0];
+    expect(ids(rows)).toEqual([id, control.id]);
+    expect(ids(passiveRows)).toEqual([id, control.id]);
+    changes.length = 0;
+    const indexFile = path.join(dir, 'sessions.json');
+    const transcript = path.join(store.sessionDir(id), 'transcript.jsonl');
+    const originalDisk = await fs.readFile(indexFile, 'utf8');
+    const originalTranscript = await fs.readFile(transcript, 'utf8');
+    const originalRow = store.get(id);
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const fault = Object.assign(new Error('held sessions.json rename failed'), { code: 'ENOSPC' });
+    const rename = fs.rename.bind(fs);
+    let staged = '';
+    let attempts = 0;
+    const failure = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === indexFile && String(from).startsWith(`${indexFile}.`) && String(from).endsWith('.tmp')) {
+        staged = String(from);
+        attempts++;
+        enter();
+        await released;
+        throw fault;
+      }
+      return rename(from, to);
+    });
+    const deletion = manager.delete(id).then(() => undefined, (error: unknown) => error);
+    let rollbackLookups = 0;
+    let rollbackLists = 0;
+    try {
+      await Promise.race([entered, deletion.then(() => { throw new Error('delete settled before the held rename'); })]);
+      desktop.snapshot(manager.sessionIndexSnapshot());
+      expect(rows.find((row) => row.id === control.id)).toBe(controlRow);
+      expect(ids(passiveRows)).toEqual([id, control.id]);
+      expect(changes).toEqual([]);
+      expect(await fs.readFile(indexFile, 'utf8')).toBe(originalDisk);
+      expect(ids(JSON.parse(await fs.readFile(staged, 'utf8')) as SessionMeta[])).toEqual([control.id]);
+      const lookup = vi.spyOn(store, 'indexRow');
+      const list = vi.spyOn(manager, 'list');
+      release();
+      await deletion;
+      rollbackLookups = lookup.mock.calls.length;
+      rollbackLists = list.mock.calls.length;
+      lookup.mockRestore();
+      list.mockRestore();
+    } finally {
+      release();
+      await deletion;
+      failure.mockRestore();
+    }
+    expect(await deletion).toBe(fault);
+    expect(attempts).toBe(1);
+    expect(changes.flatMap((change) => change.removed)).toEqual([]);
+    expect(changes.flatMap((change) => change.rows.map(({ session }) => session.id))).toEqual(
+      changes.length ? [id] : []
+    );
+    expect(rollbackLookups).toBeLessThanOrEqual(1);
+    // setup supplies the optional legacy full-list sink, accounting for its one list read.
+    expect(rollbackLists).toBeLessThanOrEqual(1);
+    expect(await fs.readFile(indexFile, 'utf8')).toBe(originalDisk);
+    expect(await fs.readFile(transcript, 'utf8')).toBe(originalTranscript);
+    await expect(fs.stat(staged)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(store.get(id)).toBe(originalRow);
+    expect(hits('Imported', 'title')).toEqual([id]);
+    expect(hits('Historical', 'transcript')).toEqual([id]);
+    expect(ids(passiveRows)).toEqual([id, control.id]);
+    expect(passiveRows[0]).toBe(passiveTarget);
+    expect(rows.find((row) => row.id === control.id)).toBe(controlRow);
+    const afterRollback = ids(rows);
+
+    await manager.patch(control.id, { title: 'Unrelated successful edit' });
+    expect(changes.at(-1)).toMatchObject({ rows: [{ session: { id: control.id } }], removed: [] });
+    expect(changes.map((change) => change.revision)).toEqual(changes.map((_, i) => before.revision + i + 1));
+    expect(rows.find((row) => row.id === control.id)?.title).toBe('Unrelated successful edit');
+    expect(desktop.needsSnapshot).toBe(false);
+    expect(passive.needsSnapshot).toBe(false);
+    expect(ids(rows), 'failed delete must converge after the next contiguous edit without a fresh snapshot').toEqual([id, control.id]);
+    expect(afterRollback).toEqual([id, control.id]);
+
+    const editedControl = rows[1];
+    await manager.delete(id);
+    await manager.delete(id);
+    expect(changes.flatMap((change) => change.removed)).toEqual([id]);
+    expect(ids(rows)).toEqual([control.id]);
+    expect(ids(passiveRows)).toEqual([control.id]);
+    expect(rows[0]).toBe(editedControl);
+    expect(desktop.needsSnapshot).toBe(false);
+    expect(hits('Imported', 'title')).toEqual([]);
+    expect(hits('Historical', 'transcript')).toEqual([]);
+    expect(ids(JSON.parse(await fs.readFile(indexFile, 'utf8')) as SessionMeta[])).toEqual([control.id]);
+    await expect(fs.stat(transcript)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    index.close();
+  }
+});
+
 describe('chat import persistence', () => {
   it.each(['retry', 'replacement', 'deletion'] as const)('acknowledges committed import through a search coverage fault (%s)', async (scenario) => {
     let rows: SessionMeta[] = [];

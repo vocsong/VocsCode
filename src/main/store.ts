@@ -209,7 +209,7 @@ export class SessionStore {
     });
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, onRestore?: () => void): Promise<void> {
     assertValidSessionId(id);
     await this.queueSessionLifecycle(id, async () => {
       const position = this.sessions.findIndex((s) => s.id === id);
@@ -224,6 +224,7 @@ export class SessionStore {
         if (original && this.imports.get(id) !== 'queued' && !this.get(id)) {
           this.sessions.splice(position, 0, original.session);
           this.byId.set(id, original);
+          onRestore?.();
         }
         throw error;
       }

@@ -253,6 +253,7 @@ export class SessionManager {
   }
 
   private indexRevision = 0;
+  private indexSnapshotsRead = 0;
   private restoredGitScheduled = false;
   private lastUsageAt = new Map<string, number>();
   private pendingUsage = new Map<string, {
@@ -268,6 +269,7 @@ export class SessionManager {
       if (!row) throw new Error(`Missing session index row for ${id}`);
       return structuredClone(row);
     });
+    this.indexSnapshotsRead++;
     return { revision: this.indexRevision, rows };
   }
 
@@ -705,8 +707,13 @@ export class SessionManager {
     const tWorktree = Date.now();
     this.flushUsage(id);
     this.lastUsageAt.delete(id);
+    const snapshotsBefore = this.indexSnapshotsRead;
     try {
-      await this.deps.store.remove(id);
+      await this.deps.store.remove(id, () => {
+        // A desktop recovery read may have missed this row while the index write was pending.
+        // Repair just that row, before another queued lifecycle operation can take over the ID.
+        if (this.indexSnapshotsRead !== snapshotsBefore) this.pushSessions([id]);
+      });
     } finally {
       if (!this.get(id)) removed(id);
     }
