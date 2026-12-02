@@ -92,6 +92,11 @@ async function scriptedSession(cwd: string, { failFollowUpSetup = false } = {}) 
     adapter, meta, requests, turns,
     get history() { return persistedHistory; },
     first: next.promise,
+    async sendNext() {
+      next = deferred<Pause | null>();
+      await adapter.send({ text: 'next', mode: 'now' });
+      return next.promise;
+    },
     advance(current: Pause, continueTurn = false) {
       next = deferred<Pause | null>();
       current.release(continueTurn);
@@ -136,14 +141,14 @@ it('Native delivers a final-step steer without another user send', async () => {
   }
 });
 
-it('Native does not retry a queued follow-up interrupted during credentials setup', async () => {
+it('Native retains a queued follow-up interrupted during credentials setup without retrying it', async () => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
-  const { adapter, first, advance, requests, meta, turns } = await scriptedSession(cwd);
+  const { adapter, first, advance, requests, meta, turns, sendNext } = await scriptedSession(cwd);
   let current = await first;
   try {
     while (current && current.at !== 'model') current = await advance(current);
     expect(current?.at).toBe('model');
-    await adapter.send({ text: 'q', mode: 'queue' });
+    await adapter.send({ text: 'q', mode: 'queue', transcriptItemId: 'q-item' });
     current = await advance(current!);
     for (let i = 0; current && current.at !== 'credentials' && i < settleBound; i++) {
       current = await advance(current);
@@ -155,6 +160,12 @@ it('Native does not retry a queued follow-up interrupted during credentials setu
     expect({ turns, requests, queued: meta.queued }).toEqual({
       turns: ['completed', 'interrupted'], requests: [['initial']], queued: 0
     });
+    current = await sendNext();
+    for (let i = 0; current && i < settleBound; i++) current = await advance(current);
+    expect(current).toBeNull();
+    expect.soft(requests).toEqual([['initial'], ['initial', 'q', 'next']]);
+    // Rewind removes q from history, so check it after observing the next request.
+    expect(await adapter.rewindToUserMessage('q-item')).toBe(true);
   } finally {
     await adapter.dispose();
     for (let i = 0; current && i < settleBound; i++) current = await advance(current);
@@ -210,10 +221,11 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'native-delivery-'));
   try {
     await fc.assert(fc.asyncProperty(fc.array(command, { maxLength }), async (commands) => {
-      const { adapter, meta, requests, turns, first, advance } = await scriptedSession(cwd);
+      const { adapter, meta, requests, turns, first, advance, sendNext } = await scriptedSession(cwd);
       // Independent ledger of successful admissions; no adapter queue or stored history reads.
       const pending = { steer: [] as string[], queue: [] as string[] };
-      const delivered: string[] = [];
+      const historyPrefix = ['initial'];
+      let retainedSinceDispatch = false;
       let checked = 0;
       let completedTurns = 0;
       let interrupted = false;
@@ -223,9 +235,11 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
         await adapter.interrupt();
         if (interrupted) return;
         interrupted = true;
-        // Before first dispatch, Interrupt consumes only the input whose follow-up started.
-        // A later steer can overtake it for dispatch, but can't change which input is stopped.
-        if (setupOwner) pending[setupOwner].shift();
+        // Interrupt ends the owner's turn but leaves its input in the next request's history.
+        if (setupOwner) {
+          historyPrefix.push(pending[setupOwner].shift()!);
+          retainedSinceDispatch = true;
+        }
       };
       const check = (where: string) => {
         for (const status of turns.slice(completedTurns)) {
@@ -237,12 +251,13 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
           expect(interrupted, `${where}: model dispatch after interrupt`).toBe(false);
           setupOwner = undefined;
           const request = history.map((text) => text.replace(/^\[steer\] /, ''));
-          expect(request.slice(0, delivered.length), `${where}: previously delivered history`).toEqual(delivered);
-          for (const text of request.slice(delivered.length)) {
-            const expected = delivered.length === 0 ? 'initial' : pending.steer.shift() ?? pending.queue.shift();
+          expect(request.slice(0, historyPrefix.length), `${where}: delivered and retained history`).toEqual(historyPrefix);
+          for (const text of request.slice(historyPrefix.length)) {
+            const expected = pending.steer.shift() ?? pending.queue.shift();
             expect(text, `${where}: new delivery order or multiplicity`).toBe(expected);
-            delivered.push(text);
+            historyPrefix.push(text);
           }
+          retainedSinceDispatch = false;
           checked++;
         }
         if (!current) {
@@ -286,7 +301,7 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
           }
           check(`command ${index}: ${action}`);
         }
-        // No new user input is supplied just to rescue an accepted follow-up.
+        // Require pending work to drain without another send before probing retained history.
         for (let i = 0; current && i < settleBound; i++) {
           const at = current.at;
           await step(current);
@@ -294,6 +309,16 @@ it.each(['completion', 'abort'] as const)('L3: busy inputs reach the model exact
         }
         expect(current, 'adapter did not reach quiescence within the scripted bound').toBeNull();
         expect(completedTurns).toBeGreaterThan(0);
+        if (retainedSinceDispatch) {
+          historyPrefix.push('next');
+          current = await sendNext();
+          for (let i = 0; current && i < settleBound; i++) {
+            await step(current);
+            check('next direct send');
+          }
+          expect(current, 'direct send did not reach quiescence').toBeNull();
+          expect(retainedSinceDispatch, 'direct send did not dispatch retained history').toBe(false);
+        }
       } finally {
         await adapter.dispose();
         for (let i = 0; current && i < settleBound; i++) current = await advance(current);
