@@ -16,4 +16,4 @@
 
 **Broken-variant proof, round 1 (2026-12-02):** On `5c458995776a1e6f691393380c4efd9a3569a827`, the deterministic installer test stayed `restart-pending` after an event-only failure. The extended model shrank to `check → available → downloaded → event-only-error` (seed `20261201`, path `4:13:13`): no `error` state was published. Both passed on the production fix.
 
-**Synced at:** `f9213ed62f12f0225233b3be92ec106ef1d0a0ae` (production revision tested; event-only failures surface at restart-pending, while active check/download failures remain epoch-fenced).
+**Synced at:** `956e57890fc96f6a2b6d48801bde81eb113c2ce0` (production revision tested; event-only failures surface at restart-pending, while active check/download failures remain epoch-fenced).
