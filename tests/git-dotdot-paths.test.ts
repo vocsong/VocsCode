@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHandlerRegistry, type HandlerDeps } from '../src/main/handlers';
 import { isOutsideWorkspace } from '../src/main/harness/permissions';
 
@@ -17,8 +17,10 @@ let outside: string;
 let sessionCwd: string;
 const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
 
+const openPath = vi.fn(async () => undefined);
 function registry() {
   return createHandlerRegistry({
+    desktop: { openPath },
     sessions: { get: (id: string) => (id === 's1' ? { id: 's1', cwd: sessionCwd, config: { projectRoot: repo } } : undefined), list: () => [] },
     settings: { get: () => ({ folders: [] }) },
     log: () => undefined,
@@ -26,6 +28,8 @@ function registry() {
 }
 const diff = (file: string) => registry().invoke('git:diff', { sessionId: 's1', path: file });
 const revert = (file: string) => registry().invoke('git:revert', { sessionId: 's1', path: file });
+const open = (file: string) => registry().invoke('app:openPath', { sessionId: 's1', path: file });
+const openInEditor = (file: string) => registry().invoke('app:openInEditor', { sessionId: 's1', path: file });
 
 beforeEach(async () => {
   scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-dotdot-')));
@@ -35,6 +39,7 @@ beforeEach(async () => {
   await fs.mkdir(outside);
   await fs.writeFile(path.join(outside, 'victim.txt'), 'keep me\n');
   sessionCwd = repo;
+  openPath.mockClear();
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'user.name', 'Test');
@@ -65,6 +70,36 @@ describe('in-repository ..name paths', () => {
     expect(await fs.readFile(path.join(repo, '..foo', 'a.txt'), 'utf8')).toBe('before\n');
   });
 
+  it('opens a file under a ..name folder', async () => {
+    await open('..foo/a.txt');
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(path.join(repo, '..foo', 'a.txt'));
+  });
+
+  it('treats a name with glob characters as that file only', async () => {
+    await fs.mkdir(path.join(repo, 'src'));
+    await fs.writeFile(path.join(repo, 'src', 'a1.txt'), 'tracked\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'Add a1');
+    await fs.writeFile(path.join(repo, 'src', 'a1.txt'), 'edited\n');
+    await fs.writeFile(path.join(repo, 'src', 'a[1].txt'), 'untracked\n');
+    expect(await diff('src/a[1].txt')).toMatchObject({ diff: expect.stringContaining('+untracked') });
+    expect(await revert('src/a[1].txt')).toEqual({ ok: true });
+    await expect(fs.stat(path.join(repo, 'src', 'a[1].txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(repo, 'src', 'a1.txt'), 'utf8')).toBe('edited\n');
+  });
+
+  it('discards an untracked link without following it', async () => {
+    await fs.symlink(path.join(repo, 'gone'), path.join(repo, 'dangling'), 'junction');
+    expect(await revert('dangling')).toEqual({ ok: true });
+    await expect(fs.lstat(path.join(repo, 'dangling'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('discards an untracked file named by its absolute path', async () => {
+    await fs.writeFile(path.join(repo, '..foo', 'abs.txt'), 'x\n');
+    expect(await revert(path.join(repo, '..foo', 'abs.txt'))).toEqual({ ok: true });
+    await expect(fs.stat(path.join(repo, '..foo', 'abs.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('shows and discards an untracked file under a ..name folder', async () => {
     await fs.writeFile(path.join(repo, '..foo', 'new.txt'), 'fresh\n');
     expect(await diff('..foo/new.txt')).toMatchObject({ diff: expect.stringContaining('+fresh') });
@@ -83,6 +118,9 @@ describe('paths that leave the repository', () => {
     await fs.symlink(outside, path.join(repo, name), 'junction');
     expect(await diff(`${name}/victim.txt`)).toEqual({ diff: 'Path outside workspace' });
     expect(await revert(`${name}/victim.txt`)).toEqual({ ok: false, error: 'Path outside workspace' });
+    await open(`${name}/victim.txt`);
+    expect(openPath).not.toHaveBeenCalled();
+    expect(await openInEditor(`${name}/victim.txt`)).toEqual({ ok: false, error: 'Path is outside the session workspace' });
     expect(await fs.readFile(path.join(outside, 'victim.txt'), 'utf8')).toBe('keep me\n');
   });
 });

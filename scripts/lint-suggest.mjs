@@ -444,8 +444,8 @@ export function suggestFiles(root = REPO_ROOT, files = [], options = {}) {
   const normalizedFiles = [];
   const seen = new Set();
   for (const raw of files) {
-    // Resolve first so `..` segments later in a relative argument cannot climb out of the root.
-    const rel = toPosix(path.relative(root, path.resolve(root, raw)));
+    // Normalise separators, then resolve, so no `..` segment (forward or back slash) can climb out of the root.
+    const rel = toPosix(path.relative(root, path.resolve(root, toPosix(raw))));
     if (!rel || /^\.\.(?:\/|$)/.test(rel) || path.isAbsolute(rel) || seen.has(rel)) continue;
     seen.add(rel);
     normalizedFiles.push(rel);

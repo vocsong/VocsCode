@@ -318,7 +318,7 @@ describe('file selection', () => {
   it('keeps ..name files and drops paths that leave the root', () => {
     const root = path.resolve(os.tmpdir(), 'vocs-lint-root');
     const read: string[] = [];
-    const result = suggestFiles(root, ['..foo/a.ts', '..foo/../../outside.ts', '../x.ts', path.resolve(root, '..', 'y.ts')], {
+    const result = suggestFiles(root, ['..foo/a.ts', '..foo/../../outside.ts', String.raw`..foo\..\..\back.ts`, '../x.ts', path.resolve(root, '..', 'y.ts')], {
       strictIndexCounts: {}, readText: (rel: string) => { read.push(rel); return ''; },
     });
     expect(result.files).toEqual(['..foo/a.ts']);
