@@ -11,7 +11,7 @@ import { sessionFixture } from './support/performance-fixture';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 
-it.each(['request', 'response', 'Stop', 'ordinary Stop'] as const)('orders queued usage at %s', async (phase) => {
+it.each(['request', 'response', 'Stop', 'ordinary Stop', 'Interrupt'] as const)('orders queued usage at %s', async (phase) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-approval-order-'));
   const store = new SessionStore(dir);
   const [session] = sessionFixture(50);
@@ -20,13 +20,13 @@ it.each(['request', 'response', 'Stop', 'ordinary Stop'] as const)('orders queue
   let ctx!: HarnessContext;
   vi.mocked(createAdapter).mockImplementation((_id, context) => {
     ctx = context;
-    return { id: 'native', busy: true, start: async () => {}, dispose: async () => {}, send: async () => {}, interrupt: async () => {}, setEffort: async () => {}, setModel: async () => {}, setPermissionMode: async () => {} };
+    return { id: 'native', busy: phase !== 'Interrupt', start: async () => {}, dispose: async () => {}, send: async () => {}, interrupt: async () => {}, setEffort: async () => {}, setModel: async () => {}, setPermissionMode: async () => {} };
   });
   const trace: string[] = [];
   let requestId = '';
   const manager = new SessionManager({
     store, settings: { get: () => defaultSettings() } as never, runtime: undefined as never,
-    analytics: { touchSession() {}, recordUserMessage() {}, recordUsage() {}, recordUserInputs() {}, async flush() {} } as never,
+    analytics: { touchSession() {}, recordUserMessage() {}, recordUsage() {}, recordTurn() {}, recordUserInputs() {}, async flush() {} } as never,
     getSecret: async () => undefined, log() {}, notify() {},
     pushEvent: ({ event }) => {
       if (event.type === 'usage') trace.push(`usage:${event.totals.outputTokens}`);
@@ -42,6 +42,9 @@ it.each(['request', 'response', 'Stop', 'ordinary Stop'] as const)('orders queue
     await store.load();
     await store.upsert(session);
     await manager.send(session.id, { text: 'synthetic turn' });
+    if (phase === 'Interrupt') {
+      ctx.emit({ type: 'item.upsert', item: { id: 'finished-turn', kind: 'turn', ts: Date.now(), status: 'interrupted' } });
+    }
     vi.useFakeTimers();
     ctx.emit({ type: 'status', status: 'running', detail: 'Prior detail' });
     const usage = (outputTokens: number) => ctx.emit({ type: 'usage', totals: { ...session.usage, outputTokens } });
@@ -73,6 +76,8 @@ it.each(['request', 'response', 'Stop', 'ordinary Stop'] as const)('orders queue
     expect(trace, 'approval usage tail is queued').toEqual([]);
     if (phase === 'response') {
       await manager.respondApproval(session.id, requestId, { optionId: 'allow' });
+    } else if (phase === 'Interrupt') {
+      await manager.interrupt(session.id);
     } else {
       await manager.stop(session.id);
     }
@@ -83,6 +88,12 @@ it.each(['request', 'response', 'Stop', 'ordinary Stop'] as const)('orders queue
       'row:awaiting:Synthetic approval:3', 'usage:3', 'decision card'
     ]);
     expect(trace.filter((entry) => !entry.startsWith('row:'))).toEqual(['usage:3', 'decision card', `resolved:${optionId}`]);
+    if (phase === 'Interrupt') {
+      expect(trace, 'interrupt publishes queued usage and denial before the idle row').toEqual([
+        'row:awaiting:Synthetic approval:3', 'usage:3', 'decision card', 'resolved:deny', 'row:idle:-:3'
+      ]);
+      expect(manager.get(session.id)?.status).toBe('idle');
+    }
     if (phase === 'Stop') {
       const retired = ctx;
       await manager.send(session.id, { text: 'replacement turn' });

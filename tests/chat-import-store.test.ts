@@ -13,6 +13,7 @@ import type { SessionIndexChange } from '../src/shared/ipc';
 import { emptyUsage } from '../src/main/models/static-models';
 import type { ParsedChatImport } from '../src/main/chat-import';
 import type { SessionMeta } from '../src/shared/types';
+import { injectDiskFull } from './support/disk-full';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -41,6 +42,56 @@ function chat(projectRoot: string, source: 'claude' | 'codex' = 'claude', source
     items: [{ id: 'user', kind: 'user', text: 'Imported question', ts: 1000 }, { id: 'assistant', kind: 'assistant', text: 'Historical answer', ts: 2000 }]
   };
 }
+
+it('keeps the desktop and Search session on a failed delete and removes it once on retry', async () => {
+  let rows: SessionMeta[] = [];
+  const removed: string[] = [];
+  let search: SearchIndex | undefined;
+  const desktop = new DesktopSessionIndex(() => rows, (next) => { rows = next; });
+  const { dir, store, manager } = await setup((change) => {
+    removed.push(...change.removed);
+    desktop.change(change);
+    for (const { session } of change.rows) search?.updateMeta(session);
+    for (const id of change.removed) search?.dropMeta(id);
+  });
+  const input = chat(dir);
+  const { imported: [session] } = await manager.importChats([input]);
+  const { id } = session;
+  const index = search = new SearchIndex(dir, { store, log: vi.fn() });
+  await index.init();
+  store.hooks.onRemove = (gone) => index.dropSession(gone);
+  desktop.snapshot(manager.sessionIndexSnapshot());
+  const titleHits = () => index.search({ q: 'Imported', filters: { category: 'title' } }).results.map((hit) => hit.sessionId);
+  const transcriptHits = () => index.search({ q: 'Historical', filters: { category: 'transcript' } }).results.map((hit) => hit.sessionId);
+  try {
+    await vi.waitFor(() => expect(transcriptHits()).toEqual([id]));
+    expect(titleHits()).toEqual([id]);
+    const restore = await injectDiskFull();
+    try {
+      await expect(manager.delete(id)).rejects.toMatchObject({ code: 'ENOSPC' });
+    } finally {
+      restore();
+    }
+    expect(removed, 'failed index deletion must not publish a desktop removal').toEqual([]);
+    expect(rows.map((row) => row.id)).toEqual([id]);
+    expect(manager.get(id)?.status).toBe('idle');
+    expect(titleHits()).toEqual([id]);
+    expect(transcriptHits()).toEqual([id]);
+    expect(await store.readTranscript(id)).toEqual(input.items);
+
+    await manager.delete(id);
+    await manager.delete(id);
+    expect(removed).toEqual([id]);
+    expect(rows).toEqual([]);
+    expect(desktop.needsSnapshot).toBe(false);
+    expect(manager.get(id)).toBeUndefined();
+    expect(titleHits()).toEqual([]);
+    expect(transcriptHits()).toEqual([]);
+    await expect(fs.access(store.sessionDir(id))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    index.close();
+  }
+});
 
 describe('chat import persistence', () => {
   it.each(['retry', 'replacement', 'deletion'] as const)('acknowledges committed import through a search coverage fault (%s)', async (scenario) => {
