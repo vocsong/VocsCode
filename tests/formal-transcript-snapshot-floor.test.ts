@@ -26,6 +26,69 @@ function gate() {
   return { promise, open };
 }
 
+function captureHarness(): () => HarnessContext {
+  let ctx!: HarnessContext;
+  vi.mocked(createAdapter).mockImplementation((_harness, context) => {
+    ctx = context;
+    return {
+      id: 'native', busy: true,
+      start: async () => undefined, send: async () => undefined, interrupt: async () => undefined,
+      setModel: async () => undefined, setEffort: async () => undefined,
+      setPermissionMode: async () => undefined, dispose: async () => undefined,
+    };
+  });
+  return () => ctx;
+}
+
+it('keeps a streaming reply ahead of a later note in snapshots and on reload', async () => {
+  const id = 's';
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-snapshot-order-'));
+  const store = new SessionStore(root);
+  const harness = captureHarness();
+  const firstUpserts = new Set<string>();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1);
+  const manager = new SessionManager({
+    store,
+    settings: { get: () => defaultSettings() } as SettingsStore,
+    runtime: undefined as unknown as RuntimeResolver,
+    analytics: { recordUserMessage: vi.fn(), touchSession: vi.fn(), recordTurn: vi.fn() } as unknown as AnalyticsStore,
+    getSecret: async () => undefined,
+    pushEvent: ({ event }) => { if (event.type === 'item.upsert') firstUpserts.add(event.item.id); },
+    pushSessions: vi.fn(), notify: vi.fn(), log: vi.fn(),
+  });
+  try {
+    await store.load();
+    await store.upsert({
+      id, title: 'Snapshot order', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
+      config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+    });
+    await manager.send(id, { text: 'go' });
+    const ctx = harness();
+    ctx.emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'start', streaming: true } });
+    ctx.emit({ type: 'item.upsert', item: { id: 'N', kind: 'info', ts: 1, level: 'info', text: 'note' } });
+    const snapshot = await manager.transcriptSnapshot(id);
+    expect([...firstUpserts].slice(-2)).toEqual(['A', 'N']);
+    expect.soft(snapshot.items.map((item) => item.id), 'mid-stream snapshot').toEqual([...firstUpserts]);
+
+    clock.mockReturnValue(3_001);
+    ctx.emit({ type: 'item.delta', id: 'A', textDelta: ' middle' }); // Triggers the first checkpoint.
+    ctx.emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'start middle end', streaming: false } });
+    ctx.emit({ type: 'item.upsert', item: { id: 'T', kind: 'turn', ts: 3_001, status: 'completed' } });
+    await store.readTranscript(id); // Wait for the original store's queued writes before reopening.
+    const reloaded = await new SessionStore(root).readTranscript(id);
+    expect(reloaded.map((item) => item.id), 'reload after completion').toEqual([...firstUpserts]);
+  } finally {
+    clock.mockRestore();
+    try {
+      await manager.stopAll();
+      await manager.flushPendingPersists();
+      await store.readTranscript(id);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
 it('L3: a transcript snapshot plus its event suffix equals replay from the start', async () => {
   const id = 's';
   const frames: FrameRequestCallback[] = [];
@@ -45,16 +108,7 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
     await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-formal-snapshot-'));
       const store = new SessionStore(root);
-      let ctx!: HarnessContext;
-      vi.mocked(createAdapter).mockImplementation((_harness, context) => {
-        ctx = context;
-        return {
-          id: 'native', busy: true,
-          start: async () => undefined, send: async () => undefined, interrupt: async () => undefined,
-          setModel: async () => undefined, setEffort: async () => undefined,
-          setPermissionMode: async () => undefined, dispose: async () => undefined,
-        };
-      });
+      const harness = captureHarness();
       useStore.setState(useStore.getInitialState(), true);
       let prompt: TranscriptItem | undefined;
       const manager = new SessionManager({
@@ -164,7 +218,7 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
                 event = { type: 'item.delta', id: target, textDelta: token };
               }
             }
-            if (event) ctx.emit(structuredClone(event));
+            if (event) harness().emit(structuredClone(event));
           }
           check(`after step ${index}: ${action}`);
         }
