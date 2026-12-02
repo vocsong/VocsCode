@@ -91,6 +91,33 @@ function meta(id: Id, root: string, version: number): SessionMeta {
   };
 }
 
+it('keeps a failed deletion visible, loadable and retryable after persisting', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-regression-store-'));
+  try {
+    const store = new SessionStore(root);
+    await store.load();
+    const original = meta('a', root, 1);
+    const newer = meta('b', root, 2);
+    const item: TranscriptItem = { id: 'original', kind: 'user', text: 'Keep this history', ts: 1 };
+    await store.importSession(original, [item], 'context');
+    await store.importSession(newer, [], 'context');
+
+    await rejectWrite(() => store.remove(original.id));
+    await store.persist();
+    expect(store.list().map(({ id }) => id), 'failed delete must leave the session visible in order').toEqual(['b', 'a']);
+    expect(store.get(original.id)).toBe(original);
+    const restarted = new SessionStore(root);
+    expect((await restarted.load()).map(({ id }) => id)).toEqual(['b', 'a']);
+    expect(await restarted.readTranscript(original.id)).toEqual([item]);
+
+    await store.remove(original.id);
+    expect((await restarted.load()).map(({ id }) => id)).toEqual(['b']);
+    await expect(fs.access(store.sessionDir(original.id))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('L3: settled session and transcript writes converge, including after a write failure', async () => {
   await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 16 }), async (steps) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-formal-store-'));
