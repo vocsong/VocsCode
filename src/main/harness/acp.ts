@@ -150,6 +150,9 @@ export class AcpAdapter implements HarnessAdapter {
         }
       }
       if (!res) {
+        // Fresh ACP sessions report cumulative cost starting from zero; declare a process epoch so
+        // the first usage_update adds onto any prior harness spend instead of being dropped.
+        this.usage.beginProcess();
         const r = await withTimeout(this.conn.newSession({ cwd: meta.cwd, mcpServers }), 180_000, 'session/new');
         res = { sessionId: r.sessionId, configOptions: r.configOptions ?? null, modes: r.modes };
       }

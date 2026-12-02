@@ -291,7 +291,8 @@ export class SessionGoalController {
   async refreshDrivers(): Promise<void> {
     let changed = false;
     for (const meta of this.host.listSessions()) {
-      if (await this.applyDriver(meta)) {
+      const config = meta.config;
+      if (await this.applyDriver(meta, () => this.host.getSession(meta.id) === meta && meta.config === config)) {
         this.host.schedulePersist(meta);
         changed = true;
       }

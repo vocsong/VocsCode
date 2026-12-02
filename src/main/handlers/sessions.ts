@@ -256,6 +256,23 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     if (session) scheduleGitnexus(session, 'session-start');
     return session;
   });
+  handle('sessions:switchHarness', async (input) => {
+    const parsed = z.strictObject({
+      id: sessionIdSchema,
+      harness: z.enum(['claude', 'codex', 'codex-exec', 'cursor', 'pi', 'acp', 'antigravity', 'native']),
+      model: z.strictObject({ provider: z.string().min(1).max(200), model: z.string().min(1).max(400) }).optional(),
+      acpAgent: z.string().min(1).max(120).optional()
+    }).parse(input);
+    sessionFor(parsed.id);
+    const session = await sessions.switchHarness(parsed.id, parsed.harness, { model: parsed.model, acpAgent: parsed.acpAgent });
+    scheduleGitnexus(session, 'session-start');
+    return session;
+  });
+  handle('sessions:discardHandoff', (input) => {
+    const { id } = z.strictObject({ id: sessionIdSchema }).parse(input);
+    sessionFor(id);
+    return sessions.discardPendingHandoff(id);
+  });
   handle('sessions:moveTo', ({ id, cwd }) => sessions.moveTo(id, cwd));
   handle('sessions:goal', ({ id, action, objective, autoContinue, maxIterations }) => sessions.goal(id, action, { objective, autoContinue, maxIterations }));
   handle('approvals:respond', ({ sessionId, requestId, decision }) => sessions.respondApproval(sessionId, requestId, decision));

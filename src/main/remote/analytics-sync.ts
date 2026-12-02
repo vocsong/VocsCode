@@ -130,8 +130,12 @@ export class AnalyticsSync {
 
   private async run(): Promise<SyncOutcome> {
     try {
-      if (!this.deps.sharing()) return await this.clear();
-      return await this.upload(true);
+      if (this.clearOwed) {
+        // Re-enabling sharing does not cancel a deletion the relay hasn't confirmed.
+        const outcome = await this.clear();
+        if (outcome !== 'cleared' || !this.deps.sharing()) return outcome;
+      }
+      return this.deps.sharing() ? await this.upload(true) : 'skipped';
     } catch (e) {
       this.deps.log('warn', `analytics sync failed: ${e instanceof Error ? e.message : String(e)}`);
       return 'failed';

@@ -541,4 +541,24 @@ describe('cursor harness adapter', () => {
     expect(texts).toEqual(['recovered']);
     await a.dispose();
   });
+
+  it('preserves prior session costUsd after an in-place harness switch while adding Cursor tokens', async () => {
+    const { ctx, events } = makeCtx();
+    ctx.session().usage = { ...emptyUsage(), inputTokens: 1_000, outputTokens: 200, costUsd: 2.25, turns: 2 };
+    const a = new CursorAdapter(ctx);
+    await a.start();
+    scriptRuns([
+      makeRun([
+        textMsg('cursor reply'),
+        { type: 'usage', usage: { inputTokens: 300, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 } }
+      ])
+    ]);
+    await a.send({ text: 'continue on cursor' });
+    await vi.waitFor(() => expect(a.busy).toBe(false));
+    const usageEvent = events.findLast((e) => e.type === 'usage');
+    expect(usageEvent?.type === 'usage' ? usageEvent.totals.costUsd : undefined).toBeCloseTo(2.25);
+    expect(usageEvent?.type === 'usage' ? usageEvent.totals.inputTokens : undefined).toBe(1_300);
+    expect(usageEvent?.type === 'usage' ? usageEvent.totals.turns : undefined).toBe(3);
+    await a.dispose();
+  });
 });

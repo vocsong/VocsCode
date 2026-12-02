@@ -44,6 +44,10 @@ export class CodexUsageTracker {
     this.usage = new TurnUsageTracker(initialUsage);
   }
 
+  beginProcess(): void {
+    this.usage.beginProcess();
+  }
+
   beginTurn(): void {
     this.usage.beginTurn();
   }
