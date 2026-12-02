@@ -51,6 +51,8 @@ function runTeardown(steps: (() => void)[]) {
 }
 afterEach(() => runTeardown(teardown.splice(0).reverse()));
 
+let comparedWindowsEnvironment = false;
+
 function scenario() {
   let root = mkdtempSync(path.join(tmpdir(), 'playbook acceptance '));
   teardown.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -77,6 +79,28 @@ function scenario() {
   const options = { cwd: repo, env, windowsHide: true, encoding: 'utf8' as const, timeout: 15_000 };
   function run(cwd: string, command: string, args: string[], exit = 0, input?: string) {
     const result = spawnSync(command, args, { ...options, cwd, input });
+    if (process.platform === 'win32' && !comparedWindowsEnvironment && result.stderr?.includes('Windows process query failed (ETIMEDOUT)')) {
+      comparedWindowsEnvironment = true;
+      const query = `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId=${process.pid}' | ForEach-Object { $_.CreationDate.ToUniversalTime().Ticks }`;
+      const hasIdentity = (extra: [string, string | undefined][]) => {
+        const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], {
+          ...options, cwd, env: { ...env, ...Object.fromEntries(extra), LC_ALL: 'C', GH_PROMPT_DISABLED: '1', GIT_OPTIONAL_LOCKS: '0' }, timeout: 8_000
+        });
+        return probe.status === 0 && /^\d+$/.test(probe.stdout?.trim() ?? '');
+      };
+      const existing = new Set(Object.keys(env).map((key) => key.toLowerCase()));
+      let extra = Object.entries(process.env).filter(([key]) => !existing.has(key.toLowerCase()));
+      if (hasIdentity(extra)) {
+        for (let size = Math.ceil(extra.length / 2); size > 0; size = size === 1 ? 0 : Math.ceil(size / 2)) {
+          for (let offset = 0; offset < extra.length;) {
+            const candidate = [...extra.slice(0, offset), ...extra.slice(offset + size)];
+            if (hasIdentity(candidate)) extra = candidate;
+            else offset += size;
+          }
+        }
+        console.warn(`Additional variables required by Windows CIM: ${extra.map(([key]) => key).join(', ')}`);
+      } else console.warn('Windows CIM failed with all omitted variables restored');
+    }
     expect(result.status, `${path.basename(command)} ${args.join(' ')}\n${result.error ?? ''}\n${result.stderr}\n${result.stdout}`).toBe(exit);
     return result.stdout.trimEnd();
   }
