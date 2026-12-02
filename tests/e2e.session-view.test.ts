@@ -1090,8 +1090,8 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
       const readBolts = (animated: boolean) => electric.evaluate(async (el, animated) => {
         const svg = el as SVGSVGElement;
-        // The viewBox follows a ResizeObserver, so a resize just before this read leaves it a callback
-        // behind. Wait for it to catch up, then read everything in one synchronous pass.
+        // The viewBox follows a ResizeObserver. Wait for its commit, which also repaints the paths
+        // in a layout effect, then take the initial sample without yielding again.
         const sized = () => svg.viewBox.baseVal.width === svg.clientWidth && svg.viewBox.baseVal.height === svg.clientHeight;
         const settleBy = performance.now() + 5000;
         while (!sized() && performance.now() < settleBy) await new Promise((resolve) => setTimeout(resolve, 16));
@@ -1317,7 +1317,36 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
       for (const width of [780, 520, 440, 320]) {
         // Exercise the real container-query layout, independently of the CI screen's maximum size.
-        await box.evaluate((el, w) => { el.style.width = `${w}px`; el.style.maxWidth = 'none'; }, width);
+        const strokes = await electric.evaluate((el, w) => {
+          const svg = el as SVGSVGElement;
+          const host = svg.parentElement!;
+          const paths = [...svg.querySelectorAll('path:is(.fast-mode-electric-trace, .fast-mode-electric-head)')];
+          const previous = new Set(paths.flatMap((path) => path.getAnimations()));
+          // Sample on the first matching viewBox mutation, not on a later frame after passive effects.
+          return new Promise<{ fresh: number; stale: number }>((resolve, reject) => {
+            const observer = new MutationObserver((records) => {
+              if (!records.some(({ target }) => target === svg) ||
+                svg.viewBox.baseVal.width !== svg.clientWidth || svg.viewBox.baseVal.height !== svg.clientHeight) return;
+              observer.disconnect();
+              clearTimeout(deadline);
+              const running = (path: Element) => path.getAnimations().filter((animation) => animation.playState === 'running');
+              resolve({
+                fresh: paths.filter((path) => records.some(({ target }) => target === path) &&
+                  running(path).some((animation) => !previous.has(animation))).length,
+                stale: paths.filter((path) => running(path).some((animation) => previous.has(animation))).length
+              });
+            });
+            const deadline = setTimeout(() => {
+              observer.disconnect();
+              reject(new Error('Fast rim did not resize with the composer'));
+            }, 5000);
+            observer.observe(svg, { subtree: true, attributeFilter: ['viewBox', 'd'] });
+            host.style.width = `${w}px`;
+            host.style.maxWidth = 'none';
+          });
+        }, width);
+        expect(strokes, `${theme}: all Fast trunks and heads repaint and restart with the ${width}px resize`)
+          .toEqual({ fresh: boltCount * 2, stale: 0 });
         await expect.poll(async () => Math.round((await box.boundingBox())!.width)).toBe(width);
         const steer = footer.getByRole('button', { name: 'Steer', exact: true });
         const sendOptions = footer.getByRole('button', { name: 'Send options', exact: true });

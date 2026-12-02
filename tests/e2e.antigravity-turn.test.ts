@@ -233,8 +233,8 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
         await choice.click();
         await expect.poll(() => choice.getAttribute('aria-pressed'), { timeout: 5_000 }).toBe('true');
       }
-      expect(await Promise.all(choices.map((choice) => choice.getAttribute('aria-pressed')))).toEqual(['true', 'true', 'true']);
       await card.getByRole('textbox', { name: 'Additional context (optional)' }).fill('Use 2025 data.');
+      expect(await Promise.all(choices.map((choice) => choice.getAttribute('aria-pressed')))).toEqual(['true', 'true', 'true']);
       await card.getByRole('button', { name: 'Answer', exact: true }).click();
 
       const assistant = win.locator('.msg-assistant .md');
