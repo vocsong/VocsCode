@@ -174,7 +174,8 @@ export class SessionStreamController {
   private onOngoingSettled(sessionId: string, active: ActiveSession): void {
     if (this.host.getActive(sessionId) !== active || active.tearingDown) return;
     const meta = this.host.getSession(sessionId);
-    if (!meta || hasOngoingWork(meta) || meta.status !== 'idle' || active.adapter.busy) return;
+    // Git refresh can replace idle with a branch status while a builder watch is active.
+    if (!meta || hasOngoingWork(meta) || !['idle', 'pr', 'merged'].includes(meta.status) || active.adapter.busy) return;
     const notice = active.deferredTurnNotice;
     active.deferredTurnNotice = null;
     if (notice) {
