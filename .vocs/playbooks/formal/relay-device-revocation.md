@@ -20,6 +20,6 @@
 
 The scratch mutations were removed and the check passed on unchanged production code.
 
-**Round 3 verification (2026-12-02):** The expanded check was run on unchanged production (`relay-device-auth-R3-tests.log`). The requested scratch mutation was not run; there is no round 3 broken-variant proof.
+**Round 3 verification (2026-12-02):** The expanded check was run on unchanged production (`relay-device-auth-R3-tests.log`). The lead then ran the round 3 broken variant independently: with `issueChallenge` reduced to a plain `store.get` → `store.put` outside a transaction, the check exited 1 and shrank to `before transaction → issue challenge` (seed `20261201`; `relay-device-revocation-mutant-r3.log`). The mutation was reverted and the worktree left clean.
 
 **Synced at:** `ef8d629afdf1b404e15d1831e062414e78064d59` (production revision tested; round 3 changes only tests and documentation).
