@@ -63,7 +63,25 @@ const signal = () => new AbortController().signal;
 // Long-form path: a Windows runner's TEMP is an 8.3 short path (RUNNER~1), which PowerShell expands
 // in the child's working directory, so the recorded cwd would never match a short-form fixture.
 beforeEach(async () => { cwd = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'native-tools-'))); mocks.fallback = false; mocks.failWorker = false; mocks.shell = 'default'; mocks.workerTerminated.mockClear(); mocks.step.mockReset(); });
-afterEach(async () => { await fs.rm(cwd, { recursive: true, force: true }); });
+// A cold Windows shell (PowerShell) can take well over 10 s to run a scripted turn on a loaded runner.
+const TURN_TIMEOUT = process.platform === 'win32' ? 30_000 : 10_000;
+/** Every adapter a test made, so cleanup can stop it before the workspace goes. */
+const adapters = new Set<NativeAdapter>();
+const track = (adapter: NativeAdapter) => (adapters.add(adapter), adapter);
+/**
+ * Disposes every adapter and waits until none is mid-turn: dispose only aborts, and the turn's shell
+ * is gone once the turn settles. A live shell keeps `cwd` busy on Windows (EBUSY on removal).
+ */
+async function disposeAdapters(): Promise<void> {
+  const live = [...adapters];
+  adapters.clear();
+  await Promise.all(live.map((adapter) => adapter.dispose()));
+  await vi.waitFor(() => expect(live.filter((adapter) => adapter.busy)).toHaveLength(0), { timeout: TURN_TIMEOUT });
+}
+afterEach(async () => {
+  await disposeAdapters();
+  await fs.rm(cwd, { recursive: true, force: true });
+});
 const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
 type Call = { id: string; name: string; args: Record<string, unknown> };
 const call = (name: string, args: Record<string, unknown>, id = name): Call => ({ name, args, id });
@@ -83,10 +101,15 @@ function harness(mode: PermissionMode = 'full-auto', directory = cwd) {
     readJson: async <T>() => structuredClone(saved) as T | null, writeJson: async (_name: string, value: unknown) => { saved = structuredClone(value); },
     log: vi.fn(), mcpServers: async () => [], ownedMcpIds: () => [], runtime: {},
   });
-  let adapter = new NativeAdapter(ctx);
+  let adapter = track(new NativeAdapter(ctx));
   return {
     approval, events,
-    async restart() { await adapter.dispose(); adapter = new NativeAdapter(ctx); await adapter.start(); },
+    async restart() { await adapter.dispose(); adapter = track(new NativeAdapter(ctx)); await adapter.start(); },
+    /** Starts a scripted turn without waiting for it to finish. */
+    async begin(calls: Call[]) {
+      mocks.step.mockImplementationOnce(async () => ({ text: '', reasoning: '', toolCalls: calls, usage, stopReason: 'tool_calls' }));
+      await adapter.send({ text: 'Run the scripted tools', mode: 'now' });
+    },
     async run(calls: Call[], between?: () => Promise<void>) {
       let modelHistory: NativeMessage[] = [];
       mocks.step.mockImplementationOnce(async () => ({ text: '', reasoning: '', toolCalls: calls, usage, stopReason: 'tool_calls' }));
@@ -97,13 +120,39 @@ function harness(mode: PermissionMode = 'full-auto', directory = cwd) {
       });
       const prior = events.filter((e) => e.type === 'item.upsert' && e.item.kind === 'turn').length;
       await adapter.send({ text: 'Run the scripted tools', mode: 'now' });
-      await vi.waitFor(() => expect(events.filter((e) => e.type === 'item.upsert' && e.item.kind === 'turn')).toHaveLength(prior + 1), { timeout: 10_000 });
+      await vi.waitFor(() => expect(events.filter((e) => e.type === 'item.upsert' && e.item.kind === 'turn')).toHaveLength(prior + 1), { timeout: TURN_TIMEOUT });
       expect(events.filter((e) => e.type === 'item.upsert' && e.item.kind === 'turn').at(-1)).toMatchObject({ item: { status: 'completed' } });
       expect(events.filter((e) => e.type === 'status').at(-1)).toMatchObject({ status: 'idle' });
       return modelHistory.filter((m): m is Extract<NativeMessage, { role: 'tool' }> => m.role === 'tool').slice(-calls.length);
     },
   };
 }
+
+/** Whether a process still exists (signal 0 only checks). */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+describe('native test cleanup', () => {
+  it('stops a turn that is still running a shell, so the workspace can be removed', async () => {
+    await fs.writeFile(path.join(cwd, 'hold.cjs'), "require('fs').writeFileSync('hold.pid', String(process.pid)); setInterval(() => {}, 1000);");
+    const h = harness();
+    await h.begin([call('bash', { command: 'node hold.cjs', timeout_ms: 600_000 })]);
+    const pidFile = path.join(cwd, 'hold.pid');
+    await vi.waitFor(async () => expect(await fs.readFile(pidFile, 'utf8')).toMatch(/^\d+$/), { timeout: TURN_TIMEOUT });
+    const pid = Number(await fs.readFile(pidFile, 'utf8'));
+    expect(running(pid)).toBe(true);
+    await disposeAdapters();
+    await vi.waitFor(() => expect(running(pid)).toBe(false), { timeout: 5_000 });
+    await fs.rm(cwd, { recursive: true, force: true }); // EBUSY on Windows while the shell is alive
+    expect(existsSync(cwd)).toBe(false);
+  });
+});
 
 describe('native real shell quoting', () => {
   const argument = 'literal & | < > ^ ( ) with spaces';
@@ -556,7 +605,7 @@ describe('native context window tracking', () => {
       usage: emptyUsage()
     };
     const events: SessionEvent[] = [];
-    const adapter = new NativeAdapter(makeTestHarnessContext({
+    const adapter = track(new NativeAdapter(makeTestHarnessContext({
       sessionId: meta.id,
       session: () => meta,
       settings: () => settings,
@@ -574,7 +623,7 @@ describe('native context window tracking', () => {
       mcpServers: async () => [],
       ownedMcpIds: () => [],
       runtime: {}
-    }));
+    })));
 
     await adapter.start();
     // Turn 1 reports real prompt usage; turn 2 omits usage (all zeros).
