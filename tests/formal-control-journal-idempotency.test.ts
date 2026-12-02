@@ -21,6 +21,7 @@ const completionModes = ['succeeded', 'failed', 'interrupted', 'unknown', 'throw
 const completion = fc.constantFrom(...completionModes);
 const step = fc.oneof(
   fc.record({ kind: fc.constantFrom('send', 'race', 'fail write'), ...target, text: fc.constantFrom('alpha', 'beta'), completion }),
+  fc.record({ kind: fc.constant('restart'), ...target, text: fc.constantFrom('alpha', 'beta'), pauseAt: fc.constantFrom('dispatched', 'accepted') }),
   fc.record({ kind: fc.constant('rewrite'), ...target }),
   fc.record({ kind: fc.constant('advance'), ms: fc.constantFrom(1, hour, grace - 1, grace), via: fc.constantFrom('transaction', 'reload') }),
   fc.record({ kind: fc.constant('reload') }),
@@ -43,18 +44,31 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       };
       const attempts: string[] = [];
       const effects: string[] = [];
-      // Only send steps schedule work, and each step settles it before the mode can change.
+      // Each job captures its fixture controls before its first await.
       let nextCompletion: (typeof completionModes)[number] = 'succeeded';
+      const crashPause = (at: 'accepted' | 'dispatched') => {
+        const reached = Promise.withResolvers<void>();
+        return { at, reached: reached.promise, stop: () => {
+          reached.resolve();
+          // The crashed worker never resumes or writes again. No timers or I/O remain in flight.
+          return new Promise<never>(() => { /* simulate process loss */ });
+        } };
+      };
+      let pause: ReturnType<typeof crashPause> | undefined;
       const sessions: Pick<SessionManager, 'list' | 'get' | 'runControlled'> = {
         list: () => [meta], get: (id) => id === meta.id ? meta : undefined,
         runControlled: async (_id, { text }, control) => {
           attempts.push(control.operationId);
           const outcome = nextCompletion;
+          const crash = pause;
+          pause = undefined;
           await control.beforeStart();
           control.startAllowed();
+          if (crash?.at === 'accepted') return crash.stop();
           if (outcome === 'throw before dispatch') throw new Error('injected pre-dispatch failure');
           await control.beforeDispatch();
           effects.push(control.operationId);
+          if (crash?.at === 'dispatched') return crash.stop();
           if (outcome === 'throw after dispatch') throw new Error('injected post-dispatch failure');
           return { outcome, inputId: control.inputId, runtimeId: 'runtime', turnId: 'turn', outputIds: [`result-${text}`] };
         },
@@ -84,6 +98,7 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       const windows = [first, await openWindow()];
       const expectedAttempts: string[] = [];
       const expectedEffects: string[] = [];
+      const readDisk = async () => JSON.parse(await fs.readFile(journal.file, 'utf8')) as ControlJournalState;
 
       for (const [index, action] of steps.entries()) {
         const label = `after step ${index}: ${JSON.stringify(action)}`;
@@ -111,10 +126,12 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
             const error = prior ? (prior.text === action.text ? undefined : 'conflict') : now >= window.closes ? 'expired' : undefined;
             const calls = action.kind === 'race' ? 2 : 1;
             failWrite = action.kind === 'fail write';
-            nextCompletion = action.completion;
+            nextCompletion = action.kind === 'restart' ? 'succeeded' : action.completion;
+            const crash = action.kind === 'restart' && !prior && !error ? crashPause(action.pauseAt) : undefined;
+            pause = crash;
             const replies = await Promise.allSettled(Array.from({ length: calls }, send));
             failWrite = false;
-            await service.settle();
+            if (!crash) await service.settle();
             if (error || (action.kind === 'fail write' && !prior)) {
               for (const reply of replies) expect(reply, label).toMatchObject({ status: 'rejected', reason: { code: error ?? 'storage_unavailable' } });
             } else if (prior) {
@@ -132,20 +149,42 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
               const accepted = admitted.find((receipt) => receipt.state === 'accepted');
               if (!accepted) throw new Error(`${label}: no accepted receipt for fresh intent`);
               for (const receipt of admitted) expect(receipt.id, label).toBe(accepted.id);
-              const beforeDispatchFailure = action.completion === 'throw before dispatch';
-              const afterDispatchFailure = action.completion === 'throw after dispatch';
-              const state = beforeDispatchFailure ? 'failed' : afterDispatchFailure ? 'unknown' : action.completion;
-              expectedAttempts.push(accepted.id);
-              if (!beforeDispatchFailure) expectedEffects.push(accepted.id);
-              const result = await invoke('operations.get', { operationId: accepted.id }) as ControlOperation;
-              expect(result, label).toMatchObject({ id: accepted.id, state, admissionWindowId: window.id,
-                idempotencyKey: action.key, sessionId: meta.id });
-              const output = beforeDispatchFailure || afterDispatchFailure
-                ? [undefined, undefined, undefined]
-                : ['runtime', 'turn', [`result-${action.text}`]];
-              expect([result.runtimeId, result.turnId, result.outputIds], label).toEqual(output);
-              // Bind opaque receipt metadata once; never replace the model's finished receipt on replay or reload.
-              window.receipts.set(action.key, { text: action.text, result: structuredClone(result) });
+              if (action.kind === 'restart') {
+                if (!crash) throw new Error(`${label}: missing crash barrier for fresh intent`);
+                // If execution exits early, fail at the barrier instead of waiting for the test timeout.
+                expect(await Promise.race([crash.reached.then(() => true), service.settle().then(() => false)]), label).toBe(true);
+                expectedAttempts.push(accepted.id);
+                if (action.pauseAt === 'dispatched') expectedEffects.push(accepted.id);
+                const pending = { ...accepted, state: action.pauseAt };
+                expect((await readDisk()).operations.find((op) => op.id === accepted.id), `${label}: before restart`).toEqual(pending);
+
+                ({ journal, service } = await open());
+                await service.settle(); // Only the replacement worker; the old job is still stopped.
+                const unknown: ControlOperation = { ...pending, state: 'unknown' };
+                expect(await invoke('operations.get', { operationId: accepted.id }), `${label}: restored receipt`).toEqual(unknown);
+                expect((await readDisk()).operations.find((op) => op.id === accepted.id), `${label}: persisted after restart`).toEqual(unknown);
+                expect(attempts, `${label}: reload must not execute`).toEqual(expectedAttempts);
+                expect(effects, `${label}: reload must not dispatch`).toEqual(expectedEffects);
+                const replay = await send();
+                await service.settle();
+                expect(replay, `${label}: identical retry`).toEqual(unknown);
+                window.receipts.set(action.key, { text: action.text, result: unknown });
+              } else {
+                const beforeDispatchFailure = action.completion === 'throw before dispatch';
+                const afterDispatchFailure = action.completion === 'throw after dispatch';
+                const state = beforeDispatchFailure ? 'failed' : afterDispatchFailure ? 'unknown' : action.completion;
+                expectedAttempts.push(accepted.id);
+                if (!beforeDispatchFailure) expectedEffects.push(accepted.id);
+                const result = await invoke('operations.get', { operationId: accepted.id }) as ControlOperation;
+                expect(result, label).toMatchObject({ id: accepted.id, state, admissionWindowId: window.id,
+                  idempotencyKey: action.key, sessionId: meta.id });
+                const output = beforeDispatchFailure || afterDispatchFailure
+                  ? [undefined, undefined, undefined]
+                  : ['runtime', 'turn', [`result-${action.text}`]];
+                expect([result.runtimeId, result.turnId, result.outputIds], label).toEqual(output);
+                // Bind opaque receipt metadata once; never replace the model's finished receipt on replay or reload.
+                window.receipts.set(action.key, { text: action.text, result: structuredClone(result) });
+              }
             }
           }
         }
@@ -155,7 +194,7 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
           .flatMap((window) => [...window.receipts.values()].map(({ result }) => [result.id, result] as const));
         const byId = (ops: ControlOperation[]) => Object.fromEntries(ops.map((op) => [op.id, op]));
         const live = journal.snapshot().operations;
-        const disk = (JSON.parse(await fs.readFile(journal.file, 'utf8')) as ControlJournalState).operations;
+        const disk = (await readDisk()).operations;
         for (const operations of [live, disk]) {
           expect(operations, label).toHaveLength(expected.length);
           expect(byId(operations), label).toEqual(Object.fromEntries(expected));
@@ -189,6 +228,11 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       { kind: 'send', window: 0, key: 'b', text: 'alpha', completion: 'succeeded' },
       { kind: 'send', window: 1, key: 'a', text: 'beta', completion: 'succeeded' },
       { kind: 'send', window: 1, key: 'b', text: 'beta', completion: 'succeeded' },
+    ]], [[
+      { kind: 'restart', pauseAt: 'dispatched', window: 0, key: 'a', text: 'alpha' },
+      { kind: 'restart', pauseAt: 'accepted', window: 0, key: 'b', text: 'beta' },
+      { kind: 'rewrite', window: 0, key: 'a' },
+      { kind: 'send', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
     ]]],
   });
 }, 30_000);
