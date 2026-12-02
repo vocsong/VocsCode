@@ -299,6 +299,11 @@ export class ExecutionLog {
     return record;
   }
 
+  /** Drops any still-open turn record when a session switches harnesses in place. */
+  closeOpenTurn(sessionId: string): void {
+    this.openTurns.delete(sessionId);
+  }
+
   /** Closes the session's open turn with the harness's verdict; a turn without a known start gets one. */
   recordTurn(sessionId: string, item: TurnItem, ctx: ExecutionContext): TurnRecord {
     let record = this.openTurns.get(sessionId);

@@ -103,6 +103,69 @@
       ]
     },
     {
+      "id": "analytics-sync",
+      "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
+      "checks": [
+        { "id": "formal.analytics-sync", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/analytics-sync.md" }
+      ]
+    },
+    {
+      "id": "analytics-sync-coalescing",
+      "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
+      "checks": [
+        { "id": "formal.analytics-sync-coalescing", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/analytics-sync-coalescing.md" }
+      ]
+    },
+    {
+      "id": "compaction-window",
+      "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
+      "checks": [
+        { "id": "formal.compaction-window", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/compaction-window.md" }
+      ]
+    },
+    {
+      "id": "compaction-exclusivity",
+      "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
+      "checks": [
+        { "id": "formal.compaction-exclusivity", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/compaction-exclusivity.md" }
+      ]
+    },
+    {
+      "id": "codex-turn-admission",
+      "paths": ["src/main/harness/codex-app-server.ts", "tests/formal-codex-turn-admission.test.ts", "tests/codex-turn-state.test.ts"],
+      "checks": [
+        { "id": "formal.codex-turn-admission", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/codex-turn-admission.md" }
+      ]
+    },
+    {
+      "id": "native-steer-delivery",
+      "paths": ["src/main/harness/native/index.ts", "tests/formal-native-steer-delivery.test.ts"],
+      "checks": [
+        { "id": "formal.native-steer-delivery", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/native-steer-delivery.md" }
+      ]
+    },
+    {
+      "id": "session-approvals",
+      "paths": ["src/main/session-manager.ts", "tests/formal-session-approvals.test.ts"],
+      "checks": [
+        { "id": "formal.session-approvals", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/session-approvals.md" }
+      ]
+    },
+    {
+      "id": "session-store-persistence",
+      "paths": ["src/main/store.ts", "tests/formal-session-store-persistence.test.ts"],
+      "checks": [
+        { "id": "formal.session-store-persistence", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/session-store-persistence.md" }
+      ]
+    },
+    {
+      "id": "relay-pairing",
+      "paths": ["relay/src/pairing.ts", "relay/src/devices.ts", "tests/formal-relay-pairing.test.ts"],
+      "checks": [
+        { "id": "formal.relay-pairing", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-pairing.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [

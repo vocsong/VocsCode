@@ -7,7 +7,7 @@
 import type { SessionMeta } from '../../shared/types';
 
 /** Stripped from every meta a remote client can see, whether returned or pushed. */
-const OMITTED = ['knowledgeDigest', 'pendingKnowledgeDigest', 'pendingForkContext', 'harnessCommands', 'harnessCommandList'] as const;
+const OMITTED = ['knowledgeDigest', 'pendingKnowledgeDigest', 'pendingForkContext', 'pendingForkContextAlternate', 'harnessCommands', 'harnessCommandList'] as const;
 
 /** A copy of one session without the remote-hidden fields. */
 export function projectSessionMeta(meta: SessionMeta): SessionMeta {

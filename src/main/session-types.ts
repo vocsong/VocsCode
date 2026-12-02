@@ -26,6 +26,8 @@ import { shortId, type Deferred } from './util/async';
 
 /** Handoff text written into a cross-harness fork's session dir, consumed by its first message. */
 export const FORK_CONTEXT_FILE = 'fork-context.md';
+/** Alternate handoff slot so an in-place switch can stage without replacing a pending handoff. */
+export const ALTERNATE_FORK_CONTEXT_FILE = 'fork-context-alternate.md';
 
 export interface SessionManagerDeps {
   store: SessionStore;
@@ -126,6 +128,7 @@ export interface ActiveSession {
   startupDispatched: boolean;
   tearingDown: boolean;
   uncertain: boolean;
+  disposalFailed?: boolean;
   disposal: Promise<void> | null;
   nativeChildren: Map<string, { startedAt: number; running: boolean; agent?: string; description?: string; mode?: 'foreground' | 'background'; turns?: number; toolUses?: number }>;
   /** Live ongoing items pushed per producer channel (`tasks`, `hooks`, `wakeup`, `threads`). */

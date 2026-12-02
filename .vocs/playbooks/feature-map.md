@@ -31,6 +31,16 @@ use the linked commands and coverage rules instead of copying them here.
 | Shared contract, uncertain scope, toolchain | L0 L1 (+L2 if user-visible) | Use steps 2 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review). |
 | Anything user-visible in the app | + L2 | Use [E2E upkeep and the narrow manual exception](../../docs/TESTING.md#keeping-the-suites-alive). |
 | Session completion ownership (`src/main/session-manager.ts`, `src/main/store.ts`, `src/main/harness/**`, `tests/session-stop.test.ts`) | + L3 | Run the [session completion ownership check](formal/session-completion-ownership.md). |
+| Analytics sync clear ordering (`src/main/remote/analytics-sync.ts`, `tests/formal-analytics-sync.test.ts`) | + L3 | Run the [analytics sync clear-before-upload check](formal/analytics-sync.md). |
+| Analytics sync coalescing (`src/main/remote/analytics-sync.ts`, `tests/formal-analytics-sync.test.ts`) | + L3 | Run the [analytics sync coalescing check](formal/analytics-sync-coalescing.md). |
+| Compaction window (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction window check](formal/compaction-window.md). |
+| Compaction exclusivity (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction exclusivity check](formal/compaction-exclusivity.md). |
+| Codex turn admission (`src/main/harness/codex-app-server.ts`, `tests/formal-codex-turn-admission.test.ts`, `tests/codex-turn-state.test.ts`) | + L3 | Run the [Codex turn admission check](formal/codex-turn-admission.md). |
+| Native steer delivery (`src/main/harness/native/index.ts`, `tests/formal-native-steer-delivery.test.ts`) | + L3 | Run the [Native steer delivery check](formal/native-steer-delivery.md). |
+| Session approvals (`src/main/session-manager.ts`, `tests/formal-session-approvals.test.ts`) | + L3 | Run the [session approvals check](formal/session-approvals.md). |
+| Session store persistence (`src/main/store.ts`, `tests/formal-session-store-persistence.test.ts`) | + L3 | Run the [session store persistence check](formal/session-store-persistence.md). |
+
+| Relay pairing (`relay/src/pairing.ts`, `relay/src/devices.ts`, `tests/formal-relay-pairing.test.ts`) | + L3 | Run the [relay-pairing check](formal/relay-pairing.md). |
 | Builder lifecycle paths | L0 L1 | The develop PR job **Windows Builder lifecycle (offline)** runs the suites selected by [`builder-lifecycle-scope.mjs`](../../scripts/builder-lifecycle-scope.mjs); use `--files` for the local list. |
 | Playbook or Builder lifecycle changes | L1 integrated acceptance | `npx vitest run tests/playbook-acceptance.test.ts`; record the result separately from Slice merges. |
 | Performance claims | Measurement | `../../resources/skills/vverify/benchmark.md`; opt-in benchmarks in TESTING.md (e.g. knowledge benchmark). |

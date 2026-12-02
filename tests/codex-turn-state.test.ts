@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { emptyUsage } from '../src/main/models/static-models';
 import type { HarnessContext } from '../src/main/harness/types';
-import type { SessionEvent } from '../src/shared/types';
+import type { SessionEvent, SessionMeta } from '../src/shared/types';
 
 interface PendingRequest {
   method: string;
@@ -18,11 +18,12 @@ interface PendingRequest {
 
 function fixture() {
   const events: SessionEvent[] = [];
+  let queuedCount = 0;
   const ctx = {
     emit: (e: SessionEvent) => events.push(e),
     session: () => ({ cwd: process.cwd(), usage: emptyUsage() }),
     permissionMode: () => 'auto',
-    updateMeta: vi.fn(),
+    updateMeta: (patch: Partial<SessionMeta>) => { queuedCount = patch.queued ?? queuedCount; },
     updateRef: vi.fn(),
     log: vi.fn(),
     sessionDir: process.cwd()
@@ -46,7 +47,7 @@ function fixture() {
   const statuses = () => events.filter((e): e is Extract<SessionEvent, { type: 'status' }> => e.type === 'status').map((e) => e.status);
   const complete = (status: 'completed' | 'interrupted' = 'completed', id = 'turn-1') =>
     notifications.get('turn/completed')!({ threadId: 'thread-1', turn: { id, status, error: null, durationMs: 12 } });
-  return { adapter, events, pending, statuses, complete, notifications };
+  return { adapter, events, pending, statuses, complete, notifications, queued: () => queuedCount };
 }
 
 describe('codex turn/start lifecycle', () => {
@@ -119,6 +120,75 @@ describe('codex turn/start lifecycle', () => {
     expect(adapter.busy).toBe(false);
     expect(statuses()).toEqual(['running', 'idle', 'running', 'idle']);
     expect(events.flatMap((e) => e.type === 'item.upsert' && e.item.kind === 'turn' ? [e.item.status] : [])).toEqual(['interrupted', 'completed']);
+  });
+
+  it.each(['notification', 'reply'])('steers a starting turn once its ID arrives by %s', async (source) => {
+    const { adapter, pending, complete, notifications, queued } = fixture();
+    const sending = adapter.send({ text: 'first' });
+    await adapter.send({ text: 'redirect', mode: 'steer' });
+    await adapter.send({ text: 'later', mode: 'queue' });
+    expect(pending).toHaveLength(1);
+    expect(queued()).toBe(2);
+
+    const started = () => notifications.get('turn/started')!({ threadId: 'thread-1', turn: { id: 'turn-1' } });
+    if (source === 'notification') {
+      started();
+      expect(pending).toHaveLength(2);
+    }
+    pending[0]!.resolve({ turn: { id: 'turn-1' } });
+    await sending;
+    if (source === 'reply') started();
+    expect(pending).toHaveLength(2);
+    expect(pending[1]).toMatchObject({ method: 'turn/steer', params: { expectedTurnId: 'turn-1', input: [{ text: 'redirect' }] } });
+    pending[1]!.resolve({});
+    expect(queued()).toBe(1);
+    complete();
+    expect(pending[2]).toMatchObject({ method: 'turn/start', params: { input: [{ text: 'later' }] } });
+    pending[2]!.resolve({ turn: { id: 'turn-2' } });
+    complete('completed', 'turn-2');
+    expect(queued()).toBe(0);
+  });
+
+  it('does not steer the next turn with a late reply for the completed turn', async () => {
+    const { adapter, pending, complete } = fixture();
+    const first = adapter.send({ text: 'first' });
+    await adapter.send({ text: 'next', mode: 'queue' });
+    complete();
+    await adapter.send({ text: 'redirect next', mode: 'steer' });
+    pending[0]!.resolve({ turn: { id: 'turn-1' } });
+    await first;
+    expect(pending.map(({ method }) => method)).toEqual(['turn/start', 'turn/start']);
+    pending[1]!.resolve({ turn: { id: 'turn-2' } });
+    await Promise.resolve();
+    expect(pending[2]).toMatchObject({ method: 'turn/steer', params: { expectedTurnId: 'turn-2' } });
+    pending[2]!.resolve({});
+    complete('completed', 'turn-2');
+  });
+
+  it.each(['rejection', 'completion'])('delivers queued and steering inputs after %s before the ID', async (end) => {
+    const { adapter, pending, complete, queued } = fixture();
+    const first = adapter.send({ text: 'first' });
+    await adapter.send({ text: 'second', mode: 'queue' });
+    await adapter.send({ text: 'third', mode: 'steer' });
+    expect(queued()).toBe(2);
+    if (end === 'rejection') {
+      pending[0]!.reject(new Error('start refused'));
+      await expect(first).rejects.toThrow('start refused');
+    } else {
+      complete();
+      pending[0]!.resolve({ turn: { id: 'turn-1' } });
+      await first;
+    }
+    expect(pending[1]).toMatchObject({ method: 'turn/start', params: { input: [{ text: 'second' }] } });
+    expect(queued()).toBe(1);
+    pending[1]!.resolve({ turn: { id: 'turn-2' } });
+    await Promise.resolve();
+    expect(pending).toHaveLength(2); // 'third' must not steer the replacement turn.
+    complete('completed', 'turn-2');
+    expect(pending[2]).toMatchObject({ method: 'turn/start', params: { input: [{ text: 'third' }] } });
+    expect(queued()).toBe(0);
+    pending[2]!.resolve({ turn: { id: 'turn-3' } });
+    complete('completed', 'turn-3');
   });
 
   it('clears busy and reports idle when turn/start itself fails', async () => {

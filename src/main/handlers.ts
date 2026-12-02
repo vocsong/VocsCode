@@ -118,6 +118,9 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel === 'sessions:send' && typeof req.id === 'string' && sessions.get(req.id)?.config.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
+    if (channel === 'sessions:switchHarness' && req.harness === 'antigravity') {
+      throw new Error('Antigravity sessions are driven by direct user prompts.');
+    }
     if (channel === 'sessions:create') {
       const config = req.config && typeof req.config === 'object' ? (req.config as Record<string, unknown>) : {};
       if (config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');

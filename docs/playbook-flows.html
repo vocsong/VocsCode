@@ -212,7 +212,7 @@
         <tr><td>L0 static</td><td>typecheck, lint, build — never the only proof of behaviour</td></tr>
         <tr><td>L1 tests</td><td>red first at the named seam; mocks only at boundaries; skipped ≠ pass</td></tr>
         <tr><td>L2 runtime</td><td>real app / E2E; screenshots from <code>tests/artifacts/</code></td></tr>
-        <tr><td>L3 formal</td><td>only where mapped: session completion ownership</td></tr>
+        <tr><td>L3 formal</td><td>only where <code>feature-map.md</code> maps a check in <code>.vocs/playbooks/formal/</code></td></tr>
         <tr><td>Measure</td><td>any perf number passes <code>benchmark.md</code></td></tr>
       </table>
       <h3>Verdict → <code>verdicts/&lt;key&gt;.json</code></h3>
@@ -351,7 +351,7 @@
 ├─ docs/GLOSSARY.md                 <span class="c">task owner adds settled terms</span>
 └─ .vocs/playbooks/
    ├─ feature-map.md  standards.md  merge.md   <span class="c">vsetup</span>
-   ├─ formal/session-completion-ownership.md   <span class="c">vformal</span>
+   ├─ formal/*.md                              <span class="c">vformal</span>
    └─ notes/ · overrides/   <span class="c">vretro writes here (empty today)</span>
 
 <span class="c">branch key: % → %25, / → %2F, \ → %5C   e.g. vocscode%2Ffoo</span></div>
@@ -436,17 +436,17 @@ const SK = {
     does:'Current verdict and review on the observed head → repo merge.md policy → CI recovery loop → readiness report and head-matched merge or hold → read back → cleanup.',
     calls:[], gates:['human holds per merge.md / RELEASING.md'], writes:'PR, run-record end line'},
   'feature-map.md': {col:4, c:'overlay', inv:'file', blurb:'Paths → required layers + commands',
-    does:'Layers by change type: prose L0; shipped markdown (resources/**) L0 L1 + skill-pack version/hash bump; code L0 L1 (+L2 user-visible); session completion ownership +L3. L3 candidates: wider lifecycle, permission gating.', calls:[], gates:[], writes:'read by vverify'},
+    does:'Layers by change type: prose L0; shipped markdown (resources/**) L0 L1 + skill-pack version/hash bump; code L0 L1 (+L2 user-visible); add L3 wherever the feature map registers a formal check.', calls:[], gates:[], writes:'read by vverify'},
   'standards.md':   {col:4, c:'overlay', inv:'file', blurb:'What the Standards reviewer reads',
     does:'AGENTS.md → ARCHITECTURE → TESTING → CONVENTIONS → RELEASING → wiki. Glossary link. Specs in docs/specs. Always-flag: new runtime dep, permission/secrets, stray #digits, Lint candidate.', calls:[], gates:[], writes:'read by vreview'},
   'merge.md':       {col:4, c:'overlay', inv:'file', blurb:'Policy: auto into develop',
     does:'Base develop, agent branch, local lint before push, Conventional titles, Report-tight body, draft when proof missing, head-matched squash, delete remote branch separately from worktrees.', calls:[], gates:[], writes:'read by vmerge'},
-  'formal/session-completion-ownership.md': {col:4, c:'overlay', inv:'file', blurb:'The one L3 check today',
-    does:'Registered vformal check for session completion ownership (session-manager, store, harness/**). Its recheck command runs whenever a diff touches those paths.', calls:[], gates:[], writes:'read by vverify (L3)'},
+  'formal/*.md': {col:4, c:'overlay', inv:'file', blurb:'Registered L3 checks',
+    does:'L3 runs only where feature-map.md maps a check in .vocs/playbooks/formal/. Each check names its recheck command and the paths that require it.', calls:[], gates:[], writes:'read by vverify (L3)'},
   housekeep: {col:4, c:'app', inv:'app', blurb:'/housekeep — archive finished sessions',
     does:'App slash command, not part of the v* pack. Reviews older sessions for completion (latest request vs final response), protects recent / pinned / busy ones, archives on confirm and sends clean worktrees to Trash. Separate read-only stranded-worktree scan.', calls:[], gates:['confirm selection'], writes:'archived sessions; worktrees to system Trash'},
 };
-const OVERLAY_EDGES = [['feature-map.md','vverify'],['formal/session-completion-ownership.md','vverify'],['standards.md','vreview'],['merge.md','vmerge'],['vformal','formal/session-completion-ownership.md'],['vsetup','feature-map.md']];
+const OVERLAY_EDGES = [['feature-map.md','vverify'],['formal/*.md','vverify'],['standards.md','vreview'],['merge.md','vmerge'],['vformal','formal/*.md'],['vsetup','feature-map.md']];
 const CCOL = {entry:'--entry',design:'--design',proof:'--proof',ship:'--ship',overlay:'--overlay',app:'--app'};
 const INV = {auto:'<span class="pill auto">model-invocable</span>', name:'<span class="pill manual">by name / from a playbook</span>', file:'<span class="pill manual">overlay file</span>', app:'<span class="pill" style="border-color:var(--app);color:var(--app)">app command</span>'};
 

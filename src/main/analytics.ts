@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type {
   AnalyticsSummary,
   FileUsage,
+  HarnessId,
   ModelRef,
   ProviderConfig,
   SessionMeta,
@@ -13,6 +14,7 @@ import type {
   TranscriptItem,
   UsageCounters,
   UsageDay,
+  UsageHarnessSlice,
   UsageSessionRecord,
   UsageSpeed,
   UsageTotals
@@ -20,7 +22,7 @@ import type {
 import { modelKeyLabel, UNKNOWN_MODEL_KEY } from '../shared/model-names';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import { addCounters, addFileUsage, addSlice, addToolUsage, COUNTER_FIELDS, emptyCounters, emptyDimensions, emptyFileUsage, emptyToolUsage, emptySlice, harnessModelKey } from '../shared/usage-rollup';
-import { addSpeed, addTotals, dayKey, emptySpeed, summarize, type UsageSummary } from '../shared/analytics/usage-summary';
+import { addSpeed, addTotals, dayKey, emptySpeed, hasUsageSliceActivity, sessionModelKey, summarize, type UsageSummary } from '../shared/analytics/usage-summary';
 import { buildAnalyticsSnapshot, SNAPSHOT_RANGES, type AnalyticsSnapshot, type AnalyticsSnapshotMeta, type SnapshotReports } from '../shared/analytics/snapshot';
 import { codeOutputReport, type CodeOutputReport } from '../shared/analytics/code-output';
 import type { ExecutionRecord } from '../shared/analytics/records';
@@ -144,7 +146,79 @@ function attributionOf(meta: SessionMeta): Attribution {
   return { id: meta.id, harness: meta.config.harness, provider: meta.activeModel?.provider, model: meta.activeModel?.model, projectRoot: meta.config.projectRoot };
 }
 
+function cumulativeUsageOnly(usage: UsageTotals): UsageTotals {
+  return {
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    reasoningTokens: usage.reasoningTokens,
+    costUsd: usage.costUsd,
+    turns: usage.turns
+  };
+}
+
+function emptyHarnessSlice(): UsageHarnessSlice {
+  return { usage: { ...EMPTY_USAGE }, toolCalls: 0, durationMs: 0, speed: emptySpeed() };
+}
+
+function cloneSlice(slice: UsageHarnessSlice): UsageHarnessSlice {
+  return {
+    usage: cumulativeUsageOnly(slice.usage),
+    toolCalls: slice.toolCalls,
+    durationMs: slice.durationMs,
+    speed: slice.speed ? { ...slice.speed } : emptySpeed()
+  };
+}
+
+function cloneSliceMap<K extends string>(
+  map: Partial<Record<K, UsageHarnessSlice>> | undefined
+): Partial<Record<K, UsageHarnessSlice>> | undefined {
+  if (!map) return undefined;
+  const out: Partial<Record<K, UsageHarnessSlice>> = {};
+  for (const [k, v] of Object.entries(map) as Array<[K, UsageHarnessSlice | undefined]>) {
+    if (!v) continue;
+    out[k] = cloneSlice(v);
+  }
+  return out;
+}
+
+function ensureHarnessSlice(session: UsageSessionRecord, harness: HarnessId): UsageHarnessSlice {
+  const by = (session.byHarness ??= {});
+  return (by[harness] ??= emptyHarnessSlice());
+}
+
+function ensureRecordSlice(map: Record<string, UsageHarnessSlice>, key: string): UsageHarnessSlice {
+  return (map[key] ??= emptyHarnessSlice());
+}
+
 function snapshotSession(meta: SessionMeta, prev?: UsageSessionRecord): UsageSessionRecord {
+  let byHarness = cloneSliceMap(prev?.byHarness);
+  let byModel = cloneSliceMap(prev?.byModel) as Record<string, UsageHarnessSlice> | undefined;
+  let byHarnessModel = cloneSliceMap(prev?.byHarnessModel) as Record<string, UsageHarnessSlice> | undefined;
+  if (prev) {
+    const prevModelKey = sessionModelKey(prev.provider, prev.model);
+    const nextModelKey = sessionModelKey(meta.activeModel?.provider, meta.activeModel?.model);
+    const harnessChanged = prev.harness !== meta.config.harness;
+    const modelChanged = prevModelKey !== nextModelKey;
+    const prevActivity: UsageHarnessSlice = {
+      usage: cumulativeUsageOnly(prev.usage),
+      toolCalls: prev.toolCalls,
+      durationMs: prev.durationMs ?? 0,
+      speed: prev.speed ? { ...prev.speed } : emptySpeed()
+    };
+    const hadPriorActivity = hasUsageSliceActivity(prevActivity);
+    // Freeze prior totals on the first harness switch (or real model switch) after recorded activity
+    // so all-time rollups never retroactively move earlier spend onto the new harness or model.
+    // A same-harness initial model discovery (undefined -> model) stays unsplit so it keeps attribution.
+    if (harnessChanged && hadPriorActivity && !byHarness) {
+      byHarness = { [prev.harness]: cloneSlice(prevActivity) };
+    }
+    if (hadPriorActivity && (harnessChanged || (modelChanged && !!prevModelKey))) {
+      if (!byModel) byModel = prevModelKey ? { [prevModelKey]: cloneSlice(prevActivity) } : {};
+      if (!byHarnessModel) byHarnessModel = prevModelKey ? { [harnessModelKey(prev.harness, prevModelKey)]: cloneSlice(prevActivity) } : {};
+    }
+  }
   return {
     id: meta.id,
     title: meta.title,
@@ -157,7 +231,10 @@ function snapshotSession(meta: SessionMeta, prev?: UsageSessionRecord): UsageSes
     usage: { ...meta.usage },
     toolCalls: prev?.toolCalls ?? 0,
     durationMs: prev?.durationMs ?? 0,
-    speed: prev?.speed ? { ...prev.speed } : emptySpeed()
+    speed: prev?.speed ? { ...prev.speed } : emptySpeed(),
+    ...(byHarness ? { byHarness } : {}),
+    ...(byModel ? { byModel } : {}),
+    ...(byHarnessModel ? { byHarnessModel } : {})
   };
 }
 
@@ -517,12 +594,42 @@ export class AnalyticsStore {
     if (calls) this.deps.log('debug', `analytics: backfilled ${calls} tool call(s) from ${sessionId}`);
   }
 
+  /** Refreshes the session snapshot, clearing per-harness live state when the harness changed. */
+  private syncSessionSnapshot(meta: SessionMeta, force = true): UsageSessionRecord {
+    const prev = this.data.sessions[meta.id];
+    const harnessChanged = !!prev && prev.harness !== meta.config.harness;
+    const modelChanged = !!prev && sessionModelKey(prev.provider, prev.model) !== sessionModelKey(meta.activeModel?.provider, meta.activeModel?.model);
+    if (harnessChanged) {
+      this.pendingSubagentCost.delete(meta.id);
+      this.executions.closeOpenTurn(meta.id);
+    }
+    if (!force && prev && !harnessChanged && !modelChanged) return prev;
+    return (this.data.sessions[meta.id] = snapshotSession(meta, prev));
+  }
+
   /** Records cumulative usage totals from the harness, adding the delta to today's bucket. */
   recordUsage(meta: SessionMeta, totals: UsageTotals, now = Date.now(), subagentCostByModel?: SubagentCost[]): void {
     const prev = this.data.recorded[meta.id];
     const delta = usageDelta(prev ?? { ...EMPTY_USAGE }, totals);
     this.data.recorded[meta.id] = { ...totals };
-    this.data.sessions[meta.id] = snapshotSession(meta, this.data.sessions[meta.id]);
+    const session = this.syncSessionSnapshot(meta, true);
+    const usageIncrement: UsageTotals = {
+      inputTokens: delta.inputTokens ?? 0,
+      outputTokens: delta.outputTokens ?? 0,
+      cacheReadTokens: delta.cacheReadTokens ?? 0,
+      cacheWriteTokens: delta.cacheWriteTokens ?? 0,
+      reasoningTokens: delta.reasoningTokens ?? 0,
+      costUsd: delta.costUsd ?? 0,
+      turns: delta.turns ?? 0
+    };
+    if (session.byHarness) {
+      addTotals(ensureHarnessSlice(session, meta.config.harness).usage, usageIncrement);
+    }
+    const modelKey = sessionModelKey(meta.activeModel?.provider, meta.activeModel?.model);
+    if (modelKey) {
+      if (session.byModel) addTotals(ensureRecordSlice(session.byModel, modelKey).usage, usageIncrement);
+      if (session.byHarnessModel) addTotals(ensureRecordSlice(session.byHarnessModel, harnessModelKey(meta.config.harness, modelKey)).usage, usageIncrement);
+    }
     const day = this.dayFor(dayKey(now));
     addDay(day, delta);
     attribute(day, attributionOf(meta), delta);
@@ -545,8 +652,16 @@ export class AnalyticsStore {
       const by = (day.by ??= emptyDimensions());
       addToolUsage((by.tool[SUBAGENT_TOOL] ??= emptyToolUsage()), { calls: uses, errors: completion.status === 'error' ? uses : 0, declined: 0, durationMs: 0 });
       addToolUsage((this.data.tools[SUBAGENT_TOOL] ??= emptyToolUsage()), { calls: uses, errors: completion.status === 'error' ? uses : 0, declined: 0, durationMs: 0 });
-      const session = this.data.sessions[meta.id];
-      if (session) session.toolCalls += uses;
+      const session = this.data.sessions[meta.id] ? this.syncSessionSnapshot(meta, false) : undefined;
+      if (session) {
+        session.toolCalls += uses;
+        if (session.byHarness) ensureHarnessSlice(session, meta.config.harness).toolCalls += uses;
+        const modelKey = completion.model === null ? undefined : sessionModelKey(completion.model?.provider ?? meta.activeModel?.provider, completion.model?.model ?? meta.activeModel?.model);
+        if (modelKey) {
+          if (session.byModel) ensureRecordSlice(session.byModel, modelKey).toolCalls += uses;
+          if (session.byHarnessModel) ensureRecordSlice(session.byHarnessModel, harnessModelKey(meta.config.harness, modelKey)).toolCalls += uses;
+        }
+      }
       // Live per-harness outcomes, so the reliability table accounts for delegated work too.
       addToolUsage(((this.data.harnessTools[meta.config.harness] ??= {})[SUBAGENT_TOOL] ??= emptyToolUsage()), { calls: uses, errors: completion.status === 'error' ? uses : 0, declined: 0, durationMs: 0 });
       this.executions.recordSubagent(meta.id, completion, this.executionContextOf(meta.config.harness, meta.config.projectRoot, meta.activeModel, undefined, 'live', now));
@@ -648,10 +763,28 @@ export class AnalyticsStore {
     const delta = { durationMs, speedTokens: speed?.tokens, speedMs: speed?.ms };
     addDay(day, delta);
     attribute(day, attributionOf(meta), delta);
-    const session = (this.data.sessions[meta.id] ??= snapshotSession(meta));
+    const session = this.syncSessionSnapshot(meta, false);
     session.durationMs = (session.durationMs ?? 0) + durationMs;
     if (speed) {
       addSpeed((session.speed ??= emptySpeed()), speed);
+    }
+    if (session.byHarness) {
+      const slice = ensureHarnessSlice(session, meta.config.harness);
+      slice.durationMs += durationMs;
+      if (speed) addSpeed(slice.speed, speed);
+    }
+    const modelKey = sessionModelKey(meta.activeModel?.provider, meta.activeModel?.model);
+    if (modelKey) {
+      if (session.byModel) {
+        const slice = ensureRecordSlice(session.byModel, modelKey);
+        slice.durationMs += durationMs;
+        if (speed) addSpeed(slice.speed, speed);
+      }
+      if (session.byHarnessModel) {
+        const slice = ensureRecordSlice(session.byHarnessModel, harnessModelKey(meta.config.harness, modelKey));
+        slice.durationMs += durationMs;
+        if (speed) addSpeed(slice.speed, speed);
+      }
     }
     this.scheduleWrite();
   }
@@ -683,7 +816,10 @@ export class AnalyticsStore {
       addFileUsage((this.data.files[p] ??= emptyFileUsage()), u);
     }
     const session = this.data.sessions[sessionId];
-    if (session) session.toolCalls += 1;
+    if (session) {
+      session.toolCalls += 1;
+      if (session.byHarness) ensureHarnessSlice(session, session.harness).toolCalls += 1;
+    }
     const day = this.dayFor(dayKey(now));
     addDay(day, { toolCalls: 1 });
     const by = (day.by ??= emptyDimensions());
@@ -696,6 +832,10 @@ export class AnalyticsStore {
     const provider = activeModel?.provider ?? session?.provider;
     const model = activeModel?.model ?? session?.model;
     const modelKey = model ? `${provider ?? ''}/${model}` : undefined;
+    if (session && modelKey) {
+      if (session.byModel) ensureRecordSlice(session.byModel, modelKey).toolCalls += 1;
+      if (session.byHarnessModel) ensureRecordSlice(session.byHarnessModel, harnessModelKey(session.harness, modelKey)).toolCalls += 1;
+    }
     if (modelKey) {
       addToolUsage(((this.data.modelTools[modelKey] ??= {})[item.name] ??= emptyToolUsage()), parsed.usage);
       addToolUsage(((by.modelTool[modelKey] ??= {})[item.name] ??= emptyToolUsage()), parsed.usage);
@@ -710,9 +850,9 @@ export class AnalyticsStore {
     this.scheduleWrite();
   }
 
-  /** Upserts the session snapshot without touching usage (creation, rename, model switch). */
+  /** Upserts the session snapshot without touching usage (creation, rename, model or harness switch). */
   touchSession(meta: SessionMeta): void {
-    this.data.sessions[meta.id] = snapshotSession(meta, this.data.sessions[meta.id]);
+    this.syncSessionSnapshot(meta, true);
     this.scheduleWrite();
   }
 

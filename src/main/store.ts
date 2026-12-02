@@ -2,7 +2,7 @@ import path from 'node:path';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
-import { appendLine, ensureDir, exists, readJson, readJsonl, rmrf, writeJson, writeText } from './util/fs';
+import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import { promises as fs } from 'node:fs';
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -31,7 +31,7 @@ export class SessionStore {
   private pendingIndexWrite: Promise<void> | null = null;
   /** Per-session transcript write chain: reads and rewrites wait for in-flight appends to land first. */
   private transcriptWrites = new Map<string, Promise<void>>();
-  private importing = new Set<string>();
+  private imports = new Map<string, 'queued' | 'running'>();
   /** Imports and removals own a directory until publication or cleanup has completely finished. */
   private sessionLifecycles = new Map<string, Promise<void>>();
   /** Optional observers; set after construction to avoid a dependency cycle. */
@@ -101,13 +101,26 @@ export class SessionStore {
     await this.flushIndex();
   }
 
+  /** Publish a staged patch only after the index commits. The caller reserves the affected fields. */
+  async commitSessionPatch(current: SessionMeta, patch: Partial<SessionMeta>): Promise<void> {
+    const run = this.writeQueue.then(async () => {
+      if (this.get(current.id) !== current) throw new Error('Session changed before the update could be saved');
+      const snapshot = this.sessions.map((meta) => (meta === current ? { ...meta, ...patch } : meta));
+      await writeJson(this.indexFile, this.persistedSnapshot(snapshot));
+      Object.assign(current, patch);
+    });
+    this.writeQueue = run.then(() => undefined, () => undefined);
+    await run;
+  }
+
   /** Publish an imported session only after its complete transcript and continuation context exist. */
   async importSession(meta: SessionMeta, items: TranscriptItem[], context: string): Promise<void> {
     assertValidSessionId(meta.id);
-    if (this.importing.has(meta.id)) throw new Error('Session already exists');
-    this.importing.add(meta.id);
+    if (this.imports.has(meta.id)) throw new Error('Session already exists');
+    this.imports.set(meta.id, 'queued');
     try {
       await this.queueSessionLifecycle(meta.id, async () => {
+        this.imports.set(meta.id, 'running');
         // A preceding removal may still own this ID; check existence only after it finishes.
         if (this.get(meta.id)) throw new Error('Session already exists');
         const dir = this.sessionDir(meta.id);
@@ -128,7 +141,7 @@ export class SessionStore {
         this.hooks.onRewrite?.(meta.id);
       });
     } finally {
-      this.importing.delete(meta.id);
+      this.imports.delete(meta.id);
     }
   }
 
@@ -179,8 +192,17 @@ export class SessionStore {
   async remove(id: string): Promise<void> {
     assertValidSessionId(id);
     await this.queueSessionLifecycle(id, async () => {
+      const position = this.sessions.findIndex((s) => s.id === id);
+      const original = this.sessions[position];
       this.sessions = this.sessions.filter((s) => s.id !== id);
-      await this.flushIndex();
+      try {
+        await this.flushIndex();
+      } catch (error) {
+        // Only a queued import takes over the ID and directory. A queued remove still needs
+        // the original entry so it can restore it too if its own index write fails.
+        if (original && this.imports.get(id) !== 'queued' && !this.get(id)) this.sessions.splice(position, 0, original);
+        throw error;
+      }
       await (this.transcriptWrites.get(id) ?? Promise.resolve()).catch(() => undefined);
       this.transcriptWrites.delete(id);
       await rmrf(this.sessionDir(id));
@@ -341,6 +363,10 @@ export class SessionStore {
     await writeJson(path.join(this.sessionDir(id), 'native-history.json'), history);
   }
 
+  async clearNativeHistory(id: string): Promise<void> {
+    await removeWrittenFile(path.join(this.sessionDir(id), 'native-history.json'));
+  }
+
   async readBlob(id: string, name: string): Promise<string | null> {
     const file = path.join(this.sessionDir(id), name);
     if (!(await exists(file))) return null;
@@ -351,5 +377,9 @@ export class SessionStore {
     const file = path.join(this.sessionDir(id), name);
     await writeText(file, content);
     return file;
+  }
+
+  async deleteBlob(id: string, name: string): Promise<void> {
+    await removeWrittenFile(path.join(this.sessionDir(id), name));
   }
 }
