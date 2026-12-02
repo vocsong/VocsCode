@@ -36,6 +36,8 @@ interface ReaderOptions {
 
 const PLAYBOOK_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_STATUS_BYTES = 128 * 1024;
+const CHECKOUT_TTL_MS = 10 * 60_000;
+const LINUX_START_TOKEN = /^linux:([\da-f-]+):(\d{1,20})$/i;
 const UNIX_EPOCH_DATETIME_TICKS = 621355968000000000n;
 const exec = promisify(execFile);
 
@@ -101,7 +103,14 @@ function parse(text: string): Record<string, unknown> | undefined {
   }
 }
 
-function sameProcessStart(token: unknown, startedAt: number, platform: NodeJS.Platform, linuxClock: LinuxClock | undefined): boolean {
+function sameProcessStart(record: Record<string, unknown>, startedAt: number, platform: NodeJS.Platform, linuxClock: LinuxClock | undefined): boolean {
+  const { processStartTime: token, processStartedAt: epoch } = record;
+  if ('processStartedAt' in record) {
+    if (typeof epoch !== 'number' || !Number.isFinite(epoch)) return false;
+    if (platform === 'linux' && (!linuxClock || typeof token !== 'string' || LINUX_START_TOKEN.exec(token)?.[1] !== linuxClock.bootId)) return false;
+    // The epoch is independent of the supervisor's TZ. Keep the snapshot's precision.
+    return platform === 'win32' ? Math.abs(epoch - startedAt) <= 1 : Math.floor(epoch / 1000) === Math.floor(startedAt / 1000);
+  }
   if (typeof token !== 'string') return false;
   if (platform === 'win32') {
     // CIM UTC DateTime ticks have a year-1 epoch. Both readers truncate to milliseconds;
@@ -112,7 +121,7 @@ function sameProcessStart(token: unknown, startedAt: number, platform: NodeJS.Pl
   // The tracker's ps lstart has whole-second precision. Compare the same second, never an
   // adjacent second. On Linux ps derives it from btime plus whole seconds since boot.
   if (platform === 'linux') {
-    const match = /^linux:([\da-f-]+):(\d{1,20})$/i.exec(token);
+    const match = LINUX_START_TOKEN.exec(token);
     return !!match && !!linuxClock && match[1] === linuxClock.bootId && linuxClock.ticksPerSecond > 0n &&
       Number(linuxClock.bootSeconds + BigInt(match[2] ?? '0') / linuxClock.ticksPerSecond) === Math.floor(startedAt / 1000);
   }
@@ -130,7 +139,7 @@ function liveItem(file: StatusFile, record: Record<string, unknown>, snapshot: R
   const startedAt = Date.parse(record.startedAt);
   const processStart = snapshot.get(pid);
   if (!Number.isFinite(startedAt) || startedAt > now || processStart === undefined || !Number.isSafeInteger(processStart) ||
-      processStart <= 0 || processStart > now || !sameProcessStart(record.processStartTime, processStart, platform, linuxClock)) return undefined;
+      processStart <= 0 || processStart > now || !sameProcessStart(record, processStart, platform, linuxClock)) return undefined;
   if (record.endedAt !== null && record.endedAt !== undefined) {
     const endedAt = typeof record.endedAt === 'string' ? Date.parse(record.endedAt) : NaN;
     if (!Number.isFinite(endedAt) || endedAt < startedAt || processStart > endedAt) return undefined;
@@ -147,7 +156,7 @@ interface CachedRecord {
 
 /** Cache checkout resolution and disk contents, not liveness or attribution. */
 export function createBuilderActivityReader({ resolveCheckout, readStatusFiles, now, platform, linuxClock = readLinuxClock }: ReaderOptions) {
-  const checkouts = new Map<string, Promise<string | undefined>>();
+  const checkouts = new Map<string, { requestedAt: number; root: Promise<string | undefined> }>();
   const records = new Map<string, Map<string, CachedRecord>>();
   const cwdKey = (cwd: string) => platform === 'win32' ? path.win32.normalize(cwd).replace(/\\+$/, '').toLowerCase() : cwd;
   let linux: Promise<LinuxClock | undefined> | undefined;
@@ -163,14 +172,19 @@ export function createBuilderActivityReader({ resolveCheckout, readStatusFiles, 
       cwdLeads.set(key, cwdLeads.has(key) ? null : session.id);
       if (onlyCwd === undefined || key === cwdKey(onlyCwd)) cwdPaths.set(key, session.cwd);
     }
+    for (const key of checkouts.keys()) if (!cwdLeads.has(key)) checkouts.delete(key);
     const roots = new Map<string, string>();
     for (const [key, cwd] of cwdPaths) {
       let checkout = checkouts.get(key);
-      if (!checkout) {
-        checkout = resolveCheckout(cwd).catch((error) => { checkouts.delete(key); throw error; });
+      if (!checkout || sampledAt - checkout.requestedAt >= CHECKOUT_TTL_MS) {
+        const root = resolveCheckout(cwd).catch((error) => {
+          if (checkouts.get(key)?.root === root) checkouts.delete(key);
+          throw error;
+        });
+        checkout = { requestedAt: sampledAt, root };
         checkouts.set(key, checkout);
       }
-      const root = await checkout;
+      const root = await checkout.root;
       if (root) roots.set(cwdKey(root), root);
     }
     if (onlyCwd === undefined) for (const key of records.keys()) if (!roots.has(key)) records.delete(key);
