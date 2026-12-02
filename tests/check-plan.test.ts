@@ -94,7 +94,7 @@ it.each([
   ['src/main/control/journal.ts', ['e2e.remote', 'formal.control-journal-idempotency', ...changedTests, ...staticChecks]],
 
 
-  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', ...changedTests, ...staticChecks]],
+  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', 'formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
   ['relay/src/control-host.ts', ['e2e.remote', 'formal.relay-control-rpc', ...changedTests, 'offline.relay-do', ...staticChecks]],
   ['tests/formal-relay-control-rpc.test.ts', ['formal.relay-control-rpc', ...changedTests, ...staticChecks]],
   ['src/main/session-compaction.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
