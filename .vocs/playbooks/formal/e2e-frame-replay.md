@@ -1,17 +1,17 @@
 # E2E frame replay
 
-**Property:** A browser accepts each sealed frame sequence number at most once and only in increasing order within a session, and the relay delivers the offline queue before live data on reconnect.
+**Property:** On reconnect, the relay delivers the offline batch once and in order before forwarding live data to the browser socket.
 
-**Tool:** fast-check model-based property tests in `tests/formal-e2e-frame-replay.test.ts`.
+**Tool:** fast-check model-based property test in `tests/formal-e2e-frame-replay.test.ts`.
 
-**Covers:** Real host sealing, Hub routing, and browser decryption and sequence checks under reordered, duplicated, and dropped frames. A second model checks Hub socket delivery under offline sends, close, and reconnect with a concurrent live send. The models check the outcome after each command. Reconnect is observed at the socket, not after decryption across session keys. The models do not cover queue overflow, storage failures, multiple simultaneous browsers for one device, or Durable Object eviction; `npm run test:relay-do` separately covers eviction and persisted queue recovery.
+**Covers:** The ordering model drives real Hub routing through sends, closes, and reconnects, checking socket delivery after every command. It can inject live data during the first device read, queue read, queue delete, transaction commit, or final device read. Reconnect is observed at the socket, not after decryption across session keys. The model excludes overflow, storage errors, competing upgrades for one device, and eviction. Separate regressions cover revocation, storage-error recovery, the atomic claim, and live frames above offline caps. `npm run test:relay-do` covers persisted queue recovery across eviction and drives both Hub entry points with a forced interleaving; it does not establish that workerd naturally schedules that interleaving. The same Node test file keeps a companion browser sequence model that exercises real sealing, decryption, and replay rejection with reordered, duplicated, and dropped frames within one session.
 
-**Paths:** `relay/src/hub.ts`, `relay/src/worker.ts`, `relay/src/web-client.ts`, `src/main/remote/host-session-bridge.ts`, `src/shared/e2e-session.ts`, `tests/formal-e2e-frame-replay.test.ts`.
+**Paths:** `relay/src/hub.ts`, `relay/src/worker.ts`, `relay/src/web-client.ts`, `src/main/remote/host-session-bridge.ts`, `src/shared/e2e-session.ts`, `tests/formal-e2e-frame-replay.test.ts`. Hub entry point regression: `relay/tests/worker.test.ts`.
 
-**Bounds:** 64 runs per property, up to 24 commands per generated sequence, with a fixed example for each property. CI seed `20261201`; local runs use fast-check's random seed. This is bounded generated testing, not exhaustive proof.
+**Bounds:** 64 runs per model, up to 24 commands per sequence with up to five live sends per drain, plus fixed examples. CI seed `20261201`; local runs use fast-check's random seed. This is bounded generated testing, not exhaustive proof.
 
-**Recheck:** `CI=1 npx vitest run tests/formal-e2e-frame-replay.test.ts`.
+**Recheck:** In Git Bash: `CI=1 npx vitest run tests/formal-e2e-frame-replay.test.ts`. In PowerShell: `$env:CI = '1'; npx vitest run tests/formal-e2e-frame-replay.test.ts`.
 
-**Broken-variant proof (2026-12-01):** With production at `c0f4fb682fd00fdce74950df7064415f8309ff2c`, the ordering property shrank to `send → open while live` (seed `20261201`, path `0:1:0`): the socket received `[1, 0]` instead of `[0, 1]`. The deterministic example failed with the same assertion on that pinned base and passed on the fix in regression replay. The unchanged properties passed on the fix.
+**Broken-variant proof (2026-12-01):** The original ordering failure was `send → open while live`, which delivered `[1, 0]` instead of `[0, 1]`. The deterministic example replayed red on branch base `ae86299b04cf23bf23b5fa1f6a38f360babcf3ae` and green on the production revision below (`e2e-frame-replay-R1-replay.log`). An uncached Hub router and clearing the drain immediately after the transaction each reproduced `[1, 0]`; the latter needed only an offline send and a live send during the final device read (`e2e-frame-replay-mutant-2.log`, `e2e-frame-replay-mutant-3.log`). Deferring queue deletion until after delivery replayed the batch twice on competing upgrades (`e2e-frame-replay-R1-non-atomic.log`). In the companion browser model, changing the watermark check from `<=` to `<` made `publish pair → duplicate oldest` accept `[0, 0]` instead of `[0]` (`e2e-frame-replay-mutant-4.log`). All mutants were reverted.
 
-**Synced at:** `9c243fff18444fa840e546dcadc1c95db57d8d19` (production revision tested; the relay buffers live data during the offline queue drain, and the formal file passed 4/4).
+**Synced at:** `58f6e6603798eb463d263a016ed0b1e49f6428da` (production revision tested; the relay keeps live data in order without applying offline caps to successful drains and recovers eligible frames on storage errors).
