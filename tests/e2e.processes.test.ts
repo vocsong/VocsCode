@@ -9,7 +9,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -26,11 +26,13 @@ let leftover: number | null = null;
 let detached: number | null = null;
 let builder: number | null = null;
 let builderPidFile: string | null = null;
+let portableBuilderDir: string | undefined;
 
 afterAll(async () => {
   await app?.close().catch(() => undefined);
   if (!builder && builderPidFile) builder = Number(await fs.readFile(builderPidFile, 'utf8').catch(() => '')) || null;
-  for (const pid of [leftover, detached, builder]) {
+  const portablePid = portableBuilderDir && Number(await fs.readFile(path.join(portableBuilderDir, 'builder.pid'), 'utf8').catch(() => ''));
+  for (const pid of [leftover, detached, builder, portablePid]) {
     if (!pid) continue;
     try {
       process.kill(pid);
@@ -38,7 +40,27 @@ afterAll(async () => {
       /* already ended, as the suite expects */
     }
   }
+  if (portableBuilderDir) await fs.rm(portableBuilderDir, { recursive: true, force: true }).catch(() => undefined);
 });
+
+/** Match builders.mjs's platform-specific processSnapshot identity query. */
+async function builderProcessIdentity(pid: number): Promise<{ token: string; stale: string }> {
+  if (process.platform === 'win32') {
+    const ticks = BigInt(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate.ToUniversalTime().Ticks`], { encoding: 'utf8', timeout: 20_000 }).trim());
+    return { token: `windows:${ticks}`, stale: `windows:${ticks - 600_000_000n}` };
+  }
+  if (process.platform === 'linux') {
+    const boot = (await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
+    const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
+    const ticks = BigInt(stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19] ?? '');
+    const hz = BigInt(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8', timeout: 5000 }).trim());
+    return { token: `linux:${boot}:${ticks}`, stale: `linux:${boot}:${ticks - hz * 60n}` };
+  }
+  const start = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', timeout: 5000 }).trim();
+  const stale = new Date(Date.parse(start) - 60_000).toString().replace(/^(\w+) (\w+) (\d+) (\d+) (\S+).*$/, '$1 $2 $3 $5 $4');
+  return { token: `posix:${start}`, stale: `posix:${stale}` };
+}
 
 function alive(pid: number): boolean {
   try {
@@ -50,6 +72,61 @@ function alive(pid: number): boolean {
 }
 
 describe.runIf(enabled)('electron e2e: processes', () => {
+  it('shows Builder status activity for a merged Lead without a session-owned process', async () => {
+    const tmp = portableBuilderDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-code-e2e-portable-builder-'));
+    const project = path.join(tmp, 'project');
+    const userData = path.join(tmp, 'userData');
+    const id = 's_portable_builder';
+    const dir = path.join(project, '.vocs-code', 'playbooks', 'builders', 'run');
+    await fs.mkdir(dir, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: project, timeout: 5000 });
+    await fs.mkdir(path.join(userData, 'sessions', id), { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'sessions', id, 'transcript.jsonl'), '');
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([{
+      id, title: 'Portable Builder Lead', createdAt: Date.now(), updatedAt: Date.now(), cwd: project, status: 'merged',
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' }, harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }, queued: 0
+    } satisfies SessionMeta]));
+
+    // Not launched by the app and not named like a supervisor: only the status file can badge the Lead.
+    const startedAt = new Date().toISOString();
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 180_000)'], { stdio: 'ignore' });
+    const pid = child.pid;
+    if (!pid) throw new Error('Could not start the test Builder');
+    await fs.writeFile(path.join(tmp, 'builder.pid'), String(pid));
+    child.unref();
+    const { token, stale } = await builderProcessIdentity(pid);
+    const record = { id: 'live', leadSession: id, status: 'running', pid, processStartTime: token, startedAt, slice: 'S3', branch: 'builder/portable' };
+    await fs.writeFile(path.join(dir, 'stale.json'), JSON.stringify({ ...record, id: 'stale', processStartTime: stale }));
+    await fs.writeFile(path.join(dir, 'live.json'), JSON.stringify(record));
+
+    const packaged = process.env.HARNESS_E2E_EXE;
+    const desktop = await electron.launch({
+      executablePath: packaged || (require('electron') as string),
+      args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js')],
+      env: isolatedEnv(userData),
+      timeout: 60_000
+    });
+    try {
+      const win = await desktop.firstWindow();
+      const row = win.locator(`[data-testid="session-row"][data-session-id="${id}"]`);
+      const pill = row.getByTestId('session-ongoing-status');
+      await pill.waitFor({ timeout: 60_000 });
+      expect(await pill.textContent()).toBe('1 builder');
+      const tracked = await win.evaluate(() => window.harness.invoke('processes:list', undefined));
+      expect(tracked.error).toBeUndefined();
+      expect(tracked.processes.some((p) => p.pid === pid && p.owner.sessionId === id)).toBe(false);
+      expect(alive(pid)).toBe(true);
+      await fs.writeFile(path.join(dir, 'live.json'), JSON.stringify({ ...record, status: 'done' }));
+      await row.locator('.session-status', { hasText: /merged/i }).waitFor({ timeout: 30_000 });
+      expect(await pill.count()).toBe(0);
+      expect(alive(pid)).toBe(true);
+    } finally {
+      await desktop.close();
+    }
+  }, 150_000);
+
   it('finds what an earlier run left behind, tracks a session terminal, and ends both', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-code-e2e-processes-'));
     const userData = path.join(tmp, 'userData');

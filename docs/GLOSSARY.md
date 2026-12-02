@@ -35,6 +35,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness
 | **Session fork** | A new Vocs Code session that carries conversation history from a source session. | Resuming the same provider conversation, importing history from outside Vocs Code, or just creating a Git branch. A fork doesn't inherit the source session's spend. |
 | **Steer** | Send a directive intended to redirect active work; how it takes effect depends on the harness. | **Queue**, which schedules a follow-up without interrupting the active turn. |
 | **Ongoing harness activity** | Background work reported by the harness, such as a subagent still running after the parent turn ends. | The parent turn's status or OS processes observed by the desktop. An idle turn doesn't prove all work stopped. |
+| **Builder activity** | A running playbook Builder attributed to its Lead session and published by the app as ongoing work of kind `builder`. | Ongoing harness activity, which the harness itself reports. |
 
 See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](../README.md).
 

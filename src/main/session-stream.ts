@@ -20,6 +20,7 @@ const STREAM_CHECKPOINT_GROWTH = 0.25;
 
 export interface SessionStreamHost {
   getActive(id: string): ActiveSession | undefined;
+  getBuilders(id: string): readonly OngoingItem[] | undefined;
   getSession(id: string): SessionMeta | undefined;
   isControlled(id: string): boolean;
   isViewing(id: string): boolean;
@@ -93,20 +94,20 @@ export class SessionStreamController {
 
   /**
    * Recomputes the session's live `meta.ongoing` list from running `nativeChildren` (`subagent.run`)
-   * plus per-source `ongoing` events (`tasks`, `hooks`, `wakeup`, `threads`). Deduplicates subagents
+   * plus per-source `ongoing` events, including Builders that can run without an adapter. Deduplicates subagents
    * reported on both channels by `runId` (preferring the richer `subagent.run` metadata), pushes
    * immediately when changed (without persisting to disk), and schedules the post-settlement check
    * when all autonomous background work finishes.
    */
-  syncOngoing(sessionId: string, active: ActiveSession): void {
-    if (this.host.getActive(sessionId) !== active || active.tearingDown) return;
+  syncOngoing(sessionId: string, active: ActiveSession | undefined): void {
+    if (this.host.getActive(sessionId) !== active || active?.tearingDown) return;
     const meta = this.host.getSession(sessionId);
     if (!meta) return;
     const canStopSubagent = subagentSupport(meta.config.harness).control;
     const items: OngoingItem[] = [];
     const seenRunIds = new Set<string>();
     const seenIds = new Set<string>();
-    for (const [runId, child] of active.nativeChildren ?? []) {
+    for (const [runId, child] of active?.nativeChildren ?? []) {
       if (!child.running) continue;
       seenRunIds.add(runId);
       const id = `subagent:${runId}`;
@@ -123,7 +124,8 @@ export class SessionStreamController {
         canStop: canStopSubagent
       });
     }
-    for (const sourceItems of active.ongoingBySource?.values() ?? []) {
+    const sources = [...(active?.ongoingBySource?.values() ?? []), this.host.getBuilders(sessionId) ?? []];
+    for (const sourceItems of sources) {
       for (const item of sourceItems) {
         if (item.runId && seenRunIds.has(item.runId)) continue;
         if (seenIds.has(item.id)) continue;
@@ -139,6 +141,7 @@ export class SessionStreamController {
       meta.ongoing = next;
       this.host.pushSessions();
     }
+    if (!active) return;
     if (next && active.ongoingSettleTimer) {
       clearTimeout(active.ongoingSettleTimer);
       active.ongoingSettleTimer = null;

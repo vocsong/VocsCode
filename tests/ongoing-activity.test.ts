@@ -8,6 +8,8 @@ import { promises as fs } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { hasOngoingWork, ongoingBadgeLabel, ongoingStripHeadline, runningSubagentCount, sessionActivityBadge } from '../src/shared/ongoing';
+import { createBuilderActivityReader, readBuilderStatusFiles } from '../src/main/builder-activity';
+import type { SessionManagerDeps } from '../src/main/session-manager';
 import { builderCountKey, classifySessionOngoingProcesses, isBuilderSupervisor, parseBuilderCountKey, type TrackedProcess } from '../src/shared/processes';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
@@ -270,8 +272,10 @@ describe('CodexAppServerAdapter child thread ongoing tracking', () => {
   });
 });
 
+const builder = { id: 'builder:run/b1', kind: 'builder' as const, label: 'S3 · builder/activity', detail: 'running', startedAt: 1000 };
+
 describe('SessionManager ongoing lifecycle integration', () => {
-  async function managerFixture(opts: { viewing?: boolean; notifications?: boolean } = {}) {
+  async function managerFixture(opts: { viewing?: boolean; notifications?: boolean; scanTurnBuilders?: SessionManagerDeps['scanTurnBuilders'] } = {}) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ongoing-mgr-'));
     dirs.push(dir);
     const store = new SessionStore(dir);
@@ -316,6 +320,7 @@ describe('SessionManager ongoing lifecycle integration', () => {
       analytics: { touchSession: vi.fn(), recordTurn: vi.fn(), recordToolCall: vi.fn(), recordUserMessage: vi.fn(), recordUserInputs: vi.fn(), recordUsage: vi.fn(), recordSubagent: vi.fn(), flush: vi.fn(async () => undefined) } as never,
       getSecret: async () => undefined,
       isViewing: () => opts.viewing ?? false,
+      scanTurnBuilders: opts.scanTurnBuilders,
       notify,
       pushEvent: vi.fn(),
       pushSessions: (list) => awake.sync(list),
@@ -339,6 +344,98 @@ describe('SessionManager ongoing lifecycle integration', () => {
     return { dir, store, manager, ctx, awake, live, notify, sends, get: () => manager.get('s1')! };
   }
 
+  it('publishes Builders for an unopened Lead and replaces only the Builders source', async () => {
+    const f = await managerFixture();
+    await f.store.upsert({ ...f.get(), id: 's_unopened', title: 'Unopened Lead', status: 'merged' });
+    const events: SessionEvent[] = [];
+    const unsubscribe = f.manager.subscribe((env) => { if (env.sessionId === 's_unopened') events.push(env.event); });
+    f.manager.replaceBuilderActivity(new Map([['s_unopened', [builder]]]));
+    expect(f.manager.activity('s_unopened').active).toBe(false);
+    expect(f.manager.get('s_unopened')?.ongoing).toEqual([builder]);
+    expect(events).toEqual([{ type: 'ongoing', source: 'builders', items: [builder] }]);
+    await f.manager.patch('s_unopened', { title: 'Renamed Lead' });
+    expect(await fs.readFile(path.join(f.dir, 'sessions.json'), 'utf8')).not.toContain('"ongoing"');
+    const reopened = new SessionStore(f.dir);
+    await reopened.load();
+    expect(reopened.get('s_unopened')?.ongoing).toBeUndefined();
+
+    const task = { id: 'task:t', kind: 'task' as const, label: 'Watch CI', startedAt: 2000 };
+    f.ctx.emit({ type: 'ongoing', source: 'tasks', items: [task] });
+    f.manager.replaceBuilderActivity(new Map([['s1', [builder]]]));
+    expect(f.manager.get('s_unopened')?.ongoing).toBeUndefined();
+    expect(f.get().ongoing).toEqual([builder, task]);
+    f.manager.replaceBuilderActivity(new Map());
+    expect(f.get().ongoing).toEqual([task]);
+    f.manager.replaceBuilderActivity(new Map([['s1', [builder]]]));
+    await f.manager.stop('s1');
+    expect(f.get().ongoing).toEqual([builder]);
+    await f.manager.send('s1', { text: 'Reopen Lead' });
+    expect(f.get().ongoing).toEqual([builder]);
+    unsubscribe();
+    await f.manager.stopAll();
+    f.awake.quit();
+  });
+
+  it('protects an inactive merged Lead from Housekeep while a Builder runs', async () => {
+    const f = await managerFixture();
+    await f.store.upsert({ ...f.get(), id: 's_merged', status: 'merged' });
+    expect(f.manager.activity('s_merged').active).toBe(false);
+    expect(f.manager.canHousekeep('s_merged')).toBe(true);
+    f.manager.replaceBuilderActivity(new Map([['s_merged', [builder]]]));
+    expect(f.manager.canHousekeep('s_merged')).toBe(false);
+    f.manager.replaceBuilderActivity(new Map());
+    expect(f.manager.canHousekeep('s_merged')).toBe(true);
+    await f.manager.stopAll();
+  });
+
+  it('scans a status file dispatched during the turn before announcing turn completion', async () => {
+    const creation = Date.now() - 5000;
+    const snapshot = new Map([[123, creation]]);
+    const read = createBuilderActivityReader({ resolveCheckout: async (cwd) => cwd, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: 'win32' });
+    const f = await managerFixture({ scanTurnBuilders: async (lead) => (await read([lead], snapshot, lead.cwd)).get(lead.id) ?? [] });
+    const runDir = path.join(f.dir, '.vocs-code', 'playbooks', 'builders', 'run');
+    const file = path.join(runDir, 'b1.json');
+    await fs.mkdir(runDir, { recursive: true });
+    const record = { id: 'b1', leadSession: 's1', pid: 123, processStartTime: `windows:${621355968000000000n + BigInt(creation) * 10_000n}`,
+      startedAt: new Date(creation).toISOString(), slice: 'S3', branch: 'builder/activity', status: 'running' };
+    await fs.writeFile(file, JSON.stringify(record));
+    expect(f.get().ongoing).toBeUndefined();
+    f.ctx.emit({ type: 'item.upsert', item: { id: 't1', kind: 'turn', ts: Date.now(), status: 'completed' } as TranscriptItem });
+    f.ctx.emit({ type: 'status', status: 'idle' });
+    expect(f.notify).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.get().ongoing).toEqual([{ ...builder, startedAt: creation }]));
+    expect(f.get().unseenAt).toBeUndefined();
+    expect(f.notify).not.toHaveBeenCalled();
+    await fs.writeFile(file, JSON.stringify({ ...record, status: 'done' }));
+    f.manager.replaceBuilderActivity(await read([{ id: 's1', cwd: f.dir }], snapshot));
+    await vi.waitFor(() => expect(f.notify).toHaveBeenCalledExactlyOnceWith('s1', 'PR 636', 'Background work finished', 'turnCompleted'));
+    expect(f.get().unseenAt).toBeTypeOf('number');
+    await f.manager.stopAll();
+  });
+
+  it.each(['timeout', 'error'] as const)('falls back to a normal turn notice on Builder scan %s', async (failure) => {
+    vi.useFakeTimers();
+    const scan = vi.fn<NonNullable<SessionManagerDeps['scanTurnBuilders']>>(async () => {
+      if (failure === 'error') throw new Error('process snapshot unavailable');
+      return new Promise(() => {});
+    });
+    const f = await managerFixture({ scanTurnBuilders: scan });
+    const ts = Date.now();
+    f.ctx.emit({ type: 'item.upsert', item: { id: 't1', kind: 'turn', ts, status: 'completed' } as TranscriptItem });
+    f.ctx.emit({ type: 'status', status: 'idle' });
+    expect(f.notify).not.toHaveBeenCalled();
+    if (failure === 'timeout') {
+      await vi.advanceTimersByTimeAsync(999);
+      expect(f.notify).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scan).toHaveBeenCalledOnce();
+    if (failure === 'timeout') expect(scan.mock.calls[0]?.[1].aborted).toBe(true);
+    expect(f.notify).toHaveBeenCalledExactlyOnceWith('s1', 'PR 636', 'Turn finished', 'turnCompleted');
+    expect(f.get().unseenAt).toBe(ts);
+    await f.manager.stopAll();
+  });
+
   it('distinguishes live questions from approvals even with desktop banners disabled', async () => {
     const f = await managerFixture({ notifications: false });
     const question = f.ctx.requestApproval({ kind: 'question', title: 'Which option?', options: [] });
@@ -352,14 +449,18 @@ describe('SessionManager ongoing lifecycle integration', () => {
     expect(f.notify).toHaveBeenCalledTimes(2);
   });
 
-  it('projects subagent.run onto meta.ongoing, never persists it across restart, keeps KeepAwake alive, and defers unseen/notify until settled', async () => {
+  it.each(['subagent', 'builder'] as const)('keeps KeepAwake alive and defers unseen/notify while a %s runs without persisting it', async (kind) => {
     vi.useFakeTimers();
     const f = await managerFixture({ viewing: false, notifications: true });
     f.awake.set('s1', true, f.manager.list({ refreshGit: false }));
 
-    // Subagent starts in background while parent turn runs.
-    f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'Explore', description: 'Wait on CI', mode: 'background', status: 'running', startedAt: 1000, toolUses: 3, turns: 1 } });
-    expect(f.get().ongoing).toMatchObject([{ id: 'subagent:r1', kind: 'subagent', runId: 'r1', label: 'Wait on CI', toolUses: 3, canStop: true }]);
+    if (kind === 'builder') {
+      f.manager.replaceBuilderActivity(new Map([['s1', [builder]]]));
+      expect(f.get().ongoing).toEqual([builder]);
+    } else {
+      f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'Explore', description: 'Wait on CI', mode: 'background', status: 'running', startedAt: 1000, toolUses: 3, turns: 1 } });
+      expect(f.get().ongoing).toMatchObject([{ id: 'subagent:r1', kind: 'subagent', runId: 'r1', label: 'Wait on CI', toolUses: 3, canStop: true }]);
+    }
 
     // Parent turn completes and returns to idle while background subagent is still running.
     f.ctx.emit({ type: 'item.upsert', item: { id: 't1', kind: 'turn', ts: 2000, status: 'completed' } as TranscriptItem });
@@ -378,8 +479,9 @@ describe('SessionManager ongoing lifecycle integration', () => {
     await reloaded.load();
     expect(reloaded.get('s1')?.ongoing).toBeUndefined();
 
-    // Subagent finishes with no follow-up parent turn -> after 150ms settle grace, unseenAt & notification fire and KeepAwake releases.
-    f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'Explore', description: 'Wait on CI', mode: 'background', status: 'completed', startedAt: 1000, endedAt: 3000 } });
+    // Only after the background work finishes do the notification and unseen dot appear.
+    if (kind === 'builder') f.manager.replaceBuilderActivity(new Map());
+    else f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'Explore', description: 'Wait on CI', mode: 'background', status: 'completed', startedAt: 1000, endedAt: 3000 } });
     expect(f.get().ongoing).toBeUndefined();
     expect(f.live.size).toBe(0);
     await vi.advanceTimersByTimeAsync(200);
@@ -390,12 +492,13 @@ describe('SessionManager ongoing lifecycle integration', () => {
     f.awake.quit();
   });
 
-  it('defers app-driven /goal continuation while background work runs and cancels it if the parent wakes up naturally', async () => {
+  it.each(['subagent', 'builder'] as const)('defers app-driven /goal continuation while a %s runs', async (kind) => {
     vi.useFakeTimers();
     const f = await managerFixture({ viewing: true, notifications: false });
     f.get().goal = { objective: 'Merge PR when CI is green', status: 'active', createdAt: 1, updatedAt: 1, iterations: 0, maxIterations: 5, autoContinue: true };
 
-    f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'general-purpose', description: 'Watch CI', mode: 'background', status: 'running', startedAt: 1000 } });
+    if (kind === 'builder') f.manager.replaceBuilderActivity(new Map([['s1', [builder]]]));
+    else f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'general-purpose', description: 'Watch CI', mode: 'background', status: 'running', startedAt: 1000 } });
     f.ctx.emit({ type: 'item.upsert', item: { id: 't1', kind: 'turn', ts: 2000, status: 'completed' } as TranscriptItem });
     f.ctx.emit({ type: 'status', status: 'idle' });
 
@@ -404,8 +507,9 @@ describe('SessionManager ongoing lifecycle integration', () => {
     expect(f.get().goal?.iterations).toBe(0);
     expect(f.sends).toEqual(['Start subagent']);
 
-    // Subagent finishes and no automatic parent turn starts -> deferred continuation wakes up!
-    f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'general-purpose', description: 'Watch CI', mode: 'background', status: 'completed', startedAt: 1000, endedAt: 12000 } });
+    // No automatic parent turn starts, so the deferred continuation wakes after settlement.
+    if (kind === 'builder') f.manager.replaceBuilderActivity(new Map());
+    else f.ctx.emit({ type: 'subagent.run', run: { runId: 'r1', agent: 'general-purpose', description: 'Watch CI', mode: 'background', status: 'completed', startedAt: 1000, endedAt: 12000 } });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(f.get().goal?.iterations).toBe(1);
     expect(f.sends).toHaveLength(2);
