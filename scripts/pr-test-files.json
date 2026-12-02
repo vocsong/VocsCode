@@ -91,5 +91,6 @@
   "tests/static-budget.test.ts",
   "tests/import-graph.test.ts",
   "tests/strict-index-ratchet.test.ts",
-  "tests/lint-suggest.test.ts"
+  "tests/lint-suggest.test.ts",
+  "tests/store-reset-and-layers.test.ts"
 ]
