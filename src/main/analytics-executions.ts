@@ -49,11 +49,18 @@ interface LogMeta {
   backfilled: Record<string, number>;
 }
 
-type Line = ({ k: 'x' } & ExecutionRecord) | ({ k: 't' } & TurnRecord);
+type StoredTurn = TurnRecord & { userItemId?: string; turnItemId?: string };
+type Line = ({ k: 'x' } & ExecutionRecord) | ({ k: 't' } & StoredTurn);
+
+interface TurnHistory {
+  rows: StoredTurn[];
+  lastNumber: number;
+}
 
 export type ToolItem = Extract<TranscriptItem, { kind: 'tool' }>;
 export type TurnItem = Extract<TranscriptItem, { kind: 'turn' }>;
 export type UserItem = Extract<TranscriptItem, { kind: 'user' }>;
+type ReplayItem = ToolItem | TurnItem | UserItem;
 
 export interface ExecutionQuery {
   ids?: string[];
@@ -66,10 +73,11 @@ export interface ExecutionQuery {
 
 export class ExecutionLog {
   private records: ExecutionRecord[] = [];
-  private turns: TurnRecord[] = [];
+  private turns: StoredTurn[] = [];
+  private turnHistory = new Map<string, TurnHistory>();
   private ids = new Set<string>();
-  private latestTurn = new Map<string, TurnRecord>();
-  private openTurns = new Map<string, TurnRecord>();
+  private latestTurn = new Map<string, StoredTurn>();
+  private openTurns = new Map<string, StoredTurn>();
   private meta: LogMeta = { version: ANALYTICS_SCHEMA_VERSION, classifierVersion: OUTCOME_CLASSIFIER_VERSION, backfilled: {} };
   private pending: string[] = [];
   private writeTimer: NodeJS.Timeout | null = null;
@@ -102,7 +110,7 @@ export class ExecutionLog {
     };
     const lines = await readJsonl<Partial<Line>>(this.file, { log: this.deps.log });
     const records = new Map<string, ExecutionRecord>();
-    const turns = new Map<string, TurnRecord>();
+    const turns = new Map<string, StoredTurn>();
     let reclassified = 0;
     for (const line of lines) {
       if (!line || typeof line !== 'object' || typeof line.id !== 'string') continue;
@@ -115,7 +123,7 @@ export class ExecutionLog {
         }
         records.set(r.id, stripKind(r));
       } else if (line.k === 't') {
-        const t = line as TurnRecord;
+        const t = line as StoredTurn;
         if (typeof t.startTs !== 'number' || typeof t.turn !== 'number') continue;
         turns.set(t.id, stripKind(t));
       }
@@ -124,9 +132,18 @@ export class ExecutionLog {
     this.turns = [...turns.values()].sort((a, b) => a.startTs - b.startTs || a.id.localeCompare(b.id));
     const pruned = this.prune(Date.now());
     this.ids = new Set(this.records.map((r) => r.id));
+    this.turnHistory.clear();
+    this.latestTurn.clear();
+    this.openTurns.clear();
     // Keep the sequence across restarts. An unfinished row is historical and cannot own a live completion.
     for (const t of this.turns) {
-      if (t.turn > (this.latestTurn.get(t.sessionId)?.turn ?? 0)) this.latestTurn.set(t.sessionId, t);
+      const history = this.historyFor(t.sessionId);
+      history.rows.push(t);
+      history.lastNumber = Math.max(history.lastNumber, t.turn);
+      const latest = this.latestTurn.get(t.sessionId);
+      if (!latest || (latest.ingest === 'backfill' && t.ingest === 'live') || (t.ingest === latest.ingest && t.turn > latest.turn)) {
+        this.latestTurn.set(t.sessionId, t);
+      }
     }
     const duplicates = lines.length - records.size - turns.size;
     if (reclassified) this.deps.log('info', `analytics: reclassified ${reclassified} execution record(s) with outcome classifier v${OUTCOME_CLASSIFIER_VERSION}`);
@@ -155,7 +172,7 @@ export class ExecutionLog {
 
   /** Marks a session replayed once its records are on disk, so a crash in between replays rather than loses. */
   async markBackfilled(sessionId: string, count: number): Promise<void> {
-    await this.flush();
+    if (!await this.flushRecords()) return;
     this.meta.backfilled[sessionId] = count;
     await this.saveMeta();
   }
@@ -192,6 +209,10 @@ export class ExecutionLog {
 
   /** Records a finished tool call once; a running item or a repeat of a known id records nothing. */
   recordTool(sessionId: string, item: ToolItem, ctx: ExecutionContext): ExecutionRecord | null {
+    return this.collectTool(sessionId, item, ctx, this.turnForExecution(sessionId, ctx.harness));
+  }
+
+  private collectTool(sessionId: string, item: ToolItem, ctx: ExecutionContext, turn: number): ExecutionRecord | null {
     if (item.status === 'running') return null;
     const id = `${sessionId}:${item.id}`;
     if (this.ids.has(id)) return null;
@@ -221,7 +242,7 @@ export class ExecutionLog {
       projectRoot: ctx.projectRoot,
       os: this.osKey,
       arch: this.arch,
-      turn: this.turnForExecution(sessionId, ctx.harness),
+      turn,
       ingest: ctx.ingest,
       facts,
       derived,
@@ -277,10 +298,23 @@ export class ExecutionLog {
    * still open when the next one starts stays `open`: its end was never observed.
    */
   recordUser(sessionId: string, item: UserItem, ctx: ExecutionContext): TurnRecord | null {
-    const open = this.openTurns.get(sessionId);
-    if (item.queuedAs && open) return null;
-    const turn = (this.latestTurn.get(sessionId)?.turn ?? 0) + 1;
-    const record: TurnRecord = {
+    if (item.queuedAs && this.openTurns.has(sessionId)) return null;
+    const record = this.createTurn(sessionId, item.ts, ctx, item.id);
+    this.openTurns.set(sessionId, record);
+    this.latestTurn.set(sessionId, record);
+    return record;
+  }
+
+  private historyFor(sessionId: string): TurnHistory {
+    const history = this.turnHistory.get(sessionId) ?? { rows: [], lastNumber: 0 };
+    this.turnHistory.set(sessionId, history);
+    return history;
+  }
+
+  private createTurn(sessionId: string, startTs: number, ctx: ExecutionContext, userItemId?: string): StoredTurn {
+    const history = this.historyFor(sessionId);
+    const turn = ++history.lastNumber;
+    const record: StoredTurn = {
       v: ANALYTICS_SCHEMA_VERSION,
       id: `${sessionId}:turn:${turn}`,
       sessionId,
@@ -288,14 +322,14 @@ export class ExecutionLog {
       harness: ctx.harness,
       model: modelKeyOf(ctx.model ?? ctx.activeModel),
       projectRoot: ctx.projectRoot,
-      startTs: item.ts,
+      startTs,
       status: 'open',
-      ingest: ctx.ingest
+      ingest: ctx.ingest,
+      userItemId
     };
-    this.openTurns.set(sessionId, record);
-    this.latestTurn.set(sessionId, record);
+    history.rows.push(record);
     this.turns.push(record);
-    this.enqueue({ k: 't', ...record });
+    if (userItemId !== undefined) this.saveTurn(record);
     return record;
   }
 
@@ -311,33 +345,26 @@ export class ExecutionLog {
 
   /** Closes the session's open turn with the harness's verdict; a turn without a known start gets one. */
   recordTurn(sessionId: string, item: TurnItem, ctx: ExecutionContext): TurnRecord {
-    let record = this.openTurns.get(sessionId);
     const endTs = ctx.ingest === 'live' ? ctx.now : item.ts;
-    if (!record) {
-      const turn = (this.latestTurn.get(sessionId)?.turn ?? 0) + 1;
-      record = {
-        v: ANALYTICS_SCHEMA_VERSION,
-        id: `${sessionId}:turn:${turn}`,
-        sessionId,
-        turn,
-        harness: ctx.harness,
-        model: modelKeyOf(ctx.model ?? ctx.activeModel),
-        projectRoot: ctx.projectRoot,
-        startTs: endTs - Math.max(0, item.durationMs ?? 0),
-        status: 'open',
-        ingest: ctx.ingest
-      };
-      this.turns.push(record);
-      this.latestTurn.set(sessionId, record);
-    }
+    const record = this.openTurns.get(sessionId) ?? this.createTurn(sessionId, endTs - Math.max(0, item.durationMs ?? 0), ctx);
+    this.openTurns.delete(sessionId);
+    this.latestTurn.set(sessionId, record);
+    this.finishTurn(record, item, endTs);
+    return record;
+  }
+
+  private finishTurn(record: StoredTurn, item: TurnItem, endTs: number): void {
     record.status = item.status;
     record.endTs = endTs;
+    record.turnItemId = item.id;
     const usage = turnUsageFacts(item);
     if (usage) record.usage = usage;
-    this.openTurns.delete(sessionId);
+    this.saveTurn(record);
+  }
+
+  private saveTurn(record: StoredTurn): void {
     this.enqueue({ k: 't', ...record });
     this.version++;
-    return record;
   }
 
   /**
@@ -347,14 +374,41 @@ export class ExecutionLog {
   backfillTranscript(sessionId: string, items: TranscriptItem[], ctx: Omit<ExecutionContext, 'ingest' | 'now'>): number {
     const ordered = items
       .filter((it) => it.kind === 'tool' || it.kind === 'turn' || it.kind === 'user')
-      .map((it, i) => ({ it, i }))
-      .sort((a, b) => a.it.ts - b.it.ts || a.i - b.i);
+      .sort((a, b) => a.ts - b.ts);
+    const { users, terminals, tools } = matchReplayItems(ordered, this.turnHistory.get(sessionId)?.rows ?? []);
+    const claimed = new Set(terminals.values());
+    // The local cursor follows transcript order. Allocation still uses the session's shared ordinal
+    // so any live turn admitted during the transcript read keeps its identity and tool links.
+    const liveOpen = this.openTurns.get(sessionId);
+    let open: StoredTurn | undefined;
+    let latest: StoredTurn | undefined;
     let count = 0;
-    for (const { it } of ordered) {
+    for (const it of ordered) {
       const c: ExecutionContext = { ...ctx, ingest: 'backfill', now: it.ts };
-      if (it.kind === 'user') this.recordUser(sessionId, it, c);
-      else if (it.kind === 'turn') this.recordTurn(sessionId, it, c);
-      else if (it.status !== 'running' && this.recordTool(sessionId, it, c)) count++;
+      if (it.kind === 'user') {
+        const known = users.get(it);
+        if (!known && open && isQueuedUser(it)) continue;
+        open = latest = known ?? this.createTurn(sessionId, it.ts, c, it.id);
+      } else if (it.kind === 'turn') {
+        // A matched start also reconciles a legacy terminal whose live receipt time is later.
+        let known = terminals.get(it);
+        if (!known && open && !claimed.has(open) && !open.turnItemId && open.status === it.status && open.endTs !== undefined && open.endTs >= it.ts) {
+          known = open;
+          claimed.add(open);
+        }
+        if (known || (open && open === liveOpen)) {
+          latest = known ?? open;
+        } else {
+          latest = open?.status === 'open'
+            ? open
+            : this.createTurn(sessionId, it.ts - Math.max(0, it.durationMs ?? 0), c);
+          this.finishTurn(latest, it, it.ts);
+        }
+        open = undefined;
+      } else {
+        const owner = tools.get(it) ?? latest;
+        if (this.collectTool(sessionId, it, replayContext(c, owner), owner?.turn ?? 0)) count++;
+      }
     }
     return count;
   }
@@ -377,20 +431,31 @@ export class ExecutionLog {
 
   /** Appends everything queued; a failed append keeps the lines for the next attempt. */
   async flush(): Promise<void> {
+    await this.flushRecords();
+  }
+
+  private flushRecords(): Promise<boolean> {
     if (this.writeTimer) {
       clearTimeout(this.writeTimer);
       this.writeTimer = null;
     }
-    if (this.pending.length === 0) return this.writeQueue;
-    const lines = this.pending;
-    this.pending = [];
-    this.writeQueue = this.writeQueue
-      .then(() => appendLine(this.file, lines.join('\n')))
-      .catch((e) => {
+    const write = this.writeQueue.then(async () => {
+      // Drain inside the queue so a retry writes older failed lines ahead of new updates.
+      const lines = this.pending;
+      this.pending = [];
+      if (!lines.length) return true;
+      try {
+        // Start at a line boundary even if a previous append stopped partway through a row.
+        await appendLine(this.file, `\n${lines.join('\n')}`);
+        return true;
+      } catch (e) {
         this.pending = [...lines, ...this.pending];
         this.deps.log('warn', `analytics: execution log append failed: ${String(e)}`);
-      });
-    return this.writeQueue;
+        return false;
+      }
+    });
+    this.writeQueue = write.then(() => undefined);
+    return write;
   }
 
   /** Rewrites the whole file from memory (after reclassification or pruning). */
@@ -409,6 +474,71 @@ export class ExecutionLog {
       this.deps.log('warn', `analytics: execution log meta write failed: ${String(e)}`);
     }
   }
+}
+
+function isQueuedUser(item: UserItem): boolean {
+  return item.queuedAs === 'steer' || item.queuedAs === 'queue';
+}
+
+function matchReplayItems(ordered: readonly ReplayItem[], retained: readonly StoredTurn[]) {
+  const byUserId = new Map<string, StoredTurn>();
+  const byTurnId = new Map<string, StoredTurn>();
+  for (const row of retained) {
+    if (row.userItemId) byUserId.set(row.userItemId, row);
+    if (row.turnItemId) byTurnId.set(row.turnItemId, row);
+  }
+  const byLegacyStart = uniqueByTimestamp(retained, (row) => row.userItemId ? undefined : row.startTs);
+  const byLegacyEnd = uniqueByTimestamp(retained, (row) => row.turnItemId ? undefined : row.endTs);
+  const uniqueUsers = uniqueByTimestamp(ordered, (it) => it.kind === 'user' ? it.ts : undefined);
+  const ordinaryUsers = uniqueByTimestamp(ordered, (it) => it.kind === 'user' && !isQueuedUser(it) ? it.ts : undefined);
+  const uniqueEnds = uniqueByTimestamp(ordered, (it) => it.kind === 'turn' ? it.ts : undefined);
+  const users = new Map<UserItem, StoredTurn>();
+  const terminals = new Map<TurnItem, StoredTurn>();
+  const tools = new Map<ToolItem, StoredTurn>();
+  // A retained terminal can identify preceding tools even if the transcript lost its user item.
+  // Its recorded time window and the next user or terminal boundary limit that association.
+  let following: StoredTurn | undefined;
+  for (const item of [...ordered].reverse()) {
+    if (item.kind === 'user') {
+      // A steer can share its timestamp with the user item that opened the turn. A queued item can
+      // also be the only start, so prefer an ordinary send only when one actually exists.
+      const start = ordinaryUsers.has(item.ts) ? ordinaryUsers.get(item.ts) : uniqueUsers.get(item.ts);
+      const legacy = start === item ? byLegacyStart.get(item.ts) : undefined;
+      const match = byUserId.get(item.id) ?? legacy;
+      if (match) users.set(item, match);
+      if (match || !isQueuedUser(item)) following = undefined;
+    } else if (item.kind === 'turn') {
+      const legacy = uniqueEnds.get(item.ts) === item ? byLegacyEnd.get(item.ts) : undefined;
+      following = byTurnId.get(item.id) ?? (legacy?.status === item.status ? legacy : undefined);
+      if (following) terminals.set(item, following);
+    } else if (following && item.ts >= following.startTs) {
+      tools.set(item, following);
+    }
+  }
+  return { users, terminals, tools };
+}
+
+/** Old log rows can be matched by exact time when both sides have a single candidate. */
+function uniqueByTimestamp<T>(items: readonly T[], timestamp: (item: T) => number | undefined): Map<number, T | null> {
+  const unique = new Map<number, T | null>();
+  for (const item of items) {
+    const time = timestamp(item);
+    if (time !== undefined) unique.set(time, unique.has(time) ? null : item);
+  }
+  return unique;
+}
+
+function replayContext(ctx: ExecutionContext, turn: TurnRecord | undefined): ExecutionContext {
+  if (!turn) return ctx;
+  const separator = turn.model?.indexOf('/') ?? -1;
+  return {
+    ...ctx,
+    harness: turn.harness,
+    projectRoot: turn.projectRoot,
+    harnessVersion: turn.harness === ctx.harness ? ctx.harnessVersion : undefined,
+    activeModel: turn.model && separator >= 0 ? { provider: turn.model.slice(0, separator), model: turn.model.slice(separator + 1) } : undefined,
+    model: undefined
+  };
 }
 
 function stripKind<T extends object>(line: T & { k?: string }): T {

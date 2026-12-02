@@ -1693,9 +1693,15 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       path.join(sDir, 'transcript.jsonl'),
       [
         { id: 'u1', kind: 'user', ts: T, text: 'Started on Claude' },
-        { id: 'a1', kind: 'assistant', ts: T + 1, text: 'Edited uncommitted.txt' }
+        { id: 'a1', kind: 'assistant', ts: T + 1, text: 'Edited uncommitted.txt' },
+        { id: 't1', kind: 'turn', ts: T + 2, status: 'completed' }
       ].map((item) => JSON.stringify(item)).join('\n') + '\n'
     );
+    // The previous app logged this turn live but had not yet replayed the transcript at startup.
+    await fs.writeFile(path.join(userData, 'analytics-executions.jsonl'), JSON.stringify({
+      k: 't', v: 3, id: `${seededHandoff.id}:turn:1`, sessionId: seededHandoff.id, turn: 1,
+      harness: 'claude', projectRoot: project, startTs: T, endTs: T + 3, status: 'completed', ingest: 'live'
+    }) + '\n');
     await fs.writeFile(
       path.join(noShareDir, 'transcript.jsonl'),
       [
@@ -1831,6 +1837,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(tracked?.byHarness?.claude?.usage).toMatchObject({ costUsd: 1.25, turns: 1 });
     expect(tracked?.byHarness?.native?.usage).toMatchObject({ costUsd: 0, turns: 2 });
     expect(tracked?.byHarness?.cursor).toBeUndefined();
+    expect(analytics.reliability.turns.completed).toBe(4);
     await openAnalytics(win);
     await win.getByRole('tab', { name: 'Sessions', exact: true }).click();
     const analyticsRow = win.getByRole('row', { name: /Continue in same worktree/ });

@@ -269,9 +269,128 @@ describe('ExecutionLog', () => {
     expect(a.query({ ids: ['s1:a', 'nope'] }).map((r) => r.id)).toEqual(['s1:a']);
     expect(a.query({ sessionId: 's2', days: 1 }, T0 + 3 * 86_400_000)).toEqual([]);
   });
+
+  it('retries a failed replay append without duplicating a turn recorded without a user message', async () => {
+    const dir = tmpDir();
+    const now = Date.now();
+    const terminal: TurnItem = { id: 'prior-turn', kind: 'turn', ts: now, status: 'completed', durationMs: 100 };
+    const before = new ExecutionLog(dir, { log });
+    await before.load();
+    before.recordTurn('s1', terminal, ctx({ now: now + 50 }));
+    await before.flush();
+
+    const after = new ExecutionLog(dir, { log });
+    await after.load();
+    const replay = { harness: 'native', projectRoot: '/repo' };
+    const rows = [tool('recovered', 'ls', undefined, 'done', { ts: now - 25 }), terminal];
+    const append = fs.appendFile;
+    const failingAppend = vi.spyOn(fs, 'appendFile').mockImplementationOnce(async (file, data, options) => {
+      await append(file, String(data).slice(0, 42), options);
+      throw new Error('disk full after partial append');
+    });
+    try {
+      await after.markBackfilled('s1', after.backfillTranscript('s1', rows, replay));
+    } finally {
+      failingAppend.mockRestore();
+    }
+    expect(after.isBackfilled('s1')).toBe(false);
+
+    expect(after.backfillTranscript('s1', rows, replay)).toBe(0);
+    await after.markBackfilled('s1', 1);
+
+    const reloaded = new ExecutionLog(dir, { log });
+    await reloaded.load();
+    expect(reloaded.isBackfilled('s1')).toBe(true);
+    expect(reloaded.allTurns().map(({ turn, harness }) => [turn, harness])).toEqual([[1, 'pi']]);
+    expect(reloaded.all()[0]).toMatchObject({ turn: 1, harness: 'pi', model: 'p/m' });
+  });
+
+  it.each([true, false])('completes a retained historical turn and honors the next ordinary send after a switch (receiving turn retained: %s)', async (retained) => {
+    const dir = tmpDir();
+    const now = Date.now();
+    const claude = ctx({ harness: 'claude', activeModel: { provider: 'anthropic', model: 'sonnet' } });
+    const native = ctx({ harness: 'native', activeModel: { provider: 'openai', model: 'gpt-5' } });
+    const oldUser = { id: 'old-user', kind: 'user', ts: now, text: 'first' } as const;
+    const abandoned = { id: 'abandoned', kind: 'user', ts: now + 200, text: 'second' } as const;
+    const newUser = { id: 'new-user', kind: 'user', ts: now + 300, text: 'third', queuedAs: 'now' } as const;
+    const newEnd: TurnItem = { id: 'new-end', kind: 'turn', ts: now + 500, status: 'completed' };
+    const before = new ExecutionLog(dir, { log });
+    await before.load();
+    before.recordUser('s1', oldUser, claude);
+    before.recordUser('s1', abandoned, claude);
+    before.closeOpenTurn('s1');
+    if (retained) {
+      before.recordUser('s1', newUser, native);
+      before.recordTurn('s1', newEnd, { ...native, now: now + 501 });
+    }
+    await before.flush();
+
+    const after = new ExecutionLog(dir, { log });
+    await after.load();
+    after.backfillTranscript('s1', [
+      oldUser, { id: 'old-end', kind: 'turn', ts: now + 100, status: 'completed' }, abandoned,
+      newUser, tool('new-tool', 'ls', undefined, 'done', { ts: now + 400 }), newEnd
+    ], native);
+    expect(after.allTurns().map(({ turn, harness, status }) => [turn, harness, status])).toEqual([
+      [1, 'claude', 'completed'], [2, 'claude', 'open'], [3, 'native', 'completed']
+    ]);
+    expect(after.all()[0]).toMatchObject({ turn: 3, harness: 'native', model: 'openai/gpt-5' });
+    await after.flush();
+  });
 });
 
 describe('AnalyticsStore with the execution log', () => {
+  it.each(['now', 'queue'] as const)('reuses retained turns and their attribution when startup replays a switched session (first send: %s)', async (mode) => {
+    const dir = tmpDir();
+    const now = Date.now();
+    const session = meta('s_replay', 'native', { provider: 'openai', model: 'gpt-5' });
+    const before = new AnalyticsStore(dir, { log });
+    await before.load([session]);
+    // A retained record written by an older app has timestamps but no transcript item IDs.
+    await fs.writeFile(path.join(dir, 'analytics-executions.jsonl'), JSON.stringify({
+      k: 't', v: 3, id: 's_replay:turn:1', sessionId: session.id, turn: 1,
+      harness: 'claude', model: 'anthropic/sonnet', projectRoot: session.config.projectRoot,
+      startTs: now, endTs: now + 501, status: 'completed', ingest: 'live'
+    }) + '\n');
+    const transcript: TranscriptItem[] = [
+      { id: 'old-user', kind: 'user', ts: now, text: 'start', queuedAs: mode },
+      tool('old-tool', 'ls', undefined, 'done', { ts: now + 100, model: 'haiku' }),
+      { id: 'old-turn', kind: 'turn', ts: now + 500, status: 'completed' }
+    ];
+    if (mode === 'now') transcript.splice(1, 0, { id: 'old-steer', kind: 'user', ts: now, text: 'steer the same turn', queuedAs: 'steer' });
+    const after = new AnalyticsStore(dir, { log });
+    await after.load([session], async () => transcript);
+    await after.whenBackfilled();
+
+    expect(after.executions.allTurns().map(({ turn, harness, model, ingest }) => [turn, harness, model, ingest])).toEqual([
+      [1, 'claude', 'anthropic/sonnet', 'live']
+    ]);
+    expect(after.executions.all()[0]).toMatchObject({ turn: 1, harness: 'claude', model: 'anthropic/haiku' });
+    expect(after.summary(0, now + 1000).reliability.turns.closed).toBe(1);
+  });
+
+  it('keeps startup replay separate from a live turn admitted while the transcript is read', async () => {
+    const dir = tmpDir();
+    const now = Date.now();
+    const session = meta('s_race', 'native', { provider: 'openai', model: 'gpt-5' });
+    const before = new AnalyticsStore(dir, { log });
+    await before.load([session]);
+    const read = Promise.withResolvers<TranscriptItem[]>();
+    const after = new AnalyticsStore(dir, { log });
+    await after.load([session], () => read.promise);
+    after.recordUserMessage(session, { id: 'live-user', kind: 'user', ts: now + 1000, text: 'new' });
+    read.resolve([{ id: 'historical-user', kind: 'user', ts: now, text: 'old' }]);
+    await after.whenBackfilled();
+    after.recordToolCall(session.id, tool('live-tool', 'ls', undefined, 'done', { ts: now + 1200 }));
+    after.recordTurn(session, { id: 'live-turn', kind: 'turn', ts: now + 1500, status: 'completed' });
+
+    expect(after.executions.allTurns().map(({ turn, status, ingest }) => [turn, status, ingest])).toEqual([
+      [1, 'completed', 'live'], [2, 'open', 'backfill']
+    ]);
+    expect(after.executions.all()[0]?.turn).toBe(1);
+    await after.flush();
+  });
+
   it('files live tool calls, user turns and subagent runs into the log and exposes the reliability report', async () => {
     const dir = tmpDir();
     const store = new AnalyticsStore(dir, { log, executionLog: { platform: 'win32', release: '10.0' } });
