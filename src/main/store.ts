@@ -213,7 +213,7 @@ export class SessionStore {
     assertValidSessionId(id);
     await this.queueSessionLifecycle(id, async () => {
       const position = this.sessions.findIndex((s) => s.id === id);
-      const original = this.sessions[position];
+      const original = this.byId.get(id);
       this.sessions = this.sessions.filter((s) => s.id !== id);
       this.byId.delete(id);
       try {
@@ -222,7 +222,7 @@ export class SessionStore {
         // Only a queued import takes over the ID and directory. A queued remove still needs
         // the original entry so it can restore it too if its own index write fails.
         if (original && this.imports.get(id) !== 'queued' && !this.get(id)) {
-          this.sessions.splice(position, 0, original);
+          this.sessions.splice(position, 0, original.session);
           this.byId.set(id, original);
         }
         throw error;
