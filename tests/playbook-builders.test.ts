@@ -70,9 +70,14 @@ it('starts detached, publishes the record before executing and sends the brief a
     const record = JSON.parse(fs.readFileSync(path));
     fs.writeFileSync(path + '.tmp', JSON.stringify({...record, status: 'done', summary: input}));
     fs.renameSync(path + '.tmp', path);`);
-  expect(read('done')).toMatchObject({ id: 'done', slice: 'S2', branch: 'builder/test', harness: 'fake',
+  const record = read('done');
+  expect(record).toMatchObject({ id: 'done', slice: 'S2', branch: 'builder/test', harness: 'fake',
     model: 'test', thinking: 'low', worktree: root, estimateMinutes: 8, log,
-    pid: expect.any(Number), processStartTime: expect.any(String), startedAt: expect.any(String) });
+    pid: expect.any(Number), processStartTime: expect.any(String), startedAt: expect.any(String),
+    processStartedAt: expect.any(Number) });
+  expect(Number.isFinite(record.processStartedAt)).toBe(true);
+  // Linux boot time and POSIX ps have only second precision.
+  expect(Math.abs(record.processStartedAt - Date.parse(record.startedAt))).toBeLessThan(2000);
   await expect.poll(() => read('done'), { timeout: 4000 }).toMatchObject({ status: 'done', summary: 'build this' });
   expect(readFileSync(log, 'utf8')).toMatch(/build this\r?\nstderr marker/);
 });
@@ -102,6 +107,63 @@ it('records the POSIX supervisor creation time as epoch milliseconds and preserv
   expect(read('dead')).toHaveProperty('processStartedAt', processStartedAt);
   expect(cli('watch')).toBe('all settled');
   expect(read('dead')).toMatchObject({ watchReportedStatus: 'failed', processStartedAt });
+});
+
+it('converts Windows UTC DateTime ticks to exact epoch milliseconds', () => {
+  // One tick before an exact millisecond boundary, above Number's safe integer range.
+  const ticks = '639317432961239999';
+  const preload = path.join(root, 'windows-clock-fixture.cjs');
+  writeFileSync(preload, `
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const childProcess = require('node:child_process');
+    const spawnSync = childProcess.spawnSync;
+    childProcess.spawnSync = (command, args, options) => {
+      if (command !== 'powershell.exe') return spawnSync(command, args, options);
+      const pid = /ProcessId=(\\d+)/.exec(args.at(-1))?.[1];
+      return { status: 0, stderr: '', stdout: pid ? pid + ' 1 ${ticks}\\r\\n' : '' };
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  cliNodeArgs = ['--require', preload];
+  start('dead', '');
+  expect(read('dead')).toMatchObject({ processStartTime: `windows:${ticks}`, processStartedAt: 1796146496123 });
+});
+
+it.each([
+  { label: 'converts boot seconds and process ticks to exact epoch milliseconds', clockStatus: 0,
+    bootLine: 'btime 1796146000\n', epoch: 1796146049380 },
+  { label: 'omits the epoch when getconf fails despite numeric stdout', clockStatus: 1,
+    bootLine: 'btime 1796146000\n', epoch: undefined },
+  { label: 'omits the epoch when /proc/stat lacks btime', clockStatus: 0,
+    bootLine: '', epoch: undefined }
+])('Linux $label', ({ clockStatus, bootLine, epoch }) => {
+  const preload = path.join(root, 'linux-clock-fixture.cjs');
+  writeFileSync(preload, `
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    const fs = require('node:fs');
+    const readFileSync = fs.readFileSync;
+    fs.readFileSync = (file, ...rest) => {
+      if (file === '/proc/sys/kernel/random/boot_id') return 'fixture-boot\\n';
+      if (file === '/proc/stat') return 'cpu  1 2 3 4\\n' + ${JSON.stringify(bootLine)} + 'processes 42\\n';
+      const pid = /^\\/proc\\/(\\d+)\\/stat$/.exec(file)?.[1];
+      // starttime is field 22: 17 fields follow ppid before it.
+      if (pid) return pid + ' (fixture worker) S 1' + ' 0'.repeat(17) + ' 12345 0\\n';
+      return readFileSync(file, ...rest);
+    };
+    const childProcess = require('node:child_process');
+    const spawnSync = childProcess.spawnSync;
+    childProcess.spawnSync = (command, args, options) => {
+      if (command !== 'getconf' || args.join(' ') !== 'CLK_TCK') return spawnSync(command, args, options);
+      return { status: ${clockStatus}, stderr: '', stdout: '250\\n' };
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  cliNodeArgs = ['--require', preload];
+  start('dead', '');
+  const record = read('dead');
+  expect(record).toHaveProperty('processStartTime', 'linux:fixture-boot:12345');
+  if (epoch === undefined) expect(record).not.toHaveProperty('processStartedAt');
+  else expect(record).toHaveProperty('processStartedAt', epoch);
 });
 
 function amend(id: string, fields: object) {

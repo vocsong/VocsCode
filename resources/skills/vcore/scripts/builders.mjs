@@ -148,9 +148,11 @@ function processEpochMs(process) {
   if (typeof process.started === 'number') return process.started;
   try {
     const boot = /^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1];
-    const clock = exec('getconf', ['CLK_TCK'], undefined, 1000).stdout?.trim();
-    if (boot && /^\d+$/.test(clock ?? '') && BigInt(clock) > 0n) {
-      return Number(BigInt(boot) * 1000n + process.started * 1000n / BigInt(clock));
+    const clock = exec('getconf', ['CLK_TCK'], undefined, 1000);
+    if (clock.status !== 0) return undefined;
+    const ticksPerSecond = clock.stdout?.trim();
+    if (boot && /^\d+$/.test(ticksPerSecond ?? '') && BigInt(ticksPerSecond) > 0n) {
+      return Number(BigInt(boot) * 1000n + process.started * 1000n / BigInt(ticksPerSecond));
     }
   } catch {
     // The epoch is optional; the exact boot/tick token is still available.
