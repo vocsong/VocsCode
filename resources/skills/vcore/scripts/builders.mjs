@@ -5,7 +5,7 @@
  * {"id":"b1","slice":"S1","harness":"pi","model":"model","thinking":"medium",
  *  "worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop",
  *  "leadSession":"s_lead","leadCwd":"/abs/lead",
- *  "pid":123,"processStartTime":"opaque OS token","startedAt":"ISO timestamp",
+ *  "pid":123,"processStartTime":"opaque OS token","processStartedAt":1796146496000,"startedAt":"ISO timestamp",
  *  "estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"",
  *  "logBytes":0,"logGrewAt":"ISO timestamp","children":[{"pid":456,"startTime":"opaque OS token"}]}
  * Status is running | done | failed | stalled | stopped. The command receives
@@ -14,7 +14,7 @@
  * endedAt to an ISO timestamp, and summary to a one-line string. Do this before exiting.
  * PID identifies the detached tree's supervisor, not the harness. Polling saves
  * descendant identities in children; preserve them, watchReportedStatus, and the
- * optional leadSession and leadCwd attribution fields when present.
+ * optional leadSession, leadCwd and processStartedAt fields when present.
  * Cleanup may record leftover (the worktree path) when Git unregisters a
  * worktree but leaves files behind. This field is for reporting only.
  */
@@ -137,9 +137,13 @@ function processSnapshot(pid, timeout) {
   });
 }
 
-function processIdentity(pid) {
+function snapshotProcess(pid) {
   if (!validPid(pid)) throw new Error('invalid PID');
-  return processSnapshot(pid)[0]?.startTime ?? null;
+  return processSnapshot(pid)[0];
+}
+
+function processIdentity(pid) {
+  return snapshotProcess(pid)?.startTime ?? null;
 }
 
 function descendants(snapshot, supervisor) {
@@ -191,6 +195,7 @@ function readRecord(file) {
       !path.isAbsolute(record.log) || !Number.isFinite(Date.parse(record.startedAt)) ||
       (record.leadSession !== undefined && !validLeadSession(record.leadSession)) ||
       (record.leadCwd !== undefined && (typeof record.leadCwd !== 'string' || !path.isAbsolute(record.leadCwd))) ||
+      (record.processStartedAt !== undefined && !Number.isFinite(record.processStartedAt)) ||
       !Number.isFinite(record.estimateMinutes) || record.estimateMinutes <= 0 || typeof record.processStartTime !== 'string') {
     throw new Error('invalid builder record');
   }
@@ -264,11 +269,13 @@ async function start(input) {
     child = spawn(process.execPath, [script, '_supervise'], { cwd: worktree, detached: true, windowsHide: true,
       stdio: [stdin, output, output, 'ipc'], env });
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    const processStartTime = processIdentity(child.pid);
-    if (!processStartTime) throw new Error('Builder supervisor exited before launch.');
+    const supervisor = snapshotProcess(child.pid);
+    if (!supervisor?.startTime) throw new Error('Builder supervisor exited before launch.');
     atomicWrite(file, { id, slice, harness, model, thinking, worktree, branch, base,
       ...(validLeadSession(leadSession) ? { leadSession } : {}), leadCwd, pid: child.pid,
-      processStartTime, startedAt, estimateMinutes: estimate, status: 'running', log, endedAt: null,
+      processStartTime: supervisor.startTime,
+      ...(Number.isFinite(supervisor.started) ? { processStartedAt: supervisor.started } : {}),
+      startedAt, estimateMinutes: estimate, status: 'running', log, endedAt: null,
       summary: '', logBytes: fs.fstatSync(output).size, logGrewAt: startedAt, children: [] });
     await new Promise((resolve, reject) => child.send(command, (error) => error ? reject(error) : resolve()));
     child.disconnect();

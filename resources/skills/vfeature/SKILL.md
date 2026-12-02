@@ -117,7 +117,7 @@ is the launcher's absolute working directory, and `leadSession` is recorded only
 `VOCS_CODE_SESSION_ID` is a valid session id. Older records may omit both fields.
 
 ```json
-{"id":"b1","slice":"S1","harness":"pi","model":"model","thinking":"medium","worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop","leadSession":"s_lead","leadCwd":"/abs/lead","pid":123,"processStartTime":"opaque OS token","startedAt":"ISO timestamp","estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"","logBytes":0,"logGrewAt":"ISO timestamp"}
+{"id":"b1","slice":"S1","harness":"pi","model":"model","thinking":"medium","worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop","leadSession":"s_lead","leadCwd":"/abs/lead","pid":123,"processStartTime":"opaque OS token","processStartedAt":1796146496000,"startedAt":"ISO timestamp","estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"","logBytes":0,"logGrewAt":"ISO timestamp"}
 ```
 
 Before exiting, the builder must read the latest JSON and atomically replace it, preserving all

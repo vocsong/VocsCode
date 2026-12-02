@@ -9,10 +9,11 @@ let root: string;
 let leadCwd: string;
 let state: string;
 let brief: string;
+let cliNodeArgs: string[];
 const run = 'test-run';
 
 function invoke(subcommand: string, ...args: string[]) {
-  return spawnSync(process.execPath, [script, subcommand, '--state', state, '--run', run, ...args], {
+  return spawnSync(process.execPath, [...cliNodeArgs, script, subcommand, '--state', state, '--run', run, ...args], {
     cwd: leadCwd, encoding: 'utf8', timeout: 12_000, windowsHide: true
   });
 }
@@ -41,6 +42,7 @@ function start(id: string, code: string, estimate = '8') {
 }
 
 beforeEach(() => {
+  cliNodeArgs = [];
   root = realpathSync(mkdtempSync(path.join(tmpdir(), 'builders process ')));
   leadCwd = path.join(root, 'lead');
   mkdirSync(leadCwd);
@@ -50,6 +52,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cliNodeArgs = [];
   vi.unstubAllEnvs();
   if (existsSync(path.join(state, 'builders', run))) {
     for (const id of ['done', 'dead', 'hang', 'next']) {
@@ -72,6 +75,33 @@ it('starts detached, publishes the record before executing and sends the brief a
     pid: expect.any(Number), processStartTime: expect.any(String), startedAt: expect.any(String) });
   await expect.poll(() => read('done'), { timeout: 4000 }).toMatchObject({ status: 'done', summary: 'build this' });
   expect(readFileSync(log, 'utf8')).toMatch(/build this\r?\nstderr marker/);
+});
+
+it('records the POSIX supervisor creation time as epoch milliseconds and preserves it on settle and watch', () => {
+  vi.stubEnv('TZ', 'America/New_York');
+  const localStart = 'Tue Dec  1 12:34:56 2026';
+  const processStartedAt = Date.UTC(2026, 11, 1, 17, 34, 56);
+  // Supply a local-time ps row at launch and an empty process table at status time.
+  const preload = path.join(root, 'ps-fixture.cjs');
+  writeFileSync(preload, `
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const childProcess = require('node:child_process');
+    const spawnSync = childProcess.spawnSync;
+    childProcess.spawnSync = (command, args, options) => {
+      if (command !== 'ps') return spawnSync(command, args, options);
+      return { status: 0, stderr: '', stdout: args[0] === '-p'
+        ? args[1] + ' 1 S ' + ${JSON.stringify(localStart)} + '\\n' : '' };
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  cliNodeArgs = ['--require', preload];
+  start('dead', '');
+  expect(read('dead')).toHaveProperty('processStartedAt', processStartedAt);
+  expect(read('dead')).toHaveProperty('processStartTime', `posix:${localStart}`);
+  expect(cli('status')).toMatch(/dead\s+failed/);
+  expect(read('dead')).toHaveProperty('processStartedAt', processStartedAt);
+  expect(cli('watch')).toBe('all settled');
+  expect(read('dead')).toMatchObject({ watchReportedStatus: 'failed', processStartedAt });
 });
 
 function amend(id: string, fields: object) {
@@ -115,7 +145,7 @@ it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (rea
 
 it('does not stop a reused PID and can still stop the original tree using a legacy record', () => {
   start('hang', 'setInterval(() => {}, 1000)');
-  amend('hang', { leadSession: undefined, leadCwd: undefined });
+  amend('hang', { leadSession: undefined, leadCwd: undefined, processStartedAt: undefined });
   const { processStartTime } = read('hang');
   try {
     amend('hang', { processStartTime: 'different' });
