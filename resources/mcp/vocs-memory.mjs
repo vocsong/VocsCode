@@ -96,7 +96,10 @@ function parseInlineList(value) {
     .filter(Boolean);
 }
 
-/** Parses the narrow frontmatter subset the app writes; extra keys are ignored. */
+/**
+ * Parses the narrow frontmatter subset the app writes; extra keys are ignored. The fences follow
+ * the `knowledge` dialect of src/shared/frontmatter.ts; tests/frontmatter.test.ts checks the match.
+ */
 export function parseFrontmatter(text) {
   const normalized = text.replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) return null;

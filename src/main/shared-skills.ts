@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, promises as fs, type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { FRONTMATTER_DIALECTS, splitFrontmatter } from '../shared/frontmatter';
 import { SHARED_SKILL_NAME, type SharedSkillDocument, type SharedSkillInfo, type SharedSkillReceipt } from '../shared/shared-skills';
 
 const SKILL_FILE = 'SKILL.md';
@@ -98,13 +99,9 @@ function parseSkill(name: string, bytes: Buffer): ParsedSkill {
   if (!isUtf8(bytes)) refuse('Shared skill must be valid UTF-8 text.');
   const content = bytes.toString('utf8');
   if (TEXT_CONTROL.test(content)) refuse('Shared skill must be plain UTF-8 text.');
-  const opening = /^(?:\uFEFF)?---[ \t]*\r?\n/.exec(content);
-  if (!opening) refuse(INVALID_DOC);
-  const rest = content.slice(opening[0].length);
-  const closing = /(?:^|\r?\n)---[ \t]*\r?\n/.exec(rest);
-  if (!closing) refuse(INVALID_DOC);
-  const body = rest.slice(closing.index + closing[0].length);
-  const header = rest.slice(0, closing.index);
+  const block = splitFrontmatter(content, FRONTMATTER_DIALECTS.sharedSkill);
+  if (!block) refuse(INVALID_DOC);
+  const { body, frontmatter: header } = block;
   if (/\r(?!\n)|[\u2028\u2029]/u.test(header)) refuse(INVALID_DOC);
   const fields = new Map<string, string>();
   const lines = header.split(/\r?\n/);

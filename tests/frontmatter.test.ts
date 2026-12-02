@@ -3,7 +3,8 @@
  * can replace their copies without moving a byte. Two file snapshots carry the pins:
  * `consumers.json` (a shared table of edge cases, run through every consumer) and `real-inputs.json`
  * (the bundled skills, the built-in skill, the Pi agent templates and a sample of real wiki pages).
- * A diff in either is a behaviour change, not a refactor.
+ * A diff in either is a behaviour change, not a refactor. The last block holds the copies that run
+ * outside the app bundle (and so cannot import `src/shared/frontmatter.ts`) to the same table.
  */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -14,6 +15,7 @@ import { SharedSkillsStore } from '../src/main/shared-skills';
 import { parseFrontmatter as parseSkillFrontmatter } from '../src/main/skills';
 import { parseAgentFile as parseAppAgentFile } from '../src/shared/agent-files';
 import { parseClaudeAgentFile, withClaudeAgentModel } from '../src/shared/claude-agent-files';
+import { FRONTMATTER_DIALECTS, splitFrontmatter } from '../src/shared/frontmatter';
 import { parseFrontmatter as parseKnowledgeFrontmatter, parseKnowledgeDocument } from '../src/shared/knowledge';
 import { parseAgentFile as parsePiAgentFile, parseFrontmatter as parsePiFrontmatter } from '../resources/pi/subagent-agents';
 
@@ -156,5 +158,54 @@ describe('frontmatter consumers today', () => {
     }
     expect(Object.keys(out).filter((key) => key.includes('/wiki/')).length).toBeGreaterThanOrEqual(5);
     await expect(stable(out)).toMatchFileSnapshot('./fixtures/frontmatter/real-inputs.json');
+  });
+});
+
+/** The one case where the Pi readers' fence walk and the shared splitter part ways (see `piAgent`). */
+const SWALLOWED_FENCE = 'block-scalar-swallows-indented-fence';
+
+async function inputs(dir: string): Promise<[string, string][]> {
+  const found = await files(dir, (name) => name.endsWith('.md'));
+  return Promise.all(found.map(async (file): Promise<[string, string]> => [rel(file), await fs.readFile(file, 'utf8')]));
+}
+
+describe('copies outside the app bundle match the shared splitter', () => {
+  it('resources/mcp/vocs-memory.mjs reads every case and wiki page like src/shared/knowledge.ts', async () => {
+    const all = [...Object.entries(FRONTMATTER_CASES), ...await inputs(path.join(FIXTURES, 'wiki'))];
+    for (const [name, text] of all) {
+      const block = splitFrontmatter(text.replace(/\r\n/g, '\n'), FRONTMATTER_DIALECTS.knowledge);
+      const copy = mcp.parseFrontmatter(text);
+      expect(copy, name).toEqual(parseKnowledgeFrontmatter(text));
+      expect(copy === null, name).toBe(block === null);
+    }
+  });
+
+  it('the Pi runtime and the app agent-file reader find the block the piAgent dialect finds', async () => {
+    const all = [...Object.entries(FRONTMATTER_CASES), ...await inputs(path.join(REPO, 'resources', 'pi', 'agents'))];
+    for (const [name, text] of all) {
+      const normalized = text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
+      const block = splitFrontmatter(normalized, FRONTMATTER_DIALECTS.piAgent);
+      const runtime = parsePiFrontmatter(text);
+      const app = parseAppAgentFile(text);
+      if (name === SWALLOWED_FENCE) {
+        // The walkers fold `  ---` into the block scalar and close on the later fence.
+        expect(block?.body).toBe(`model: a/b\n---\n${BODY}`);
+        expect(runtime.body).toBe(BODY.trim());
+        continue;
+      }
+      expect(runtime.body, name).toBe(block ? block.body.trim() : normalized.trim());
+      expect(app !== null, name).toBe(block !== null && /^\s*name\s*:\s*\S/m.test(block.frontmatter));
+      if (app) expect(app.prompt, name).toBe(runtime.body);
+    }
+  });
+
+  it('reports the fence offsets a line-surgical rewrite needs', () => {
+    const text = '﻿---\r\nname: a\r\n--- note\r\nbody\r\n';
+    expect(splitFrontmatter(text, FRONTMATTER_DIALECTS.claudeAgent)).toEqual({
+      bom: '﻿', newline: '\r\n', frontmatter: 'name: a', fenceEnd: text.indexOf('--- note') + 3, bodyStart: text.indexOf('body'), body: 'body\r\n'
+    });
+    expect(splitFrontmatter('---\nname: a\n', FRONTMATTER_DIALECTS.piAgent)).toEqual({
+      bom: '', newline: '\n', frontmatter: 'name: a\n', fenceEnd: 12, bodyStart: 12, body: ''
+    });
   });
 });
