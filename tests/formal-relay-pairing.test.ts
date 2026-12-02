@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { beforeAll, expect, it } from 'vitest';
 import { listDevices, PairError, registerHostDevice, registerWebDevice } from '../relay/src/devices';
-import { claimPairing, pollPairing, requestPairing, resolvePairing, startPairing } from '../relay/src/pairing';
+import { claimPairing, pollPairing, requestPairing, resolvePairing, startPairing, type PairingApproval } from '../relay/src/pairing';
 import { generateIdentity, pairingDecisionPayload, publicOf, sign, type Identity } from '../src/shared/crypto';
 import { memStore } from './fake-relay';
 
@@ -45,19 +45,27 @@ async function outcome<T>(op: Promise<T>): Promise<T | null> {
 }
 
 it('L3: relay pairing consumes a decision once, never approves a denial or expiry, and respects both caps', async () => {
-  const action = fc.constantFrom('start', 'request', 'claim', 'poll', 'approve', 'deny', 'flip deny', 'replay', 'race', 'expiry race', 'expire');
+  const action = fc.constantFrom('start', 'request', 'claim', 'poll', 'approve', 'deny', 'flip deny', 'replay',
+    'deny ∥ approve', 'approve ∥ deny', 'race', 'expiry race', 'expire');
   const step = fc.tuple(action, fc.integer({ min: 0, max: SLOT_COUNT - 1 }));
   const initialHosts = fc.constantFrom(1, HOST_CAP - 1, HOST_CAP);
   await fc.assert(fc.asyncProperty(initialHosts, fc.array(step, { maxLength: 32 }), async (hostCount, steps) => {
     const base = memStore();
     let beforeTransaction: (() => Promise<void>) | undefined;
+    let duringTransaction: (() => void) | undefined;
     const store: typeof base = {
       ...base,
       transaction: async (work) => {
         const pause = beforeTransaction;
         beforeTransaction = undefined;
         if (pause) await pause();
-        return base.transaction(work);
+        return base.transaction((tx) => {
+          const result = work(tx);
+          const notify = duringTransaction;
+          duringTransaction = undefined;
+          notify?.();
+          return result;
+        });
       }
     };
     let now = 1_700_000_000_000;
@@ -84,6 +92,18 @@ it('L3: relay pairing consumes a decision once, never approves a denial or expir
       signature: await sign(pair.host, pairingDecisionPayload(pair.code, signedDecision, webPub))
     });
     const poll = (pair: Attempt) => outcome(pollPairing(store, pair.code, pair.pollToken ?? '', now));
+    const recordApproval = (pair: Attempt, result: PairingApproval, where: string) => {
+      expect(webs.has(result.webDeviceId), where).toBe(false);
+      const existingHostId = hosts.get(pair.host);
+      if (existingHostId) expect(result.hostDeviceId, where).toBe(existingHostId);
+      else {
+        expect([...hosts.values()], where).not.toContain(result.hostDeviceId);
+        hosts.set(pair.host, result.hostDeviceId);
+      }
+      webs.add(result.webDeviceId);
+      pair.decision = 'approve';
+      pair.receipt = { deviceId: result.webDeviceId, deadline: now + TTL };
+    };
 
     for (const [index, [op, slot]] of steps.entries()) {
       const where = `step ${index}: ${op} (${slot})`;
@@ -134,6 +154,36 @@ it('L3: relay pairing consumes a decision once, never approves a denial or expir
         };
         expect(await outcome(resolvePairing(store, decision, now)), where).toBeNull();
         expect(beforeTransaction, where).toBeUndefined();
+      } else if (pair && (op === 'deny ∥ approve' || op === 'approve ∥ deny' || op === 'replay') && canApprove(pair)) {
+        const firstDecision = op === 'deny ∥ approve' ? 'deny' : 'approve';
+        const secondDecision = op === 'approve ∥ deny' ? 'deny' : 'approve';
+        const [firstInput, secondInput] = await Promise.all([signed(pair, firstDecision), signed(pair, secondDecision)]);
+        const decide = (input: typeof firstInput) => outcome(resolvePairing(store, input, now));
+        let results;
+        if (firstDecision === 'deny') {
+          results = await Promise.all([decide(firstInput), decide(secondInput)]);
+        } else {
+          // Start the rival while the first approval is awaiting storage in its transaction.
+          // Don't await the rival inside the transaction: the per-code lock should queue it.
+          const entered = new Promise<void>((resolve) => { duringTransaction = resolve; });
+          const first = decide(firstInput);
+          const second = Promise.race([entered, first]).then(() => decide(secondInput));
+          results = await Promise.all([first, second]);
+          expect(duringTransaction, where).toBeUndefined();
+        }
+        const [winner, loser] = results;
+        expect(results.filter(Boolean).length, `${where}: successful decisions`).toBe(1);
+        expect(loser, where).toBeNull();
+        if (firstDecision === 'deny') {
+          expect(winner, where).toEqual({ denied: true });
+          pair.decision = 'deny';
+          expect((await poll(pair))?.status, where).toBe('denied');
+          // Inventory stays unchanged; the assertion below checks both device kinds.
+        } else {
+          if (!winner || 'denied' in winner) throw new Error(`${where}: expected an approval`);
+          recordApproval(pair, winner, where);
+          expect(await poll(pair), where).toMatchObject({ status: 'approved', webDeviceId: winner.webDeviceId });
+        }
       } else if (pair && (op === 'approve' || op === 'replay' || op === 'race')) {
         const rival = slots.get((slot + 1) % SLOT_COUNT);
         const attempts = op === 'replay' ? [pair, pair] : op === 'race' && rival ? [pair, rival] : [pair];
@@ -149,16 +199,7 @@ it('L3: relay pairing consumes a decision once, never approves a denial or expir
           const candidate = attempts[i];
           expect(candidate && eligible.delete(candidate), where).toBe(true);
           if (!candidate || 'denied' in result) throw new Error(`${where}: expected an approval`);
-          expect(webs.has(result.webDeviceId), where).toBe(false);
-          const existingHostId = hosts.get(candidate.host);
-          if (existingHostId) expect(result.hostDeviceId, where).toBe(existingHostId);
-          else {
-            expect([...hosts.values()], where).not.toContain(result.hostDeviceId);
-            hosts.set(candidate.host, result.hostDeviceId);
-          }
-          webs.add(result.webDeviceId);
-          candidate.decision = 'approve';
-          candidate.receipt = { deviceId: result.webDeviceId, deadline: now + TTL };
+          recordApproval(candidate, result, where);
         }
       }
       const devices = await listDevices(store, accountId);
@@ -172,6 +213,11 @@ it('L3: relay pairing consumes a decision once, never approves a denial or expir
     numRuns: 64,
     seed: process.env.CI ? 20261201 : undefined,
     examples: [
+      [1, [
+        ['start', 0], ['claim', 0], ['approve ∥ deny', 0],
+        ['start', 1], ['claim', 1], ['deny ∥ approve', 1],
+        ['start', 2], ['claim', 2], ['replay', 2],
+      ]],
       [1, [
         ['start', 0], ['claim', 0], ['deny', 0], ['approve', 0], ['poll', 0],
         ['start', 1], ['claim', 1], ['expiry race', 1], ['approve', 1],
