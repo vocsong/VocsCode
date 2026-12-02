@@ -97,7 +97,9 @@ it.each([
 
   ['relay/src/pairing.ts', ['formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
 
-  ['relay/src/devices.ts', ['e2e.remote', 'formal.relay-device-auth', ...changedTests, 'offline.relay-do', ...staticChecks]],
+
+  ['relay/src/devices.ts', ['e2e.remote', 'formal.relay-device-auth', 'formal.relay-device-revocation', ...changedTests, 'offline.relay-do', ...staticChecks]],
+  ['tests/fake-relay.ts', ['formal.relay-device-auth', 'formal.relay-device-revocation', ...changedTests, ...staticChecks]],
   ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],

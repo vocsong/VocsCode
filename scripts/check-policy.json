@@ -174,9 +174,16 @@
     },
     {
       "id": "relay-device-auth",
-      "paths": ["relay/src/devices.ts", "tests/formal-relay-device-auth.test.ts"],
+      "paths": ["relay/src/devices.ts", "tests/formal-relay-device-auth.test.ts", "tests/fake-relay.ts"],
       "checks": [
         { "id": "formal.relay-device-auth", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-device-auth.md" }
+      ]
+    },
+    {
+      "id": "relay-device-revocation",
+      "paths": ["relay/src/devices.ts", "tests/formal-relay-device-auth.test.ts", "tests/fake-relay.ts"],
+      "checks": [
+        { "id": "formal.relay-device-revocation", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-device-revocation.md" }
       ]
     },
     {

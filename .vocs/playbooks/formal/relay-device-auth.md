@@ -1,17 +1,17 @@
 # Relay device auth
 
-**Property:** Each challenge and socket ticket can be redeemed successfully at most once, and once device revocation resolves, access-token issuance, ticket issuance and ticket consumption for that device cannot succeed.
+**Property:** Each challenge and socket ticket can be redeemed successfully at most once.
 
 **Tool:** fast-check model-based property test in `tests/formal-relay-device-auth.test.ts`.
 
-**Covers:** `issueChallenge`, `issueAccessToken`, `issueSocketTicket`, `consumeSocketTicket` and `revokeDevice` for one browser device. The check uses real WebCrypto and the shared transactional in-memory store, with an independent model of capability availability and device revocation. It runs concurrent redemption attempts and can pause an admission before its transaction while revocation finishes. The model also requires an unspent capability to work before revocation. It does not cover invalid proofs, expiry, credential rotation, host revocation cascades, route dispatch, or workerd storage semantics. Pairing and enrollment, including their `withStoreKeyLock` helper, are outside this check.
+**Covers:** `issueChallenge`, `issueAccessToken`, `issueSocketTicket` and `consumeSocketTicket` for one browser device. The check uses real WebCrypto and the shared transactional in-memory store, with an independent model of capability availability. It requires a fresh capability to work and checks sequential and concurrent replays. `revokeDevice` is covered by the separate [revocation check](relay-device-revocation.md). `revokeAllExcept` and `verifyAccessToken` are left out, as are invalid proofs, expiry, credential rotation, pairing and enrollment (including `withStoreKeyLock`), route dispatch and workerd storage semantics.
 
-**Paths:** `relay/src/devices.ts`, `tests/formal-relay-device-auth.test.ts`.
+**Paths:** `relay/src/devices.ts`, `tests/formal-relay-device-auth.test.ts`, `tests/fake-relay.ts`.
 
-**Bounds:** 64 cases, including a fixed example with both concurrent redemptions and revocation ahead of an in-flight admission; at most 24 steps per case and two competing redemptions per step. CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path and counterexample. This is bounded generated testing, not exhaustive proof.
+**Bounds:** 64 cases, including a fixed example with concurrent redemption followed by replay for both credentials; at most 24 steps per case and two competing redemptions per step. CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path and counterexample. This is bounded generated testing, not exhaustive proof.
 
-**Recheck:** `npx vitest run tests/formal-relay-device-auth.test.ts`. The file also runs in the full offline suite.
+**Recheck:** `npx vitest run tests/formal-relay-device-auth.test.ts -t 'relay device challenges and socket tickets are single-use'`. The file also runs in the full offline suite.
 
 **Broken-variant proof (2026-12-01):** Temporarily left a redeemed challenge pending. The isolated check exited 1 and shrank to `challenge → redeem challenge concurrently`: two successes instead of one. The mutation was removed and the check passed on unchanged production code.
 
-**Synced at:** `8fa57e6572d51bc9fb00235069ae417b6c46d3eb` (production revision tested; this change adds tests and registration only).
+**Synced at:** `15ae79b71c76bfdcc4f65297a55c3a60b97f02e1` (production revision tested; this change adds tests and registration only).
