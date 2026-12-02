@@ -131,6 +131,13 @@
       ]
     },
     {
+      "id": "control-journal-idempotency",
+      "paths": ["src/main/control/journal.ts", "src/main/control/service.ts", "tests/formal-control-journal-idempotency.test.ts"],
+      "checks": [
+        { "id": "formal.control-journal-idempotency", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/control-journal-idempotency.md" }
+      ]
+    },
+    {
       "id": "compaction-window",
       "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
       "checks": [
