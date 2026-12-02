@@ -67,10 +67,12 @@ function makeFacade() {
   let checkCount = 0;
   const check = lane<{ version: string }>('check', () => `2.0.${++checkCount}`, () => events.emit('checking'));
   const download = lane<void>('download', () => availableVersion);
+  const quitAndInstall = vi.fn<() => void>();
+  const emitEventOnlyError = (message: string) => events.emit('error', message);
   const facade: UpdaterFacade = {
     checkForUpdates: check.request,
     downloadUpdate: download.request,
-    quitAndInstall: () => undefined,
+    quitAndInstall,
     onChecking: (cb) => events.on('checking', cb),
     onAvailable: (cb) => events.on('available', cb),
     onNotAvailable: (cb) => events.on('notAvailable', cb),
@@ -79,7 +81,7 @@ function makeFacade() {
     onError: (cb) => events.on('error', cb)
   };
   return {
-    facade, calls,
+    facade, calls, quitAndInstall, emitEventOnlyError,
     finishCheck: (event: 'available' | 'not-available' | 'error') => check.finish(event, (version) => ({ version })),
     finishDownload: (event: 'downloaded' | 'error') => download.finish(event, () => undefined),
     progress: download.progress
@@ -113,11 +115,32 @@ it('keeps a newer check visible when a timed-out download fails late', async () 
   }
 });
 
+it('publishes an event-only installer error instead of leaving the restart prompt', () => {
+  const fake = makeFacade();
+  const published: UpdateState[] = [];
+  const service = new UpdateService({ facade: fake.facade, isPackaged: true, isAnySessionLive: () => false,
+    push: (state) => published.push(state), log: () => undefined });
+  service.check();
+  fake.finishCheck('available');
+  fake.finishDownload('downloaded');
+  expect(service.get()).toEqual({ status: 'restart-pending', version: '2.0.1' });
+
+  const error = 'installer path is missing';
+  fake.quitAndInstall.mockImplementation(() => { fake.emitEventOnlyError(error); });
+  const before = published.length;
+  service.install();
+
+  expect(fake.quitAndInstall).toHaveBeenCalledTimes(1);
+  expect(service.get()).toEqual({ status: 'error', error });
+  expect(published.slice(before)).toEqual([{ status: 'error', error }]);
+});
+
 const command = fc.constantFrom(
-  'check', 'timeout', 'available', 'not-available', 'check-error', 'progress', 'downloaded', 'download-error'
+  'check', 'timeout', 'available', 'not-available', 'check-error', 'progress', 'downloaded', 'download-error',
+  'install', 'event-only-error'
 );
 
-it('L3: once a newer updater phase starts, older phases cannot change or publish state', async () => {
+it('L3: updater outcomes can change state only for the owning request or restart-pending update', async () => {
   await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 24 }), async (steps) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -132,6 +155,7 @@ it('L3: once a newer updater phase starts, older phases cannot change or publish
       // the service's phase, epoch or timer, or consulting the fake's actual call history.
       const pending = new Map<Kind, Request>();
       const expectedCalls: typeof fake.calls = [];
+      let expectedInstalls = 0;
       let checkCount = 0;
       let latest: Request | undefined;
       let waiting: Request | undefined;
@@ -167,6 +191,14 @@ it('L3: once a newer updater phase starts, older phases cannot change or publish
           const origin = pending.get('download');
           if (origin && origin === waiting && expected.status === 'downloading') publish({ ...expected, progress });
           fake.progress(progress);
+        } else if (step === 'install') {
+          if (expected.status === 'restart-pending') expectedInstalls++;
+          service.install();
+        } else if (step === 'event-only-error') {
+          const error = `event-only error at step ${index + 1}`;
+          // A completed download awaiting restart owns event-only staging or installer failures.
+          if (expected.status === 'restart-pending') publish({ status: 'error', error });
+          fake.emitEventOnlyError(error);
         } else {
           const kind = step === 'downloaded' || step === 'download-error' ? 'download' : 'check';
           const origin = pending.get(kind);
@@ -203,6 +235,7 @@ it('L3: once a newer updater phase starts, older phases cannot change or publish
         expect(published.slice(before), label).toEqual(stepPushes);
         expect(service.get(), label).toEqual(expected);
         expect(fake.calls, label).toEqual(expectedCalls);
+        expect(fake.quitAndInstall, label).toHaveBeenCalledTimes(expectedInstalls);
       }
     } finally {
       vi.useRealTimers();
@@ -214,7 +247,9 @@ it('L3: once a newer updater phase starts, older phases cannot change or publish
       [['check', 'timeout', 'check', 'not-available', 'check', 'available', 'timeout', 'check', 'available', 'downloaded']],
       [['check', 'timeout', 'check', 'available', 'timeout', 'check', 'download-error']],
       [['check', 'available', 'timeout', 'check', 'progress', 'downloaded', 'not-available']],
-      [['check', 'available', 'timeout', 'check', 'available', 'progress', 'download-error']]
+      [['check', 'available', 'timeout', 'check', 'available', 'progress', 'download-error']],
+      [['check', 'available', 'downloaded', 'install', 'event-only-error', 'install', 'check']],
+      [['event-only-error', 'check', 'event-only-error', 'available', 'event-only-error', 'downloaded', 'event-only-error']]
     ]
   });
 });
