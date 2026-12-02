@@ -106,7 +106,12 @@ function readStore(file: string): { store: Store; corrupt: boolean } {
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Store | null;
     if (parsed?.version !== 1 || !Array.isArray(parsed.routines)) return { store: empty, corrupt: true };
-    const routines = parsed.routines.filter(isRoutine);
+    const seenIds = new Set<string>();
+    const routines = parsed.routines.filter((routine) => {
+      if (!isRoutine(routine) || seenIds.has(routine.id)) return false;
+      seenIds.add(routine.id);
+      return true;
+    });
     const parsedId = Number.isSafeInteger(parsed.nextId) && parsed.nextId >= 1 && parsed.nextId <= maxId + 1
       ? parsed.nextId : 1;
     const nextId = routines.reduce((next, { id }) => Math.max(next, Number(id.slice(1)) + 1), parsedId);

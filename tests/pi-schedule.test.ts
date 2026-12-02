@@ -262,6 +262,30 @@ it('salvages both valid routines, reports corruption once, and backs up the orig
   expect(store()).toMatchObject({ routines: [{ id: 's1' }, { id: 's2' }, { id: 's3' }] });
 });
 
+it('salvages the first routine per ID and backs up the duplicate store', () => {
+  const original = setup();
+  original.add({ every: '1m', name: 'First' });
+  original.add({ every: '2m', name: 'Second' });
+  original.shutdown();
+  const { version, nextId, routines } = JSON.parse(readFileSync(file, 'utf8'));
+  const corrupt = JSON.stringify({ version, nextId, routines: [routines[0], { ...routines[0], name: 'Duplicate' }, routines[1]] });
+  writeFileSync(file, corrupt);
+
+  const pi = setup();
+  const list = pi.list();
+  expect(list).not.toContain('Duplicate');
+  expect(list).toContain('s1\tFirst');
+  expect(list).toContain('s2\tSecond');
+  expect(list).toContain('corrupt');
+  expect(pi.list()).not.toContain('corrupt');
+  pi.run({ action: 'remove', id: 's1' });
+  expectCorruptBackup(corrupt);
+  expect(store()).toEqual({ version, nextId, routines: [routines[1]] });
+  const remaining = pi.list();
+  expect(remaining).not.toContain('s1\t');
+  expect(remaining).toContain('s2\tSecond');
+});
+
 it('repairs a stale nextId without losing routines or reusing IDs', () => {
   const original = setup();
   original.add({ every: '1m' });
