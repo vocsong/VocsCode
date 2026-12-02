@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { expect, it, vi } from 'vitest';
 import { RemoteTerminalStreams, type TerminalSource } from '../src/main/remote/terminal-streams';
 import type { TerminalSnapshot, TerminalWatcher } from '../src/main/terminal';
-import { REMOTE_TERMINAL_CHUNK, REMOTE_TERMINAL_WINDOW, type RemoteTerminalFrame, type RemoteTerminalSnapshot } from '../src/shared/remote-terminal';
+import { REMOTE_TERMINAL_CHUNK, REMOTE_TERMINAL_SNAPSHOT_BUDGET, REMOTE_TERMINAL_WINDOW, type RemoteTerminalFrame, type RemoteTerminalSnapshot } from '../src/shared/remote-terminal';
 
 const info: TerminalSnapshot['info'] = { id: 't', sessionId: 's', title: 't', shell: 'bash', shellName: 'bash', cwd: '/', createdAt: 1 };
 const clients = ['a', 'b'] as const;
@@ -20,12 +20,29 @@ function viewer() {
 }
 
 it('L3: each remote terminal viewer reconstructs the source without gaps or duplicates', async () => {
-  const command = fc.constantFrom(
-    'finish snapshots', 'write', 'write', 'flush', 'flood', 'clear',
+  const controls = fc.constantFrom(
+    'finish snapshots', 'flush', 'flood', 'clear',
     'ack data a', 'ack chunk a', 'ack snapshot a', 'ack data b', 'ack chunk b', 'ack snapshot b',
     'watch b', 'unwatch b',
   );
-  await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 40 }), async (steps) => {
+  const writeSize = fc.oneof(
+    fc.integer({ min: 1, max: 64 }),
+    fc.integer({ min: REMOTE_TERMINAL_CHUNK - 1, max: REMOTE_TERMINAL_CHUNK + 1 }),
+    fc.integer({ min: 1, max: REMOTE_TERMINAL_WINDOW }),
+  );
+  const command = fc.oneof(controls, writeSize.map((chars) => ({ write: chars })));
+  type Command = ReturnType<typeof command.generate>['value'];
+  // Bias some cases toward replacement snapshots after the initial watch has been released.
+  // Keep the burst generated so fast-check can shrink it to the immediate-flush threshold.
+  const resync: Command[] = ['finish snapshots', 'flush', 'ack snapshot a', 'clear'];
+  const duringResync = fc.tuple(
+    fc.integer({ min: REMOTE_TERMINAL_CHUNK, max: REMOTE_TERMINAL_WINDOW - 1 }),
+    fc.array(command, { maxLength: 34 }),
+  ).map(([chars, tail]): Command[] => [...resync, { write: chars }, 'finish snapshots', ...tail]);
+  const stepsArbitrary = fc.oneof(fc.array(command, { maxLength: 40 }), duringResync);
+  const blocks = 1 + REMOTE_TERMINAL_WINDOW / REMOTE_TERMINAL_CHUNK;
+  const flood = Array.from({ length: blocks }, (_, b) => String(b).repeat(REMOTE_TERMINAL_CHUNK)).join('') + '!';
+  await fc.assert(fc.asyncProperty(stepsArbitrary, async (steps) => {
     vi.useFakeTimers();
     let output = 'before;';
     const ends = [0, output.length]; // source seq -> absolute character offset
@@ -121,17 +138,25 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
     try {
       watch('a');
       let flooded = false;
+      // Reserve room for one flood and the JSON quotes around the append-only ASCII screen.
+      let writeBudget = REMOTE_TERMINAL_SNAPSHOT_BUDGET - flood.length - output.length - 2;
       for (const [i, action] of steps.entries()) {
+        if (typeof action !== 'string') {
+          const chars = Math.min(action.write, writeBudget);
+          if (chars > 0) {
+            write('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'[i].repeat(chars));
+            writeBudget -= chars;
+          }
+          check(`${i} write ${chars}`);
+          continue;
+        }
         switch (action) {
           case 'finish snapshots': await finishSnapshots(); break;
           case 'flush': await vi.runAllTimersAsync(); break;
-          case 'write': write(`step-${i};`); break;
           case 'flood':
-            // One ASCII flood per case keeps the whole fake screen within the snapshot budget.
             if (!flooded) {
               flooded = true;
-              const blocks = 1 + REMOTE_TERMINAL_WINDOW / REMOTE_TERMINAL_CHUNK;
-              write(Array.from({ length: blocks }, (_, b) => String(b).repeat(REMOTE_TERMINAL_CHUNK)).join('') + '!');
+              write(flood);
             }
             break;
           case 'clear':
@@ -182,10 +207,10 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
     numRuns: 256,
     seed: process.env.CI ? 20261201 : undefined,
     examples: [[[
-      'write', 'finish snapshots', 'watch b', 'write', 'flush', 'finish snapshots', 'flush',
+      { write: 8 }, 'finish snapshots', 'watch b', { write: 12 }, 'flush', 'finish snapshots', 'flush',
       'ack snapshot a', 'ack snapshot b', 'flood', 'ack chunk a', 'finish snapshots',
-      'ack data a', 'clear', 'write', 'finish snapshots',
-      'ack data b', 'write', 'finish snapshots', 'flush',
+      'ack data a', 'clear', { write: 16 }, 'finish snapshots',
+      'ack data b', { write: 24 }, 'finish snapshots', 'flush',
     ]]],
   });
 }, 15_000);
