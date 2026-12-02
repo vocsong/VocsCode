@@ -4,7 +4,7 @@
 
 **Tool:** fast-check model-based property test in `tests/formal-compaction-window.test.ts`.
 
-**Covers:** `SessionCompactionController.scheduleAuto` and the real native window sync. The scripted adapter records requests in send order and marks each outcome without reordering writes. The model checks the record after every step, including when the newest window is still pending. The deterministic regressions exercise `onUsage` to catch duplicate adapter calls while a window is pending or after an older request rejects or acknowledges late. Fake timers and adapters leave out real harness protocols, restarts, and runtime replacement. Compaction exclusivity has a [separate check](compaction-exclusivity.md).
+**Covers:** `SessionCompactionController.scheduleAuto` and the real native window sync. The scripted adapter records requests in send order and marks each outcome without reordering writes. The model checks the record after every step, including when the newest window is still pending. The deterministic regressions exercise `onUsage` to catch duplicate adapter calls while a window is pending or after an older request rejects or acknowledges late. Fake timers and adapters leave out real harness protocols, restarts, and runtime replacement. Compaction exclusivity has a [separate check](compaction-exclusivity.md). The model assumes the engine applies window writes in send order even when replies arrive out of order; for the Claude adapter that is the CLI processing `apply_flag_settings` control requests in stdin arrival order, which this repo does not test.
 
 **Paths:** `src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`.
 

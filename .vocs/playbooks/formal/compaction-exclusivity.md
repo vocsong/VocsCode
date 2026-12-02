@@ -4,7 +4,7 @@
 
 **Tool:** fast-check model-based property test in `tests/formal-compaction-window.test.ts`.
 
-**Covers:** `SessionCompactionController.compact`, `scheduleAuto`, and the real retry logic. Scripted adapters track outstanding compactions independently of the controller's guard. The test checks both sessions after every manual, automatic, retry-timer, or settlement step. Fake timers and adapters leave out real harness behavior, runtime replacement, and restarts. Native window sync has a [separate check](compaction-window.md).
+**Covers:** `SessionCompactionController.compact`, `scheduleAuto`, and the real retry logic. Scripted adapters track outstanding compactions independently of the controller's guard. The test checks both sessions after every manual, automatic, retry-timer, or settlement step. Fake timers and adapters leave out real harness behavior, runtime replacement, and restarts. Native window sync has a [separate check](compaction-window.md). The threshold and reported usage stay fixed for the whole run, so every running compaction also holds the auto-compaction latch: the in-flight guard in `maybeAutoCompact` (`session-compaction.ts` ~:191) is masked by the latch and a mutant that removes it survives. A threshold change during a manual compaction (which clears the latch, then calls `scheduleAuto`) is not modeled.
 
 **Paths:** `src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`.
 
