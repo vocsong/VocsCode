@@ -18,4 +18,4 @@ The only correction to the original property is steer priority with per-mode FIF
 
 **Broken-variant proof (2026-12-02, review round 2):** On `4fd8b465`, the deterministic regression observed `['initial', 'next']` instead of `['initial', 'q', 'next']`, and rewind returned `false`. The corrected property also failed: after an initial abort, `steer → continue → interrupt` dropped the steer from the next request (`native-steer-delivery-finding-4.log`, seed `20261201`). Both passed on `967d513b` (`native-steer-delivery-R2-formal.log`); the pinned deterministic replay confirmed red → green (`native-steer-delivery-R2-replay.log`).
 
-**Synced at:** `967d513b8e24e7738ddc9af1375ea2a1c2dc43b5` (production revision tested).
+**Synced at:** `23ecfa09833d014c435ee884542485b9850c9b64` (production revision tested).
