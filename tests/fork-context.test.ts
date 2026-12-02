@@ -62,6 +62,7 @@ function makeManager(src: SessionMeta, items: TranscriptItem[]) {
       if (i >= 0) sessions[i] = m;
       else sessions.push(m);
     }),
+    transcriptPrefixBytes: async () => 0,
     readTranscript: async (id: string) => transcripts.get(id) ?? [],
     rewriteTranscript: vi.fn(async (id: string, next: TranscriptItem[]) => void transcripts.set(id, next)),
     appendTranscript: vi.fn(async (id: string, item: TranscriptItem) => void transcripts.set(id, [...(transcripts.get(id) ?? []), item])),

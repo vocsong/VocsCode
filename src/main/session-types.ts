@@ -143,6 +143,8 @@ export interface ActiveSession {
   liveItems: Map<string, TranscriptItem>;
   /** First published upsert for each live item, in ascending sequence order. */
   firstUpsertSeq?: Map<string, number>;
+  /** Size of the durable history that predates the live upsert sequence. */
+  transcriptPrefixBytes?: Promise<number>;
   /** Model active when each running tool call began, retained until its terminal upsert. */
   toolModels: Map<string, ModelRef>;
   dirty: Set<string>;

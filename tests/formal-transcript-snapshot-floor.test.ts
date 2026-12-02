@@ -175,8 +175,8 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
             const disk = gate();
             const wire = gate();
             const diskRead: { result?: Promise<TranscriptItem[]> } = {};
-            transcriptRead.mockImplementationOnce(async (sessionId) => {
-              diskRead.result = readTranscript(sessionId);
+            transcriptRead.mockImplementationOnce(async (...args) => {
+              diskRead.result = readTranscript(...args);
               const items = await diskRead.result;
               await disk.promise;
               return items;

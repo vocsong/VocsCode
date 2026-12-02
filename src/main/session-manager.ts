@@ -845,13 +845,15 @@ export class SessionManager {
     if (!this.get(id)) throw new Error('Session not found');
     const beforeActive = this.active.get(id);
     const beforeSeq = this.seq;
-    const stored = await this.deps.store.readTranscript(id);
+    const prefixBytes = beforeActive?.transcriptPrefixBytes;
+    const history = prefixBytes && { prefixBytes, ids: new Set<string>() };
+    const stored = await this.deps.store.readTranscript(id, history);
     const active = this.active.get(id);
     // A persisted answer still marked streaming is a checkpoint from a run that ended before it
     // finished (a crash, or an older build); only the live copy can still be streaming.
     const live = active?.liveItems;
     const items = stored.map((i) => (i.kind === 'assistant' && i.streaming && !live?.has(i.id) ? { ...i, streaming: false } : i));
-    if (!active || active !== beforeActive) {
+    if (!active || active !== beforeActive || active.transcriptPrefixBytes !== prefixBytes) {
       // No live overlay to vouch for the window, or the session was replaced mid-read: fall back
       // to the counter from before the read, so every event during it is replayed rather than
       // dropped. Replaying an item the snapshot already holds replaces it in place.
@@ -865,8 +867,13 @@ export class SessionManager {
     if (!firstUpserts?.size) return { items, seq: this.seq };
     // Preserve the disk order of history from before this runtime. For its live items, use
     // first-upsert order even after a checkpoint lands; disk order reflects first write instead.
-    const ordered = items.filter((item) => !firstUpserts.has(item.id));
+    const ordered: TranscriptItem[] = [];
+    for (const item of items) {
+      const current = active.liveItems.get(item.id);
+      if (!current || history?.ids.has(item.id)) ordered.push(current ? { ...current } : item);
+    }
     for (const id of firstUpserts.keys()) {
+      if (history?.ids.has(id)) continue;
       const item = active.liveItems.get(id);
       if (item) ordered.push({ ...item });
     }
@@ -1005,6 +1012,7 @@ export class SessionManager {
       ongoingSettleTimer: null,
       approvals: new Map(),
       liveItems: new Map(),
+      transcriptPrefixBytes: this.deps.store.transcriptPrefixBytes(id),
       toolModels: new Map(),
       dirty: new Set(),
       lastAssistantText: '',
@@ -1480,7 +1488,9 @@ export class SessionManager {
     active.dirty.clear();
     this.stream.resetCheckpoints(active);
     active.lastAssistantText = '';
-    await this.deps.store.rewriteTranscript(id, [...items.slice(0, index), revised]);
+    const rewrite = this.deps.store.rewriteTranscript(id, [...items.slice(0, index), revised]);
+    active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
+    await rewrite;
     this.deps.analytics.recordUserInputs(meta, [revised]);
     // A re-sent prompt is a user message too, so the sidebar treats this as its latest one.
     meta.lastUserMessageAt = Date.now();
@@ -1905,6 +1915,7 @@ export class SessionManager {
     if (active) {
       active.liveItems.clear();
       active.firstUpsertSeq?.clear();
+      active.transcriptPrefixBytes = Promise.resolve(0);
       this.stream.resetCheckpoints(active);
     }
     await this.deps.store.rewriteTranscript(id, []);
