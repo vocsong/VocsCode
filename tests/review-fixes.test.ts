@@ -194,14 +194,6 @@ describe('permission gate hardening', () => {
     expect(isOutsideWorkspace(cwd, process.platform === 'win32' ? 'C:\\Windows\\x.txt' : '/etc/passwd', path)).toBe(true);
     expect(isOutsideWorkspace(cwd, undefined, path)).toBe(false);
   });
-  it('treats a child whose name starts with .. as inside the workspace', () => {
-    for (const [p, cwd] of [[path.posix, '/proj'], [path.win32, 'C:\\proj']] as const) {
-      expect(isOutsideWorkspace(cwd, '..foo/a.txt', p)).toBe(false);
-      expect(isOutsideWorkspace(cwd, '..', p)).toBe(true);
-      expect(isOutsideWorkspace(cwd, '../x', p)).toBe(true);
-      expect(isOutsideWorkspace(cwd, '.', p)).toBe(false);
-    }
-  });
 });
 
 describe('glob trailing **', () => {

@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { GitFileStatus, GitSummary } from '../../shared/types';
-import { isOutsideWorkspace } from '../harness/permissions';
+import { isOutsideWorkspace, requiresPathApproval } from '../harness/permissions';
 import { makeFileChange } from '../util/file-changes';
 import { failure, git, gitRoot, readCapped, timedOut } from './exec';
 
@@ -84,16 +84,19 @@ export async function gitDiff(cwd: string, file?: string, staged = false): Promi
   if (file) {
     if (isOutsideWorkspace(root, file, path)) return { diff: 'Path outside workspace' };
     const abs = path.join(root, file);
-    const tracked = await git(cwd, ['ls-files', '--error-unmatch', '--', file]);
+    // `file` is repository-relative (git status paths), so every Git call runs at the root.
+    const tracked = await git(root, ['ls-files', '--error-unmatch', '--', file]);
     if (timedOut(tracked)) return { diff: '', error: `git timed out while checking ${file}.` };
     if (tracked.truncated) return { diff: '', error: `git output was truncated while checking ${file}.` };
     if (tracked.code !== 0) {
-      // Untracked: synthesize an add diff, size-checked before reading.
+      // Untracked: synthesize an add diff, size-checked before reading. The read follows links, so
+      // refuse a path that resolves outside the repository through a symlink or junction.
+      if (await requiresPathApproval(root, file)) return { diff: 'Path outside workspace' };
       const content = await readCapped(abs, MAX_SINGLE_FILE_DIFF_BYTES);
       if (content === undefined) return { diff: '', error: `Binary or very large file: ${file}` };
       return { diff: makeFileChange(root, file, null, content, { oldFileName: '/dev/null' }).diff ?? '' };
     }
-    const r = await git(cwd, ['diff', ...(staged ? ['--cached'] : ['HEAD']), '--', file], DIFF_TIMEOUT_MS);
+    const r = await git(root, ['diff', ...(staged ? ['--cached'] : ['HEAD']), '--', file], DIFF_TIMEOUT_MS);
     if (timedOut(r)) return { diff: '', error: diffTimeoutMessage() };
     if (r.truncated) return { diff: '', error: `Diff output was truncated; narrow the change or select a smaller file: ${file}` };
     return { diff: r.stdout };
@@ -130,8 +133,11 @@ export async function gitRevertFile(cwd: string, file: string): Promise<{ ok: bo
   const root = await gitRoot(cwd);
   if (!root) return { ok: false, error: 'Not a git repository' };
   if (isOutsideWorkspace(root, file, path)) return { ok: false, error: 'Path outside workspace' };
-  const tracked = await git(cwd, ['ls-files', '--error-unmatch', '--', file]);
+  // `file` is repository-relative (git status paths), so every Git call runs at the root.
+  const tracked = await git(root, ['ls-files', '--error-unmatch', '--', file]);
   if (tracked.code !== 0) {
+    // Removing follows links in parent folders: never delete through one that leaves the repository.
+    if (await requiresPathApproval(root, file)) return { ok: false, error: 'Path outside workspace' };
     try {
       await fs.rm(path.join(root, file), { force: true });
       return { ok: true };
@@ -139,7 +145,7 @@ export async function gitRevertFile(cwd: string, file: string): Promise<{ ok: bo
       return { ok: false, error: String(e) };
     }
   }
-  const r = await git(cwd, ['checkout', 'HEAD', '--', file]);
+  const r = await git(root, ['checkout', 'HEAD', '--', file]);
   return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr || r.stdout };
 }
 
