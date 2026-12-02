@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01):** On the pre-fix code, the property shrank to `request → interrupt`: the request was denied but the session remained `awaiting`. The unchanged property passed on production fix `87f7a7f14cc70387ef2970f2d4d574adb4e83f48`. Pinned replay of the deterministic example confirmed the same regression and fix.
 
-**Synced at:** `cbcfbf66ddabecbd81e7bab202439e0f7afca859` (production revision tested: the cancelled-approval status fix in `src/main/session-manager.ts`).
+**Synced at:** `4f78ba20c7d5584bbaa22e3118f0bdf3eabbb077` (production revision tested: the cancelled-approval status fix in `src/main/session-manager.ts`).
