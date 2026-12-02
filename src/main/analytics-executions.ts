@@ -376,7 +376,7 @@ export class ExecutionLog {
       .filter((it) => it.kind === 'tool' || it.kind === 'turn' || it.kind === 'user')
       .sort((a, b) => a.ts - b.ts);
     const { users, terminals, tools } = matchReplayItems(ordered, this.turnHistory.get(sessionId)?.rows ?? []);
-    const claimed = new Set(terminals.values());
+    const claimed = new Map([...terminals].map(([item, turn]) => [turn, item.ts]));
     // The local cursor follows transcript order. Allocation still uses the session's shared ordinal
     // so any live turn admitted during the transcript read keeps its identity and tool links.
     const liveOpen = this.openTurns.get(sessionId);
@@ -387,14 +387,16 @@ export class ExecutionLog {
       const c: ExecutionContext = { ...ctx, ingest: 'backfill', now: it.ts };
       if (it.kind === 'user') {
         const known = users.get(it);
-        if (!known && open && isQueuedUser(it)) continue;
+        const retainedEnd = open && claimed.get(open);
+        const sentDuringRetainedTurn = it.queuedAs === 'now' && retainedEnd !== undefined && it.ts <= retainedEnd;
+        if (!known && open && (isQueuedUser(it) || sentDuringRetainedTurn)) continue;
         open = latest = known ?? this.createTurn(sessionId, it.ts, c, it.id);
       } else if (it.kind === 'turn') {
         // A matched start also reconciles a legacy terminal whose live receipt time is later.
         let known = terminals.get(it);
         if (!known && open && !claimed.has(open) && !open.turnItemId && open.status === it.status && open.endTs !== undefined && open.endTs >= it.ts) {
           known = open;
-          claimed.add(open);
+          claimed.set(open, it.ts);
         }
         if (known || (open && open === liveOpen)) {
           latest = known ?? open;

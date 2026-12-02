@@ -835,6 +835,6 @@ describe('analytics dashboard', () => {
     fireEvent.click(ui.getByRole('radio', { name: 'All time' }));
     fireEvent.click(ui.getByRole('tab', { name: 'Sessions' }));
     const row = ui.getByRole('row', { name: /Session s_cursor_switch/ });
-    expect(within(row).getByText('$2.00', { exact: true })).toBeTruthy();
+    expect(within(row).getByText('$2.00 recorded', { exact: true })).toBeTruthy();
   });
 });

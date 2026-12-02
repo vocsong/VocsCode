@@ -79,7 +79,7 @@ describe('Usage panel', () => {
     const cursor = { ...prior, config: { ...prior.config, harness: 'cursor' as const, maxBudgetUsd: 5 } };
     rerender(<SessionUsage session={cursor} items={items} />);
 
-    expect(screen.getByText('$1.50', { exact: true })).toBeTruthy();
+    expect(screen.getByText('$1.50 recorded', { exact: true })).toBeTruthy();
     expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
     expect(screen.queryByRole('radio', { name: 'Cost' })).toBeNull();
     expect(account('Cursor').getByRole('button', { name: 'Open usage page' })).toBeTruthy();

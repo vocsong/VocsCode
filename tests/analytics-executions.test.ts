@@ -337,6 +337,39 @@ describe('ExecutionLog', () => {
     expect(after.all()[0]).toMatchObject({ turn: 3, harness: 'native', model: 'openai/gpt-5' });
     await after.flush();
   });
+
+  it('does not invent a replay turn for an immediate send already covered by a retained terminal', async () => {
+    const dir = tmpDir();
+    const now = Date.now();
+    const start = { id: 'start', kind: 'user', ts: now, text: 'start' } as const;
+    const during = { id: 'during', kind: 'user', ts: now + 100, text: 'follow up', queuedAs: 'now' } as const;
+    const terminal: TurnItem = { id: 'end', kind: 'turn', ts: now + 200, status: 'completed' };
+    const before = new ExecutionLog(dir, { log });
+    await before.load();
+    before.recordUser('s1', start, ctx());
+    expect(before.recordUser('s1', during, ctx())).toBeNull();
+    before.recordTurn('s1', terminal, ctx({ now: now + 201 }));
+    await before.flush();
+
+    const after = new ExecutionLog(dir, { log });
+    await after.load();
+    after.backfillTranscript('s1', [start, during, terminal], ctx());
+    expect(after.allTurns().map(({ turn, status }) => [turn, status])).toEqual([[1, 'completed']]);
+    await after.flush();
+  });
+
+  it('leaves a matched live turn open when startup replay encounters its transcript completion', async () => {
+    const a = new ExecutionLog(tmpDir(), { log });
+    await a.load();
+    const start = { id: 'live-start', kind: 'user', ts: T0, text: 'go' } as const;
+    const terminal: TurnItem = { id: 'live-end', kind: 'turn', ts: T0 + 200, status: 'completed' };
+    a.recordUser('s1', start, ctx());
+    a.backfillTranscript('s1', [start, terminal], ctx());
+    expect(a.allTurns().map(({ turn, status }) => [turn, status])).toEqual([[1, 'open']]);
+    a.recordTurn('s1', terminal, ctx({ now: terminal.ts }));
+    expect(a.allTurns().map(({ turn, status }) => [turn, status])).toEqual([[1, 'completed']]);
+    await a.flush();
+  });
 });
 
 describe('AnalyticsStore with the execution log', () => {
