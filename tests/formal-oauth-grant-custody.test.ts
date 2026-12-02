@@ -131,3 +131,63 @@ it.each(['device', 'refresh'] as const)('L3: preserves %s grant custody and exch
     vi.useRealTimers();
   }
 }, 15_000);
+
+it('revokes a late refresh grant after sign-in is cancelled', async () => {
+  const clientId = 'fixture-registered-client';
+  const browser = Promise.withResolvers<URL>();
+  const exchangeSent = Promise.withResolvers<void>();
+  const headers = Promise.withResolvers<Response>();
+  const controller = new AbortController();
+  const revoke = vi.fn();
+  const oauth = createNativeMcpOAuth({
+    issuer, resource, scopes: ['fixture:read'], timeoutMs,
+    keepRefreshToken: true, onAbandonedRefreshGrant: revoke,
+    openExternal: async url => { browser.resolve(new URL(url)); },
+    fetch: async (input, init) => {
+      switch (new URL(input).pathname) {
+        case '/.well-known/oauth-protected-resource/mcp':
+          return Response.json({ resource, authorization_servers: [issuer] });
+        case '/.well-known/oauth-authorization-server':
+          return Response.json({
+            issuer, authorization_endpoint: `${issuer}authorize`, token_endpoint: `${issuer}token`,
+            registration_endpoint: `${issuer}register`, response_types_supported: ['code'],
+            code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none']
+          });
+        case '/register': return Response.json({ ...JSON.parse(String(init?.body)), client_id: clientId }, { status: 201 });
+        case '/token':
+          expect(init?.method).toBe('POST');
+          exchangeSent.resolve();
+          return headers.promise;
+        default: throw new Error('Unexpected fixture request');
+      }
+    }
+  });
+  const signIn = oauth.authorize(controller.signal).then(() => 'authorized', () => 'cancelled');
+  try {
+    const authorization = await Promise.race([browser.promise, signIn]);
+    if (!(authorization instanceof URL)) throw new Error('Sign-in ended before opening the browser');
+    const callback = new URL(authorization.searchParams.get('redirect_uri')!);
+    callback.searchParams.set('state', authorization.searchParams.get('state')!);
+    callback.searchParams.set('code', code);
+    const response = await fetch(callback);
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(await Promise.race([exchangeSent.promise, signIn])).toBeUndefined();
+
+    controller.abort();
+    expect(await signIn).toBe('cancelled');
+    oauth.clear(); // The Hub clears its dynamic registration when a connection is cancelled.
+    headers.resolve(Response.json({
+      access_token: 'fixture-access', refresh_token: grantId, token_type: 'Bearer', expires_in: 300
+    }));
+    await checkpoint();
+
+    expect(oauth.takeRefreshGrant()).toBeUndefined();
+    expect(revoke, 'late refresh grant was not revoked').toHaveBeenCalledExactlyOnceWith({ clientId, refreshToken: grantId });
+  } finally {
+    oauth.clear();
+    headers.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await signIn;
+    await checkpoint();
+  }
+});
