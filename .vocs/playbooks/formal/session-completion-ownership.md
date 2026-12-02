@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-11-29):** In a detached worktree, bypassed the runtime-current guard only for completed turn events. The isolated L3 case exited 1 and shrank to `send → stop → send → complete oldest`: the subscriber got `completion-3-runtime-0` instead of nothing. The mutant was removed; the unchanged production code passed the full file.
 
-**Synced at:** `afe6860ea4a5d7070b16e0b7fd1c87535e9d5050` (production revision tested; duplicate removes no longer suppress restore after a failed delete index write).
+**Synced at:** `70d28515ac0f02fcb822de8d13f2987f1eb05d3d` (production revision tested; duplicate removes no longer suppress restore after a failed delete index write).

@@ -16,4 +16,4 @@
 
 Round 1 (2026-12-02): The extended model failed on the pre-fix store at `import(a) → two queued removes(a), both ENOSPC` (`session-store-persistence-R1-model-red.log`, seed `20261201`, shrink path `0:5:7`). Pinned replay failed at the visibility assertion on `1ceea83d11d0087c53126ab47106c70e8834d31e` and passed on the production fix (`session-store-persistence-R1-replay.log`). The full formal file passed on the fix (`session-store-persistence-R1-formal-session-store-persistence.log`).
 
-**Synced at:** `afe6860ea4a5d7070b16e0b7fd1c87535e9d5050` (production revision tested; only a queued same-ID import suppresses restore after a failed delete index write).
+**Synced at:** `70d28515ac0f02fcb822de8d13f2987f1eb05d3d` (production revision tested; only a queued same-ID import suppresses restore after a failed delete index write).
