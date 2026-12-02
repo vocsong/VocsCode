@@ -24,7 +24,7 @@ export interface UpdaterFacade {
   onNotAvailable(cb: () => void): void;
   onProgress(cb: (progress: UpdateProgress) => void): void;
   onDownloaded(cb: (version: string) => void): void;
-  /** Global diagnostics: these events do not carry a request identity. */
+  /** Global errors: these events do not carry a request identity. */
   onError(cb: (message: string) => void): void;
 }
 
@@ -86,9 +86,17 @@ export class UpdateService {
       this.deps.log('info', `update ${version} downloaded${deferred ? '; restart prompt deferred while a session is live' : ''}`);
       this.setState({ status: 'restart-pending', version, progress: undefined, error: undefined, deferred: deferred || undefined });
     });
-    // Check/download failures reject the request promise. The untagged global event
-    // can also come from an expired download or the installer; it cannot end a phase.
-    deps.facade.onError((m) => this.deps.log('debug', `updater error event: ${m}`));
+    // A current check/download owns failures through its epoch-fenced promise, not this
+    // untagged event (which can come from an expired download). With no active phase,
+    // restart-pending owns staging and installer errors, including during quitAndInstall()
+    // which leaves that state in place and returns no promise.
+    deps.facade.onError((m) => {
+      if (this.phase === 'none' && this.state.status === 'restart-pending') {
+        this.fail(m, this.epoch);
+      } else {
+        this.deps.log('debug', `updater error event: ${m}`);
+      }
+    });
   }
 
   get(): UpdateState {
