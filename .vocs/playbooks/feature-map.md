@@ -57,6 +57,8 @@ use the linked commands and coverage rules instead of copying them here.
 | Pi input ordering (`src/main/harness/pi.ts`, `tests/formal-pi-input-ordering.test.ts`) | + L3 | Run the [Pi input ordering check](formal/pi-input-ordering.md). |
 
 | Transcript snapshot floor (`src/main/session-{manager,types,stream}.ts`, `src/main/store.ts`, `src/renderer/src/store/sessions-slice.ts`, `tests/formal-transcript-snapshot-floor.test.ts`) | + L3 | Run the [transcript snapshot floor check](formal/transcript-snapshot-floor.md). |
+
+| Transcript snapshot floor (`src/main/session-{manager,types,stream}.ts`, `src/main/store.ts`, `src/main/util/fs.ts`, `src/renderer/src/store/sessions-slice.ts`, `tests/formal-transcript-snapshot-floor.test.ts`) | + L3 | Run the [transcript snapshot floor check](formal/transcript-snapshot-floor.md). |
 | Builder lifecycle paths | L0 L1 | The develop PR job **Windows Builder lifecycle (offline)** runs the suites selected by [`builder-lifecycle-scope.mjs`](../../scripts/builder-lifecycle-scope.mjs); use `--files` for the local list. |
 | Playbook or Builder lifecycle changes | L1 integrated acceptance | `npx vitest run tests/playbook-acceptance.test.ts`; record the result separately from Slice merges. |
 | Performance claims | Measurement | `../../resources/skills/vverify/benchmark.md`; opt-in benchmarks in TESTING.md (e.g. knowledge benchmark). |

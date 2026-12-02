@@ -104,7 +104,9 @@ it.each([
   ['relay/src/devices.ts', ['e2e.remote', 'formal.relay-device-auth', 'formal.relay-device-revocation', 'formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
   ['tests/fake-relay.ts', ['formal.relay-device-auth', 'formal.relay-device-revocation', ...changedTests, ...staticChecks]],
 
-  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
+
+  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', 'formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
+  ['src/main/util/fs.ts', ['formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
   ['src/renderer/src/store/sessions-slice.ts', ['formal.transcript-snapshot-floor', ...rendererChecks]],
   ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],

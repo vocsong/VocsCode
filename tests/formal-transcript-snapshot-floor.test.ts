@@ -144,23 +144,30 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
     const { useStore, configureStore } = await import('../src/renderer/src/store');
     configureStore({ pagedTranscripts: true });
     const renderer = useStore.getState;
-    const step = fc.constantFrom('open A', 'open B', 'delta A', 'delta B', 'note', 'request', 'capture', 'deliver');
+    const step = fc.constantFrom(
+      'open A', 'open B', 'delta A', 'delta B', 'finish A', 'finish B', 'note', 'turn', 'error', 'request', 'capture', 'deliver',
+    );
     await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-formal-snapshot-'));
       const store = new SessionStore(root);
       const harness = captureHarness();
       useStore.setState(useStore.getInitialState(), true);
       let prompt: TranscriptItem | undefined;
+      let errorCardId: string | undefined;
       const manager = new SessionManager({
         store,
         settings: { get: () => defaultSettings() } as SettingsStore,
         runtime: undefined as unknown as RuntimeResolver,
-        analytics: { recordUserMessage: vi.fn(), touchSession: vi.fn() } as unknown as AnalyticsStore,
+        analytics: { recordUserMessage: vi.fn(), touchSession: vi.fn(), recordTurn: vi.fn() } as unknown as AnalyticsStore,
         getSecret: async () => undefined,
         pushEvent: (env: SessionEventEnvelope) => {
           // Model the transport boundary: published items are values, not mutable manager objects.
           const wire = transport(env);
-          if (wire.event.type === 'item.upsert' && wire.event.item.kind === 'user') prompt = wire.event.item;
+          if (wire.event.type === 'item.upsert') {
+            const { item } = wire.event;
+            if (item.kind === 'user') prompt = item;
+            if (item.kind === 'info' && item.level === 'error') errorCardId = item.id;
+          }
           renderer().applyEvent(wire);
         },
         pushSessions: vi.fn(), notify: vi.fn(), log: vi.fn(),
@@ -201,7 +208,8 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
         await manager.send(id, { text: 'go' });
         expect(prompt).toMatchObject({ kind: 'user', text: 'go' });
         // Independent replay: preserve first appearance and replace/append content as scripted.
-        // Only the host-generated prompt ID and metadata come from the stream; no seq or storage state.
+        // Only the host-generated prompt and error card identities come from the stream (plus the
+        // prompt's host metadata); error content and all item order come from the script.
         const model: TranscriptItem[] = [prompt!];
         let beforeRequest = model.slice();
         const check = (label: string) => {
@@ -246,8 +254,17 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
               const item = { id: `note-${index}`, kind: 'info', level: 'info', text: token, ts: index + 2 } as const;
               model.push(item);
               event = { type: 'item.upsert', item };
-            } else if (action.startsWith('open')) {
-              const item = { id: target, kind: 'assistant', text: token, streaming: true, ts: index + 2 } as const;
+            } else if (action === 'turn') {
+              const item = { id: `turn-${index}`, kind: 'turn', status: 'completed', ts: index + 2 } as const;
+              model.push(item);
+              event = { type: 'item.upsert', item };
+            } else if (action === 'error') {
+              errorCardId = undefined;
+              harness().emit({ type: 'error', fatal: false, message: token });
+              expect(errorCardId, 'the error card must be replayable as an upsert').toBeDefined();
+              model.push({ id: errorCardId!, kind: 'info', level: 'error', text: token, ts: 1 });
+            } else if (action.startsWith('open') || action.startsWith('finish')) {
+              const item = { id: target, kind: 'assistant', text: token, streaming: action.startsWith('open'), ts: index + 2 } as const;
               if (idx < 0) model.push(item);
               else model[idx] = item;
               event = { type: 'item.upsert', item };
@@ -281,7 +298,10 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
     }), {
       numRuns: 64,
       seed: process.env.CI ? 20261201 : undefined,
-      examples: [[['open A', 'request', 'delta A', 'capture', 'delta A', 'deliver', 'delta A']]],
+      examples: [
+        [['open A', 'request', 'delta A', 'capture', 'delta A', 'deliver', 'delta A']],
+        [['open A', 'request', 'error', 'capture', 'finish A', 'error', 'deliver', 'turn']],
+      ],
     });
   } finally {
     clock.mockRestore();

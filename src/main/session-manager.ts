@@ -2169,7 +2169,9 @@ export class SessionManager {
           this.schedulePersist(meta);
           this.pushSessions();
         }
-        this.appendTranscript(sessionId, { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'error', text: event.message });
+        // Use the same ordered upsert as other transcript items, so a snapshot and its event
+        // suffix both see this card. Still publish the original error event for the toast.
+        this.emit(sessionId, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'error', text: event.message } });
         break;
       default:
         break;

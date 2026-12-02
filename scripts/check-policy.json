@@ -209,7 +209,7 @@
     },
     {
       "id": "transcript-snapshot-floor",
-      "paths": ["src/main/session-{manager,types,stream}.ts", "src/main/store.ts", "src/renderer/src/store/sessions-slice.ts", "tests/formal-transcript-snapshot-floor.test.ts"],
+      "paths": ["src/main/session-{manager,types,stream}.ts", "src/main/store.ts", "src/main/util/fs.ts", "src/renderer/src/store/sessions-slice.ts", "tests/formal-transcript-snapshot-floor.test.ts"],
       "checks": [
         { "id": "formal.transcript-snapshot-floor", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/transcript-snapshot-floor.md" }
       ]
