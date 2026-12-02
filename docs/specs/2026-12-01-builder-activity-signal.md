@@ -82,10 +82,10 @@ sampling cadence (currently 10 s) and resolves each checkout once per session cw
 
 Ready first, in parallel: S1, S2, S3. Then S4.
 
-- [ ] S1 Session id in every launch env
-- [ ] S2 Builders record their Lead
-- [ ] S3 Builder activity as ongoing work
-- [ ] S4 Integrated acceptance E2E
+- [x] S1 Session id in every launch env
+- [x] S2 Builders record their Lead
+- [x] S3 Builder activity as ongoing work
+- [x] S4 Integrated acceptance E2E
 
 ## Out of scope
 
