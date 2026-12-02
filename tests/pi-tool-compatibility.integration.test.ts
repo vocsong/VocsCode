@@ -14,7 +14,8 @@ const approvals = (events: PiEvent[]) => events.filter((event) => event.type ===
 const call = (id: string, name: string, args: Record<string, unknown>): ScriptedCall => ({ id, name, arguments: args });
 function settled(events: PiEvent[], count: number, errors = 0): void {
   expect(ended(events)).toHaveLength(count);
-  expect(ended(events).filter((event) => event.isError)).toHaveLength(errors);
+  const failures = ended(events).filter((event) => event.isError);
+  expect(failures, failures.map((event) => `${event.toolCallId}: ${text(event)}`).join('\n')).toHaveLength(errors);
   expect(events.filter((event) => event.type === 'agent_end')).toHaveLength(1);
   expect(events.filter((event) => event.type === 'agent_settled')).toHaveLength(1);
   expect(events.filter((event) => event.type === 'extension_error')).toHaveLength(0);
@@ -239,7 +240,7 @@ describe.skipIf(!enabled)('real Pi 0.85.1 offline compatibility dispatch', () =>
   });
 
   it("activates Vocs Code's rg/glob/ls by default and dispatches them through Pi", async () => {
-    const runner = start();
+    const runner = start({ stageSearchTools: true });
     await runner.ready();
     const metadata = runner.events.find((event) => event.message?.startsWith?.('PI_FIXTURE_TOOLS::'));
     const { active, tools } = JSON.parse(metadata!.message.slice('PI_FIXTURE_TOOLS::'.length));
@@ -261,7 +262,7 @@ describe.skipIf(!enabled)('real Pi 0.85.1 offline compatibility dispatch', () =>
     ]);
     settled(events, 3);
     expect(text(ended(events).find((event) => event.toolCallId === 'ls1')!)).toContain('search-me.txt');
-    expect(text(ended(events).find((event) => event.toolCallId === 'rg1')!)).toContain('search-me.txt');
+    expect(text(ended(events).find((event) => event.toolCallId === 'rg1')!)).toBe('search-me.txt:1: NEEDLE_IN_FILE');
     expect(text(ended(events).find((event) => event.toolCallId === 'glob1')!)).toContain('search-me.txt');
     expect(events.filter((event) => event.type === 'extension_error')).toEqual([]);
     // What the model is actually told: the renamed tools are listed and the bash fallback is gone.
