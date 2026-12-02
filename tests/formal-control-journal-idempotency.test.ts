@@ -25,6 +25,7 @@ const step = fc.oneof(
   fc.record({ kind: fc.constant('rewrite'), ...target }),
   fc.record({ kind: fc.constant('advance'), ms: fc.constantFrom(1, hour, grace - 1, grace), via: fc.constantFrom('transaction', 'reload') }),
   fc.record({ kind: fc.constant('reload') }),
+  fc.record({ kind: fc.constant('retry in flight'), ...target, text: fc.constantFrom('alpha', 'beta'), completion: fc.constant('succeeded') }),
 );
 
 it('L3: a send intent executes at most once and its finished receipt is immutable', async () => {
@@ -46,29 +47,29 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       const effects: string[] = [];
       // Each job captures its fixture controls before its first await.
       let nextCompletion: (typeof completionModes)[number] = 'succeeded';
-      const crashPause = (at: 'accepted' | 'dispatched') => {
+      const executionPause = (at: 'accepted' | 'dispatched') => {
         const reached = Promise.withResolvers<void>();
-        return { at, reached: reached.promise, stop: () => {
+        const released = Promise.withResolvers<void>();
+        return { at, reached: reached.promise, release: () => released.resolve(), hold: () => {
           reached.resolve();
-          // The crashed worker never resumes or writes again. No timers or I/O remain in flight.
-          return new Promise<never>(() => { /* simulate process loss */ });
+          return released.promise;
         } };
       };
-      let pause: ReturnType<typeof crashPause> | undefined;
+      let pause: ReturnType<typeof executionPause> | undefined;
       const sessions: Pick<SessionManager, 'list' | 'get' | 'runControlled'> = {
         list: () => [meta], get: (id) => id === meta.id ? meta : undefined,
         runControlled: async (_id, { text }, control) => {
           attempts.push(control.operationId);
           const outcome = nextCompletion;
-          const crash = pause;
+          const hold = pause;
           pause = undefined;
           await control.beforeStart();
           control.startAllowed();
-          if (crash?.at === 'accepted') return crash.stop();
+          if (hold?.at === 'accepted') await hold.hold();
           if (outcome === 'throw before dispatch') throw new Error('injected pre-dispatch failure');
           await control.beforeDispatch();
           effects.push(control.operationId);
-          if (crash?.at === 'dispatched') return crash.stop();
+          if (hold?.at === 'dispatched') await hold.hold();
           if (outcome === 'throw after dispatch') throw new Error('injected post-dispatch failure');
           return { outcome, inputId: control.inputId, runtimeId: 'runtime', turnId: 'turn', outputIds: [`result-${text}`] };
         },
@@ -127,11 +128,30 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
             const calls = action.kind === 'race' ? 2 : 1;
             failWrite = action.kind === 'fail write';
             nextCompletion = action.kind === 'restart' ? 'succeeded' : action.completion;
-            const crash = action.kind === 'restart' && !prior && !error ? crashPause(action.pauseAt) : undefined;
-            pause = crash;
+            const fresh = !prior && !error;
+            // A crash barrier is never released: the old worker cannot write again.
+            const crash = action.kind === 'restart' && fresh ? executionPause(action.pauseAt) : undefined;
+            const inFlight = action.kind === 'retry in flight' && fresh ? executionPause('dispatched') : undefined;
+            pause = crash ?? inFlight;
             const replies = await Promise.allSettled(Array.from({ length: calls }, send));
             failWrite = false;
-            if (!crash) await service.settle();
+            if (inFlight) {
+              try {
+                const initial = replies[0];
+                if (initial?.status !== 'fulfilled' || initial.value.state !== 'accepted') {
+                  throw new Error(`${label}: no accepted receipt for fresh intent`);
+                }
+                expect(await Promise.race([inFlight.reached.then(() => true), service.settle().then(() => false)]), label).toBe(true);
+                const pending = { ...initial.value, state: 'dispatched' };
+                expect((await readDisk()).operations.find((op) => op.id === pending.id), `${label}: before in-flight retry`).toEqual(pending);
+                expect(await send(), `${label}: in-flight retry`).toEqual(pending);
+                expect(attempts, `${label}: retry must not start another run`).toEqual([...expectedAttempts, pending.id]);
+                expect(effects, `${label}: retry must not dispatch again`).toEqual([...expectedEffects, pending.id]);
+              } finally {
+                inFlight.release();
+                await service.settle();
+              }
+            } else if (!crash) await service.settle();
             if (error || (action.kind === 'fail write' && !prior)) {
               for (const reply of replies) expect(reply, label).toMatchObject({ status: 'rejected', reason: { code: error ?? 'storage_unavailable' } });
             } else if (prior) {
@@ -233,6 +253,8 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       { kind: 'restart', pauseAt: 'accepted', window: 0, key: 'b', text: 'beta' },
       { kind: 'rewrite', window: 0, key: 'a' },
       { kind: 'send', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
+    ]], [[
+      { kind: 'retry in flight', window: 0, key: 'a', text: 'alpha', completion: 'succeeded' },
     ]]],
   });
 }, 30_000);
