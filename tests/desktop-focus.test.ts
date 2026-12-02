@@ -106,9 +106,9 @@ describe('desktop focus handlers', () => {
       desktopFocus: focus
     } as unknown as HandlerDeps);
 
-    await registry.invoke('desktop:setFocus', { sessionId: 's1' });
+    await registry.invoke('desktop:setFocus', { sessionId: 's1' }, 'desktop');
     expect(await registry.invoke('desktop:focus', undefined)).toMatchObject({ sessionId: 's1', windowFocused: false });
-    await registry.invoke('desktop:setFocus', { sessionId: 'nope' });
+    await registry.invoke('desktop:setFocus', { sessionId: 'nope' }, 'desktop');
     expect(await registry.invoke('desktop:focus', undefined)).toMatchObject({ sessionId: null });
   });
 
@@ -121,10 +121,26 @@ describe('desktop focus handlers', () => {
     } as unknown as HandlerDeps);
 
     focus.setWindowFocused(true);
-    await registry.invoke('desktop:setVisible', { sessionIds: ['s1'] });
+    await registry.invoke('desktop:setVisible', { sessionIds: ['s1'] }, 'desktop');
     expect(focus.isViewing('s1')).toBe(true);
-    await expect(registry.invoke('desktop:setVisible', { sessionIds: 's1' } as never)).rejects.toThrow();
+    await expect(registry.invoke('desktop:setVisible', { sessionIds: 's1' } as never, 'desktop')).rejects.toThrow();
     expect(focus.isViewing('s1')).toBe(true);
+  });
+
+  it('refuses focus and visibility reports from anyone but the desktop owner', async () => {
+    const { focus } = tracker(new Set(['s1']));
+    const registry = createHandlerRegistry({
+      settings: new SettingsStore(tmpDir('settings')),
+      desktopFocus: focus,
+      log: () => undefined
+    } as unknown as HandlerDeps);
+    focus.setWindowFocused(true);
+    for (const actor of [undefined, 'user', 'agent'] as const) {
+      await expect(registry.invoke('desktop:setFocus', { sessionId: 's1' }, actor)).rejects.toThrow('local desktop owner');
+      await expect(registry.invoke('desktop:setVisible', { sessionIds: ['s1'] }, actor)).rejects.toThrow('local desktop owner');
+    }
+    expect(await registry.invoke('desktop:focus', undefined)).toMatchObject({ sessionId: null });
+    expect(focus.isViewing('s1')).toBe(false);
   });
 
   it('keeps the visible-pane report off the remote surface', () => {

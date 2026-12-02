@@ -7,7 +7,8 @@ const { listeners, invoke, mainFrame, contents, ownerChannels, ownerDocument } =
     'harness:login', 'subscriptions:read', 'subscriptions:claudeObserved', 'subscriptions:openUsage', 'control:grant', 'control:local:get', 'control:local:enable', 'control:local:disable',
     'vocsAccount:get', 'vocsAccount:signIn', 'vocsAccount:cancel', 'vocsAccount:refresh', 'vocsAccount:signOut',
     'vocsAccount:hubConnect', 'vocsAccount:hubCancel', 'vocsAccount:hubDisconnect',
-    'housekeep:preview', 'housekeep:assess', 'housekeep:apply', 'housekeep:inventory', 'fs:writeText', 'intelligence:view', 'intelligence:promote', 'desktop:setFocus',
+    'housekeep:preview', 'housekeep:assess', 'housekeep:apply', 'housekeep:inventory', 'fs:writeText', 'intelligence:view', 'intelligence:promote', 'desktop:setFocus', 'desktop:setVisible',
+    'analytics:refreshPullRequests', 'pi:firstPromptCommands',
     'sharedSkills:list', 'sharedSkills:read', 'sharedSkills:create', 'sharedSkills:save', 'sharedSkills:review', 'sharedSkills:invoke',
     'skillPack:status', 'skillPack:setEnabled', 'skillPack:dismissNotice'
   ];
