@@ -90,6 +90,7 @@ it.each([
   ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
   ['src/main/session-compaction.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-compaction-window.test.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
+  ['tests/formal-session-approvals.test.ts', ['formal.session-approvals', ...changedTests, ...staticChecks]],
   ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
