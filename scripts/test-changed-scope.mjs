@@ -21,6 +21,20 @@ export function fullRunReason(files) {
   return files.map((file) => file.replace(/\\/g, '/')).find((file) => FULL_RUN.some((pattern) => pattern.test(file)));
 }
 
+/**
+ * Suites that check source files by reading them from disk. `vitest --changed` follows imports
+ * only, so it never selects these when only the scanned files change.
+ */
+const SCANNED = [
+  { files: /^src\/renderer\/.*\.css$/, suite: 'tests/store-reset-and-layers.test.ts' },
+];
+
+/** @param {string[]} files repo-relative paths changed since the base */
+export function scannedSuites(files) {
+  const normalized = files.map((file) => file.replace(/\\/g, '/'));
+  return [...new Set(SCANNED.filter(({ files: pattern }) => normalized.some((file) => pattern.test(file))).map(({ suite }) => suite))].sort();
+}
+
 /** Suites that need Electron, a provider, an installed runtime or a deployment; never in an offline gate. */
 const OPT_IN = /^tests\/(?:e2e\.|smoke\.)|\.integration\.test\.tsx?$/;
 

@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { affectedExtras, changedFiles, fullRunReason, resolveBase } from './test-changed-scope.mjs';
+import { affectedExtras, changedFiles, fullRunReason, resolveBase, scannedSuites } from './test-changed-scope.mjs';
 import { resolveVitestBin } from './vitest-bin.mjs';
 
 const DEFAULT_AFFECTED_CAP = 120;
@@ -49,7 +49,7 @@ function scope() {
     const status = node([vitest, 'list', '--filesOnly', '--changed', base, '--passWithNoTests', '--exclude', LIVE, `--json=${list}`], ['ignore', 'ignore', 'inherit']);
     if (status !== 0) return { full: 'listing the affected test files failed' };
     const affected = JSON.parse(readFileSync(list, 'utf8')).map((entry) => path.relative(root, entry.file).replace(/\\/g, '/'));
-    const extras = affectedExtras(affected, allowlist);
+    const extras = affectedExtras([...affected, ...scannedSuites(changed)], allowlist);
     if (extras.length > cap) return { full: `${extras.length} affected test files exceed the cap of ${cap}` };
     return { extras, changed: changed.length };
   } finally {

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { changedFiles, fullRunReason, resolveBase } from './test-changed-scope.mjs';
+import { changedFiles, fullRunReason, resolveBase, scannedSuites } from './test-changed-scope.mjs';
 import { resolveVitestBin } from './vitest-bin.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,6 +39,8 @@ function compareCodeUnits(a, b) {
 
 const reason = fullRunReason(planOnly ? [...changed].sort(compareCodeUnits) : changed);
 const scope = reason ? [] : ['--changed', base, '--passWithNoTests'];
+// Suites that read the changed files from disk; the import graph behind --changed can't see them.
+const scanned = reason ? [] : scannedSuites(changed);
 
 function discoverSuites() {
   // Like test:pr, use Vitest's JSON file rather than stdout (config can print logs).
@@ -70,7 +72,7 @@ function discoverSuites() {
 
 if (planOnly) {
   try {
-    const suites = discoverSuites();
+    const suites = [...new Set([...discoverSuites(), ...scanned])].sort(compareCodeUnits);
     const { version: vitestVersion } = createRequire(import.meta.url)('vitest/package.json');
     console.log(JSON.stringify({
       criterion: 'offline.changed-tests',
@@ -96,7 +98,9 @@ if (planOnly) {
   log(reason
     ? `${reason} changed on this branch or worktree: ${action} the full offline suite.`
     : `${changed.length} file(s) changed against ${baseRef}: ${action} affected offline test files.`);
-  const run = spawnSync(process.execPath, [vitest, ...command, ...scope, ...excludeLive, ...args], { cwd: root, stdio: 'inherit' });
+  // With scanned suites, name every selected file explicitly: --changed would filter the extras out.
+  const selection = scanned.length ? [...new Set([...discoverSuites(), ...scanned])].sort(compareCodeUnits) : scope;
+  const run = spawnSync(process.execPath, [vitest, ...command, ...selection, ...excludeLive, ...args], { cwd: root, stdio: 'inherit' });
   if (run.error) throw run.error;
   process.exit(run.status ?? 1);
 }

@@ -9,7 +9,7 @@ tells playbooks which verification layers apply.
 ```bash
 npm run dev                    # electron-vite dev server with HMR
 npm run typecheck              # desktop, web, relay, and tests, all strict, then the noUncheckedIndexedAccess ratchet
-npm run lint                   # type-aware oxlint across src, relay/src, tests, and scripts
+npm run lint                   # type-aware oxlint, then the escape-hatch budget and import-layer checks
 npm run lint:suggest           # diff-scoped advisor: local ratchet debt and determinism hints on touched files
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
@@ -70,7 +70,8 @@ verdict `INCONCLUSIVE`; link the owner's comment in **Verification**.
 2. **Shared contract, uncertain scope, or toolchain change:** Run `npm run test:changed`. Use
    `npm run test:changed -- --list` to see the selection before committing to a long run. Still run
    required tests not in the list: Vitest's import graph can't see every subprocess input, disk
-   fixture, or opt-in suite. Appending test filenames to `test:changed` *filters* its selection; it
+   fixture, or opt-in suite. (Suites that read changed files from disk, listed in
+   `scannedSuites` in `scripts/test-changed-scope.mjs`, are added for you.) Appending test filenames to `test:changed` *filters* its selection; it
    doesn't add extra files. An empty selection or a skipped test is not verification of a change.
 3. **Final code/tooling diff:** Run `npm run lint` before push, and run `npm run typecheck` and `npm run build`. Reuse that build
    and pass just the new/edited no-provider E2E files to `node scripts/e2e-guard.mjs`. Run manual/opt-in
@@ -335,13 +336,13 @@ Paid/live tiers remain manual.
 
 Type-aware linting and zero-dependency AST checks run in every develop PR gate:
 
-- **Type-aware linter**: `npm run lint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`).
+- **Type-aware linter**: `npm run lint` runs `npm run lint:oxlint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`), then `npm run lint:static` (the escape-hatch budget and import graph below, under a second together).
   - Runs in the CI `gate` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
   - `npm run lint:fix` applies safe auto-fixes.
 - **Diff-scoped lint advisor**: `npm run lint:suggest` (`scripts/lint-suggest.mjs`, tested by `tests/lint-suggest.test.ts`).
   - Advisory (exits 0 by default; `--strict` exits 1, `--quiet` stays silent when clean). Inspects only touched files (or explicit file paths) for local ratchet debt, determinism smells (bare `.sort()`, unpinned `localeCompare`/`toLocale*String`/`Intl`, ambient clock/RNG in `src/shared/`, unsorted `Object.keys`/`Object.entries` near serialization/hashing), React array-index keys, deep relative imports, and budget slack.
   - `.claude/settings.json` wires `scripts/post-edit-lint.mjs` on `PostToolUse` (`Edit|Write`) so agents get immediate single-file lint and determinism feedback during editing.
-- **Escape-hatch budget**: `scripts/static-budget.mjs`, run by `tests/static-budget.test.ts`.
+- **Escape-hatch budget**: `scripts/static-budget.mjs`, run by `npm run lint` and `tests/static-budget.test.ts`.
   - It counts escape hatches in production code (`src/`, `relay/src`, no tests) with the
     TypeScript AST:
     - `as unknown as` casts, non-null assertions, swallowing `.catch(() => undefined | null | …)`
@@ -353,7 +354,7 @@ Type-aware linting and zero-dependency AST checks run in every develop PR gate:
   - A count above its global or per-file ceiling fails and names the offending files.
   - When counts fall, `node scripts/static-budget.mjs --update` lowers both global and per-file
     ceilings, and never raises one. Raising a ceiling is a hand edit with a reason in the PR.
-- **Import graph**: `scripts/check-imports.mjs`, run by `tests/import-graph.test.ts`.
+- **Import graph**: `scripts/check-imports.mjs`, run by `npm run lint` and `tests/import-graph.test.ts`.
   - It resolves imports through the TypeScript resolver and the owning tsconfig. An unresolved
     specifier that matches a `paths` alias is reported as a missing import, not treated as a package.
   - It fails on a runtime import cycle. `import type` does not count; `import { type X }` does,

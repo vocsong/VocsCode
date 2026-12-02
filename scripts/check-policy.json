@@ -66,6 +66,13 @@
       ]
     },
     {
+      "id": "renderer-stylesheet-layers",
+      "paths": ["src/renderer/**/*.css", "tests/store-reset-and-layers.test.ts"],
+      "checks": [
+        { "id": "offline.stylesheet-layers", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/store-reset-and-layers.test.ts" }
+      ]
+    },
+    {
       "id": "builder-lifecycle",
       "paths": ["resources/skills/vcore/scripts/**", "resources/skills/vfeature/pi/builder-wake.ts", "tests/playbook-builders*.test.ts", "tests/pi-builder-wake.test.ts"],
       "checks": [
