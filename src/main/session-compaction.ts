@@ -25,7 +25,15 @@ export interface SessionCompactionHost {
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
 }
 
+type NativeWindowRequest = { tokens: number | undefined; sequence: number };
+
 export class SessionCompactionController {
+  private readonly nativeWindows = new WeakMap<ActiveSession, {
+    accepted: NativeWindowRequest;
+    lastSent: number;
+    optimistic: NativeWindowRequest[];
+  }>();
+
   constructor(private readonly host: SessionCompactionHost) {}
 
   async compact(id: string): Promise<{ ok: boolean; detail?: string }> {
@@ -112,22 +120,36 @@ export class SessionCompactionController {
    * Hand the token window to an engine that compacts itself, and keep the engine's own default when
    * the user has not chosen a threshold. A threshold whose percentage cannot be resolved yet (no
    * reported context window) is not pushed as a clear, which would disable the engine's default.
-   * The window is recorded before the call and rolled back if the engine rejects it, so usage
-   * reports arriving while it is in flight cannot queue the same setting up twice.
+   * Record the requested window optimistically so usage reports cannot queue it up twice.
+   * Track acceptance separately: a rejected call must not restore an older request's guess.
    */
   private async syncNativeAutoCompaction(id: string, active: ActiveSession, tokens: number | undefined): Promise<void> {
     const pushed = active.autoCompactionWindow;
-    if (tokens === undefined && pushed === undefined) return;
     if (tokens === pushed) return;
+    let state = this.nativeWindows.get(active);
+    if (!state) {
+      state = { accepted: { tokens: pushed, sequence: 0 }, lastSent: 0, optimistic: [] };
+      this.nativeWindows.set(active, state);
+    }
+    const request = { tokens, sequence: ++state.lastSent };
+    state.optimistic.push(request);
     active.autoCompactionWindow = tokens;
     try {
       await active.adapter.setAutoCompactionWindow?.(tokens);
+      // Writes take effect in send order, even when replies arrive out of order.
+      if (request.sequence > state.accepted.sequence) {
+        state.accepted = request;
+        // Older pending calls can no longer affect the record, regardless of their outcomes.
+        state.optimistic.splice(0, state.optimistic.indexOf(request) + 1);
+      }
       this.host.log('info', `[${id}] auto-compaction window ${pushed ?? 'harness default'} → ${tokens ?? 'harness default'}`);
     } catch (e) {
-      // Unremembered, so the next usage report tries again rather than settling for a window the
-      // engine never took.
-      active.autoCompactionWindow = pushed;
+      const index = state.optimistic.indexOf(request);
+      if (index >= 0) state.optimistic.splice(index, 1);
       this.host.log('warn', `[${id}] auto-compaction window rejected: ${errorMessage(e)}`);
+    } finally {
+      const latest = state.optimistic.at(-1);
+      active.autoCompactionWindow = (latest ?? state.accepted).tokens;
     }
   }
 
