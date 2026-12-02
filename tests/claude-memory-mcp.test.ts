@@ -79,6 +79,9 @@ async function setup(defs: McpServerDef[], resume?: string, mode = 'ask') {
   const cli = scriptedCli();
   const log = vi.fn();
   const emit = vi.fn();
+  const requestApproval = vi.fn(() => {
+    throw new Error('The memory bridge must not request interactive approval in this fixture');
+  });
   const ref = { claudeSessionId: resume };
   const adapter = new ClaudeAdapter(makeTestHarnessContext({
     session: () => ({ cwd, usage: {}, harnessRef: ref, config: { harness: 'claude', projectRoot: cwd } }) as SessionMeta,
@@ -86,10 +89,10 @@ async function setup(defs: McpServerDef[], resume?: string, mode = 'ask') {
     mcpServers: async () => defs.map((def) => ({ def, missing: [], secretEnvKeys: [], secretHeaderKeys: [] })),
     runtime: { resolve: () => ({ path: process.execPath }) },
     sessionDir: cwd, permissionMode: () => mode as PermissionMode, effort: () => undefined, getApiKey: async () => undefined,
-    emit, log, updateMeta: () => {}
+    emit, log, requestApproval, updateMeta: () => {}
   }));
   cleanups.push(async () => { await adapter.dispose(); await rm(cwd, { recursive: true, force: true }); });
-  return { adapter, cli, cwd, emit, log };
+  return { adapter, cli, cwd, emit, log, requestApproval };
 }
 
 async function launch(defs: McpServerDef[], resume?: string, mode = 'ask') {
@@ -164,7 +167,7 @@ it('does not send MCP config when there are no injected servers', async () => {
 });
 
 it('trusts the gateway memory bridge read-only tools in Plan only under the source it registered as', async () => {
-  const { adapter } = await launch([memory, other], undefined, 'plan');
+  const { adapter, requestApproval } = await launch([memory, other], undefined, 'plan');
   type Use = (tool: string, input: Record<string, unknown>, opts: { signal: AbortSignal; mcpServer?: { name: string; source: string } }) => Promise<{ behavior: string }>;
   const canUseTool = (adapter as unknown as { canUseTool: Use }).canUseTool;
   const signal = new AbortController().signal;
@@ -172,4 +175,5 @@ it('trusts the gateway memory bridge read-only tools in Plan only under the sour
   await expect(canUseTool('mcp__vocs-memory__knowledge_search', { query: 'x' }, { signal, mcpServer: { name: 'vocs-memory', source: 'sdk' } })).resolves.toMatchObject({ behavior: 'allow' });
   await expect(canUseTool('mcp__vocs-memory__knowledge_search', { query: 'x' }, { signal, mcpServer: { name: 'vocs-memory', source: 'dynamic' } })).resolves.toMatchObject({ behavior: 'deny' });
   await expect(canUseTool('mcp__vocs-memory__knowledge_propose', { title: 'x' }, { signal, mcpServer: { name: 'vocs-memory', source: 'sdk' } })).resolves.toMatchObject({ behavior: 'deny' });
+  expect(requestApproval).not.toHaveBeenCalled();
 });
