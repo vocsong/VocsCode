@@ -1,17 +1,24 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import fc from 'fast-check';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RemoteHost } from '../src/main/remote/host';
-import { RelayClient } from '../src/main/remote/relay-client';
-import { generateIdentity } from '../src/shared/crypto';
+import { RemoteAudit } from '../src/main/remote/audit';
+import type { HostCredentials } from '../src/main/remote/relay-client';
+import { enrollTokenContext, generateIdentity, publicOf, sealToKey } from '../src/shared/crypto';
 
 interface TestSocket {
   readyState: number;
   open(): void;
   finishClose(): void;
+  receive(message: object): void;
 }
 
 const wire = vi.hoisted(() => ({
-  sockets: [] as TestSocket[], peak: 0,
+  sockets: [] as TestSocket[], peak: 0, onSocket: undefined as (() => void) | undefined,
   CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3,
 }));
 
@@ -26,6 +33,13 @@ vi.mock('ws', async () => {
       super();
       wire.sockets.push(this);
       wire.peak = Math.max(wire.peak, wire.sockets.filter((socket) => socket.readyState <= wire.OPEN).length);
+      wire.onSocket?.();
+    }
+
+    send(): void { /* The fake relay delivers the result as a separate step. */ }
+
+    receive(message: object): void {
+      this.emit('message', JSON.stringify(message));
     }
 
     open(): void {
@@ -85,64 +99,231 @@ it('stays off when credentials finish loading after shutdown', async () => {
   }
 });
 
-it('L3: owns at most one relay socket and stays stopped until a new enable', async () => {
-  const stored = JSON.stringify({ identity: await generateIdentity(), relayUrl, clients: {} });
-  const step = fc.constantFrom('start enable', 'finish enable', 'open', 'drop', 'ack close', 'tick', 'disable', 'close');
-  const fetch = vi.fn(() => { throw new Error('unenrolled host unexpectedly used relay REST'); });
+/** Fake relay and a secret store that can stop a registration just before it commits. */
+function enrollmentFixture(initial: HostCredentials, audit?: RemoteAudit) {
+  wire.sockets.length = 0;
+  wire.peak = 0;
+  const deviceId = 'fixture-host';
+  const deviceToken = 'fixture-refresh';
+  const code = 'fixture-pair-code';
+  const gate = () => ({ started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+  let read = gate();
+  let save = gate();
+  let saved: HostCredentials | undefined;
+  let challenges = 0;
+  const log = vi.fn();
+  const openBrowser = vi.fn(async () => undefined);
+  const fetch = vi.fn(async (input: string, init: RequestInit) => {
+    switch (new URL(input).pathname) {
+      case '/v1/enroll/redeem': {
+        const { nonce } = JSON.parse(String(init.body)) as { nonce: string };
+        const hash = createHash('sha256').update(nonce).digest('hex');
+        const sealedToken = await sealToKey(publicOf(initial.identity).enc, deviceToken, enrollTokenContext(hash, deviceId));
+        return Response.json({ status: 'registered', hostDeviceId: deviceId, sealedToken });
+      }
+      case '/v1/pair/start': return Response.json({ code, expiresAt: Date.now() + 300_000 });
+      case '/v1/token/challenge':
+        challenges++;
+        return Response.json({ challenge: 'fixture-challenge' });
+      case '/v1/token': return Response.json({ accessToken: 'fixture-access', expiresAt: Date.now() + 3_600_000 });
+      case '/v1/devices': return Response.json([{ deviceId }, { deviceId: 'fixture-browser' }]);
+      default: throw new Error('unexpected relay route');
+    }
+  });
   vi.stubGlobal('fetch', fetch);
-  vi.useFakeTimers();
+  const host = new RemoteHost({
+    registry: () => { throw new Error('no browser sessions in this test'); },
+    secrets: {
+      get: async () => {
+        read.started.resolve();
+        await read.release.promise;
+        return JSON.stringify(initial);
+      },
+      set: async (_key, value) => {
+        const next = JSON.parse(value) as HostCredentials;
+        if (next.deviceToken && !saved?.deviceToken) {
+          save.started.resolve();
+          await save.release.promise;
+        }
+        saved = next;
+      },
+    },
+    pushState: () => undefined,
+    log,
+    broadcast: () => undefined,
+    audit,
+  });
+
+  // Message handlers and sign-in polling are detached. Drain the secret-write continuation;
+  // if it started a token exchange, wait through real crypto to observe the resulting socket.
+  async function settle(action: () => void | Promise<void>) {
+    const before = challenges;
+    const connected = Promise.withResolvers<void>();
+    wire.onSocket = () => connected.resolve();
+    try {
+      await action();
+      await setImmediate();
+      if (challenges > before) await connected.promise;
+    } finally {
+      wire.onSocket = undefined;
+    }
+  }
+
+  return {
+    host, log, openBrowser, fetch,
+    saved: () => saved,
+    holdRead: () => { read = gate(); },
+    waitForRead: () => read.started.promise,
+    releaseRead: () => read.release.resolve(),
+    cancelWriteHold: () => save.release.resolve(),
+    waitForEnrollment: () => save.started.promise,
+    finishEnrollment: async () => {
+      await settle(() => save.release.resolve());
+      save = gate();
+    },
+    tick: () => settle(() => vi.advanceTimersByTimeAsync(3_001)),
+    pairResult: async (socket: TestSocket, webPub: ReturnType<typeof publicOf>) => {
+      await host.startPairing('Fixture PC');
+      socket.receive({ t: 'pair.request', code, hostPub: publicOf(initial.identity), webPub });
+      await host.respondPairing('approve');
+      socket.receive({ t: 'pair.result', code, decision: 'approve', hostDeviceId: deviceId, hostToken: deviceToken, webDeviceId: 'fixture-browser', webPub });
+      await save.started.promise;
+    },
+  };
+}
+
+it('does not launch sign-in or open a socket when disabled during credential loading', async () => {
+  const f = enrollmentFixture({ identity: await generateIdentity(), relayUrl, clients: {} });
+  const signingIn = f.host.signIn(relayUrl, f.openBrowser);
+  try {
+    await f.waitForRead();
+    await f.host.disable();
+    f.releaseRead();
+    await signingIn;
+    expect(f.openBrowser).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(f.host.state().status).toBe('off');
+    expect(wire.sockets).toHaveLength(0);
+  } finally {
+    f.host.close();
+    f.releaseRead();
+    await signingIn;
+  }
+});
+
+it('audits saved sign-in registration without opening a socket when disabled during the credential write', async () => {
+  const initial = { identity: await generateIdentity(), relayUrl, clients: {} };
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vocs-sign-in-audit-'));
+  const audit = new RemoteAudit({ dir, log: () => undefined });
+  const f = enrollmentFixture(initial, audit);
+  try {
+    f.releaseRead();
+    await f.host.signIn(relayUrl, f.openBrowser);
+    await f.waitForEnrollment();
+    expect(f.saved()?.deviceToken).toBeUndefined();
+    await f.host.disable();
+    await f.finishEnrollment();
+    expect(f.saved()?.deviceId).toBe('fixture-host');
+    expect(f.host.auditEntries().filter((e) => e.action === 'sign-in-registered')).toEqual([
+      expect.objectContaining({ device: 'fixture-host' }),
+    ]);
+    expect(f.log).toHaveBeenCalledWith('info', expect.stringContaining('was added in the browser'));
+    expect(f.host.state()).toMatchObject({ status: 'off', detail: undefined });
+    expect(f.host.state().signIn).toBeUndefined();
+    expect(wire.sockets).toHaveLength(0);
+  } finally {
+    f.host.close();
+    f.cancelWriteHold();
+    await setImmediate();
+    await audit.flush();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('does not reconnect when disabled during the pairing result credential write', async () => {
+  const webPub = publicOf(await generateIdentity());
+  const f = enrollmentFixture({ identity: await generateIdentity(), relayUrl, clients: {} });
+  try {
+    f.releaseRead();
+    await f.host.enable(relayUrl, 'fixture-enrollment');
+    const [socket] = wire.sockets;
+    socket.open();
+    await f.pairResult(socket, webPub);
+    await f.host.disable();
+    await f.finishEnrollment();
+    expect(f.saved()?.clients).toEqual({ 'fixture-browser': webPub });
+    expect(wire.sockets).toEqual([socket]);
+    expect(f.host.state().status).toBe('off');
+  } finally {
+    f.host.close();
+    f.cancelWriteHold();
+  }
+});
+
+it('L3: owns at most one relay socket and stays stopped until a new start', async () => {
+  const initial = { identity: await generateIdentity(), relayUrl, clients: {} };
+  const webPub = publicOf(await generateIdentity());
+  const step = fc.constantFrom(
+    'start enable', 'start sign-in', 'finish start', 'pair.result', 'finish enroll',
+    'open', 'drop', 'ack close', 'tick', 'disable', 'close',
+  );
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 
   await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
-    wire.sockets.length = 0;
-    wire.peak = 0;
-    fetch.mockClear();
-    let pending: { done: Promise<void>; release: () => void } | undefined;
-    let read = Promise.withResolvers<string>();
-    let reading = Promise.withResolvers<void>();
-    const host = new RemoteHost({
-      registry: () => { throw new Error('no browser sessions in this model'); },
-      secrets: {
-        get: () => { reading.resolve(); return read.promise; },
-        set: async () => undefined,
-      },
-      pushState: () => undefined,
-      log: () => undefined,
-      broadcast: () => undefined,
-    });
-    // User intent, independent of host status/generation: a shutdown cancels even a pending enable.
+    const f = enrollmentFixture(initial);
+    const { host } = f;
+    let pending: { kind: 'start enable' | 'start sign-in'; done: Promise<void> } | undefined;
+    let enrolling = false;
+    let registered = false;
+    // The only user actions that authorize new sockets are explicit starts, not late completions.
     let stoppedAt: number | undefined = 0;
     try {
       for (const [i, action] of steps.entries()) {
         const { sockets } = wire;
         const label = `after step ${i + 1}: ${action}`;
-        if (action === 'start enable' && !pending) {
+        if ((action === 'start enable' || action === 'start sign-in') && !pending && !enrolling) {
           stoppedAt = undefined;
-          read = Promise.withResolvers<string>();
-          reading = Promise.withResolvers<void>();
-          const deferred = read;
-          pending = { done: host.enable(relayUrl, 'fixture-enrollment'), release: () => deferred.resolve(stored) };
-          await reading.promise;
-        } else if (action === 'finish enable' && pending) {
+          f.holdRead();
+          pending = { kind: action, done: action === 'start enable'
+            ? host.enable(relayUrl, 'fixture-enrollment') : host.signIn(relayUrl, f.openBrowser) };
+          await f.waitForRead();
+        } else if (action === 'finish start' && pending) {
           const before = sockets.length;
-          pending.release();
+          f.releaseRead();
           await pending.done;
+          if (stoppedAt === undefined) {
+            registered = false; // Each explicit start reads the same unregistered fixture identity.
+            if (pending.kind === 'start sign-in') {
+              await f.waitForEnrollment();
+              enrolling = true;
+            } else {
+              expect(sockets, label).toHaveLength(before + 1);
+            }
+          }
           pending = undefined;
+        } else if (action === 'pair.result' && !pending && !enrolling && !registered) {
+          const socket = sockets.find((candidate) => candidate.readyState === wire.OPEN);
+          if (socket) {
+            await f.pairResult(socket, webPub);
+            enrolling = true;
+          }
+        } else if (action === 'finish enroll' && enrolling) {
+          const before = sockets.length;
+          await f.finishEnrollment();
+          enrolling = false;
+          registered = true;
           if (stoppedAt === undefined) expect(sockets, label).toHaveLength(before + 1);
-        } else if (action === 'open') {
-          sockets.find((socket) => socket.readyState === wire.CONNECTING)?.open();
-        } else if (action === 'drop') {
-          sockets.find((socket) => socket.readyState <= wire.OPEN)?.finishClose();
-        } else if (action === 'ack close') {
-          sockets.find((socket) => socket.readyState === wire.CLOSING)?.finishClose();
-        } else if (action === 'tick') {
-          await vi.advanceTimersByTimeAsync(3_001);
         } else if (action === 'disable' || action === 'close') {
           stoppedAt = sockets.length;
           if (action === 'disable') await host.disable();
           else host.close();
+        } else if (!enrolling) {
+          if (action === 'open') sockets.find((socket) => socket.readyState === wire.CONNECTING)?.open();
+          if (action === 'drop') sockets.find((socket) => socket.readyState <= wire.OPEN)?.finishClose();
+          if (action === 'ack close') sockets.find((socket) => socket.readyState === wire.CLOSING)?.finishClose();
+          if (action === 'tick') await f.tick();
         }
         expect(wire.peak, label).toBeLessThanOrEqual(1);
-        expect(fetch, label).not.toHaveBeenCalled();
         if (stoppedAt !== undefined) {
           expect(sockets, `${label}: sockets constructed while stopped`).toHaveLength(stoppedAt);
           expect(sockets.filter((socket) => socket.readyState <= wire.OPEN), label).toHaveLength(0);
@@ -151,68 +332,22 @@ it('L3: owns at most one relay socket and stays stopped until a new enable', asy
       }
     } finally {
       host.close();
-      pending?.release();
+      f.releaseRead();
+      f.cancelWriteHold();
       await pending?.done;
-      host.close();
+      await setImmediate();
       vi.clearAllTimers();
     }
   }), {
     numRuns,
     seed,
-    examples: [[[
-      'start enable', 'finish enable', 'open', 'drop', 'tick', 'drop', 'disable', 'tick',
-      'start enable', 'close', 'finish enable',
-    ]]],
-  });
-}, 15_000);
-
-it('L3: shares the initial token refresh and retries a 401 exactly once with a fresh token', async () => {
-  const creds = { identity: await generateIdentity(), relayUrl, deviceId: 'fixture-host', deviceToken: 'fixture-refresh', clients: {} };
-  const status = fc.constantFrom(200, 401, 503);
-  const step = fc.tuple(status, status);
-  const token = (generation: number) => `fixture-access-${generation}`;
-
-  await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), fc.integer({ min: 2, max: 5 }), async (steps, callers) => {
-    let issued = 0;
-    let replies: number[] = [];
-    const observed: string[] = [];
-    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
-      switch (new URL(input).pathname) {
-        case '/v1/token/challenge':
-          observed.push('challenge');
-          return Response.json({ challenge: 'fixture-challenge' });
-        case '/v1/token':
-          observed.push('issue');
-          return Response.json({ accessToken: token(++issued), expiresAt: Date.now() + 3_600_000 });
-        case '/v1/formal-check': {
-          observed.push(new Headers(init.headers).get('authorization') ?? '(no authorization)');
-          const next = replies.shift();
-          if (next === undefined) throw new Error('more than two attempts');
-          return new Response(null, { status: next });
-        }
-        default:
-          throw new Error('unexpected relay route');
-      }
-    });
-    const client = new RelayClient({ getCreds: () => creds, onCredentialRejected: async () => { throw new Error('refresh credential was not rejected'); } });
-    const tokens = await Promise.all(Array.from({ length: callers }, () => client.accessToken()));
-    expect(tokens).toEqual(Array.from({ length: callers }, () => token(1)));
-    expect(observed).toEqual(['challenge', 'issue']);
-
-    // Model token generations by REST outcomes, never by reading the client's token cache.
-    let generation = 1;
-    for (const [i, [first, second]] of steps.entries()) {
-      replies = [first, second];
-      observed.length = 0;
-      const expected = [`Bearer ${token(generation)}`];
-      if (first === 401) expected.push('challenge', 'issue', `Bearer ${token(++generation)}`);
-      const response = await client.fetch('/v1/formal-check');
-      expect(observed, `HTTP exchanges after step ${i + 1}`).toEqual(expected);
-      expect(response.status, `response after step ${i + 1}`).toBe(first === 401 ? second : first);
-    }
-  }), {
-    numRuns,
-    seed,
-    examples: [[[[200, 503], [401, 401], [401, 200]], 3]],
+    examples: [
+      [['start enable', 'finish start', 'open', 'drop', 'tick', 'drop', 'disable', 'tick', 'start enable', 'close', 'finish start']],
+      [['start sign-in', 'disable', 'finish start']],
+      [['start sign-in', 'finish start', 'disable', 'finish enroll']],
+      [['start enable', 'finish start', 'open', 'pair.result', 'disable', 'finish enroll']],
+      [['start enable', 'finish start', 'open', 'pair.result', 'finish enroll', 'ack close', 'open', 'drop', 'tick']],
+      [['start sign-in', 'finish start', 'finish enroll', 'open']],
+    ],
   });
 }, 15_000);

@@ -65,7 +65,7 @@ afterEach(async () => {
   for (const rig of rigs.splice(0)) await rig.cleanup();
 });
 
-async function rig(opts: { onMirrorRotated?: () => void; onOnline?: () => void; mirrorRetryMs?: number; mirrorLateWriteMs?: number } = {}): Promise<Rig> {
+async function rig(opts: { onMirrorRotated?: () => void; onOnline?: () => void; mirrorRetryMs?: number; mirrorLateWriteMs?: number; beforeSave?: (value: string) => Promise<void> } = {}): Promise<Rig> {
   const relay = new FakeRelay();
   const port = await relay.start();
   const base = `http://127.0.0.1:${port}`;
@@ -77,7 +77,13 @@ async function rig(opts: { onMirrorRotated?: () => void; onOnline?: () => void; 
   const logs: Array<{ level: string; message: string }> = [];
   const host = new RemoteHost({
     registry: () => ({ channels: () => ['sessions:list'], invoke: async () => [{ id: 's1', title: 'Lifecycle host' }] } as unknown as HandlerRegistry),
-    secrets: { get: async (key) => secrets.get(key), set: async (key, value) => void secrets.set(key, value) },
+    secrets: {
+      get: async (key) => secrets.get(key),
+      set: async (key, value) => {
+        await opts.beforeSave?.(value);
+        secrets.set(key, value);
+      }
+    },
     pushState: () => undefined,
     log: (level, message) => void logs.push({ level, message }),
     broadcast: () => undefined,
@@ -226,6 +232,32 @@ describe('remote host token and trust lifecycle', () => {
     expect(Object.keys(saved(r).clients)).toEqual([bCreds.webDeviceId]);
     await b.client.connect();
     expect(await b.client.invoke('sessions:list', null)).toEqual([{ id: 's1', title: 'Lifecycle host' }]);
+  });
+
+  it('audits a saved host revocation when disabled during the credential write', async () => {
+    const started = deferred();
+    const release = deferred();
+    let hold = false;
+    const r = await rig({ beforeSave: async () => {
+      if (!hold) return;
+      started.resolve();
+      await release.promise;
+    } });
+    const creds = await r.pair(r.browser().client, 'Browser');
+    hold = true;
+    const revoking = r.host.revokeDevice(creds.hostDeviceId);
+    try {
+      await started.promise;
+      expect(saved(r).deviceToken).toBeDefined();
+      await r.host.disable();
+    } finally {
+      release.resolve();
+      await revoking;
+    }
+    expect(saved(r).deviceToken).toBeUndefined();
+    expect(r.host.auditEntries().filter((e) => e.action === 'host-revoked')).toHaveLength(1);
+    expect(r.logs).toContainEqual({ level: 'warn', message: expect.stringContaining('this computer was revoked') });
+    expect(r.host.state()).toMatchObject({ status: 'off', detail: undefined });
   });
 
   it("reconnects a registered computer with no enrollment secret anywhere", async () => {
