@@ -103,6 +103,13 @@
       ]
     },
     {
+      "id": "analytics-sync",
+      "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
+      "checks": [
+        { "id": "formal.analytics-sync", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/analytics-sync.md" }
+      ]
+    },
+    {
       "id": "compaction-window",
       "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
       "checks": [
