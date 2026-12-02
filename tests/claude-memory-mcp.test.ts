@@ -8,10 +8,10 @@ import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sd
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
-import type { HarnessContext } from '../src/main/harness/types';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, VOCS_MEMORY_SERVER_ID, vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import { LineSplitter } from '../src/main/util/async';
-import type { McpServerDef } from '../src/shared/types';
+import type { AppSettings, McpServerDef, PermissionMode, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 // Keep the real SDK, including its CLI argv builder and SDK MCP routing. Only the launched
 // Claude Code process is simulated, so this test never uses a provider or native Claude config.
@@ -80,14 +80,14 @@ async function setup(defs: McpServerDef[], resume?: string, mode = 'ask') {
   const log = vi.fn();
   const emit = vi.fn();
   const ref = { claudeSessionId: resume };
-  const adapter = new ClaudeAdapter({
-    session: () => ({ cwd, usage: {}, harnessRef: ref, config: { harness: 'claude', projectRoot: cwd } }),
-    settings: () => ({ claude: { settingSources: ['project'] }, providers: [] }),
+  const adapter = new ClaudeAdapter(makeTestHarnessContext({
+    session: () => ({ cwd, usage: {}, harnessRef: ref, config: { harness: 'claude', projectRoot: cwd } }) as SessionMeta,
+    settings: () => ({ claude: { settingSources: ['project'] }, providers: [] }) as unknown as AppSettings,
     mcpServers: async () => defs.map((def) => ({ def, missing: [], secretEnvKeys: [], secretHeaderKeys: [] })),
     runtime: { resolve: () => ({ path: process.execPath }) },
-    sessionDir: cwd, permissionMode: () => mode, effort: () => undefined, getApiKey: async () => undefined,
+    sessionDir: cwd, permissionMode: () => mode as PermissionMode, effort: () => undefined, getApiKey: async () => undefined,
     emit, log, updateMeta: () => {}
-  } as unknown as HarnessContext);
+  }));
   cleanups.push(async () => { await adapter.dispose(); await rm(cwd, { recursive: true, force: true }); });
   return { adapter, cli, cwd, emit, log };
 }

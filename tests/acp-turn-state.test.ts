@@ -20,6 +20,7 @@ import { createAdapter } from '../src/main/harness/registry';
 import { ANTIGRAVITY_CANCEL_GRACE_MS, ANTIGRAVITY_PROMPT_QUIET_MS } from '../src/main/harness/acp';
 import { antigravityPricing } from '../src/main/harness/antigravity';
 import { deferred } from '../src/main/util/async';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
@@ -168,7 +169,7 @@ function makeHarness(opts: { harness?: 'acp' | 'antigravity'; ref?: HarnessRef; 
     harnessRef: { ...(opts.ref ?? {}) },
     usage: emptyUsage()
   };
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id,
     session: () => meta,
     settings: () => settings,
@@ -204,7 +205,7 @@ function makeHarness(opts: { harness?: 'acp' | 'antigravity'; ref?: HarnessRef; 
     writeJson: async () => undefined,
     mcpServers: async () => [],
     ownedMcpIds: () => []
-  } as unknown as HarnessContext;
+  });
   const adapter = createAdapter(harness, ctx);
   const h: Harness = { adapter, agent, child, ctx, meta, events, items, approvals, logs };
   created.push(h);

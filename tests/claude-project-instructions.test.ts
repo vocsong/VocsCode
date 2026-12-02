@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AppSettings, SessionMeta } from '../src/shared/types';
 import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }));
@@ -43,7 +44,7 @@ function ctx(cwd: string, settingSources: ('user' | 'project' | 'local')[], appe
     harnessRef: {},
     usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }
   };
-  return {
+  return makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => ({ claude: { runtime: 'auto', useProviderKey: false, settingSources }, providers: [] }) as unknown as AppSettings,
@@ -62,7 +63,7 @@ function ctx(cwd: string, settingSources: ('user' | 'project' | 'local')[], appe
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
 }
 
 /** Starts once against an empty message stream and returns the system prompt's append text. */

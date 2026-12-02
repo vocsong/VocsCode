@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { HarnessContext } from '../src/main/harness/types';
 import { PiAdapter } from '../src/main/harness/pi';
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
 import { deferred } from '../src/main/util/async';
 import { emptyUsage } from '../src/main/models/static-models';
+import { makeTestHarnessContext } from './support/harness-context';
 
 vi.mock('../src/main/harness/spawn', async (original) => ({
   ...await original<typeof import('../src/main/harness/spawn')>(),
@@ -15,11 +15,11 @@ function fixture() {
   const requests: { type: string; extra: Record<string, unknown> }[] = [];
   const aborts: ReturnType<typeof deferred>[] = [];
   const meta = { config: { harness: 'pi', permissionMode: 'ask' }, usage: emptyUsage(), cwd: '.', harnessRef: {} } as SessionMeta;
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     session: () => meta, permissionMode: () => 'ask', emit: (event: SessionEvent) => events.push(event),
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch), updateRef: () => {}, log: () => {},
     requestApproval: vi.fn(async () => ({ optionId: 'deny' })),
-  } as unknown as HarnessContext;
+  });
   const adapter = new PiAdapter(ctx);
   const privateAdapter = adapter as unknown as {
     child: unknown; extensionCapabilities: Set<string>; inputDispatch: Promise<void>;

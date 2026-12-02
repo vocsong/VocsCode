@@ -7,6 +7,7 @@ import { NativeAdapter } from '../src/main/harness/native';
 import { detectShell, globTool, grepTool, readFileTool, runBash, MAX_OUTPUT } from '../src/main/harness/native/tools';
 import type { StepParams, StepResult, NativeMessage } from '../src/main/harness/native/drivers';
 import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import type { PermissionMode, SessionEvent, SessionMeta } from '../src/shared/types';
 import { defaultSettings } from '../src/main/settings';
 import { emptyUsage } from '../src/main/models/static-models';
@@ -74,14 +75,14 @@ function harness(mode: PermissionMode = 'full-auto', directory = cwd) {
   const events: SessionEvent[] = [];
   let saved: unknown = null;
   const approval = vi.fn<HarnessContext['requestApproval']>(async () => ({ optionId: 'allow' }));
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 'test', session: () => meta, settings: () => settings, sessionDir: directory,
     permissionMode: () => mode, effort: () => undefined, getApiKey: async () => undefined,
     emit: (e: SessionEvent) => events.push(e), requestApproval: approval,
     updateRef: (p: object) => Object.assign(meta.harnessRef, p), updateMeta: (p: object) => Object.assign(meta, p),
-    readJson: async () => structuredClone(saved), writeJson: async (_name: string, value: unknown) => { saved = structuredClone(value); },
+    readJson: async <T>() => structuredClone(saved) as T | null, writeJson: async (_name: string, value: unknown) => { saved = structuredClone(value); },
     log: vi.fn(), mcpServers: async () => [], ownedMcpIds: () => [], runtime: {},
-  } as unknown as HarnessContext;
+  });
   let adapter = new NativeAdapter(ctx);
   return {
     approval, events,
@@ -555,7 +556,7 @@ describe('native context window tracking', () => {
       usage: emptyUsage()
     };
     const events: SessionEvent[] = [];
-    const adapter = new NativeAdapter({
+    const adapter = new NativeAdapter(makeTestHarnessContext({
       sessionId: meta.id,
       session: () => meta,
       settings: () => settings,
@@ -573,7 +574,7 @@ describe('native context window tracking', () => {
       mcpServers: async () => [],
       ownedMcpIds: () => [],
       runtime: {}
-    } as unknown as HarnessContext);
+    }));
 
     await adapter.start();
     // Turn 1 reports real prompt usage; turn 2 omits usage (all zeros).

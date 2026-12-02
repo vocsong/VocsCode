@@ -5,11 +5,11 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { listPiModels, PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import type { ResolvedServer } from '../src/main/mcp/effective';
 import { installPiAgentOverrides } from '../src/main/pi-agents';
-import type { SessionEvent, SessionMeta } from '../src/shared/types';
+import type { AppSettings, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 // Include the shipped resource in normal strict typechecking without requiring Pi as a desktop dependency.
 import type vocsCodeTools from '../resources/pi/vocs-code-tools';
 export type ShippedToolsFactory = typeof vocsCodeTools;
@@ -65,14 +65,14 @@ async function setup(capabilities: string[], extensionError = false, options: { 
   });
   spawn.shutdownChild.mockImplementation(async (child) => { child.emit('close', 0); });
   const getApiKey = vi.fn(async () => undefined);
-  const ctx = {
-    session: () => meta,
-    settings: () => ({ pi: { extraArgs: ['--no-skills'] } }),
+  const ctx = makeTestHarnessContext({
+    session: () => meta as SessionMeta,
+    settings: () => ({ pi: { extraArgs: ['--no-skills'] } }) as AppSettings,
     runtime: { resolve: () => ({ path: options.piPath ?? '/fake/pi' }), resource: (...segments: string[]) => path.join(root, 'resources', ...segments) },
     sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey, mcpServers: async () => options.mcpServers ?? [], ownedMcpIds: () => [],
     ...(options.appInstructions ? { appInstructions: async () => options.appInstructions } : {}),
     emit: (event: SessionEvent) => events.push(event), log: () => {}, updateRef: () => {}, updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
-  } as unknown as HarnessContext;
+  });
   return { adapter: new PiAdapter(ctx), events, commands, children, root, meta, getApiKey };
 }
 
