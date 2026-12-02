@@ -279,17 +279,12 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await prompt.evaluate((el) => el === document.activeElement)).toBe(true);
     if (size === 'short') {
       expect((await geometry()).body.scrollTop).toBeGreaterThan(0);
-      // Only the generic ACP card should expose the preset picker, not the Antigravity card.
+      // Selecting the generic ACP card exposes the preset picker without starting an agent.
       const preset = dialog.getByRole('combobox', { name: /^ACP agent\b/ });
-      expect(await preset.count()).toBe(0);
-      const antigravity = newSessionHarness(win, 'Google Antigravity (ACP)');
-      await antigravity.click();
-      expect(await antigravity.getAttribute('aria-pressed')).toBe('true');
       expect(await preset.count()).toBe(0);
       const acp = newSessionHarness(win, 'ACP Agent (ACP)');
       await acp.click();
       expect(await acp.getAttribute('aria-pressed')).toBe('true');
-      expect(await antigravity.getAttribute('aria-pressed')).toBe('false');
       expect(await preset.getByRole('option', { name: 'DeepSeek Harness (dsh)', exact: true }).count()).toBe(1);
       await preset.selectOption({ label: acpFixture.name });
       expect(await preset.inputValue()).toBe(acpFixture.id);
@@ -1054,7 +1049,8 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       await expect.poll(() => win.locator('.mp-row.active .mp-name').getAttribute('title'), { timeout: 30_000 }).toBe(`${id}/fixture-chat`);
       // The longest status a card can show must stay inside its own column, not slide under the model picker.
       const cards = win.locator('.harness-card');
-      await expect.poll(() => cards.locator('.badge').count(), { timeout: 30_000 }).toBe(await cards.count() - 1);
+      await expect.poll(() => cards.evaluateAll((elements) => elements.map((card) => card.querySelectorAll('.badge').length)),
+        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 0]);
       expect(await native.locator('.badge').count()).toBe(0);
       const { overflowing, heightSpread, badgedHeightCount } = await win.locator('.ns-grid').evaluate((grid) => {
         for (const badge of grid.querySelectorAll('.harness-card .badge')) badge.textContent = 'Subscription sign-in detected';

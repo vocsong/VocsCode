@@ -347,7 +347,10 @@ describe('NewSessionDialog', () => {
     const claude = screen.getByRole('button', { name: 'Claude Code (SDK)', description: 'Subscription sign-in detected' });
     expect(claude.querySelector('.harness-card-status .badge')?.getAttribute('title')).toBe('Subscription sign-in detected');
     expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Opt-in' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pi (CLI / RPC)', description: 'Checking…' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Vocs Code Native (Built-in)' }).textContent).toBe('Vocs Code Native');
+    fireEvent.click(screen.getByRole('button', { name: 'Google Antigravity (ACP)' }));
+    expect(screen.queryByRole('combobox', { name: /^ACP agent\b/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'ACP Agent (ACP)' }));
     expect(screen.getByRole('option', { name: 'DeepSeek Harness (dsh)' })).toBeTruthy();
   });
