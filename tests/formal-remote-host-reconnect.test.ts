@@ -54,6 +54,37 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('stays off when credentials finish loading after shutdown', async () => {
+  wire.sockets.length = 0;
+  const stored = JSON.stringify({ identity: await generateIdentity(), relayUrl, clients: {} });
+  const read = Promise.withResolvers<string>();
+  const reading = Promise.withResolvers<void>();
+  const pushState = vi.fn();
+  const host = new RemoteHost({
+    registry: () => { throw new Error('no browser sessions in this test'); },
+    secrets: {
+      get: () => { reading.resolve(); return read.promise; },
+      set: async () => undefined,
+    },
+    pushState,
+    log: () => undefined,
+    broadcast: () => undefined,
+  });
+  const enabling = host.enable(relayUrl, 'fixture-enrollment');
+  await reading.promise;
+  host.close();
+  pushState.mockClear();
+  read.resolve(stored);
+  try {
+    await enabling;
+    expect(host.state().status).toBe('off');
+    expect(wire.sockets).toHaveLength(0);
+    expect(pushState).not.toHaveBeenCalled();
+  } finally {
+    host.close();
+  }
+});
+
 it('L3: owns at most one relay socket and stays stopped until a new enable', async () => {
   const stored = JSON.stringify({ identity: await generateIdentity(), relayUrl, clients: {} });
   const step = fc.constantFrom('start enable', 'finish enable', 'open', 'drop', 'ack close', 'tick', 'disable', 'close');
