@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-02):** The pre-fix property shrank to `queue → queue → drain`: the first drain reported `queued: 0` with one unacknowledged follow-up (seed `20261201`, path `0:4:6:7`). The deterministic handoff test replay failed on `8fa57e6572d51bc9fb00235069ae417b6c46d3eb` (published `[0, 1]` before the second acknowledgement) and passed on `d2197698e87dfa7130356cb8ce661644bf22ebf0`. Separately, deleting the count update from the queued-input rejection handler left `queued` at `1` instead of `0`; restoring it passed the rejection example.
 
-**Synced at:** `d2197698e87dfa7130356cb8ce661644bf22ebf0` (production revision tested; keeps a follow-up counted through dispatch and clears the count if dispatch is rejected).
+**Synced at:** `606af34394e781f6a8772e15e1ef5a3eedb1e4b6` (production revision tested; keeps a follow-up counted through dispatch and clears the count if dispatch is rejected).
