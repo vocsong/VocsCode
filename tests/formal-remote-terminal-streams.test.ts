@@ -15,6 +15,7 @@ function viewer() {
     floor: undefined as number | undefined,
     snapshotDue: false,
     charsDue: 0,
+    screen: -1,
     output: '',
   };
 }
@@ -44,8 +45,11 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
   const flood = Array.from({ length: blocks }, (_, b) => String(b).repeat(REMOTE_TERMINAL_CHUNK)).join('') + '!';
   await fc.assert(fc.asyncProperty(stepsArbitrary, async (steps) => {
     vi.useFakeTimers();
-    let output = 'before;';
-    const ends = [0, output.length]; // source seq -> absolute character offset
+    let seq = 1;
+    let screen = { firstSeq: seq, output: 'before;', ends: ['before;'.length] };
+    // Clear does not advance the source seq. Keep old screens for snapshots captured before
+    // a clear and frames that the viewer can still receive before its replacement snapshot.
+    const screens = [screen];
     const watchers = new Set<TerminalWatcher>();
     const captures: (() => void)[] = [];
     const source: TerminalSource = {
@@ -56,7 +60,7 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
       },
       snapshot: () => {
         // Like TerminalManager, sample at the call boundary, but return the sample later.
-        const sample = { snapshot: output, seq: ends.length - 1, cols: 80, rows: 24, info };
+        const sample = { snapshot: screen.output, seq, cols: 80, rows: 24, info };
         const { promise, resolve } = Promise.withResolvers<TerminalSnapshot>();
         captures.push(() => resolve(sample));
         return promise;
@@ -81,9 +85,10 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
       );
     };
     const write = (data: string) => {
-      output += data;
-      ends.push(output.length);
-      for (const watcher of watchers) watcher.data(ends.length - 1, data);
+      screen.output += data;
+      screen.ends.push(screen.output.length);
+      seq++;
+      for (const watcher of watchers) watcher.data(seq, data);
     };
     const ack = (client: Client, kind: 'data' | 'chunk' | 'snapshot') => {
       const v = viewers[client];
@@ -114,10 +119,16 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
           expect(v.floor !== undefined, `${at}: watch answer must precede resets`).toBe(message.kind === 'reset');
           expect(v.snapshotDue, `${at}: previous snapshot still unacknowledged`).toBe(false);
           expect(v.charsDue, `${at}: previous output still unacknowledged`).toBe(0);
-          const end = ends[message.seq];
-          expect(end, `${at}: unknown snapshot floor`).toBeDefined();
-          expect(message.snapshot === output.slice(0, end), `${at}: snapshot did not match source at seq ${message.seq}`).toBe(true);
-          expect(message.snapshot.startsWith(v.output), `${at}: snapshot rolled back output`).toBe(true);
+          const sourceScreen = screens.findIndex(({ firstSeq, ends, output }) => {
+            const end = ends[message.seq - firstSeq];
+            return end !== undefined && message.snapshot === output.slice(0, end);
+          });
+          expect(sourceScreen, `${at}: snapshot did not match source at seq ${message.seq}`).toBeGreaterThanOrEqual(0);
+          expect(sourceScreen, `${at}: snapshot predates the viewer's screen`).toBeGreaterThanOrEqual(v.screen);
+          if (sourceScreen === v.screen) {
+            expect(message.snapshot.startsWith(v.output), `${at}: snapshot rolled back output`).toBe(true);
+          }
+          v.screen = sourceScreen;
           v.floor = message.seq;
           v.snapshotDue = true;
           v.output = message.snapshot;
@@ -127,7 +138,9 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
           expect(message.data.length, `${at}: empty frame`).toBeGreaterThan(0);
           v.output += message.data;
           v.charsDue += message.data.length;
-          expect(ends[message.seq], `${at}: data exceeds source at seq ${message.seq}`).toBeGreaterThanOrEqual(v.output.length);
+          const { firstSeq, ends, output } = screens[v.screen];
+          const end = ends[message.seq - firstSeq] ?? 0;
+          expect(end, `${at}: data exceeds viewer's source screen at seq ${message.seq}`).toBeGreaterThanOrEqual(v.output.length);
           expect(output.startsWith(v.output), `${at}: gap, duplicate or reordered output`).toBe(true);
         } else {
           throw new Error(`${at}: unexpected frame`);
@@ -138,8 +151,8 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
     try {
       watch('a');
       let flooded = false;
-      // Reserve room for one flood and the JSON quotes around the append-only ASCII screen.
-      let writeBudget = REMOTE_TERMINAL_SNAPSHOT_BUDGET - flood.length - output.length - 2;
+      // Reserve room for one flood and for JSON quotes plus the longest initial/clear screen.
+      let writeBudget = REMOTE_TERMINAL_SNAPSHOT_BUDGET - flood.length - 'clear:00;'.length - 2;
       for (const [i, action] of steps.entries()) {
         if (typeof action !== 'string') {
           const chars = Math.min(action.write, writeBudget);
@@ -159,10 +172,14 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
               write(flood);
             }
             break;
-          case 'clear':
-            // Exercise reset scheduling, not the PTY's screen contents. Captures may be pending.
+          case 'clear': {
+            // Replace pre-clear output with a distinct screen, without emitting a data frame.
+            const output = `clear:${String(i).padStart(2, '0')};`;
+            screen = { firstSeq: seq, output, ends: [output.length] };
+            screens.push(screen);
             for (const watcher of watchers) watcher.reset(false);
             break;
+          }
           case 'ack data a': ack('a', 'data'); break;
           case 'ack data b': ack('b', 'data'); break;
           case 'ack chunk a': ack('a', 'chunk'); break;
@@ -180,7 +197,7 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
         check(`${i} ${action}`);
       }
       // Exact equality is required once the source stops and the viewers catch up. A prefix
-      // alone would let an implementation that silently dropped trailing output pass.
+      // alone would let an implementation that silently dropped trailing output or a clear pass.
       for (let round = 0; round < 4; round++) {
         await finishSnapshots();
         check(`drain ${round}: snapshots`);
@@ -196,7 +213,7 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
         const v = viewers[client];
         if (v.watching) {
           expect(v.floor, `${client}: missing watch answer`).toBeDefined();
-          expect(v.output === output, `${client}: did not reconstruct all source output`).toBe(true);
+          expect(v.output === screen.output, `${client}: did not reconstruct the current source screen`).toBe(true);
         }
       }
     } finally {
@@ -206,7 +223,7 @@ it('L3: each remote terminal viewer reconstructs the source without gaps or dupl
   }), {
     numRuns: 256,
     seed: process.env.CI ? 20261201 : undefined,
-    examples: [[[
+    examples: [[['clear']], [[
       { write: 8 }, 'finish snapshots', 'watch b', { write: 12 }, 'flush', 'finish snapshots', 'flush',
       'ack snapshot a', 'ack snapshot b', 'flood', 'ack chunk a', 'finish snapshots',
       'ack data a', 'clear', { write: 16 }, 'finish snapshots',
