@@ -201,6 +201,13 @@
       ]
     },
     {
+      "id": "pi-input-ordering",
+      "paths": ["src/main/harness/pi.ts", "tests/formal-pi-input-ordering.test.ts"],
+      "checks": [
+        { "id": "formal.pi-input-ordering", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/pi-input-ordering.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [
