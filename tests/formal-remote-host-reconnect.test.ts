@@ -240,7 +240,7 @@ it('audits a completed enable write even when disabled before it finishes', asyn
   const host = new RemoteHost({
     registry: () => { throw new Error('no browser sessions in this test'); },
     secrets: {
-      get: async () => null,
+      get: async () => undefined,
       set: async (_key, value) => {
         started.resolve();
         await release.promise;
