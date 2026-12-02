@@ -4,7 +4,7 @@
 
 **Tool:** fast-check model-based property test in `tests/formal-relay-control-rpc.test.ts`.
 
-**Covers:** Real `ControlHostBridge.call`, `response`, `opened` and `closed` with a fake socket registry, `memStore` and fake timers. An independent model checks forwarded frames and observed promise outcomes after each step, including same-host socket replacement with pending calls, late replies for old IDs on both sockets, duplicate replies, close during reply lookup, capacity reuse and a final timeout drain. This checks caller-visible settlement, not repeated internal attempts to resolve the same promise or individual guards whose removal does not change those outcomes. It does not cover auth or HTTP routing, revocation, malformed frames, caller abort, principal expiry, send failures, discovery fan-out or Durable Object hibernation and restart.
+**Covers:** Real `ControlHostBridge.call`, `response`, `opened` and `closed` with a fake socket registry, `memStore` and fake timers. An independent model checks forwarded frames and observed promise outcomes after each step, including same-host socket replacement with pending calls, late replies for old IDs on both sockets, duplicate replies, close during reply lookup, capacity reuse and a final timeout drain. The `pending.socket !== ws` guard in `response()` is defense in depth: `opened()` synchronously calls `closed(previous)` to settle all pending calls on the superseded socket before a reply can arrive on the replacement. Removing the guard alone (M1) therefore has no observable effect. M4 is the indirect replacement proof: it checks that the model catches replacement without supersession settlement, not that it detects removal of the guard itself. The check observes caller-visible settlement, not repeated internal attempts to resolve the same promise. It does not cover auth or HTTP routing, revocation, malformed frames, caller abort, principal expiry, send failures, discovery fan-out or Durable Object hibernation and restart.
 
 **Paths:** `relay/src/control-host.ts`, `tests/formal-relay-control-rpc.test.ts`.
 
@@ -12,7 +12,7 @@
 
 **Recheck:** `npx vitest run tests/formal-relay-control-rpc.test.ts`.
 
-**Broken-variant proof (2026-12-02):** Each variant ran separately in a scratch copy with the CI seed. Unchanged production passed.
+**Broken-variant proof (2026-12-02):** Each variant ran separately in a scratch copy with the CI seed. Unchanged production passed. M4 replaces M1 as the replacement proof; M1 is retained as a coverage limitation, not a caught variant.
 
 - **M1 (survived, exit 0):** Removing only `pending.socket !== ws` produced no counterexample. `opened()` synchronously removes the superseded socket's pending entries, so a late reply on the replacement finds no pending request. The separate current-socket guard still rejects replies from a stale socket.
 - **M2 (caught, exit 1):** Changing the global cap comparison from `>=` to `>` shrank to one 33-call burst spread across controllers: 33 frames instead of 32.
