@@ -16,4 +16,4 @@
 
 **Round 1 proof (2026-12-02):** On `ec506f8c128a3c90005001dd4d99e06a8e3ebd04`, the deterministic error case returned `[prompt, error, A]` instead of `[prompt, A, error]`. Pinned replay confirmed the same assertion passes on the production fix below (`transcript-snapshot-floor-R1-replay.log`).
 
-**Synced at:** `4b07c7356cd78cb0d3b86ab2d51531a743a72488` (production revision tested; error cards use the ordered item upsert path and the original error event still drives the toast).
+**Synced at:** `cbcfbf66ddabecbd81e7bab202439e0f7afca859` (production revision tested; error cards use the ordered item upsert path and the original error event still drives the toast).
