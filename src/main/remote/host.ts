@@ -40,7 +40,7 @@ export class RemoteHost implements RemoteHostPort {
   private ws: WebSocket | null = null;
   private status: RemoteState['status'] = 'off';
   private detail: string | undefined;
-  /** Bumped on enable/disable so a pending reconnect timer can be invalidated. */
+  /** Owns a start and its continuations until the next start, disable or close. */
   private generation = 0;
   /** A connect is between its start and opening its socket (it may be buying an access token). */
   private connectInFlight = false;
@@ -89,7 +89,7 @@ export class RemoteHost implements RemoteHostPort {
       generation: () => this.generation,
       relayFetch: (path, init) => this.relayClient.fetch(path, init),
       saveCreds: () => this.saveCreds(),
-      connect: () => this.connect(),
+      connect: (gen) => this.connect(gen),
       setStatus: (status, detail) => {
         this.status = status;
         this.detail = detail;
@@ -157,8 +157,15 @@ export class RemoteHost implements RemoteHostPort {
   }
 
   async enable(relayUrl: string, enrollToken: string): Promise<void> {
-    await this.prepare(relayUrl, enrollToken);
-    await this.connect();
+    const endpoint = assertEndpointUrl(relayUrl);
+    const gen = this.disableAndAdvance();
+    try {
+      await this.prepare(relayUrl, enrollToken, endpoint.origin, gen);
+      if (gen !== this.generation) return;
+      await this.connect(gen);
+    } catch (error) {
+      if (gen === this.generation) throw error;
+    }
   }
 
   /** Connect with Vocs: register this computer through a signed-in browser instead of the
@@ -167,16 +174,24 @@ export class RemoteHost implements RemoteHostPort {
    *  relay with the secret, and receives its credential sealed to its own key. An already
    *  registered computer just connects. */
   async signIn(relayUrl: string, open: (url: string) => Promise<void>, hostName = os.hostname() || 'desktop'): Promise<void> {
-    await this.prepare(relayUrl, '');
-    if (this.enrolled()) {
-      await this.connect();
-      return;
+    const endpoint = assertEndpointUrl(relayUrl);
+    const gen = this.disableAndAdvance();
+    try {
+      await this.prepare(relayUrl, '', endpoint.origin, gen);
+      if (gen !== this.generation) return;
+      if (this.enrolled()) await this.connect(gen);
+      else await this.pairing.beginSignIn(relayUrl, open, hostName, gen);
+    } catch (error) {
+      if (gen === this.generation) throw error;
     }
-    await this.pairing.beginSignIn(relayUrl, open, hostName, this.generation);
   }
 
   async disable(): Promise<void> {
-    this.generation++; // cancels any pending reconnect timer
+    this.disableAndAdvance();
+  }
+
+  private disableAndAdvance(): number {
+    const gen = ++this.generation;
     if (this.status !== 'off') {
       this.deps.log('info', `remote: disabled (${this.bridge.sessionCount()} client session(s) dropped)`);
       this.deps.audit?.record('disable');
@@ -190,6 +205,7 @@ export class RemoteHost implements RemoteHostPort {
     // A mirror clear still owed is retried on the next connect or upload, not while paused.
     this.mirrorTransport.cancelRetry();
     this.push();
+    return gen;
   }
 
   /** App-quit teardown: closes sockets and cancels timers without recording a user disable event or pushing state. */
@@ -205,21 +221,23 @@ export class RemoteHost implements RemoteHostPort {
   }
 
   /** Loads or creates this computer's identity for `relayUrl`, without connecting. */
-  private async prepare(relayUrl: string, enrollToken: string): Promise<void> {
-    const endpoint = assertEndpointUrl(relayUrl);
-    this.generation++;
-    await this.disable();
+  private async prepare(relayUrl: string, enrollToken: string, origin: string, gen: number): Promise<void> {
+    if (gen !== this.generation) return;
     const stored = await this.loadCreds();
-    this.creds = stored ?? { identity: await generateIdentity(), relayUrl, enrollToken, clients: {} };
-    this.creds.relayUrl = relayUrl;
-    if (enrollToken) this.creds.enrollToken = enrollToken;
+    if (gen !== this.generation) return;
+    const creds: HostCredentials = stored ?? { identity: await generateIdentity(), relayUrl, enrollToken, clients: {} };
+    if (gen !== this.generation) return;
+    creds.relayUrl = relayUrl;
+    if (enrollToken) creds.enrollToken = enrollToken;
     // One mirror key per host, handed to each browser at connect; generated once and kept so an
     // existing mirror stays readable across restarts.
-    if (!this.creds.mirrorKey) this.creds.mirrorKey = randomKeyB64();
+    if (!creds.mirrorKey) creds.mirrorKey = randomKeyB64();
+    this.creds = creds;
     await this.saveCreds();
+    if (gen !== this.generation) return;
     // The relay URL is configuration; tokens and keys stay out of the log.
-    this.deps.log('info', `remote: enabled for ${endpoint.origin} (${stored ? `${Object.keys(stored.clients).length} paired device(s)` : 'new identity'}${this.creds.deviceId ? ', enrolled' : ', not yet enrolled'})`);
-    this.deps.audit?.record('enable', { detail: endpoint.origin });
+    this.deps.log('info', `remote: enabled for ${origin} (${stored ? `${Object.keys(stored.clients).length} paired device(s)` : 'new identity'}${creds.deviceId ? ', enrolled' : ', not yet enrolled'})`);
+    this.deps.audit?.record('enable', { detail: origin });
   }
 
   startPairing(hostName: string): Promise<{ code: string; expiresAt: number }> {
@@ -323,10 +341,12 @@ export class RemoteHost implements RemoteHostPort {
    *  desktop keeps its host id; reconciliation then drops the browsers it no longer lists. */
   private async forgetRegistration(creds: HostCredentials, detail: string, rejected?: string): Promise<void> {
     if (this.creds !== creds || (rejected !== undefined && creds.deviceToken !== rejected) || !creds.deviceToken) return;
+    const gen = this.generation;
     delete creds.deviceToken;
     this.pairing.clearPairing();
     this.relayClient.clearAccess();
     await this.saveCreds();
+    if (gen !== this.generation || this.creds !== creds) return;
     this.detail = detail;
     this.deps.log('warn', `remote: ${detail}`);
     this.deps.audit?.record('host-revoked');
@@ -378,15 +398,15 @@ export class RemoteHost implements RemoteHostPort {
     await this.bridge.broadcastMirrorKey(creds.mirrorKey);
   }
 
-  private scheduleReconnect(): void {
-    const gen = this.generation;
+  private scheduleReconnect(gen: number): void {
+    if (gen !== this.generation) return;
     setTimeout(() => {
       // Something else may have reconnected meanwhile (enrollment reconnects at once, while the
       // old socket's close still schedules this): a second connect would replace a healthy
       // socket and strand every browser that just handshook over it.
       if (gen !== this.generation || this.connectInFlight) return;
       if (this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) return;
-      void this.connect();
+      void this.connect(gen);
     }, RECONNECT_MS);
   }
 
@@ -405,24 +425,25 @@ export class RemoteHost implements RemoteHostPort {
     if (this.creds) await this.deps.secrets.set('remote-host', JSON.stringify(this.creds));
   }
 
-  private async connect(): Promise<void> {
+  private async connect(gen: number): Promise<void> {
+    if (gen !== this.generation) return;
     const attempt = ++this.connectAttempt;
     this.connectInFlight = true;
     try {
-      await this.openSocket();
+      await this.openSocket(gen);
     } finally {
       // A superseded attempt finishing late must not clear a newer one's flag.
       if (attempt === this.connectAttempt) this.connectInFlight = false;
     }
   }
 
-  private async openSocket(): Promise<void> {
+  private async openSocket(gen: number): Promise<void> {
     const creds = this.creds;
     if (!creds) return;
     const socketBase = endpointSocketUrl(relayBaseUrl(creds.relayUrl)).replace(/\/$/, '');
-    const gen = this.generation;
     this.status = 'connecting';
     this.push();
+    if (gen !== this.generation) return;
     let auth = creds.enrollToken ?? '';
     if (this.enrolled()) {
       try {
@@ -435,7 +456,7 @@ export class RemoteHost implements RemoteHostPort {
           this.status = 'error';
           this.detail = 'relay unreachable';
           this.push();
-          this.scheduleReconnect();
+          this.scheduleReconnect(gen);
           return;
         }
         auth = creds.enrollToken ?? '';
@@ -459,11 +480,12 @@ export class RemoteHost implements RemoteHostPort {
     let opened = false;
     ws.on('open', () => {
       opened = true;
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || gen !== this.generation) return;
       this.status = enrolled ? 'online' : 'connecting';
       if (enrolled) this.detail = undefined;
       this.deps.log('info', `remote: relay connection open (${enrolled ? 'online' : 'awaiting enrollment'})`);
       this.push();
+      if (this.ws !== ws || gen !== this.generation) return;
       if (enrolled) void this.reconcile();
       if (enrolled) this.mirrorTransport.flushIfPending();
       if (enrolled) this.deps.onOnline?.();
@@ -475,7 +497,7 @@ export class RemoteHost implements RemoteHostPort {
       if (!opened) this.relayClient.invalidateIfMatching(auth);
       // Only the current socket's close counts: a stale socket (closed on reconnect)
       // must not clobber the new connection or wipe live sessions.
-      if (this.ws !== ws) return;
+      if (this.ws !== ws || gen !== this.generation) return;
       this.ws = null;
       this.pairing.clearDecision();
       const dropped = this.bridge.onSocketClosed();
@@ -483,10 +505,11 @@ export class RemoteHost implements RemoteHostPort {
         this.deps.log('info', `remote: relay connection closed (code ${code}${dropped.length ? `, ${dropped.length} client session(s) dropped` : ''}); reconnecting in 3s`);
         this.status = 'connecting';
         this.push();
-        this.scheduleReconnect();
+        this.scheduleReconnect(gen);
       }
     });
     ws.on('error', () => {
+      if (this.ws !== ws || gen !== this.generation) return;
       // Never log the error itself: ws messages may include the socket URL.
       this.deps.log('warn', 'remote: relay connection failed');
       this.status = 'error';
