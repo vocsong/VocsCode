@@ -87,6 +87,32 @@ function makeFacade() {
 }
 
 const timeoutMs = 1_000;
+it('keeps a newer check visible when a timed-out download fails late', async () => {
+  vi.useFakeTimers();
+  try {
+    const fake = makeFacade();
+    const published: UpdateState[] = [];
+    const service = new UpdateService({ facade: fake.facade, isPackaged: true, isAnySessionLive: () => false,
+      push: (state) => published.push(state), log: () => undefined, downloadTimeoutMs: timeoutMs });
+
+    service.check();
+    fake.finishCheck('available');
+    vi.advanceTimersByTime(timeoutMs);
+    expect(service.get()).toEqual({ status: 'error', error: 'download stalled for over 1s' });
+    service.check();
+    const before = published.length;
+    fake.finishDownload('error'); // The watchdog ended only the app phase, not the download.
+    fake.finishCheck('not-available');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const result = { status: 'up-to-date', checkedAt: Date.now() };
+    expect(published.slice(before)).toEqual([result]);
+    expect(service.get()).toEqual(result);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 const command = fc.constantFrom(
   'check', 'timeout', 'available', 'not-available', 'check-error', 'progress', 'downloaded', 'download-error'
 );
@@ -186,7 +212,9 @@ it('L3: once a newer updater phase starts, older phases cannot change or publish
     seed: process.env.CI ? 20261201 : undefined,
     examples: [
       [['check', 'timeout', 'check', 'not-available', 'check', 'available', 'timeout', 'check', 'available', 'downloaded']],
-      [['check', 'timeout', 'check', 'available', 'timeout', 'check', 'download-error']]
+      [['check', 'timeout', 'check', 'available', 'timeout', 'check', 'download-error']],
+      [['check', 'available', 'timeout', 'check', 'progress', 'downloaded', 'not-available']],
+      [['check', 'available', 'timeout', 'check', 'available', 'progress', 'download-error']]
     ]
   });
 });
