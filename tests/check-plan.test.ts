@@ -91,7 +91,7 @@ it.each([
   ['tests/formal-updater-phases.test.ts', ['formal.updater-phases', ...changedTests, ...staticChecks]],
 
 
-  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', ...changedTests, ...staticChecks]],
+  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', 'formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
   ['src/main/control/journal.ts', ['e2e.remote', 'formal.control-journal-idempotency', ...changedTests, ...staticChecks]],
   ['src/main/session-compaction.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-compaction-window.test.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
@@ -103,6 +103,10 @@ it.each([
 
   ['relay/src/devices.ts', ['e2e.remote', 'formal.relay-device-auth', 'formal.relay-device-revocation', 'formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
   ['tests/fake-relay.ts', ['formal.relay-device-auth', 'formal.relay-device-revocation', ...changedTests, ...staticChecks]],
+
+
+  ['src/main/util/fs.ts', ['formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
+  ['src/renderer/src/store/sessions-slice.ts', ['formal.transcript-snapshot-floor', ...rendererChecks]],
   ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],

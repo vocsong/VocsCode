@@ -59,8 +59,8 @@ function gate(): { promise: Promise<void>; open: () => void } {
 /** Hold the next transcript read open until `when` resolves. */
 function delayNextRead(when: Promise<void>): void {
   const read = store.readTranscript.bind(store);
-  vi.spyOn(store, 'readTranscript').mockImplementationOnce(async (id) => {
-    const items = await read(id);
+  vi.spyOn(store, 'readTranscript').mockImplementationOnce(async (...args) => {
+    const items = await read(...args);
     await when;
     return items;
   });
