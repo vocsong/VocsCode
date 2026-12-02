@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01):** With production at `c0f4fb682fd00fdce74950df7064415f8309ff2c`, the ordering property shrank to `send → open while live` (seed `20261201`, path `0:1:0`): the socket received `[1, 0]` instead of `[0, 1]`. The deterministic example failed with the same assertion on that pinned base and passed on the fix in regression replay. The unchanged properties passed on the fix.
 
-**Synced at:** `c8d99a03cb5b6890e2d8cbda7ac1d410cf71016b` (production revision tested; the relay buffers live data during the offline queue drain, and the formal file passed 4/4).
+**Synced at:** `9c243fff18444fa840e546dcadc1c95db57d8d19` (production revision tested; the relay buffers live data during the offline queue drain, and the formal file passed 4/4).
