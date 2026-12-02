@@ -144,7 +144,7 @@ export class FakeRelay {
       }) as typeof ws.send;
       this.meta.set(ws, { tags: [`${kind}:${id}`, BROADCAST_TAG[kind]], attachment: null });
       // Serialize one socket's frames like the Durable Object's per-message delivery.
-      let inbox = Promise.resolve();
+      let inbox = kind === 'client' ? this.router.clientOpened(ws, id).catch(() => undefined) : Promise.resolve();
       ws.on('message', (data) => {
         inbox = inbox.then(() => this.router.message(ws, String(data))).catch(() => undefined);
       });
@@ -152,7 +152,6 @@ export class FakeRelay {
         this.router.closed(ws);
         this.meta.delete(ws);
       });
-      if (kind === 'client') inbox = inbox.then(() => this.router.clientOpened(ws, id)).catch(() => undefined);
     });
   }
 }
