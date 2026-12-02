@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-02):** Omitted cache invalidation on the first 401. With seed `20261201`, the check shrank to two initial callers and one `401 → 200` request (path `0:1:0:2`): the retry sent the stale token instead of doing a fresh challenge and token exchange (`relay-client-token-retry-mutant.log`). The unmutated check passes.
 
-**Synced at:** `91aff3ae0138a2a5d755a8d359eb6ca23e56bac0` (production revision tested; `RelayClient` itself is unchanged).
+**Synced at:** `6ede69308e2f5da29b199244e27d7c8ed63e2edf` (production revision tested; `RelayClient` itself is unchanged).

@@ -16,4 +16,4 @@
 
 **Round 2 proof (2026-12-02):** Enable → disable before open → handshake `error` then `close` failed against the pinned develop base `e08bc44f` (`error` instead of `off`), then passed with no reconnect scheduled (`remote-host-reconnect-R2-replay.log`). Canceling enable during its credential write failed on `ee0cea8a` (missing audit entry), then passed with the entry and no connection (`remote-host-reconnect-R2-audit-replay.log`). Removing only the timer's in-flight guard produced three total sockets instead of two (the original and its replacement); the unmutated case still peaks at one open or opening socket (`remote-host-reconnect-R2-token-mutant.log`). The older pairing mutant also removed the pre-existing socket ownership check; it does not demonstrate a failure on develop.
 
-**Synced at:** `98bde3ead78642accdd6e194898726adb8c1066a` (production revision tested; completed enable writes are now logged and audited even when connection is canceled).
+**Synced at:** `6ede69308e2f5da29b199244e27d7c8ed63e2edf` (production revision tested; completed enable writes are now logged and audited even when connection is canceled).
