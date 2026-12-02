@@ -90,12 +90,12 @@ it.each([
   ['src/main/updater.ts', ['formal.updater-phases', 'live.packaged-update', ...changedTests, ...staticChecks]],
   ['tests/formal-updater-phases.test.ts', ['formal.updater-phases', ...changedTests, ...staticChecks]],
 
-  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
+
+  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', ...changedTests, ...staticChecks]],
   ['src/main/control/journal.ts', ['e2e.remote', 'formal.control-journal-idempotency', ...changedTests, ...staticChecks]],
   ['src/main/session-compaction.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-compaction-window.test.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-session-approvals.test.ts', ['formal.session-approvals', ...changedTests, ...staticChecks]],
-  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', ...changedTests, ...staticChecks]],
   ['tests/formal-session-store-persistence.test.ts', ['formal.session-store-persistence', ...changedTests, ...staticChecks]],
 
   ['relay/src/pairing.ts', ['formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
