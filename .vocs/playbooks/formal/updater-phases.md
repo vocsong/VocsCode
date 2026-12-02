@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01 Pacific / 2026-12-02 UTC):** Pre-fix production code failed on `check → available → timeout → check → download-error` (seed `20261201`, shrink path `1:2:0`): the stale download published `error` during the newer check. A named replay against pinned `origin/develop` likewise published `error` instead of the newer check's `up-to-date` result. The replay and unchanged property both passed on the production fix.
 
-**Synced at:** `ecbd1d6ce9804f688b3224ae772c27643ef0ef1b` (production revision tested; global errors are diagnostic only).
+**Synced at:** `b1953b20b60eb953c814fdbc0040b59b3ad1888e` (production revision tested; global errors are diagnostic only).
