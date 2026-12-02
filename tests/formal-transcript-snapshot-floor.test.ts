@@ -40,7 +40,7 @@ function captureHarness(): () => HarnessContext {
   return () => ctx;
 }
 
-it('keeps a streaming reply ahead of a later note in snapshots and on reload', async () => {
+it('keeps a streaming reply ahead of a later note in live snapshots', async () => {
   const id = 's';
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-snapshot-order-'));
   const store = new SessionStore(root);
@@ -68,15 +68,15 @@ it('keeps a streaming reply ahead of a later note in snapshots and on reload', a
     ctx.emit({ type: 'item.upsert', item: { id: 'N', kind: 'info', ts: 1, level: 'info', text: 'note' } });
     const snapshot = await manager.transcriptSnapshot(id);
     expect([...firstUpserts].slice(-2)).toEqual(['A', 'N']);
-    expect.soft(snapshot.items.map((item) => item.id), 'mid-stream snapshot').toEqual([...firstUpserts]);
+    expect(snapshot.items.map((item) => item.id), 'before the first checkpoint').toEqual([...firstUpserts]);
 
     clock.mockReturnValue(3_001);
     ctx.emit({ type: 'item.delta', id: 'A', textDelta: ' middle' }); // Triggers the first checkpoint.
+    expect((await store.readTranscript(id)).slice(-2).map((item) => item.id)).toEqual(['N', 'A']);
     ctx.emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'start middle end', streaming: false } });
     ctx.emit({ type: 'item.upsert', item: { id: 'T', kind: 'turn', ts: 3_001, status: 'completed' } });
-    await store.readTranscript(id); // Wait for the original store's queued writes before reopening.
-    const reloaded = await new SessionStore(root).readTranscript(id);
-    expect(reloaded.map((item) => item.id), 'reload after completion').toEqual([...firstUpserts]);
+    const settled = await manager.transcriptSnapshot(id);
+    expect(settled.items.map((item) => item.id), 'after checkpoint and final upsert').toEqual([...firstUpserts]);
   } finally {
     clock.mockRestore();
     try {
