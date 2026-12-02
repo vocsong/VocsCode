@@ -106,7 +106,11 @@ function processSnapshot(pid, timeout) {
     const filter = pid === undefined ? '' : ` -Filter 'ProcessId=${pid}'`;
     const result = exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process${filter} | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$_.CreationDate.ToUniversalTime().Ticks } }`], undefined, timeout);
-    if (result.status !== 0) throw new Error('Windows process query failed');
+    if (result.status !== 0) {
+      const detail = result.error?.code ?? `exit ${result.status ?? result.signal ?? 'unknown'}`;
+      const stderr = result.stderr?.trim().slice(0, 500);
+      throw new Error(`Windows process query failed (${detail})${stderr ? `: ${stderr}` : ''}`);
+    }
     return result.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => {
       const [pid, parent, ticks] = line.trim().split(/\s+/);
       return { pid: Number(pid), parent: Number(parent), started: BigInt(ticks), startTime: `windows:${ticks}` };
