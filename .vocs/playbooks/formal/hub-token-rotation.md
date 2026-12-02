@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01 finding; 2026-12-02 fix verification):** On pre-fix production (`c0f4fb682fd00fdce74950df7064415f8309ff2c`), the Hub terminal-reply property shrank to zero extra calls (`[[]]`, path `0:0`): Connect → finish authorization → expire access → use → rotate without `models:read`. The vault cleared, but revocation of the discarded rotation was not attempted. The named deterministic test failed for that same reason on the pinned base and passed on the fix (`regression-replay.mjs`: `CONFIRMED`); the full formal file passed 5/5 on the fix.
 
-**Synced at:** `c06928b6d01e3863a613a71237e0fc1840e08d4e` (production revision tested; Hub and account scope refusals attempt revocation of both tokens).
+**Synced at:** `6de1fe776f784ee8a47668fadd2a967a6f186e45` (production revision tested; Hub and account scope refusals attempt revocation of both tokens).
