@@ -181,7 +181,7 @@ function enrollmentFixture(initial: HostCredentials, audit?: RemoteAudit) {
       await settle(() => save.release.resolve());
       save = gate();
     },
-    tick: () => settle(() => vi.advanceTimersByTimeAsync(3_001)),
+    tick: () => settle(async () => { await vi.advanceTimersByTimeAsync(3_001); }),
     pairResult: async (socket: TestSocket, webPub: ReturnType<typeof publicOf>) => {
       await host.startPairing('Fixture PC');
       socket.receive({ t: 'pair.request', code, hostPub: publicOf(initial.identity), webPub });
