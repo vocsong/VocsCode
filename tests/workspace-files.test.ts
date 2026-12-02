@@ -304,6 +304,9 @@ describe('resolveWorkspaceFile', () => {
     await fs.mkdir(path.join(root, 'nested', 'file.md'));
     // The exact path wins over the suffix search: it exists, and it is a folder.
     await expect(resolveWorkspaceFile(root, 'nested/file.md')).resolves.toEqual({ status: 'resolved', path: 'nested/file.md', kind: 'directory' });
+    // A folder is only ever found by its exact path; the suffix scan still searches files only.
+    await fs.mkdir(path.join(root, 'nested', 'deep-folder'), { recursive: true });
+    await expect(resolveWorkspaceFile(root, 'deep-folder')).resolves.toEqual({ status: 'missing' });
   });
 
   it('rejects malformed and unsafe paths before accessing the filesystem', async () => {

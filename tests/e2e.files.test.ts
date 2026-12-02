@@ -104,6 +104,8 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await fs.writeFile(imagePath, Buffer.from(png, 'base64'));
     await fs.writeFile(absoluteImagePath, Buffer.from(absolutePng, 'base64'));
     await fs.writeFile(path.join(tmp, 'outside.png'), Buffer.from(png, 'base64'));
+    // A non-image outside the folder: the drawer previews it read-only, so it gets its own kind.
+    await fs.writeFile(path.join(tmp, 'outside.txt'), 'outside the session folder');
     await fs.writeFile(path.join(checkout, '.env'), 'DO_NOT_RENDER_THIS_SECRET');
     await fs.writeFile(path.join(checkout, 'README.md'), 'An image preview must not open this file.');
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
@@ -117,7 +119,8 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     const text = [
       '**Relative screenshot**', '![Relative screenshot](tests/artifacts/shot%20with%20spaces.png)',
       '**Absolute screenshot**', `![Absolute screenshot](<${absoluteImagePath.replace(/\\/g, '/')}>)`,
-      '<a class="file-ref" data-file="README.md" role="link" tabindex="0">![Linked screenshot](tests/artifacts/shot%20with%20spaces.png)</a>',
+      // An image inside a markdown link: the image previews, the enclosing link never activates.
+      '[![Linked screenshot](tests/artifacts/shot%20with%20spaces.png)](README.md)',
       '![Missing screenshot](tests/artifacts/missing.png)',
       '![Outside screenshot](../outside.png)',
       '![Not an image](.env)',
@@ -128,6 +131,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
         '[Artifact folder](tests/artifacts/)',
         '[Screenshot file](tests/artifacts/shot%20with%20spaces.png)',
         `[Outside file](<${path.join(tmp, 'outside.png').replace(/\\/g, '/')}>)`,
+        `[Outside text](<${path.join(tmp, 'outside.txt').replace(/\\/g, '/')}>)`,
         '[Send mail](mailto:help@example.com)',
         '[Section anchor](#section)',
       ].join(' · '),
@@ -162,6 +166,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     const actions = [
       ['external', 'External site'], ['pr', 'Demo pull request'], ['file', 'Workspace readme'],
       ['folder', 'Artifact folder'], ['image-file', 'Screenshot file'], ['external-image', 'Outside file'],
+      ['external-file', 'Outside text'],
       ['image-preview', 'Preview Relative screenshot'],
     ] as const;
     const colors = await Promise.all(actions.map(async ([kind, name]) => {

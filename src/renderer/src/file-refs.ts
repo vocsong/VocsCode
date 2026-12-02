@@ -79,6 +79,8 @@ export function parseFileRef(raw: string, { link = false, any = false }: { link?
   // After a line suffix, a colon can only belong to a Windows drive letter.
   if ((/^[A-Za-z]:[\\/]/.test(text) ? text.slice(2) : text).includes(':')) return null;
 
+  // A path is written `/api/users` and `/G:/repo/a.ts`: only the second has a drive to name.
+  const siteRoot = text.startsWith('/') && !/^\/[A-Za-z]:[\\/]/.test(text);
   const isDir = /[\\/]$/.test(text);
   const normalized = text.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^\.\//, '');
   const segments = normalized.split('/').filter((seg, i) => !(i === 0 && seg === ''));
@@ -90,7 +92,12 @@ export function parseFileRef(raw: string, { link = false, any = false }: { link?
   // as one (`scripts/install-macos`, `.github/workflows`, `geometry.3mf`). Only a reference the
   // author marked as a path (`any`: a code span or a link target) gets here, and a separator is
   // required, so a bare English word never turns into a link; the Files drawer resolves the rest.
-  if (!looksLikeFileName(base) && (!any || segments.length < 2)) return null;
+  if (!looksLikeFileName(base)) {
+    if (!any || segments.length < 2) return null;
+    // A site-root path (`/api/users`) is a web address, and a slash pair of abbreviations
+    // (`TCP/IP`, `I/O`, `N/A`) is prose. Neither becomes a link, whatever the author wrapped it in.
+    if (siteRoot || (base.length <= 3 && base === base.toUpperCase())) return null;
+  }
   return line ? { path: normalized, line } : { path: normalized };
 }
 

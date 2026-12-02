@@ -122,6 +122,24 @@ describe('renderMarkdown file references', () => {
     expect(html).not.toContain('data-file');
   });
 
+  it('leaves a backticked slash pair and a site-root path alone', () => {
+    // `any` relaxes the extension rule for a path; it must not turn prose or a web path into one.
+    const prose = renderMarkdown('Either `TCP/IP` or `I/O` here, and `scripts/install-macos` is a path.', { fileLinks: true });
+    expect(prose).not.toContain('data-file="TCP/IP"');
+    expect(prose).not.toContain('data-file="I/O"');
+    expect(prose).toContain('data-file="scripts/install-macos"');
+    const site = renderMarkdown('[docs](/api/users)', { fileLinks: true });
+    expect(site).not.toContain('data-file');
+  });
+
+  it('drops a file reference written as raw HTML', () => {
+    // `data-file` is the renderer's channel; authored markup naming a local file must not get one.
+    const html = renderMarkdown('<span data-file="C:/Users/x/.ssh/id_rsa" data-line="2">docs</span>', { fileLinks: true });
+    expect(html).not.toContain('data-file');
+    expect(html).not.toContain('data-line');
+    expect(html).toContain('docs');
+  });
+
   it('does not start a path inside a URL', () => {
     // `file:///G:/x` must not be read as a drive path beginning at its last `e`.
     const html = renderMarkdown('Open file:///G:/proj/report.html and https://example.com/a/b.ts directly.', { fileLinks: true });

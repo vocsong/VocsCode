@@ -83,7 +83,7 @@ describe('transcript link destinations', () => {
     await user.click(link('Outside PNG'));
     // Outside the session folder it still opens here, read-only, rather than only in Explorer.
     expect(useStore.getState().layout.filePreview).toMatchObject({ path: 'G:/elsewhere/shot.png', external: true });
-    expect(host.invoke).not.toHaveBeenCalledWith('app:showInFolder', expect.anything());
+    expect(host.invoke.mock.calls).toEqual([]);
   });
 
   it('updates the PR kind with active session and keeps issues, PR subpages and URL labels external', async () => {

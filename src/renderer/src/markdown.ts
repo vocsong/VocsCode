@@ -122,6 +122,11 @@ function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
       // skills and issue bodies leaves paths as text.
       return fileLinks && linkDepth === 0 ? linkProsePaths(t.text) : escapeHtml(t.text);
     },
+    html({ text }) {
+      // Authored HTML cannot declare a file reference. `data-file`/`data-line` are the renderer's
+      // own channel, and honouring a model-written one would let a reply name any local file.
+      return text.replace(/\sdata-(?:file|line)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    },
     image({ href, title, text }) {
       // A remote page must not fetch images from arbitrary hosts; drop them entirely.
       if (web) return '';

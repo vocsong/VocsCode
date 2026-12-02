@@ -242,11 +242,18 @@ export async function readLocalFile(absolute: string, maxBytes?: number): Promis
 export async function readLocalImage(absolute: string): Promise<WorkspaceImage | null> {
   const mimeType = imageMimeType(absolute);
   if (!mimeType) return null;
-  const stat = await fs.lstat(absolute);
-  if (!stat.isFile()) return null;
-  if (stat.size > MAX_IMAGE_BYTES) return { mimeType, data: '', size: stat.size, tooLarge: true };
-  const bytes = await fs.readFile(absolute);
-  return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false };
+  // Open first and stat the handle, so a leaf swapped for a link or a FIFO after the check cannot
+  // change what is read (the same reason the text read below pins a descriptor).
+  const handle = await fs.open(absolute, constants.O_RDONLY | SAFE_OPEN_FLAGS);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) return null;
+    if (stat.size > MAX_IMAGE_BYTES) return { mimeType, data: '', size: stat.size, tooLarge: true };
+    const bytes = await handle.readFile();
+    return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false };
+  } finally {
+    await handle.close();
+  }
 }
 
 function assertWritableTextFile(stat: BigIntStats): void {

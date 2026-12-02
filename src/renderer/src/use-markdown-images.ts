@@ -76,16 +76,20 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
       // becomes a link that opens it in the browser instead of a line of dead text.
       if (/^https?:\/\//i.test(raw.trim())) {
         const url = raw.trim();
-        const link = document.createElement('a');
-        // A real href so the transcript labels it like any other web link and the shared click
-        // handler opens it; the page still never fetches the picture itself.
-        link.href = url;
-        link.target = '_blank';
-        link.rel = 'noreferrer';
-        link.className = 'file-ref';
-        link.textContent = alt;
-        link.title = 'Open image in the browser';
-        placeholder.replaceChildren(link);
+        // `[![alt](img)](target)` already wraps this placeholder in an anchor; nesting another is
+        // invalid DOM and would open the image instead of the author's target.
+        if (!placeholder.closest('a')) {
+          const link = document.createElement('a');
+          // A real href so the transcript labels it like any other web link and the shared click
+          // handler opens it; the page still never fetches the picture itself.
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noreferrer';
+          link.className = 'file-ref';
+          link.textContent = alt;
+          link.title = 'Open image in the browser';
+          placeholder.replaceChildren(link);
+        }
         continue;
       }
       const inside = localPath(cwd, raw);

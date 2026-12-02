@@ -158,6 +158,8 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
         if (result.status === 'resolved') {
           // A reply can name a folder (`.github/workflows`); browsing it is the only useful open.
           if (result.kind === 'directory') {
+            // The drawer holds this target; close it first or it spins on an empty preview forever.
+            close();
             useStore.getState().revealFile(sessionId, `${result.path}/`, undefined, { exact: true });
             return;
           }
@@ -193,6 +195,8 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const editable = isText && !preview.truncated && !preview.readOnly && canInvoke('fs:writeText');
   const blocked = reading || resolving || !!matches;
   const pathKey = keyFor(preview?.path ?? '');
+  /** An external target is already absolute; joining it to the session root invents a path. */
+  const absolutePath = (p: string) => target.external ? p : `${root.replace(/[\\/]+$/, '')}/${p}`;
   const draft = drafts.get(pathKey);
   const text = draft?.text ?? (preview ? editorText(preview.content) : '');
   const dirty = !!draft;
@@ -305,7 +309,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
             <Button size="sm" icon="refresh" onClick={failure.retry}>Retry</Button>
             <Button size="sm" icon="copy" onClick={async () => {
               const seq = readSeq.current;
-              const path = `${root.replace(/[\\/]+$/, '')}/${failure.path}`;
+              const path = absolutePath(failure.path);
               try {
                 await navigator.clipboard.writeText(/^[A-Za-z]:/.test(root) ? path.replace(/\//g, '\\') : path);
                 if (current(seq)) setCopyStatus('Path copied');
@@ -332,7 +336,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
             <div className="file-binary">
               <span className="muted small">Binary file, no text preview.</span>
               {canInvoke('app:showInFolder') && (
-                <Button size="sm" icon="folder" onClick={() => void invoke('app:showInFolder', { sessionId, path: `${root}/${preview.path}` }).then((r) => !r.ok && toast(r.error ?? 'Could not show the file', 'error'))}>
+                <Button size="sm" icon="folder" onClick={() => void invoke('app:showInFolder', { sessionId, path: absolutePath(preview.path) }).then((r) => !r.ok && toast(r.error ?? 'Could not show the file', 'error'))}>
                   Show in {fileManagerName()}
                 </Button>
               )}
