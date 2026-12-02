@@ -26,7 +26,7 @@ import { _electron as electron, type ElectronApplication, type Locator, type Pag
 import { MCP_BUILTIN_IDS, type ProviderConfig, type SessionMeta, type TranscriptItem } from '../src/shared/types';
 import { HARNESSES } from '../src/shared/harness-meta';
 import type { PushPayloads } from '../src/shared/ipc';
-import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, openAnalytics, openNewSession, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -1818,5 +1818,23 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(await fs.readFile(path.join(noShareWtPath, 'local-edit.txt'), 'utf8')).toBe('stay dirty without handoff\n');
     expect((await fs.readdir(path.join(project, '.vocs-code', 'worktrees'))).sort()).toEqual(['noshare-wt', 'shared-wt']);
     expect(await win.locator('.sidebar-list [data-testid="session-row"]').count()).toBe(2);
+
+    // Cursor needs no turn or account connection to verify that earlier spend remains visible.
+    await win.locator(`[data-session-id="${seededHandoff.id}"]`).click();
+    await win.evaluate((id) => window.harness.invoke('sessions:switchHarness', { id, harness: 'cursor' }), seededHandoff.id);
+    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'cursor', pill: 'Cursor', project: 'project', name: 'Continue in same worktree' });
+    await win.locator('aside.panel').getByRole('button', { name: 'Usage', exact: true }).click();
+    await expect.poll(() => win.locator('.usage-hero-value').innerText()).toBe('$1.25');
+    const analytics = await win.evaluate(() => window.harness.invoke('analytics:summary', { days: 0 }));
+    const tracked = analytics.sessions.find((s) => s.id === seededHandoff.id);
+    expect(tracked?.harness).toBe('cursor');
+    expect(tracked?.byHarness?.claude?.usage).toMatchObject({ costUsd: 1.25, turns: 1 });
+    expect(tracked?.byHarness?.native?.usage).toMatchObject({ costUsd: 0, turns: 2 });
+    expect(tracked?.byHarness?.cursor).toBeUndefined();
+    await openAnalytics(win);
+    await win.getByRole('tab', { name: 'Sessions', exact: true }).click();
+    const analyticsRow = win.getByRole('row', { name: /Continue in same worktree/ });
+    await expect.poll(() => analyticsRow.locator('.slist-cost').innerText()).toBe('$1.25');
+    expect(requests).toHaveLength(3);
   }, 180_000);
 });

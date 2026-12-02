@@ -821,4 +821,20 @@ describe('analytics dashboard', () => {
     fireEvent.change(ui.getByRole('searchbox', { name: 'Search sessions' }), { target: { value: 'claude-sonnet-4-5' } });
     expect(container.textContent).toContain('Switched session');
   });
+
+  it('shows the lifetime spend in Analytics after switching to Cursor', async () => {
+    reset();
+    const prior = rec('s_cursor_switch', 'claude', 'opus', 2, 1);
+    summary.sessions = [{
+      ...prior, harness: 'cursor', provider: 'cursor', model: 'auto',
+      byHarness: { claude: { usage: prior.usage, toolCalls: prior.toolCalls, durationMs: 0, speed: { tokens: 0, ms: 0 } } }
+    }];
+    const { container } = render(<AnalyticsDashboard />);
+    const ui = within(container);
+    expect(await ui.findByText('$6.50')).toBeTruthy();
+    fireEvent.click(ui.getByRole('radio', { name: 'All time' }));
+    fireEvent.click(ui.getByRole('tab', { name: 'Sessions' }));
+    const row = ui.getByRole('row', { name: /Session s_cursor_switch/ });
+    expect(within(row).getByText('$2.00', { exact: true })).toBeTruthy();
+  });
 });

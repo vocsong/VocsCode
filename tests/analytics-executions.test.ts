@@ -112,6 +112,33 @@ describe('ExecutionLog', () => {
     expect(b.allTurns().find((t) => t.turn === 2)?.usage).toBeUndefined();
   });
 
+  it('does not reopen an unfinished turn from before a harness switch after restart', async () => {
+    const dir = tmpDir();
+    const now = Date.now();
+    const oldModel = { provider: 'anthropic', model: 'sonnet' };
+    const newModel = { provider: 'openai', model: 'gpt-5' };
+    const session = meta('s_switch', 'claude', oldModel);
+    const before = new AnalyticsStore(dir, { log });
+    await before.load([session]);
+    before.recordUserMessage(session, { id: 'old-user', kind: 'user', ts: now, text: 'start' }, now);
+    session.config.harness = 'native';
+    session.activeModel = newModel;
+    before.touchSession(session);
+    await before.flush();
+
+    const after = new AnalyticsStore(dir, { log });
+    await after.load([session]);
+    after.recordToolCall(session.id, tool('new-tool', 'ls', undefined, 'done', { ts: now + 1000 }), now + 1000);
+    after.recordTurn(session, { id: 'new-turn', kind: 'turn', ts: now + 2000, status: 'completed' }, now + 2000);
+
+    expect(after.executions.allTurns().map(({ harness, model, status }) => [harness, model, status])).toEqual([
+      ['claude', 'anthropic/sonnet', 'open'],
+      ['native', 'openai/gpt-5', 'completed']
+    ]);
+    expect(after.executions.all()[0]).toMatchObject({ harness: 'native', model: 'openai/gpt-5', turn: 0 });
+    await after.flush();
+  });
+
   it('re-derives outcomes from stored facts when the classifier version moves, and rewrites the file', async () => {
     const dir = tmpDir();
     const file = path.join(dir, 'analytics-executions.jsonl');

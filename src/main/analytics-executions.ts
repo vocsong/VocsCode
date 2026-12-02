@@ -68,7 +68,7 @@ export class ExecutionLog {
   private records: ExecutionRecord[] = [];
   private turns: TurnRecord[] = [];
   private ids = new Set<string>();
-  private turnIndex = new Map<string, number>();
+  private latestTurn = new Map<string, TurnRecord>();
   private openTurns = new Map<string, TurnRecord>();
   private meta: LogMeta = { version: ANALYTICS_SCHEMA_VERSION, classifierVersion: OUTCOME_CLASSIFIER_VERSION, backfilled: {} };
   private pending: string[] = [];
@@ -124,9 +124,9 @@ export class ExecutionLog {
     this.turns = [...turns.values()].sort((a, b) => a.startTs - b.startTs || a.id.localeCompare(b.id));
     const pruned = this.prune(Date.now());
     this.ids = new Set(this.records.map((r) => r.id));
+    // Keep the sequence across restarts. An unfinished row is historical and cannot own a live completion.
     for (const t of this.turns) {
-      this.turnIndex.set(t.sessionId, Math.max(this.turnIndex.get(t.sessionId) ?? 0, t.turn));
-      if (t.status === 'open') this.openTurns.set(t.sessionId, t);
+      if (t.turn > (this.latestTurn.get(t.sessionId)?.turn ?? 0)) this.latestTurn.set(t.sessionId, t);
     }
     const duplicates = lines.length - records.size - turns.size;
     if (reclassified) this.deps.log('info', `analytics: reclassified ${reclassified} execution record(s) with outcome classifier v${OUTCOME_CLASSIFIER_VERSION}`);
@@ -221,7 +221,7 @@ export class ExecutionLog {
       projectRoot: ctx.projectRoot,
       os: this.osKey,
       arch: this.arch,
-      turn: this.turnIndex.get(sessionId) ?? 0,
+      turn: this.turnForExecution(sessionId, ctx.harness),
       ingest: ctx.ingest,
       facts,
       derived,
@@ -262,7 +262,7 @@ export class ExecutionLog {
       projectRoot: ctx.projectRoot,
       os: this.osKey,
       arch: this.arch,
-      turn: this.turnIndex.get(sessionId) ?? 0,
+      turn: this.turnForExecution(sessionId, ctx.harness),
       ingest: ctx.ingest,
       facts,
       derived,
@@ -279,8 +279,7 @@ export class ExecutionLog {
   recordUser(sessionId: string, item: UserItem, ctx: ExecutionContext): TurnRecord | null {
     const open = this.openTurns.get(sessionId);
     if (item.queuedAs && open) return null;
-    const turn = (this.turnIndex.get(sessionId) ?? 0) + 1;
-    this.turnIndex.set(sessionId, turn);
+    const turn = (this.latestTurn.get(sessionId)?.turn ?? 0) + 1;
     const record: TurnRecord = {
       v: ANALYTICS_SCHEMA_VERSION,
       id: `${sessionId}:turn:${turn}`,
@@ -294,6 +293,7 @@ export class ExecutionLog {
       ingest: ctx.ingest
     };
     this.openTurns.set(sessionId, record);
+    this.latestTurn.set(sessionId, record);
     this.turns.push(record);
     this.enqueue({ k: 't', ...record });
     return record;
@@ -304,13 +304,17 @@ export class ExecutionLog {
     this.openTurns.delete(sessionId);
   }
 
+  private turnForExecution(sessionId: string, harness: string): number {
+    const latest = this.latestTurn.get(sessionId);
+    return latest?.harness === harness ? latest.turn : 0;
+  }
+
   /** Closes the session's open turn with the harness's verdict; a turn without a known start gets one. */
   recordTurn(sessionId: string, item: TurnItem, ctx: ExecutionContext): TurnRecord {
     let record = this.openTurns.get(sessionId);
     const endTs = ctx.ingest === 'live' ? ctx.now : item.ts;
     if (!record) {
-      const turn = (this.turnIndex.get(sessionId) ?? 0) + 1;
-      this.turnIndex.set(sessionId, turn);
+      const turn = (this.latestTurn.get(sessionId)?.turn ?? 0) + 1;
       record = {
         v: ANALYTICS_SCHEMA_VERSION,
         id: `${sessionId}:turn:${turn}`,
@@ -324,6 +328,7 @@ export class ExecutionLog {
         ingest: ctx.ingest
       };
       this.turns.push(record);
+      this.latestTurn.set(sessionId, record);
     }
     record.status = item.status;
     record.endTs = endTs;
