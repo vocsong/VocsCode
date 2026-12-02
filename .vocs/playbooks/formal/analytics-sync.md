@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-01–2026-12-02):** Pre-fix production sent `PUT /v1/analytics/part?id=tools` after `relay refuses clear → disable sharing → enable sharing` without a confirmed DELETE (seed `20261201`, path `7:6:8:9`, `analytics-sync-finding.log`). The check passed with production fix `68244c69ee0f239fc962078a528e8a16f786b3c0`. Removing the check for a skipped clear also fails: `relay misses DELETE → disable sharing → enable sharing` sends the same premature PUT (seed `20261201`, path `1:11`, `analytics-sync-R1-skipped-clear-mutant.log`). The mutant was discarded and the check passed on unchanged production.
 
-**Synced at:** `68244c69ee0f239fc962078a528e8a16f786b3c0` (production revision tested; subsequent uploads wait for confirmation of any owed clear).
+**Synced at:** `b3b290d92e91a042ee6dcbbabbb5411f0ee1dcbd` (production revision tested; subsequent uploads wait for confirmation of any owed clear).

@@ -14,4 +14,4 @@
 
 **Broken-variant proof (2026-12-02):** A scratch copy of `AnalyticsSync.sync()` set `again` but dropped the follow-up call. The check exited 1 and shrank to `sync → sync` (seed `20261201`, path `0:2:2:4`): after confirming the first manifest, the model expected two snapshot reads but got one. See `analytics-sync-coalescing-mutant.log`. The mutant was discarded and the check passed on unchanged production.
 
-**Synced at:** `68244c69ee0f239fc962078a528e8a16f786b3c0` (production revision tested; single-flight and follow-up behavior are unchanged by the clear-before-upload fix).
+**Synced at:** `b3b290d92e91a042ee6dcbbabbb5411f0ee1dcbd` (production revision tested; single-flight and follow-up behavior are unchanged by the clear-before-upload fix).
