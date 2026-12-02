@@ -31,6 +31,7 @@ use the linked commands and coverage rules instead of copying them here.
 | Shared contract, uncertain scope, toolchain | L0 L1 (+L2 if user-visible) | Use steps 2 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review). |
 | Anything user-visible in the app | + L2 | Use [E2E upkeep and the narrow manual exception](../../docs/TESTING.md#keeping-the-suites-alive). |
 | Session completion ownership (`src/main/session-manager.ts`, `src/main/store.ts`, `src/main/harness/**`, `tests/session-stop.test.ts`) | + L3 | Run the [session completion ownership check](formal/session-completion-ownership.md). |
+| Hub token rotation (`src/main/vocs-hub.ts`, `src/main/vocs-account.ts`, `tests/formal-hub-token-rotation.test.ts`) | + L3 | Run the [Hub token rotation check](formal/hub-token-rotation.md). |
 | Compaction window (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction window check](formal/compaction-window.md). |
 | Compaction exclusivity (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction exclusivity check](formal/compaction-exclusivity.md). |
 | Codex turn admission (`src/main/harness/codex-app-server.ts`, `tests/formal-codex-turn-admission.test.ts`, `tests/codex-turn-state.test.ts`) | + L3 | Run the [Codex turn admission check](formal/codex-turn-admission.md). |
