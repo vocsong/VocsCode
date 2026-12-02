@@ -65,9 +65,10 @@ function scenario() {
   const fakeGh = path.join(fixtures, 'fake-gh.cjs');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      // Preserve the hosted Windows environment for PowerShell/CIM, but never inherit Git overrides.
-      process.platform === 'win32' ? !/^git_/i.test(key) :
-        /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive)$/i.test(key))),
+      /^(path|pathext|systemroot|windir|comspec|temp|tmp|tmpdir|home|userprofile|systemdrive)$/i.test(key) ||
+      // Preserve the Windows profile, platform and module-discovery environment for PowerShell/CIM.
+      // Do not pass host Node preload options, Git configuration or credentials to the fixture.
+      (process.platform === 'win32' && /^(allusersprofile|appdata|commonprogramfiles(\(x86\)|w6432)?|computername|homedrive|homepath|localappdata|logonserver|number_of_processors|os|processor_(architecture|architew6432|identifier|level|revision)|programdata|programfiles(\(x86\)|w6432)?|programw6432|psmodulepath|public|sessionname|userdomain(_roamingprofile)?|username)$/i.test(key)))),
     LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_ALLOW_PROTOCOL: 'file',
     VOCS_READINESS_GH: fakeGh, VOCS_BUILDERS_GH_SCRIPT: fakeGh,
     TEST_GH_CALLS: callsFile, TEST_GH_REPLIES: repliesFile,
