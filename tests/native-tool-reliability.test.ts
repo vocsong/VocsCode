@@ -64,7 +64,7 @@ const signal = () => new AbortController().signal;
 // in the child's working directory, so the recorded cwd would never match a short-form fixture.
 beforeEach(async () => { cwd = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'native-tools-'))); mocks.fallback = false; mocks.failWorker = false; mocks.shell = 'default'; mocks.workerTerminated.mockClear(); mocks.step.mockReset(); });
 // A cold Windows shell (PowerShell) can take well over 10 s to run a scripted turn on a loaded runner.
-const TURN_TIMEOUT = process.platform === 'win32' ? 30_000 : 10_000;
+const TURN_TIMEOUT = process.platform === 'win32' ? 25_000 : 10_000;
 /** Every adapter a test made, so cleanup can stop it before the workspace goes. */
 const adapters = new Set<NativeAdapter>();
 const track = (adapter: NativeAdapter) => (adapters.add(adapter), adapter);
@@ -139,18 +139,42 @@ function running(pid: number): boolean {
 }
 
 describe('native test cleanup', () => {
-  it('stops a turn that is still running a shell, so the workspace can be removed', async () => {
-    await fs.writeFile(path.join(cwd, 'hold.cjs'), "require('fs').writeFileSync('hold.pid', String(process.pid)); setInterval(() => {}, 1000);");
+  it('stops a turn that is still running a shell, so the workspace can be removed', async ({ onTestFinished }) => {
+    const workspace = cwd;
+    const watchdog = 'fixture watchdog expired';
+    // The child exits on its own if cancellation breaks, but that must not count as cleanup.
+    await fs.writeFile(path.join(workspace, 'hold.cjs'), [
+      `setTimeout(() => console.log(${JSON.stringify(watchdog)}), 10_000);`,
+      "require('node:fs').writeFileSync('hold.pid', String(process.pid));",
+    ].join('\n'));
     const h = harness();
-    await h.begin([call('bash', { command: 'node hold.cjs', timeout_ms: 600_000 })]);
-    const pidFile = path.join(cwd, 'hold.pid');
-    await vi.waitFor(async () => expect(await fs.readFile(pidFile, 'utf8')).toMatch(/^\d+$/), { timeout: TURN_TIMEOUT });
-    const pid = Number(await fs.readFile(pidFile, 'utf8'));
+    await h.restart();
+    await h.begin([call('bash', { command: 'node hold.cjs', timeout_ms: TURN_TIMEOUT + 10_000 })]);
+    const pid = await vi.waitFor(async () => {
+      const raw = await fs.readFile(path.join(workspace, 'hold.pid'), 'utf8');
+      expect(raw).toMatch(/^\d+$/);
+      return Number(raw);
+    }, { timeout: TURN_TIMEOUT });
+
+    // Vitest runs this after the file's actual afterEach, even if that hook fails.
+    onTestFinished(async () => {
+      try {
+        const turn = h.events.find((e) => e.type === 'item.upsert' && e.item.kind === 'turn');
+        expect(turn, 'afterEach interrupts the live turn').toMatchObject({ item: { status: 'interrupted' } });
+        const bash = h.events.findLast((e) => e.type === 'item.upsert' && e.item.kind === 'tool' && e.item.id === 'bash');
+        expect(bash, 'afterEach stops the child before the watchdog').toMatchObject({ item: { output: expect.stringContaining('interrupted by user') } });
+        expect(bash).not.toMatchObject({ item: { output: expect.stringContaining(watchdog) } });
+        await vi.waitFor(() => expect(running(pid)).toBe(false), { timeout: 5_000 });
+        expect(existsSync(workspace)).toBe(false);
+      } finally {
+        if (existsSync(workspace)) {
+          // Failed-hook fallback only: wait out the independent watchdog before removing cwd.
+          await vi.waitFor(() => expect(running(pid)).toBe(false), { timeout: TURN_TIMEOUT });
+          await fs.rm(workspace, { recursive: true, force: true });
+        }
+      }
+    });
     expect(running(pid)).toBe(true);
-    await disposeAdapters();
-    await vi.waitFor(() => expect(running(pid)).toBe(false), { timeout: 5_000 });
-    await fs.rm(cwd, { recursive: true, force: true }); // EBUSY on Windows while the shell is alive
-    expect(existsSync(cwd)).toBe(false);
   });
 });
 

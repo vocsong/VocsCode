@@ -364,8 +364,9 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await inventory.getByRole('button', { name: 'Scan worktrees and branches', exact: true }).isEnabled()).toBe(true);
   }, 60_000);
 
-  it('installs the playbook skills into isolated harness homes, announces them once, and switches a harness off and on', async () => {
+  it('installs the playbook skills into isolated harness homes, announces them once, and switches a harness off and on', async ({ onTestFinished }) => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-skill-pack-')));
+    onTestFinished(() => fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
     const skills = { claude: path.join(userData, 'claude', 'skills'), codex: path.join(userData, 'codex', 'skills'), pi: path.join(userData, 'pi', 'skills') };
@@ -389,24 +390,43 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await exists(path.join(skills.pi, 'vcore', 'CREDITS.md'))).toBe(true);
     expect(await fs.readFile(path.join(skills.claude, 'vgrill', 'SKILL.md'), 'utf8')).toBe('my own grill\n');
 
+    // Click Codex on the first paint of the asynchronous inventory, before a stale default-tab
+    // effect can steal the click. A Playwright click after the panel settles misses that race.
+    await win.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const codex = [...document.querySelectorAll<HTMLButtonElement>('.skills-library-panel .skills-tabs button')]
+          .find((button) => button.textContent?.startsWith('Codex'));
+        if (!codex) return;
+        observer.disconnect();
+        codex.click();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
     // Manage → Skills, native library; the notice is gone for good.
     await notice.getByRole('button', { name: 'Manage', exact: true }).click();
     await notice.waitFor({ state: 'hidden' });
     expect(await win.getByRole('tab', { name: 'Native & built-in', exact: true }).getAttribute('aria-selected')).toBe('true');
     await expect.poll(async () => JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')).skillPack?.noticeSeen).toBe(true);
-    await win.getByTestId('skill-pack-claude').getByText(/1 name clash \(left alone\)/).waitFor();
-
-    await win.locator('.skills-tabs .atab', { hasText: 'Codex' }).click();
+    const codexTab = win.getByRole('tabpanel', { name: 'Native & built-in', exact: true }).getByRole('button', { name: /^Codex/ });
+    const claudePack = win.getByTestId('skill-pack-claude');
     const codexPack = win.getByTestId('skill-pack-codex');
+    await codexPack.or(claudePack).waitFor(); // A switch must have loaded whichever tab won.
+    expect(await codexTab.evaluate((tab) => tab.classList.contains('active')), 'the first inventory response keeps the Codex click').toBe(true);
     const codexSwitch = codexPack.getByRole('checkbox', { name: 'Vocs playbooks for Codex', exact: true });
     expect(await codexSwitch.isChecked()).toBe(true);
     await codexPack.locator('label.toggle').click();
     await expect.poll(() => codexSwitch.isChecked()).toBe(false);
     await codexPack.getByText(/Off — Vocs Code keeps no playbook skills here/).waitFor();
+    // The count changes only after the saved switch triggers a second inventory response.
+    await codexTab.getByText('0', { exact: true }).waitFor();
+    expect(await codexTab.evaluate((tab) => tab.classList.contains('active')), 'the late inventory refresh keeps Codex selected').toBe(true);
+    expect(await codexSwitch.isChecked()).toBe(false);
     expect(await exists(path.join(skills.codex, 'vfeature'))).toBe(false);
     expect(JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')).skillPack.disabled).toEqual(['codex']);
     expect(await exists(path.join(skills.claude, 'vfeature', 'SKILL.md'))).toBe(true);
     await win.screenshot({ path: path.join(shots, 'session-view-08-skill-pack-switch.png') });
+    await win.getByRole('tabpanel', { name: 'Native & built-in', exact: true }).getByRole('button', { name: /^Claude Agent SDK/ }).click();
+    await claudePack.getByText(/1 name clash \(left alone\)/).waitFor();
 
     // Switched off survives a restart (startup sync skips Codex) and the notice stays dismissed.
     await app?.close();
