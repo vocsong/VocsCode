@@ -153,7 +153,7 @@ describe('per-folder new-session defaults', () => {
     );
     render(<NewSessionDialog />);
 
-    expect(document.querySelector('.harness-card.active')?.textContent).toContain('Claude Agent SDK');
+    expect(screen.getByRole('button', { name: 'Claude Code (SDK)', pressed: true })).toBeTruthy();
     const permission = screen.getByText('Permissions').closest('.field')!.querySelector('select')!;
     expect(permission.value).toBe('full-auto');
     expect(screen.getByText('Reasoning effort').closest('.field')!.querySelector('select')!.value).toBe('xhigh');
@@ -229,7 +229,7 @@ describe('per-folder new-session defaults', () => {
     const hint = document.querySelector('.ns-worktree-hint')!.textContent;
     expect(hint).toContain('Creates vocscode/fix-login-redirect in .vocs-code/worktrees/fix-login-redirect');
     // The footer sums up what Start will create.
-    await waitFor(() => expect(document.querySelector('.ns-summary')!.textContent).toBe('Pi CLI (RPC) · GLM 5 · vocscode/fix-login-redirect'));
+    await waitFor(() => expect(document.querySelector('.ns-summary')!.textContent).toBe('Pi (CLI / RPC) · GLM 5 · vocscode/fix-login-redirect'));
 
     await waitFor(() => expect((screen.getByTitle('Start from the prompt area with Enter') as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTitle('Start from the prompt area with Enter'));
@@ -349,7 +349,7 @@ describe('per-folder new-session defaults', () => {
     render(<NewSessionDialog />);
     const start = screen.getByTitle('Start from the prompt area with Enter') as HTMLButtonElement;
     await waitFor(() => expect(start.disabled).toBe(false));
-    expect(document.querySelector('.harness-card.active')?.textContent).toContain('Pi');
+    expect(screen.getByRole('button', { name: 'Pi (CLI / RPC)', pressed: true })).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText('What should the agent do?'), { target: { value: 'Keep this draft' } });
 
     fireEvent.click(screen.getByTitle(`${ROOT} — change folder`));
@@ -362,7 +362,7 @@ describe('per-folder new-session defaults', () => {
 
     await waitFor(() => expect(document.querySelector('.ns-root')?.textContent).toBe(OTHER));
     expect(screen.queryByRole('menu')).toBeNull();
-    expect(document.querySelector('.harness-card.active')?.textContent).toContain('Claude Agent SDK');
+    expect(screen.getByRole('button', { name: 'Claude Code (SDK)', pressed: true })).toBeTruthy();
     expect((screen.getByText('Permissions').closest('.field')!.querySelector('select') as HTMLSelectElement).value).toBe('plan');
     expect((screen.getByPlaceholderText('What should the agent do?') as HTMLTextAreaElement).value).toBe('Keep this draft');
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('git:folderIsRepo', { projectRoot: OTHER }));

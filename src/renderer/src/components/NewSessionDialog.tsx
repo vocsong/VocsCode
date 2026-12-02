@@ -31,10 +31,26 @@ const FIRST_PROMPT_COMMANDS = SLASH_COMMANDS.filter(({ name }) => name === 'skil
 /** How long typing must pause before the first prompt is sent to the background model for a branch name. */
 const NAME_SUGGEST_DELAY_MS = 700;
 
-const PI_RUNTIME_LABELS: Record<PiRuntime, string> = { cli: 'Pi CLI (RPC)', sdk: 'Pi SDK' };
-const HARNESS_CARDS = HARNESSES.flatMap<{ descriptor: HarnessDescriptor; runtime?: PiRuntime }>((descriptor) =>
-  descriptor.id === 'pi' ? [{ descriptor, runtime: 'cli' }, { descriptor, runtime: 'sdk' }] : [{ descriptor }]
-);
+const INTEGRATION_TYPES = ['SDK', 'CLI / RPC', 'ACP', 'Built-in'] as const;
+type HarnessIntegration = { name: string; type: (typeof INTEGRATION_TYPES)[number] };
+type HarnessCard = HarnessIntegration & { descriptor: HarnessDescriptor; runtime?: PiRuntime };
+
+const HARNESS_INTEGRATIONS: Record<HarnessId, HarnessIntegration> = {
+  pi: { name: 'Pi', type: 'CLI / RPC' },
+  claude: { name: 'Claude Code', type: 'SDK' },
+  codex: { name: 'Codex App Server', type: 'CLI / RPC' },
+  'codex-exec': { name: 'Codex Exec', type: 'SDK' },
+  cursor: { name: 'Cursor', type: 'SDK' },
+  antigravity: { name: 'Google Antigravity', type: 'ACP' },
+  acp: { name: 'ACP Agent', type: 'ACP' },
+  native: { name: 'Vocs Code Native', type: 'Built-in' },
+};
+const HARNESS_CARDS = HARNESSES.flatMap<HarnessCard>((descriptor) => {
+  const card = { ...HARNESS_INTEGRATIONS[descriptor.id], descriptor };
+  return descriptor.id === 'pi' ? [{ ...card, runtime: 'cli' }, { ...card, runtime: 'sdk', type: 'SDK' }] : [card];
+});
+const HARNESS_GROUPS = INTEGRATION_TYPES.map((type) => ({ type, cards: HARNESS_CARDS.filter((card) => card.type === type) }));
+const harnessCardLabel = ({ name, type }: HarnessIntegration) => `${name} (${type})`;
 
 export function NewSessionDialog() {
   const settings = useStore((s) => s.settings)!;
@@ -104,6 +120,7 @@ export function NewSessionDialog() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dictationRef = useRef<DictationHandle>(null);
   const promptId = useId();
+  const harnessCardsId = useId();
   const permissionsId = useId();
   const permissionsHintId = useId();
   const fastModeLabelId = useId();
@@ -185,7 +202,8 @@ export function NewSessionDialog() {
     void invoke('settings:update', { folderSessionDefaults: withFolderSessionDefaults(current, projectRoot, { branchPrefix: value }) }).catch(() => undefined);
   };
 
-  const descriptor = HARNESSES.find((h) => h.id === harness)!;
+  const selectedCard = HARNESS_CARDS.find(({ descriptor, runtime }) => descriptor.id === harness && (runtime === undefined || runtime === piRuntime))!;
+  const { descriptor } = selectedCard;
   const modes = descriptor.capabilities.permissionModes;
   const modelsAfterStart = descriptor.capabilities.modelSource === 'acp-config';
 
@@ -530,7 +548,7 @@ export function NewSessionDialog() {
       footer={
         <>
           <span className="muted small ns-summary">
-            {harness === 'pi' ? PI_RUNTIME_LABELS[piRuntime] : descriptor.name} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}
+            {harnessCardLabel(selectedCard)} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}
             {isolate && branchPreview && <> · <code>{branchPreview}</code></>}
           </span>
           <span className="spacer" />
@@ -552,30 +570,39 @@ export function NewSessionDialog() {
             <span className="field-label">Harness</span>
             {availabilityError && <div className="field-hint">Could not check harnesses. <button type="button" className="link-btn" onClick={() => void refreshAvailability()}>Retry</button></div>}
             <div className="harness-cards">
-              {HARNESS_CARDS.map(({ descriptor: h, runtime }) => {
-                const name = runtime ? PI_RUNTIME_LABELS[runtime] : h.name;
-                const selected = harness === h.id && (runtime === undefined || piRuntime === runtime);
-                const av = availability[h.id];
-                const status = harnessStatus(h.id, av);
-                const sdkCard = runtime === 'sdk';
-                return (
-                  <button
-                    key={runtime ? `pi-${runtime}` : h.id}
-                    type="button"
-                    className={`harness-card ${selected ? 'active' : ''}`}
-                    aria-pressed={selected}
-                    aria-label={runtime ? name : undefined}
-                    title={sdkCard ? 'Opt in to the Pi SDK for this chat' : h.tagline}
-                    disabled={runtime !== undefined && creating}
-                    onClick={() => { setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
-                  >
-                    <span className="harness-card-name" title={name}>{name}</span>
-                    <span className="harness-card-status">
-                      {sdkCard ? <Badge tone="blue">Opt-in</Badge> : av ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !availabilityError && <Spinner size={10} />}
-                    </span>
-                  </button>
-                );
-              })}
+              {HARNESS_GROUPS.map(({ type, cards }) => (
+                <div key={type} className="harness-card-group" role="group" aria-label={type}>
+                  <span className="harness-card-group-label" aria-hidden="true">{type}</span>
+                  {cards.map((card) => {
+                    const { descriptor: h, runtime, name } = card;
+                    const key = runtime ? `pi-${runtime}` : h.id;
+                    const av = availability[h.id];
+                    const status = harnessStatus(h.id, av);
+                    const sdkCard = runtime === 'sdk';
+                    // A ready Native card already says Built-in in the group label.
+                    const showStatus = av && !(h.id === 'native' && av.available);
+                    const statusId = sdkCard || showStatus ? `${harnessCardsId}-${key}` : undefined;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`harness-card ${card === selectedCard ? 'active' : ''}`}
+                        aria-pressed={card === selectedCard}
+                        aria-label={harnessCardLabel(card)}
+                        aria-describedby={statusId}
+                        title={sdkCard ? 'Opt in to the Pi SDK for this chat' : h.tagline}
+                        disabled={runtime !== undefined && creating}
+                        onClick={() => { setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
+                      >
+                        <span className="harness-card-name" title={name}>{name}</span>
+                        <span className="harness-card-status" id={statusId}>
+                          {sdkCard ? <Badge tone="blue">Opt-in</Badge> : showStatus ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !av && !availabilityError && <Spinner size={10} />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
             <div className="field-hint">
               {sdk ? 'Uses the Pi SDK for this chat only, with the same Pi profile. CLI arguments do not apply.' : descriptor.description}

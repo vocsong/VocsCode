@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication } from 'playwright-core';
-import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, newSessionHarness, openNewSession, seedSettings } from './e2e-ui';
 
 const root = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
@@ -156,7 +156,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       win.setDefaultTimeout(12_000);
 
       await openNewSession(win);
-      await win.getByRole('button', { name: /^Google Antigravity\b/ }).click();
+      await newSessionHarness(win, 'Google Antigravity (ACP)').click();
       await win.getByRole('button', { name: /^Start session/ }).click();
       const composer = win.locator('.composer');
       const draft = composer.locator('textarea');
@@ -218,7 +218,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       win.setDefaultTimeout(12_000);
 
       await openNewSession(win);
-      await win.getByRole('button', { name: /^Google Antigravity\b/ }).click();
+      await newSessionHarness(win, 'Google Antigravity (ACP)').click();
       await win.getByRole('button', { name: /^Start session/ }).click();
       const composer = win.locator('.composer');
       await composer.locator('textarea').fill(questionPrompt);
