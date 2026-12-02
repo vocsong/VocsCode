@@ -33,6 +33,8 @@ use the linked commands and coverage rules instead of copying them here.
 | Session completion ownership (`src/main/session-manager.ts`, `src/main/store.ts`, `src/main/harness/**`, `tests/session-stop.test.ts`) | + L3 | Run the [session completion ownership check](formal/session-completion-ownership.md). |
 | Analytics sync clear ordering (`src/main/remote/analytics-sync.ts`, `tests/formal-analytics-sync.test.ts`) | + L3 | Run the [analytics sync clear-before-upload check](formal/analytics-sync.md). |
 | Analytics sync coalescing (`src/main/remote/analytics-sync.ts`, `tests/formal-analytics-sync.test.ts`) | + L3 | Run the [analytics sync coalescing check](formal/analytics-sync-coalescing.md). |
+
+| Updater phases (`src/main/updater.ts`, `src/main/updater-electron.ts`, `tests/formal-updater-phases.test.ts`) | + L3 | Run the [updater phases check](formal/updater-phases.md). |
 | Compaction window (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction window check](formal/compaction-window.md). |
 | Compaction exclusivity (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction exclusivity check](formal/compaction-exclusivity.md). |
 | Codex turn admission (`src/main/harness/codex-app-server.ts`, `tests/formal-codex-turn-admission.test.ts`, `tests/codex-turn-state.test.ts`) | + L3 | Run the [Codex turn admission check](formal/codex-turn-admission.md). |
