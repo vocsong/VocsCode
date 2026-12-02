@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import { createProcessSource } from '../src/main/process-snapshot';
+import { classifySessionOngoingProcesses, isBuilderSupervisor } from '../src/shared/processes';
 import type { SessionMeta } from '../src/shared/types';
 import { isolatedEnv, seedSettings } from './e2e-ui';
 
@@ -71,7 +72,182 @@ function alive(pid: number): boolean {
   }
 }
 
+function stopFixtureProcesses(pids: (number | undefined)[]): void {
+  const errors: unknown[] = [];
+  for (const pid of pids) {
+    if (!pid || !Number.isSafeInteger(pid) || pid <= 1 || !alive(pid)) continue;
+    try {
+      process.kill(pid);
+    } catch (error) {
+      if (alive(pid)) errors.push(error);
+    }
+  }
+  if (errors.length) throw new AggregateError(errors, 'Could not clean up BA-9 processes');
+}
+
+async function readFixtureJson<T>(file: string): Promise<T | undefined> {
+  try {
+    const text = await fs.readFile(file, 'utf8');
+    // builders.mjs reserves the status path with an empty file before publishing its record.
+    return text ? JSON.parse(text) as T : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
 describe.runIf(enabled)('electron e2e: processes', () => {
+  it('BA-9: badges a merged Lead from a real terminal Builder until it exits', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-code-e2e-ba9-'));
+    const project = path.join(tmp, 'project');
+    const userData = path.join(tmp, 'userData');
+    const sessionId = 's_ba9_lead';
+    const run = 'ba9';
+    const id = 'b1';
+    const slice = 'S4';
+    const branch = 'builder/ba9';
+    const label = `${slice} · ${branch}`;
+    const state = path.join(project, '.vocs-code', 'playbooks');
+    const statusFile = path.join(state, 'builders', run, `${id}.json`);
+    const markerFile = path.join(state, 'marker.json');
+    const releaseFile = path.join(state, 'release');
+    const fixture = path.join(state, 'builder.mjs');
+    const brief = path.join(state, 'brief.md');
+    const log = path.join(state, 'builder.log');
+    const readStatus = () => readFixtureJson<{
+      pid: number; leadSession?: string; leadCwd?: string; processStartedAt?: number; status: string;
+    }>(statusFile);
+    const readMarker = () => readFixtureJson<{ pid: number; sessionId?: string }>(markerFile);
+    const isWin = process.platform === 'win32';
+    const quote = (arg: string) => isWin ? `"${arg}"` : `'${arg.replaceAll("'", "'\\''")}'`;
+    const launch = () => electron.launch({
+      executablePath: require('electron') as string,
+      args: [path.join(root, 'out', 'main', 'index.js')],
+      env: isolatedEnv(userData, { VOCS_CODE_SESSION_ID: 'spoofed-parent' }),
+      timeout: 60_000
+    });
+    const leadRow = (win: Page) => win.locator(`[data-testid="session-row"][data-session-id="${sessionId}"]`);
+    let desktop: ElectronApplication | undefined;
+    try {
+      await fs.mkdir(state, { recursive: true });
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: project, timeout: 5000 });
+      await fs.mkdir(path.join(userData, 'sessions', sessionId), { recursive: true });
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { terminal: { shell: isWin ? 'cmd' : 'bash' } }));
+      await fs.writeFile(path.join(userData, 'sessions', sessionId, 'transcript.jsonl'), '');
+      await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([{
+        id: sessionId, title: 'BA-9 merged Lead', createdAt: Date.now(), updatedAt: Date.now(), cwd: project, status: 'merged',
+        config: { harness: 'native', projectRoot: project, permissionMode: 'ask' }, harnessRef: {},
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }, queued: 0
+      } satisfies SessionMeta]));
+      await fs.writeFile(brief, 'BA-9 fixture\n');
+      await fs.writeFile(fixture, `
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { setTimeout } from 'node:timers/promises';
+const marker = ${JSON.stringify(markerFile)};
+writeFileSync(marker + '.tmp', JSON.stringify({ pid: process.pid, sessionId: process.env.VOCS_CODE_SESSION_ID }));
+renameSync(marker + '.tmp', marker);
+const deadline = Date.now() + 90_000;
+while (!existsSync(${JSON.stringify(releaseFile)})) {
+  if (!existsSync(marker)) throw new Error('BA-9 fixture was cleaned up');
+  if (Date.now() >= deadline) throw new Error('BA-9 Builder timed out waiting for release');
+  await setTimeout(100);
+}
+const file = process.env.VOCS_BUILDER_STATUS;
+const record = JSON.parse(readFileSync(file, 'utf8'));
+writeFileSync(file + '.tmp', JSON.stringify({ ...record, status: 'done', endedAt: new Date().toISOString(), summary: 'BA-9 released' }));
+renameSync(file + '.tmp', file);
+`);
+
+      desktop = await launch();
+      const win = await desktop.firstWindow({ timeout: 30_000 });
+      const parentSessionId = await desktop.evaluate(() => process.env.VOCS_CODE_SESSION_ID);
+      const row = leadRow(win);
+      const pill = row.getByTestId('session-ongoing-status');
+      await row.locator('.session-status', { hasText: /^Merged$/ }).waitFor({ timeout: 20_000 });
+      await row.click({ timeout: 10_000 });
+      await win.locator('.panel-tab:has-text("Terminal")').click({ timeout: 10_000 });
+      // Opening the Terminal panel starts a shell for the selected session.
+      await win.locator('.xterm-helper-textarea').waitFor({ state: 'attached', timeout: 20_000 });
+      const terminalId = await win.evaluate(async (sid) =>
+        (await window.harness.invoke('terminal:list', undefined)).find((term) => term.sessionId === sid)?.id, sessionId);
+      if (!terminalId) throw new Error('BA-9 terminal tab did not open for the Lead');
+
+      const script = path.join(root, 'resources', 'skills', 'vcore', 'scripts', 'builders.mjs');
+      const command = [process.execPath, script, 'start', '--state', state, '--run', run, '--id', id,
+        '--slice', slice, '--worktree', project, '--branch', branch, '--base', 'main', '--harness', 'native',
+        '--model', 'fixture', '--thinking', 'none', '--estimate', '2', '--brief', brief, '--log', log,
+        '--', process.execPath, fixture].map(quote).join(' ');
+      // This is the xterm input IPC for the actual session PTY; the command supplies no session id.
+      await win.evaluate(({ terminalId, data }) => window.harness.invoke('terminal:input', { terminalId, data }),
+        { terminalId, data: `${command}\r` });
+      await expect.poll(readStatus, { timeout: 25_000, message: 'builders.mjs start must publish the status record' }).toBeDefined();
+      const status = await readStatus();
+      if (!status) throw new Error('BA-9 status record disappeared');
+      expect(status.leadSession, 'builders.mjs must record the Lead ID injected into the PTY').toBe(sessionId);
+      // A correctly injected PTY id could otherwise mask a broken startup scrub.
+      expect(parentSessionId, 'Electron main must scrub the spoofed parent ID').toBeUndefined();
+      expect(path.resolve(status.leadCwd ?? '')).toBe(path.resolve(project));
+      expect(Number.isFinite(status.processStartedAt), 'the supervisor creation time must be recorded in epoch milliseconds').toBe(true);
+      expect(status.processStartedAt).toBeGreaterThan(0);
+      expect(status.status).toBe('running');
+      await expect.poll(readMarker, { timeout: 10_000 }).toBeDefined();
+      const marker = await readMarker();
+      if (!marker) throw new Error('BA-9 Builder did not record its PID');
+      expect(marker.sessionId, 'the Builder child must not inherit the Lead ID').toBeUndefined();
+      expect(alive(marker.pid)).toBe(true);
+
+      const builders = (page: Page) => page.evaluate(async (sid) => {
+        const lead = (await window.harness.invoke('sessions:list', undefined)).find((session) => session.id === sid);
+        if (!lead) throw new Error(`Missing Lead ${sid}`);
+        return (lead.ongoing ?? []).filter((item) => item.kind === 'builder');
+      }, sessionId);
+      const expected = [{ id: `builder:${run}/${id}`, kind: 'builder', label, detail: 'running', startedAt: expect.any(Number) }];
+      await expect.poll(() => builders(win), { timeout: 30_000 }).toEqual(expected);
+      expect(Number.isFinite((await builders(win))[0]?.startedAt)).toBe(true);
+      await expect.poll(() => pill.textContent({ timeout: 500 }).catch(() => null), { timeout: 10_000 }).toBe('1 builder');
+      await win.getByTestId('ongoing-autonomous').getByText(label, { exact: true }).waitFor({ timeout: 10_000 });
+      await win.screenshot({ path: path.join(root, 'tests', 'artifacts', 'processes-ba9-running.png'), timeout: 5_000 });
+
+      // A restart ends the PTY attribution. Even if the supervisor is recovered in processes:list,
+      // it is a previous-run leftover, excluded from the sidebar's Windows ProcessSummary fallback.
+      await win.locator('.term-tab .term-tab-close').click({ timeout: 10_000 });
+      await desktop.close();
+      desktop = await launch();
+      const restarted = await desktop.firstWindow({ timeout: 20_000 });
+      const restartedRow = leadRow(restarted);
+      const restartedPill = restartedRow.getByTestId('session-ongoing-status');
+      await expect.poll(() => builders(restarted), { timeout: 25_000 }).toEqual(expected);
+      const tracked = await restarted.evaluate(() => window.harness.invoke('processes:list', undefined));
+      expect(tracked.error).toBeUndefined();
+      expect(tracked.processes.some((p) => p.pid === status.pid && p.owner.sessionId === sessionId && !p.previousRun)).toBe(false);
+      expect((classifySessionOngoingProcesses(tracked.processes)[sessionId] ?? []).filter(isBuilderSupervisor)).toEqual([]);
+      expect(await restartedPill.textContent({ timeout: 10_000 })).toBe('1 builder');
+      expect(alive(status.pid)).toBe(true);
+      expect(alive(marker.pid)).toBe(true);
+
+      await fs.writeFile(releaseFile, 'release\n');
+      await expect.poll(async () => (await readStatus())?.status, { timeout: 10_000 }).toBe('done');
+      await expect.poll(() => alive(marker.pid) || alive(status.pid), { timeout: 10_000 }).toBe(false);
+      await expect.poll(() => builders(restarted), { timeout: 25_000 }).toEqual([]);
+      await expect.poll(() => restartedPill.count(), { timeout: 10_000 }).toBe(0);
+      expect(await restartedRow.locator('.session-status').textContent({ timeout: 10_000 })).toBe('Merged');
+    } finally {
+      try {
+        // Release first so a just-spawned child can finish even if the test never saw its marker.
+        await fs.writeFile(releaseFile, 'release\n').catch(() => undefined);
+        await desktop?.close();
+      } finally {
+        const supervisor = await readStatus().catch(() => undefined);
+        const child = await readMarker().catch(() => undefined);
+        try {
+          stopFixtureProcesses([supervisor?.pid, child?.pid]);
+        } finally {
+          await fs.rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        }
+      }
+    }
+  }, 240_000);
+
   it('shows Builder status activity for a merged Lead without a session-owned process', async () => {
     const tmp = portableBuilderDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-code-e2e-portable-builder-'));
     const project = path.join(tmp, 'project');

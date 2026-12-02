@@ -30,6 +30,7 @@ that alter the flow should also refresh the page; the test does not enforce over
 
 | Version | Updated | Flow changes |
 | --- | --- | --- |
+| 13 | 2026-12-03 | No flow change. Builder status records include the supervisor creation timestamp on Windows and Linux. |
 | 12 | 2026-12-02 | No flow change. Builder status records now include Lead attribution. |
 | 11 | 2026-12-01 | Pi builder watches appear above the composer while they are active. |
 | 10 | 2026-12-01 | Trusted check planning, pinned replay, readiness and head-matched merge, and acceptance recorded separately from Slice merges. L3 checks are selected through the feature map. |
