@@ -18,4 +18,4 @@
 - Using the sign-in attempt's signal instead of the detached 30 s signal failed both properties at `abort → headers` (CI seed `20261201`, shrink path `4:4`): no disposition after final clear and drain. The deterministic dynamic-registration example also failed: zero revocations instead of one (`oauth-grant-custody-mutant-2.log`).
 - Skipping `abandon(late)` for a late device grant failed only the device property at `headers → final clear and drain` (generated steps: `headers`; CI seed `20261201`, shrink path `0:3`): no disposition (`oauth-grant-custody-mutant-device.log`).
 
-**Synced at:** `bd0ab02bb0dcdfb2d7792fe10a62841515dc5938` (production revision tested; refresh-keeping exchanges retain the existing bounded detachment and preserve the issuing client ID for late revocation).
+**Synced at:** `fc70aca82bab0b933233d5ca061170248725dda1` (production revision tested; refresh-keeping exchanges retain the existing bounded detachment and preserve the issuing client ID for late revocation).
