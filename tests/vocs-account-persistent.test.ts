@@ -465,8 +465,8 @@ describe('restore and refresh', () => {
   it('revokes a device issued at sign-in when catalog:read was not granted', async () => {
     const f = issuer();
     const enroll = f.enrollment.getMockImplementation()!;
-    f.enrollment.mockImplementationOnce(async () => {
-      const response = await enroll();
+    f.enrollment.mockImplementationOnce(async (params) => {
+      const response = await enroll(params);
       return Response.json({ ...await response.json(), scope: 'speech:write' });
     });
 
