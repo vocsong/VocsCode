@@ -6,7 +6,8 @@ import { deferred } from '../src/main/util/async';
 import type { UpdateProgress, UpdateState } from '../src/shared/types';
 
 type Kind = 'check' | 'download';
-type Operation = { kind: Kind; id: number; version: string; settled: boolean };
+type Terminal = 'available' | 'not-available' | 'downloaded' | 'error';
+type Request = { version: string };
 
 function makeFacade() {
   const events = new EventEmitter<{
@@ -17,15 +18,58 @@ function makeFacade() {
     downloaded: [string];
     error: [string];
   }>();
-  const calls: { kind: Kind; resolve: () => void; reject: (error: Error) => void }[] = [];
-  const request = <T>(kind: Kind, result: T): Promise<T> => {
-    const { promise, resolve, reject } = deferred<T>();
-    calls.push({ kind, resolve: () => resolve(result), reject });
-    return promise;
-  };
+  const calls: { kind: Kind; joined: boolean }[] = [];
+  let availableVersion = '';
+  function lane<T>(kind: Kind, initialVersion: () => string, onStart?: () => void) {
+    let pending: (ReturnType<typeof deferred<T>> & Request) | undefined;
+    return {
+      request() {
+        calls.push({ kind, joined: pending !== undefined });
+        if (pending) return pending.promise;
+        pending = { ...deferred<T>(), version: initialVersion() };
+        onStart?.();
+        return pending.promise;
+      },
+      finish(event: Terminal, result: (version: string) => T) {
+        if (!pending) return;
+        const { version, resolve, reject } = pending;
+        if (event === 'error') {
+          // AppUpdater clears the check slot before dispatching its error, and the download
+          // slot in finally after dispatch. Events do not expose the request identity.
+          if (kind === 'check') pending = undefined;
+          const message = `${kind} failed for ${version}`;
+          events.emit('error', message);
+          if (kind === 'download') pending = undefined;
+          reject(new Error(message));
+          return;
+        }
+        if (event === 'available') {
+          availableVersion = version;
+          events.emit('available', version);
+        } else if (event === 'not-available') {
+          events.emit('notAvailable');
+        } else {
+          events.emit('downloaded', version);
+        }
+        pending = undefined;
+        resolve(result(version));
+      },
+      progress(progress: UpdateProgress) {
+        if (pending) events.emit('progress', progress);
+      }
+    };
+  }
+  // electron-updater 6.8.9, AppUpdater.js:257–275 and :442–474: share one in-flight
+  // request per kind. AppUpdater.js:400–429 emits check outcomes before resolution;
+  // :449–474 emits the download error before rejection, and BaseUpdater.js:31–33
+  // dispatches the downloaded event in the completion callback. The real facade wraps
+  // the promises; sharing identity here models the underlying request and its outcome.
+  let checkCount = 0;
+  const check = lane<{ version: string }>('check', () => `2.0.${++checkCount}`, () => events.emit('checking'));
+  const download = lane<void>('download', () => availableVersion);
   const facade: UpdaterFacade = {
-    checkForUpdates: () => request('check', null),
-    downloadUpdate: () => request('download', undefined),
+    checkForUpdates: check.request,
+    downloadUpdate: download.request,
     quitAndInstall: () => undefined,
     onChecking: (cb) => events.on('checking', cb),
     onAvailable: (cb) => events.on('available', cb),
@@ -34,120 +78,105 @@ function makeFacade() {
     onDownloaded: (cb) => events.on('downloaded', cb),
     onError: (cb) => events.on('error', cb)
   };
-  return { facade, events, calls };
+  return {
+    facade, calls,
+    finishCheck: (event: 'available' | 'not-available' | 'error') => check.finish(event, (version) => ({ version })),
+    finishDownload: (event: 'downloaded' | 'error') => download.finish(event, () => undefined),
+    progress: download.progress
+  };
 }
 
 const timeoutMs = 1_000;
-const event = fc.constantFrom('notAvailable', 'available', 'checking', 'progress', 'downloaded', 'error', 'resolve', 'reject');
-const source = fc.constantFrom('newest', 'previous', 'oldest');
-const command = fc.oneof(fc.constantFrom('check', 'timeout'), fc.tuple(event, source));
+const command = fc.constantFrom(
+  'check', 'timeout', 'available', 'not-available', 'check-error', 'progress', 'downloaded', 'download-error'
+);
 
 it('L3: once a newer updater phase starts, older phases cannot change or publish state', async () => {
   await fc.assert(fc.asyncProperty(fc.array(command, { maxLength: 24 }), async (steps) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     try {
-      const { facade, events, calls } = makeFacade();
+      const fake = makeFacade();
       const published: UpdateState[] = [];
-      const service = new UpdateService({ facade, isPackaged: true, isAnySessionLive: () => false,
+      const service = new UpdateService({ facade: fake.facade, isPackaged: true, isAnySessionLive: () => false,
         push: (state) => published.push({ ...state }), log: () => undefined,
         checkTimeoutMs: timeoutMs, downloadTimeoutMs: timeoutMs });
 
-      // Assign ownership to requests in the script, not by reading UpdateService's epoch or phase.
-      const operations: Operation[] = [];
-      let active: Operation | undefined;
+      // Requests outlive watchdogs. Ownership is assigned by the script, without reading
+      // the service's phase, epoch or timer, or consulting the fake's actual call history.
+      const pending = new Map<Kind, Request>();
+      const expectedCalls: typeof fake.calls = [];
+      let checkCount = 0;
+      let latest: Request | undefined;
+      let waiting: Request | undefined;
       let expected: UpdateState = { status: 'idle' };
-      const publish = (next: UpdateState, stepPushes: UpdateState[]) => {
-        expected = next;
-        stepPushes.push(next);
-      };
-      const start = (kind: Kind, version: string) => {
-        active = { kind, id: operations.length, version, settled: false };
-        operations.push(active);
-      };
-      const fail = (error: string, stepPushes: UpdateState[]) => {
-        const version = active?.kind === 'download' ? active.version : undefined;
-        active = undefined;
-        publish(version ? { status: 'error', version, error } : { status: 'error', error }, stepPushes);
-      };
 
       for (const [index, step] of steps.entries()) {
         const stepPushes: UpdateState[] = [];
         const before = published.length;
-        const label = `after step ${index + 1}: ${JSON.stringify(step)}`;
+        const label = `after step ${index + 1}: ${step}`;
+        const publish = (next: UpdateState) => {
+          expected = next;
+          stepPushes.push(next);
+        };
         if (step === 'check') {
-          if (!active && expected.status !== 'restart-pending') {
-            start('check', `2.0.${operations.length + 1}`);
-            publish({ status: 'checking' }, stepPushes);
+          if (!waiting && expected.status !== 'restart-pending') {
+            const existing = pending.get('check');
+            latest = waiting = existing ?? { version: `2.0.${++checkCount}` };
+            pending.set('check', waiting);
+            expectedCalls.push({ kind: 'check', joined: existing !== undefined });
+            publish({ status: 'checking' });
+            if (!existing) publish({ status: 'checking' }); // the library's new-request event
           }
           service.check();
         } else if (step === 'timeout') {
-          if (active) fail(active.kind === 'check' ? 'check timed out after 1s' : 'download stalled for over 1s', stepPushes);
+          if (waiting) {
+            const error = waiting === pending.get('check') ? 'check timed out after 1s' : 'download stalled for over 1s';
+            waiting = undefined;
+            publish({ status: 'error', error });
+          }
           vi.advanceTimersByTime(timeoutMs);
+        } else if (step === 'progress') {
+          const progress = { percent: index + 1, transferred: index + 1, total: 100, bytesPerSecond: 100 };
+          const origin = pending.get('download');
+          if (origin && origin === waiting && expected.status === 'downloading') publish({ ...expected, progress });
+          fake.progress(progress);
         } else {
-          const [signal, from] = step;
-          const origin = operations.at(from === 'newest' ? -1 : from === 'previous' ? -2 : 0);
-          const current = origin !== undefined && origin === active;
-          const stale = origin !== undefined && origin.id < operations.length - 1;
-          // Only script signals for an active request or one actually superseded, not a retired
-          // request awaiting replacement. The fake retains origin; facade events carry no such ID.
-          if (origin && (current || stale)) {
-            const { id, kind, version } = origin;
-            if (signal === 'resolve' || signal === 'reject') {
-              if (!origin.settled) {
-                const call = calls[id];
-                if (!call) throw new Error(`missing facade call for operation ${id}`);
-                origin.settled = true;
-                if (signal === 'resolve') {
-                  if (current) active = undefined;
-                  call.resolve();
-                } else {
-                  const error = `rejection from ${kind} ${id + 1}`;
-                  if (current) fail(error, stepPushes);
-                  call.reject(new Error(error));
-                }
-              }
-            } else if (signal === 'error') {
-              const error = `event from ${kind} ${id + 1}`;
-              if (current) fail(error, stepPushes);
-              events.emit('error', error);
-            } else if (kind === 'check') {
-              if (signal === 'checking') {
-                if (current) publish({ status: 'checking' }, stepPushes);
-                events.emit('checking');
-              } else if (signal === 'available') {
-                if (current) {
-                  publish({ status: 'available', version }, stepPushes);
-                  start('download', version);
-                  publish({ status: 'downloading', version }, stepPushes);
-                }
-                events.emit('available', version);
-              } else if (signal === 'notAvailable') {
-                if (current) {
-                  active = undefined;
-                  publish({ status: 'up-to-date', checkedAt: Date.now() }, stepPushes);
-                }
-                events.emit('notAvailable');
-              }
-            } else if (signal === 'progress') {
-              const progress = { percent: index + 1, transferred: index + 1, total: 100, bytesPerSecond: 100 };
-              if (current) publish({ status: 'downloading', version, progress }, stepPushes);
-              events.emit('progress', progress);
-            } else if (signal === 'downloaded') {
-              if (current) {
-                active = undefined;
-                publish({ status: 'restart-pending', version }, stepPushes);
-              }
-              events.emit('downloaded', version);
+          const kind = step === 'downloaded' || step === 'download-error' ? 'download' : 'check';
+          const origin = pending.get(kind);
+          const failed = step === 'check-error' || step === 'download-error';
+          pending.delete(kind);
+          if (origin && failed && origin === latest) {
+            waiting = undefined;
+            publish({ status: 'error', error: `${kind} failed for ${origin.version}` });
+          } else if (origin && !failed && origin === waiting) {
+            waiting = undefined;
+            const { version } = origin;
+            if (step === 'available') {
+              publish({ status: 'available', version });
+              const existing = pending.get('download');
+              latest = waiting = existing ?? { version };
+              pending.set('download', waiting);
+              expectedCalls.push({ kind: 'download', joined: existing !== undefined });
+              publish({ status: 'downloading', version });
+            } else if (step === 'not-available') {
+              publish({ status: 'up-to-date', checkedAt: Date.now() });
+            } else {
+              publish({ status: 'restart-pending', version });
             }
           }
+          if (step === 'downloaded' || step === 'download-error') {
+            fake.finishDownload(step === 'downloaded' ? step : 'error');
+          } else {
+            fake.finishCheck(step === 'check-error' ? 'error' : step);
+          }
         }
-        // Drain promise continuations without advancing either watchdog.
+        // Drain the shared outcome's continuations without advancing either watchdog.
         await Promise.resolve();
         await Promise.resolve();
         expect(published.slice(before), label).toEqual(stepPushes);
         expect(service.get(), label).toEqual(expected);
-        expect(calls.map(({ kind }) => kind), label).toEqual(operations.map(({ kind }) => kind));
+        expect(fake.calls, label).toEqual(expectedCalls);
       }
     } finally {
       vi.useRealTimers();
@@ -155,6 +184,9 @@ it('L3: once a newer updater phase starts, older phases cannot change or publish
   }), {
     numRuns: 64,
     seed: process.env.CI ? 20261201 : undefined,
-    examples: [[['check', 'timeout', 'check', ['available', 'oldest']]]]
+    examples: [
+      [['check', 'timeout', 'check', 'not-available', 'check', 'available', 'timeout', 'check', 'available', 'downloaded']],
+      [['check', 'timeout', 'check', 'available', 'timeout', 'check', 'download-error']]
+    ]
   });
 });
