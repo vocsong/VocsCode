@@ -234,7 +234,7 @@ export class RemoteHost implements RemoteHostPort {
     if (!creds.mirrorKey) creds.mirrorKey = randomKeyB64();
     this.creds = creds;
     await this.saveCreds();
-    if (gen !== this.generation) return;
+    // Record the completed write even if the caller's generation check cancels connection.
     // The relay URL is configuration; tokens and keys stay out of the log.
     this.deps.log('info', `remote: enabled for ${origin} (${stored ? `${Object.keys(stored.clients).length} paired device(s)` : 'new identity'}${creds.deviceId ? ', enrolled' : ', not yet enrolled'})`);
     this.deps.audit?.record('enable', { detail: origin });
