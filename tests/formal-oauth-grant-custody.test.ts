@@ -10,6 +10,21 @@ const timeoutMs = 10_000;
 const actions = fc.constantFrom('headers', 'body', 'abort', 'clear', 'timeout', 'take', 'refuse');
 const checkpoint = () => new Promise<void>(resolve => setImmediate(resolve));
 
+// Like fetch, stop waiting for headers on abort without cancelling the issuer's work.
+async function receiveHeaders(reply: Promise<Response>, signal?: AbortSignal | null): Promise<Response> {
+  if (!signal) return reply;
+  const abortError = () => new DOMException('The request was aborted', 'AbortError');
+  if (signal.aborted) throw abortError();
+  const interrupted = Promise.withResolvers<never>();
+  const abort = () => interrupted.reject(abortError());
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([reply, interrupted.promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 it.each(['device', 'refresh'] as const)('L3: preserves %s grant custody and exchanges the code at most once', async kind => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
@@ -45,9 +60,8 @@ it.each(['device', 'refresh'] as const)('L3: preserves %s grant custody and exch
           }
           if (url.href === `${issuer}token` && init?.method === 'POST') {
             exchanges.push(new URLSearchParams(String(init.body)).get('code'));
-            // Issuance can outlive client cancellation. The fake issuer does not honor init.signal.
             // Any SDK retry is observable without blocking the schedule on a second gate.
-            return exchanges.length === 1 ? headers.promise : refusal();
+            return receiveHeaders(exchanges.length === 1 ? headers.promise : Promise.resolve(refusal()), init.signal);
           }
           throw new Error(`Unexpected fixture request: ${url.pathname}`);
         }
@@ -72,9 +86,9 @@ it.each(['device', 'refresh'] as const)('L3: preserves %s grant custody and exch
         expect(exchanges, `code exchanges ${where}`).toEqual([code]);
         const disposed = [...handedOff, ...revoked];
         expect(disposed.length, `grant disposition count ${where}`).toBeLessThanOrEqual(model.issued ? 1 : 0);
-        for (const id of disposed) expect(id, `grant identity ${where}`).toBe(grantId);
+        expect(disposed.every(id => id === grantId), `grant identity ${where}`).toBe(true);
         if (model.issued && (terminal || (model.cancelled && model.bodyDelivered))) {
-          expect(disposed, `issued grant was neither handed off nor revoked ${where}`).toEqual([grantId]);
+          expect(disposed.length, `issued grant was neither handed off nor revoked ${where}`).toBe(1);
         }
       }
 
@@ -138,7 +152,7 @@ it('revokes a late refresh grant after sign-in is cancelled', async () => {
   const exchangeSent = Promise.withResolvers<void>();
   const headers = Promise.withResolvers<Response>();
   const controller = new AbortController();
-  const revoke = vi.fn();
+  const revoke = vi.fn<(grant: { clientId: string; refreshToken: string }) => void>();
   const oauth = createNativeMcpOAuth({
     issuer, resource, scopes: ['fixture:read'], timeoutMs,
     keepRefreshToken: true, onAbandonedRefreshGrant: revoke,
@@ -157,7 +171,7 @@ it('revokes a late refresh grant after sign-in is cancelled', async () => {
         case '/token':
           expect(init?.method).toBe('POST');
           exchangeSent.resolve();
-          return headers.promise;
+          return receiveHeaders(headers.promise, init?.signal);
         default: throw new Error('Unexpected fixture request');
       }
     }
@@ -182,8 +196,14 @@ it('revokes a late refresh grant after sign-in is cancelled', async () => {
     }));
     await checkpoint();
 
-    expect(oauth.takeRefreshGrant()).toBeUndefined();
-    expect(revoke, 'late refresh grant was not revoked').toHaveBeenCalledExactlyOnceWith({ clientId, refreshToken: grantId });
+    expect(oauth.takeRefreshGrant() === undefined, 'late grant was still available for handoff').toBe(true);
+    expect(revoke.mock.calls.length, 'late refresh grant revocation count').toBe(1);
+    const [args] = revoke.mock.calls;
+    expect(args.length).toBe(1);
+    const [grant] = args;
+    expect(Object.keys(grant).sort()).toEqual(['clientId', 'refreshToken']);
+    expect(grant.clientId === clientId, 'revocation client identity').toBe(true);
+    expect(grant.refreshToken === grantId, 'revocation grant identity').toBe(true);
   } finally {
     oauth.clear();
     headers.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
