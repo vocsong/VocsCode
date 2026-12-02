@@ -140,7 +140,7 @@ export function terminalEnv(base: NodeJS.ProcessEnv, version: string, sessionId?
   env.TERM_PROGRAM = 'vocs-code';
   env.TERM_PROGRAM_VERSION = version;
   env.VOCS_CODE = '1';
-  if (sessionId !== undefined) return withSessionId(env, sessionId);
+  if (sessionId) return withSessionId(env, sessionId);
   scrubInheritedSessionId(env);
   return env;
 }

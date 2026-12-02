@@ -3,20 +3,21 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import type { SpawnOptions } from 'node:child_process';
+import { ChildProcess, type SpawnOptions } from 'node:child_process';
+import type { Options as ClaudeOptions } from '@anthropic-ai/claude-agent-sdk';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { resolveAcpLaunch } from '../src/main/harness/acp-launch';
 import { checkAntigravityAccount, listAntigravityModels } from '../src/main/harness/antigravity';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { CodexExecAdapter } from '../src/main/harness/codex-exec';
-import { runBash } from '../src/main/harness/native/tools';
+import { NativeAdapter } from '../src/main/harness/native';
+import type { StepResult } from '../src/main/harness/native/drivers';
 import { PiAdapter } from '../src/main/harness/pi';
 import type { HarnessContext } from '../src/main/harness/types';
 import { emptyUsage } from '../src/main/models/static-models';
 import { RuntimeResolver } from '../src/main/runtime';
 import { defaultSettings } from '../src/main/settings';
-import { terminalEnv } from '../src/main/terminal';
 import type { HarnessId, SessionMeta } from '../src/shared/types';
 
 const spawnTool = vi.hoisted(() => vi.fn<(bin: string, args: string[], options: SpawnOptions) => EventEmitter>());
@@ -27,6 +28,20 @@ vi.mock('../src/main/harness/spawn', async (importOriginal) => ({
 }));
 
 vi.mock('../src/main/pi-agents', () => ({ installPiAgentOverrides: async () => undefined }));
+
+const nativeSpawn = vi.hoisted(() => vi.fn<(bin: string, args: string[], options: SpawnOptions) => ChildProcess>());
+vi.mock('node:child_process', async (original) => ({
+  ...await original<typeof import('node:child_process')>(), spawn: nativeSpawn
+}));
+const nativeStep = vi.hoisted(() => vi.fn<() => Promise<StepResult>>());
+vi.mock('../src/main/harness/native/drivers', async (original) => ({
+  ...await original<typeof import('../src/main/harness/native/drivers')>(), openaiStep: nativeStep
+}));
+
+const claudeQuery = vi.hoisted(() => vi.fn((_request: { options: ClaudeOptions }) => ({
+  [Symbol.asyncIterator]: async function* () {}, close: () => undefined
+})));
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: claudeQuery }));
 
 const codexOptions = vi.hoisted(() => vi.fn<(options: { env: Record<string, string> }) => void>());
 vi.mock('@openai/codex-sdk', () => ({
@@ -84,7 +99,7 @@ function context(harness: HarnessId): HarnessContext {
   };
 }
 
-it('scrubs the inherited session ID from the desktop process environment at startup', async () => {
+it('scrubs an inherited ID from the desktop process environment when called', async () => {
   const { scrubInheritedSessionId } = await import('../src/main/session-env');
   expect(process.env.VOCS_CODE_SESSION_ID).toBe(inheritedId);
   scrubInheritedSessionId();
@@ -93,8 +108,12 @@ it('scrubs the inherited session ID from the desktop process environment at star
 
 it('passes the app session ID to the Claude SDK after scrubbing the launch env', async () => {
   const adapter = new ClaudeAdapter(context('claude'));
-  const { env } = await (adapter as unknown as { buildOptions(): Promise<{ env: NodeJS.ProcessEnv }> }).buildOptions();
-  expect(env.VOCS_CODE_SESSION_ID).toBe(sessionId);
+  try {
+    await adapter.start();
+    expect(claudeQuery.mock.calls[0]?.[0].options.env?.VOCS_CODE_SESSION_ID).toBe(sessionId);
+  } finally {
+    await adapter.dispose();
+  }
 });
 
 it('passes the app session ID to the Codex app-server process', async () => {
@@ -111,8 +130,12 @@ it('passes the app session ID to the Codex app-server process', async () => {
   }
 });
 
-it('passes the app session ID to the Codex exec SDK and both session helpers', async () => {
+it('keeps the app session ID in the Codex exec SDK and both helpers despite a conflicting MCP env', async () => {
   const ctx = context('codex-exec');
+  ctx.mcpServers = async () => [{
+    def: { id: 'test-stdio', transport: 'stdio', command: process.execPath, env: { VOCS_CODE_SESSION_ID: 'spoof' } },
+    secretEnvKeys: ['VOCS_CODE_SESSION_ID'], secretHeaderKeys: [], missing: []
+  }];
   ctx.ownedMcpIds = () => ['disabled-server']; // Force the native MCP config read for suppression.
   const helperIds = new Map<unknown, string | undefined>();
   spawnTool.mockImplementation((_bin, _args, { env }) => scriptedChild(({ method, id }) => {
@@ -154,7 +177,7 @@ it('passes the app session ID to the Pi process', async () => {
 it.each(['acp', 'antigravity'] as const)('passes the app session ID to the %s session launch', async (harness) => {
   const ctx = context(harness);
   for (const preset of ctx.settings().acpAgents) {
-    if (preset.id === 'gemini') preset.env = { VOCS_CODE_SESSION_ID: 's_preset_session' };
+    if (preset.id === 'gemini') preset.env = { VOCS_CODE_SESSION_ID: 'spoof' };
   }
   const launch = await resolveAcpLaunch(ctx, harness);
   expect(launch.preset.id).toBe(harness === 'acp' ? 'gemini' : 'antigravity');
@@ -175,16 +198,33 @@ it.each(['account', 'model'] as const)('omits the inherited session ID from the 
 });
 
 it('passes the app session ID to the Native shell tool', async () => {
-  await fs.writeFile(path.join(root, 'session-env.cjs'), 'process.stdout.write(process.env.VOCS_CODE_SESSION_ID ?? "missing")');
-  const result = await runBash(root, 'node session-env.cjs', 10_000, new AbortController().signal, undefined, sessionId);
-  expect(result.exitCode).toBe(0);
-  expect(result.output).toBe(`${sessionId}\n[exit code: 0]`);
+  const ctx = context('native');
+  ctx.session().config.model = { provider: 'local', model: 'fixture' };
+  ctx.settings().providers = [{ id: 'local', name: 'Local', kind: 'ollama', enabled: true, hasApiKey: false, models: [] }];
+  ctx.permissionMode = () => 'full-auto';
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
+  nativeStep.mockResolvedValueOnce({ text: '', reasoning: '', usage, stopReason: 'tool_calls', toolCalls: [{ id: 'shell', name: 'bash', args: { command: 'echo fixture' } }] });
+  nativeStep.mockResolvedValueOnce({ text: 'Done', reasoning: '', usage, stopReason: 'stop', toolCalls: [] });
+  nativeSpawn.mockImplementation(() => {
+    const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    queueMicrotask(() => child.emit('close', 0));
+    return child;
+  });
+  const adapter = new NativeAdapter(ctx);
+  try {
+    await adapter.start();
+    await adapter.send({ text: 'Run the fixture command', mode: 'now' });
+    await vi.waitFor(() => expect(adapter.busy).toBe(false));
+    expect(nativeSpawn).toHaveBeenCalledOnce();
+    expect(nativeSpawn.mock.calls[0]?.[2].env?.VOCS_CODE_SESSION_ID).toBe(ctx.sessionId);
+  } finally {
+    await adapter.dispose();
+  }
 });
 
-it('sets the app session ID in a session terminal, replacing any inherited ID', () => {
-  expect(terminalEnv({ VOCS_CODE_SESSION_ID: inheritedId }, '0.0.0', sessionId).VOCS_CODE_SESSION_ID).toBe(sessionId);
-});
-
-it('omits an inherited session ID from a terminal without a session', () => {
-  expect(terminalEnv({ VOCS_CODE_SESSION_ID: inheritedId }, '0.0.0')).not.toHaveProperty('VOCS_CODE_SESSION_ID');
+it('overrides the session ID on a copy of the input environment', async () => {
+  const { withSessionId } = await import('../src/main/session-env');
+  const input = { PATH: 'fixture', VOCS_CODE_SESSION_ID: inheritedId };
+  expect(withSessionId(input, sessionId)).toEqual({ PATH: 'fixture', VOCS_CODE_SESSION_ID: sessionId });
+  expect(input.VOCS_CODE_SESSION_ID).toBe(inheritedId);
 });

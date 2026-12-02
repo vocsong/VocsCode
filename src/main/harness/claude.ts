@@ -148,7 +148,7 @@ export class ClaudeAdapter implements HarnessAdapter {
     // Windows cannot launch a batch shim through the SDK's shell-free spawn. If the resolver
     // found no native executable, fail before query() instead of falling into an opaque SDK error.
     if (process.platform === 'win32' && !bin) throw new Error('Claude Agent SDK needs a native Claude Code executable. Reinstall Vocs Code (or run npm install --include=dev in a dev checkout), or select a native .exe; npm .cmd/.bat shims cannot be spawned.');
-    const env = withSessionId(scrubClaudeLaunchEnv(process.env, GATEWAY_ENV_NAMES), this.ctx.sessionId);
+    const env = scrubClaudeLaunchEnv(process.env, GATEWAY_ENV_NAMES);
     // After the scrub, which would otherwise drop it with every other CLAUDE_CODE_* variable. The
     // SDK reads the cap from the child's environment and, left alone, applies its own default.
     env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = String(MAX_CONCURRENT_SUBAGENTS);
@@ -228,7 +228,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       options.env = { ...(options.env ?? {}), ...overlay };
       auth = overlay.ANTHROPIC_BASE_URL ? 'configured-endpoint' : 'stored-key';
     }
-    options.env = { ...(options.env ?? {}), ...(await subagentModelEnv(meta.config.projectRoot, options.model)) };
+    options.env = withSessionId({ ...options.env, ...(await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId);
     this.ctx.log('info', `claude runtime: ${options.pathToClaudeCodeExecutable ?? 'SDK-bundled'}; model=${options.model ?? 'default'} mode=${options.permissionMode}${options.resume ? ` resume=${options.resume}${options.forkSession ? ' (fork)' : ''}` : ''}${mcp.length ? ` mcp=${mcp.length}` : ''}${provider ? ` auth=${auth} provider=${provider.id}` : ''}`);
     for (const kind of GATEWAY_BRIDGES) {
       const defs = gatewayDefs.filter((def) => def.id === kind.id);

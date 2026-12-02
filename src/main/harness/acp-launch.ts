@@ -33,7 +33,7 @@ export async function resolveAcpLaunch(
     return { preset, command: preset.command, args: preset.args, env: withSessionId(antigravityAccountEnv(), ctx.sessionId) };
   }
   const preset = resolveAcpPreset(ctx);
-  const env = withSessionId({ ...process.env, ...preset.env }, ctx.sessionId);
+  const env = { ...process.env, ...preset.env };
   for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
     if (!env[envKey]) {
       const key = await ctx.getApiKey(pid);
@@ -56,7 +56,7 @@ export async function resolveAcpLaunch(
       }
     }
   }
-  return { preset, command, args, env };
+  return { preset, command, args, env: withSessionId(env, ctx.sessionId) };
 }
 
 /**

@@ -73,9 +73,8 @@ export class CodexExecAdapter implements HarnessAdapter {
     const override = exe?.path;
     const inherited: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) inherited[k] = v;
-    const env = withSessionId(inherited, this.ctx.sessionId);
     const key = await this.ctx.getApiKey('openai');
-    if (key && !env.CODEX_API_KEY && !env.OPENAI_API_KEY) env.OPENAI_API_KEY = key;
+    if (key && !inherited.CODEX_API_KEY && !inherited.OPENAI_API_KEY) inherited.OPENAI_API_KEY = key;
     // The exec SDK flattens `config` into `--config key=value` argv, which any process listing
     // can read, so resolved secrets travel in the environment instead (docs/MCP.md §8).
     const mcp = await this.ctx.mcpServers().catch((e) => {
@@ -86,9 +85,9 @@ export class CodexExecAdapter implements HarnessAdapter {
     await applyCodexMcpSuppression(mcpServers, this.ctx.ownedMcpIds(), () => {
       const executable = override ?? bundledCodexPath(this.ctx.runtime.runtimePaths.appRoot);
       if (!executable) throw new Error('Codex SDK runtime not found. Select a native Codex executable in Settings.');
-      return readCodexMcpServers(executable, meta.cwd, env);
+      return readCodexMcpServers(executable, meta.cwd, withSessionId(inherited, this.ctx.sessionId));
     });
-    Object.assign(env, mcpEnv);
+    const env = withSessionId({ ...inherited, ...mcpEnv }, this.ctx.sessionId);
     this.model = (meta.config.model ?? meta.activeModel)?.model;
     this.modelProvider = (meta.config.model ?? meta.activeModel)?.provider;
     this.fastMode = meta.config.fastMode === true;

@@ -124,7 +124,7 @@ export async function preparePiLaunch(
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
 
   const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
-  const env: NodeJS.ProcessEnv = withSessionId({ ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' }, ctx.sessionId);
+  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
   // Never inherit another session's MCP config or gateway capabilities.
@@ -134,7 +134,7 @@ export async function preparePiLaunch(
   }
   if (ephemeral.length) env.VOCS_CODE_MCP_EPHEMERAL = JSON.stringify({ servers: ephemeral });
   if (persisted.length) env.VOCS_CODE_MCP_CONFIG = mcpConfigFile;
-  const common = { env, modeFile, effortFile, intendedEffort };
+  const common = { modeFile, effortFile, intendedEffort };
   const { model } = meta.config;
   const { piSessionFile } = meta.harnessRef;
   if (selected.mode === 'cli') {
@@ -154,7 +154,7 @@ export async function preparePiLaunch(
         if (key) env[envKey] = key;
       }
     }
-    return { ...common, mode: 'cli', command, args };
+    return { ...common, mode: 'cli', command, args, env: withSessionId(env, ctx.sessionId) };
   }
 
   // Keep SDK prompt text out of the worker's serialized request and process argv.
@@ -169,7 +169,7 @@ export async function preparePiLaunch(
     return { ...common, mode: 'sdk', removePromptFiles, ...selected.launch({
       mode: 'session', sessionDir, sessionFile: piSessionFile, model, thinkingLevel: level,
       extensionPaths: extensionPaths.map((ext) => path.resolve(ext)), appendSystemPromptFiles: promptFiles,
-    }) };
+    }), env: withSessionId(env, ctx.sessionId) };
   } catch (error) {
     await removePromptFiles();
     throw error;
