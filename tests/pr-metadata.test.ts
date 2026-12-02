@@ -65,6 +65,13 @@ describe('Report tight description', () => {
     expect(checkPrMetadata({ ...ok, body: null }).errors).toHaveLength(5);
   });
 
+  it.each(['```', '~~~'])('does not count report fields inside %s fences', (fence) => {
+    const example = ['## Task', '## Done', '## Files', '## Verification', '## PR'].join('\n');
+    const fenced = `${fence}markdown\n${example}\n${fence}`;
+    expect(checkPrMetadata({ ...ok, body: fenced }).errors).toHaveLength(5);
+    expect(checkPrMetadata({ ...ok, body: `${fenced}\n\n${body}` }).errors).toEqual([]);
+  });
+
   it('names a field out of order', () => {
     const swapped = body.replace('- **Done** — Fixed it.\n- **Files** — `src/a.ts`', '- **Files** — `src/a.ts`\n- **Done** — Fixed it.');
     expect(checkPrMetadata({ ...ok, body: swapped }).errors).toEqual([expect.stringMatching(/\*\*Files\*\* out of order/)]);
@@ -76,6 +83,11 @@ describe('issue references', () => {
     const result = checkPrMetadata({ ...ok, body: `${body}\nSee review item 3, \`#99\` and \n\`\`\`\n#77\n\`\`\`\nand #12 again, and a.b/#5 and &#39;` });
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual(['description links #12; confirm each is an intended issue or PR reference']);
+  });
+
+  it('treats commit messages as plain text, even inside backticks', () => {
+    const result = checkPrMetadata({ ...ok, commits: ['chore: document `#99`'] });
+    expect(result.warnings).toContain('commit 1 links #99; confirm each is an intended issue or PR reference');
   });
 });
 
@@ -104,6 +116,14 @@ describe('CLI', () => {
       const good = spawnSync(process.execPath, [script, '--event', event, '--range', `${base}..${git('rev-parse', 'HEAD')}`], { cwd: dir, encoding: 'utf8' });
       expect(good.status, good.stdout).toBe(0);
       expect(good.stdout).toContain('PR metadata follows the repo rules.');
+
+      git('switch', '-q', '-c', 'topic');
+      git('commit', '-q', '--allow-empty', '-m', 'fix: topic change');
+      git('switch', '-q', 'develop');
+      git('merge', '-q', '--no-ff', '-m', 'Merge topic\n\nCo-Authored-By: Bot <bot@example.invalid>', 'topic');
+      const merge = spawnSync(process.execPath, [script, '--event', event, '--range', `${base}..${git('rev-parse', 'HEAD')}`], { cwd: dir, encoding: 'utf8' });
+      expect(merge.status, merge.stdout).toBe(1);
+      expect(merge.stdout).toContain('::error::Commit 1 has an attribution trailer');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
