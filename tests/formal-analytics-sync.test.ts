@@ -10,7 +10,7 @@ const snapshot = buildAnalyticsSnapshot({
 const bounds = { numRuns: 64, seed: process.env.CI ? 20261201 : undefined };
 const ok = () => new Response(null, { status: 204 });
 
-describe('L3: analytics sync', () => {
+describe('L3: analytics-sync clear-before-upload', () => {
   it('waits for a refused clear before uploading when sharing is re-enabled', async () => {
     let sharing = true;
     let clearStatus = 503;
@@ -41,6 +41,92 @@ describe('L3: analytics sync', () => {
     expect(requests.at(-1)).toBe('PUT /v1/analytics/manifest');
   });
 
+  it('attempts the owed clear in the follow-up after sharing is disabled mid-upload', async () => {
+    let sharing = true;
+    const requests: string[] = [];
+    const manifest = Promise.withResolvers<Response>();
+    const sync = new AnalyticsSync({
+      sharing: () => sharing,
+      snapshot: () => snapshot,
+      request: async (path, init) => {
+        const method = init?.method ?? 'GET';
+        requests.push(`${method} ${path}`);
+        if (method === 'DELETE') return new Response(null, { status: 503 });
+        if (method === 'PUT' && path === '/v1/analytics/manifest') return manifest.promise;
+        return method === 'PUT' ? ok() : Response.json({ manifest: null });
+      },
+      log: () => undefined,
+    });
+
+    const uploading = sync.sync();
+    try {
+      await vi.waitFor(() => expect(requests.at(-1)).toBe('PUT /v1/analytics/manifest'));
+      const beforeDisable = requests.length;
+      sharing = false;
+      const disabling = sync.sharingChanged();
+      manifest.resolve(ok());
+      await disabling;
+      await vi.waitFor(() => expect(requests.slice(beforeDisable)).toContain('DELETE /v1/analytics'));
+      expect(requests.slice(beforeDisable), 'upload sent after sharing was disabled').toEqual(['DELETE /v1/analytics']);
+    } finally {
+      manifest.resolve(ok());
+      await uploading;
+    }
+  });
+
+  it('sends no upload in a later sync until the relay confirms an owed clear', async () => {
+    const step = fc.constantFrom('relay offline', 'relay refuses clear', 'relay misses DELETE', 'relay healthy', 'disable sharing', 'enable sharing', 'sync');
+    await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
+      let sharing = true;
+      let relay: 'relay offline' | 'relay refuses clear' | 'relay misses DELETE' | 'relay healthy' = 'relay healthy';
+      const events: string[] = [];
+      const sync = new AnalyticsSync({
+        sharing: () => sharing,
+        snapshot: () => snapshot,
+        request: async (path, init) => {
+          if (relay === 'relay offline') return null;
+          if (init?.method === 'PUT') events.push(`PUT ${path}`);
+          if (init?.method === 'DELETE') {
+            // Only the DELETE misses the connection; a later request in the same run could succeed.
+            if (relay === 'relay misses DELETE') return null;
+            if (relay === 'relay refuses clear') return new Response(null, { status: 503 });
+            events.push('clear confirmed');
+            return ok();
+          }
+          return init?.method === 'PUT' ? ok() : Response.json({ manifest: null });
+        },
+        log: () => undefined,
+      });
+
+      // Only an acknowledged deletion discharges a sharing-off request. A failed or absent reply
+      // does not, and turning sharing back on does not erase the obligation either.
+      let needsConfirmation = false;
+      for (const [index, action] of steps.entries()) {
+        if (action === 'disable sharing' || action === 'enable sharing') {
+          sharing = action === 'enable sharing';
+          if (!sharing) needsConfirmation = true;
+          await sync.sharingChanged();
+        } else if (action === 'sync') {
+          await sync.sync();
+        } else {
+          relay = action;
+        }
+        for (const event of events.splice(0)) {
+          if (event === 'clear confirmed') needsConfirmation = false;
+          else expect(needsConfirmation, `after step ${index}: ${action} sent ${event} before a clear was confirmed`).toBe(false);
+        }
+      }
+    }), {
+      ...bounds,
+      examples: [
+        [['relay refuses clear', 'disable sharing', 'relay healthy', 'sync', 'enable sharing']],
+        [['relay misses DELETE', 'disable sharing', 'enable sharing', 'relay healthy', 'sync']],
+      ],
+    });
+  });
+});
+
+describe('L3: analytics-sync-coalescing', () => {
   it('serializes uploads and gives each overlapping burst exactly one follow-up', async () => {
     const step = fc.constantFrom('sync', 'reconnect timer fires', 'confirm manifest');
     await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
@@ -110,50 +196,4 @@ describe('L3: analytics sync', () => {
       examples: [[['sync', 'sync', 'reconnect timer fires', 'confirm manifest', 'sync', 'confirm manifest', 'confirm manifest']]],
     });
   }, 30_000);
-
-  it('sends no later upload until the relay confirms an owed clear', async () => {
-    const step = fc.constantFrom('relay offline', 'relay refuses clear', 'relay healthy', 'disable sharing', 'enable sharing', 'sync');
-    await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
-      let sharing = true;
-      let relay: 'relay offline' | 'relay refuses clear' | 'relay healthy' = 'relay healthy';
-      const events: string[] = [];
-      const sync = new AnalyticsSync({
-        sharing: () => sharing,
-        snapshot: () => snapshot,
-        request: async (path, init) => {
-          if (relay === 'relay offline') return null;
-          if (init?.method === 'PUT') events.push(`PUT ${path}`);
-          if (init?.method === 'DELETE') {
-            if (relay === 'relay refuses clear') return new Response(null, { status: 503 });
-            events.push('clear confirmed');
-            return ok();
-          }
-          return init?.method === 'PUT' ? ok() : Response.json({ manifest: null });
-        },
-        log: () => undefined,
-      });
-
-      // Only an acknowledged deletion discharges a sharing-off request. A failed or absent reply
-      // does not, and turning sharing back on does not erase the obligation either.
-      let needsConfirmation = false;
-      for (const [index, action] of steps.entries()) {
-        if (action === 'disable sharing' || action === 'enable sharing') {
-          sharing = action === 'enable sharing';
-          if (!sharing) needsConfirmation = true;
-          await sync.sharingChanged();
-        } else if (action === 'sync') {
-          await sync.sync();
-        } else {
-          relay = action;
-        }
-        for (const event of events.splice(0)) {
-          if (event === 'clear confirmed') needsConfirmation = false;
-          else expect(needsConfirmation, `after step ${index}: ${action} sent ${event} before a clear was confirmed`).toBe(false);
-        }
-      }
-    }), {
-      ...bounds,
-      examples: [[['relay refuses clear', 'disable sharing', 'relay healthy', 'sync', 'enable sharing']]],
-    });
-  });
 });

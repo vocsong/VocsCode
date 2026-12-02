@@ -1,17 +1,17 @@
-# Analytics sync
+# Analytics sync: clear before upload
 
-**Property:** Analytics syncs run one at a time, overlapping requests coalesce into exactly one follow-up, and an owed clear must be confirmed before a later upload starts.
+**Property:** The relay must confirm an owed clear before any upload is sent by a subsequent sync.
 
-**Tool:** fast-check model-based property tests in `tests/formal-analytics-sync.test.ts`, plus a deterministic regression example.
+**Tool:** fast-check model-based property test and deterministic examples in `tests/formal-analytics-sync.test.ts`.
 
-**Covers:** Real `AnalyticsSync.sync`, `connected`, and `sharingChanged`, with controlled relay replies and timers. The models track expected upload starts and unconfirmed deletion requests independently of production state. The single-flight check overlaps calls and reconnect timers with an unconfirmed manifest; the deletion check varies sharing and relay health between syncs. It does not cover process restarts, sharing changes during an in-flight upload, or actual relay storage.
+**Covers:** Real `AnalyticsSync.sync` and `sharingChanged`, with controlled relay replies. The model tracks unconfirmed deletion requests independently of production and checks outgoing PUTs, including when only the DELETE has no connection. A fixed test disables sharing with a manifest PUT pending and checks the follow-up after a successful manifest reply. This is a guarantee about subsequent syncs, not about retries within an already active upload: a manifest 409 can still cause a resend before the queued DELETE (reproduced in `analytics-sync-R1-in-flight-409.log`). Process restarts and actual relay storage are not covered.
 
 **Paths:** `src/main/remote/analytics-sync.ts`, `tests/formal-analytics-sync.test.ts`.
 
-**Bounds:** 64 runs per property, up to 24 generated steps each, plus a fixed example per property and two drain steps for single-flight. CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path, and counterexample. This is bounded testing, not exhaustive proof.
+**Bounds:** 64 runs of up to 24 generated steps, with two fixed sequences and two standalone deterministic examples. CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path, and counterexample. This is bounded testing, not exhaustive proof.
 
-**Recheck:** `CI=1 npx vitest run tests/formal-analytics-sync.test.ts`.
+**Recheck:** `CI=1 npx vitest run tests/formal-analytics-sync.test.ts -t 'analytics-sync clear-before-upload'`.
 
-**Broken-variant proof (2026-12-01–2026-12-02):** Pre-fix production failed the clear-ordering property with `relay refuses clear → disable sharing → enable sharing` (seed `20261201`, path `7:6:8:9`): it sent `PUT /v1/analytics/part?id=tools` without a confirmed DELETE. The unchanged properties and the deterministic regression passed on the production fix on 2026-12-02. The deterministic assertion also replayed red on base `b93071b87e4bc1a3322c9471fb9620bc73a5265e` and green on the fix.
+**Broken-variant proof (2026-12-01–2026-12-02):** Pre-fix production sent `PUT /v1/analytics/part?id=tools` after `relay refuses clear → disable sharing → enable sharing` without a confirmed DELETE (seed `20261201`, path `7:6:8:9`, `analytics-sync-finding.log`). The check passed with production fix `68244c69ee0f239fc962078a528e8a16f786b3c0`. Removing the check for a skipped clear also fails: `relay misses DELETE → disable sharing → enable sharing` sends the same premature PUT (seed `20261201`, path `1:11`, `analytics-sync-R1-skipped-clear-mutant.log`). The mutant was discarded and the check passed on unchanged production.
 
-**Synced at:** `68244c69ee0f239fc962078a528e8a16f786b3c0` (production revision tested; uploads wait for confirmation of any owed clear).
+**Synced at:** `68244c69ee0f239fc962078a528e8a16f786b3c0` (production revision tested; subsequent uploads wait for confirmation of any owed clear).
