@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta } from '../src/shared/types';
-import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, newSessionHarness, openNewSession, seedSettings } from './e2e-ui';
 import { emptyUsage } from '../src/main/models/static-models';
 
 const enabled = process.env.HARNESS_E2E === '1';
@@ -142,7 +142,7 @@ describe.runIf(enabled)('electron e2e: terminal', () => {
     try {
       // A session with no prompt: nothing is sent to a harness, so this runs without any API key.
       await openNewSession(win);
-      await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: /^Native loop$/ }) }).click();
+      await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
       await win.click('button:has-text("Start session")');
       await win.waitForSelector('.header', { timeout: 30_000 });
 
@@ -492,7 +492,7 @@ describe.runIf(enabled)('electron e2e: fork a worktree session', () => {
 
       // A session isolated in a worktree on the feat/ branch prefix, started from the dialog with no prompt.
       await openNewSession(win);
-      await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: /^Native loop$/ }) }).click();
+      await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
       const isolate = win.locator('.toggle', { hasText: 'Isolate in a git worktree' });
       await isolate.locator('.muted', { hasText: 'new branch in' }).waitFor({ timeout: 15_000 });
       await isolate.click();

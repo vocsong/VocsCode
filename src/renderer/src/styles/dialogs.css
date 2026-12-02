@@ -438,12 +438,23 @@
 .ns-summary code {
   color: var(--accent);
 }
-/* minmax(0, …) and the wrapping header keep a long status badge inside its card; a plain 1fr
-   column grows to the badge's nowrap width and pushes the cards into the model column. */
 .harness-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+/* A plain 1fr column would grow to a long status badge's nowrap width. */
+.harness-card-group {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
+}
+.harness-card-group-label {
+  grid-column: 1 / -1;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
 }
 .harness-card {
   display: flex;
