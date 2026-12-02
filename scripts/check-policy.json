@@ -138,6 +138,13 @@
       ]
     },
     {
+      "id": "session-store-persistence",
+      "paths": ["src/main/store.ts", "tests/formal-session-store-persistence.test.ts"],
+      "checks": [
+        { "id": "formal.session-store-persistence", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/session-store-persistence.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [
