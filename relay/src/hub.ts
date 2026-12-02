@@ -25,6 +25,7 @@ export interface SocketRegistry<S extends HubSocket> {
 }
 
 type DataMessage = { t: 'd'; seq: number; payload: unknown };
+type LiveData = { wire: string; offline: DataMessage | undefined };
 type HostIn = { t: 'pair.respond'; code: string; decision: 'approve' | 'deny'; signature: string } | { t: 'd' | 'hs'; to: string; seq: number; payload: unknown };
 type ClientIn = { t: 'hello'; host: string } | { t: 'd' | 'hs'; seq: number; payload: unknown };
 
@@ -37,10 +38,22 @@ const utf8Bytes = (text: string): number => new TextEncoder().encode(text).byteL
 
 export const queueKey = (clientId: string) => `q:${clientId}`;
 
+function offlineFrame(seq: number, payload: unknown): DataMessage | undefined {
+  const sealed = payload as { salt?: unknown; seq?: unknown; ct?: unknown } | null;
+  if (!sealed || typeof sealed.salt !== 'string' || sealed.salt.length > 64 ||
+      typeof sealed.seq !== 'number' || !Number.isSafeInteger(sealed.seq) ||
+      typeof sealed.ct !== 'string' || sealed.ct.length > MAX_QUEUED_CIPHERTEXT_BYTES) return undefined;
+  return { t: 'd', seq, payload: { salt: sealed.salt, seq: sealed.seq, ct: sealed.ct } };
+}
+
+function trimOfflineQueue(queue: DataMessage[]): void {
+  while (queue.length > MAX_QUEUED || utf8Bytes(JSON.stringify(queue)) > MAX_QUEUE_BYTES) queue.shift();
+}
+
 export class HubRouter<S extends HubSocket> {
   // Only live during the awaited upgrade handler. The DO cannot hibernate with that event
   // in flight; the offline queue and greeted host still live in storage and attachments.
-  private readonly draining = new Map<S, { frames: string[]; bytes: number }>();
+  private readonly draining = new Map<S, LiveData[]>();
 
   constructor(
     private readonly deps: {
@@ -58,7 +71,8 @@ export class HubRouter<S extends HubSocket> {
    *  here, including after an eviction. No queued ciphertext may leave for a revoked device, so
    *  existence is re-checked around the async queue read: revocation can land in between. */
   async clientOpened(ws: S, clientId: string): Promise<void> {
-    const live = { frames: [] as string[], bytes: 0 };
+    const live: LiveData[] = [];
+    let queued: DataMessage[] | undefined;
     this.draining.set(ws, live);
     try {
       if (!(await this.clientExists(clientId))) {
@@ -68,20 +82,27 @@ export class HubRouter<S extends HubSocket> {
       const key = queueKey(clientId);
       // Claim the queue atomically: another upgrade must not replay the same batch, and
       // deleting the batch must not erase a concurrent offline enqueue.
-      const queued = await this.deps.store.transaction(async (tx) => {
+      queued = await this.deps.store.transaction(async (tx) => {
         const batch = await tx.get<DataMessage[]>(key);
         if (batch) await tx.delete(key);
-        return batch;
+        return batch ?? [];
       });
       if (!(await this.clientExists(clientId))) {
         ws.close(1008, 'device revoked');
         return;
       }
       // No await between the two batches or before enabling direct sends again.
-      for (const m of queued ?? []) this.trySend(ws, JSON.stringify(m));
-      for (const raw of live.frames) this.trySend(ws, raw);
+      for (const m of queued) this.trySend(ws, JSON.stringify(m));
+      for (const frame of live) this.trySend(ws, frame.wire);
     } catch (error) {
       ws.close(1011, 'queue drain failed');
+      // A failed claim rolls back. If it committed before the final check failed,
+      // prepend that batch and any queue-eligible live frames without erasing new writes.
+      try {
+        await this.recoverQueue(clientId, queued, live);
+      } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'queue drain and recovery failed');
+      }
       throw error;
     } finally {
       this.draining.delete(ws);
@@ -175,13 +196,9 @@ export class HubRouter<S extends HubSocket> {
           this.trySend(c, frame);
           continue;
         }
-        const bytes = utf8Bytes(frame);
-        if (bytes > MAX_QUEUE_BYTES) continue;
-        drain.frames.push(frame);
-        drain.bytes += bytes;
-        while (drain.frames.length > MAX_QUEUED || drain.bytes > MAX_QUEUE_BYTES) {
-          drain.bytes -= utf8Bytes(drain.frames.shift()!);
-        }
+        // These frames are already addressed to a connected socket. The offline caps
+        // apply only if a storage error makes us fall back to persisting them.
+        drain.push({ wire: frame, offline: offlineFrame(msg.seq, msg.payload) });
       }
       return;
     }
@@ -192,18 +209,31 @@ export class HubRouter<S extends HubSocket> {
   /** Only sealed data for a registered browser of this account is persisted. An enrolling or
    *  paired host must not be able to manufacture unbounded q:<arbitrary-id> storage keys. */
   private async enqueue(to: string, seq: number, payload: unknown): Promise<void> {
-    const sealed = payload as { salt?: unknown; seq?: unknown; ct?: unknown } | null;
-    if (!sealed || typeof sealed.salt !== 'string' || sealed.salt.length > 64 ||
-        typeof sealed.seq !== 'number' || !Number.isSafeInteger(sealed.seq) ||
-        typeof sealed.ct !== 'string' || sealed.ct.length > MAX_QUEUED_CIPHERTEXT_BYTES) return;
+    const frame = offlineFrame(seq, payload);
+    if (!frame) return;
     await this.deps.store.transaction(async (tx) => {
       const device = await tx.get<DeviceRecord>(`device:${this.deps.accountId}:${to}`);
       if (device?.kind !== 'web' || device.deviceId !== to) return;
       const key = queueKey(to);
       const q = (await tx.get<DataMessage[]>(key)) ?? [];
-      q.push({ t: 'd', seq, payload: { salt: sealed.salt, seq: sealed.seq, ct: sealed.ct } });
-      while (q.length > MAX_QUEUED || utf8Bytes(JSON.stringify(q)) > MAX_QUEUE_BYTES) q.shift();
+      q.push(frame);
+      trimOfflineQueue(q);
       if (q.length) await tx.put(key, q);
+    });
+  }
+
+  private async recoverQueue(to: string, claimed: DataMessage[] | undefined, live: LiveData[]): Promise<void> {
+    const pending = live.flatMap(({ offline }) => offline ? [offline] : []);
+    if (!claimed?.length && !pending.length) return;
+    await this.deps.store.transaction(async (tx) => {
+      const device = await tx.get<DeviceRecord>(`device:${this.deps.accountId}:${to}`);
+      if (device?.kind !== 'web' || device.deviceId !== to) return;
+      const key = queueKey(to);
+      const current = (await tx.get<DataMessage[]>(key)) ?? [];
+      // If the claim rolled back, current still holds the original offline batch.
+      const queue = claimed ? [...claimed, ...pending, ...current] : [...current, ...pending];
+      trimOfflineQueue(queue);
+      if (queue.length) await tx.put(key, queue);
     });
   }
 
