@@ -142,6 +142,22 @@ function snapshotProcess(pid) {
   return processSnapshot(pid)[0];
 }
 
+// Keep the raw clock values for process identity and ordering, but publish epoch milliseconds.
+function processEpochMs(process) {
+  if (windows) return Number((process.started - 621355968000000000n) / 10_000n);
+  if (typeof process.started === 'number') return process.started;
+  try {
+    const boot = /^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1];
+    const clock = exec('getconf', ['CLK_TCK'], undefined, 1000).stdout?.trim();
+    if (boot && /^\d+$/.test(clock ?? '') && BigInt(clock) > 0n) {
+      return Number(BigInt(boot) * 1000n + process.started * 1000n / BigInt(clock));
+    }
+  } catch {
+    // The epoch is optional; the exact boot/tick token is still available.
+  }
+  return undefined;
+}
+
 function processIdentity(pid) {
   return snapshotProcess(pid)?.startTime ?? null;
 }
@@ -271,10 +287,11 @@ async function start(input) {
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     const supervisor = snapshotProcess(child.pid);
     if (!supervisor?.startTime) throw new Error('Builder supervisor exited before launch.');
+    const processStartedAt = processEpochMs(supervisor);
     atomicWrite(file, { id, slice, harness, model, thinking, worktree, branch, base,
       ...(validLeadSession(leadSession) ? { leadSession } : {}), leadCwd, pid: child.pid,
       processStartTime: supervisor.startTime,
-      ...(Number.isFinite(supervisor.started) ? { processStartedAt: supervisor.started } : {}),
+      ...(Number.isFinite(processStartedAt) ? { processStartedAt } : {}),
       startedAt, estimateMinutes: estimate, status: 'running', log, endedAt: null,
       summary: '', logBytes: fs.fstatSync(output).size, logGrewAt: startedAt, children: [] });
     await new Promise((resolve, reject) => child.send(command, (error) => error ? reject(error) : resolve()));
