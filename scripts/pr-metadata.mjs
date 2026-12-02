@@ -17,9 +17,22 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const TYPES = ['feat', 'fix', 'perf', 'refactor', 'docs', 'test', 'chore', 'ci', 'build', 'style', 'revert'];
-const TITLE = new RegExp(`^(?:${TYPES.join('|')})(?:\\([^()\\s]+\\))?!?: (\\S)`);
+const TITLE = new RegExp(`^(?:${TYPES.join('|')})(?:\\([^()\\s]+\\))?!?: (\\S)`, 'u');
 export const REPORT_FIELDS = ['Task', 'Done', 'Files', 'Verification', 'PR'];
-const ATTRIBUTION = [/^co-authored-by:/im, /^generated (?:with|by) .*(?:claude|codex|copilot|cursor|gemini|chatgpt|ai\b)/im, /🤖 generated/i];
+const ATTRIBUTION = /^(?:co-authored-by\s*:.*|(?:🤖\s*)?generated (?:with|by)\b.+)$/gim;
+
+function subjectError(label, value) {
+  const subject = TITLE.exec(value);
+  if (!subject) return `${label} is not a Conventional Commits subject (${TYPES.join(', ')}, optional scope): ${value}`;
+  if (/\p{Lu}/u.test(subject[1])) return `${label} description starts with a capital; use lowercase after the prefix: ${value}`;
+}
+
+function commitFooter(message) {
+  // Git commit subjects/prose are not trailers. Check the final blank-line-delimited block,
+  // which may contain a mix of Git key/value trailers and a plain "Generated with …" footer.
+  const paragraphs = message.trimEnd().split(/\r?\n(?:[ \t]*\r?\n)+/);
+  return paragraphs.length > 1 ? paragraphs.at(-1) : '';
+}
 
 /** Ignore top-level Markdown fences, including unclosed ones, without joining surrounding lines. */
 function withoutFences(text) {
@@ -39,7 +52,7 @@ function withoutFences(text) {
 }
 
 function withoutInlineCode(text) {
-  return text.replace(/`[^`\n]*`/g, '');
+  return text.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' ');
 }
 
 /**
@@ -49,38 +62,44 @@ function withoutInlineCode(text) {
 export function checkPrMetadata({ title, body, commits }) {
   const errors = [];
   const warnings = [];
-  const subject = TITLE.exec(title);
-  if (!subject) errors.push(`Title is not a Conventional Commits subject (${TYPES.join(', ')}, optional scope): ${title}`);
-  else if (/[A-Z]/.test(subject[1])) errors.push(`Title description starts with a capital; use lowercase after the prefix: ${title}`);
-
+  const titleError = subjectError('Title', title);
+  if (titleError) errors.push(titleError);
+  if (commits.length === 1) {
+    const commitError = subjectError('Sole commit subject', commits[0].split(/\r?\n/, 1)[0]);
+    if (commitError) errors.push(commitError);
+  }
   commits.forEach((message, index) => {
-    for (const pattern of ATTRIBUTION) {
-      const hit = pattern.exec(message);
-      if (hit) errors.push(`Commit ${index + 1} has an attribution trailer the repo forbids: ${hit[0].trim()}`);
+    for (const hit of commitFooter(message).matchAll(ATTRIBUTION)) {
+      errors.push(`Commit ${index + 1} has an attribution trailer the repo forbids: ${hit[0].trim()}`);
     }
   });
 
-  const text = withoutFences(body ?? '');
+  const text = withoutFences(body ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) => comment.replace(/[^\n]/g, ''));
   let last = -1;
-  for (const field of REPORT_FIELDS) {
-    // A bold field (`- **Task** — …`) or a heading (`## Task`).
-    const at = text.search(new RegExp(`^\\s*(?:(?:[-*]\\s+)?\\*\\*${field}\\*\\*|#{1,6}\\s+${field}\\s*$)`, 'm'));
-    if (at === -1) errors.push(`Description is missing the **${field}** field (Report tight: ${REPORT_FIELDS.join(' / ')} / Notes)`);
-    else if (at < last) errors.push(`Description has **${field}** out of order (Report tight: ${REPORT_FIELDS.join(' / ')} / Notes)`);
+  for (const field of [...REPORT_FIELDS, 'Notes']) {
+    // A top-level bold field (`- **Task** — …`) or a heading (`## Task`), not indented code.
+    const at = text.search(new RegExp(`^ {0,3}(?:(?:[-*][ \\t]+)?\\*\\*${field}\\*\\*|#{1,6}[ \\t]+${field}[ \\t]*$)`, 'm'));
+    if (at === -1) {
+      if (field !== 'Notes') errors.push(`Description is missing the **${field}** field (Report tight: ${REPORT_FIELDS.join(' / ')} / Notes)`);
+    } else if (at < last) errors.push(`Description has **${field}** out of order (Report tight: ${REPORT_FIELDS.join(' / ')} / Notes)`);
     else last = at;
   }
 
   for (const source of [['title', withoutInlineCode(title)], ['description', withoutInlineCode(text)], ...commits.map((message, i) => [`commit ${i + 1}`, message])]) {
-    const refs = [...new Set(source[1].match(/(?<![\w&/])#\d+\b/g) ?? [])];
+    const refs = [...new Set(source[1].match(/(?<![&/])#\d+\b/g) ?? [])];
     if (refs.length) warnings.push(`${source[0]} links ${refs.join(', ')}; confirm each is an intended issue or PR reference`);
   }
   return { errors, warnings };
 }
 
 function commitMessages(range) {
-  const run = spawnSync('git', ['log', '--format=%B%x00', range], { encoding: 'utf8' });
+  const run = spawnSync('git', ['log', '-z', '--format=%B', range], { encoding: 'utf8' });
   if (run.status !== 0) throw new Error(run.stderr.trim() || `git log ${range} failed`);
-  return run.stdout.split('\0').map((message) => message.trim()).filter(Boolean);
+  return run.stdout.split('\0').slice(0, -1);
+}
+
+function annotation(text) {
+  return text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -93,8 +112,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const pr = JSON.parse(readFileSync(eventPath, 'utf8')).pull_request;
   const { errors, warnings } = checkPrMetadata({ title: pr.title, body: pr.body, commits: commitMessages(range) });
-  for (const warning of warnings) console.log(`::warning::${warning}`);
-  for (const error of errors) console.log(`::error::${error}`);
+  for (const warning of warnings) console.log(`::warning::${annotation(warning)}`);
+  for (const error of errors) console.log(`::error::${annotation(error)}`);
   console.log(errors.length ? `${errors.length} PR metadata error(s).` : 'PR metadata follows the repo rules.');
   process.exit(errors.length ? 1 : 0);
 }

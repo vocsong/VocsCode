@@ -29,8 +29,14 @@ describe('PR title', () => {
     ['fix:missing space', /not a Conventional Commits subject/],
     ['feat: Add a setting', /starts with a capital/],
     ['fix(git): Keep it', /starts with a capital/],
+    ['fix: Éviter le blocage', /starts with a capital/],
   ])('refuses %s', (title, message) => {
     expect(checkPrMetadata({ ...ok, title }).errors).toEqual([expect.stringMatching(message)]);
+  });
+
+  it('validates the squash-driving subject of a one-commit PR, but not subjects in a multi-commit PR', () => {
+    expect(checkPrMetadata({ ...ok, commits: ['Add a setting'] }).errors).toEqual([expect.stringMatching(/Sole commit subject is not a Conventional Commits subject/)]);
+    expect(checkPrMetadata({ ...ok, commits: ['Add a setting', 'Exercise it'] }).errors).toEqual([]);
   });
 });
 
@@ -40,12 +46,18 @@ describe('commit trailers', () => {
     'fix: a\n\nco-authored-by: Someone <x@example.invalid>',
     'fix: a\n\n🤖 Generated with Claude Code',
     'fix: a\n\nGenerated with Codex',
+    'fix: a\n\nGenerated with Pi',
+    'fix: a\n\nGenerated with another tool\nSigned-off-by: Someone <x@example.invalid>',
   ])('refuses an attribution trailer', (message) => {
     expect(checkPrMetadata({ ...ok, commits: [message] }).errors).toEqual([expect.stringMatching(/attribution trailer/)]);
   });
 
-  it('allows commits that only mention a tool in prose', () => {
-    expect(checkPrMetadata({ ...ok, commits: ['fix: pass Claude reviewers an MCP config file\n\nThe Claude CLI generated with an empty config fails.'] }).errors).toEqual([]);
+  it.each([
+    'fix: pass Claude reviewers an MCP config file\n\nThe Claude CLI generated with an empty config fails.',
+    'fix: update metadata\n\nGenerated with Codex for the benchmark, the fixtures are now produced locally.\n\nThe generated files are unchanged.',
+    'fix: document metadata\n\nCo-Authored-By: is an example of a footer key.\n\nMake the key easier to find.',
+  ])('allows attribution examples and tool mentions outside the footer', (message) => {
+    expect(checkPrMetadata({ ...ok, commits: [message] }).errors).toEqual([]);
   });
 });
 
@@ -72,6 +84,18 @@ describe('Report tight description', () => {
     expect(checkPrMetadata({ ...ok, body: `${fenced}\n\n${body}` }).errors).toEqual([]);
   });
 
+  it('ignores report labels in indented code and HTML comments', () => {
+    const fields = ['Task', 'Done', 'Files', 'Verification', 'PR'].map((field) => `## ${field}`);
+    const comment = `<!--\n${fields.join('\n')}\n-->`;
+    expect(checkPrMetadata({ ...ok, body: fields.map((line) => `    ${line}`).join('\n') }).errors).toHaveLength(5);
+    expect(checkPrMetadata({ ...ok, body: comment }).errors).toHaveLength(5);
+    expect(checkPrMetadata({ ...ok, body: `${comment}\n${body}` }).errors).toEqual([]);
+  });
+
+  it('requires Notes, when present, to follow PR', () => {
+    expect(checkPrMetadata({ ...ok, body: `## Notes\n${body}` }).errors).toEqual([expect.stringMatching(/\*\*Notes\*\* out of order/)]);
+  });
+
   it('names a field out of order', () => {
     const swapped = body.replace('- **Done** — Fixed it.\n- **Files** — `src/a.ts`', '- **Files** — `src/a.ts`\n- **Done** — Fixed it.');
     expect(checkPrMetadata({ ...ok, body: swapped }).errors).toEqual([expect.stringMatching(/\*\*Files\*\* out of order/)]);
@@ -86,8 +110,13 @@ describe('issue references', () => {
   });
 
   it('treats commit messages as plain text, even inside backticks', () => {
-    const result = checkPrMetadata({ ...ok, commits: ['chore: document `#99`'] });
-    expect(result.warnings).toContain('commit 1 links #99; confirm each is an intended issue or PR reference');
+    const result = checkPrMetadata({ ...ok, commits: ['chore: document `#99` and ticket#20'] });
+    expect(result.warnings).toContain('commit 1 links #99, #20; confirm each is an intended issue or PR reference');
+  });
+
+  it('warns on qualified references but not on multi-backtick code spans', () => {
+    const result = checkPrMetadata({ ...ok, body: `${body}\nSee example/repo#42 and \`\`a \`token\` #77\`\`.` });
+    expect(result.warnings).toEqual(['description links #12, #42; confirm each is an intended issue or PR reference']);
   });
 });
 
