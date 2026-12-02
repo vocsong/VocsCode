@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,8 +55,9 @@ const maxId = 9999;
 const maxTimerDelay = 2_147_483_647;
 
 function skillPath() {
-  const bundled = fileURLToPath(new URL('./skills/schedule/SKILL.md', import.meta.url));
-  return existsSync(bundled) ? bundled : fileURLToPath(new URL('../skills/schedule/SKILL.md', import.meta.url));
+  const path = fileURLToPath(new URL('../skills/schedule/SKILL.md', import.meta.url));
+  if (!existsSync(path)) console.error(`schedule: skill not found at ${path}`);
+  return path;
 }
 
 function duration(spec: string) {
@@ -65,11 +66,12 @@ function duration(spec: string) {
   return Number(match[1]) * (match[2] === 'h' ? hour : match[2] === 'm' ? minute : 1000);
 }
 
-function nextFrom(kind: Kind, spec: string, now: number) {
+function nextFrom(kind: Kind, spec: string, now: number, strictlyFuture = false) {
   if (kind !== 'daily') return now + duration(spec);
   const [hours, minutes] = spec.split(':').map(Number);
   const next = new Date(now);
-  if (next.setHours(hours, minutes, 0, 0) <= now) {
+  const today = next.setHours(hours, minutes, 0, 0);
+  if (today < now || (strictlyFuture && today === now)) {
     next.setTime(now);
     next.setDate(next.getDate() + 1);
     next.setHours(hours, minutes, 0, 0);
@@ -78,7 +80,7 @@ function nextFrom(kind: Kind, spec: string, now: number) {
 }
 
 function afterFire(routine: Routine, now: number) {
-  if (routine.kind !== 'every') return nextFrom(routine.kind, routine.spec, now);
+  if (routine.kind !== 'every') return nextFrom(routine.kind, routine.spec, now, true);
   const step = duration(routine.spec);
   // Keep the cadence, skipping slots missed while the event loop was asleep.
   return routine.nextRunAt + (Math.floor((now - routine.nextRunAt) / step) + 1) * step;
@@ -99,25 +101,60 @@ function isRoutine(r: Routine | null) {
   return r.kind === 'once' && Number.isSafeInteger(ms) && ms >= 0 && ms <= maxTimestamp;
 }
 
-function readStore(file: string): Store {
+function readStore(file: string): { store: Store; corrupt: boolean } {
+  const empty: Store = { version: 1, nextId: 1, routines: [] };
   try {
-    const store = JSON.parse(readFileSync(file, 'utf8')) as Store | null;
-    if (store?.version === 1 && Number.isSafeInteger(store.nextId) && store.nextId >= 1 && store.nextId <= maxId + 1 &&
-        Array.isArray(store.routines) && store.routines.length <= maxRoutines && store.routines.every(isRoutine) &&
-        new Set(store.routines.map(({ id }) => id)).size === store.routines.length &&
-        store.routines.every(({ id }) => Number(id.slice(1)) < store.nextId)) return store;
-  } catch {
-    // Leave unreadable or invalid stores alone until the next mutation.
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Store | null;
+    if (parsed?.version !== 1 || !Array.isArray(parsed.routines)) return { store: empty, corrupt: true };
+    const routines = parsed.routines.filter(isRoutine);
+    const parsedId = Number.isSafeInteger(parsed.nextId) && parsed.nextId >= 1 && parsed.nextId <= maxId + 1
+      ? parsed.nextId : 1;
+    const nextId = routines.reduce((next, { id }) => Math.max(next, Number(id.slice(1)) + 1), parsedId);
+    return { store: { version: 1, nextId, routines }, corrupt: routines.length !== parsed.routines.length };
+  } catch (error) {
+    return { store: empty, corrupt: (error as NodeJS.ErrnoException).code !== 'ENOENT' };
   }
-  return { version: 1, nextId: 1, routines: [] };
 }
 
+function backupCorruptStore(file: string) {
+  for (let time = Date.now(); ; time++) {
+    // Use filename-safe ISO timestamps on Windows without overwriting earlier backups.
+    const backup = `${file}.corrupt-${new Date(time).toISOString().replaceAll(':', '-')}`;
+    try {
+      copyFileSync(file, backup, constants.COPYFILE_EXCL);
+      return backup;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+}
+
+const transientRenameErrors = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const renameBackoff = new Int32Array(new SharedArrayBuffer(4));
+
+// Mirror src/main/util/fs.ts (writeText, sync, renameWithRetry). The whole write is
+// synchronous, so tool calls, startup and timer fires in this process cannot overlap renames.
 function writeStore(file: string, store: Store) {
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, JSON.stringify(store, null, 2) + '\n', { mode: 0o600 });
-    renameSync(temp, file);
+    const fd = openSync(temp, 'wx', 0o600);
+    try {
+      writeFileSync(fd, JSON.stringify(store, null, 2) + '\n');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(temp, file);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (attempt >= 5 || !transientRenameErrors.has(code)) throw error;
+        Atomics.wait(renameBackoff, 0, 0, 20 * (attempt + 1));
+      }
+    }
   } catch (error) {
     try { rmSync(temp, { force: true }); } catch { /* Preserve the write error. */ }
     throw error;
@@ -154,6 +191,9 @@ export default function schedule(pi: Pi) {
   const file = join(subagentDir ? dirname(subagentDir) : join(homedir(), '.pi', 'agent'), 'schedules.json');
   let store: Store = { version: 1, nextId: 1, routines: [] };
   const expired: string[] = [];
+  let needsCorruptBackup = false;
+  let corruptNotice = false;
+  let corruptBackup: string | undefined;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let fires = Promise.resolve();
 
@@ -163,6 +203,10 @@ export default function schedule(pi: Pi) {
   }
 
   function commit(next: Store) {
+    if (needsCorruptBackup) {
+      corruptBackup = backupCorruptStore(file);
+      needsCorruptBackup = false;
+    }
     writeStore(file, next);
     store = next;
   }
@@ -208,6 +252,8 @@ export default function schedule(pi: Pi) {
             else clear(id);
           }
         }
+      }).catch((error: unknown) => {
+        console.error(`schedule: unexpected error firing ${id}`, error);
       });
     }, Math.max(1, Math.min(maxTimerDelay, nextRunAt - Date.now())));
     timer.unref();
@@ -219,6 +265,11 @@ export default function schedule(pi: Pi) {
       [id, name.replace(/[\s\x00-\x1f\x7f]+/g, ' '), `${kind} ${spec}`, paused ? '—' : localTime(nextRunAt), runs, paused ? 'yes' : 'no'].join('\t'));
     const lines = rows.length ? ['ID\tNAME\tSCHEDULE\tNEXT RUN (LOCAL)\tRUNS\tPAUSED', ...rows] : ['No scheduled routines.'];
     if (expired.length) lines.push(`Dropped expired one-shots: ${expired.splice(0).join(', ')}.`);
+    if (corruptNotice) {
+      lines.push(`Ignored corrupt schedule data. ${corruptBackup
+        ? `Original backed up to ${corruptBackup}.` : 'The original will be backed up before rewriting.'}`);
+      corruptNotice = false;
+    }
     return lines.join('\n');
   }
 
@@ -277,21 +328,34 @@ export default function schedule(pi: Pi) {
     handler: async (_args, ctx) => { ctx.ui.notify(list(), 'info'); }
   });
   pi.on('session_start', () => {
-    store = readStore(file);
+    const loaded = readStore(file);
+    store = loaded.store;
+    needsCorruptBackup = corruptNotice = loaded.corrupt;
+    corruptBackup = undefined;
     const now = Date.now();
-    store.routines = store.routines.filter((routine) => {
+    const routines = store.routines.filter((routine) => {
       if (routine.kind !== 'once') return true;
       if (routine.runs > 0) return false;
       if (routine.nextRunAt > now) return true;
       expired.push(routine.id);
       return false;
     });
-    for (const routine of store.routines) {
+    let changed = routines.length !== store.routines.length;
+    for (const routine of routines) {
       if (routine.kind !== 'once' && routine.nextRunAt <= now) {
-        routine.nextRunAt = nextFrom(routine.kind, routine.spec, now);
+        routine.nextRunAt = nextFrom(routine.kind, routine.spec, now, true);
+        changed = true;
       }
-      arm(routine);
     }
+    store = { ...store, routines };
+    if (changed) {
+      try {
+        commit(store);
+      } catch (error) {
+        console.error('schedule: could not persist startup adjustments', error);
+      }
+    }
+    for (const routine of routines) arm(routine);
   });
   pi.on('session_shutdown', () => {
     for (const id of timers.keys()) clear(id);
