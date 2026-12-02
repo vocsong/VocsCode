@@ -145,6 +145,13 @@
       ]
     },
     {
+      "id": "relay-pairing",
+      "paths": ["relay/src/pairing.ts", "relay/src/devices.ts", "tests/formal-relay-pairing.test.ts"],
+      "checks": [
+        { "id": "formal.relay-pairing", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-pairing.md" }
+      ]
+    },
+    {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [
