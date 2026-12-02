@@ -1,4 +1,5 @@
 /** Electron entry point: app lifecycle, service composition, logging, and graceful shutdown. */
+import { scrubInheritedSessionId } from './session-env';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,6 +68,8 @@ import { relayUrl } from './remote/relay-url';
 import { WebServer } from './web-server';
 import { MainWindowController, resolvePreloadPath } from './window';
 import { registerAppUserModelId } from './windows-shell-identity';
+
+scrubInheritedSessionId();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL;
