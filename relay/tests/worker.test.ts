@@ -2,11 +2,11 @@ import { env } from 'cloudflare:workers';
 import { abortAllDurableObjects, evictDurableObject, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hashToken, PairError, resolvePairing, type RelayStorage, type RelayStore } from '../src/core';
-import { ACCOUNT_ASSERTION_HEADER, createAccountAssertion } from '../src/account';
+import { ACCOUNT_ASSERTION_HEADER, createAccountAssertion, INTERNAL_ACCOUNT_ID_HEADER } from '../src/account';
 import { MAX_BODY_BYTES, SMALL_BODY_BYTES } from '../src/edge';
 import { randomToken } from '../src/core';
 import { generateIdentity, openSealedToKey, pairingDecisionPayload, pairingTokenContext, publicOf, sign, tokenProofPayload, type Identity, type SealedToKey } from '../../src/shared/crypto';
-import type { Env as RelayEnv } from '../src/worker';
+import { Hub, type Env as RelayEnv } from '../src/worker';
 
 // This file runs in workerd, with the production Wrangler DO binding and a test-only token.
 declare global {
@@ -485,6 +485,69 @@ describe('relay Hub in the Cloudflare runtime', () => {
     expect(await message(client)).toEqual({ t: 'd', seq: 4, payload: { salt: 's', seq: 4, ct: 'AAAA' } });
     expect(await here).toEqual({ t: 'client.here', client: webId });
     expect(await queued(webId)).toBeUndefined();
+  });
+
+  it('shares the drain between Hub upgrades and host WebSocket events', async () => {
+    const webId = 'w_drain_order';
+    const token = randomToken();
+    await seedBrowser(webId, token);
+    const ticket = await ticketFor(webId, token);
+    const seqs = await runInDurableObject(hub(), async (_instance, state) => {
+      // Run both real Hub handlers with real storage and sockets. Step the host event
+      // explicitly inside an upgrade storage read, regardless of workerd input gating.
+      const headers = { Upgrade: 'websocket', [INTERNAL_ACCOUNT_ID_HEADER]: env.RELAY_ACCOUNT };
+      const wire = (seq: number) => JSON.stringify({ t: 'd', to: webId, seq, payload: { salt: 's', seq, ct: 'AAAA' } });
+      const get = state.storage.get.bind(state.storage);
+      let duringRead: (() => Promise<void>) | undefined;
+      const testHub = new Hub({
+        storage: {
+          get: async (key: string) => {
+            const value = await get(key);
+            if (key === `device:${env.RELAY_ACCOUNT}:${webId}` && duringRead) {
+              const send = duringRead;
+              duringRead = undefined;
+              await send();
+            }
+            return value;
+          },
+          put: state.storage.put.bind(state.storage),
+          transaction: state.storage.transaction.bind(state.storage)
+        },
+        acceptWebSocket: state.acceptWebSocket.bind(state),
+        getWebSockets: state.getWebSockets.bind(state),
+        getTags: state.getTags.bind(state)
+      } as DurableObjectState, env);
+      const desktop = await testHub.fetch(new Request('https://hub/ws/host?device=enrolling', {
+        headers: { ...headers, Authorization: `Bearer ${env.ENROLL_TOKEN}` }
+      }));
+      const host = state.getWebSockets('host:enrolling')[0];
+      if (!desktop.webSocket || !host) throw new Error('host upgrade failed');
+      desktop.webSocket.accept();
+      try {
+        await testHub.webSocketMessage(host, wire(0));
+        duringRead = () => testHub.webSocketMessage(host, wire(1));
+        const upgrade = await testHub.fetch(new Request(`https://hub/ws/client?device=${webId}&ticket=${ticket}`, { headers }));
+        const browser = upgrade.webSocket;
+        if (!browser) throw new Error(`browser upgrade failed: ${upgrade.status}`);
+        try {
+          const delivered = await new Promise<number[]>((resolve) => {
+            const received: number[] = [];
+            browser.addEventListener('message', (event) => {
+              const frame = JSON.parse(String(event.data)) as { t: string; seq: number };
+              if (frame.t === 'd') received.push(frame.seq);
+              if (received.length === 2) resolve(received);
+            });
+            browser.accept();
+          });
+          return delivered;
+        } finally {
+          browser.close(1000, 'test complete');
+        }
+      } finally {
+        desktop.webSocket.close(1000, 'test complete');
+      }
+    });
+    expect(seqs).toEqual([0, 1]);
   });
 
   it('requires a real upgrade before consuming a ticket and rejects replay, bearer URL, and revocation', async () => {
