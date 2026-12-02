@@ -101,6 +101,9 @@ it.each([
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
   ['src/main/remote/analytics-sync.ts', ['e2e.remote', 'e2e.web-dashboard', 'formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],
   ['tests/formal-analytics-sync.test.ts', ['formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],
+
+  ['src/main/remote/terminal-streams.ts', ['e2e.remote', 'formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
+  ['src/shared/remote-terminal.ts', ['formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
   ['src/main/remote/relay-url.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/project.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/types.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
