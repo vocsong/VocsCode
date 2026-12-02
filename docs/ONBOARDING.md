@@ -45,8 +45,8 @@ visits to Import within the guide; dismissing the guide does not persist those d
   sending a prompt.
 - **Pi:** The guide launches Pi without sessions, extensions, skills, prompt templates or themes.
   Run `/login` there, finish the provider flow, then return and recheck. A Pi installation currently
-  requires Node.js 22.19+ and npm. New Session → **Harness** offers **Pi CLI (RPC)** and **Pi SDK**
-  side by side. CLI is the normal choice for Pi and uses the usual binary override, wrappers,
+  requires Node.js 22.19+ and npm. In New Session → **Harness**, **Pi** appears in both the **SDK**
+  and **CLI / RPC** groups. CLI is the normal choice for Pi and uses the usual binary override, wrappers,
   extra arguments, installer and updates. SDK is an opt-in saved only for that chat; existing Pi
   chats without a choice stay on CLI. Both use the same Pi profile (`~/.pi/agent` or
   `PI_CODING_AGENT_DIR`), so signing in with Pi CLI also signs in the SDK. The SDK uses that
@@ -54,7 +54,7 @@ visits to Import within the guide; dismissing the guide does not persist those d
   Pi 0.87.0; if the selected CLI is incompatible or wrapped, set **Pi SDK path** under
   **Settings → Harnesses** to an absolute path to a separate compatible npm package or its Pi
   executable. This doesn't change the CLI installation. A failed SDK chat never falls back to CLI;
-  choose **Pi CLI (RPC)** in a new chat to keep working. Vox Bot is unaffected.
+  choose **Pi** under **CLI / RPC** in a new chat to keep working. Vox Bot is unaffected.
 - **Google Antigravity.** Install Antigravity CLI (`agy`) 1.5.12 or newer. Open **Sign in with
   Google** to run `agy acp --login` in the vendor's terminal flow, then select **Recheck setup**.
   A saved CLI login is detected automatically. Select **Open Antigravity usage**, then type `/usage`

@@ -581,7 +581,8 @@ export function NewSessionDialog() {
                     const sdkCard = runtime === 'sdk';
                     // A ready Native card already says Built-in in the group label.
                     const showStatus = av && !(h.id === 'native' && av.available);
-                    const statusId = sdkCard || showStatus ? `${harnessCardsId}-${key}` : undefined;
+                    const checking = !sdkCard && !av && !availabilityError;
+                    const statusId = sdkCard || showStatus || checking ? `${harnessCardsId}-${key}` : undefined;
                     return (
                       <button
                         key={key}
@@ -595,8 +596,11 @@ export function NewSessionDialog() {
                         onClick={() => { setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
                       >
                         <span className="harness-card-name" title={name}>{name}</span>
-                        <span className="harness-card-status" id={statusId}>
-                          {sdkCard ? <Badge tone="blue">Opt-in</Badge> : showStatus ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !av && !availabilityError && <Spinner size={10} />}
+                        <span className="harness-card-status" id={checking ? undefined : statusId}>
+                          {sdkCard ? <Badge tone="blue">Opt-in</Badge> : showStatus ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : checking && <>
+                            <Spinner size={10} />
+                            <span id={statusId} hidden>{status.label}</span>
+                          </>}
                         </span>
                       </button>
                     );
