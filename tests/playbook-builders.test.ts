@@ -1,18 +1,20 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const script = path.resolve(__dirname, '../resources/skills/vcore/scripts/builders.mjs');
 let root: string;
+let leadCwd: string;
 let state: string;
 let brief: string;
+let cliNodeArgs: string[];
 const run = 'test-run';
 
 function invoke(subcommand: string, ...args: string[]) {
-  return spawnSync(process.execPath, [script, subcommand, '--state', state, '--run', run, ...args], {
-    encoding: 'utf8', timeout: 12_000, windowsHide: true
+  return spawnSync(process.execPath, [...cliNodeArgs, script, subcommand, '--state', state, '--run', run, ...args], {
+    cwd: leadCwd, encoding: 'utf8', timeout: 12_000, windowsHide: true
   });
 }
 
@@ -40,13 +42,18 @@ function start(id: string, code: string, estimate = '8') {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), 'builders process '));
+  cliNodeArgs = [];
+  root = realpathSync(mkdtempSync(path.join(tmpdir(), 'builders process ')));
+  leadCwd = path.join(root, 'lead');
+  mkdirSync(leadCwd);
   state = path.join(root, '.vocs-code', 'playbooks');
   brief = path.join(root, 'brief.txt');
   writeFileSync(brief, 'build this');
 });
 
 afterEach(() => {
+  cliNodeArgs = [];
+  vi.unstubAllEnvs();
   if (existsSync(path.join(state, 'builders', run))) {
     for (const id of ['done', 'dead', 'hang', 'next']) {
       if (existsSync(file(id))) invoke('stop', '--id', id);
@@ -70,15 +77,60 @@ it('starts detached, publishes the record before executing and sends the brief a
   expect(readFileSync(log, 'utf8')).toMatch(/build this\r?\nstderr marker/);
 });
 
+it('records the POSIX supervisor creation time as epoch milliseconds and preserves it on settle and watch', () => {
+  vi.stubEnv('TZ', 'America/New_York');
+  const localStart = 'Tue Dec  1 12:34:56 2026';
+  const processStartedAt = Date.UTC(2026, 11, 1, 17, 34, 56);
+  // Supply a local-time ps row at launch and an empty process table at status time.
+  const preload = path.join(root, 'ps-fixture.cjs');
+  writeFileSync(preload, `
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const childProcess = require('node:child_process');
+    const spawnSync = childProcess.spawnSync;
+    childProcess.spawnSync = (command, args, options) => {
+      if (command !== 'ps') return spawnSync(command, args, options);
+      return { status: 0, stderr: '', stdout: args[0] === '-p'
+        ? args[1] + ' 1 S ' + ${JSON.stringify(localStart)} + '\\n' : '' };
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  cliNodeArgs = ['--require', preload];
+  start('dead', '');
+  expect(read('dead')).toHaveProperty('processStartedAt', processStartedAt);
+  expect(read('dead')).toHaveProperty('processStartTime', `posix:${localStart}`);
+  expect(cli('status')).toMatch(/dead\s+failed/);
+  expect(read('dead')).toHaveProperty('processStartedAt', processStartedAt);
+  expect(cli('watch')).toBe('all settled');
+  expect(read('dead')).toMatchObject({ watchReportedStatus: 'failed', processStartedAt });
+});
+
 function amend(id: string, fields: object) {
   writeFileSync(file(id), JSON.stringify({ ...read(id), ...fields }));
 }
 
-it('marks a builder that exits without final status failed', async () => {
-  start('dead', 'process.exit(0)');
+it.each([
+  { label: 'valid', env: 's_control_Lead-42', session: 's_control_Lead-42' },
+  { label: 'unset', env: undefined, session: undefined },
+  { label: 'invalid', env: 'bad/session', session: undefined },
+  { label: '200-character', env: 'a' + '_'.repeat(199), session: 'a' + '_'.repeat(199) },
+  { label: '201-character', env: 'a' + '_'.repeat(200), session: undefined },
+  { label: 'leading underscore', env: '_lead', session: undefined }
+])('records Lead attribution with a $label session id and preserves it on settle', async ({ env, session }) => {
+  vi.stubEnv('VOCS_CODE_SESSION_ID', env);
+  const log = start('dead', `console.log(process.env.VOCS_CODE_SESSION_ID ?? 'no Lead session')`);
+  function expectAttribution() {
+    const record = read('dead');
+    if (session === undefined) expect(record).not.toHaveProperty('leadSession');
+    else expect(record).toHaveProperty('leadSession', session);
+    expect(record).toHaveProperty('leadCwd', leadCwd);
+  }
+  expectAttribution();
   await expect.poll(() => cli('status'), { timeout: 6000 }).toMatch(/dead\s+failed/);
   expect(read('dead')).toMatchObject({ endedAt: expect.any(String), summary: expect.stringContaining('exited') });
+  expect(readFileSync(log, 'utf8').trim()).toBe('no Lead session');
   expect(cli('watch')).toBe('all settled');
+  expect(read('dead')).toHaveProperty('watchReportedStatus', 'failed');
+  expectAttribution();
 }, 10_000);
 
 it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (reason) => {
@@ -91,8 +143,9 @@ it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (rea
   expect(read('hang').watchReportedStatus).toBe('stalled');
 }, 10_000);
 
-it('does not stop a reused PID and can still stop the original tree', () => {
+it('does not stop a reused PID and can still stop the original tree using a legacy record', () => {
   start('hang', 'setInterval(() => {}, 1000)');
+  amend('hang', { leadSession: undefined, leadCwd: undefined, processStartedAt: undefined });
   const { processStartTime } = read('hang');
   try {
     amend('hang', { processStartTime: 'different' });

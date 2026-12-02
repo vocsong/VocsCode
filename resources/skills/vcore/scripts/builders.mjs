@@ -4,7 +4,8 @@
  * <state>/builders/<run>/<id>.json:
  * {"id":"b1","slice":"S1","harness":"pi","model":"model","thinking":"medium",
  *  "worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop",
- *  "pid":123,"processStartTime":"opaque OS token","startedAt":"ISO timestamp",
+ *  "leadSession":"s_lead","leadCwd":"/abs/lead",
+ *  "pid":123,"processStartTime":"opaque OS token","processStartedAt":1796146496000,"startedAt":"ISO timestamp",
  *  "estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"",
  *  "logBytes":0,"logGrewAt":"ISO timestamp","children":[{"pid":456,"startTime":"opaque OS token"}]}
  * Status is running | done | failed | stalled | stopped. The command receives
@@ -12,7 +13,8 @@
  * atomically replace it, preserving other fields, setting status to done or failed,
  * endedAt to an ISO timestamp, and summary to a one-line string. Do this before exiting.
  * PID identifies the detached tree's supervisor, not the harness. Polling saves
- * descendant identities in children; preserve them and watchReportedStatus.
+ * descendant identities in children; preserve them, watchReportedStatus, and the
+ * optional leadSession, leadCwd and processStartedAt fields when present.
  * Cleanup may record leftover (the worktree path) when Git unregisters a
  * worktree but leaves files behind. This field is for reporting only.
  */
@@ -29,6 +31,8 @@ const script = fileURLToPath(import.meta.url);
 const statuses = new Set(['running', 'done', 'failed', 'stalled', 'stopped']);
 const iso = (time = Date.now()) => new Date(time).toISOString();
 const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
+const sessionIdEnv = 'VOCS_CODE_SESSION_ID';
+const validLeadSession = (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(id);
 const validId = (id) => typeof id === 'string' && idPattern.test(id) && !id.endsWith('.') &&
   !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(id);
 
@@ -133,9 +137,13 @@ function processSnapshot(pid, timeout) {
   });
 }
 
-function processIdentity(pid) {
+function snapshotProcess(pid) {
   if (!validPid(pid)) throw new Error('invalid PID');
-  return processSnapshot(pid)[0]?.startTime ?? null;
+  return processSnapshot(pid)[0];
+}
+
+function processIdentity(pid) {
+  return snapshotProcess(pid)?.startTime ?? null;
 }
 
 function descendants(snapshot, supervisor) {
@@ -185,6 +193,9 @@ function readRecord(file) {
   const record = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (record.id !== path.basename(file, '.json') || !statuses.has(record.status) || !path.isAbsolute(record.worktree) ||
       !path.isAbsolute(record.log) || !Number.isFinite(Date.parse(record.startedAt)) ||
+      (record.leadSession !== undefined && !validLeadSession(record.leadSession)) ||
+      (record.leadCwd !== undefined && (typeof record.leadCwd !== 'string' || !path.isAbsolute(record.leadCwd))) ||
+      (record.processStartedAt !== undefined && !Number.isFinite(record.processStartedAt)) ||
       !Number.isFinite(record.estimateMinutes) || record.estimateMinutes <= 0 || typeof record.processStartTime !== 'string') {
     throw new Error('invalid builder record');
   }
@@ -229,6 +240,8 @@ const gitText = (cwd, ...args) => {
 
 async function start(input) {
   const { id, slice, harness, model, thinking, worktree, branch, brief, log, estimate, command } = input;
+  const leadCwd = process.cwd();
+  const leadSession = process.env[sessionIdEnv];
   const main = path.resolve(input.state, '..', '..');
   const base = input.base ?? gitText(main, 'symbolic-ref', '--quiet', '--short', 'HEAD');
   if (!base) throw new Error('Cannot infer base; pass --base <ref>.');
@@ -248,13 +261,21 @@ async function start(input) {
     fs.mkdirSync(path.dirname(log), { recursive: true });
     output = fs.openSync(log, 'a');
     const startedAt = iso();
+    const env = { ...process.env, VOCS_BUILDER_STATUS: file };
+    // The session id attributes the launch; neither the supervisor nor the Builder should act as the Lead.
+    for (const key of Object.keys(env)) {
+      if ((windows ? key.toUpperCase() : key) === sessionIdEnv) delete env[key];
+    }
     child = spawn(process.execPath, [script, '_supervise'], { cwd: worktree, detached: true, windowsHide: true,
-      stdio: [stdin, output, output, 'ipc'], env: { ...process.env, VOCS_BUILDER_STATUS: file } });
+      stdio: [stdin, output, output, 'ipc'], env });
     await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    const processStartTime = processIdentity(child.pid);
-    if (!processStartTime) throw new Error('Builder supervisor exited before launch.');
-    atomicWrite(file, { id, slice, harness, model, thinking, worktree, branch, base, pid: child.pid,
-      processStartTime, startedAt, estimateMinutes: estimate, status: 'running', log, endedAt: null,
+    const supervisor = snapshotProcess(child.pid);
+    if (!supervisor?.startTime) throw new Error('Builder supervisor exited before launch.');
+    atomicWrite(file, { id, slice, harness, model, thinking, worktree, branch, base,
+      ...(validLeadSession(leadSession) ? { leadSession } : {}), leadCwd, pid: child.pid,
+      processStartTime: supervisor.startTime,
+      ...(Number.isFinite(supervisor.started) ? { processStartedAt: supervisor.started } : {}),
+      startedAt, estimateMinutes: estimate, status: 'running', log, endedAt: null,
       summary: '', logBytes: fs.fstatSync(output).size, logGrewAt: startedAt, children: [] });
     await new Promise((resolve, reject) => child.send(command, (error) => error ? reject(error) : resolve()));
     child.disconnect();

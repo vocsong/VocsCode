@@ -19,9 +19,10 @@ then works on every platform, every harness except Cursor, and the web shell.
    Antigravity), Native's shell tool, and the session's terminal tabs (so `!` commands get it too).
    Cursor's SDK has no env option, so a Cursor Lead gets none.
 3. `builders.mjs start` records `leadSession` (from `VOCS_CODE_SESSION_ID` when it is a safe id
-   token, `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`, which covers `s_…`, `s_control_…` and `import_…`;
-   else absent) and `leadCwd` (its working directory) in the status file. Both are
-   optional, and older status files without them stay valid.
+   token matching the IPC session-id schema, `^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$`;
+   else absent), `leadCwd` (its working directory), and `processStartedAt` (the supervisor's OS
+   creation time in epoch milliseconds when the process snapshot provides a finite number) in the
+   status file; all three are optional, and older status files without them stay valid.
 4. The main process attributes a Builder to a session by `leadSession`. Without one, it uses
    `leadCwd` only when exactly one unarchived session has that cwd; otherwise the Builder is not
    attributed.
