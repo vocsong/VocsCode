@@ -85,7 +85,7 @@ import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } fro
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
 export type WorkspaceFileResolution =
-  | { status: 'resolved'; path: string }
+  | { status: 'resolved'; path: string; kind: 'file' | 'directory' }
   | { status: 'ambiguous'; paths: string[] }
   | { status: 'missing' }
   | { status: 'incomplete' };

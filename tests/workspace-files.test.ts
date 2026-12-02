@@ -271,8 +271,8 @@ describe('resolveWorkspaceFile', () => {
     await put(root, 'docs/notes.md');
     await put(root, 'node_modules/pkg/notes.md');
     const scan = vi.spyOn(fs, 'opendir');
-    await expect(resolveWorkspaceFile(root, 'notes.md')).resolves.toEqual({ status: 'resolved', path: 'notes.md' });
-    await expect(resolveWorkspaceFile(root, 'node_modules/pkg/notes.md')).resolves.toEqual({ status: 'resolved', path: 'node_modules/pkg/notes.md' });
+    await expect(resolveWorkspaceFile(root, 'notes.md')).resolves.toEqual({ status: 'resolved', path: 'notes.md', kind: 'file' });
+    await expect(resolveWorkspaceFile(root, 'node_modules/pkg/notes.md')).resolves.toEqual({ status: 'resolved', path: 'node_modules/pkg/notes.md', kind: 'file' });
     expect(scan).not.toHaveBeenCalled();
   });
 
@@ -280,28 +280,30 @@ describe('resolveWorkspaceFile', () => {
     const { root } = workspace();
     await put(root, 'src/api/tools.ts');
     await put(root, 'src/notapi/tools.ts');
-    await expect(resolveWorkspaceFile(root, 'api/tools.ts')).resolves.toEqual({ status: 'resolved', path: 'src/api/tools.ts' });
+    await expect(resolveWorkspaceFile(root, 'api/tools.ts')).resolves.toEqual({ status: 'resolved', path: 'src/api/tools.ts', kind: 'file' });
     await expect(resolveWorkspaceFile(root, 'missing/tools.ts')).resolves.toEqual({ status: 'missing' });
     await expect(resolveWorkspaceFile(root, 'tools.ts')).resolves.toEqual({ status: 'ambiguous', paths: ['src/api/tools.ts', 'src/notapi/tools.ts'] });
     await expect(resolveWorkspaceFile(root, 'Tools.ts')).resolves.toEqual(process.platform === 'win32'
       ? { status: 'ambiguous', paths: ['src/api/tools.ts', 'src/notapi/tools.ts'] }
       : { status: 'missing' });
     await expect(resolveWorkspaceFile(root, 'API/TOOLS.ts')).resolves.toEqual(process.platform === 'win32'
-      ? { status: 'resolved', path: 'src/api/tools.ts' }
+      ? { status: 'resolved', path: 'src/api/tools.ts', kind: 'file' }
       : { status: 'missing' });
     await put(root, 'nested/unique.md');
-    await expect(resolveWorkspaceFile(root, 'unique.md')).resolves.toEqual({ status: 'resolved', path: 'nested/unique.md' });
+    await expect(resolveWorkspaceFile(root, 'unique.md')).resolves.toEqual({ status: 'resolved', path: 'nested/unique.md', kind: 'file' });
   });
 
-  it('skips generated/dependency trees and never resolves directories', async () => {
+  it('skips generated/dependency trees and resolves an exact directory as a folder', async () => {
     const { root } = workspace();
     for (const dir of ['.git', '.vocs-code', 'node_modules', 'dist', 'out', 'build', '.next', '.venv', 'venv', 'target']) await put(root, `${dir}/hidden.ts`);
     await fs.mkdir(path.join(root, 'nested', 'directory.ts'), { recursive: true });
     await expect(resolveWorkspaceFile(root, 'hidden.ts')).resolves.toEqual({ status: 'missing' });
-    await expect(resolveWorkspaceFile(root, 'directory.ts')).resolves.toEqual({ status: 'missing' });
+    // A folder named in a reply (`.github/workflows`) must open as a folder, so an exact hit resolves.
+    await expect(resolveWorkspaceFile(root, 'nested/directory.ts')).resolves.toEqual({ status: 'resolved', path: 'nested/directory.ts', kind: 'directory' });
     await put(root, 'other/nested/file.md');
     await fs.mkdir(path.join(root, 'nested', 'file.md'));
-    await expect(resolveWorkspaceFile(root, 'nested/file.md')).resolves.toEqual({ status: 'missing' });
+    // The exact path wins over the suffix search: it exists, and it is a folder.
+    await expect(resolveWorkspaceFile(root, 'nested/file.md')).resolves.toEqual({ status: 'resolved', path: 'nested/file.md', kind: 'directory' });
   });
 
   it('rejects malformed and unsafe paths before accessing the filesystem', async () => {
@@ -322,7 +324,7 @@ describe('resolveWorkspaceFile', () => {
     await put(cwd, 'src/current.ts');
     await expect(resolveWorkspaceFile(cwd, 'project-only.ts')).resolves.toEqual({ status: 'missing' });
     await expect(resolveWorkspaceFile(cwd, 'sibling-only.ts')).resolves.toEqual({ status: 'missing' });
-    await expect(resolveWorkspaceFile(cwd, 'current.ts')).resolves.toEqual({ status: 'resolved', path: 'src/current.ts' });
+    await expect(resolveWorkspaceFile(cwd, 'current.ts')).resolves.toEqual({ status: 'resolved', path: 'src/current.ts', kind: 'file' });
   });
 
   it('allows safe exact links but never follows links during fallback or falls back after escape', async () => {
@@ -345,13 +347,13 @@ describe('resolveWorkspaceFile', () => {
     await expect(fs.realpath(path.join(root, 'dangling-dir'))).rejects.toMatchObject({ code: 'ENOENT' });
 
     const scan = vi.spyOn(fs, 'opendir');
-    await expect(resolveWorkspaceFile(root, 'safe-dir/inside.md')).resolves.toEqual({ status: 'resolved', path: 'safe-dir/inside.md' });
-    await expect(resolveWorkspaceFile(root, 'links/fallback-dir/fallback.md')).resolves.toEqual({ status: 'resolved', path: 'links/fallback-dir/fallback.md' });
+    await expect(resolveWorkspaceFile(root, 'safe-dir/inside.md')).resolves.toEqual({ status: 'resolved', path: 'safe-dir/inside.md', kind: 'file' });
+    await expect(resolveWorkspaceFile(root, 'links/fallback-dir/fallback.md')).resolves.toEqual({ status: 'resolved', path: 'links/fallback-dir/fallback.md', kind: 'file' });
     await expect(resolveWorkspaceFile(root, 'escape/outside.md')).rejects.toThrow(/outside workspace/i);
     await expect(resolveWorkspaceFile(root, 'escape/missing.md')).rejects.toThrow(/outside workspace/i);
     await expect(resolveWorkspaceFile(root, 'dangling-dir/dangling-only.md')).resolves.toEqual({ status: 'missing' });
     expect(scan).not.toHaveBeenCalled();
-    await expect(resolveWorkspaceFile(root, 'inside.md')).resolves.toEqual({ status: 'resolved', path: 'actual/inside.md' });
+    await expect(resolveWorkspaceFile(root, 'inside.md')).resolves.toEqual({ status: 'resolved', path: 'actual/inside.md', kind: 'file' });
     await expect(resolveWorkspaceFile(root, 'safe-dir/missing-other.md')).resolves.toEqual({ status: 'missing' });
     await expect(resolveWorkspaceFile(root, 'fallback.md')).resolves.toEqual({ status: 'missing' });
 
@@ -364,7 +366,7 @@ describe('resolveWorkspaceFile', () => {
       await fs.symlink(path.join(sibling, 'outside.md'), path.join(root, 'outside.md'), 'file');
       await fs.symlink(path.join(root, 'actual', 'inside.md'), path.join(root, 'links', 'fallback-file.md'), 'file');
       await fs.symlink(path.join(root, 'gone.md'), path.join(root, 'dangling.md'), 'file');
-      await expect(resolveWorkspaceFile(root, 'alias.md')).resolves.toEqual({ status: 'resolved', path: 'alias.md' });
+      await expect(resolveWorkspaceFile(root, 'alias.md')).resolves.toEqual({ status: 'resolved', path: 'alias.md', kind: 'file' });
       await expect(resolveWorkspaceFile(root, 'outside.md')).rejects.toThrow(/outside workspace/i);
       await expect(resolveWorkspaceFile(root, 'absent/alias.md')).resolves.toEqual({ status: 'missing' });
       await expect(resolveWorkspaceFile(root, 'fallback-file.md')).resolves.toEqual({ status: 'missing' });
@@ -437,7 +439,7 @@ describe('resolveWorkspaceFile', () => {
     }
     expect(realpath).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
-    await expect(registry.invoke('fs:resolve', { sessionId: 'session', path: 'current.md' })).resolves.toEqual({ status: 'resolved', path: 'nested/current.md' });
+    await expect(registry.invoke('fs:resolve', { sessionId: 'session', path: 'current.md' })).resolves.toEqual({ status: 'resolved', path: 'nested/current.md', kind: 'file' });
     await expect(registry.invoke('fs:resolve', { sessionId: 'session', path: 'project-only.md' })).resolves.toEqual({ status: 'missing' });
     await registry.shutdown();
   });

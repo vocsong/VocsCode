@@ -55,7 +55,9 @@ export function transcriptFileKind(path: string, root: string, canRevealOutside:
     return;
   }
   if (relative === '' || /[\\/]$/.test(target)) return 'folder';
-  return imageMimeType(relative) ? 'image-file' : 'file';
+  if (imageMimeType(relative)) return 'image-file';
+  // An HTML file opens in the browser: reading its source here would show markup, not the page.
+  return /\.(?:html?|xhtml)$/i.test(relative) ? 'html-file' : 'file';
 }
 
 export const isRunningEntry = (item: TranscriptItem): boolean =>

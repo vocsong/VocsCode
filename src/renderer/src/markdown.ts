@@ -39,9 +39,36 @@ let linkDepth = 0;
 function linkFileRef(href: string): FileRef | null {
   if (fileBase !== undefined && !/^(?:[A-Za-z][A-Za-z0-9+.-]*:|[\\/#])/.test(href.trim())) {
     const joined = joinRelative(fileBase, href.trim());
-    return joined === null ? null : parseFileLink(joined);
+    return joined === null ? null : parseFileLink(joined, { any: true });
   }
-  return parseFileLink(href);
+  return parseFileLink(href, { any: true });
+}
+
+/**
+ * Paths an author wrote as plain prose: a drive path (`G:\repo\out`) or a relative path carrying a
+ * known file extension (`src/app.ts`). Prose is not marked as a path the way a code span is, so the
+ * filter stays stricter than `any` in `file-refs`: no separator-only folders, no unknown
+ * extensions. A token that would only confuse a reader stays text.
+ */
+const PROSE_PATH = /[A-Za-z]:[\\/][^\s<>"'`|?*]+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,9}/g;
+
+/** Escapes everything the prose did not turn into a file reference. */
+function linkProsePaths(text: string): string {
+  let out = '';
+  let at = 0;
+  for (const match of text.matchAll(PROSE_PATH)) {
+    const trimmed = match[0].replace(/[.,;:)\]]+$/, '');
+    const start = match.index ?? 0;
+    // A drive path has no extension filter: `G:\repo\name` is unambiguous. A relative one is
+    // matched only by the extension regex above, so `parseFileRef` cannot turn prose into a link.
+    const ref = trimmed.length > 2 ? parseFileRef(trimmed, { link: true, any: /^[A-Za-z]:[\\/]/.test(trimmed) }) : null;
+    if (!ref) continue;
+    const inner = escapeHtml(trimmed);
+    out += escapeHtml(text.slice(at, start)) +
+      `<a class="file-ref" role="link" tabindex="0" data-file="${escapeHtml(ref.path)}"${fileAttrs(ref)} title="${escapeHtml(fileTitle(ref))}">${inner}</a>`;
+    at = start + trimmed.length;
+  }
+  return out + escapeHtml(text.slice(at));
 }
 
 function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
@@ -78,12 +105,22 @@ function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
     },
     codespan({ text }) {
       if (fileLinks && linkDepth === 0) {
-        const ref = parseFileRef(text);
+        // A backticked path is the author saying "this is a path": folders without a trailing
+        // slash and files whose extension is not on the list count too, and the drawer resolves it.
+        const ref = parseFileRef(text, { any: true });
         if (ref) {
           return `<code class="file-ref" role="link" tabindex="0" data-file="${escapeHtml(ref.path)}"${fileAttrs(ref)} title="${escapeHtml(fileTitle(ref))}">${escapeHtml(text)}</code>`;
         }
       }
       return `<code>${escapeHtml(text)}</code>`;
+    },
+    text(token: Tokens.Text | Tokens.Escape) {
+      const t = token as Tokens.Text & { escaped?: boolean };
+      if (t.tokens?.length) return this.parser.parseInline(t.tokens);
+      if (t.escaped) return escapeHtml(t.text);
+      // A link's own text is not a second link (no nested anchors), and the plain renderer used for
+      // skills and issue bodies leaves paths as text.
+      return fileLinks && linkDepth === 0 ? linkProsePaths(t.text) : escapeHtml(t.text);
     },
     image({ href, title, text }) {
       // A remote page must not fetch images from arbitrary hosts; drop them entirely.

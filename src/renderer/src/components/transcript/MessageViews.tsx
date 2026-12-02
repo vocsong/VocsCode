@@ -173,6 +173,7 @@ function AssistantMessageBody({
           const line = el.getAttribute('data-line');
           el.title = kind === 'explorer' ? `Show ${path} in ${fileManagerName()}`
             : kind === 'folder' ? `Show ${path} in the Files panel`
+            : kind === 'html-file' ? `Open ${path} in the browser`
             : `Preview ${path}${line ? ` at line ${line}` : ''}`;
         } else {
           el.removeAttribute('role');

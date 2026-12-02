@@ -88,7 +88,11 @@ export async function resolveWorkspaceFile(root: string, target: string): Promis
     }
     if (!isWithin(realRoot, exact)) throw new Error('Path outside workspace');
     if (symlink) stat = await fs.stat(exact);
-    if (i === parts.length - 1) return stat.isFile() ? { status: 'resolved', path: relative } : { status: 'missing' };
+    if (i === parts.length - 1) {
+      // A folder named in a reply (`src/main`, `.github/workflows`) opens as a folder, not a miss.
+      if (stat.isFile()) return { status: 'resolved', path: relative, kind: 'file' };
+      return stat.isDirectory() ? { status: 'resolved', path: relative, kind: 'directory' } : { status: 'missing' };
+    }
   }
   if (!absent) return { status: 'missing' };
 
@@ -133,7 +137,7 @@ export async function resolveWorkspaceFile(root: string, target: string): Promis
     }
   }
   candidates.sort();
-  if (candidates.length === 1) return { status: 'resolved', path: candidates[0]! };
+  if (candidates.length === 1) return { status: 'resolved', path: candidates[0]!, kind: 'file' };
   return candidates.length ? { status: 'ambiguous', paths: candidates } : { status: 'missing' };
 }
 

@@ -151,7 +151,14 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       .then((result) => {
         if (!current(seq)) return;
         setResolving(false);
-        if (result.status === 'resolved') void openFile(result.path, target.line, seq);
+        if (result.status === 'resolved') {
+          // A reply can name a folder (`.github/workflows`); browsing it is the only useful open.
+          if (result.kind === 'directory') {
+            useStore.getState().revealFile(sessionId, `${result.path}/`, undefined, { exact: true });
+            return;
+          }
+          void openFile(result.path, target.line, seq);
+        }
         else if (result.status === 'ambiguous') setMatches({ reference: target.path, paths: result.paths, line: target.line });
         else if (result.status === 'missing') fail(`${target.path} was not found in ${root}`, target.path, lookup, true);
         else fail(`Could not finish searching for ${target.path}. Use its full workspace-relative path.`, target.path, lookup);

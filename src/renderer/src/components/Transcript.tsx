@@ -78,9 +78,17 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const onImageExpand = useCallback((images: LightboxImage[], index: number) => {
     setLightbox({ images, index });
   }, []);
-  /** Inline file references (`\`src/store.ts\``) preview in the split view beside this session. */
+  /** Inline file references (`\`src/store.ts\``) preview in the split view beside this session.
+   *  An HTML file has no useful source preview: it opens in the browser, the way double-clicking it
+   *  in the file manager would. */
   const openFile = useCallback(
-    (path: string, line?: number) => useStore.getState().revealFile(session.id, path, line),
+    (path: string, line?: number) => {
+      if (/\.(?:html?|xhtml)$/i.test(path)) {
+        void invoke('app:openPath', { path, sessionId: session.id });
+        return;
+      }
+      useStore.getState().revealFile(session.id, path, line);
+    },
     [session.id]
   );
   const canEdit = caps.editAndResend && session.config.harness === 'native' && session.status === 'idle';

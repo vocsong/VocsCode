@@ -56,7 +56,7 @@ const LINE_SUFFIX = /^(.*?)(?::(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?|#L(\d+)(?:C\d+)?
  * `link` relaxes the prose filter for markdown link targets: the author already marked the text as
  * a link, so a name with spaces or brackets (`Screenshot (2).png`) is a file, not a sentence.
  */
-export function parseFileRef(raw: string, { link = false }: { link?: boolean } = {}): FileRef | null {
+export function parseFileRef(raw: string, { link = false, any = false }: { link?: boolean; any?: boolean } = {}): FileRef | null {
   let text = raw.trim();
   if (!text || text.length > 240) return null;
   // `/G:/repo/a.ts` is how Codex writes a Windows path as a URL path; it is the drive path.
@@ -86,7 +86,11 @@ export function parseFileRef(raw: string, { link = false }: { link?: boolean } =
   if (isDir) return { path: `${normalized}/` };
 
   const base = segments[segments.length - 1]!;
-  if (!looksLikeFileName(base)) return null;
+  // A folder or a file whose extension is not on the list is still a path when the author wrote it
+  // as one (`scripts/install-macos`, `.github/workflows`, `geometry.3mf`). Only a reference the
+  // author marked as a path (`any`: a code span or a link target) gets here, and a separator is
+  // required, so a bare English word never turns into a link; the Files drawer resolves the rest.
+  if (!looksLikeFileName(base) && (!any || segments.length < 2)) return null;
   return line ? { path: normalized, line } : { path: normalized };
 }
 
@@ -95,7 +99,7 @@ export function parseFileRef(raw: string, { link = false }: { link?: boolean } =
  * URIs, percent-encoded names (`my%20file.ts`, `G:%5Crepo%5Ca.ts`), Codex's `/G:/…` drive paths and
  * `#section` fragments. A remote `file://host/…` share never counts.
  */
-export function parseFileLink(href: string): FileRef | null {
+export function parseFileLink(href: string, { any = false }: { any?: boolean } = {}): FileRef | null {
   let target = href.trim();
   const uri = /^file:(\/\/[^/]*)?(\/.*)$/i.exec(target);
   if (uri) {
@@ -115,7 +119,7 @@ export function parseFileLink(href: string): FileRef | null {
       return null;
     }
   }
-  return parseFileRef(target, { link: true });
+  return parseFileRef(target, { link: true, any });
 }
 
 /**

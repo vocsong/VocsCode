@@ -126,6 +126,21 @@ describe('transcript link destinations', () => {
     expect(host.invoke.mock.calls).toEqual([['app:openExternal', { url: prUrl }]]);
   });
 
+  it('turns a folder without a trailing slash into the Files panel and sends HTML to the browser', async () => {
+    const user = userEvent.setup();
+    mount('See `.github/workflows` and [report](docs/report.html)');
+    const folder = link('.github/workflows');
+    const report = link('report');
+    // HTML is never previewed as source: its kind sends it to the browser on click.
+    expect(kind(report)).toBe('html-file');
+    await user.click(report);
+    expect(host.invoke.mock.calls).toEqual([['app:openPath', { path: 'docs/report.html', sessionId: session.id }]]);
+
+    // A backticked folder is only known to be one once the drawer resolves it.
+    await user.click(folder);
+    expect(useStore.getState().layout.filePreview).toMatchObject({ path: '.github/workflows' });
+  });
+
   it('marks only hydrated image buttons, preserving their keyboard preview and image cache on pane changes', async () => {
     const user = userEvent.setup();
     mount(`[Overview](${prUrl})\n\n![Screenshot](${imagePath})\n\n![Missing](missing.png)`);
