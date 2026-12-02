@@ -37,6 +37,29 @@ import { registerSettingsProviderHandlers } from './handlers/settings-providers'
 
 export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, SaveDialogOptions };
 
+/**
+ * The actor half of desktop ownership: operations only the `desktop` actor may run, never an agent
+ * tool, a paired browser or another default caller. Returns the refusal message, or undefined.
+ * The frame half is `frameOwnerRefusal` in ipc.ts; tests/owner-gating-lockstep.test.ts keeps the
+ * two classifications in step.
+ */
+export function desktopOwnerRefusal(channel: string, req: unknown): string | undefined {
+  if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
+  if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
+  if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
+  if (channel.startsWith('sharedSkills:')) return 'Shared skills require the local desktop owner.';
+  // The playbook pack writes into the user's harness homes: the desktop owner only.
+  if (channel.startsWith('skillPack:')) return 'Playbook skill sync requires the local desktop owner.';
+  if (isIntelligenceOwnerRequest(channel, req)) return 'Intelligence settings and memory management require the local desktop owner.';
+  if (channel === 'analytics:refreshPullRequests') return 'PR analytics refresh requires the local desktop owner.';
+  if (channel === 'pi:firstPromptCommands') return 'Local Pi command discovery requires the local desktop owner.';
+  if (channel === 'harness:login') return 'Harness sign-in requires the local desktop owner.';
+  if (channel.startsWith('subscriptions:')) return 'Subscription usage requires the local desktop owner.';
+  if (channel === 'fs:writeText') return 'Saving workspace text requires the local desktop owner.';
+  if (channel === 'desktop:setFocus' || channel === 'desktop:setVisible') return 'Updating desktop focus requires the local desktop owner.';
+  return undefined;
+}
+
 export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   const { settings, sessions } = deps;
   const handlers = new Map<IpcChannel, (req: never) => unknown>();
@@ -128,18 +151,8 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   }
 
   async function invokeChannel(channel: string, req: unknown, actor: 'user' | 'agent' | 'desktop' = 'user'): Promise<unknown> {
-    if (channel.startsWith('vocsAccount:') && actor !== 'desktop') throw new Error('Vocs account sign-in requires the local desktop owner.');
-    if (channel.startsWith('control:') && actor !== 'desktop') throw new Error('External control grants require the local desktop owner.');
-    if (channel.startsWith('housekeep:') && actor !== 'desktop') throw new Error('Housekeep requires the local desktop owner.');
-    if (channel.startsWith('sharedSkills:') && actor !== 'desktop') throw new Error('Shared skills require the local desktop owner.');
-    // The playbook pack writes into the user's harness homes: the desktop owner only.
-    if (channel.startsWith('skillPack:') && actor !== 'desktop') throw new Error('Playbook skill sync requires the local desktop owner.');
-    if (isIntelligenceOwnerRequest(channel, req) && actor !== 'desktop') throw new Error('Intelligence settings and memory management require the local desktop owner.');
-    if (channel === 'analytics:refreshPullRequests' && actor !== 'desktop') throw new Error('PR analytics refresh requires the local desktop owner.');
-    if (channel === 'pi:firstPromptCommands' && actor !== 'desktop') throw new Error('Local Pi command discovery requires the local desktop owner.');
-    if (channel === 'harness:login' && actor !== 'desktop') throw new Error('Harness sign-in requires the local desktop owner.');
-    if (channel.startsWith('subscriptions:') && actor !== 'desktop') throw new Error('Subscription usage requires the local desktop owner.');
-    if (channel === 'fs:writeText' && actor !== 'desktop') throw new Error('Saving workspace text requires the local desktop owner.');
+    const ownerRefusal = actor === 'desktop' ? undefined : desktopOwnerRefusal(channel, req);
+    if (ownerRefusal) throw new Error(ownerRefusal);
     const fn = handlers.get(channel as IpcChannel);
     if (!fn) {
       deps.log('warn', `ipc: unknown channel ${channel}`);
