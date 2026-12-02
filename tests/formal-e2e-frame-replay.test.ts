@@ -246,7 +246,14 @@ describe('L3: e2e frame delivery', () => {
     await hub.message(host, wire(0));
     const restore = duringDrain(store, async (point) => {
       if (point === 'queue read') await hub.message(host, wire(1));
-      if (point === failure) throw new Error('injected storage failure');
+      if (point === failure) {
+        if (point === 'final device read') {
+          // The peer disconnects and a new offline write lands after the claim commits.
+          unregister(failed);
+          await hub.message(host, wire(2));
+        }
+        throw new Error('injected storage failure');
+      }
     });
     register(failed, 'client', browserId);
     try {
@@ -258,7 +265,7 @@ describe('L3: e2e frame delivery', () => {
     expect(failed.send).not.toHaveBeenCalled();
     register(browser, 'client', browserId);
     await hub.clientOpened(browser, browserId);
-    expect(delivered).toEqual([0, 1]);
+    expect(delivered).toEqual(failure === 'final device read' ? [0, 1, 2] : [0, 1]);
   });
 
   it('claims an offline batch only once across concurrent upgrades', async () => {
@@ -299,7 +306,7 @@ describe('L3: e2e frame delivery', () => {
   it('drains the offline queue before forwarding newer live frames', async () => {
     const step = fc.oneof(
       fc.constantFrom('send', 'close', 'open'),
-      fc.subarray(drainPoints, { minLength: 1 }).map((points) => ({ points }))
+      fc.subarray([...drainPoints], { minLength: 1 }).map((points) => ({ points }))
     );
     const identity = await generateIdentity();
     const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, false, ['encrypt']);
@@ -349,7 +356,10 @@ describe('L3: e2e frame delivery', () => {
       }
     }), {
       ...bounds,
-      examples: [[['send', 'send', 'open', 'send', 'close', 'send', { points: [...drainPoints] }]]]
+      examples: [
+        [['send', { points: ['final device read'] }]],
+        [['send', 'send', 'open', 'send', 'close', 'send', { points: [...drainPoints] }]]
+      ]
     });
   }, 15_000);
 });
