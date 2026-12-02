@@ -203,12 +203,16 @@ export class SessionManager {
   /** Replace the Builders source for every Lead, including those without a live adapter. */
   replaceBuilderActivity(bySession: ReadonlyMap<string, OngoingItem[]>): void {
     for (const id of new Set([...this.builderItems.keys(), ...bySession.keys()])) {
-      const meta = this.get(id);
-      const items = meta && !meta.archived ? bySession.get(id) ?? [] : [];
-      if (sameOngoingItems(this.builderItems.get(id), items)) continue;
-      if (meta) this.emit(id, { type: 'ongoing', source: 'builders', items });
-      else this.builderItems.delete(id);
+      this.replaceBuilderItems(id, bySession.get(id) ?? []);
     }
+  }
+
+  private replaceBuilderItems(id: string, sample: OngoingItem[]): void {
+    const meta = this.get(id);
+    const items = meta && !meta.archived ? sample : [];
+    if (sameOngoingItems(this.builderItems.get(id), items)) return;
+    if (meta) this.emit(id, { type: 'ongoing', source: 'builders', items });
+    else this.builderItems.delete(id);
   }
 
   /** Observers see normalized events only after the manager has updated its own bookkeeping. */
@@ -710,7 +714,7 @@ export class SessionManager {
 
   private housekeepIdle(id: string): boolean {
     const meta = this.get(id);
-    if (!meta || meta.archived || meta.pinned || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
+    if (!meta || meta.archived || meta.pinned || hasOngoingWork(meta) || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
         this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) || this.harnessSwitches.has(id)) return false;
     const activity = this.activity(id);
     return !activity.active && activity.quiescent;
@@ -2064,6 +2068,8 @@ export class SessionManager {
             this.gitState.invalidate(meta);
           }
           if (event.status === 'running' && active) {
+            active.turnBuilderScan?.abort();
+            active.turnBuilderScan = undefined;
             if (active.ongoingSettleTimer) {
               clearTimeout(active.ongoingSettleTimer);
               active.ongoingSettleTimer = null;
@@ -2233,6 +2239,43 @@ export class SessionManager {
       `[${meta.id}] turn ${turn.status}${turn.durationMs !== undefined ? ` in ${(turn.durationMs / 1000).toFixed(1)}s` : ''}${turn.usage ? ` (${turn.usage.inputTokens} in / ${turn.usage.outputTokens} out)` : ''}${turn.costUsd ? ` $${turn.costUsd.toFixed(4)}` : ''}${turn.error ? `: ${turn.error}` : ''}`
     );
     const active = this.active.get(meta.id);
+    // Capture the answer and turn ownership synchronously, before another turn can change either.
+    const text = active?.lastAssistantText ?? '';
+    if (active) active.lastAssistantText = '';
+    const skipFollowup = this.controlled.has(meta.id) || !!active?.sharedSkillTurn;
+    const scan = this.deps.scanTurnBuilders;
+    if (!scan || !active || meta.archived || this.controlled.has(meta.id) || turn.status === 'interrupted') {
+      this.finishTurnNotice(meta, turn, active, text, skipFollowup);
+      return;
+    }
+
+    const cwd = meta.cwd;
+    active.turnBuilderScan?.abort();
+    const scanController = active.turnBuilderScan = new AbortController();
+    const { signal } = scanController;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => { scanController.abort(); resolve(undefined); }, 1_000);
+      timer.unref?.();
+    });
+    // Scan only the Lead's checkout; never hold completion past the deadline or apply a late scan.
+    void Promise.race([deadline, Promise.resolve().then(() => scan({ id: meta.id, cwd }, signal))])
+      .catch((error) => {
+        this.deps.log('debug', `[${meta.id}] turn-end Builder scan failed: ${errorMessage(error)}`);
+        return undefined;
+      }).then((items) => {
+        clearTimeout(timer);
+        if (active.turnBuilderScan !== scanController) return;
+        active.turnBuilderScan = undefined;
+        const current = this.get(meta.id);
+        if (!current || current.archived || current.cwd !== cwd || this.active.get(meta.id) !== active || active.tearingDown || active.turnPending) return;
+        if (!signal.aborted && items) this.replaceBuilderItems(meta.id, items);
+        this.finishTurnNotice(current, turn, active, text, skipFollowup);
+      });
+  }
+
+  private finishTurnNotice(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>, active: ActiveSession | undefined,
+    text: string, skipFollowup: boolean): void {
     const ongoingActive = !!active && hasOngoingWork(meta);
     // If autonomous background work (subagents, background tasks, hooks) is still running when this
     // parent turn finishes, defer the "done · not viewed" badge and desktop notification until that
@@ -2258,12 +2301,8 @@ export class SessionManager {
         );
       }
     }
-    // An answer belongs to one turn only. In particular, a pre-goal answer must not be
-    // mistaken for the next kickoff's answer if that turn produces no assistant text.
-    const text = active?.lastAssistantText ?? '';
-    if (active) active.lastAssistantText = '';
     // The selected model may echo skill text. Do not forward its reply to a titling model.
-    if (this.controlled.has(meta.id) || active?.sharedSkillTurn) return;
+    if (skipFollowup) return;
     if (active && turn.status === 'completed') {
       this.scheduleLlmTitle(meta.id, { turnReply: text });
       this.goals.onTurnCompleted(meta, active, text, ongoingActive);

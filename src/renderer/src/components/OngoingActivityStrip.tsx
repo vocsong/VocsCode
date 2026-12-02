@@ -13,7 +13,7 @@
 import { useEffect, useState } from 'react';
 import type { OngoingItem, SessionMeta } from '../../../shared/types';
 import { ongoingStripHeadline } from '../../../shared/ongoing';
-import type { SessionOngoingProcess } from '../../../shared/processes';
+import { isBuilderSupervisor, type SessionOngoingProcess } from '../../../shared/processes';
 import { canInvoke, invoke, isWeb } from '../api';
 import { fmtDuration } from '../format';
 import { useStore } from '../store';
@@ -56,9 +56,9 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
   // During an active parent turn, live tool cards already represent foreground shell commands
   // under the harness root; still surface detached jobs and terminal-tab commands right away,
   // and show all remaining notable OS processes once the parent turn finishes.
-  const processes = parentRunning
-    ? sessionProcesses.filter((p) => p.detached || !!p.terminalId)
-    : sessionProcesses;
+  const hasBuilder = autonomous.some((item) => item.kind === 'builder');
+  const processes = sessionProcesses.filter((p) =>
+    (!hasBuilder || !isBuilderSupervisor(p)) && (!parentRunning || p.detached || !!p.terminalId));
   const hasAutonomous = autonomous.length > 0;
   const hasProcesses = processes.length > 0;
 

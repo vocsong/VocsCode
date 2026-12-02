@@ -1,6 +1,8 @@
-/** Attribute playbook Builder records using the process tracker’s existing OS sample. */
-import { readdir } from 'node:fs/promises';
+/** Attribute playbook Builder records using the process tracker’s OS snapshot source. */
+import { execFile } from 'node:child_process';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { OngoingItem } from '../shared/ongoing';
 import { git, readCapped } from './git/exec';
 
@@ -13,7 +15,15 @@ interface BuilderLead {
 interface StatusFile {
   run: string;
   id: string;
-  text: string;
+  mtimeMs: number;
+  size: number;
+  read(): Promise<string | undefined>;
+}
+
+interface LinuxClock {
+  bootId: string;
+  bootSeconds: bigint;
+  ticksPerSecond: bigint;
 }
 
 interface ReaderOptions {
@@ -21,12 +31,28 @@ interface ReaderOptions {
   readStatusFiles(checkout: string): Promise<StatusFile[]>;
   now(): number;
   platform: NodeJS.Platform;
+  linuxClock?(): Promise<LinuxClock | undefined>;
 }
 
-// Allow up to two minutes for the supervisor launch and coarse OS process timestamps.
-const START_TOLERANCE_MS = 120_000;
 const PLAYBOOK_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 const MAX_STATUS_BYTES = 128 * 1024;
+const UNIX_EPOCH_DATETIME_TICKS = 621355968000000000n;
+const exec = promisify(execFile);
+
+async function readLinuxClock(): Promise<LinuxClock | undefined> {
+  try {
+    const [bootId, procStat, { stdout }] = await Promise.all([
+      readFile('/proc/sys/kernel/random/boot_id', 'utf8'), readFile('/proc/stat', 'utf8'),
+      exec('getconf', ['CLK_TCK'], { timeout: 1000 })
+    ]);
+    const boot = /^btime (\d+)$/m.exec(procStat)?.[1];
+    const hz = stdout.trim();
+    if (boot && /^[1-9]\d*$/.test(hz)) return { bootId: bootId.trim(), bootSeconds: BigInt(boot), ticksPerSecond: BigInt(hz) };
+  } catch {
+    return undefined; // No trustworthy conversion from boot-relative process ticks.
+  }
+  return undefined;
+}
 
 export async function resolveBuilderCheckout(cwd: string): Promise<string | undefined> {
   const result = await git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'], 2_000);
@@ -52,8 +78,15 @@ export async function readBuilderStatusFiles(checkout: string): Promise<StatusFi
       if (!file.isFile() || !file.name.endsWith('.json')) continue;
       const id = path.basename(file.name, '.json');
       if (!PLAYBOOK_ID.test(id)) continue;
-      const text = await readCapped(path.join(dir, file.name), MAX_STATUS_BYTES);
-      if (text !== undefined) files.push({ run: run.name, id, text });
+      const filename = path.join(dir, file.name);
+      const info = await stat(filename).catch((error: NodeJS.ErrnoException) => {
+        // A concurrent archive can remove the file; inaccessible records are skipped as well.
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EACCES' || error.code === 'EPERM') return undefined;
+        throw error;
+      });
+      if (info?.isFile() && info.size <= MAX_STATUS_BYTES) {
+        files.push({ run: run.name, id, mtimeMs: info.mtimeMs, size: info.size, read: () => readCapped(filename, MAX_STATUS_BYTES) });
+      }
     }
   }
   return files;
@@ -68,7 +101,27 @@ function parse(text: string): Record<string, unknown> | undefined {
   }
 }
 
-function liveItem(file: StatusFile, record: Record<string, unknown>, snapshot: ReadonlyMap<number, number>, now: number): OngoingItem | undefined {
+function sameProcessStart(token: unknown, startedAt: number, platform: NodeJS.Platform, linuxClock: LinuxClock | undefined): boolean {
+  if (typeof token !== 'string') return false;
+  if (platform === 'win32') {
+    // CIM UTC DateTime ticks have a year-1 epoch. Both readers truncate to milliseconds;
+    // allow at most 1 ms for the WMI/native time precision difference, not launch delay.
+    const ticks = /^windows:(\d{1,19})$/.exec(token)?.[1];
+    return !!ticks && Math.abs(Number((BigInt(ticks) - UNIX_EPOCH_DATETIME_TICKS) / 10_000n) - startedAt) <= 1;
+  }
+  // The tracker's ps lstart has whole-second precision. Compare the same second, never an
+  // adjacent second. On Linux ps derives it from btime plus whole seconds since boot.
+  if (platform === 'linux') {
+    const match = /^linux:([\da-f-]+):(\d{1,20})$/i.exec(token);
+    return !!match && !!linuxClock && match[1] === linuxClock.bootId && linuxClock.ticksPerSecond > 0n &&
+      Number(linuxClock.bootSeconds + BigInt(match[2] ?? '0') / linuxClock.ticksPerSecond) === Math.floor(startedAt / 1000);
+  }
+  const start = /^posix:(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})$/.exec(token)?.[1];
+  return !!start && Date.parse(start) === Math.floor(startedAt / 1000) * 1000;
+}
+
+function liveItem(file: StatusFile, record: Record<string, unknown>, snapshot: ReadonlyMap<number, number>, now: number,
+  platform: NodeJS.Platform, linuxClock: LinuxClock | undefined): OngoingItem | undefined {
   const { id, pid, slice, branch, status } = record;
   if (id !== file.id || (status !== 'running' && status !== 'stalled') ||
       typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 ||
@@ -76,8 +129,8 @@ function liveItem(file: StatusFile, record: Record<string, unknown>, snapshot: R
       typeof record.startedAt !== 'string') return undefined;
   const startedAt = Date.parse(record.startedAt);
   const processStart = snapshot.get(pid);
-  if (!Number.isFinite(startedAt) || startedAt > now || processStart === undefined || !Number.isFinite(processStart) ||
-      processStart <= 0 || processStart > now || Math.abs(processStart - startedAt) > START_TOLERANCE_MS) return undefined;
+  if (!Number.isFinite(startedAt) || startedAt > now || processStart === undefined || !Number.isSafeInteger(processStart) ||
+      processStart <= 0 || processStart > now || !sameProcessStart(record.processStartTime, processStart, platform, linuxClock)) return undefined;
   if (record.endedAt !== null && record.endedAt !== undefined) {
     const endedAt = typeof record.endedAt === 'string' ? Date.parse(record.endedAt) : NaN;
     if (!Number.isFinite(endedAt) || endedAt < startedAt || processStart > endedAt) return undefined;
@@ -86,11 +139,19 @@ function liveItem(file: StatusFile, record: Record<string, unknown>, snapshot: R
   return { id: `builder:${file.run}/${id}`, kind: 'builder', label: `${slice} · ${branch}`, detail: status, startedAt };
 }
 
-/** Dependencies are injected; only the cwd → main checkout lookup is cached across samples. */
-export function createBuilderActivityReader({ resolveCheckout, readStatusFiles, now, platform }: ReaderOptions) {
-  const checkouts = new Map<string, string | undefined>();
+interface CachedRecord {
+  mtimeMs: number;
+  size: number;
+  record: Record<string, unknown> | undefined;
+}
+
+/** Cache checkout resolution and disk contents, not liveness or attribution. */
+export function createBuilderActivityReader({ resolveCheckout, readStatusFiles, now, platform, linuxClock = readLinuxClock }: ReaderOptions) {
+  const checkouts = new Map<string, Promise<string | undefined>>();
+  const records = new Map<string, Map<string, CachedRecord>>();
   const cwdKey = (cwd: string) => platform === 'win32' ? path.win32.normalize(cwd).replace(/\\+$/, '').toLowerCase() : cwd;
-  return async (sessions: readonly BuilderLead[], snapshot: ReadonlyMap<number, number>): Promise<Map<string, OngoingItem[]>> => {
+  let linux: Promise<LinuxClock | undefined> | undefined;
+  return async (sessions: readonly BuilderLead[], snapshot: ReadonlyMap<number, number>, onlyCwd?: string): Promise<Map<string, OngoingItem[]>> => {
     const sampledAt = now();
     const leads = new Set<string>();
     const cwdLeads = new Map<string, string | null>();
@@ -100,28 +161,50 @@ export function createBuilderActivityReader({ resolveCheckout, readStatusFiles, 
       const key = cwdKey(session.cwd);
       leads.add(session.id);
       cwdLeads.set(key, cwdLeads.has(key) ? null : session.id);
-      cwdPaths.set(key, session.cwd);
+      if (onlyCwd === undefined || key === cwdKey(onlyCwd)) cwdPaths.set(key, session.cwd);
     }
     const roots = new Map<string, string>();
     for (const [key, cwd] of cwdPaths) {
-      if (!checkouts.has(key)) checkouts.set(key, await resolveCheckout(cwd));
-      const root = checkouts.get(key);
+      let checkout = checkouts.get(key);
+      if (!checkout) {
+        checkout = resolveCheckout(cwd).catch((error) => { checkouts.delete(key); throw error; });
+        checkouts.set(key, checkout);
+      }
+      const root = await checkout;
       if (root) roots.set(cwdKey(root), root);
     }
+    if (onlyCwd === undefined) for (const key of records.keys()) if (!roots.has(key)) records.delete(key);
     const result = new Map<string, OngoingItem[]>();
-    for (const root of roots.values()) {
+    for (const [key, root] of roots) {
+      const previous = records.get(key);
+      const latest = new Map<string, CachedRecord>();
       for (const file of await readStatusFiles(root)) {
-        const record = parse(file.text);
+        const fileKey = `${file.run}/${file.id}`;
+        let cached = previous?.get(fileKey);
+        if (cached?.mtimeMs !== file.mtimeMs || cached.size !== file.size) {
+          const text = await file.read();
+          if (text === undefined) continue; // Retry transient read failures on the next sample.
+          const parsed = parse(text);
+          // Keep only the fingerprint of terminal records, which cannot produce an item.
+          const terminal = parsed?.status === 'done' || parsed?.status === 'failed' || parsed?.status === 'stopped';
+          cached = { mtimeMs: file.mtimeMs, size: file.size, record: terminal ? undefined : parsed };
+        }
+        latest.set(fileKey, cached);
+        const record = cached.record;
         if (!record) continue;
-        const lead = typeof record.leadSession === 'string' && leads.has(record.leadSession) ? record.leadSession
+        const lead = 'leadSession' in record
+          ? typeof record.leadSession === 'string' && leads.has(record.leadSession) ? record.leadSession : undefined
           : typeof record.leadCwd === 'string' ? cwdLeads.get(cwdKey(record.leadCwd)) : undefined;
         if (!lead) continue;
-        const item = liveItem(file, record, snapshot, sampledAt);
+        const clock = platform === 'linux' ? await (linux ??= linuxClock()) : undefined;
+        if (platform === 'linux' && !clock) linux = undefined; // Retry a failed OS clock read later.
+        const item = liveItem(file, record, snapshot, sampledAt, platform, clock);
         if (!item) continue;
         const items = result.get(lead);
         if (items) items.push(item);
         else result.set(lead, [item]);
       }
+      records.set(key, latest);
     }
     for (const items of result.values()) items.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
     return result;

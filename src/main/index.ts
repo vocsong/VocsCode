@@ -389,6 +389,17 @@ async function main(): Promise<void> {
   let remoteMirror: RemoteMirror | null = null;
   let analyticsSync: AnalyticsSync | null = null;
   let processesRef: ProcessTracker | null = null;
+  let quitting = false;
+  const processSource = createProcessSource(runtime.resource('processes', 'windows-process-snapshot.ps1'));
+  const readBuilderActivity = createBuilderActivityReader({
+    resolveCheckout: resolveBuilderCheckout, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: process.platform
+  });
+  const builderLeads = () => store.list().filter((session) => !session.archived).map(({ id, cwd }) => ({ id, cwd }));
+  const leadsUnchanged = (leads: ReturnType<typeof builderLeads>) => {
+    const current = new Map(builderLeads().map(({ id, cwd }) => [id, cwd]));
+    return current.size === leads.length && leads.every(({ id, cwd }) => current.get(id) === cwd);
+  };
+  let turnScanRevision = 0;
   sessions = new SessionManager({
     store,
     settings,
@@ -397,6 +408,17 @@ async function main(): Promise<void> {
     getSecret: providerSecrets((id) => secrets.get(id)),
     // Read on turn end only, long after the tracker below exists.
     isViewing: (id): boolean => desktopFocus.isViewing(id),
+    scanTurnBuilders: async ({ id, cwd }, signal) => {
+      if (quitting || signal.aborted) return undefined;
+      // The last cadence sample may predate a supervisor just spawned by the finishing turn.
+      const raw = await processSource.snapshot();
+      if (quitting || signal.aborted) return undefined;
+      const leads = builderLeads();
+      const items = await readBuilderActivity(leads, new Map(raw.map(({ pid, startedAt }) => [pid, startedAt])), cwd);
+      if (quitting || signal.aborted || !leadsUnchanged(leads)) return undefined;
+      turnScanRevision++; // Do not let an older, in-flight cadence scan clear this result.
+      return items.get(id) ?? [];
+    },
     sharedGitnexus: () => sharedGitnexus.ensure(),
     gitnexusProxyPath: runtime.resource('mcp', 'gitnexus-scope.mjs'),
     memoryServerPath: runtime.resource('mcp', 'vocs-memory.mjs'),
@@ -497,18 +519,13 @@ async function main(): Promise<void> {
     selectGraphSession(desktopFocus.state().sessionId);
   });
 
-  let quitting = false;
   let scanningBuilders = false;
-  const readBuilderActivity = createBuilderActivityReader({
-    resolveCheckout: resolveBuilderCheckout, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: process.platform
-  });
-  const builderLeads = () => sessionsRef.list({ refreshGit: false }).filter((session) => !session.archived);
 
   // The Processes panel: every process the app starts, through any session, terminal or tool. It
   // observes spawns from here on, before a session, server or shell can start one, and saves what
   // it tracks so the next launch can find anything this run leaves behind.
   const processes = new ProcessTracker({
-    source: createProcessSource(runtime.resource('processes', 'windows-process-snapshot.ps1')),
+    source: processSource,
     rootPid: process.pid,
     internalPids: () => app.getAppMetrics().map((metric) => metric.pid),
     terminalRoots: () => {
@@ -521,15 +538,12 @@ async function main(): Promise<void> {
     onSnapshot: (raw) => {
       if (quitting || scanningBuilders) return;
       scanningBuilders = true;
-      const leads = builderLeads().map(({ id, cwd }) => ({ id, cwd }));
+      const leads = builderLeads();
+      const revision = turnScanRevision;
       const snapshot = new Map(raw.map(({ pid, startedAt }) => [pid, startedAt]));
       void readBuilderActivity(leads, snapshot).then((items) => {
-        if (quitting) return;
         // A move, archive or new session can change cwd fallback while Git or disk reads are pending.
-        const current = new Map(builderLeads().map(({ id, cwd }) => [id, cwd]));
-        if (current.size === leads.length && leads.every(({ id, cwd }) => current.get(id) === cwd)) {
-          sessionsRef.replaceBuilderActivity(items);
-        }
+        if (!quitting && revision === turnScanRevision && leadsUnchanged(leads)) sessionsRef.replaceBuilderActivity(items);
       }).catch((e) => log('warn', `Builder activity sample failed: ${String(e)}`)).finally(() => {
         scanningBuilders = false;
       });

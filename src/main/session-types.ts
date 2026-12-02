@@ -42,6 +42,8 @@ export interface SessionManagerDeps {
   /** Whether this session is on screen in the focused desktop window (DesktopFocusTracker). A turn
    *  that ends while it is not is marked "done · not viewed"; absent counts as nobody looking. */
   isViewing?: (sessionId: string) => boolean;
+  /** Fresh Builder scan of this Lead's checkout; undefined leaves the last sample in place. */
+  scanTurnBuilders?: (lead: Pick<SessionMeta, 'id' | 'cwd'>, signal: AbortSignal) => Promise<OngoingItem[] | undefined>;
   /** The shared GitNexus MCP endpoint, started lazily. */
   sharedGitnexus?: () => Promise<string | null>;
   /** Path to the scope proxy the harness spawns in place of the GitNexus binary. */
@@ -123,6 +125,7 @@ export interface ActiveSession {
   adapter: HarnessAdapter;
   /** Input acceptance is not a terminal turn observation (including ordinary source writers). */
   turnPending?: symbol;
+  turnBuilderScan?: AbortController;
   /** While this turn is live, do not send possibly echoed skill content to diagnostics or titling. */
   sharedSkillTurn?: boolean;
   startupDispatched: boolean;

@@ -8,6 +8,8 @@ import { promises as fs } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { hasOngoingWork, ongoingBadgeLabel, ongoingStripHeadline, runningSubagentCount, sessionActivityBadge } from '../src/shared/ongoing';
+import { createBuilderActivityReader, readBuilderStatusFiles } from '../src/main/builder-activity';
+import type { SessionManagerDeps } from '../src/main/session-manager';
 import { builderCountKey, classifySessionOngoingProcesses, isBuilderSupervisor, parseBuilderCountKey, type TrackedProcess } from '../src/shared/processes';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
@@ -273,7 +275,7 @@ describe('CodexAppServerAdapter child thread ongoing tracking', () => {
 const builder = { id: 'builder:run/b1', kind: 'builder' as const, label: 'S3 · builder/activity', detail: 'running', startedAt: 1000 };
 
 describe('SessionManager ongoing lifecycle integration', () => {
-  async function managerFixture(opts: { viewing?: boolean; notifications?: boolean } = {}) {
+  async function managerFixture(opts: { viewing?: boolean; notifications?: boolean; scanTurnBuilders?: SessionManagerDeps['scanTurnBuilders'] } = {}) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ongoing-mgr-'));
     dirs.push(dir);
     const store = new SessionStore(dir);
@@ -318,6 +320,7 @@ describe('SessionManager ongoing lifecycle integration', () => {
       analytics: { touchSession: vi.fn(), recordTurn: vi.fn(), recordToolCall: vi.fn(), recordUserMessage: vi.fn(), recordUserInputs: vi.fn(), recordUsage: vi.fn(), recordSubagent: vi.fn(), flush: vi.fn(async () => undefined) } as never,
       getSecret: async () => undefined,
       isViewing: () => opts.viewing ?? false,
+      scanTurnBuilders: opts.scanTurnBuilders,
       notify,
       pushEvent: vi.fn(),
       pushSessions: (list) => awake.sync(list),
@@ -371,6 +374,66 @@ describe('SessionManager ongoing lifecycle integration', () => {
     unsubscribe();
     await f.manager.stopAll();
     f.awake.quit();
+  });
+
+  it('protects an inactive merged Lead from Housekeep while a Builder runs', async () => {
+    const f = await managerFixture();
+    await f.store.upsert({ ...f.get(), id: 's_merged', status: 'merged' });
+    expect(f.manager.activity('s_merged').active).toBe(false);
+    expect(f.manager.canHousekeep('s_merged')).toBe(true);
+    f.manager.replaceBuilderActivity(new Map([['s_merged', [builder]]]));
+    expect(f.manager.canHousekeep('s_merged')).toBe(false);
+    f.manager.replaceBuilderActivity(new Map());
+    expect(f.manager.canHousekeep('s_merged')).toBe(true);
+    await f.manager.stopAll();
+  });
+
+  it('scans a status file dispatched during the turn before announcing turn completion', async () => {
+    const creation = Date.now() - 5000;
+    const snapshot = new Map([[123, creation]]);
+    const read = createBuilderActivityReader({ resolveCheckout: async (cwd) => cwd, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: 'win32' });
+    const f = await managerFixture({ scanTurnBuilders: async (lead) => (await read([lead], snapshot, lead.cwd)).get(lead.id) ?? [] });
+    const runDir = path.join(f.dir, '.vocs-code', 'playbooks', 'builders', 'run');
+    const file = path.join(runDir, 'b1.json');
+    await fs.mkdir(runDir, { recursive: true });
+    const record = { id: 'b1', leadSession: 's1', pid: 123, processStartTime: `windows:${621355968000000000n + BigInt(creation) * 10_000n}`,
+      startedAt: new Date(creation).toISOString(), slice: 'S3', branch: 'builder/activity', status: 'running' };
+    await fs.writeFile(file, JSON.stringify(record));
+    expect(f.get().ongoing).toBeUndefined();
+    f.ctx.emit({ type: 'item.upsert', item: { id: 't1', kind: 'turn', ts: Date.now(), status: 'completed' } as TranscriptItem });
+    f.ctx.emit({ type: 'status', status: 'idle' });
+    expect(f.notify).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.get().ongoing).toEqual([{ ...builder, startedAt: creation }]));
+    expect(f.get().unseenAt).toBeUndefined();
+    expect(f.notify).not.toHaveBeenCalled();
+    await fs.writeFile(file, JSON.stringify({ ...record, status: 'done' }));
+    f.manager.replaceBuilderActivity(await read([{ id: 's1', cwd: f.dir }], snapshot));
+    await vi.waitFor(() => expect(f.notify).toHaveBeenCalledExactlyOnceWith('s1', 'PR 636', 'Background work finished', 'turnCompleted'));
+    expect(f.get().unseenAt).toBeTypeOf('number');
+    await f.manager.stopAll();
+  });
+
+  it.each(['timeout', 'error'] as const)('falls back to a normal turn notice on Builder scan %s', async (failure) => {
+    vi.useFakeTimers();
+    const scan = vi.fn<NonNullable<SessionManagerDeps['scanTurnBuilders']>>(async () => {
+      if (failure === 'error') throw new Error('process snapshot unavailable');
+      return new Promise(() => {});
+    });
+    const f = await managerFixture({ scanTurnBuilders: scan });
+    const ts = Date.now();
+    f.ctx.emit({ type: 'item.upsert', item: { id: 't1', kind: 'turn', ts, status: 'completed' } as TranscriptItem });
+    f.ctx.emit({ type: 'status', status: 'idle' });
+    expect(f.notify).not.toHaveBeenCalled();
+    if (failure === 'timeout') {
+      await vi.advanceTimersByTimeAsync(999);
+      expect(f.notify).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(scan).toHaveBeenCalledOnce();
+    if (failure === 'timeout') expect(scan.mock.calls[0]?.[1].aborted).toBe(true);
+    expect(f.notify).toHaveBeenCalledExactlyOnceWith('s1', 'PR 636', 'Turn finished', 'turnCompleted');
+    expect(f.get().unseenAt).toBe(ts);
+    await f.manager.stopAll();
   });
 
   it('distinguishes live questions from approvals even with desktop banners disabled', async () => {

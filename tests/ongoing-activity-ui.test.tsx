@@ -199,6 +199,18 @@ describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicator
     expect(screen.queryByRole('button', { name: /Inspect|Stop/ })).toBeNull();
   });
 
+  it('shows a Builder only once when its supervisor is also attributed on Windows', () => {
+    const session = makeSession({ status: 'merged', ongoing: [
+      { id: 'builder:run/b1', kind: 'builder', label: 'S3 · builder/activity', detail: 'running', startedAt: NOW - 1000 }
+    ] });
+    useStore.setState({ processSummary: { count: 1, orphaned: 0, bySession: { s1: [
+      { pid: 123, startedAt: NOW - 1000, name: 'node.exe', label: 'builders.mjs _supervise', command: 'node /x/vcore/scripts/builders.mjs _supervise', detached: true }
+    ] } } });
+    render(<OngoingActivityStrip session={session} />);
+    expect(screen.getByText('S3 · builder/activity')).toBeTruthy();
+    expect(screen.queryByTestId('ongoing-processes')).toBeNull();
+  });
+
   it('lets live background work replace a parked git label in the Sidebar row', () => {
     // A lead whose earlier PR merged goes on to watch a builder: the row must not read MERGED.
     useStore.setState({
