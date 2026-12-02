@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { expect, it } from 'vitest';
 import {
   consumeSocketTicket, deviceKey, issueAccessToken, issueChallenge, issueSocketTicket, PairError,
-  registerWebDevice, revokeDevice,
+  registerWebDevice, revokeDevice, verifyAccessToken,
 } from '../relay/src/devices';
 import type { RelayStore } from '../relay/src/storage';
 import { generateIdentity, publicOf, sign, tokenProofPayload } from '../src/shared/crypto';
@@ -116,7 +116,7 @@ it('L3: relay device challenges and socket tickets are single-use', async () => 
   });
 }, 15_000);
 
-const admissions = ['issue access token', 'issue ticket', 'consume ticket'] as const;
+const admissions = ['issue access token', 'issue ticket', 'consume ticket', 'issue challenge', 'verify access token'] as const;
 type Admission = typeof admissions[number];
 const revocationPhases = ['before transaction', 'open transaction', 'after commit'] as const;
 type RevocationPhase = typeof revocationPhases[number];
@@ -181,12 +181,14 @@ it('L3: relay device revocation is final', async () => {
   await fc.assert(fc.asyncProperty(schedule, fc.array(admission, { maxLength: 20 }), async (race, retries) => {
     const { store, device, refresh, proofFor } = await browserFixture();
     const { accountId, deviceId } = device;
-    // Begin with a live access grant, a pending ticket and a separate unspent signed challenge.
+    // Age lastSeen past its one-minute write threshold only for verify races. The access
+    // grant stays live, though the unrelated ticket expires. Keep the signed challenge fresh.
+    const raceAt = T0 + (race !== 'serial' && race[1] === 'verify access token' ? 60_005 : 5);
     const initial = await issueChallenge(store, refresh, T0 + 1);
     let { accessToken } = await issueAccessToken(store, await proofFor(initial.challenge), T0 + 2);
     let { ticket } = await issueSocketTicket(store, { ...device, token: accessToken }, T0 + 3);
-    const pending = await issueChallenge(store, refresh, T0 + 4);
-    const proof = await proofFor(pending.challenge);
+    const pending = await issueChallenge(store, refresh, raceAt - 1);
+    let proof = await proofFor(pending.challenge);
 
     // The schedule determines which side of revocation the admission commits on; storage
     // is observed only to assert that a revoked device is absent, never to set expectations.
@@ -204,6 +206,12 @@ it('L3: relay device revocation is final', async () => {
         case 'issue access token': return (await issueAccessToken(target, proof, now)).accessToken;
         case 'issue ticket': return (await issueSocketTicket(target, { ...device, token: accessToken }, now)).ticket;
         case 'consume ticket': return consumeSocketTicket(target, { ...device, ticket }, now);
+        case 'issue challenge': return (await issueChallenge(target, refresh, now)).challenge;
+        case 'verify access token': {
+          const verified = await verifyAccessToken(target, { ...device, token: accessToken }, now);
+          expect(verified.lastSeen, label).toBe(now);
+          return verified.deviceId;
+        }
       }
     };
 
@@ -211,11 +219,12 @@ it('L3: relay device revocation is final', async () => {
       await revoke(store);
     } else {
       const [phase, operation] = race;
-      const results = await revokeDuringAdmission(store, phase, (target) => admit(target, operation, T0 + 5), revoke, label);
+      const results = await revokeDuringAdmission(store, phase, (target) => admit(target, operation, raceAt), revoke, label);
       // An admission that committed first may return late, but its credentials must be dead.
       const [value] = checkSuccesses(results, Number(phase !== 'before transaction'), label);
       if (value !== undefined && operation === 'issue access token') accessToken = value;
       if (value !== undefined && operation === 'issue ticket') ticket = value;
+      if (value !== undefined && operation === 'issue challenge') proof = await proofFor(value);
     }
     await expectAbsent('after in-flight calls settled');
 
@@ -223,12 +232,20 @@ it('L3: relay device revocation is final', async () => {
     const probes = [...retries, ...admissions];
     for (const [index, operation] of probes.entries()) {
       const when = `retry ${index}: ${operation}`;
-      checkSuccesses(await Promise.allSettled([admit(store, operation, T0 + 6 + index)]), 0, `${label}: ${when}`);
+      checkSuccesses(await Promise.allSettled([admit(store, operation, raceAt + 1 + index)]), 0, `${label}: ${when}`);
       await expectAbsent(when);
     }
   }), {
     numRuns: 64,
     seed: process.env.CI ? 20261201 : undefined,
-    examples: [[['after commit', 'issue access token'], ['issue ticket']]],
+    examples: [
+      [['after commit', 'issue access token'], ['issue ticket']],
+      [['before transaction', 'issue challenge'], []],
+      [['open transaction', 'issue challenge'], []],
+      [['after commit', 'issue challenge'], []],
+      [['before transaction', 'verify access token'], []],
+      [['open transaction', 'verify access token'], []],
+      [['after commit', 'verify access token'], []],
+    ],
   });
 }, 15_000);

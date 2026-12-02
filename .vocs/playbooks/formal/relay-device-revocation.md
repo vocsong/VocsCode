@@ -1,14 +1,14 @@
 # Relay device revocation
 
-**Property:** Once `revokeDevice` resolves, no new access-token issuance, ticket issuance or ticket consumption for that device can commit successfully, and an in-flight admission cannot recreate the device record.
+**Property:** Once `revokeDevice` resolves, no new challenge or access-token issuance, access-token verification, ticket issuance or ticket consumption for that device can succeed, and an in-flight admission cannot recreate the device record.
 
 **Tool:** fast-check model-based property test in `tests/formal-relay-device-auth.test.ts`.
 
-**Covers:** `revokeDevice`, `issueAccessToken`, `issueSocketTicket` and `consumeSocketTicket` for one browser with a valid access grant, a pending ticket and an unspent signed challenge. The model runs serial revoke and pauses admission before transaction entry, with staged writes in an open transaction, or after commit but before return. It requires the record to be absent at revoke resolution, after both calls settle and after each rejected retry. Admissions that committed first may return late; the returned token or ticket must still be unusable by the modeled admission APIs. `revokeAllExcept` (account-wide kill switch) and `verifyAccessToken` (authenticated-route gate) are both left out, as are host cascades, credential expiry or rotation, route and socket handling, and workerd storage semantics.
+**Covers (2026-12-02):** `revokeDevice`, `issueChallenge`, `issueAccessToken`, `verifyAccessToken`, `issueSocketTicket` and `consumeSocketTicket` for one browser. Verification races age `lastSeen` enough to reach the transactional write while the access grant stays live; the unrelated ticket expires in those cases. The model runs serial revoke and pauses admission before transaction entry, with staged writes in an open transaction, or after commit but before return. It requires the record to be absent at revoke resolution, after both calls settle and after each rejected retry. Admissions that committed first may return late; any returned challenge, access token or ticket is used in the post-revoke probes. The model leaves out `revokeAllExcept`, races on the read-only verification path, host cascades, expiry and rotation as properties, route and socket handling, and workerd storage semantics.
 
 **Paths:** `relay/src/devices.ts`, `tests/formal-relay-device-auth.test.ts`, `tests/fake-relay.ts`.
 
-**Bounds:** 64 cases including a fixed example of access-token issuance committing before revoke and returning after it. One revoke per case, with at most one overlapping admission, up to 20 generated retries and three mandatory probes (one per admission API). CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path and counterexample. This is bounded generated testing, not exhaustive proof.
+**Bounds:** 64 cases including seven fixed examples: late return of a committed access-token issuance, and all three pause points for each of challenge issuance and access-token verification. One revoke per case, with at most one overlapping admission, up to 20 generated retries and five mandatory probes (one per admission API). CI seed `20261201`; local runs use fast-check's default random seed. Failures print the seed, shrink path and counterexample. This is bounded generated testing, not exhaustive proof.
 
 **Recheck:** `npx vitest run tests/formal-relay-device-auth.test.ts -t 'relay device revocation is final'`. The file also runs in the full offline suite.
 
@@ -20,4 +20,6 @@
 
 The scratch mutations were removed and the check passed on unchanged production code.
 
-**Synced at:** `15ae79b71c76bfdcc4f65297a55c3a60b97f02e1` (production revision tested; this change adds tests and registration only).
+**Round 3 verification (2026-12-02):** The expanded check was run on unchanged production (`relay-device-auth-R3-tests.log`). The requested scratch mutation was not run; there is no round 3 broken-variant proof.
+
+**Synced at:** `ef8d629afdf1b404e15d1831e062414e78064d59` (production revision tested; round 3 changes only tests and documentation).
