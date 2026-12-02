@@ -252,11 +252,25 @@ export class SessionStore {
     afterPersist?.();
   }
 
-  async readTranscript(id: string): Promise<TranscriptItem[]> {
+  /** Capture the existing JSONL prefix before any later appends, without reading the history. */
+  transcriptPrefixBytes(id: string): Promise<number> {
+    const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+    return this.queueTranscriptWrite(id, async () => {
+      try {
+        return (await fs.stat(file)).size;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.log?.('warn', `could not stat ${file}: ${String(e)}`);
+        return 0;
+      }
+    });
+  }
+
+  async readTranscript(id: string, history?: { prefixBytes: Promise<number>; ids: Set<string> }): Promise<TranscriptItem[]> {
     // A renderer can request the transcript right after a pushed event promised it an item;
     // without this wait the snapshot read can race the pending append and drop that item.
     await (this.transcriptWrites.get(id) ?? Promise.resolve());
-    const rows = await readJsonl<TranscriptItem>(path.join(this.sessionDir(id), 'transcript.jsonl'), { log: this.log });
+    const prefix = history && { bytes: await history.prefixBytes, onRow: (item: TranscriptItem) => history.ids.add(item.id) };
+    const rows = await readJsonl<TranscriptItem>(path.join(this.sessionDir(id), 'transcript.jsonl'), { log: this.log }, prefix);
     // Collapse upserts: keep insertion order of first occurrence, latest content.
     const order: string[] = [];
     const byId = new Map<string, TranscriptItem>();

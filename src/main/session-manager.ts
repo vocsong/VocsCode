@@ -845,13 +845,15 @@ export class SessionManager {
     if (!this.get(id)) throw new Error('Session not found');
     const beforeActive = this.active.get(id);
     const beforeSeq = this.seq;
-    const stored = await this.deps.store.readTranscript(id);
+    const prefixBytes = beforeActive?.transcriptPrefixBytes;
+    const history = prefixBytes && { prefixBytes, ids: new Set<string>() };
+    const stored = await this.deps.store.readTranscript(id, history);
     const active = this.active.get(id);
     // A persisted answer still marked streaming is a checkpoint from a run that ended before it
     // finished (a crash, or an older build); only the live copy can still be streaming.
     const live = active?.liveItems;
     const items = stored.map((i) => (i.kind === 'assistant' && i.streaming && !live?.has(i.id) ? { ...i, streaming: false } : i));
-    if (!active || active !== beforeActive) {
+    if (!active || active !== beforeActive || active.transcriptPrefixBytes !== prefixBytes) {
       // No live overlay to vouch for the window, or the session was replaced mid-read: fall back
       // to the counter from before the read, so every event during it is replayed rather than
       // dropped. Replaying an item the snapshot already holds replaces it in place.
@@ -861,11 +863,21 @@ export class SessionManager {
     // must stay frozen at `seq`, while later deltas keep mutating the live map in place. Copying
     // it and reading the counter happen in one synchronous block, so everything at or before `seq`
     // is in `items` and nothing after it is.
-    const map = new Map(items.map((i) => [i.id, i]));
-    for (const [k, v] of live!) map.set(k, { ...v });
-    const persistedIds = new Set(items.map((i) => i.id));
-    const order = [...persistedIds, ...[...live!.keys()].filter((k) => !persistedIds.has(k))];
-    return { items: order.map((k) => map.get(k) as TranscriptItem), seq: this.seq };
+    const firstUpserts = active.firstUpsertSeq;
+    if (!firstUpserts?.size) return { items, seq: this.seq };
+    // Preserve the disk order of history from before this runtime. For its live items, use
+    // first-upsert order even after a checkpoint lands; disk order reflects first write instead.
+    const ordered: TranscriptItem[] = [];
+    for (const item of items) {
+      const current = active.liveItems.get(item.id);
+      if (!current || history?.ids.has(item.id)) ordered.push(current ? { ...current } : item);
+    }
+    for (const id of firstUpserts.keys()) {
+      if (history?.ids.has(id)) continue;
+      const item = active.liveItems.get(id);
+      if (item) ordered.push({ ...item });
+    }
+    return { items: ordered, seq: this.seq };
   }
 
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
@@ -1000,6 +1012,7 @@ export class SessionManager {
       ongoingSettleTimer: null,
       approvals: new Map(),
       liveItems: new Map(),
+      transcriptPrefixBytes: this.deps.store.transcriptPrefixBytes(id),
       toolModels: new Map(),
       dirty: new Set(),
       lastAssistantText: '',
@@ -1471,10 +1484,13 @@ export class SessionManager {
     };
     // Context is now safely at the same boundary, so the persistence rewrite cannot diverge.
     active.liveItems.clear();
+    active.firstUpsertSeq?.clear();
     active.dirty.clear();
     this.stream.resetCheckpoints(active);
     active.lastAssistantText = '';
-    await this.deps.store.rewriteTranscript(id, [...items.slice(0, index), revised]);
+    const rewrite = this.deps.store.rewriteTranscript(id, [...items.slice(0, index), revised]);
+    active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
+    await rewrite;
     this.deps.analytics.recordUserInputs(meta, [revised]);
     // A re-sent prompt is a user message too, so the sidebar treats this as its latest one.
     meta.lastUserMessageAt = Date.now();
@@ -1898,6 +1914,8 @@ export class SessionManager {
     const active = this.active.get(id);
     if (active) {
       active.liveItems.clear();
+      active.firstUpsertSeq?.clear();
+      active.transcriptPrefixBytes = Promise.resolve(0);
       this.stream.resetCheckpoints(active);
     }
     await this.deps.store.rewriteTranscript(id, []);
@@ -2151,7 +2169,9 @@ export class SessionManager {
           this.schedulePersist(meta);
           this.pushSessions();
         }
-        this.appendTranscript(sessionId, { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'error', text: event.message });
+        // Use the same ordered upsert as other transcript items, so a snapshot and its event
+        // suffix both see this card. Still publish the original error event for the toast.
+        this.emit(sessionId, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'error', text: event.message } });
         break;
       default:
         break;
@@ -2167,6 +2187,13 @@ export class SessionManager {
     const lease = this.controlled.get(sessionId);
     const control = lease?.dispatched ? { operationId: lease.operationId, inputId: lease.inputId, runtimeId: lease.runtimeId, ...(lease.turnId ? { turnId: lease.turnId } : {}) } : undefined;
     const env: SessionEventEnvelope = { sessionId, event, ts: Date.now(), seq: ++this.seq, ...(control ? { control } : {}) };
+    if (event.type === 'item.upsert') {
+      const active = this.active.get(sessionId);
+      if (active?.liveItems.has(event.item.id)) {
+        const firstUpserts = (active.firstUpsertSeq ??= new Map());
+        if (!firstUpserts.has(event.item.id)) firstUpserts.set(event.item.id, env.seq);
+      }
+    }
     this.deps.pushEvent(env);
     for (const listener of [...this.listeners]) {
       try { listener(env); }

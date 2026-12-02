@@ -50,6 +50,7 @@ describe('editing a sent message', () => {
       list: () => [session],
       get: (id: string) => id === session.id ? session : undefined,
       upsert: vi.fn(async () => undefined),
+      transcriptPrefixBytes: async () => 0,
       readTranscript: async (id: string) => transcripts.get(id) ?? [],
       rewriteTranscript: vi.fn(async (id: string, next: TranscriptItem[]) => void transcripts.set(id, next)),
       appendTranscript: vi.fn(async (id: string, item: TranscriptItem) => void transcripts.set(id, [...(transcripts.get(id) ?? []), item])),
