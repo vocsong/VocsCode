@@ -135,6 +135,7 @@ function fixture(kind: Kind) {
   const account = hub ? undefined : createVocsAccount(options);
   return {
     savedToken, writes, uses, revoked, requests, pending,
+    hubStatus: () => hubBroker?.states().find(({ id }) => id === connection.id)?.status,
     start(id: number) {
       authorizing = id;
       tasks.push(hubBroker ? hubBroker.connect(connection, accountId) : account?.signIn({ persist: true }) ?? Promise.resolve());
@@ -302,6 +303,28 @@ it.each(['Hub', 'account'] as const)('L3: %s keeps only the newest live grant', 
       'use', 'end', 'start', 'finish newest', 'rotate', 'end', 'start', 'end', 'start', 'finish newest', 'finish oldest',
     ]]],
   });
+});
+
+it('disconnects and revokes both Hub tokens after a rotation loses models:read', async () => {
+  const real = fixture('Hub');
+  try {
+    real.start(0);
+    await quiesce();
+    real.finish(0, 1);
+    await quiesce();
+    expect(real.hubStatus()).toBe('connected');
+    real.expire();
+    await real.use();
+    await quiesce();
+    real.reply(0, 0, 4, 'lose required scope');
+    await quiesce();
+
+    expect(real.hubStatus()).toBe('disconnected');
+    expect(real.savedToken() === undefined, 'vault cleared').toBe(true);
+    expect(real.uses).toHaveLength(0);
+    expect(real.revoked.has(refreshToken(1)), 'predecessor revoked').toBe(true);
+    expect(real.revoked.has(refreshToken(4)), 'returned rotation revoked').toBe(true);
+  } finally { await real.dispose(); }
 });
 
 // Exercise terminal replies in every run, rather than relying on random commands to reach one.
