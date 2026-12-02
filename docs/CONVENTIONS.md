@@ -56,6 +56,11 @@ whatever issue or PR 3 happens to be.
   To see what GitHub actually rendered, read the item's HTML and look for `issue-link` anchors:
   `gh api -H "Accept: application/vnd.github.full+json" <api path> --jq .body_html`.
 
+The **PR metadata** workflow (`scripts/pr-metadata.mjs`) checks develop PRs for these rules and
+the Report tight fields: a Conventional Commits title with a lowercase description, no
+Co-Authored-By or AI-attribution trailers, and Task / Done / Files / Verification / PR in order. It
+lists every `#` + digits it finds as a warning for you to confirm. It is not a required check yet.
+
 ## What never gets committed
 
 - Build output (`out/`, `dist/`), `node_modules/`, and `tests/artifacts/`.

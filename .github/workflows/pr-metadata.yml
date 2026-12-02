@@ -1,0 +1,30 @@
+# Checks a develop PR's title, commit trailers and description against the repo's GitHub text rules
+# (scripts/pr-metadata.mjs). Not a required check yet: promote it once it has stayed quiet.
+name: PR metadata
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-metadata-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  metadata:
+    name: PR metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The commit range from the PR's base to its head must be local for the trailer check.
+          fetch-depth: 0
+      # The title and body come from the event file, never interpolated into the shell.
+      - run: node scripts/pr-metadata.mjs --event "$GITHUB_EVENT_PATH" --range "$BASE_SHA..$HEAD_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
