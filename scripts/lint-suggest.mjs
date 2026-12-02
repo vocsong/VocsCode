@@ -445,7 +445,7 @@ export function suggestFiles(root = REPO_ROOT, files = [], options = {}) {
   const seen = new Set();
   for (const raw of files) {
     const rel = path.isAbsolute(raw) ? toPosix(path.relative(root, raw)) : toPosix(raw);
-    if (!rel || rel.startsWith('..') || seen.has(rel)) continue;
+    if (!rel || /^\.\.(?:\/|$)/.test(rel) || seen.has(rel)) continue;
     seen.add(rel);
     normalizedFiles.push(rel);
   }
