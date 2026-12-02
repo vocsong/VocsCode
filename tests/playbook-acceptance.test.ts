@@ -74,6 +74,17 @@ function scenario() {
   const options = { cwd: repo, env, windowsHide: true, encoding: 'utf8' as const, timeout: 15_000 };
   function run(cwd: string, command: string, args: string[], exit = 0, input?: string) {
     const result = spawnSync(command, args, { ...options, cwd, input });
+    if (process.platform === 'win32' && result.stderr?.includes('Windows process query failed (ETIMEDOUT)')) {
+      // Compare on the same worker, after the real failure, without dumping environment values.
+      const query = `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId=${process.pid}' | ForEach-Object { $_.CreationDate.ToUniversalTime().Ticks }`;
+      for (const [label, probeEnv] of [['restricted', env], ['inherited', process.env]] as const) {
+        const started = Date.now();
+        const probe = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], {
+          ...options, cwd, env: { ...probeEnv, LC_ALL: 'C', GH_PROMPT_DISABLED: '1', GIT_OPTIONAL_LOCKS: '0' }, timeout: 8_000
+        });
+        console.warn(`Windows CIM (${label}): ${Date.now() - started}ms, exit=${probe.status}, error=${probe.error?.code ?? 'none'}, identity=${/^\d+$/.test(probe.stdout?.trim() ?? '')}`);
+      }
+    }
     expect(result.status, `${path.basename(command)} ${args.join(' ')}\n${result.error ?? ''}\n${result.stderr}\n${result.stdout}`).toBe(exit);
     return result.stdout.trimEnd();
   }
