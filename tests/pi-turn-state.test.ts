@@ -343,6 +343,25 @@ describe('Pi adapter turn-state tracking', () => {
   });
 });
 
+it('shows active Pi builder watches without a process summary and clears only the watch that ended', () => {
+  const { ctx, events } = stubCtx();
+  const adapter = new PiAdapter(ctx);
+  const status = (key: string, text?: string) => feed(adapter, {
+    type: 'extension_ui_request', method: 'setStatus', statusKey: key, statusText: text,
+  });
+  status('another-extension', 'Watching builder run unrelated');
+  status('vocs-builder-watch:1', 'Watching builder run entire-app-performance-20261201');
+  status('vocs-builder-watch:2', 'Watching builder run another-run');
+  status('vocs-builder-watch:1');
+  status('vocs-builder-watch:2');
+  expect(events).toEqual([
+    { type: 'ongoing', source: 'builder-watch', items: [expect.objectContaining({ kind: 'task', label: 'Watching builder run entire-app-performance-20261201' })] },
+    { type: 'ongoing', source: 'builder-watch', items: [expect.objectContaining({ label: 'Watching builder run entire-app-performance-20261201' }), expect.objectContaining({ label: 'Watching builder run another-run' })] },
+    { type: 'ongoing', source: 'builder-watch', items: [expect.objectContaining({ label: 'Watching builder run another-run' })] },
+    { type: 'ongoing', source: 'builder-watch', items: [] },
+  ]);
+});
+
 it('renders the builder wake as one transcript notice without a subagent event', () => {
   const { ctx, events } = stubCtx();
   const adapter = new PiAdapter(ctx);

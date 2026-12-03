@@ -46,6 +46,8 @@ export interface ProcessTrackerOptions {
   intervalMs?: number;
   now?: () => number;
   onSummary?: (summary: ProcessSummary) => void;
+  /** Successful full OS sample, including processes outside the app's tracked tree. */
+  onSnapshot?: (processes: readonly RawProcess[]) => void;
   log?: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Injected for tests; process.kill otherwise. */
   signal?: (pid: number, signal: NodeJS.Signals | 0) => void;
@@ -293,6 +295,7 @@ export class ProcessTracker {
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e), sampledAt: at, processes: [] };
     }
+    this.opts.onSnapshot?.(raw);
     const members = this.opts.source.jobs ? await this.opts.source.jobs().catch(() => new Map<string, number[]>()) : new Map<string, number[]>();
     const tracked = this.classify(raw, at, members);
     await this.adoptNew(tracked, members);
