@@ -56,4 +56,6 @@ HARNESS_SMOKE=1 HARNESS_SMOKE_RESUME=1 HARNESS_SMOKE_ONLY=pi,native,native-tools
 HARNESS_E2E=1 npx vitest run tests/e2e.approval.test.ts
 ```
 
+The offline Pi search dispatch test needs real `rg` (ripgrep) and `fd` (`fdfind` also works on PATH). Install them on PATH or populate the Pi profile's `bin/` cache before running the test (`PI_CODING_AGENT_DIR`, or `~/.pi/agent` by default). The test copies cached search executables into its isolated profile, not credentials or settings. Pi will not download tools in this offline test.
+
 The Pi integration runtime can be selected with `VOCS_CODE_PI_PACKAGE_DIR` (installed package directory). The CLI resource-loading tests accept `VOCS_CODE_PI_RESOURCES_DIR`; set it to `dist/win-unpacked/resources/pi` after `npm run dist:dir`. Electron suites for Pi tools, approvals and vision/analytics accept `HARNESS_E2E_EXE` to exercise the packaged application. Do not count excluded live suites as verification; inspect actual executed tests.

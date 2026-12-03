@@ -87,22 +87,46 @@ it.each([
   ['resources/skills/vfeature/pi/builder-wake.ts', [...changedTests, 'offline.playbook-skills', ...staticChecks, 'windows.builder']],
   ['tests/playbook-builders-cleanup.test.ts', [...changedTests, ...staticChecks, 'windows.builder']],
   ['src/main/process-tracker.ts', ['e2e.processes', ...changedTests, 'offline.processes', ...staticChecks, 'windows.offline']],
-  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
+  ['src/main/updater.ts', ['formal.updater-phases', 'live.packaged-update', ...changedTests, ...staticChecks]],
+  ['tests/formal-updater-phases.test.ts', ['formal.updater-phases', ...changedTests, ...staticChecks]],
+
+
+  ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', 'formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
   ['src/main/mcp/oauth.ts', ['e2e.vocs-account', 'formal.oauth-grant-custody', ...changedTests, ...staticChecks]],
   ['tests/formal-oauth-grant-custody.test.ts', ['formal.oauth-grant-custody', ...changedTests, ...staticChecks]],
+  ['src/main/control/journal.ts', ['e2e.remote', 'formal.control-journal-idempotency', ...changedTests, ...staticChecks]],
+  ['relay/src/control-host.ts', ['e2e.remote', 'formal.relay-control-rpc', ...changedTests, 'offline.relay-do', ...staticChecks]],
+  ['tests/formal-relay-control-rpc.test.ts', ['formal.relay-control-rpc', ...changedTests, ...staticChecks]],
   ['src/main/session-compaction.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-compaction-window.test.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
   ['tests/formal-session-approvals.test.ts', ['formal.session-approvals', ...changedTests, ...staticChecks]],
+  ['tests/formal-session-store-persistence.test.ts', ['formal.session-store-persistence', ...changedTests, ...staticChecks]],
+
+  ['relay/src/pairing.ts', ['formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
+
+
+  ['relay/src/devices.ts', ['e2e.remote', 'formal.relay-device-auth', 'formal.relay-device-revocation', 'formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
+  ['tests/fake-relay.ts', ['formal.relay-device-auth', 'formal.relay-device-revocation', ...changedTests, ...staticChecks]],
+
+
+  ['src/main/util/fs.ts', ['formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
+  ['src/renderer/src/store/sessions-slice.ts', ['formal.transcript-snapshot-floor', ...rendererChecks]],
   ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
+  ['src/main/remote/analytics-sync.ts', ['e2e.remote', 'e2e.web-dashboard', 'formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],
+  ['tests/formal-analytics-sync.test.ts', ['formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],
+
+  ['src/main/remote/terminal-streams.ts', ['e2e.remote', 'formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
+  ['src/shared/remote-terminal.ts', ['formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
   ['src/main/remote/relay-url.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/project.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/types.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
-  ['src/main/harness/pi.ts', ['live.harness', 'live.pi-integration', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
   ['src/main/harness/codex-app-server.ts', ['live.harness', 'formal.codex-turn-admission', 'formal.session-completion-ownership', ...changedTests, ...staticChecks]],
   ['src/main/harness/native/index.ts', ['live.harness', 'formal.session-completion-ownership', 'formal.native-steer-delivery', ...changedTests, ...staticChecks]],
   ['tests/formal-native-steer-delivery.test.ts', ['formal.native-steer-delivery', ...changedTests, ...staticChecks]],
+  ['src/main/harness/pi.ts', ['live.harness', 'live.pi-integration', 'formal.session-completion-ownership', 'formal.pi-input-ordering', ...changedTests, ...staticChecks]],
+  ['tests/formal-pi-input-ordering.test.ts', ['formal.pi-input-ordering', ...changedTests, ...staticChecks]],
 ] as const)('routes %s according to the coverage map', (file, ids) => {
   withRepo(({ write, commit, run }) => {
     write(file, 'changed\n');
@@ -110,6 +134,17 @@ it.each([
     const result = plan(run());
     expect(result).toMatchObject({ version: 1, candidate, policySource: 'base', policyChanged: false, changed: [file], uncovered: [] });
     expect(result.checks.map(({ id }) => id)).toEqual([...ids].sort((a, b) => a < b ? -1 : a > b ? 1 : 0));
+  });
+});
+
+it.each([
+  ['formal.analytics-sync', '.vocs/playbooks/formal/analytics-sync.md'],
+  ['formal.analytics-sync-coalescing', '.vocs/playbooks/formal/analytics-sync-coalescing.md'],
+])('routes the shared analytics test file to the required %s procedure', (id, procedure) => {
+  withRepo(({ write, commit, run }) => {
+    write('tests/formal-analytics-sync.test.ts', 'changed\n');
+    commit();
+    expect(plan(run()).checks).toContainEqual(expect.objectContaining({ id, kind: 'manual', required: true, procedure }));
   });
 });
 
