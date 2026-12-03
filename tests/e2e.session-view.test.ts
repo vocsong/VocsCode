@@ -26,7 +26,7 @@ import { _electron as electron, type ElectronApplication, type Locator, type Pag
 import { MCP_BUILTIN_IDS, type ProviderConfig, type SessionMeta, type TranscriptItem } from '../src/shared/types';
 import { HARNESSES } from '../src/shared/harness-meta';
 import type { PushPayloads } from '../src/shared/ipc';
-import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, openAnalytics, openNewSession, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -1693,9 +1693,15 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       path.join(sDir, 'transcript.jsonl'),
       [
         { id: 'u1', kind: 'user', ts: T, text: 'Started on Claude' },
-        { id: 'a1', kind: 'assistant', ts: T + 1, text: 'Edited uncommitted.txt' }
+        { id: 'a1', kind: 'assistant', ts: T + 1, text: 'Edited uncommitted.txt' },
+        { id: 't1', kind: 'turn', ts: T + 2, status: 'completed' }
       ].map((item) => JSON.stringify(item)).join('\n') + '\n'
     );
+    // The previous app logged this turn live but had not yet replayed the transcript at startup.
+    await fs.writeFile(path.join(userData, 'analytics-executions.jsonl'), JSON.stringify({
+      k: 't', v: 3, id: `${seededHandoff.id}:turn:1`, sessionId: seededHandoff.id, turn: 1,
+      harness: 'claude', projectRoot: project, startTs: T, endTs: T + 3, status: 'completed', ingest: 'live'
+    }) + '\n');
     await fs.writeFile(
       path.join(noShareDir, 'transcript.jsonl'),
       [
@@ -1818,5 +1824,24 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(await fs.readFile(path.join(noShareWtPath, 'local-edit.txt'), 'utf8')).toBe('stay dirty without handoff\n');
     expect((await fs.readdir(path.join(project, '.vocs-code', 'worktrees'))).sort()).toEqual(['noshare-wt', 'shared-wt']);
     expect(await win.locator('.sidebar-list [data-testid="session-row"]').count()).toBe(2);
+
+    // Cursor needs no turn or account connection to verify that earlier spend remains visible.
+    await win.locator(`[data-session-id="${seededHandoff.id}"]`).click();
+    await win.evaluate((id) => window.harness.invoke('sessions:switchHarness', { id, harness: 'cursor' }), seededHandoff.id);
+    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'cursor', pill: 'Cursor', project: 'project', name: 'Continue in same worktree' });
+    await win.locator('aside.panel').getByRole('button', { name: 'Usage', exact: true }).click();
+    await expect.poll(() => win.locator('.usage-hero-value').innerText()).toBe('$1.25 recorded');
+    const analytics = await win.evaluate(() => window.harness.invoke('analytics:summary', { days: 0 }));
+    const tracked = analytics.sessions.find((s) => s.id === seededHandoff.id);
+    expect(tracked?.harness).toBe('cursor');
+    expect(tracked?.byHarness?.claude?.usage).toMatchObject({ costUsd: 1.25, turns: 1 });
+    expect(tracked?.byHarness?.native?.usage).toMatchObject({ costUsd: 0, turns: 2 });
+    expect(tracked?.byHarness?.cursor).toBeUndefined();
+    expect(analytics.reliability.turns.completed).toBe(4);
+    await openAnalytics(win);
+    await win.getByRole('tab', { name: 'Sessions', exact: true }).click();
+    const analyticsRow = win.getByRole('row', { name: /Continue in same worktree/ });
+    await expect.poll(() => analyticsRow.locator('.slist-cost').innerText()).toMatch(/^\$1\.25\s+recorded$/);
+    expect(requests).toHaveLength(3);
   }, 180_000);
 });

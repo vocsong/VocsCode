@@ -134,11 +134,15 @@ describe('process tracker', () => {
       proc(5000, 900, T0 - 10_000, 'chrome.exe')
     );
     source.commands.set(2003, 'node C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\npm\\bin\\npm-cli.js run dev');
-    const t = tracker();
+    const onSnapshot = vi.fn();
+    const t = tracker({ onSnapshot });
     t.claim(2000, { sessionId: 's1' });
     t.claim(3000, { label: 'GitNexus server' });
     const list = await t.list();
 
+    expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([
+      expect.objectContaining({ pid: 5000, startedAt: T0 - 10_000 })
+    ]));
     expect(list.error).toBeUndefined();
     // The console host is tracked for ending but not listed; the app and its renderer never are.
     expect(list.processes.map((p) => p.pid).sort((a, b) => a - b)).toEqual([2000, 2002, 2003, 3000, 3001]);
