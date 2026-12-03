@@ -14,6 +14,7 @@ import { emptyUsage } from '../src/main/models/static-models';
 import type { ParsedChatImport } from '../src/main/chat-import';
 import type { SessionMeta } from '../src/shared/types';
 import { injectDiskFull } from './support/disk-full';
+import { deferred, withTimeout } from '../src/main/util/async';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -156,6 +157,7 @@ it('converges a desktop recovery snapshot taken during a failed delete without r
     try {
       await Promise.race([entered, deletion.then(() => { throw new Error('delete settled before the held rename'); })]);
       desktop.snapshot(manager.sessionIndexSnapshot());
+      expect(ids(rows), 'recovery must retain the uncommitted target').toEqual([id, control.id]);
       expect(rows.find((row) => row.id === control.id)).toBe(controlRow);
       expect(ids(passiveRows)).toEqual([id, control.id]);
       expect(changes).toEqual([]);
@@ -176,13 +178,9 @@ it('converges a desktop recovery snapshot taken during a failed delete without r
     }
     expect(await deletion).toBe(fault);
     expect(attempts).toBe(1);
-    expect(changes.flatMap((change) => change.removed)).toEqual([]);
-    expect(changes.flatMap((change) => change.rows.map(({ session }) => session.id))).toEqual(
-      changes.length ? [id] : []
-    );
-    expect(rollbackLookups).toBeLessThanOrEqual(1);
-    // setup supplies the optional legacy full-list sink, accounting for its one list read.
-    expect(rollbackLists).toBeLessThanOrEqual(1);
+    expect(changes, 'failed delete needs neither a removal nor a repair publication').toEqual([]);
+    expect(rollbackLookups).toBe(0);
+    expect(rollbackLists).toBe(0);
     expect(await fs.readFile(indexFile, 'utf8')).toBe(originalDisk);
     expect(await fs.readFile(transcript, 'utf8')).toBe(originalTranscript);
     await expect(fs.stat(staged)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -217,6 +215,73 @@ it('converges a desktop recovery snapshot taken during a failed delete without r
     await expect(fs.stat(transcript)).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
     index.close();
+  }
+});
+
+it('publishes only committed batch members, preserving order and the write error if notification fails', async () => {
+  let rows: SessionMeta[] = [];
+  const desktop = new DesktopSessionIndex(() => rows, (next) => { rows = next; });
+  const removed: string[] = [];
+  const { dir, store, manager } = await setup((change) => {
+    desktop.change(change);
+    if (change.removed.length) {
+      removed.push(...change.removed);
+      throw new Error('synthetic notification failure');
+    }
+  });
+  const create = () => manager.create({ config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' } });
+  const survivor = await create();
+  const target = await create();
+  const first = await create();
+  const { rows: bootRows, revision } = manager.sessionIndexSnapshot();
+  desktop.snapshot({ rows: bootRows, revision });
+  const survivorRow = rows.find(({ id }) => id === survivor.id);
+  const targetRow = rows.find(({ id }) => id === target.id);
+  const held = deferred<void>();
+  const release = deferred<void>();
+  const prepended = deferred<SessionMeta>();
+  const fault = Object.assign(new Error('synthetic batch index failure'), { code: 'ENOSPC' });
+  const rename = fs.rename.bind(fs);
+  let writes = 0;
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === path.join(dir, 'sessions.json') && ++writes === 2) {
+      held.resolve();
+      await release.promise;
+      throw fault;
+    }
+    return rename(from, to);
+  });
+  const batch = manager.deleteMany([first.id, first.id, target.id]).catch((error: unknown) => error);
+  let creation: ReturnType<typeof create> | undefined;
+  try {
+    await withTimeout(held.promise, 4000, 'holding second batch member');
+    expect(removed).toEqual([]);
+    const upsert = store.upsert.bind(store);
+    vi.spyOn(store, 'upsert').mockImplementation((meta) => {
+      const saved = upsert(meta);
+      prepended.resolve(meta);
+      return saved;
+    });
+    creation = create();
+    const newest = await withTimeout(prepended.promise, 4000, 'prepending during held delete');
+    const expected = [newest.id, target.id, survivor.id];
+    const recover = () => manager.sessionIndexSnapshot().rows.map(({ session }) => session.id);
+    expect(recover()).toEqual(expected);
+    expect(manager.get(target.id)).toBeUndefined(); // No change to mutation admission while staged.
+    release.resolve();
+    expect(await batch).toBe(fault);
+    await creation;
+    expect(removed).toEqual([first.id]);
+    expect(rows.map(({ id }) => id)).toEqual(expected);
+    expect(rows[1]).toBe(targetRow);
+    expect(rows[2]).toBe(survivorRow);
+    expect(recover()).toEqual(expected);
+    const reopened = new SessionStore(dir);
+    expect((await reopened.load()).map(({ id }) => id)).toEqual(expected);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([batch, creation]);
+    spy.mockRestore();
   }
 });
 

@@ -253,7 +253,6 @@ export class SessionManager {
   }
 
   private indexRevision = 0;
-  private indexSnapshotsRead = 0;
   private restoredGitScheduled = false;
   private lastUsageAt = new Map<string, number>();
   private pendingUsage = new Map<string, {
@@ -264,12 +263,12 @@ export class SessionManager {
   }>();
 
   sessionIndexSnapshot(): SessionIndexSnapshot {
-    const rows = this.list().map(({ id }) => {
+    if (!this.restoredGitScheduled) this.list();
+    const rows = this.deps.store.indexSessions().map(({ id }) => {
       const row = this.deps.store.indexRow(id);
       if (!row) throw new Error(`Missing session index row for ${id}`);
       return structuredClone(row);
     });
-    this.indexSnapshotsRead++;
     return { revision: this.indexRevision, rows };
   }
 
@@ -289,7 +288,8 @@ export class SessionManager {
         this.gitState.scheduleRestoredChecks([row.session]);
         rows.push(structuredClone(row));
       }
-      const gone = removed.filter((id) => !this.get(id));
+      // A same-ID replacement may already have committed by batch publication time.
+      const gone = removed.filter((id) => !this.deps.store.indexRow(id));
       if (rows.length || gone.length) this.deps.pushSessionIndex({ revision: ++this.indexRevision, rows, removed: gone });
     }
     this.deps.pushSessions?.(this.list());
@@ -660,7 +660,7 @@ export class SessionManager {
   }
 
   async delete(id: string, removeWt = false): Promise<void> {
-    await this.deleteOne(id, removeWt, (removed) => this.pushSessions([], [removed]));
+    await this.publishDeletes((removed) => this.deleteOne(id, removeWt, (gone) => removed.push(gone)));
   }
 
   /**
@@ -669,15 +669,29 @@ export class SessionManager {
    * departure and picks one replacement selection instead of hopping through the doomed rows.
    */
   async deleteMany(ids: string[]): Promise<number> {
-    const removed: string[] = [];
-    try {
+    return this.publishDeletes(async (removed) => {
       for (const id of ids) {
         const removeWt = !!this.get(id)?.worktreeBranch;
         await this.deleteOne(id, removeWt, (gone) => removed.push(gone));
       }
-    } finally {
-      if (removed.length) this.pushSessions([], removed);
+    });
+  }
+
+  private async publishDeletes(run: (removed: string[]) => Promise<void>): Promise<number> {
+    const removed: string[] = [];
+    try {
+      await run(removed);
+    } catch (error) {
+      // A partial batch (or a cleanup failure) can already have committed removals. A failed
+      // notification must not mask the original persistence/cleanup error.
+      try {
+        if (removed.length) this.pushSessions([], removed);
+      } catch (publishError) {
+        this.deps.log('warn', `could not publish committed session deletions: ${errorMessage(publishError)}`);
+      }
+      throw error;
     }
+    if (removed.length) this.pushSessions([], removed);
     return removed.length;
   }
 
@@ -707,16 +721,7 @@ export class SessionManager {
     const tWorktree = Date.now();
     this.flushUsage(id);
     this.lastUsageAt.delete(id);
-    const snapshotsBefore = this.indexSnapshotsRead;
-    try {
-      await this.deps.store.remove(id, () => {
-        // A desktop recovery read may have missed this row while the index write was pending.
-        // Repair just that row, before another queued lifecycle operation can take over the ID.
-        if (this.indexSnapshotsRead !== snapshotsBefore) this.pushSessions([id]);
-      });
-    } finally {
-      if (!this.get(id)) removed(id);
-    }
+    await this.deps.store.remove(id, () => removed(id));
     const tStore = Date.now();
     this.deps.log('info', `[${id}] session deleted (${meta.config.harness}, "${meta.title.slice(0, 60)}")${meta.worktreeBranch ? `; worktree ${meta.worktreeBranch} ${removeWt ? 'removed' : 'kept'}` : ''}`);
     if (tStore - t0 >= 1000) this.deps.log('warn', `slow session delete ${id}: stop ${tStop - t0}ms, worktree ${tWorktree - tStop}ms, store ${tStore - tWorktree}ms`);

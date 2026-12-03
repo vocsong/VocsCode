@@ -54,12 +54,13 @@ function setup(list: SessionMeta[]) {
     upsert: vi.fn(async () => undefined),
     appendTranscript: vi.fn(async () => undefined),
     readTranscript: vi.fn(async () => []),
-    remove: vi.fn(async (id: string) => {
+    remove: vi.fn(async (id: string, onCommit?: () => void) => {
       removed.push(id);
       list.splice(
         list.findIndex((s) => s.id === id),
         1
       );
+      onCommit?.();
     }),
     sessionDir: (id: string) => path.join('G:/tmp', id)
   } as unknown as SessionStore;
