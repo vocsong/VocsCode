@@ -44,7 +44,8 @@ export function hasSessionSpend(harness: string): boolean {
 }
 
 export function fmtSessionSpend(harness: string, usd: number): string {
-  return hasSessionSpend(harness) ? fmtCost(usd) : 'Unavailable';
+  if (hasSessionSpend(harness)) return fmtCost(usd);
+  return usd > 0 ? `${fmtCost(usd)} recorded` : 'Unavailable';
 }
 
 export function fmtTokens(n: number | undefined): string {

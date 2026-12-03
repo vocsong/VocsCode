@@ -151,16 +151,22 @@ export async function appendLine(file: string, line: string): Promise<void> {
   await fs.appendFile(file, line + '\n', 'utf8');
 }
 
-export async function readJsonl<T>(file: string, options: ReadOptions = {}): Promise<T[]> {
+export async function readJsonl<T>(file: string, options: ReadOptions = {}, prefix?: { bytes: number; onRow: (row: T) => void }): Promise<T[]> {
   try {
     const raw = await fs.readFile(file, 'utf8');
     const out: T[] = [];
     let skipped = 0;
-    for (const line of raw.split('\n')) {
+    let remaining = prefix?.bytes ?? 0;
+    const lines = raw.split('\n');
+    for (const [index, line] of lines.entries()) {
+      const inPrefix = remaining > 0;
+      if (inPrefix) remaining -= Buffer.byteLength(line) + (index < lines.length - 1 ? 1 : 0);
       const t = line.trim();
       if (!t) continue;
       try {
-        out.push(JSON.parse(t) as T);
+        const row = JSON.parse(t) as T;
+        out.push(row);
+        if (inPrefix && remaining >= 0) prefix?.onRow(row);
       } catch {
         skipped++; // a torn last line after a crash is expected; anything more is worth a look
       }

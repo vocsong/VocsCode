@@ -23,6 +23,7 @@ import { reportHarnessCommands } from './commands';
 import { JsonRpcStdioClient } from './jsonrpc';
 import { gateAction, OPTIONS_ALLOW_DENY, requiresPathApproval } from './permissions';
 import { questionAnswerWithNote } from './question-answers';
+import { withSessionId } from '../session-env';
 import { spawnTool } from './spawn';
 import type { HarnessAdapter, HarnessContext } from './types';
 
@@ -82,6 +83,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
   private rpc: JsonRpcStdioClient | null = null;
   private threadId: string | null = null;
   private turnId: string | null = null;
+  private turnGeneration = 0;
   private _busy = false;
   private model: string | undefined;
   private modelProvider: string | undefined;
@@ -96,7 +98,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
    * so no grant outlives a tier change inside Codex's own approval memory.
    */
   private sessionGrants = new Set<SessionGrant>();
-  private queue: UserInput[] = [];
+  private queue: { content: unknown[]; steerWhenStarted: boolean }[] = [];
   private turnStartedAt = 0;
   private readonly usage: CodexUsageTracker;
   private readonly items: CodexItemTracker;
@@ -141,7 +143,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     if (provider) assertEndpointUrl(provider.baseUrl);
     const bin = this.ctx.runtime.resolve('codex');
     if (!bin) throw new Error('Codex CLI not found. Install it with `npm install -g @openai/codex` or set the path in Settings.');
-    const env: NodeJS.ProcessEnv = { ...process.env };
+    const env = { ...process.env };
     const key = await this.ctx.getApiKey('openai');
     if (key && !env.OPENAI_API_KEY && !env.CODEX_API_KEY) env.OPENAI_API_KEY = key;
     if (provider?.envKey) {
@@ -150,7 +152,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     }
     this.ctx.log('info', `spawning codex app-server: ${bin.path} (${bin.source} runtime) in ${meta.cwd}`);
     // Enable the protocol feature, not paid service: each thread/turn explicitly chooses its tier.
-    const child = spawnTool(bin.path, ['app-server', '-c', 'features.fast_mode=true'], { cwd: meta.cwd, env });
+    const child = spawnTool(bin.path, ['app-server', '-c', 'features.fast_mode=true'], { cwd: meta.cwd, env: withSessionId(env, this.ctx.sessionId) });
     this.rpc = new JsonRpcStdioClient(child);
     try {
       this.rpc.onStderr = (l) => {
@@ -300,8 +302,8 @@ export class CodexAppServerAdapter implements HarnessAdapter {
         this.childThreads.onChildTurnStarted(n.threadId);
         return;
       }
-      this.turnId = n.turn.id;
       this._busy = true;
+      this.revealTurnId(n.turn.id);
       if (!this.turnStartedAt) this.usage.beginTurn();
       this.turnStartedAt = this.turnStartedAt || Date.now();
       this.ctx.emit({ type: 'status', status: 'running' });
@@ -358,9 +360,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       });
       this.turnStartedAt = 0;
       this.ctx.emit({ type: 'status', status: 'idle' });
-      const next = this.queue.shift();
-      this.ctx.updateMeta({ queued: this.queue.length });
-      if (next) void this.send({ ...next, mode: 'now' }).catch((e) => this.info(errorMessage(e), 'error'));
+      this.drainQueue();
     });
     onThreadNotification('thread/tokenUsage/updated', (p) => this.usage.applyNotification(p as CodexTokenUsageNotification));
     onThreadNotification('error', (p) => {
@@ -544,15 +544,41 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       const file = await writeCodexSessionImage(this.ctx.sessionDir, img);
       content.push({ type: 'localImage', path: file });
     }
-    if (this._busy && this.turnId) {
-      if (input.mode === 'steer') {
-        await withTimeout(this.rpc.request('turn/steer', { threadId: this.threadId, input: content, expectedTurnId: this.turnId }), 30_000, 'turn/steer');
-        return;
-      }
-      this.queue.push({ ...input, mode: 'now' });
-      this.ctx.updateMeta({ queued: this.queue.length });
-      return;
+    if (!this._busy) return this.startTurn(content);
+    // Busy owns admission even before Codex supplies the ID needed for steering.
+    if (input.mode === 'steer' && this.turnId) return this.steerTurn(content, this.turnId);
+    this.queue.push({ content, steerWhenStarted: input.mode === 'steer' });
+    this.ctx.updateMeta({ queued: this.queue.length });
+  }
+
+  private async steerTurn(content: unknown[], turnId: string): Promise<void> {
+    if (!this.rpc || !this.threadId) throw new Error('Codex thread is not ready');
+    await withTimeout(this.rpc.request('turn/steer', { threadId: this.threadId, input: content, expectedTurnId: turnId }), 30_000, 'turn/steer');
+  }
+
+  private revealTurnId(turnId: string): void {
+    if (this.turnId === turnId) return;
+    this.turnId = turnId;
+    const steers = this.queue.filter((entry) => entry.steerWhenStarted);
+    if (!steers.length) return;
+    this.queue = this.queue.filter((entry) => !entry.steerWhenStarted);
+    this.ctx.updateMeta({ queued: this.queue.length });
+    for (const { content } of steers) {
+      void this.steerTurn(content, turnId).catch((e) => this.info(errorMessage(e), 'error'));
     }
+  }
+
+  private drainQueue(): void {
+    // A steer that never got its target becomes a regular follow-up, not a steer on a later turn.
+    for (const entry of this.queue) entry.steerWhenStarted = false;
+    const next = this.queue.shift();
+    this.ctx.updateMeta({ queued: this.queue.length });
+    if (next) void this.startTurn(next.content).catch((e) => this.info(errorMessage(e), 'error'));
+  }
+
+  private async startTurn(content: unknown[]): Promise<void> {
+    if (!this.rpc || !this.threadId) throw new Error('Codex thread is not ready');
+    const generation = ++this.turnGeneration;
     const mode = this.ctx.permissionMode();
     const params: Record<string, unknown> = {
       threadId: this.threadId,
@@ -576,12 +602,17 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       // through notifications. No timeout: agentic turns routinely exceed five minutes, and the
       // transport already rejects pending requests when the process exits.
       const res = await this.rpc.request<{ turn: { id: string } }>('turn/start', params);
-      // A late response must not resurrect turnId after turn/completed cleared it.
-      if (this._busy) this.turnId = res.turn.id;
+      // Completion can drain the queue before this reply; a late reply belongs to the old turn.
+      if (this._busy && generation === this.turnGeneration) this.revealTurnId(res.turn.id);
     } catch (e) {
-      this._busy = false;
-      if (this.fastMode) this.ctx.updateMeta({ fastModeStatus: { state: 'unavailable', detail: errorMessage(e) } });
-      this.ctx.emit({ type: 'status', status: 'idle' });
+      if (this._busy && generation === this.turnGeneration) {
+        this._busy = false;
+        this.turnId = null;
+        this.turnStartedAt = 0;
+        if (this.fastMode) this.ctx.updateMeta({ fastModeStatus: { state: 'unavailable', detail: errorMessage(e) } });
+        this.ctx.emit({ type: 'status', status: 'idle' });
+        this.drainQueue();
+      }
       throw e;
     }
   }

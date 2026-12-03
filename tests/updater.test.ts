@@ -216,13 +216,15 @@ describe('update state machine (packaged)', () => {
     expect(service.get()).toEqual({ status: 'downloading', version: '0.3.0' });
   });
 
-  it('surfaces a facade error as the error status', () => {
+  it('logs unowned facade errors without publishing a state change', () => {
     const fake = makeFacade();
-    const { service, pushes } = makeService(fake);
+    const { service, pushes, logs } = makeService(fake);
     service.check();
+    const before = pushes.length;
     fake.emit('error', 'network unreachable');
-    expect(service.get()).toEqual({ status: 'error', error: 'network unreachable' });
-    expect(pushes.at(-1)).toEqual({ status: 'error', error: 'network unreachable' });
+    expect(service.get()).toEqual({ status: 'checking' });
+    expect(pushes).toHaveLength(before);
+    expect(logs).toContainEqual(['debug', 'updater error event: network unreachable']);
   });
 
   it('surfaces a rejected check promise as the error status', async () => {

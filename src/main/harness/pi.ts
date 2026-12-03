@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { parseQuestionPayload, QUESTION_MARKER, QUESTION_RESPONSE_LIMIT, QUESTION_TOOL } from '../../../resources/pi/question-tool';
 import { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../../../resources/pi/vocs-code-fast-mode';
 import { isEffortLevel } from '../../shared/harness-meta';
+import type { OngoingItem } from '../../shared/ongoing';
 import { questionResponse } from '../../shared/question-response';
 import type { EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { mergePiCatalog } from '../models/pi-catalog';
@@ -38,6 +39,7 @@ export class PiAdapter implements HarnessAdapter {
   private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private declinedTools = new Set<string>();
+  private readonly builderWatches = new Map<string, OngoingItem>();
   private turnStartedAt = 0;
   private readonly usage: PiUsageAndFastMode;
   private readonly subagents: PiSubagentTracker;
@@ -105,6 +107,10 @@ export class PiAdapter implements HarnessAdapter {
     this.exited = false;
     this.transportError = null;
     this.subagents.reset();
+    if (this.builderWatches.size) {
+      this.builderWatches.clear();
+      this.ctx.emit({ type: 'ongoing', source: 'builder-watch', items: [] });
+    }
     const meta = this.ctx.session();
     this.usage.initLaunch(meta.config.fastMode === true);
     if (!meta.harnessRef.piSessionFile) this.usage.beginProcess();
@@ -402,7 +408,7 @@ export class PiAdapter implements HarnessAdapter {
         return;
       }
       case 'extension_ui_request':
-        void this.handleUiRequest(ev as { id: string; method: string; title?: string; message?: string; options?: string[]; notifyType?: string });
+        void this.handleUiRequest(ev as { id: string; method: string; title?: string; message?: string; options?: string[]; notifyType?: string; statusKey?: unknown; statusText?: unknown });
         return;
       case 'queue_update': {
         const e = ev as { steering?: unknown[]; followUp?: unknown[] };
@@ -473,7 +479,7 @@ export class PiAdapter implements HarnessAdapter {
     this.subagents.handleSubagentEvent(raw, this.extensionNonce);
   }
 
-  private async handleUiRequest(req: { id: string; method: string; title?: string; message?: string; options?: string[]; notifyType?: string }): Promise<void> {
+  private async handleUiRequest(req: { id: string; method: string; title?: string; message?: string; options?: string[]; notifyType?: string; statusKey?: unknown; statusText?: unknown }): Promise<void> {
     const respond = (payload: Record<string, unknown>) => {
       try {
         this.write({ type: 'extension_ui_response', id: req.id, ...payload });
@@ -590,8 +596,21 @@ export class PiAdapter implements HarnessAdapter {
         }
         if (req.message) this.info(req.message, req.notifyType === 'error' ? 'error' : req.notifyType === 'warning' ? 'warn' : 'info');
         return;
+      case 'setStatus': {
+        const { statusKey: id, statusText: label } = req;
+        if (typeof id !== 'string' || !/^vocs-builder-watch:[1-9]\d{0,15}$/.test(id)) return;
+        if (label === undefined) {
+          if (!this.builderWatches.delete(id)) return;
+        } else {
+          if (typeof label !== 'string' || !/^Watching builder run [a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label)) return;
+          if (this.builderWatches.get(id)?.label === label) return;
+          this.builderWatches.set(id, { id, kind: 'task', label, startedAt: Date.now() });
+        }
+        this.ctx.emit({ type: 'ongoing', source: 'builder-watch', items: [...this.builderWatches.values()] });
+        return;
+      }
       default:
-        return; // setStatus / setWidget / setTitle / set_editor_text are TUI-only
+        return; // Other extension UI state is TUI-only
     }
   }
 
@@ -706,10 +725,16 @@ export class PiAdapter implements HarnessAdapter {
   private advanceInputs(): void {
     if (this._busy || this.pendingInputs || this.turnFinishing || this.stopping || this.exited || this.transportError) return;
     const next = this.followUps.shift();
-    this.updateQueued();
     if (next) {
-      void this.send({ ...next, mode: 'queue' }).catch((error) => this.ctx.emit({ type: 'error', message: `Pi queued input failed: ${errorMessage(error)}`, fatal: false }));
-    } else if (!this.idleReported) {
+      // Let send publish after it counts the follow-up as pending, not during the handoff.
+      void this.send({ ...next, mode: 'queue' }).catch((error) => {
+        this.updateQueued();
+        this.ctx.emit({ type: 'error', message: `Pi queued input failed: ${errorMessage(error)}`, fatal: false });
+      });
+      return;
+    }
+    this.updateQueued();
+    if (!this.idleReported) {
       this.idleReported = true;
       this.ctx.emit({ type: 'status', status: 'idle' });
     }

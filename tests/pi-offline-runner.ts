@@ -1,10 +1,11 @@
 /** Actual installed Pi CLI, isolated credentials/settings, scripted model, real dispatch. */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { LineSplitter } from '../src/main/util/async';
 import { shutdownChild } from '../src/main/harness/spawn';
+import { piAgentDir } from '../src/main/harness-homes';
 
 // RPC is a versioned external boundary; tests assert the concrete event shapes below.
 export type PiEvent = Record<string, any>;
@@ -25,6 +26,19 @@ export function piIntegrationPaths(): { cli: string; resources: string } {
   return { cli, resources };
 }
 
+function stageSearchTools(agentDir: string): void {
+  // Offline Pi cannot fill a fresh profile's bin cache. Copy only the two executables,
+  // never profile settings or credentials. Pi still checks PATH for uncached tools.
+  const cache = path.join(piAgentDir({ home: homedir() }), 'bin');
+  const bin = path.join(agentDir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  for (const name of ['rg', 'fd']) {
+    const file = name + (process.platform === 'win32' ? '.exe' : '');
+    const source = path.join(cache, file);
+    if (existsSync(source)) copyFileSync(source, path.join(bin, file));
+  }
+}
+
 export class PiOfflineRunner {
   readonly events: PiEvent[] = [];
   readonly child: ChildProcess;
@@ -33,8 +47,9 @@ export class PiOfflineRunner {
   private waiters = new Set<{ match: (event: PiEvent) => boolean; resolve: (event: PiEvent) => void; reject: (error: Error) => void }>();
   private ended = false;
 
-  constructor(options: { cwd: string; agentDir: string; mode?: string; extraArgs?: string[]; modeFile?: string; competing?: boolean; projectRoot?: string; choice?: (payload: PiEvent) => string; mcpConfig?: string }) {
+  constructor(options: { cwd: string; agentDir: string; mode?: string; extraArgs?: string[]; modeFile?: string; competing?: boolean; projectRoot?: string; choice?: (payload: PiEvent) => string; mcpConfig?: string; stageSearchTools?: boolean }) {
     const { cli, resources } = piIntegrationPaths();
+    if (options.stageSearchTools) stageSearchTools(options.agentDir);
     const fixture = path.resolve('tests/fixtures/pi-scripted-provider.mjs');
     const args = [cli, '--mode', 'rpc', '--offline', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-context-files', '--no-themes', '--no-approve',
       '-e', path.join(resources, 'vocs-code-approvals.ts'),

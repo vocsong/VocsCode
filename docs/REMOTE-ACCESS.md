@@ -80,7 +80,7 @@ Grounded in the current tree — this is why the relay path is unusually cheap:
 
 - **Normalized event stream.** `SessionEvent` union (`src/shared/types.ts`) with
   `item.upsert` / `item.delta` / `approval.request` / `meta` / … wrapped in
-  `SessionEventEnvelope`. All six harness adapters emit it. Streaming this over a
+  `SessionEventEnvelope`. Every harness adapter emits it. Streaming this over a
   WebSocket instead of `push:sessionEvent` IPC is a transport swap, not a redesign.
 - **The IPC contract *is* the protocol.** `src/shared/ipc.ts` defines ~90 typed channels
   with request/response payload types, flowing 1:1 through the preload bridge. A WebSocket
@@ -91,7 +91,7 @@ Grounded in the current tree — this is why the relay path is unusually cheap:
   `preload/index.ts` touch Electron. A WS server can bind the same handler logic.
 - **Terminal protocol already WS-shaped.** `terminal:attach` returns
   `{ snapshot, seq }`; data flows as string frames with `seq`; flow control via
-  `terminal:ack` (`src/main/terminal.ts`, `src/renderer/terminal/host.ts`). Headless
+  `terminal:ack` (`src/main/terminal.ts`, `src/renderer/src/terminal/host.ts`). Headless
   xterm snapshots already exist. This maps 1:1 onto a socket.
 - **Re-attach = replay.** Transcripts are append-only JSONL per session
   (`userData/sessions/<id>/transcript.jsonl`), deduped by item id, fully replayed on
