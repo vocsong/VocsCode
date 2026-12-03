@@ -43,6 +43,7 @@ function setup() {
     list: () => [session],
     get: (id: string) => (id === session.id ? session : undefined),
     upsert: vi.fn(async () => undefined),
+    transcriptPrefixBytes: async () => 0,
     appendTranscript: vi.fn(async () => undefined),
     sessionDir: (id: string) => path.join('G:/tmp', id)
   } as unknown as SessionStore;

@@ -56,6 +56,7 @@ export class NativeAdapter implements HarnessAdapter {
   private readVersions = new Map<string, { fingerprint: string; total: number; ranges: [number, number][] }>();
   private readonly usage: TurnUsageTracker;
   private started = false;
+  private disposed = false;
   /** MCP servers this session is the client for; connected at start, closed at dispose. */
   private mcp: NativeMcpSession | null = null;
 
@@ -153,13 +154,27 @@ export class NativeAdapter implements HarnessAdapter {
     if (this._busy) {
       if (input.mode === 'steer') this.steer.push(input);
       else this.queue.push(input);
-      this.ctx.updateMeta({ queued: this.queue.length + this.steer.length });
+      this.reportQueued();
       return;
     }
     if (!this.model) throw new Error('No model selected. Add a provider API key in Settings and pick a model.');
-    if (input.transcriptItemId) this.boundaries[input.transcriptItemId] = structuredClone(this.history);
-    this.history.push({ role: 'user', text: input.text, images: input.images });
+    this.appendInput(input);
     void this.runTurn();
+  }
+
+  private reportQueued(): void {
+    this.ctx.updateMeta({ queued: this.queue.length + this.steer.length });
+  }
+
+  private appendInput(input: UserInput, inlineSteer = false): void {
+    if (input.transcriptItemId) this.boundaries[input.transcriptItemId] = structuredClone(this.history);
+    this.history.push({ role: 'user', text: inlineSteer ? `[steer] ${input.text}` : input.text, images: input.images });
+  }
+
+  private takeFollowUp(): void {
+    const input = this.steer.shift() ?? this.queue.shift();
+    if (input) this.appendInput(input);
+    this.reportQueued();
   }
 
   async rewindToUserMessage(itemId: string): Promise<boolean> {
@@ -177,7 +192,10 @@ export class NativeAdapter implements HarnessAdapter {
     return true;
   }
 
-  private async runTurn(): Promise<void> {
+  private async runTurn(needsFollowUp = false): Promise<void> {
+    // Remember which input started setup. A later steer can take priority at dispatch,
+    // but if setup is interrupted, only the original input is retained in history.
+    const setupQueue = needsFollowUp ? (this.steer.length ? this.steer : this.queue) : undefined;
     this._busy = true;
     this.abort = new AbortController();
     const signal = this.abort.signal;
@@ -199,14 +217,17 @@ export class NativeAdapter implements HarnessAdapter {
 
       for (let step = 0; step < MAX_STEPS; step++) {
         if (signal.aborted) break;
-        // Steering messages are injected between steps.
-        while (this.steer.length) {
-          const s = this.steer.shift()!;
-          if (s.transcriptItemId) this.boundaries[s.transcriptItemId] = structuredClone(this.history);
-          this.history.push({ role: 'user', text: `[steer] ${s.text}`, images: s.images });
-          this.ctx.updateMeta({ queued: this.queue.length + this.steer.length });
-        }
         const system = await buildSystemPrompt(this.ctx.session().cwd, { planMode: this.ctx.permissionMode() === 'plan', append: sessionAppendPrompt(this.ctx.session(), await this.ctx.appInstructions?.()), model });
+        // Don't consume pending inputs until dispatch is possible. A steer can arrive (or
+        // an interrupt can land) during prompt preparation, even on a queued follow-up.
+        if (signal.aborted) break;
+        if (needsFollowUp) {
+          this.takeFollowUp();
+          needsFollowUp = false;
+        } else if (this.steer.length) {
+          for (const input of this.steer.splice(0)) this.appendInput(input, true);
+          this.reportQueued();
+        }
         const assistant: Extract<TranscriptItem, { kind: 'assistant' }> = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true, model: model.model };
         let emitted = false;
         const ensure = () => {
@@ -295,11 +316,19 @@ export class NativeAdapter implements HarnessAdapter {
       if (signal.aborted) status = 'interrupted';
       else {
         status = 'failed';
+        // A setup error still owns one attempted follow-up, just like a failed normal send.
+        // Otherwise a persistent setup error would keep starting turns on the same input.
+        if (needsFollowUp) this.takeFollowUp();
         error = errorMessage(e);
         if (this.fastMode) this.ctx.updateMeta({ fastModeStatus: { state: 'unavailable', detail: error } });
         this.ctx.emit({ type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'error', text: error } });
       }
     } finally {
+      if (status === 'interrupted' && needsFollowUp && setupQueue) {
+        const input = setupQueue.shift();
+        if (input) this.appendInput(input);
+        this.reportQueued();
+      }
       // Every tool_use must be answered before the next request, even after an interrupt or error.
       this.repairDanglingToolCalls(status === 'interrupted' ? 'Interrupted by the user before this tool ran.' : 'The tool did not run because the turn failed.');
       const completed = this.usage.finishTurn();
@@ -314,9 +343,7 @@ export class NativeAdapter implements HarnessAdapter {
         this.ctx.log('warn', `native: persist failed: ${errorMessage(e)}`);
       }
       this.ctx.emit({ type: 'status', status: 'idle' });
-      const next = this.queue.shift();
-      this.ctx.updateMeta({ queued: this.queue.length + this.steer.length });
-      if (next) void this.send({ ...next, mode: 'now' });
+      if (!this.disposed && !this._busy && (this.steer.length || this.queue.length)) void this.runTurn(true);
     }
   }
 
@@ -441,7 +468,7 @@ export class NativeAdapter implements HarnessAdapter {
                 item.output += '\n[output truncated]';
                 this.ctx.emit({ type: 'item.delta', id: item.id, outputDelta: '\n[output truncated]' });
               }
-            })
+            }, this.ctx.sessionId)
           );
         case 'read_file':
           return finish(await readFileTool(cwd, args as { path: string; offset?: number; limit?: number; byte_offset?: number }));
@@ -545,6 +572,7 @@ export class NativeAdapter implements HarnessAdapter {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
     this.readVersions.clear();
     this.abort?.abort();
     const mcp = this.mcp;

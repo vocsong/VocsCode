@@ -812,8 +812,9 @@
   text-align: right;
   white-space: nowrap;
 }
-.slist-cost {
+.slist .slist-cost {
   font-weight: 600;
+  white-space: normal;
 }
 @media (max-width: 1100px) {
   .slist:not(.compact) .slist-row {
