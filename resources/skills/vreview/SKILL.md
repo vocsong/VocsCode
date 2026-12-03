@@ -48,10 +48,15 @@ change auth settings to make a review run. These are reviewer routes; verifier a
 
 Save the committed diff (`git diff <base>...HEAD`) and each axis's brief under `<state>/logs/`.
 Use absolute paths in the brief and separate stdout/stderr files per axis, round and attempt. In
-these examples `brief`, `out` and `err` hold those absolute paths. Run only the selected command:
+these examples `brief`, `out` and `err` hold those absolute paths, and `mcp` holds
+`<state>/empty-mcp.json`. Claude gets its empty MCP config from that file: Windows PowerShell 5.1
+strips the inner quotes from inline JSON passed to `claude.cmd`, which then fails with "Invalid MCP
+configuration". Write the file first with this line, which runs unchanged in Bash and PowerShell,
+then run only the selected command:
 
 ```bash
-claude -p --model claude-opus-5-5 --effort high --permission-mode plan --tools Read,Grep,Glob --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-session-persistence --output-format stream-json --verbose < "$brief" > "$out" 2> "$err"
+node -e "require('fs').writeFileSync(process.argv[1], JSON.stringify({ mcpServers: {} }))" "$mcp"
+claude -p --model claude-opus-5-5 --effort high --permission-mode plan --tools Read,Grep,Glob --strict-mcp-config --mcp-config "$mcp" --no-session-persistence --output-format stream-json --verbose < "$brief" > "$out" 2> "$err"
 pi -p --provider openai-codex --model gpt-6.2-sol --thinking high --no-session --no-extensions --tools read,grep,find,ls --mode json < "$brief" > "$out" 2> "$err"
 ```
 
@@ -129,5 +134,9 @@ impact analysis helps here when the repo has one. Report the rung reached.
 - **From round 2 on, only evidenced blockers and majors block** — a reproduction, a precise failing
   code path, or a quoted rule or spec line the diff breaks. Minors and speculative edge cases go into
   the PR's Notes for later.
+- **Scope the round 2+ brief** to the previous round: give the reviewer the prior findings and the
+  diff since the last reviewed head, and ask (a) whether each prior finding is fixed and (b) whether
+  the fix introduced a regression in the changed hunks. A new issue in code the fix didn't change
+  counts only if it's a blocker with a repro; anything else goes into the PR's Notes.
 - **After 3 rounds on the same slice, stop and escalate** to the user: the remaining findings, the
   fixes made so far, and your recommendation (merge with notes, or another round).

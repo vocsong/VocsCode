@@ -334,8 +334,20 @@ it('sweeps older runs only and prunes only expired records and their logs', () =
     .toEqual([false, false, true, true, true, true, true, true, true]);
 });
 
-it.each(['match', 'wrong-base', 'fork', 'later-commit', 'missing', 'failure'])('checks squash merge evidence with gh: %s', (scenario) => {
+it.each(['match', 'wrong-base', 'fork', 'later-commit', 'missing', 'failure', 'sha-match', 'sha-unmerged', 'sha-wrong-base', 'sha-unrelated-base'])('checks squash merge evidence with gh: %s', (scenario) => {
   const dir = tree('squash');
+  const sha = scenario.startsWith('sha-');
+  const started = git('rev-parse', 'main').trim();
+  if (scenario === 'sha-unrelated-base') {
+    // The PR's base branch exists but does not contain the commit the builder started from.
+    git('switch', '--orphan', 'release');
+    git('commit', '--allow-empty', '-m', 'unrelated release root');
+    git('switch', 'main');
+  }
+  if (sha) {
+    const file = path.join(state, 'builders', run, 'squash.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), base: started }));
+  }
   writeFileSync(path.join(dir, 'feature.txt'), 'feature');
   execute('git', ['add', 'feature.txt'], dir);
   execute('git', ['commit', '-m', 'feature branch'], dir);
@@ -349,14 +361,14 @@ it.each(['match', 'wrong-base', 'fork', 'later-commit', 'missing', 'failure'])('
   if (scenario !== 'missing') writeFileSync(fake, `const args = process.argv.slice(2);
     require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
     if (${scenario === 'failure'}) process.exit(1);
-    if (args.includes('merged')) console.log(JSON.stringify([{ headRefOid: ${JSON.stringify(head)}, mergedAt: '2026-11-30T00:00:00Z',
-      baseRefName: ${JSON.stringify(scenario === 'wrong-base' ? 'release' : 'main')}, headRepositoryOwner: { login: 'owner' },
+    if (args.includes('merged')) console.log(JSON.stringify(${scenario === 'sha-unmerged'} ? [] : [{ headRefOid: ${JSON.stringify(head)}, mergedAt: '2026-11-30T00:00:00Z',
+      baseRefName: ${JSON.stringify(['wrong-base', 'sha-unrelated-base'].includes(scenario) ? 'release' : scenario === 'sha-wrong-base' ? 'missing-branch' : 'main')}, headRepositoryOwner: { login: 'owner' },
       isCrossRepository: ${scenario === 'fork'} }]));
     else if (args.includes('open')) console.log('[]');
     else process.exit(2);`);
   const result = invoke('cleanup', [], fake);
   expect(result.status, result.stderr).toBe(0);
-  const removed = scenario === 'match';
+  const removed = scenario === 'match' || scenario === 'sha-match';
   expect(result.stdout).toMatch(new RegExp(`${removed ? 'Removed' : 'Kept'} worktree.*squash`));
   expect(result.stdout).toContain(`${removed ? 'Removed' : 'Kept'} branch builder/squash`);
   expect(existsSync(dir)).toBe(!removed);
@@ -401,6 +413,27 @@ it.each(['active', 'unknown'])('sweep leaves a live builder in a %s run alone, a
     if (existsSync(file)) spawnSync(process.execPath, [script, 'stop', ...args, '--id', 'running'], { windowsHide: true });
   }
 }, 25_000);
+
+it('sweep keeps a held run\'s clean, pushed worktree until a later end line resolves the run', () => {
+  const dir = path.join(root, 'held');
+  git('worktree', 'add', '-b', 'builder/held', dir, 'main');
+  record('held', dir, 'held-run', old);
+  execute('git', ['commit', '--allow-empty', '-m', 'follow-up fix'], dir);
+  git('update-ref', 'refs/remotes/origin/builder/held', execute('git', ['rev-parse', 'HEAD'], dir).trim());
+  const history = path.join(state, 'runs.jsonl');
+  const line = (runId: string, outcome: string, ts: Date) => JSON.stringify({ run: runId, ts: ts.toISOString(), outcome });
+  const rows = [line('held-run', 'started', old), line('held-run', 'held', old), line(run, 'started', new Date())];
+  writeFileSync(history, rows.join('\n') + '\n');
+
+  const output = cleanup('sweep');
+  expect(output).toContain('Kept run held-run: run is held');
+  expect(output).not.toContain('Removed worktree');
+  expect(existsSync(dir)).toBe(true);
+
+  writeFileSync(history, [...rows, line('held-run', 'merged', new Date())].join('\n') + '\n');
+  expect(cleanup('sweep')).toMatch(/Removed worktree.*held/);
+  expect(existsSync(dir)).toBe(false);
+});
 
 it('preserves expired run records for both a kept worktree and a kept branch', () => {
   for (const id of ['dirty', 'branch-only']) {

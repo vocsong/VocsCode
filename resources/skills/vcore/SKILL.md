@@ -121,11 +121,18 @@ instead and list their paths in your report; the lead moves them into the main c
 
 (`done` is a run that finished without a PR, e.g. a review or report only.)
 
+Only the top-level lead appends to `runs.jsonl`. Delegated builders, independent verifiers,
+reviewers and prototype subagents never write it, even when they follow a playbook; their trace
+lives in `builders/`, `verdicts/` and `logs/`. Say so in every brief you hand to one.
+
 Append one JSON line at the start (`"outcome":"started"`) and one at the end of every run, with
 the same `run` id (readers pair them by `run`; a start with no end is an abandoned run). On a
 `vfeature` end line, set `"acceptance":"passed|failed|pending|gated"` separately from `outcome`:
 use the observed check result, `pending` if not run, or `gated` for an explicit rollout gate (name
 what is pending and its owner in `note`). Other playbooks and start lines omit `acceptance`.
+A `held` end keeps the run's builder worktrees through `builders.mjs sweep`, since the open PR may
+still need fixes. When the hold resolves, append another end line with the same `run` id
+(`merged`, `abandoned`, …); the latest end line wins.
 
 ```json
 {"run":"<id>","ts":"<ISO>","playbook":"<name>","trigger":"command|auto","size":"trivial|small|large","harness":"<name>","model":"<id>","gates":["<question> → <answer>"],"slices":1,"reviewRounds":1,"verdicts":["VERIFIED|INCONCLUSIVE|NOT VERIFIED"],"escalations":[],"overridesUsed":[],"outcome":"started|merged|held|done|escalated|abandoned","pr":"<url or null>","note":"<one line, e.g. a gap>"}
