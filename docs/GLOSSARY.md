@@ -11,6 +11,7 @@ or code identifiers when citing them.
 | **Session** | A Vocs Code unit of work with a conversation and working context. | A **provider resume ID**, which refers to provider-side conversation state. Reopening a session is not proof that the provider resumed its conversation. |
 | **Harness** | The agent runtime a session uses, such as Pi or Codex app-server. | A **model** runs through a harness; a **harness adapter** connects that runtime to Vocs Code. |
 | **Harness adapter** | Vocs Code code that bridges a harness and translates its native events into the normalized `SessionEvent` stream. | The harness itself, or its native event protocol. |
+| **Harness integration type** | How Vocs Code connects to the agent in New Session: **SDK**, **CLI / RPC**, **ACP** (Agent Client Protocol), or **Built-in**. | A product name, sign-in status, or ACP preset. For example, DeepSeek Harness is a preset under ACP Agent. |
 | **Pi runtime** | The way a Pi chat runs: **Pi CLI (RPC)** or the opt-in **Pi SDK**. Both choices use the `pi` harness. | A runtime choice is not a separate harness or Pi profile. |
 | **Pi profile** | Pi's agent directory and the credentials, models, and settings Pi manages there. | The Pi installation (CLI and SDK), or the Vocs Code session and its working directory. |
 | **Cursor SDK account sign-in** | Desktop browser sign-in that lets the bundled Cursor SDK save an expiring API key. See [Onboarding](ONBOARDING.md#subscription-and-api-routes). | Not a Cursor CLI login, a manually configured API key, or proof of subscription entitlement. |

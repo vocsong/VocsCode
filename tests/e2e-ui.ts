@@ -4,7 +4,7 @@
  */
 import { inflateSync } from 'node:zlib';
 import { expect } from 'vitest';
-import type { ElectronApplication, Page } from 'playwright-core';
+import type { ElectronApplication, Locator, Page } from 'playwright-core';
 
 /**
  * settings.json for a returning user: the project is already in the sidebar's folder list (so a
@@ -49,6 +49,11 @@ export function isolatedEnv(userData: string, extra: Record<string, string> = {}
 export async function openNewSession(win: Page): Promise<void> {
   await win.getByTestId('new-session').first().click();
   await win.waitForSelector('.modal');
+}
+
+/** Finds a New Session card by its accessible name, which includes its integration type. */
+export function newSessionHarness(win: Page, name: string): Locator {
+  return win.getByRole('dialog', { name: /^New session/i }).getByRole('button', { name, exact: true });
 }
 
 /** Opens analytics through the sidebar rather than reaching into renderer state. */
