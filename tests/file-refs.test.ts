@@ -127,4 +127,13 @@ describe('workspaceRelativePath', () => {
     expect(workspaceRelativePath('G:/proj', '../foo.ts')).toBeNull();
     expect(workspaceRelativePath('/workspace', '/other/foo.ts')).toBeNull();
   });
+
+  it('decodes a link target that was encoded twice', () => {
+    // A JSON tool result encodes the branch key again: `vocscode%252F…` names the file
+    // `vocscode%2F…`, so exactly one decode is right and a second would invent a folder.
+    expect(parseFileLink('file:///G:/repo/.vocs-code/verdicts/vocscode%252Fba-s1.json')).toEqual({
+      path: 'G:/repo/.vocs-code/verdicts/vocscode%2Fba-s1.json'
+    });
+    expect(parseFileLink('file:///G:/repo/%252E%252E/secret.ts')).toEqual({ path: 'G:/repo/%2E%2E/secret.ts' });
+  });
 });

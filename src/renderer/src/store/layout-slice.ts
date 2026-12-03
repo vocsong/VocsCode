@@ -3,7 +3,7 @@
  */
 import { parseGitHubPullRequestUrl } from '../../../shared/github-pull-request';
 import type { GitPullRequestDetail } from '../../../shared/types';
-import { invoke, invokeErrorMessage } from '../api';
+import { invoke, invokeErrorMessage, canInvoke } from '../api';
 import { showOutsideFile } from '../file-open';
 import { workspaceRelativePath } from '../file-refs';
 import * as panes from '../panes';
@@ -233,6 +233,18 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
       const target = path.trim();
       const rel = workspaceRelativePath(root, target);
       if (rel === null) {
+        // Outside the session folder: a page opens in the browser, everything else previews here
+        // read-only. Without the desktop channels, revealing it in the file manager stays the limit.
+        if (/\.(?:html?|xhtml)$/i.test(target) && canInvoke('app:openLocalDocument')) {
+          void invoke('app:openLocalDocument', { sessionId, path: target });
+          return;
+        }
+        if (canInvoke('fs:readExternal') && /^(?:[A-Za-z]:[\\/]|\/)/.test(target)) {
+          const file: FilePreviewTarget = { sessionId, path: target, nonce: ++rt.fileNonce, external: true, ...(line && line > 0 ? { line } : {}) };
+          const layout = panes.openFilePreview(st.layout, file);
+          set({ panelTab: 'files', panelFocus: 'top', panelPeek: true, view: 'chat', panelOpen: true, ...(layout !== st.layout ? { layout } : {}) });
+          return;
+        }
         void showOutsideFile(sessionId, root, target, (text, kind) => get().toast(text, kind));
         return;
       }

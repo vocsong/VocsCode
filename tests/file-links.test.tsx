@@ -101,6 +101,50 @@ describe('renderMarkdown file references', () => {
     expect(external).toContain('href="https://example.com/docs"');
     expect(external).not.toContain('data-file');
   });
+
+  // A reply writes paths in prose as often as in backticks; both must be clickable, and a
+  // separator alone must not turn an ordinary word into a link.
+  it('links a path written as plain prose and one with no trailing slash', () => {
+    const html = renderMarkdown('Edited `src/renderer/src/markdown.ts`, then reran scripts/check-links.mjs.', { fileLinks: true });
+    expect(html).toContain('data-file="src/renderer/src/markdown.ts"');
+    expect(html).toContain('data-file="scripts/check-links.mjs"');
+  });
+
+  it('links a backticked folder and a file whose extension it does not know', () => {
+    const html = renderMarkdown('See `.github/workflows` and `scripts/install-macos` and `tests/fixtures/part.3mf`.', { fileLinks: true });
+    expect(html).toContain('data-file=".github/workflows"');
+    expect(html).toContain('data-file="scripts/install-macos"');
+    expect(html).toContain('data-file="tests/fixtures/part.3mf"');
+  });
+
+  it('leaves slash-separated prose alone', () => {
+    const html = renderMarkdown('Choose either/or and read/skip as you like.', { fileLinks: true });
+    expect(html).not.toContain('data-file');
+  });
+
+  it('leaves a backticked slash pair and a site-root path alone', () => {
+    // `any` relaxes the extension rule for a path; it must not turn prose or a web path into one.
+    const prose = renderMarkdown('Either `TCP/IP` or `I/O` here, and `scripts/install-macos` is a path.', { fileLinks: true });
+    expect(prose).not.toContain('data-file="TCP/IP"');
+    expect(prose).not.toContain('data-file="I/O"');
+    expect(prose).toContain('data-file="scripts/install-macos"');
+    const site = renderMarkdown('[docs](/api/users)', { fileLinks: true });
+    expect(site).not.toContain('data-file');
+  });
+
+  it('drops a file reference written as raw HTML', () => {
+    // `data-file` is the renderer's channel; authored markup naming a local file must not get one.
+    const html = renderMarkdown('<span data-file="C:/Users/x/.ssh/id_rsa" data-line="2">docs</span>', { fileLinks: true });
+    expect(html).not.toContain('data-file');
+    expect(html).not.toContain('data-line');
+    expect(html).toContain('docs');
+  });
+
+  it('does not start a path inside a URL', () => {
+    // `file:///G:/x` must not be read as a drive path beginning at its last `e`.
+    const html = renderMarkdown('Open file:///G:/proj/report.html and https://example.com/a/b.ts directly.', { fileLinks: true });
+    expect(html).not.toContain('data-file');
+  });
 });
 
 describe('every coloured link opens something', () => {
@@ -126,10 +170,17 @@ describe('every coloured link opens something', () => {
     expect(a.getAttribute('tabindex')).toBe('0');
   });
 
-  it.each(['[write](mailto:me@example.com)', '[jump](#usage)', '[up](../outside.ts)', '[folder](src/components)', '[app](vscode://file/G:/a.ts)', 'Mail me@example.com'])('%s renders as plain text, not a dead link', (md) => {
+  it.each(['[write](mailto:me@example.com)', '[jump](#usage)', '[up](../outside.ts)', '[app](vscode://file/G:/a.ts)', 'Mail me@example.com'])('%s renders as plain text, not a dead link', (md) => {
     const el = root(md);
     expect(el.querySelector('a')).toBeNull();
     expect(el.querySelector('.md-link-text')).toBeTruthy();
+  });
+
+  it('makes a folder link open the folder instead of leaving it as prose', () => {
+    const el = root('[folder](src/components)');
+    const link = el.querySelector('a.file-ref')!;
+    expect(link.getAttribute('data-file')).toBe('src/components');
+    expect(link.textContent).toBe('folder');
   });
 
   it('renders link text as markdown, with no nested file link inside it', () => {
@@ -228,7 +279,7 @@ describe('file mentions open the right-panel preview', () => {
     const items: TranscriptItem[] = [{ id: 'a1', kind: 'assistant', ts: 2, text: 'It lives in `src/hello.ts:30`.' }];
     useStore.setState({ transcripts: { [session.id]: items }, loaded: { [session.id]: true } });
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path, kind: 'file' };
       if (channel === 'fs:read') return { content: lines('line'), truncated: false };
       return {};
     });
@@ -254,7 +305,7 @@ describe('file mentions open the right-panel preview', () => {
     const items: TranscriptItem[] = [{ id: 'a1', kind: 'assistant', ts: 2, text: 'See `tools.ts:30`.' }];
     useStore.setState({ sessions: [worktree], transcripts: { [session.id]: items }, loaded: { [session.id]: true } });
     invokeMock.mockImplementation(async (channel: string) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: 'src/app/api/mcp/tools.ts' };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: 'src/app/api/mcp/tools.ts', kind: 'file' };
       if (channel === 'fs:read') return { content: lines('line'), truncated: false };
       return {};
     });
@@ -286,6 +337,18 @@ describe('file mentions open the right-panel preview', () => {
     expect(editor.state.selection.main.head).toBe(editor.state.doc.line(30).from);
   });
 
+  it('turns a resolved folder into the Files panel instead of an empty preview', async () => {
+    invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === 'fs:resolve') return { status: 'resolved', path: '.github/workflows', kind: 'directory' };
+      return {};
+    });
+    render(<FilePreviewPane />);
+    act(() => useStore.getState().revealFile(session.id, '.github/workflows'));
+    await waitFor(() => expect(useStore.getState().fileReveal).toMatchObject({ path: '.github/workflows/' }));
+    expect(reads()).toHaveLength(0);
+    expect(useStore.getState()).toMatchObject({ panelTab: 'files', panelOpen: true });
+  });
+
   it('cancelling an ambiguous reference closes the pane without opening any candidate', async () => {
     invokeMock.mockImplementation(async (channel: string) => channel === 'fs:resolve' ? { status: 'ambiguous', paths: ['src/api/tools.ts', 'src/lib/tools.ts'] } : {});
     render(<FilePreviewPane />);
@@ -312,7 +375,7 @@ describe('file mentions open the right-panel preview', () => {
 
   it('a failed request keeps the file already on screen', async () => {
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
-      if (channel === 'fs:resolve') return request.path === 'gone.ts' ? { status: 'missing' } : { status: 'resolved', path: request.path };
+      if (channel === 'fs:resolve') return request.path === 'gone.ts' ? { status: 'missing' } : { status: 'resolved', path: request.path, kind: 'file' };
       if (channel === 'fs:read') return { content: 'first file', truncated: false };
       return {};
     });
@@ -329,7 +392,7 @@ describe('file mentions open the right-panel preview', () => {
     let resolveOld!: (result: unknown) => void;
     const old = new Promise((resolve) => { resolveOld = resolve; });
     invokeMock.mockImplementation(async (channel: string, request: { path?: string }) => {
-      if (channel === 'fs:resolve') return request.path === 'old.ts' ? old : { status: 'resolved', path: 'src/new.ts' };
+      if (channel === 'fs:resolve') return request.path === 'old.ts' ? old : { status: 'resolved', path: 'src/new.ts', kind: 'file' };
       if (channel === 'fs:read') return { content: 'new content', truncated: false };
       return {};
     });
@@ -338,14 +401,14 @@ describe('file mentions open the right-panel preview', () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('fs:resolve', expect.objectContaining({ path: 'old.ts' })));
     act(() => useStore.getState().revealFile(session.id, 'new.ts'));
     await expectEditor('new content');
-    await act(async () => { resolveOld({ status: 'resolved', path: 'src/old.ts' }); await old; });
+    await act(async () => { resolveOld({ status: 'resolved', path: 'src/old.ts', kind: 'file' }); await old; });
     expect(screen.getByRole('region', { name: 'Preview: src/new.ts' })).toBeTruthy();
     expect(reads()).toEqual([['fs:read', { sessionId: session.id, path: 'src/new.ts', maxBytes: 200_000 }]]);
   });
 
   it('resolves only once under StrictMode and still opens the file', async () => {
     invokeMock.mockImplementation(async (channel: string) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: 'src/tools.ts' };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: 'src/tools.ts', kind: 'file' };
       if (channel === 'fs:read') return { content: 'strict preview', truncated: false };
       return {};
     });
@@ -364,7 +427,7 @@ describe('file mentions open the right-panel preview', () => {
     act(() => useStore.getState().revealFile(session.id, 'tools.ts'));
     await screen.findByRole('status');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    await act(async () => { resolve({ status: 'resolved', path: 'src/tools.ts' }); await pending; });
+    await act(async () => { resolve({ status: 'resolved', path: 'src/tools.ts', kind: 'file' }); await pending; });
     expect(reads()).toHaveLength(0);
     expect(target()).toBeUndefined();
   });
@@ -380,7 +443,7 @@ describe('file mentions open the right-panel preview', () => {
     await screen.findByRole('status');
     await act(async () => { await useStore.getState().setActive(other.id); });
     expect(useStore.getState().layout.panes.map((p) => p.sessionId)).toEqual([other.id]);
-    await act(async () => { resolve({ status: 'resolved', path: 'src/tools.ts' }); await pending; });
+    await act(async () => { resolve({ status: 'resolved', path: 'src/tools.ts', kind: 'file' }); await pending; });
     expect(target()).toBeUndefined();
     expect(screen.queryByTestId('file-pane')).toBeNull();
     expect(reads()).toHaveLength(0);
@@ -403,7 +466,7 @@ describe('file mentions open the right-panel preview', () => {
 
   it('previews an image file as a picture instead of decoded text', async () => {
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path, kind: 'file' };
       if (channel === 'fs:readImage') return { mimeType: 'image/png', data: 'iVBORw0KGgo=', size: 8, tooLarge: false };
       return { content: '\u0089PNG garbage', truncated: false };
     });
@@ -418,7 +481,7 @@ describe('file mentions open the right-panel preview', () => {
 
   it('says an oversized image is too large instead of rendering it', async () => {
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path, kind: 'file' };
       if (channel === 'fs:readImage') return { mimeType: 'image/jpeg', data: '', size: 25_000_000, tooLarge: true };
       return {};
     });
@@ -430,7 +493,7 @@ describe('file mentions open the right-panel preview', () => {
 
   it('resolves an absolute mention inside the session folder', async () => {
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path, kind: 'file' };
       if (channel === 'fs:read') return { content: 'hello', truncated: false };
       return {};
     });
@@ -440,21 +503,21 @@ describe('file mentions open the right-panel preview', () => {
     expect(reads()).toEqual([['fs:read', { sessionId: session.id, path: 'src/hello.ts', maxBytes: 200_000 }]]);
   });
 
-  it('shows a file outside the session folder in File Explorer without reading or previewing it', async () => {
-    invokeMock.mockImplementation(async (channel: string) => (channel === 'app:showInFolder' ? { ok: true } : {}));
-    act(() => useStore.getState().revealFile(session.id, 'G:/elsewhere/SideGuard-Q-2026-10.zip'));
-    // The file manager's name follows the platform, which the hoisted imports read before the stub above.
-    await waitFor(() => expect(useStore.getState().toasts.map((t) => [t.kind, t.text])).toEqual([
-      ['info', expect.stringMatching(/^Showing SideGuard-Q-2026-10\.zip in .+: files outside this session cannot be previewed here$/)]
-    ]));
-    expect(invokeMock).toHaveBeenCalledWith('app:showInFolder', { sessionId: session.id, path: 'G:/elsewhere/SideGuard-Q-2026-10.zip' });
+  it('previews a file outside the session folder read-only instead of bouncing to File Explorer', async () => {
+    invokeMock.mockImplementation(async (channel: string) => (channel === 'fs:readExternal' ? { content: 'outside', truncated: false, readOnly: true } : {}));
+    render(<FilePreviewPane />);
+    act(() => useStore.getState().revealFile(session.id, 'G:/elsewhere/notes.txt'));
+    await expectEditor('outside');
+    expect(invokeMock).toHaveBeenCalledWith('fs:readExternal', expect.objectContaining({ path: 'G:/elsewhere/notes.txt' }));
+    // Never through the workspace-scoped channel, never launched, and not editable here.
     expect(reads()).toHaveLength(0);
-    expect(target()).toBeUndefined();
+    expect(invokeMock).not.toHaveBeenCalledWith('app:showInFolder', expect.anything());
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
   });
 
-  it('refuses a mention outside the session folder where the host cannot show it', async () => {
+  it('refuses a mention outside the session folder where the host can neither read nor show it', async () => {
     const harness = window.harness as unknown as { can?: (channel: string) => boolean };
-    harness.can = (channel) => channel !== 'app:showInFolder';
+    harness.can = (channel) => !['app:showInFolder', 'fs:readExternal', 'app:openLocalDocument'].includes(channel);
     try {
       act(() => useStore.getState().revealFile(session.id, 'G:/elsewhere/secrets.ts'));
       await waitFor(() => expect(useStore.getState().toasts.map((t) => [t.kind, t.text])).toEqual([['error', 'Cannot open files outside G:/proj/a']]));
@@ -480,7 +543,7 @@ describe('file mentions open the right-panel preview', () => {
 
   it('does not edit or save a binary file and offers its folder instead', async () => {
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path, kind: 'file' };
       if (channel === 'fs:read') return { content: '', truncated: false, binary: true };
       if (channel === 'app:showInFolder') return { ok: true };
       return {};
@@ -498,7 +561,7 @@ describe('file mentions open the right-panel preview', () => {
 
   it('follows a link inside a previewed markdown file relative to that file', async () => {
     invokeMock.mockImplementation(async (channel: string, request: { path: string }) => {
-      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path };
+      if (channel === 'fs:resolve') return { status: 'resolved', path: request.path, kind: 'file' };
       if (channel === 'fs:read') return request.path === 'docs/guide.md' ? { content: 'Read [the code](../src/a.ts#L2).', truncated: false } : { content: 'code body', truncated: false };
       return {};
     });
