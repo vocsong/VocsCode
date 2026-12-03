@@ -29,6 +29,8 @@ const FLUSH_MS = 400;
 
 export interface SearchStore {
   list(): SessionMeta[];
+  indexSessions(): readonly SessionMeta[];
+  indexRow(id: string): { session: SessionMeta } | undefined;
   get(id: string): SessionMeta | undefined;
   readTranscript(id: string): Promise<TranscriptItem[]>;
   sessionDir(id: string): string;
@@ -174,7 +176,7 @@ export class SearchIndex {
           size INTEGER NOT NULL
         );
       `);
-      this.syncMeta(this.deps.store.list());
+      this.syncMeta(this.deps.store.indexSessions());
       this.db.exec('COMMIT');
     } catch (e) {
       this.db?.close();
@@ -228,7 +230,7 @@ export class SearchIndex {
     if (!this.resync.has(sessionId)) {
       this.resync.set(sessionId, this.invalidateCoverage(sessionId) ? 0 : 1);
     }
-    const meta = this.deps.store.get(sessionId);
+    const meta = this.deps.store.indexRow(sessionId)?.session;
     if (meta) this.updateMeta(meta);
     this.scheduleFlush();
   }
@@ -285,8 +287,9 @@ export class SearchIndex {
       this.metaRetryTimer = null;
       for (const [id, retry] of this.metaRetries) {
         try {
-          // Publications can overtake this work. Never replay an old row after an edit or deletion.
-          this.writeMetaChange(id, this.deps.store.get(id), retry.purge);
+          // A staged delete hides mutations, not committed Search ownership. Read the current row
+          // rather than replaying a publication that an edit or committed delete may have overtaken.
+          this.writeMetaChange(id, this.deps.store.indexRow(id)?.session, retry.purge);
           this.metaRetries.delete(id);
         } catch (error) {
           if (++retry.attempts >= 3) {
@@ -327,7 +330,7 @@ export class SearchIndex {
   }
 
   /** Boot reconciliation; subsequent updates and removals name the affected sessions. */
-  syncMeta(list: SessionMeta[]): void {
+  syncMeta(list: readonly SessionMeta[]): void {
     if (!this.db) return;
     this.metaValues.clear();
     const alive = new Set<string>();
@@ -484,7 +487,7 @@ export class SearchIndex {
       this.flushTimer = null;
     }
     for (const [id, attempts] of this.resync) {
-      if (!this.deps.store.get(id)) {
+      if (!this.deps.store.indexRow(id)) {
         this.resync.delete(id);
       } else if (!attempts || this.invalidateCoverage(id)) {
         this.resync.delete(id);
@@ -540,7 +543,7 @@ export class SearchIndex {
     try {
       const file = path.join(this.deps.store.sessionDir(sessionId), 'transcript.jsonl');
       const st = await fsStat(file);
-      if (!st || this.db !== db || this.coverage.get(sessionId) !== coverage) return;
+      if (!st || this.db !== db || this.coverage.get(sessionId) !== coverage || !this.deps.store.indexRow(sessionId)) return;
       const covered = this.stmt('SELECT mtime, size FROM files WHERE sessionId = ?').get(sessionId) as { mtime: number; size: number } | undefined;
       if (covered && covered.mtime === st.mtimeMs && covered.size === st.size) {
         coverage.validated = true;
@@ -549,7 +552,7 @@ export class SearchIndex {
       const version = coverage.version;
       const replay = coverage.replay = new Map<string, TranscriptItem>();
       const items = await this.deps.store.readTranscript(sessionId);
-      if (this.db !== db || this.coverage.get(sessionId) !== coverage) return;
+      if (this.db !== db || this.coverage.get(sessionId) !== coverage || !this.deps.store.indexRow(sessionId)) return;
       db.exec('BEGIN');
       try {
         db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
@@ -597,7 +600,7 @@ export class SearchIndex {
     const db = this.db;
     if (!db) return;
     try {
-      const alive = new Set(this.deps.store.list().map((s) => s.id));
+      const alive = new Set(this.deps.store.indexSessions().map((s) => s.id));
       for (const id of alive) this.coverage.set(id, { validated: false, version: 0 });
       const known = db.prepare('SELECT sessionId FROM files').all() as { sessionId: string }[];
       for (const { sessionId } of known) {
@@ -605,7 +608,7 @@ export class SearchIndex {
       }
       for (const id of alive) {
         if (this.db !== db) return;
-        if (this.deps.store.get(id) && !this.resync.has(id)) await this.syncSessionFromDisk(id);
+        if (this.deps.store.indexRow(id) && !this.resync.has(id)) await this.syncSessionFromDisk(id);
       }
     } catch (e) {
       this.deps.log('warn', `search backfill failed: ${e instanceof Error ? e.message : String(e)}`);
