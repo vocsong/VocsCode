@@ -1797,13 +1797,13 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     // 4. Send two turns on the handoff session: request 1 carries the switch handoff exactly once; request 2 has no second handoff prefix.
     await win.locator('[data-session-id="s_switch_e2e"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Continue in same worktree' });
-    await win.locator('.pane.active [data-testid="composer-handoff-banner"]').waitFor({ timeout: 10_000 });
+    const activePane = win.locator('.pane.active');
+    const pendingBanner = activePane.getByTestId('composer-handoff-banner');
+    await pendingBanner.waitFor({ timeout: 10_000 });
     expect(requests).toHaveLength(0);
 
-    // Await the actual send IPC acknowledgement while the loopback response is still held open.
-    await win.evaluate(() => window.harness.invoke('sessions:send', {
-      id: 's_switch_e2e', input: { text: 'First turn after switch', mode: 'now' }
-    }));
+    await activePane.getByPlaceholder(/^Message the agent/).fill('First turn after switch');
+    await activePane.getByRole('button', { name: 'Send', exact: true }).click();
     const req1 = await waitForRequest(1);
     const req1Last = req1.body.messages.at(-1);
     expect(req1Last?.role).toBe('user');
@@ -1812,9 +1812,18 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(req1Text).toContain('Started on Claude');
     expect(req1Text).toContain('Edited uncommitted.txt');
     expect(req1Text.endsWith('First turn after switch')).toBe(true);
-    await expect.poll(() => win.locator('.pane.active [data-testid="composer-handoff-banner"]').count(), {
+    // Request arrival can precede handoff consumption. Observe main-process acceptance
+    // and the renderer update while the fixture still holds the provider response open.
+    await expect.poll(async () => ({
+      consumed: await win.evaluate(async (id) => {
+        const meta = await window.harness.invoke('sessions:get', { id });
+        return !!meta && !meta.pendingForkContext;
+      }, seededHandoff.id),
+      banners: await pendingBanner.count()
+    }), {
       timeout: 5_000, message: 'handoff banner disappears on send acceptance before provider response'
-    }).toBe(0);
+    }).toEqual({ consumed: true, banners: 0 });
+    expect(await activePane.count()).toBe(1);
     reply(req1, 'Acknowledged handoff.');
     await waitForIdle(win, 's_switch_e2e');
     await win.locator('.pane.active [data-testid="composer-handoff-banner"]').waitFor({ state: 'detached', timeout: 10_000 });
