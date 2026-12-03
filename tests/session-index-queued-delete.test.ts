@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SessionManager } from '../src/main/session-manager';
@@ -11,7 +12,7 @@ import type { SessionMeta } from '../src/shared/types';
 import { historyFixture, sessionFixture } from './support/performance-fixture';
 
 it('sends no desktop removal when both queued same-ID deletes fail to commit', async () => {
-  const dir = await fs.mkdtemp(path.join(process.env.TEMP!, 'synthetic-store-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'synthetic-store-'));
   const [a, b] = sessionFixture(50).slice(0, 2).map((row) => ({ ...row, cwd: dir, config: { ...row.config, projectRoot: dir } }));
   const history = historyFixture(200).slice(0, 1);
   const store = new SessionStore(dir);
