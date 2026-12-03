@@ -2,7 +2,7 @@
  * Live ongoing background activity strip anchored at the bottom of the transcript.
  *
  * Keeps background work visually distinct:
- * - Autonomous harness work (`session.ongoing`: subagents, background commands/tasks, hooks):
+ * - Autonomous work (`session.ongoing`: subagents, background commands/tasks, hooks, Builders):
  *   active blue spinner signalling that work in this session is still executing and may report
  *   back on its own. Works on desktop and paired remote web shells.
  * - Background OS processes (`processSummary.bySession[session.id]`, desktop-only): quieter
@@ -13,7 +13,7 @@
 import { useEffect, useState } from 'react';
 import type { OngoingItem, SessionMeta } from '../../../shared/types';
 import { ongoingStripHeadline } from '../../../shared/ongoing';
-import type { SessionOngoingProcess } from '../../../shared/processes';
+import { isBuilderSupervisor, type SessionOngoingProcess } from '../../../shared/processes';
 import { canInvoke, invoke, isWeb } from '../api';
 import { fmtDuration } from '../format';
 import { useStore } from '../store';
@@ -26,6 +26,7 @@ const EMPTY_PROCS: readonly SessionOngoingProcess[] = [];
 function itemIcon(item: OngoingItem): string {
   if (item.kind === 'subagent') return 'fork';
   if (item.kind === 'hook') return 'bolt';
+  if (item.kind === 'builder') return 'wrench';
   if (item.detail === 'schedule' || item.detail === 'timer' || item.detail === 'cron') return 'clock';
   if (item.detail === 'local_bash' || item.detail === 'terminal') return 'terminal';
   return 'activity';
@@ -36,6 +37,8 @@ function itemMeta(item: OngoingItem, now: number): string {
   if (item.kind === 'subagent') {
     if (item.turns) parts.push(`${item.turns} ${item.turns === 1 ? 'turn' : 'turns'}`);
     if (item.toolUses) parts.push(`${item.toolUses} ${item.toolUses === 1 ? 'tool' : 'tools'}`);
+  } else if (item.kind === 'builder' && item.detail === 'stalled') {
+    parts.push('stalled');
   } else if (item.kind === 'hook' && item.detail) {
     parts.push(item.detail);
   } else if (item.kind === 'task' && item.detail && item.detail !== 'wakeup') {
@@ -53,9 +56,9 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
   // During an active parent turn, live tool cards already represent foreground shell commands
   // under the harness root; still surface detached jobs and terminal-tab commands right away,
   // and show all remaining notable OS processes once the parent turn finishes.
-  const processes = parentRunning
-    ? sessionProcesses.filter((p) => p.detached || !!p.terminalId)
-    : sessionProcesses;
+  const hasBuilder = autonomous.some((item) => item.kind === 'builder');
+  const processes = sessionProcesses.filter((p) =>
+    (!hasBuilder || !isBuilderSupervisor(p)) && (!parentRunning || p.detached || !!p.terminalId));
   const hasAutonomous = autonomous.length > 0;
   const hasProcesses = processes.length > 0;
 
@@ -115,39 +118,44 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
   const earliestAutonomous = hasAutonomous ? Math.min(...autonomous.map((i) => i.startedAt || now)) : 0;
   const autonomousElapsed = earliestAutonomous > 0 && now - earliestAutonomous >= 1_000 ? fmtDuration(now - earliestAutonomous) : '';
 
+  const single = autonomous.length === 1 ? autonomous[0] : undefined;
+  const singleRunId = single?.kind === 'subagent' ? single.runId : undefined;
+  const willReport = !parentRunning && (single
+    ? single.kind !== 'hook' && single.kind !== 'builder' && single.detail !== 'wakeup'
+    : autonomous.some((item) => item.kind !== 'builder'));
   return (
     <div className="ongoing-stack" data-testid="ongoing-activity">
       {hasAutonomous && (
         <div className="ongoing-strip ongoing-autonomous" role="status" aria-live="polite" data-testid="ongoing-autonomous">
-          {autonomous.length === 1 ? (
+          {single ? (
             <div className="ongoing-head">
-              <Spinner size={12} />
+              {single.kind === 'builder' ? <Icon name={itemIcon(single)} size={12} /> : <Spinner size={12} />}
               <span className="ongoing-headline">{ongoingStripHeadline(autonomous)}</span>
-              {autonomous[0]!.label && autonomous[0]!.detail !== 'wakeup' && (
-                <span className="ongoing-desc" title={autonomous[0]!.label}>{autonomous[0]!.label}</span>
+              {single.label && single.detail !== 'wakeup' && (
+                <span className="ongoing-desc" title={single.label}>{single.label}</span>
               )}
-              {itemMeta(autonomous[0]!, now) && <span className="ongoing-meta muted small">{itemMeta(autonomous[0]!, now)}</span>}
+              {itemMeta(single, now) && <span className="ongoing-meta muted small">{itemMeta(single, now)}</span>}
               <span className="spacer" />
-              {!parentRunning && autonomous[0]!.kind !== 'hook' && autonomous[0]!.detail !== 'wakeup' && (
+              {willReport && (
                 <span className="ongoing-hint muted small">Will report back</span>
               )}
-              {canInspectSubagent && autonomous[0]!.runId && (
+              {canInspectSubagent && singleRunId && (
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => useStore.getState().revealSubagentRun(session.id, autonomous[0]!.runId!)}
+                  onClick={() => useStore.getState().revealSubagentRun(session.id, singleRunId)}
                   data-testid="ongoing-inspect"
                 >
                   Inspect
                 </Button>
               )}
-              {canStopSubagent && autonomous[0]!.canStop && autonomous[0]!.runId && (
+              {canStopSubagent && single.canStop && singleRunId && (
                 <Button
                   size="sm"
                   variant="ghost"
                   icon="stop"
-                  disabled={stopping.has(autonomous[0]!.runId)}
-                  onClick={() => void stopSubagent(autonomous[0]!.runId!)}
+                  disabled={stopping.has(singleRunId)}
+                  onClick={() => void stopSubagent(singleRunId)}
                   data-testid="ongoing-stop"
                 >
                   Stop
@@ -167,7 +175,7 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
                 <span className="ongoing-headline">{ongoingStripHeadline(autonomous)}</span>
                 {autonomousElapsed && <span className="ongoing-meta muted small">{autonomousElapsed}</span>}
                 <span className="spacer" />
-                {!parentRunning && <span className="ongoing-hint muted small">Will report back</span>}
+                {willReport && <span className="ongoing-hint muted small">Will report back</span>}
                 <Icon name={expanded ? 'chevron' : 'chevronRight'} size={12} />
               </button>
               {expanded && (
@@ -181,7 +189,7 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
                       </span>
                       {itemMeta(item, now) && <span className="ongoing-meta muted small">{itemMeta(item, now)}</span>}
                       <span className="spacer" />
-                      {canInspectSubagent && item.runId && (
+                      {canInspectSubagent && item.kind === 'subagent' && item.runId && (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -191,7 +199,7 @@ export function OngoingActivityStrip({ session, pullRequest }: { session: Sessio
                           Inspect
                         </Button>
                       )}
-                      {canStopSubagent && item.canStop && item.runId && (
+                      {canStopSubagent && item.kind === 'subagent' && item.canStop && item.runId && (
                         <Button
                           size="sm"
                           variant="ghost"

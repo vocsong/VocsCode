@@ -3,6 +3,7 @@ import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
 import type { ModelInfo } from '../../shared/types';
 import { ANTHROPIC_STATIC_MODELS, OPENAI_STATIC_MODELS } from '../models/static-models';
+import { scrubInheritedSessionId } from '../session-env';
 import { withTimeout } from '../util/async';
 import { acpModelCatalog, type ConfigOptionLike } from './acp-config';
 import { shutdownChild, spawnTool } from './spawn';
@@ -64,6 +65,7 @@ export const ANTIGRAVITY_AUTH_ENV_OVERRIDES: readonly string[] = [
 
 export function antigravityAccountEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
+  scrubInheritedSessionId(env);
   for (const key of Object.keys(env)) {
     if (ANTIGRAVITY_AUTH_ENV_OVERRIDES.includes(key.toUpperCase())) delete env[key];
   }

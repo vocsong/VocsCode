@@ -32,7 +32,7 @@ File / Edit / View / Help menu bar.
 - Either side can be pinned open (the pin at the top of the open sidebar, and in the drawer's head).
   A pinned side owns its room and the column moves out of its way; unpin to fold it back to its rail.
   Pins are kept per window in localStorage, so they survive a restart.
-- The title bar keeps only the menu, where you are and Vesta. File / Edit / View / Help fold into one
+- The title bar keeps only the menu, where you are and Vox Bot. File / Edit / View / Help fold into one
   menu button whose panel switches menus by icon. Back and forward appear when the bar is pointed
   at. Labels the layout drops become tooltips, so no destination disappears.
 - Settings becomes an icon rail. Hover over it or tab to a section to reveal the full menu
