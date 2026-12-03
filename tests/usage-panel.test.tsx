@@ -70,6 +70,21 @@ describe('Usage panel', () => {
     expect(account('Cursor').getByRole('button', { name: 'Open usage page' })).toBeTruthy();
   });
 
+  it('keeps recorded lifetime spend visible when the session switches to Cursor', () => {
+    vi.stubGlobal('harness', { invoke: vi.fn() });
+    const prior = session();
+    const { rerender } = render(<SessionUsage session={prior} items={items} />);
+    expect(screen.getByText('$1.50', { exact: true })).toBeTruthy();
+
+    const cursor = { ...prior, config: { ...prior.config, harness: 'cursor' as const, maxBudgetUsd: 5 } };
+    rerender(<SessionUsage session={cursor} items={items} />);
+
+    expect(screen.getByText('$1.50 recorded', { exact: true })).toBeTruthy();
+    expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Cost' })).toBeNull();
+    expect(account('Cursor').getByRole('button', { name: 'Open usage page' })).toBeTruthy();
+  });
+
   it('shows Codex limits on open without hiding the session metrics', async () => {
     let finish!: (value: SubscriptionLimits) => void;
     const invoke = vi.fn(() => new Promise<SubscriptionLimits>((resolve) => { finish = resolve; }));
