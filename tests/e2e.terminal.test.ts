@@ -14,7 +14,8 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta } from '../src/shared/types';
-import { expectQuietWindow, openNewSession, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { emptyUsage } from '../src/main/models/static-models';
 
 const enabled = process.env.HARNESS_E2E === '1';
 const root = path.resolve(__dirname, '..');
@@ -42,6 +43,50 @@ async function waitForFile(file: string, ms: number): Promise<string> {
 }
 
 describe.runIf(enabled)('electron e2e: terminal', () => {
+  it('scrubs the parent session ID at boot and injects the seeded ID into its real PTY', async () => {
+    const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-terminal-session-id-'));
+    const sessionId = 's_terminal_env_e2e';
+    const isWin = process.platform === 'win32';
+    const session: SessionMeta = {
+      id: sessionId, title: 'Terminal env fixture', cwd: userData, status: 'idle', createdAt: 0, updatedAt: 0,
+      config: { harness: 'native', projectRoot: userData, permissionMode: 'ask' }, harnessRef: {}, usage: emptyUsage()
+    };
+    const packaged = process.env.HARNESS_E2E_EXE;
+    let launched: ElectronApplication | undefined;
+    try {
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(userData, { terminal: { shell: isWin ? 'cmd' : 'auto' } }));
+      await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+      launched = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js')],
+        env: isolatedEnv(userData, { VOCS_CODE_SESSION_ID: 'spoofed-parent' }), timeout: 60_000
+      });
+      const win = await launched.firstWindow();
+      // A session PTY overwrites the value even with a broken scrub, so check the main process too.
+      expect.soft(await launched.evaluate(() => process.env.VOCS_CODE_SESSION_ID), 'main must not retain the parent session ID').toBeUndefined();
+      await win.locator('.session-title').getByText(session.title, { exact: true }).click();
+      await win.click('.panel-tab:has-text("Terminal")');
+      await win.locator('.term-new button[aria-label="New terminal"]').click();
+      await win.locator('.xterm-helper-textarea').waitFor({ state: 'attached', timeout: 20_000 });
+      const terminalId = await win.evaluate(async (id) => {
+        const term = (await window.harness.invoke('terminal:list', undefined)).find((t) => t.sessionId === id);
+        if (!term) throw new Error(`No terminal for ${id}`);
+        return term.id;
+      }, sessionId);
+      const command = isWin ? 'echo VOCS_ID=[%VOCS_CODE_SESSION_ID%]' : 'echo "VOCS_ID=[$VOCS_CODE_SESSION_ID]"';
+      await win.evaluate(({ id, data }) => window.harness.invoke('terminal:input', { terminalId: id, data }), { id: terminalId, data: `${command}\r` });
+      const readId = () => win.evaluate(async (id) => {
+        const { lines } = await window.harness.invoke('terminal:screen', { terminalId: id });
+        return lines.map((line) => /^VOCS_ID=\[(.*)\]\s*$/.exec(line)?.[1]).find((value) => value !== undefined);
+      }, terminalId);
+      await expect.poll(readId, { timeout: 10_000, message: 'the real PTY must print a session ID result' }).not.toBeUndefined();
+      expect(await readId(), 'the session PTY must print the app ID, not the launch environment').toBe(sessionId);
+    } finally {
+      await launched?.close();
+      await fs.rm(userData, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('types into a real PTY, keeps shells across a reload, closes and exits tabs', async () => {
     const tmp = path.join(os.tmpdir(), `vocs-code-e2e-terminal-${Date.now()}`);
     const userData = path.join(tmp, 'userData');

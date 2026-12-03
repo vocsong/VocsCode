@@ -165,7 +165,7 @@ export interface SessionMeta {
   /** Number of queued (steer/follow-up) messages waiting. */
   queued?: number;
   /**
-   * Ephemeral live autonomous background work (subagents, background harness tasks, hooks) that
+   * Ephemeral live background work (subagents, background harness tasks, hooks, Builders) that
    * can remain active after the parent turn returns to idle. Never persisted across restarts.
    */
   ongoing?: OngoingItem[];

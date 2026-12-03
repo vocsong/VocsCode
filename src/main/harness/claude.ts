@@ -38,6 +38,7 @@ import {
   scrubClaudeLaunchEnv,
   subagentModelEnv
 } from './claude-provider';
+import { withSessionId } from '../session-env';
 import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type TaskNotificationLike, type TaskProgressLike, type TaskStartedLike, type TaskUpdatedLike } from './claude-subagents';
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
@@ -227,7 +228,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       options.env = { ...(options.env ?? {}), ...overlay };
       auth = overlay.ANTHROPIC_BASE_URL ? 'configured-endpoint' : 'stored-key';
     }
-    options.env = { ...(options.env ?? {}), ...(await subagentModelEnv(meta.config.projectRoot, options.model)) };
+    options.env = withSessionId({ ...options.env, ...(await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId);
     this.ctx.log('info', `claude runtime: ${options.pathToClaudeCodeExecutable ?? 'SDK-bundled'}; model=${options.model ?? 'default'} mode=${options.permissionMode}${options.resume ? ` resume=${options.resume}${options.forkSession ? ' (fork)' : ''}` : ''}${mcp.length ? ` mcp=${mcp.length}` : ''}${provider ? ` auth=${auth} provider=${provider.id}` : ''}`);
     for (const kind of GATEWAY_BRIDGES) {
       const defs = gatewayDefs.filter((def) => def.id === kind.id);

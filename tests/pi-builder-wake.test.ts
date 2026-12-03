@@ -89,7 +89,12 @@ function setup() {
     if (!definition) throw new Error(`Missing Pi tool: ${name}`);
     return definition.execute;
   };
-  return { watch: tool('builder_watch'), unwatch: tool('builder_unwatch'), sendMessage };
+  const setStatus = vi.fn();
+  const watch = tool('builder_watch');
+  return {
+    watch: (id: string, params: Parameters<typeof watch>[1]) => watch(id, params, undefined, undefined, { ui: { setStatus } }),
+    unwatch: tool('builder_unwatch'), sendMessage, setStatus
+  };
 }
 
 function watchChild(index: number): ChildProcess {
@@ -127,7 +132,7 @@ it.each([
   ['process.exitCode = 7', 'exit code 7'],
   ['console.log("ID\\tSTATE\\tELAPSED/ESTIMATE (min)\\tBRANCH\\tLOG\\ninvalid row")', 'unrecognized output'],
 ])('reports a watcher failure once and lets the lead re-arm afterward (%s)', async (code, reason) => {
-  const { watch, sendMessage } = setup();
+  const { watch, sendMessage, setStatus } = setup();
   await startBuilder('pending');
   watchSpawn.mockImplementationOnce((executable) => execFile(executable, ['-e', code]));
   expect(watch('arm', { state, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
@@ -136,6 +141,7 @@ it.each([
     content: `Builder watcher for run ${run} stopped: ${reason}. Check \`builders.mjs status\`.`,
   }, followUp));
   expect(watchSpawn).toHaveBeenCalledTimes(1);
+  expect(setStatus.mock.calls).toEqual([['vocs-builder-watch:1', `Watching builder run ${run}`], ['vocs-builder-watch:1', undefined]]);
   expect(watch('re-arm', { state, run }).content[0]?.text).toBe(`Watching builder run ${run}.`);
   expect(watchSpawn).toHaveBeenCalledTimes(2);
 });
@@ -192,8 +198,8 @@ it('watches identical run ids in separate state folders and unwatches only the r
   }), followUp));
 }, 20_000);
 
-it('queues one follow-up per finish and stops after the real watcher reports all settled', async () => {
-  const { watch, sendMessage } = setup();
+it('keeps a visible watch across re-arms and clears it after the real watcher reports all settled', async () => {
+  const { watch, sendMessage, setStatus } = setup();
   const first = await startBuilder('first');
   const second = await startBuilder('second');
   watch('tool-1', { state, run });
@@ -206,6 +212,7 @@ it('queues one follow-up per finish and stops after the real watcher reports all
   }), followUp);
   expect(sendMessage.mock.calls[0]?.[0].content).not.toContain('second\tdone\t');
   await wait(() => expect(watchSpawn).toHaveBeenCalledTimes(2));
+  expect(setStatus).toHaveBeenCalledExactlyOnceWith('vocs-builder-watch:1', `Watching builder run ${run}`);
   await second();
   await wait(() => expect(sendMessage).toHaveBeenCalledTimes(2));
   expect(sendMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({
@@ -215,13 +222,14 @@ it('queues one follow-up per finish and stops after the real watcher reports all
   expect(sendMessage.mock.calls[1]?.[0].content).not.toMatch(/\n$/);
   await wait(() => expect(watchChild(2).exitCode).toBe(0));
   // Close is delivered after exit and after stdout drains.
-  await wait(() => expect(watchChild(2).stdout?.destroyed).toBe(true));
+  await wait(() => expect(setStatus).toHaveBeenLastCalledWith('vocs-builder-watch:1', undefined));
+  expect(setStatus).toHaveBeenCalledTimes(2);
   expect(watchSpawn).toHaveBeenCalledTimes(3);
   expect(sendMessage).toHaveBeenCalledTimes(2);
 }, 25_000);
 
 it.each(['shutdown', 'unwatch'] as const)('keeps one quiet watcher and kills it on %s', async (action) => {
-  const { watch, unwatch, sendMessage } = setup();
+  const { watch, unwatch, sendMessage, setStatus } = setup();
   const finish = await startBuilder('pending');
   watch('tool-1', { state, run });
   const child = watchChild(0);
@@ -233,6 +241,7 @@ it.each(['shutdown', 'unwatch'] as const)('keeps one quiet watcher and kills it 
   expect(sendMessage).not.toHaveBeenCalled();
   if (action === 'shutdown') shutdown?.();
   else unwatch('tool-3', { state, run });
+  expect(setStatus.mock.calls).toEqual([['vocs-builder-watch:1', `Watching builder run ${run}`], ['vocs-builder-watch:1', undefined]]);
   await wait(() => expect(child.signalCode).toBe('SIGTERM'));
   await finish();
   expect(watchSpawn).toHaveBeenCalledTimes(1);

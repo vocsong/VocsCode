@@ -23,6 +23,7 @@ import { reportHarnessCommands } from './commands';
 import { JsonRpcStdioClient } from './jsonrpc';
 import { gateAction, OPTIONS_ALLOW_DENY, requiresPathApproval } from './permissions';
 import { questionAnswerWithNote } from './question-answers';
+import { withSessionId } from '../session-env';
 import { spawnTool } from './spawn';
 import type { HarnessAdapter, HarnessContext } from './types';
 
@@ -142,7 +143,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     if (provider) assertEndpointUrl(provider.baseUrl);
     const bin = this.ctx.runtime.resolve('codex');
     if (!bin) throw new Error('Codex CLI not found. Install it with `npm install -g @openai/codex` or set the path in Settings.');
-    const env: NodeJS.ProcessEnv = { ...process.env };
+    const env = { ...process.env };
     const key = await this.ctx.getApiKey('openai');
     if (key && !env.OPENAI_API_KEY && !env.CODEX_API_KEY) env.OPENAI_API_KEY = key;
     if (provider?.envKey) {
@@ -151,7 +152,7 @@ export class CodexAppServerAdapter implements HarnessAdapter {
     }
     this.ctx.log('info', `spawning codex app-server: ${bin.path} (${bin.source} runtime) in ${meta.cwd}`);
     // Enable the protocol feature, not paid service: each thread/turn explicitly chooses its tier.
-    const child = spawnTool(bin.path, ['app-server', '-c', 'features.fast_mode=true'], { cwd: meta.cwd, env });
+    const child = spawnTool(bin.path, ['app-server', '-c', 'features.fast_mode=true'], { cwd: meta.cwd, env: withSessionId(env, this.ctx.sessionId) });
     this.rpc = new JsonRpcStdioClient(child);
     try {
       this.rpc.onStderr = (l) => {
