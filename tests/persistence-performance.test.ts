@@ -267,8 +267,8 @@ it('overlays streamed items in persisted order with linear ID work and survives 
     expect(disk.at(-1)).toMatchObject({ kind: 'user', text: 'continue' });
     let idReads = 0;
     const readTranscript = store.readTranscript.bind(store);
-    const readSpy = vi.spyOn(store, 'readTranscript').mockImplementation(async (id) => {
-      const items = await readTranscript(id);
+    const readSpy = vi.spyOn(store, 'readTranscript').mockImplementation(async (...args) => {
+      const items = await readTranscript(...args);
       return items.map((item) => ({ ...item, get id() { idReads++; return item.id; } }));
     });
     const result = await manager.transcript('s');

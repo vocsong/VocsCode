@@ -26,8 +26,8 @@ agreements stay there.
 
 - Inside a multi-commit PR, messages are imperative sentence case with no prefix
   (`Show the shell's directory in the terminal strip`).
-- Only the PR title carries the Conventional Commits prefix
-  (`feat: Show the shell's directory in the terminal strip`).
+- Only the PR title carries the Conventional Commits prefix, and the description after it starts
+  lowercase (`feat: show the shell's directory in the terminal strip`).
 - A one-commit PR must carry that Conventional Commits title on the commit itself, because the squash
   takes the commit subject. See [RELEASING.md](RELEASING.md#conventions-that-feed-the-bot) for why the
   prefix matters and how the ship PR is merged.

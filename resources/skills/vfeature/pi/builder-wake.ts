@@ -13,7 +13,8 @@ interface Pi {
     description: string;
     promptSnippet: string;
     parameters: object;
-    execute(id: string, params: ToolParams): { content: { type: 'text'; text: string }[]; details: object };
+    execute(id: string, params: ToolParams, signal?: AbortSignal, onUpdate?: unknown,
+      ctx?: { ui: { setStatus(key: string, text: string | undefined): void } }): { content: { type: 'text'; text: string }[]; details: object };
   }): void;
   sendMessage(message: { customType: string; content: string; display: boolean }, options: {
     deliverAs: 'followUp'; triggerTurn: true;
@@ -113,40 +114,47 @@ function parseWatchOutput(stdout: string) {
 }
 
 export default function builderWake(pi: Pi) {
-  const watched = new Map<string, ChildProcess>();
+  const watched = new Map<string, { child: ChildProcess; clear: () => void }>();
+  let nextStatus = 0;
 
   function stop(key: string) {
-    const child = watched.get(key);
+    const watch = watched.get(key);
+    if (!watch) return false;
     watched.delete(key); // Fence late close events before killing the watcher.
-    child?.kill();
-    return Boolean(child);
+    watch.child.kill();
+    watch.clear();
+    return true;
   }
 
   function wake(content: string) {
     pi.sendMessage({ customType: 'builder-wake', content, display: true }, { deliverAs: 'followUp', triggerTurn: true });
   }
 
-  function arm(node: string, script: string, state: string, run: string, key: string) {
+  function arm(node: string, script: string, state: string, run: string, key: string, clear: () => void) {
     const child = spawn(node, [script, 'watch', '--state', state, '--run', run], {
       windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
     });
-    watched.set(key, child);
+    watched.set(key, { child, clear });
     let stdout = '';
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
     let spawnError: string | undefined;
     child.on('error', (error) => { spawnError = error.message; });
     child.once('close', (code, signal) => {
-      if (watched.get(key) !== child) return;
+      if (watched.get(key)?.child !== child) return;
       watched.delete(key);
       const output = parseWatchOutput(stdout);
       const reason = spawnError ?? (code !== 0 ? (signal ?? `exit code ${code}`) :
         output.kind === 'invalid' ? 'unrecognized output' : undefined);
       if (reason) {
         wake(`Builder watcher for run ${run} stopped: ${reason}. Check \`builders.mjs status\`.`);
+        clear();
         return;
       }
-      if (output.kind === 'settled') return;
-      arm(node, script, state, run, key);
+      if (output.kind === 'settled') {
+        clear();
+        return;
+      }
+      arm(node, script, state, run, key, clear);
       if (output.kind === 'changed') wake(`Builder run ${run}:\n${output.text}`);
     });
   }
@@ -158,14 +166,19 @@ export default function builderWake(pi: Pi) {
     promptSnippet: 'Watch a dispatched builder run and wake this session when its state changes.',
     parameters: { type: 'object', properties: { state: stateParam, run: runParam },
       required: ['state', 'run'], additionalProperties: false },
-    execute(_id, { state, run }) {
+    execute(_id, { state, run }, _signal, _onUpdate, ctx) {
       const folder = statePath(state);
       const key = watchKey(folder, run);
       requireActiveRun(folder, run);
       if (watched.has(key)) return result(`Already watching builder run ${run}.`);
       const script = findScript();
       if (!script) throw new Error('builders.mjs not found. Install the vcore skill next to vfeature or in Pi’s global skills folder.');
-      arm(findNode(), script, folder, run, key);
+      // The app consumes this live RPC status independently of OS process attribution.
+      // Keep the key stable through re-arms and avoid sending the local state path.
+      const statusKey = `vocs-builder-watch:${++nextStatus}`;
+      const clear = () => ctx?.ui.setStatus(statusKey, undefined);
+      arm(findNode(), script, folder, run, key, clear);
+      ctx?.ui.setStatus(statusKey, `Watching builder run ${run.slice(0, 120)}`);
       return result(`Watching builder run ${run}.`);
     },
   });

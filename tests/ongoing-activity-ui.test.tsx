@@ -73,6 +73,18 @@ describe('OngoingActivityStrip', () => {
     expect(invokeMock).toHaveBeenCalledWith('subagents:stop', { id: 's1', runId: 'r1' });
   });
 
+  it('shows the live Pi builder watch when there is no OS process summary', () => {
+    const session = makeSession({
+      ongoing: [{ id: 'vocs-builder-watch:1', kind: 'task', label: 'Watching builder run baseline', startedAt: NOW }]
+    });
+    const { rerender } = render(<OngoingActivityStrip session={session} />);
+    expect(screen.getByTestId('ongoing-autonomous').textContent).toContain('Watching builder run baseline');
+    expect(screen.queryByTestId('ongoing-processes')).toBeNull();
+    expect(screen.queryByTestId('ongoing-stop')).toBeNull();
+    rerender(<OngoingActivityStrip session={makeSession()} />);
+    expect(screen.queryByTestId('ongoing-autonomous')).toBeNull();
+  });
+
   it('renders multiple ongoing items in a collapsible list (subagent + hook + command)', () => {
     const session = makeSession({
       status: 'idle',
@@ -172,6 +184,31 @@ describe('Sidebar, Header, Composer, RightPanel, and Web shell ongoing indicator
     // RightPanel badges both Subagents (live running count) and Processes (active session process count).
     expect(screen.getByTestId('subagents-running-count').textContent).toBe('1');
     expect(screen.getByTestId('processes-session-count').textContent).toBe('1');
+  });
+
+  it('shows attributed Builder activity on a merged row without a process summary', () => {
+    const session = makeSession({ status: 'merged', ongoing: [
+      { id: 'builder:run/b1', kind: 'builder', label: 'S3 · builder/activity', detail: 'stalled', startedAt: NOW - 1000 }
+    ] });
+    useStore.setState({ sessions: [session] });
+    render(<><Sidebar /><OngoingActivityStrip session={session} /></>);
+    expect(within(screen.getByTestId('session-row')).getByTestId('session-ongoing-status').textContent).toBe('1 builder');
+    expect(screen.getByText('Builder stalled')).toBeTruthy();
+    expect(screen.getByText('S3 · builder/activity')).toBeTruthy();
+    expect(screen.getByText(/stalled · /)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Inspect|Stop/ })).toBeNull();
+  });
+
+  it('shows a Builder only once when its supervisor is also attributed on Windows', () => {
+    const session = makeSession({ status: 'merged', ongoing: [
+      { id: 'builder:run/b1', kind: 'builder', label: 'S3 · builder/activity', detail: 'running', startedAt: NOW - 1000 }
+    ] });
+    useStore.setState({ processSummary: { count: 1, orphaned: 0, bySession: { s1: [
+      { pid: 123, startedAt: NOW - 1000, name: 'node.exe', label: 'builders.mjs _supervise', command: 'node /x/vcore/scripts/builders.mjs _supervise', detached: true }
+    ] } } });
+    render(<OngoingActivityStrip session={session} />);
+    expect(screen.getByText('S3 · builder/activity')).toBeTruthy();
+    expect(screen.queryByTestId('ongoing-processes')).toBeNull();
   });
 
   it('lets live background work replace a parked git label in the Sidebar row', () => {

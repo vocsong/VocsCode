@@ -39,11 +39,12 @@ use the linked commands and coverage rules instead of copying them here.
 | Remote terminal streams (`src/main/remote/terminal-streams.ts`, `tests/formal-remote-terminal-streams.test.ts`) | + L3 | Run the [remote terminal streams check](formal/remote-terminal-streams.md). |
 
 | Remote terminal streams (`src/main/remote/terminal-streams.ts`, `src/shared/remote-terminal.ts`, `tests/formal-remote-terminal-streams.test.ts`) | + L3 | Run the [remote terminal streams check](formal/remote-terminal-streams.md). |
-
-| Remote host reconnect (`src/main/remote/{host,host-pairing,relay-client}.ts`, `tests/formal-remote-host-reconnect.test.ts`) | + L3 | Run the [remote host reconnect check](formal/remote-host-reconnect.md). |
-
 | Remote host reconnect (`src/main/remote/{host,host-pairing}.ts`, `tests/formal-remote-host-reconnect.test.ts`) | + L3 | Run the [remote host reconnect check](formal/remote-host-reconnect.md). |
 | Relay client token retry (`src/main/remote/relay-client.ts`, `tests/formal-relay-client-token-retry.test.ts`) | + L3 | Run the [relay client token retry check](formal/relay-client-token-retry.md). |
+
+| Control journal idempotency (`src/main/control/journal.ts`, `src/main/control/service.ts`, `tests/formal-control-journal-idempotency.test.ts`) | + L3 | Run the [control journal idempotency check](formal/control-journal-idempotency.md). |
+
+| Relay control RPC (`relay/src/control-host.ts`, `tests/formal-relay-control-rpc.test.ts`) | + L3 | Run the [relay-control-rpc check](formal/relay-control-rpc.md). |
 | Compaction window (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction window check](formal/compaction-window.md). |
 | Compaction exclusivity (`src/main/session-compaction.ts`, `tests/formal-compaction-window.test.ts`) | + L3 | Run the [compaction exclusivity check](formal/compaction-exclusivity.md). |
 | Codex turn admission (`src/main/harness/codex-app-server.ts`, `tests/formal-codex-turn-admission.test.ts`, `tests/codex-turn-state.test.ts`) | + L3 | Run the [Codex turn admission check](formal/codex-turn-admission.md). |
@@ -52,6 +53,16 @@ use the linked commands and coverage rules instead of copying them here.
 | Session store persistence (`src/main/store.ts`, `tests/formal-session-store-persistence.test.ts`) | + L3 | Run the [session store persistence check](formal/session-store-persistence.md). |
 
 | Relay pairing (`relay/src/pairing.ts`, `relay/src/devices.ts`, `tests/formal-relay-pairing.test.ts`) | + L3 | Run the [relay-pairing check](formal/relay-pairing.md). |
+
+| Relay device auth (`relay/src/devices.ts`, `tests/formal-relay-device-auth.test.ts`) | + L3 | Run the [relay-device-auth check](formal/relay-device-auth.md). |
+| Relay device credential single-use (`relay/src/devices.ts`, `tests/formal-relay-device-auth.test.ts`, `tests/fake-relay.ts`) | + L3 | Run the [relay-device-auth check](formal/relay-device-auth.md). |
+| Relay device revocation (`relay/src/devices.ts`, `tests/formal-relay-device-auth.test.ts`, `tests/fake-relay.ts`) | + L3 | Run the [relay-device-revocation check](formal/relay-device-revocation.md). |
+
+| Pi input ordering (`src/main/harness/pi.ts`, `tests/formal-pi-input-ordering.test.ts`) | + L3 | Run the [Pi input ordering check](formal/pi-input-ordering.md). |
+
+| Transcript snapshot floor (`src/main/session-{manager,types,stream}.ts`, `src/main/store.ts`, `src/renderer/src/store/sessions-slice.ts`, `tests/formal-transcript-snapshot-floor.test.ts`) | + L3 | Run the [transcript snapshot floor check](formal/transcript-snapshot-floor.md). |
+
+| Transcript snapshot floor (`src/main/session-{manager,types,stream}.ts`, `src/main/store.ts`, `src/main/util/fs.ts`, `src/renderer/src/store/sessions-slice.ts`, `tests/formal-transcript-snapshot-floor.test.ts`) | + L3 | Run the [transcript snapshot floor check](formal/transcript-snapshot-floor.md). |
 | Builder lifecycle paths | L0 L1 | The develop PR job **Windows Builder lifecycle (offline)** runs the suites selected by [`builder-lifecycle-scope.mjs`](../../scripts/builder-lifecycle-scope.mjs); use `--files` for the local list. |
 | Playbook or Builder lifecycle changes | L1 integrated acceptance | `npx vitest run tests/playbook-acceptance.test.ts`; record the result separately from Slice merges. |
 | Performance claims | Measurement | `../../resources/skills/vverify/benchmark.md`; opt-in benchmarks in TESTING.md (e.g. knowledge benchmark). |
