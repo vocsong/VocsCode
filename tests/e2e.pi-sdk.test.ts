@@ -9,7 +9,7 @@ import { expect, it } from 'vitest';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../src/shared/ipc';
 import { MCP_BUILTIN_IDS } from '../src/shared/types';
 import type { PiRuntime, SessionMeta } from '../src/shared/types';
-import { openNewSession, pickModel, seedSettings } from './e2e-ui';
+import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 import type { ScriptedCall } from './pi-offline-runner';
 
 const packageDir = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR;
@@ -167,8 +167,8 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
       const knownIds = new Set((await invoke(win, 'sessions:list', undefined)).map(({ id }) => id));
       const created = async () => (await invoke(win, 'sessions:list', undefined)).filter(({ id }) => !knownIds.has(id));
       await openNewSession(win);
-      const piCli = win.getByRole('button', { name: 'Pi CLI (RPC)', exact: true });
-      const piSdk = win.getByRole('button', { name: 'Pi SDK', exact: true });
+      const piCli = newSessionHarness(win, 'Pi (CLI / RPC)');
+      const piSdk = newSessionHarness(win, 'Pi (SDK)');
       await expect.poll(() => Promise.all([piCli.isVisible(), piSdk.isVisible()]), { timeout: 10_000 }).toEqual([true, true]);
       expect(await piCli.getAttribute('aria-pressed')).toBe('true');
       if (mode === 'sdk') {

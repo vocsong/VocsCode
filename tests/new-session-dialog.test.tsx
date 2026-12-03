@@ -105,7 +105,7 @@ describe('NewSessionDialog', () => {
 
     // The recheck was for that harness only: the next switch is served from the cache again.
     await waitFor(() => expect(recheck.disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Pi CLI (RPC)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pi (CLI / RPC)' }));
     await waitFor(() => expect(modelCalls()).toHaveLength(3));
     expect(modelCalls()[2]).toMatchObject({ harness: 'pi' });
     expect(modelCalls()[2].refresh).toBeUndefined();
@@ -117,10 +117,11 @@ describe('NewSessionDialog', () => {
       availability: { pi: { available: true, authenticated: true, authMethod: 'subscription' } },
     });
     const dialog = render(<NewSessionDialog />);
-    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)' });
-    const sdk = () => screen.getByRole('button', { name: 'Pi SDK' });
+    const cli = () => screen.getByRole('button', { name: 'Pi (CLI / RPC)' });
+    const sdk = () => screen.getByRole('button', { name: 'Pi (SDK)' });
     const start = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Start session/ });
-    expect(cli().nextElementSibling).toBe(sdk());
+    expect(screen.getByRole('group', { name: 'CLI / RPC' }).contains(cli())).toBe(true);
+    expect(screen.getByRole('group', { name: 'SDK' }).contains(sdk())).toBe(true);
     expect(cli().getAttribute('aria-pressed')).toBe('true');
     expect(sdk().getAttribute('aria-pressed')).toBe('false');
     await waitFor(() => expect(start().disabled).toBe(false));
@@ -167,8 +168,8 @@ describe('NewSessionDialog', () => {
       newSessionRoot: 'G:/project',
     });
     render(<NewSessionDialog />);
-    const cli = () => screen.getByRole('button', { name: 'Pi CLI (RPC)' });
-    const sdk = () => screen.getByRole('button', { name: 'Pi SDK' });
+    const cli = () => screen.getByRole('button', { name: 'Pi (CLI / RPC)' });
+    const sdk = () => screen.getByRole('button', { name: 'Pi (SDK)' });
     const prompt = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'First prompt (optional)' });
 
     fireEvent.click(sdk());
@@ -323,16 +324,35 @@ describe('NewSessionDialog', () => {
     expect(group.querySelector('.toggle-label')).toBeNull();
   });
 
-  it('shows every harness card as one name line over one status line', () => {
-    useStore.setState({ availability: { claude: { available: true, authenticated: true, authMethod: 'subscription' } } } as never);
+  it('groups every harness by integration type with SDK first and keeps status separate', () => {
+    useStore.setState({
+      settings: { ...settings, acpAgents: [{ id: 'dsh', name: 'DeepSeek Harness (dsh)', command: 'dsh', args: ['--profile', 'acp'] }] },
+      availability: {
+        claude: { available: true, authenticated: true, authMethod: 'subscription' },
+        native: { available: true },
+      },
+    } as never);
     render(<NewSessionDialog />);
-    const cards = [...document.querySelectorAll('.harness-card')];
-    expect(cards.length).toBeGreaterThan(1);
-    for (const card of cards) {
+    const groups = screen.getAllByRole('group', { name: /^(SDK|CLI \/ RPC|ACP|Built-in)$/ });
+    expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual(['SDK', 'CLI / RPC', 'ACP', 'Built-in']);
+    expect(groups.map((group) => [...group.querySelectorAll('.harness-card-name')].map((name) => name.textContent))).toEqual([
+      ['Pi', 'Claude Code', 'Codex Exec', 'Cursor'],
+      ['Pi', 'Codex App Server'],
+      ['Google Antigravity', 'ACP Agent'],
+      ['Vocs Code Native'],
+    ]);
+    for (const card of document.querySelectorAll('.harness-card')) {
       expect([...card.children].map((c) => c.className)).toEqual(['harness-card-name', 'harness-card-status']);
     }
-    const claude = cards.find((c) => c.textContent?.startsWith('Claude Agent SDK'))!;
+    const claude = screen.getByRole('button', { name: 'Claude Code (SDK)', description: 'Subscription sign-in detected' });
     expect(claude.querySelector('.harness-card-status .badge')?.getAttribute('title')).toBe('Subscription sign-in detected');
+    expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Opt-in' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pi (CLI / RPC)', description: 'Checking…' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Vocs Code Native (Built-in)' }).textContent).toBe('Vocs Code Native');
+    fireEvent.click(screen.getByRole('button', { name: 'Google Antigravity (ACP)' }));
+    expect(screen.queryByRole('combobox', { name: /^ACP agent\b/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ACP Agent (ACP)' }));
+    expect(screen.getByRole('option', { name: 'DeepSeek Harness (dsh)' })).toBeTruthy();
   });
 
   it('shows Enter as the start shortcut', () => {
