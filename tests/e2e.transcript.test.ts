@@ -1,8 +1,9 @@
 /**
  * Electron end-to-end for the transcript's layers of collapse: every assistant message stays on
  * screen, the steps between two messages sit behind a "Worked …" header, thinking stays behind its
- * own toggle, and commands render as compact rows that expand into a shell panel. The session and
- * transcript are seeded on disk, so no harness and no provider key are involved. Requires
+ * own toggle, and commands render as compact rows that expand into a shell panel. Completed replies
+ * can be copied as raw Markdown. The session and transcript are seeded on disk, so no harness and
+ * no provider key are involved. Requires
  * `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
 import os from 'node:os';
@@ -26,6 +27,7 @@ afterAll(async () => {
 
 const SID = 's_transcript_e2e';
 const T = Date.now() - 600_000;
+const FINAL_MARKDOWN = '\n## Done\n\n- **Task** — resolved the `npm run update` Electron EBUSY failure.\n- **Files** — no tracked source files changed.\n';
 
 /** A finished turn that worked in two stretches around a message, then a turn with a reply and a background follow-up. */
 function transcript(): TranscriptItem[] {
@@ -78,7 +80,7 @@ function transcript(): TranscriptItem[] {
       id: 'f1',
       kind: 'assistant',
       ts: T + 7,
-      text: '## Done\n\n- **Task** — resolved the `npm run update` Electron EBUSY failure.\n- **Files** — no tracked source files changed.',
+      text: FINAL_MARKDOWN,
       phase: 'final'
     },
     { id: 'turn1', kind: 'turn', ts: T + 8, status: 'completed', durationMs: 197_000, costUsd: 0.04, usage: { inputTokens: 4200, outputTokens: 900 } },
@@ -112,6 +114,36 @@ async function completionTimes(win: Page) {
   return actual;
 }
 
+async function copyHistoricalReply(win: Page, mode: 'standard' | 'zen') {
+  await expect.poll(() => win.locator('html').getAttribute('data-ui')).toBe(mode);
+  const copy = win.locator('[data-item-id="f1"]').getByRole('button', { name: 'Copy response', exact: true });
+  await copy.scrollIntoViewIfNeeded({ timeout: 10_000 });
+  expect(await win.getByRole('button', { name: 'Copy response', exact: true }).count()).toBe(5);
+
+  // Visibility alone would accept an opacity: 0 hover-only button. Check it before pointing at it.
+  await win.mouse.move(1, 1);
+  expect(await copy.evaluate((el) => ({
+    rowHovered: el.closest('.msg-assistant')?.matches(':hover'),
+    opacity: getComputedStyle(el).opacity,
+    label: el.textContent?.trim()
+  }))).toEqual({ rowHovered: false, opacity: '1', label: 'Copy response' });
+  await win.screenshot({ path: path.join(shots, `transcript-copy-response-${mode}.png`) });
+
+  // Intercept only the write boundary; never alter the real system clipboard.
+  const writes = await win.evaluateHandle(() => {
+    const copied: string[] = [];
+    navigator.clipboard.writeText = async (text) => { copied.push(text); };
+    return copied;
+  });
+  try {
+    await copy.click();
+    await expect.poll(() => writes.evaluate((copied) => copied), { timeout: 10_000 }).toEqual([FINAL_MARKDOWN]);
+    await win.getByRole('status').getByText('Response copied', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  } finally {
+    await writes.dispose();
+  }
+}
+
 describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
   it('keeps every message visible, expands work and commands, and preserves completion times after restart', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-transcript-'));
@@ -119,7 +151,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     const project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project, { recursive: true });
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard' }));
 
     const session: SessionMeta = {
       id: SID,
@@ -152,8 +184,8 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     // Collapsed: every message and the worked headers are on screen, the steps themselves are not.
     const work = win.locator('.work-head');
     await work.first().waitFor({ timeout: 30_000 });
-    const messages = win.locator('.msg-assistant .md');
-    const replies = await messages.allInnerTexts();
+    const messages = win.locator('.msg-assistant');
+    const replies = await messages.locator('.md').allInnerTexts();
     expect(replies).toEqual([
       expect.stringContaining('find the exact processes first'),
       expect.stringContaining('A blanket kill would be unsafe'),
@@ -190,6 +222,8 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       expect(gap).toBeGreaterThanOrEqual(0);
       expect(gap).toBeLessThanOrEqual(12);
     }
+
+    await copyHistoricalReply(win, 'standard');
 
     // Expanded by the user: each stretch shows its own command rows, and nothing else moves.
     await work.nth(0).click();
@@ -235,6 +269,11 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(await reopened.getByText('A blanket kill would be unsafe', { exact: false }).isVisible()).toBe(true);
     expect(await reopened.locator('.work-head').count()).toBe(3);
     expect(await reopened.locator('.work-body').count()).toBe(0);
+
+    await reopened.keyboard.press('Control+k');
+    await reopened.locator('.palette input').fill('Zen interface');
+    await reopened.locator('.palette-item', { hasText: 'Switch to the Zen interface' }).click();
+    await copyHistoricalReply(reopened, 'zen');
   }, 180_000);
 
   it('shows question details, keeps context separate from the answer, and renders saved decisions', async () => {
