@@ -468,7 +468,7 @@ export class NativeAdapter implements HarnessAdapter {
                 item.output += '\n[output truncated]';
                 this.ctx.emit({ type: 'item.delta', id: item.id, outputDelta: '\n[output truncated]' });
               }
-            })
+            }, this.ctx.sessionId)
           );
         case 'read_file':
           return finish(await readFileTool(cwd, args as { path: string; offset?: number; limit?: number; byte_offset?: number }));

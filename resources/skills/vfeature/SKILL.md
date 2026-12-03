@@ -112,15 +112,17 @@ overlay layer wins (see vcore). The announce line names the builder and where th
 ### Builder status JSON
 
 The launcher writes `<state>/builders/<run>/<id>.json` and sets `VOCS_BUILDER_STATUS` to its
-absolute path. The PID and start token identify the detached process-tree supervisor.
+absolute path. The PID and start token identify the detached process-tree supervisor. `leadCwd`
+is the launcher's absolute working directory, and `leadSession` is recorded only when the launcher's
+`VOCS_CODE_SESSION_ID` is a valid session id. Older records may omit both fields.
 
 ```json
-{"id":"b1","slice":"S1","harness":"pi","model":"model","thinking":"medium","worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop","pid":123,"processStartTime":"opaque OS token","startedAt":"ISO timestamp","estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"","logBytes":0,"logGrewAt":"ISO timestamp"}
+{"id":"b1","slice":"S1","harness":"pi","model":"model","thinking":"medium","worktree":"/abs/tree","branch":"builder/s1","base":"origin/develop","leadSession":"s_lead","leadCwd":"/abs/lead","pid":123,"processStartTime":"opaque OS token","processStartedAt":1796146496000,"startedAt":"ISO timestamp","estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"","logBytes":0,"logGrewAt":"ISO timestamp"}
 ```
 
-Before exiting, the builder must read the latest JSON and atomically replace it, preserving other
-fields, setting `status` to `done` or `failed`, `endedAt` to an ISO timestamp and `summary` to one
-line. The monitor marks a missing process `failed` if no final status was written. It marks a live
+Before exiting, the builder must read the latest JSON and atomically replace it, preserving all
+other fields (including `leadSession` and `leadCwd` when present). Set `status` to `done` or
+`failed`, `endedAt` to an ISO timestamp and `summary` to one line. The monitor marks a missing process `failed` if no final status was written. It marks a live
 builder `stalled` after 15 minutes without log growth or after more than twice its estimate. A stall
 is not a stop. The watcher may add `watchReportedStatus`; preserve it as well. The default poll
 interval is a quarter of the shortest pending estimate, clamped to 1–5 minutes. Each watch caps its

@@ -180,6 +180,7 @@ describe('SessionManager logging', () => {
         get: (id: string) => (id === session.id ? session : undefined),
         upsert: vi.fn(async () => undefined),
         appendTranscript: vi.fn(async () => undefined),
+        transcriptPrefixBytes: async () => 0,
         sessionDir: () => 'G:/project/.session'
       } as unknown as SessionManager['deps']['store'],
       settings: { get: () => settings } as unknown as SessionManager['deps']['settings'],
