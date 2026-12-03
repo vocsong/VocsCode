@@ -248,13 +248,8 @@
     },
     "tsconfig.web.json": {
       "relay/src/account.ts|TS2345|if (!isAccountId(accountId) || !/^\\d{13}$/.test(expiresText) || !signatureText) return null;": 1,
-      "src/renderer/src/components/Composer.tsx|TS2322|if (at) setMention({ query: at[1], start: pos - at[1].length - 1, results: mention?.results ?? [], index: 0 });": 1,
-      "src/renderer/src/components/Composer.tsx|TS2345|pickMention(mention.results[mention.index]);": 1,
-      "src/renderer/src/components/Composer.tsx|TS2345|pickSlash(slashMatches[slash.index]);": 2,
-      "src/renderer/src/components/Composer.tsx|TS2345|setSlash(sl ? { query: sl[1], index: 0 } : null);": 1,
       "src/renderer/src/components/Composer.tsx|TS2345|setText(history[i]);": 1,
       "src/renderer/src/components/Composer.tsx|TS2345|setText(i >= 0 ? history[i] : '');": 1,
-      "src/renderer/src/components/Composer.tsx|TS2532|if (at) setMention({ query: at[1], start: pos - at[1].length - 1, results: mention?.results ?? [], index: 0 });": 1,
       "src/renderer/src/components/ContextMenu.tsx|TS2532|if (out.length && !out[out.length - 1].separator) out.push(item);": 1,
       "src/renderer/src/components/ContextMenu.tsx|TS2532|items[(index + items.length) % items.length].focus();": 1,
       "src/renderer/src/components/ContextMenu.tsx|TS2532|while (out.length && out[out.length - 1].separator) out.pop();": 1,

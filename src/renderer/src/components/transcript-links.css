@@ -9,7 +9,9 @@
   --transcript-link-folder: light-dark(#825300, #edbd61);
   --transcript-link-image-file: light-dark(#a12463, #ff9ec9);
   --transcript-link-image-preview: light-dark(#006578, #6fdaee);
-  --transcript-link-explorer: light-dark(#9b3b18, #ffad83);
+  --transcript-link-html-file: light-dark(#5c2f8a, #d9b3ff);
+  --transcript-link-external-file: light-dark(#0d5c73, #8fdcef);
+  --transcript-link-external-image: light-dark(#801c1c, #ffa8a8);
 }
 
 .transcript .md [data-link-kind='external'] { --transcript-link-color: var(--transcript-link-external); }
@@ -18,7 +20,9 @@
 .transcript .md [data-link-kind='folder'] { --transcript-link-color: var(--transcript-link-folder); }
 .transcript .md [data-link-kind='image-file'] { --transcript-link-color: var(--transcript-link-image-file); }
 .transcript .md [data-link-kind='image-preview'] { --transcript-link-color: var(--transcript-link-image-preview); }
-.transcript .md [data-link-kind='explorer'] { --transcript-link-color: var(--transcript-link-explorer); }
+.transcript .md [data-link-kind='html-file'] { --transcript-link-color: var(--transcript-link-html-file); }
+.transcript .md [data-link-kind='external-file'] { --transcript-link-color: var(--transcript-link-external-file); }
+.transcript .md [data-link-kind='external-image'] { --transcript-link-color: var(--transcript-link-external-image); }
 
 /* Beat the generic .file-ref hover/focus colors; do not substitute a theme accent in Zen. */
 .transcript .msg-assistant .md :is(a, code)[data-link-kind] {

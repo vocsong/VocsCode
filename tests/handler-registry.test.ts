@@ -1108,7 +1108,7 @@ describe('handler registry', () => {
     await fs.writeFile(path.join(r.cwd, 'notes.md'), 'current worktree');
     await fs.writeFile(path.join(r.cwd, 'nested', 'notes.md'), 'another suffix match');
     await fs.writeFile(path.join(r.projectRoot, 'notes.md'), 'project checkout');
-    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'notes.md' })).resolves.toEqual({ status: 'resolved', path: 'notes.md' });
+    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'notes.md' })).resolves.toEqual({ status: 'resolved', path: 'notes.md', kind: 'file' });
     await expect(r.registry.invoke('fs:read', { sessionId: 's_test', path: 'notes.md' })).resolves.toEqual({ content: 'current worktree', truncated: false });
   });
 
@@ -1117,7 +1117,7 @@ describe('handler registry', () => {
     await fs.mkdir(path.join(r.cwd, 'src', 'components'), { recursive: true });
     await fs.writeFile(path.join(r.cwd, 'src', 'components', 'Widget.tsx'), 'widget');
     for (const p of ['Widget.tsx', 'components/Widget.tsx']) {
-      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'resolved', path: 'src/components/Widget.tsx' });
+      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'resolved', path: 'src/components/Widget.tsx', kind: 'file' });
     }
     for (const p of ['ponents/Widget.tsx', 'other/Widget.tsx', 'Widget.ts', 'absent.tsx']) {
       await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'missing' });
@@ -1131,7 +1131,7 @@ describe('handler registry', () => {
       await fs.writeFile(path.join(r.cwd, dir, 'shared.ts'), dir);
     }
     await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'shared.ts' })).resolves.toEqual({ status: 'ambiguous', paths: ['a/shared.ts', 'b/shared.ts'] });
-    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'b/shared.ts' })).resolves.toEqual({ status: 'resolved', path: 'b/shared.ts' });
+    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'b/shared.ts' })).resolves.toEqual({ status: 'resolved', path: 'b/shared.ts', kind: 'file' });
   });
 
   it('never falls back to the project checkout or another session workspace', async () => {
@@ -1142,7 +1142,7 @@ describe('handler registry', () => {
     for (const p of ['project-only.ts', 'sibling-only.ts', 'src/sibling-only.ts']) {
       await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'missing' });
     }
-    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_sibling', path: 'sibling-only.ts' })).resolves.toEqual({ status: 'resolved', path: 'src/sibling-only.ts' });
+    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_sibling', path: 'sibling-only.ts' })).resolves.toEqual({ status: 'resolved', path: 'src/sibling-only.ts', kind: 'file' });
   });
 
   it('skips dependency and generated directories during fallback but permits an exact file there', async () => {
@@ -1154,7 +1154,7 @@ describe('handler registry', () => {
     }
     await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'generated.ts' })).resolves.toEqual({ status: 'missing' });
     for (const dir of skipped) {
-      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: `${dir}/generated.ts` })).resolves.toEqual({ status: 'resolved', path: `${dir}/generated.ts` });
+      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: `${dir}/generated.ts` })).resolves.toEqual({ status: 'resolved', path: `${dir}/generated.ts`, kind: 'file' });
     }
   });
 
@@ -1206,6 +1206,45 @@ describe('handler registry', () => {
 
     expect(calls.filter((c) => c.startsWith('showItemInFolder:'))).toEqual([`showItemInFolder:${bundle}`]);
     expect(calls.some((c) => c.startsWith('openPath:'))).toBe(false);
+  });
+
+  it('previews a file outside the session read-only, and refuses network, device, relative and folder targets', async () => {
+    const { registry, calls } = stubDeps();
+    const elsewhere = tmpDir('external');
+    const note = path.join(elsewhere, 'note.txt');
+    fsSync.writeFileSync(note, 'outside the session');
+    await expect(registry.invoke('fs:readExternal', { path: note.replace(/\\/g, '/') })).resolves.toMatchObject({ content: 'outside the session', truncated: false, readOnly: true });
+    for (const refused of ['\\\\attacker\\share\\note.txt', '//attacker/share/note.txt', '\\\\?\\C:\\note.txt', 'relative/note.txt', '']) {
+      await expect(registry.invoke('fs:readExternal', { path: refused })).rejects.toThrow('Only a local absolute path can be previewed.');
+    }
+    // A folder has no bytes to preview; nothing is read and nothing is launched.
+    await expect(registry.invoke('fs:readExternal', { path: elsewhere })).rejects.toThrow('Only a regular file can be previewed.');
+    expect(calls.some((c) => c.startsWith('openPath:') || c.startsWith('showItemInFolder:'))).toBe(false);
+  });
+
+  it('serves a picture outside the session only for a known image extension', async () => {
+    const { registry } = stubDeps();
+    const elsewhere = tmpDir('external-image');
+    const shot = path.join(elsewhere, 'shot.png');
+    fsSync.writeFileSync(shot, Buffer.from('hello'));
+    await expect(registry.invoke('fs:readImageExternal', { path: shot })).resolves.toMatchObject({ mimeType: 'image/png', tooLarge: false });
+    await expect(registry.invoke('fs:readImageExternal', { path: path.join(elsewhere, 'note.txt') })).resolves.toBeNull();
+    await expect(registry.invoke('fs:readImageExternal', { path: '..\\shot.png' })).resolves.toBeNull();
+  });
+
+  it('opens a local HTML page in the browser and refuses any other extension', async () => {
+    const { registry, calls } = stubDeps();
+    const elsewhere = tmpDir('documents');
+    const page = path.join(elsewhere, 'report.html');
+    fsSync.writeFileSync(page, '<html></html>');
+    const script = path.join(elsewhere, 'report.ps1');
+    fsSync.writeFileSync(script, 'Write-Host');
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: page });
+    expect(calls.filter((c) => c.startsWith('openPath:'))).toEqual([`openPath:${page}`]);
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: script });
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: elsewhere });
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: '\\\\attacker\\share\\report.html' });
+    expect(calls.filter((c) => c.startsWith('openPath:'))).toEqual([`openPath:${page}`]);
   });
 
   it('dispatches session handlers, passively indexes new sessions, and fails unknown sessions', async () => {

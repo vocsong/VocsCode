@@ -166,14 +166,23 @@ describe('assistant workspace markdown images', () => {
     expect(reads()).toHaveLength(1);
   });
 
-  it('denies non-images, traversal, outside absolute paths, URLs and custom schemes before IPC', async () => {
-    const hrefs = ['notes.txt', '../secret.png', 'shots/%2e%2e/secret.png', 'G:/project/private.png', '//server/share/a.png', 'file:///G:/project/a.png', 'https://example.com/a.png', 'data:image/png;base64,aGVsbG8=', 'custom:shot.png', 'bad%ZZ.png', 'shot.png?query', 'shot%00.png'];
+  it('denies non-images, traversal, URLs and custom schemes before IPC', async () => {
+    const hrefs = ['notes.txt', '../secret.png', 'shots/%2e%2e/secret.png', '//server/share/a.png', 'file:///G:/project/a.png', 'https://example.com/a.png', 'data:image/png;base64,aGVsbG8=', 'custom:shot.png', 'bad%ZZ.png', 'shot.png?query', 'shot%00.png'];
     const { container } = mount(hrefs.map((href, i) => `![denied ${i}](${href})`).join('\n\n'));
     await act(async () => {});
     expect(reads()).toHaveLength(0);
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).toContain('denied 0');
     expect(container.textContent).toContain('unavailable');
+  });
+
+  it('reads a picture outside the session folder through the external channel only', async () => {
+    invoke.mockImplementation(async (channel: string) => channel === 'fs:readImageExternal' ? image : null);
+    const { container } = mount('![outside](G:/project/private.png)');
+    await act(async () => {});
+    expect(invoke.mock.calls).toEqual([['fs:readImageExternal', { path: 'G:/project/private.png' }]]);
+    expect(reads()).toHaveLength(0);
+    expect(container.querySelector('img')).not.toBeNull();
   });
 
   it('drops all web images and never reads even inert raw markup', async () => {

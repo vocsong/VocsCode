@@ -58,6 +58,19 @@ export function registerAppHandlers(ctx: HandlerContext): void {
     await deps.desktop.openPath(target);
   });
 
+  // A local HTML page opens in the browser, inside the session folder or not: the preview can only
+  // show its markup. Refusing every other extension keeps this from becoming an arbitrary launcher.
+  handle('app:openLocalDocument', async ({ sessionId, path: p }) => {
+    const target = localAbsolutePath(path.isAbsolute(p) ? p : path.resolve(sessions.get(sessionId)?.cwd ?? '', p));
+    if (!target || !/\.(?:html?|xhtml)$/i.test(target)) return;
+    try {
+      if (!(await fs.lstat(target)).isFile()) return;
+    } catch {
+      return;
+    }
+    await deps.desktop.openPath(target);
+  });
+
   // Reveal, never launch: a reply can name a file outside the session (a bundle in another repo),
   // and the file manager can point at it without reading or running it. Network and device paths
   // are refused before anything touches the filesystem, so a link cannot make Windows reach out to
