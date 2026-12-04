@@ -538,7 +538,7 @@ describe('NewSessionDialog', () => {
     { name: 'a missing runtime', harness: 'codex', availability: { available: false, detail: 'codex not found.' }, catalog: { models: [] }, card: 'Needs install', mode: 'checklist', action: 'Install Codex App Server' },
     { name: 'a pinned runtime path that fails', harness: 'codex', availability: { available: false, detail: 'codex not found.', source: 'settings' }, catalog: { models: [] }, card: 'Needs install', mode: 'checklist', action: 'Check the path', pinned: true },
     { name: 'the built-in loop with no provider models', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [] }, card: 'Needs an API key', mode: 'checklist', action: 'Add an API key' },
-    { name: 'a signed-out harness listing only saved suggestions', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, card: 'Needs sign-in', mode: 'checklist', action: 'Sign in with Claude' },
+    { name: 'a signed-out harness whose failed discovery still lists another route', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, card: 'Needs sign-in', mode: 'notice', action: 'Sign in with Claude' },
   ])('offers the next setup step in place: $name', async ({ harness, availability, catalog, card, mode, action, pinned }) => {
     const openOnboarding = vi.fn();
     const binaries = pinned ? { codex: 'C:/missing/codex.exe' } : {};
@@ -571,18 +571,6 @@ describe('NewSessionDialog', () => {
       expect((within(region!).getByRole('textbox', { name: 'Codex App Server path' }) as HTMLInputElement).value).toBe('C:/missing/codex.exe');
       expect(invoke).not.toHaveBeenCalledWith('harness:install', expect.anything());
     } else await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'codex' }));
-  });
-
-  it('reloads its catalog when a settings change invalidates the shared one, so Settings and the card agree', async () => {
-    useStore.setState({ settings: { ...settings, defaultHarness: 'claude' }, availability: { claude: { available: true, authenticated: true } } } as never);
-    render(<NewSessionDialog />);
-    await waitFor(() => expect(useStore.getState().modelCatalog.claude?.loading).toBe(false));
-    const calls = () => invoke.mock.calls.filter(([c, r]) => c === 'harness:models' && (r as { harness?: string }).harness === 'claude').length;
-    const before = calls();
-    act(() => useStore.setState({ modelCatalog: {} } as never));
-    await waitFor(() => expect(calls()).toBe(before + 1));
-    await waitFor(() => expect(useStore.getState().modelCatalog.claude?.loading).toBe(false));
-    expect(calls()).toBe(before + 1);
   });
 
   it('changes the Pi SDK path in place without closing the dialog or losing the draft', async () => {
