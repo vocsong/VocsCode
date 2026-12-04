@@ -519,7 +519,7 @@ export class PiAdapter implements HarnessAdapter {
           return;
         }
         if (title.startsWith(PI_APPROVAL_MARKER)) {
-          let payload: { tool: string; toolCallId?: string; input: Record<string, unknown>; summary?: string } = { tool: 'tool', input: {} };
+          let payload: { tool: string; toolCallId?: string; input: Record<string, unknown>; summary?: string; runId?: unknown } = { tool: 'tool', input: {} };
           try {
             payload = JSON.parse(title.slice(PI_APPROVAL_MARKER.length));
           } catch {
@@ -537,7 +537,8 @@ export class PiAdapter implements HarnessAdapter {
             input: payload.input,
             description: payload.summary,
             changes: isEdit ? [{ path: toolPath(payload.input) ?? '', kind: 'update' }] : undefined,
-            options: OPTIONS_ALLOW_DENY
+            options: OPTIONS_ALLOW_DENY,
+            ...(typeof payload.runId === 'string' && payload.runId ? { subagentRunId: payload.runId } : {})
           });
           const map: Record<string, string> = { allow: 'Allow once', allow_session: 'Allow for session', deny: 'Deny' };
           const value = map[decision.optionId] ?? 'Deny';
@@ -906,6 +907,14 @@ export class PiAdapter implements HarnessAdapter {
   async controlSubagent(runId: string, kind: SubagentControlKind, message?: string): Promise<void> {
     if (!this.child || this.exited || this.stopping) throw new Error('pi process is not running');
     if (!this.extensionNonce || !this.extensionCapabilities.has('subagent-control')) throw new Error('Pi subagent controls are unavailable. Restart the session.');
+    // Pi renames clashing extension commands (`name:1`, `name:2`) and sends an unmatched slash
+    // command to the model as an ordinary prompt. Only send when the bare name is ours alone, so
+    // the request (and its nonce) can never become a parent message.
+    const listed = await withTimeout(this.request<{ commands?: { name?: unknown }[] }>('get_commands'), 10_000, 'pi get_commands');
+    const claims = (listed?.commands ?? []).filter(({ name }) => name === SUBAGENT_CONTROL_COMMAND || (typeof name === 'string' && name.startsWith(`${SUBAGENT_CONTROL_COMMAND}:`)));
+    if (claims.length !== 1 || claims[0]?.name !== SUBAGENT_CONTROL_COMMAND) {
+      throw new Error(`Pi subagent controls are unavailable: another Pi extension also registers /${SUBAGENT_CONTROL_COMMAND}. Remove it from the Pi profile and restart the session.`);
+    }
     const requestId = randomUUID();
     const ack = deferred<void>();
     this.subagentControls.set(requestId, { runId, kind, ack });

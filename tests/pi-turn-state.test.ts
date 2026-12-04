@@ -4,7 +4,7 @@
  *  halfway with the transcript showing "Turn complete". */
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { HarnessContext } from '../src/main/harness/types';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PiAdapter } from '../src/main/harness/pi';
 import { toolCallFromItem } from '../src/main/analytics';
 import { makeTestHarnessContext } from './support/harness-context';
@@ -438,7 +438,7 @@ describe('Pi adapter subagent reporting', () => {
 });
 
 describe('Pi adapter desktop subagent controls', () => {
-  function controllable() {
+  function controllable(commands: { name: string; source: string }[] = [{ name: 'vocs-subagent-control', source: 'extension' }]) {
     const { ctx, events } = stubCtx();
     const a = new PiAdapter(ctx);
     const sent: Record<string, unknown>[] = [];
@@ -448,15 +448,17 @@ describe('Pi adapter desktop subagent controls', () => {
     internal.extensionCapabilities.add('subagent-control');
     internal.write = (obj) => {
       sent.push(obj);
-      feed(a, { type: 'response', id: obj.id, command: obj.type, success: true });
+      feed(a, { type: 'response', id: obj.id, command: obj.type, success: true, ...(obj.type === 'get_commands' ? { data: { commands } } : {}) });
     };
-    const request = (index: number) => {
-      const message = String(sent[index]?.message);
+    const prompts = () => sent.filter((m) => m.type === 'prompt');
+    const request = async (index: number) => {
+      await vi.waitFor(() => expect(prompts().length).toBeGreaterThan(index));
+      const message = String(prompts()[index]?.message);
       expect(message).toMatch(/^\/vocs-subagent-control \{/);
       return JSON.parse(message.slice(message.indexOf(' ') + 1)) as Record<string, unknown>;
     };
     const receipt = (payload: Record<string, unknown>) => feed(a, { type: 'extension_ui_request', id: `n${Math.random()}`, method: 'notify', message: 'VCODE_SUBAGENT_CONTROL::' + JSON.stringify(payload) });
-    return { a, events, sent, internal, request, receipt };
+    return { a, events, sent, prompts, internal, request, receipt };
   }
 
   it('settles only on the matching receipt, never aborting a busy parent or starting a turn', async () => {
@@ -464,7 +466,7 @@ describe('Pi adapter desktop subagent controls', () => {
     internal._busy = true;
     let settled = false;
     const steering = a.controlSubagent('agent_1', 'steer', 'check\nedge cases').then(() => { settled = true; });
-    const steer = request(0);
+    const steer = await request(0);
     expect(steer).toMatchObject({ version: 1, nonce: 'current-pi', runId: 'agent_1', kind: 'steer', message: 'check\nedge cases' });
     receipt({ ...steer, nonce: 'old-pi', ok: true });
     receipt({ ...steer, runId: 'other-run', ok: true });
@@ -478,25 +480,37 @@ describe('Pi adapter desktop subagent controls', () => {
 
     internal._busy = false;
     const stopping = a.controlSubagent('agent_2', 'stop');
-    const stop = request(1);
+    const stop = await request(1);
     expect(stop).not.toHaveProperty('message');
     receipt({ ...stop, ok: true });
     await stopping;
-    expect(sent.map((m) => m.type)).toEqual(['prompt', 'prompt']);
+    expect(sent.map((m) => m.type)).toEqual(['get_commands', 'prompt', 'get_commands', 'prompt']);
     expect(internal._busy).toBe(false);
     expect(events.some((e) => e.type === 'status' && e.status === 'running')).toBe(false);
     expect(events.some((e) => e.type === 'item.upsert' && e.item.kind === 'user')).toBe(false);
   });
 
+  it('never sends the control when another extension makes the bare command name ambiguous', async () => {
+    for (const commands of [
+      [{ name: 'vocs-subagent-control:1', source: 'extension' }, { name: 'vocs-subagent-control:2', source: 'extension' }],
+      [],
+    ]) {
+      const { a, prompts } = controllable(commands);
+      await expect(a.controlSubagent('agent_1', 'steer', 'wrap up')).rejects.toThrow('Pi subagent controls are unavailable');
+      expect(prompts()).toHaveLength(0);
+    }
+  });
+
   it('refuses without the control capability and rejects a pending control when Pi stops', async () => {
-    const { a, sent, internal } = controllable();
+    const { a, sent, prompts, internal, request } = controllable();
     internal.extensionCapabilities.delete('subagent-control');
     await expect(a.controlSubagent('agent_1', 'stop')).rejects.toThrow('Pi subagent controls are unavailable');
     expect(sent).toHaveLength(0);
 
     internal.extensionCapabilities.add('subagent-control');
     const pending = a.controlSubagent('agent_1', 'steer', 'wrap up');
-    expect(sent).toHaveLength(1);
+    await request(0);
+    expect(prompts()).toHaveLength(1);
     void a.dispose();
     await expect(pending).rejects.toThrow('Pi stopped');
   });

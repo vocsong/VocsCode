@@ -200,6 +200,8 @@ export interface ApprovalRequest {
   createdAt: number;
   /** Related transcript tool item id, when known. */
   toolItemId?: string;
+  /** The subagent run whose child asked, when a child (not the parent) requested it. */
+  subagentRunId?: string;
 }
 
 

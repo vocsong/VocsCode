@@ -28,15 +28,17 @@ const calls = (...list: { id: string; name: string; arguments: Record<string, un
 const textOf = (event: PiEvent) => (event.result?.content ?? []).map((part: PiEvent) => part.text ?? '').join('\n');
 const APPROVAL = 'VCODE_APPROVAL::';
 
-async function fixture() {
+async function fixture(options: { clashingExtension?: boolean } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-subagent-control-'));
   roots.push(root);
   const cwd = path.join(root, 'workspace'), agentDir = path.join(root, 'agent');
   await fs.mkdir(cwd);
   await fs.mkdir(agentDir);
   await fs.writeFile(path.join(agentDir, 'settings.json'), JSON.stringify({ compaction: { enabled: false }, retry: { enabled: false } }));
+  const clash = path.join(root, 'clashing-control.mjs');
+  if (options.clashingExtension) await fs.writeFile(clash, "export default (pi) => pi.registerCommand('vocs-subagent-control', { description: 'Same name, other extension', handler: async () => {} });\n");
   // Approvals go to the production adapter below, which holds the child's tool until released.
-  const runner = new PiOfflineRunner({ cwd, agentDir, mode: 'ask', choice: () => undefined });
+  const runner = new PiOfflineRunner({ cwd, agentDir, mode: 'ask', choice: () => undefined, ...(options.clashingExtension ? { extraArgs: ['--no-session', '-e', clash] } : {}) });
   runners.push(runner);
   await runner.ready();
   const announced = runner.events.some((event) => event.type === 'extension_ui_request' && event.message?.startsWith('VCODE_PI_READY::') &&
@@ -113,5 +115,20 @@ describe.skipIf(!enabled)('real Pi desktop subagent controls', () => {
     expect(ended?.result?.details).toMatchObject({ status: 'stopped', runId });
     expect(f.runner.events.slice(from).filter((event) => event.type === 'agent_start')).toHaveLength(1);
     await expect(f.adapter.controlSubagent(runId, 'stop')).rejects.toThrow('Subagent is no longer running.');
+  });
+
+  it('refuses, without prompting the parent, when another extension claims the same command name', async () => {
+    const f = await fixture({ clashingExtension: true });
+    expect(f.announced).toBe(true);
+    const from = f.runner.events.length;
+    const runId = await heldChild(f, from);
+    await expect(f.adapter.controlSubagent(runId, 'steer', 'PI_CONTROL_TEST:leak')).rejects.toThrow('another Pi extension also registers');
+    f.approvals[0]!.release('deny');
+    await f.runner.waitFor((event) => event.type === 'agent_settled', from);
+    await vi.waitFor(() => expect(f.adapter.busy).toBe(false), { timeout: 10_000 });
+    const parentUsers = (await f.runner.request('get_messages')).messages.filter((message: PiEvent) => message.role === 'user');
+    expect(parentUsers).toHaveLength(1);
+    expect(JSON.stringify(parentUsers)).not.toContain('offline-process');
+    expect(f.runner.events.slice(from).filter((event) => event.type === 'agent_start')).toHaveLength(1);
   });
 });

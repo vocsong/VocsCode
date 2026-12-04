@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAdapter } from '../src/main/harness/registry';
-import type { HarnessAdapter } from '../src/main/harness/types';
+import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { SessionManager, type SessionManagerDeps } from '../src/main/session-manager';
 import { SessionStore } from '../src/main/store';
 import { defaultSettings } from '../src/main/settings';
@@ -18,12 +18,14 @@ vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 
 type ControlFn = NonNullable<HarnessAdapter['controlSubagent']>;
 let adapter: HarnessAdapter & { send: ReturnType<typeof vi.fn>; controlSubagent: ReturnType<typeof vi.fn<ControlFn>> };
+let harnessCtx: HarnessContext;
 const dirs: string[] = [];
 const managers: SessionManager[] = [];
 
 beforeEach(() => {
   vi.mocked(createAdapter).mockReset();
   vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
+    harnessCtx = ctx;
     adapter = {
       id: 'pi', busy: false,
       start: vi.fn(async () => { ctx.emit({ type: 'status', status: 'idle' }); }),
@@ -92,5 +94,29 @@ describe('desktop subagent Stop and Steer', () => {
     delete (adapter as Partial<HarnessAdapter>).controlSubagent;
     expect(await manager.subagentCommand(meta.id, 'agent_1', 'steer', 'focus')).toMatchObject({ ok: false, error: expect.stringContaining('not available') });
     expect(adapter.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('denies the stopped run’s pending approval cards, and only those', async () => {
+    const { manager, meta } = await runningPiSession();
+    const draft = (subagentRunId?: string) => ({ kind: 'command' as const, title: 'pi wants to run a command', command: 'echo hi', options: [{ id: 'allow', label: 'Allow', kind: 'allow' as const }, { id: 'deny', label: 'Deny', kind: 'deny' as const }], ...(subagentRunId ? { subagentRunId } : {}) });
+    const decided: Record<string, string> = {};
+    const ask = (key: string, runId?: string) => void harnessCtx.requestApproval(draft(runId)).then((d) => { decided[key] = `${d.optionId}:${d.note ?? ''}`; });
+    ask('stopped', 'agent_1');
+    ask('sibling', 'agent_2');
+    ask('parent');
+
+    expect(await manager.subagentCommand(meta.id, 'agent_1', 'steer', 'keep going')).toEqual({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(decided).toEqual({});
+
+    expect(await manager.subagentCommand(meta.id, 'agent_1', 'stop')).toEqual({ ok: true });
+    await vi.waitFor(() => expect(decided).toEqual({ stopped: 'deny:Subagent stopped' }));
+    const cards = (await manager.transcript(meta.id)).filter((item) => item.kind === 'approval');
+    expect(cards.filter((item) => item.kind === 'approval' && item.decision).map((item) => item.kind === 'approval' && item.request.subagentRunId)).toEqual(['agent_1']);
+
+    adapter.controlSubagent.mockRejectedValueOnce(new Error('Subagent is no longer running.'));
+    expect(await manager.subagentCommand(meta.id, 'agent_2', 'stop')).toMatchObject({ ok: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(Object.keys(decided)).toEqual(['stopped']);
   });
 });

@@ -230,7 +230,10 @@ The right panel is a vertical split:
   and **Stop** / **Steer** for a running run. Pi applies them through the host-only
   `/vocs-subagent-control` command, which never reaches the parent model or starts a turn; the app
   reports success only after the extension confirms that exact request reached the child, and shows
-  the reason otherwise (for example, a run that already finished or is still starting).
+  the reason otherwise (for example, a run that already finished or is still starting). Stop also
+  denies any approval card that child is waiting on ("Subagent stopped"), so the child can settle and
+  a stale card can't grant the session anything. If another Pi extension registers the same command
+  name, Pi renames both and the app refuses the control rather than let it reach the parent.
 - A harness with no runs at all explains that rather than showing an empty pane.
 - The run list is one of up to three views, and the strip appears only for harnesses with something
   in it: **Runs** always, **Agents** for pi (the `.pi/agents` manager), **Models** for Claude.
