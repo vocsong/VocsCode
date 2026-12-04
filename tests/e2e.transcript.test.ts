@@ -529,6 +529,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       });
       const win = await routineApp.firstWindow();
       await win.waitForSelector('.brand', { timeout: 60_000 });
+      await expectQuietWindow(routineApp);
       const clock = win.getByTestId('session-row').getByRole('img', { name: 'Has active routines' });
       await clock.waitFor({ state: 'visible' });
       await win.getByRole('button', { name: 'Routines', exact: true }).click();
@@ -536,7 +537,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       const review = list.getByRole('listitem').filter({ hasText: 'Review notes' });
       const reminders = list.getByRole('listitem').filter({ hasText: 'Check reminders' });
       await review.getByText('every 15m · Runs: 1').waitFor();
-      await reminders.getByText('once in 45m · Runs: 0').waitFor();
+      await reminders.getByText('Once · Runs: 0').waitFor();
       await expect.poll(() => list.getByRole('listitem').count()).toBe(2);
       await fs.mkdir(shots, { recursive: true });
       await win.locator('aside.panel').screenshot({ path: path.join(shots, 'routines-tab.png') });

@@ -54,9 +54,19 @@ it('opens the Routines tab and explains how to create a Routine when empty', asy
   expect(screen.getByText(/routine tools.*real turn/)).toBeTruthy();
 });
 
+it.each(['cursor', 'antigravity'] as const)('explains why %s cannot create Routines', async (harness) => {
+  const { bridge } = fixture([]);
+  disconnect = connectRoutines(bridge);
+  useStore.setState({ panelTab: 'routines' });
+  render(<RightPanel session={{ ...session, config: { ...session.config, harness } }} />);
+  await screen.findByText('No Routines yet');
+  expect(screen.getByText('This harness can’t create Routines.')).toBeTruthy();
+  expect(screen.queryByText(/Ask the agent/)).toBeNull();
+});
+
 it('lists only this session’s Routines and dispatches controls by id', async () => {
   const daily = { ...routine, id: 'r2', name: 'Daily check', kind: 'at', spec: '09:00', paused: true, lastOutcome: undefined } as const;
-  const once = { ...routine, id: 'r3', name: 'One-time reminder', kind: 'in', spec: '45m', lastOutcome: undefined } as const;
+  const once = { ...routine, id: 'r3', name: 'One-time reminder', kind: 'in', spec: '45m', nextRunAt: 2_700_000, runs: 0, lastOutcome: undefined } as const;
   const other = { ...routine, id: 'r4', sessionId: 'other', name: 'Other session' };
   const { bridge } = fixture([routine, daily, once, other]);
   disconnect = connectRoutines(bridge);
@@ -66,7 +76,9 @@ it('lists only this session’s Routines and dispatches controls by id', async (
   expect(list.getAllByRole('listitem')).toHaveLength(3);
   expect(list.getByText('every 15m · Runs: 2')).toBeTruthy();
   expect(list.getByText(/daily 09:00/)).toBeTruthy();
-  expect(list.getByText(/once in 45m/)).toBeTruthy();
+  const oneShot = within(list.getByText('One-time reminder').closest('li') as HTMLElement);
+  expect(oneShot.getByText('Once · Runs: 0')).toBeTruthy();
+  expect(oneShot.getByText(/Next fire:/).querySelector('time')?.dateTime).toBe('1970-01-01T00:45:00.000Z');
   expect(list.getByText(/Last outcome: Skipped.*Awaiting approval/)).toBeTruthy();
   expect(list.queryByText('Other session')).toBeNull();
   const recurring = within(list.getByText('Review notes').closest('li') as HTMLElement);

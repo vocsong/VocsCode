@@ -173,7 +173,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {tab === 'files' && <FilesTab key={`${session.id}:${session.cwd}`} session={session} />}
           {tab === 'branches' && <BranchesTab session={session} cache={cache} />}
           {tab === 'goal' && <GoalTab session={session} />}
-          {tab === 'routines' && window.routines && <RoutinesTab sessionId={session.id} bridge={window.routines} />}
+          {tab === 'routines' && window.routines && <RoutinesTab sessionId={session.id} harness={session.config.harness} bridge={window.routines} />}
           {tab === 'usage' && <UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} />}
           {tab === 'terminal' && <TerminalPanel session={session} />}
         </div>
