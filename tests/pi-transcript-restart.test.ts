@@ -457,7 +457,11 @@ it.each([
   expect(await restart()).toStrictEqual(before);
 }));
 
-it.each([false, true])('uses update bounds when a shifted partial snapshot omits an open tool (cached prefix: %s)', (safePrefix) => replay(async ({ feed, live, restart }) => {
+it.each([
+  { name: 'no verified prefix', safePrefix: false, laterOpen: false },
+  { name: 'verified cached prefix', safePrefix: true, laterOpen: false },
+  { name: 'verified cached prefix and a later open tool', safePrefix: true, laterOpen: true },
+])('uses update bounds when a shifted partial snapshot omits an open tool: $name', ({ safePrefix, laterOpen }) => replay(async ({ feed, live, restart }) => {
   const first = { ...call, id: 'first' };
   const pending = { ...call, id: 'not-published' };
   feed(start);
@@ -466,7 +470,9 @@ it.each([false, true])('uses update bounds when a shifted partial snapshot omits
   if (safePrefix) feed(indexedUpdate('text_end', 3, { content: 'known prefix' }));
   feed(indexedUpdate('toolcall_start', 4, { id: pending.id }));
   feed(indexedUpdate('text_delta', 5, { delta: 'unverified tail' }));
-  feed(end(toolBlock, ...(safePrefix ? [] : [textBlock('unverified tail')])));
+  const later = { ...call, id: 'later-open' };
+  if (laterOpen) feed(indexedUpdate('toolcall_start', 6, { id: later.id }));
+  feed(end(toolBlock, ...(safePrefix ? [] : [textBlock('unverified tail')]), ...(laterOpen ? [{ type: 'toolCall', ...later }] : [])));
   const before = await live();
   expect.soft(visible(before)).toStrictEqual([
     userRow, { kind: 'tool', id: first.id }, toolRow, ...(safePrefix ? [assistant('known prefix')] : []),
@@ -714,6 +720,25 @@ it.each([
   if (goal()?.goal?.iterations) await expect.poll(() => prompts.length).toBe(2);
   expect.soft(prompts, 'actual Pi prompt writes').toEqual(continuations ? ['go', expect.stringContaining('Goal check-in 1/3')] : ['go']);
   expect(await restart()).toEqual(await appended());
+}));
+
+it.each(['snapshot', 'anonymous update'] as const)('does not accept a Pi Goal reply across a %s boundary', (boundary) => goalReplay(async ({ feed, settled, goal, live }) => {
+  feed(goalStart);
+  const pending = { ...goalTool, id: 'unpublished' };
+  feed(indexedUpdate('toolcall_end', 0, { toolCall: goalTool }));
+  if (boundary === 'snapshot') {
+    feed(indexedUpdate('text_delta', 1, { delta: finalToken }));
+    feed(goalMessageEnd('toolUse', pending, goalTool, textBlock(finalToken)));
+  } else {
+    feed(indexedUpdate('toolcall_start', 1, { id: '' }));
+    feed(goalMessageEnd('toolUse', thinkingBlock('before'), goalTool, textBlock(finalToken)));
+  }
+  feed(goalStart);
+  feed(goalMessageEnd('stop', thinkingBlock('No eligible prose.')));
+  feed({ type: 'agent_settled' });
+  await settled();
+  expect.soft(goal()?.goal).toMatchObject({ status: 'active', iterations: 1 });
+  if (boundary === 'anonymous update') expect((await live()).filter((item) => item.kind === 'assistant').map((item) => item.text)).not.toContain(finalToken);
 }));
 
 const goalThinkingOnly = (feed: (event: object) => void) => {
