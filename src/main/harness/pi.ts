@@ -605,9 +605,14 @@ export class PiAdapter implements HarnessAdapter {
     }
     const from = this.assistantStartIn(cursor, content);
     const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
-    const tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
-    if (from !== undefined && !tail.length && !owned.has(from)) this.releaseHeldDeltas(from, Math.min(limit, this.assistantDeltaLimit(from)));
-    this.settleAssistantContent(from !== undefined && !tail.length && !owned.has(from) ? this.completedContent(from, tailLimit) : tail, model);
+    let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
+    if (from !== undefined && !tail.length && !owned.has(from)) {
+      const fallbackLimit = Math.min(limit, this.assistantDeltaLimit(from));
+      this.releaseHeldDeltas(from, fallbackLimit);
+      // An empty terminal snapshot has no content bounds; use only the known tool boundary.
+      tail = this.completedContent(from, content.length ? tailLimit : fallbackLimit);
+    }
+    this.settleAssistantContent(tail, model);
     // Tool ends can arrive out of slot order. Such a segment may have no row to update;
     // publish it at the first safe final boundary, without moving either tool row.
     if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
