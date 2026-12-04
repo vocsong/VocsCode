@@ -388,6 +388,36 @@ describe('file mentions open the right-panel preview', () => {
     await expectEditor('first file');
   });
 
+  it('mounts one fresh alert per failed lookup, even when the retry fails before React paints', async () => {
+    invokeMock.mockImplementation(async (channel: string) => channel === 'fs:resolve' ? { status: 'missing' } : {});
+    render(<FilePreviewPane />);
+    act(() => useStore.getState().revealFile(session.id, 'gone.ts'));
+    const pane = await screen.findByTestId('file-pane');
+    const first = await screen.findByRole('alert');
+    // Count alerts after every DOM change: a screen reader must never meet two at once.
+    const counts: number[] = [];
+    const observer = new MutationObserver(() => counts.push(pane.querySelectorAll('[role="alert"]').length));
+    observer.observe(pane, { childList: true, subtree: true });
+    const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const wasAct = actEnvironment.IS_REACT_ACT_ENVIRONMENT;
+    // Electron answers fs:resolve before React's scheduled render can paint the cleared alert,
+    // so the clear and the new failure land in one commit. React's real scheduler reproduces that;
+    // act() would flush the cleared state first and hide the reuse.
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      useStore.getState().revealFile(session.id, 'gone.ts');
+      await waitFor(() => expect(invokeMock.mock.calls.filter(([channel]) => channel === 'fs:resolve')).toHaveLength(2));
+      await waitFor(() => expect(screen.getByRole('alert')).not.toBe(first));
+    } finally {
+      actEnvironment.IS_REACT_ACT_ENVIRONMENT = wasAct;
+      observer.disconnect();
+    }
+    expect(first.isConnected).toBe(false);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toBe('gone.ts was not found in G:/proj/a');
+    expect(Math.max(...counts)).toBe(1);
+  });
+
   it('ignores an older resolution when a newer reference has already opened', async () => {
     let resolveOld!: (result: unknown) => void;
     const old = new Promise((resolve) => { resolveOld = resolve; });
