@@ -211,6 +211,43 @@ const indexedUpdate = (type: string, contentIndex: number, fields: object = {}) 
 const executeStart = (toolCall = call) => ({ type: 'tool_execution_start', toolCallId: toolCall.id, toolName: toolCall.name, args: toolCall.arguments });
 const a4Marker = 'indexed prose exactly once';
 
+it.each([
+  { kind: 'text', finalText: '' },
+  { kind: 'thinking', finalText: '' },
+  { kind: 'text', finalText: 'authoritative text' },
+] as const)('settles indexed Pi $kind without a delta (terminal text="$finalText")', ({ kind, finalText }) => replay(async ({ feed, live, appended, restart, settled }) => {
+  const marker = 'indexed end only';
+  const row = kind === 'text' ? assistant(finalText || marker) : assistant('', marker);
+  feed(start);
+  feed(indexedUpdate(`${kind}_end`, 0, { content: marker }));
+  expect(visible(await live())).toStrictEqual([userRow]);
+  // Defensive adapter input: this does not claim that the native serializer drops final content.
+  feed(finalText ? end(textBlock(finalText)) : end());
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before), 'one settled indexed end in the live transcript').toStrictEqual([userRow, row, { kind: 'turn' }]);
+  expect.soft(before.at(-1)).toMatchObject({ kind: 'turn', status: 'completed' });
+  expect.soft(await appended()).toStrictEqual(before);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it('settles indexed Pi ends only before an unpublished tool on an aborted empty snapshot', () => replay(async ({ feed, live, appended, restart, settled }) => {
+  feed(start);
+  feed(indexedUpdate('text_end', 0, { content: 'safe prefix' }));
+  feed(indexedUpdate('toolcall_start', 1));
+  feed(indexedUpdate('thinking_end', 2, { content: 'unpublished tail' }));
+  expect(visible(await live())).toStrictEqual([userRow]);
+  feed({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [] } });
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before), 'only the prefix before the unpublished tool').toStrictEqual([userRow, assistant('safe prefix'), { kind: 'turn' }]);
+  expect.soft(before.at(-1)).toMatchObject({ kind: 'turn', status: 'interrupted' });
+  expect.soft(await appended()).toStrictEqual(before);
+  expect(await restart()).toStrictEqual(before);
+}));
+
 it.each(['text', 'thinking'] as const)('A4: keeps %s after a Pi tool whose ID arrives late', (kind) => replay(async ({ feed, live, appended, restart, settled }) => {
   const block = kind === 'text' ? textBlock(a4Marker) : thinkingBlock(a4Marker);
   const row = kind === 'text' ? assistant(a4Marker) : assistant('', a4Marker);
