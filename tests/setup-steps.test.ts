@@ -30,7 +30,8 @@ describe('setupReadiness', () => {
     const cli = { available: true, version: '0.85.1', authenticated: true } as const;
     const fromPath = ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, version: '0.85.1', source: 'pi' } }, models, true);
     expect(fromPath).toMatchObject({ summary: 'Needs install', next: { id: 'install', action: { kind: 'install', id: 'pi-sdk', label: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` } } });
-    expect(fromPath.next?.detail).toMatch(/Your Pi is 0\.85\.1; Pi SDK mode needs 0\.87\.0.*your Pi CLI stays as it is/);
+    expect(fromPath.next?.detail).toContain(`Your Pi is 0.85.1; Pi SDK mode needs ${PI_SDK_COMPATIBLE_VERSION}`);
+    expect(fromPath.next?.detail).toContain('your Pi CLI stays as it is');
     expect(ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'settings', path: '/nope' } }, models, true).next?.detail)
       .toMatch(/path in Settings isn’t a Pi SDK install.*clears that path/);
     expect(ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION } }, models, true).next?.detail).toBe(`Pi SDK mode needs Pi ${PI_SDK_COMPATIBLE_VERSION}. Vocs Code installs it in its own folder.`);
