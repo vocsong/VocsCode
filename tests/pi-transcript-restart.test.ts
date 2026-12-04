@@ -416,6 +416,47 @@ it.each([
   expect(await restart()).toStrictEqual(before);
 }));
 
+it('appends earlier Pi prose before releasing a held tail on a partial snapshot', () => replay(async ({ feed, live, appended, restart, settled }) => {
+  const second = { ...call, id: 'read-2' };
+  const third = { ...call, id: 'read-3' };
+  feed(start);
+  feed(indexedUpdate('text_end', 0, { content: 'earlier' }));
+  feed(indexedUpdate('toolcall_start', 1, { id: call.id }));
+  feed(indexedUpdate('toolcall_start', 2, { id: second.id }));
+  feed(indexedUpdate('toolcall_end', 2, { toolCall: second }));
+  feed(indexedUpdate('toolcall_end', 1, { toolCall: call }));
+  feed(indexedUpdate('toolcall_start', 3, { id: third.id }));
+  feed(indexedUpdate('text_delta', 4, { delta: 'later' }));
+  feed(compactUpdate({ type: 'toolcall_end', toolCall: third }));
+  const prefix = [userRow, { kind: 'tool', id: second.id }, toolRow, { kind: 'tool', id: third.id }];
+  expect(visible(await live())).toStrictEqual(prefix);
+  const final = end(textBlock('earlier'), toolBlock, { type: 'toolCall', ...second }, { type: 'toolCall', ...third });
+  feed({ ...final, message: { ...final.message, stopReason: 'aborted' } });
+  for (const { id } of [second, call, third]) feed({ ...endTool, toolCallId: id });
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([...prefix, assistant('earlier'), assistant('later'), { kind: 'turn' }]);
+  expect.soft(before.at(-1)).toMatchObject({ kind: 'turn', status: 'interrupted' });
+  expect.soft(await appended()).toStrictEqual(before);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it.each([
+  { lane: 'both authoritative blocks', content: [thinkingBlock('plan'), textBlock('answer')], expected: assistant('answer', 'plan') },
+  { lane: 'only a cached end', content: [], expected: assistant('cached tail') },
+])('recovers Pi prose once when the tool slot shifts: $lane', ({ content, expected }) => replay(async ({ feed, live, appended, restart }) => {
+  feed(start);
+  feed(tool); // Compact update puts the tool at index 1; the closing snapshot puts it at 0.
+  feed(indexedUpdate('text_end', 2, { content: 'cached tail' }));
+  feed(end(toolBlock, ...content));
+  feed(endTool);
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([userRow, toolRow, expected]);
+  expect.soft(await appended()).toStrictEqual(before);
+  expect(await restart()).toStrictEqual(before);
+}));
+
 it.each(['new message', 'settlement', 'disposal'])('A4: drops the unclaimed length tail on %s', (boundary) => replay(async ({ feed, live, restart, settled, dispose }) => {
   feed(start);
   feed(indexedUpdate('toolcall_start', 0, { id: call.id }));
