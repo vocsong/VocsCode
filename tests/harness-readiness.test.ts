@@ -11,6 +11,7 @@ import { openHarnessLogin } from '../src/main/harness-setup';
 import { listHarnessModels } from '../src/main/harness/registry';
 import { RuntimeResolver, clearRuntimeProbeCache, clearWhichCache } from '../src/main/runtime';
 import { defaultSettings } from '../src/main/settings';
+import { PI_SDK_COMPATIBLE_VERSION, managedPiSdkPackage, managedPiSdkPrefix } from '../src/main/pi/sdk-runtime';
 
 const { spawnTool, killTree } = vi.hoisted(() => ({ spawnTool: vi.fn(), killTree: vi.fn() }));
 vi.mock('../src/main/harness/spawn', () => ({
@@ -266,10 +267,76 @@ describe('harness setup checks', () => {
     expect(authCalls).toBe(2);
   });
 
+  it('signs in to Pi through the app-installed SDK launcher when no Pi CLI is on PATH', async () => {
+    const { runtime, dir } = await resolver();
+    vi.mocked(runtime.resolve).mockReturnValue(null);
+    const appRuntimeDir = runtime.runtimePaths.appRuntimeDir;
+    const pkg = managedPiSdkPackage(appRuntimeDir);
+    await fs.mkdir(pkg, { recursive: true });
+    await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: PI_SDK_COMPATIBLE_VERSION }));
+    const prefix = managedPiSdkPrefix(appRuntimeDir);
+    const shim = process.platform === 'win32' ? path.join(prefix, 'pi.cmd') : path.join(prefix, 'bin', 'pi');
+    await fs.mkdir(path.dirname(shim), { recursive: true });
+    await fs.writeFile(shim, '');
+    const launch = vi.fn((_file: string, _args: string[], _options: SpawnOptions) => {
+      const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    });
+    await expect(openHarnessLogin(runtime, 'pi', false, {
+      platform: 'win32', which: (tool) => path.join(dir, `${tool}.exe`), spawn: launch as unknown as typeof spawn
+    })).resolves.toEqual({ ok: true });
+    const [, args] = launch.mock.calls[0]!;
+    const script = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+    expect(script).toContain(`& '${shim.replaceAll("'", "''")}'`);
+    // A pinned Pi path that no longer exists doesn't win over that install either.
+    vi.mocked(runtime.resolve).mockReturnValue({ path: path.join(dir, 'gone', 'pi.cmd'), source: 'settings' });
+    await expect(openHarnessLogin(runtime, 'pi', false, {
+      platform: 'win32', which: (tool) => path.join(dir, `${tool}.exe`), spawn: launch as unknown as typeof spawn
+    })).resolves.toEqual({ ok: true });
+    const [, pinnedArgs] = launch.mock.calls[1]!;
+    expect(Buffer.from(pinnedArgs[pinnedArgs.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le')).toContain(`& '${shim.replaceAll("'", "''")}'`);
+    vi.mocked(runtime.resolve).mockReturnValue(null);
+    // Without that install there is still nothing to launch.
+    await fs.rm(path.join(pkg, 'package.json'));
+    await expect(openHarnessLogin(runtime, 'pi', false, { platform: 'win32', spawn: launch as unknown as typeof spawn })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('never blocks the availability check on an auth.json that is not a regular file', async () => {
+    const { runtime } = await resolver();
+    vi.mocked(runtime.resolve).mockReturnValue(null);
+    const agent = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-agent-'));
+    dirs.push(agent);
+    // A directory stands in for a FIFO or device: both must be skipped without reading.
+    await fs.mkdir(path.join(agent, 'auth.json'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', agent);
+    for (const key of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY']) vi.stubEnv(key, '');
+    expect(await runtime.availability('pi')).toMatchObject({ available: false, authenticated: false });
+  });
+
+  it('checks the Pi profile sign-in even when only the SDK is installed', async () => {
+    const { runtime } = await resolver();
+    vi.mocked(runtime.resolve).mockReturnValue(null);
+    const status = await runtime.availability('pi');
+    expect(status.available).toBe(false);
+    expect(status).toHaveProperty('authenticated');
+    expect(typeof status.authenticated).toBe('boolean');
+  });
+
   it('rejects unknown installer ids before starting any process', async () => {
     const { runtime } = await resolver();
     spawnTool.mockImplementation(() => answer(''));
     await expect(runtime.install('unknown-package' as never)).rejects.toThrow(/unsupported|unknown/i);
     expect(spawnTool).not.toHaveBeenCalled();
+  });
+
+  it('installs the pinned Pi SDK under its own prefix, leaving the Pi CLI in the runtime dir alone', async () => {
+    const { runtime } = await resolver();
+    spawnTool.mockImplementation(() => answer('added 1 package'));
+    await expect(runtime.install('pi-sdk')).resolves.toMatchObject({ ok: true });
+    const [, args] = spawnTool.mock.calls[0]!;
+    const prefix = managedPiSdkPrefix(runtime.runtimePaths.appRuntimeDir);
+    expect(args).toEqual(['install', '-g', '--prefix', prefix, `@earendil-works/pi-coding-agent@${PI_SDK_COMPATIBLE_VERSION}`]);
+    expect(prefix).not.toBe(runtime.runtimePaths.appRuntimeDir);
   });
 });

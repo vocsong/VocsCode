@@ -1,0 +1,74 @@
+/* Harness setup: New Session's inline checklist and the rows in Settings → Harnesses. */
+@layer tokens, reset, base, components, features, themes, modes;
+@layer features {
+.setup-mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  color: var(--fg-muted);
+}
+.setup-mark.is-done { background: var(--green-soft); border-color: var(--green); color: var(--green); }
+.setup-mark.is-todo { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+
+/* New Session */
+.setup-checklist {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 300px;
+}
+.setup-checklist-head { display: flex; flex-direction: column; gap: 2px; }
+.setup-checklist-head strong { font-size: 14px; }
+.setup-checklist-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.setup-checklist-step { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); }
+.setup-checklist-step:first-child { border-top: 0; }
+.setup-checklist-step.is-next { background: var(--accent-soft); margin: 0 -16px; padding: 12px 16px; border-radius: var(--radius-sm); border-top-color: transparent; }
+.setup-checklist-step.is-next + .setup-checklist-step { border-top-color: transparent; }
+.setup-checklist-title { font-weight: 600; font-size: 13px; }
+.setup-checklist-step.is-unknown .setup-checklist-title,
+.setup-checklist-step.is-checking .setup-checklist-title { color: var(--fg-muted); }
+.setup-checklist-detail { color: var(--fg-muted); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.setup-checklist-actions { margin-top: 8px; }
+.setup-checklist-foot { margin: auto 0 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.setup-log { max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 var(--mono); }
+
+/* Settings → Harnesses */
+.harness-setup-list { display: flex; flex-direction: column; gap: 18px; margin-top: 16px; }
+.harness-setup-group { display: flex; flex-direction: column; gap: 6px; }
+.harness-setup-group-label { font-size: 11px; font-weight: 700; color: var(--fg-muted); text-transform: uppercase; letter-spacing: .04em; }
+.harness-setup-row { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elev); padding: 10px 12px; }
+.harness-setup-row.is-focused { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.harness-setup-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.harness-setup-name { min-width: 150px; }
+.harness-setup-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px; }
+.harness-setup-steps li { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-muted); padding: 1px 8px 1px 2px; border-radius: 999px; border: 1px solid var(--border); }
+.harness-setup-steps li .setup-mark { width: 16px; height: 16px; font-size: 10px; }
+.harness-setup-steps li.is-done { color: var(--green); }
+.harness-setup-steps li.is-todo { color: var(--amber); border-color: var(--amber); }
+.harness-setup-detail { margin: 6px 0 0 160px; }
+.harness-setup-advanced { margin: 10px 0 0 160px; padding-top: 10px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 8px; }
+.harness-setup-advanced .mono { overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .harness-setup-detail, .harness-setup-advanced { margin-left: 0; }
+  .harness-setup-name { min-width: 0; }
+}
+
+/* New Session: compact notice above a working model picker, and the in-place path field. */
+.setup-notice { border: 1px solid var(--amber); background: var(--amber-soft); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.setup-notice-line { display: flex; gap: 8px; align-items: flex-start; line-height: 1.45; overflow-wrap: anywhere; }
+.setup-notice .setup-checklist-actions { margin-top: 0; }
+.setup-path { display: flex; flex-direction: column; gap: 4px; }
+.setup-path input { flex: 1; min-width: 0; }
+.setup-path .link-btn { align-self: flex-start; }
+}
