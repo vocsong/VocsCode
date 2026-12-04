@@ -10,6 +10,7 @@ import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, whic
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
 import { withProcessOwner } from './process-context';
 import { managedPiExecutable } from './pi/sdk-runtime';
+import { exists } from './util/fs';
 
 const SDKS: Partial<Record<HarnessId, string>> = {
   claude: '@anthropic-ai/claude-agent-sdk', 'codex-exec': '@openai/codex-sdk'
@@ -117,7 +118,7 @@ export async function openHarnessLogin(
   const resolved = runtime.resolve(harness === 'antigravity' ? 'agy' : harness);
   // With only the app-installed Pi SDK (or a pinned Pi path that no longer exists), its own `pi`
   // launcher signs in to the same Pi profile.
-  const usable = resolved && (resolved.source !== 'settings' || (await fs.stat(resolved.path).catch(() => undefined))?.isFile()) ? resolved.path : undefined;
+  const usable = resolved && (resolved.source !== 'settings' || await exists(resolved.path)) ? resolved.path : undefined;
   const binary = usable ?? (harness === 'pi' ? managedPiExecutable(runtime.runtimePaths.appRuntimeDir) : undefined) ?? resolved?.path;
   if (!binary) return { ok: false, error: 'Install or repair this runtime first, then recheck setup.' };
   const cwd = path.join(runtime.runtimePaths.appRuntimeDir, 'sign-in');
