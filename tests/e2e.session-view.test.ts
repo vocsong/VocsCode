@@ -91,10 +91,14 @@ async function expectSessionLabel(container: Locator, expected: { harness: Sessi
   await pill.waitFor({ timeout: 10_000 });
   const parts = expected.project !== undefined ? [expected.pill, expected.project, '|', expected.name] : [expected.pill, expected.name];
   expect(await label.locator(':scope > span').allTextContents()).toEqual(parts);
-  return pill.evaluate((el) => {
-    const { color, backgroundColor } = getComputedStyle(el);
-    return { color, backgroundColor };
+  const logo = await pill.evaluate((el) => {
+    const svg = el.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+    const { backgroundColor } = getComputedStyle(el);
+    const rect = svg?.getBoundingClientRect();
+    return { logo: svg?.getAttribute('data-logo') ?? null, backgroundColor, rendered: !!rect && rect.width > 0 && rect.height > 0 };
   });
+  expect(logo).toEqual({ logo: expected.harness, backgroundColor: 'rgba(0, 0, 0, 0)', rendered: true });
+  return logo;
 }
 
 async function expectMenuLeft(menu: Locator, target: Locator): Promise<void> {
@@ -799,13 +803,25 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     const claudeColors = await expectSessionLabel(claudeRow, { harness: claude.harness, pill: claude.pill, name: claude.name });
     const nativeColors = await expectSessionLabel(nativeRow, { harness: native.harness, pill: native.pill, name: native.name });
     expect(await claudeRow.locator('.session-label-project, .session-label-separator').count()).toBe(0);
-    const palette = await win.locator('.session-row .harness-pill').evaluateAll((pills) => pills.map((pill) => {
-      const { color, backgroundColor } = getComputedStyle(pill);
-      return { harness: pill.getAttribute('data-harness'), color, backgroundColor };
+    const logos = await win.locator('.session-row .harness-pill').evaluateAll((pills) => pills.map((pill) => {
+      const svg = pill.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+      const { backgroundColor } = getComputedStyle(pill);
+      const pillRect = pill.getBoundingClientRect();
+      const rect = svg?.getBoundingClientRect();
+      const markup = (svg?.innerHTML ?? '').replace(/id="[^"]+"/g, 'id="X"').replace(/url\(#[^)]+\)/g, 'url(#X)');
+      return {
+        harness: pill.getAttribute('data-harness'),
+        logo: svg?.getAttribute('data-logo') ?? null,
+        backgroundColor,
+        slotWidth: Math.round(pillRect.width),
+        rendered: !!rect && rect.width > 0 && rect.height > 0,
+        markup
+      };
     }));
-    expect(palette.map((pill) => pill.harness).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual(HARNESSES.map((harness) => harness.id).sort());
-    expect(new Set(palette.map((pill) => pill.backgroundColor)).size).toBe(HARNESSES.length);
-    expect(new Set(palette.map((pill) => pill.color)).size).toBe(HARNESSES.length);
+    expect(logos.map((pill) => pill.harness).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual(HARNESSES.map((harness) => harness.id).sort());
+    expect(logos.every((pill) => pill.backgroundColor === 'rgba(0, 0, 0, 0)' && pill.rendered && pill.logo === pill.harness)).toBe(true);
+    expect(new Set(logos.map((pill) => pill.slotWidth)).size, 'all harness logos align on one column').toBe(1);
+    expect(new Set(logos.map((pill) => pill.markup)).size).toBe(HARNESSES.length);
 
     // One header row: identity on the left, the working tree's changes and the actions on the right.
     const head = win.locator('.pane.active .header');
@@ -828,6 +844,11 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(await changes.locator('.add').innerText()).toBe('+4'); // +1 in server.ts, +2 and +1 in the new files
     expect(await changes.locator('.del').innerText()).toBe('−0');
     await win.screenshot({ path: path.join(shots, 'session-view-01-default.png') });
+    await win.evaluate(() => window.harness.invoke('settings:update', { theme: 'light' }));
+    await expect.poll(() => win.locator('html').getAttribute('data-scheme')).toBe('light');
+    await win.screenshot({ path: path.join(shots, 'session-view-01-default-light.png') });
+    await win.evaluate(() => window.harness.invoke('settings:update', { theme: 'dark' }));
+    await expect.poll(() => win.locator('html').getAttribute('data-scheme')).toBe('dark');
 
     // The turn's work is one chip with its tally, and the latest plan stays on screen while collapsed.
     const work = win.locator('.work-head');
@@ -888,6 +909,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.getByPlaceholder('Type a command or session name…').waitFor({ timeout: 10_000 });
     expect(await expectSessionLabel(win.locator('.palette-item', { hasText: claude.name }), claude)).toEqual(claudeColors);
     expect(await expectSessionLabel(win.locator('.palette-item', { hasText: native.name }), native)).toEqual(nativeColors);
+    await win.screenshot({ path: path.join(shots, 'session-view-palette.png') });
     await win.keyboard.press('Escape');
     await expect.poll(() => win.locator('.palette').count()).toBe(0);
 
