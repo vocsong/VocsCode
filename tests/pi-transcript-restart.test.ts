@@ -770,7 +770,8 @@ it.each([
   await settled();
 
   const rows = await live();
-  expect(rows.filter(({ kind }) => kind === 'assistant').map(({ text, thinking }) => [text, thinking]))
+  const assistants = rows.filter((item): item is Extract<TranscriptItem, { kind: 'assistant' }> => item.kind === 'assistant');
+  expect(assistants.map(({ text, thinking }) => [text, thinking]))
     .toEqual([[prefix, ''], ...(failed ? [[failed, '']] : []), ['', 'No prose on this turn.']]);
   expect(rows.filter(({ kind }) => kind !== 'info').map(({ kind }) => kind))
     .toEqual(['user', 'assistant', 'tool', ...(failed ? ['assistant'] : []), 'assistant', 'turn']);
