@@ -613,7 +613,7 @@ export class PiAdapter implements HarnessAdapter {
         latestText = item.text;
       }
     };
-    const recovered = new Map<number, { blocks: PiContentBlock[]; model?: string }>();
+    const recovered = new Map<number, () => PiAssistantItem | null>();
     for (const { start, toolId, item } of this.closedSegments) {
       const to = positions.get(toolId);
       if (to === undefined) {
@@ -627,39 +627,50 @@ export class PiAdapter implements HarnessAdapter {
       if (from !== undefined && segmentEnd !== undefined && from < to && from < limit && !owned.has(from)) {
         const blocks = content.slice(from, Math.min(segmentEnd, limit));
         if (item) consider(from, this.settleAssistantContent(blocks, undefined, item));
-        else recovered.set(from, { blocks });
+        else recovered.set(from, () => this.settleAssistantContent(blocks, undefined, null));
         owned.add(from);
       }
     }
-    const from = this.assistantStartIn(cursor, content);
+    const updateFrom = this.assistantStartIn(cursor, content);
+    const lastTool = this.closedSegments.at(-1);
+    const lastPosition = lastTool && positions.get(lastTool.toolId);
+    // Use the published tool's snapshot slot so the tail cannot overlap an orphan segment.
+    const from = lastPosition === undefined ? updateFrom : lastPosition + 1;
     const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
-    let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
-    if (from !== undefined && !tail.length && !owned.has(from)) {
-      const fallbackLimit = Math.min(limit, this.assistantDeltaLimit(from));
-      this.releaseHeldDeltas(from, fallbackLimit);
-      // An empty terminal snapshot has no content bounds; use only the known tool boundary.
-      tail = this.completedContent(from, content.length ? tailLimit : fallbackLimit);
-    }
+    const settleTail = () => {
+      let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
+      // Cache keys use update coordinates. If the snapshot moved the slot, consult the
+      // cache only for an empty suffix with no remaining tool boundary in that snapshot.
+      const sameSlot = from === updateFrom;
+      if (from !== undefined && updateFrom !== undefined && !owned.has(from) && !tail.length &&
+          (sameSlot || (limit === Infinity && from === content.length))) {
+        const fallbackLimit = Math.min(limit, this.assistantDeltaLimit(updateFrom));
+        // This can allocate a row, so release deltas at the tail's turn in the ordered pass.
+        this.releaseHeldDeltas(updateFrom, fallbackLimit);
+        tail = this.completedContent(updateFrom, content.length && sameSlot ? tailLimit : fallbackLimit);
+      }
+      return this.settleAssistantContent(tail, model);
+    };
     if (this.currentAssistant) {
-      const item = this.settleAssistantContent(tail, model);
+      const item = settleTail();
       if (from !== undefined && from < limit && !owned.has(from)) consider(from, item);
       else if (from === undefined && typeof cursor !== 'number' && !cursor.crossedOpenSlot && limit === Infinity) {
         // An already-streamed tail after a published, unindexed tool is admissible even
         // when its exact slot cannot be recovered. Do not infer additional text from the snapshot.
         consider(cursor.from, item);
       }
-    } else if (from !== undefined && tail.length) recovered.set(from, { blocks: tail, model });
+    } else if (from !== undefined && !owned.has(from)) recovered.set(from, settleTail);
     // Out-of-order tool ends can leave segments without an owner. Recover them only
     // when all closed boundaries are verified, without moving published tool rows.
     if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
       for (const [start, end] of segmentEnds) {
         if (start !== from && start < limit && !owned.has(start)) {
-          recovered.set(start, { blocks: content.slice(start, Math.min(end, limit)), model });
+          recovered.set(start, () => this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model, null));
         }
       }
     }
-    for (const [slot, segment] of [...recovered].sort(([a], [b]) => a - b)) {
-      consider(slot, this.settleAssistantContent(segment.blocks, segment.model, null));
+    for (const [slot, settle] of [...recovered].sort(([a], [b]) => a - b)) {
+      consider(slot, settle());
     }
     // Failed messages still belong in the transcript, but a retry stays in this turn.
     // Do not replace the last eligible Goal reply with content from the failed attempt.
