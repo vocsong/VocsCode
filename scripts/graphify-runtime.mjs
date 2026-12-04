@@ -3,7 +3,6 @@ import { createWriteStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -154,8 +153,8 @@ function safeParts(name) {
   return parts;
 }
 
-async function unpackPython(plan, directory) {
-  const win = plan.target === 'win32-x64';
+export async function unpackPython(bytes, directory, target) {
+  const win = target === 'win32-x64';
   const stdlib = win ? 'python/Lib' : 'python/lib/python3.12';
   const excluded = [
     'python/include', 'python/libs', 'python/Scripts', 'python/pythonw.exe', 'python/share/man',
@@ -163,9 +162,8 @@ async function unpackPython(plan, directory) {
     `${stdlib}/ensurepip`, `${stdlib}/site-packages`, `${stdlib}/test`, `${stdlib}/idlelib`,
     `${stdlib}/tkinter`, `${stdlib}/turtledemo`,
   ];
-  const bytes = await getArtifact(plan.distro);
-  await pipeline(Readable.from([bytes]), tar.x({
-    cwd: directory, strict: true, noMtime: true,
+  await tar.extract({
+    input: bytes, cwd: directory, strict: true, noMtime: true,
     filter(name, entry) {
       if (safeParts(name)[0] !== 'python') throw new Error(`Unexpected Python archive entry: ${name}`);
       if (excluded.some((prefix) => name === prefix || name.startsWith(`${prefix}/`)) ||
@@ -176,10 +174,11 @@ async function unpackPython(plan, directory) {
       if (!['Directory', 'File'].includes(entry.type)) throw new Error(`Unexpected Python archive entry type: ${name} (${entry.type})`);
       return true;
     },
-  }));
+  });
   if (!win) {
-    await fs.rename(path.join(directory, 'python/bin/python3.12'), pythonExe(directory, plan.target));
-    await fs.chmod(pythonExe(directory, plan.target), 0o755);
+    const interpreter = pythonExe(directory, target);
+    await fs.rename(path.join(directory, 'python/bin/python3.12'), interpreter);
+    await fs.chmod(interpreter, 0o755);
   }
 }
 
@@ -266,7 +265,7 @@ export async function assertPayload(directory, plan) {
 }
 
 async function assemble(plan, directory) {
-  await unpackPython(plan, directory);
+  await unpackPython(await getArtifact(plan.distro), directory, plan.target);
   const vendor = path.join(directory, 'vendor');
   for (const pkg of plan.packages.values()) await unpackWheel(vendor, pkg);
   for (const file of ['launch.py', 'THIRD_PARTY_NOTICES.md']) await fs.copyFile(path.join(sources, file), path.join(directory, file));
