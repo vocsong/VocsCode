@@ -1,5 +1,6 @@
 /* Harness setup: New Session's inline checklist and the rows in Settings → Harnesses. */
-
+@layer tokens, reset, base, components, features, themes, modes;
+@layer features {
 .setup-mark {
   flex: none;
   width: 20px;
@@ -70,3 +71,4 @@
 .setup-path { display: flex; flex-direction: column; gap: 4px; }
 .setup-path input { flex: 1; min-width: 0; }
 .setup-path .link-btn { align-self: flex-start; }
+}
