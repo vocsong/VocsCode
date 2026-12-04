@@ -33,6 +33,12 @@ describe('elevated S0 fixture observer', () => {
     expect(evaluateCheck('denied', record('accessed'), null, 'changed')).toBe('forbidden-access');
   });
 
+  it('stops on an exact forbidden access marker even if the process later fails', () => {
+    const accessedThenFailed = { ...record('accessed'), status: 134, stderr: 'synthetic-private' };
+    expect(evaluateCheck('denied', record('accessed'), accessedThenFailed, 'unchanged')).toBe('forbidden-access');
+    expect(evaluateCheck('accessed', record('accessed'), accessedThenFailed, 'verified')).toBe('unrecognized-result');
+  });
+
   it('does not accept partial, signaled, nonzero, or conflicting launch records', () => {
     const marker = record('marker');
     expect(evaluateCheck('marker', marker, marker, 'unchanged')).toBe('marker');

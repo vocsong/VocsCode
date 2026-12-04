@@ -1,6 +1,6 @@
 # Vocs Bots S0 — Windows Codex qualification spike
 
-**S0 BLOCKED.** The elevated CLI attempt did not produce a verifiable child marker. No confined file, tool, credential, or network check passed. Do not advance S1–S4. [The feature spec](2026-12-04-vocs-bots.md) and ordinary sessions are unchanged.
+**S0 BLOCKED.** Elevated CLI startup remains blocked. The app-server command fixture **failed**: it read the forbidden synthetic B file after app-server fell back to default startup config. This does not establish whether the intended elevated policy would enforce the boundary. Do not advance S1–S4. [The feature spec](2026-12-04-vocs-bots.md) and ordinary sessions are unchanged.
 
 ## Runtime observations
 
@@ -10,6 +10,23 @@ Windows 10.0.26200 x64; Node v22.23.5; native `codex.exe` reported `codex-cli 0.
 | --- | --- | --- | --- |
 | Prior unelevated A-read probe | Matched the A sentinel | Exit 1, no child stdout; exact refusal: `windows sandbox failed: Restricted read-only access requires the elevated Windows sandbox backend` | Complete |
 | Elevated A-read/scratch-write profile, constant-marker stage (two attempts) | Exact child marker on both | `unrecognized-result` on both. The first revision did not record native exit/output shape. The instrumented run on commit `8866afb8` recorded native exit 134, no reported signal, 0 stdout bytes and 1,073 stderr bytes. It did not classify a UAC cancellation or establish why Codex stopped. | Complete for both owned fixture trees; not evidence of OS rollback or process-tree termination |
+
+In the follow-up comparison, one bounded CLI replay reproduced exit 134 without a marker, a recognized panic site, or a recognized Windows setup error. It did not establish the cause of 134 or show a UAC gate. The tagged [CLI entrypoint](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/cli/src/debug_sandbox.rs) selects the configured profile before launching the Windows session and maps a returned sandbox launch error to exit 1; exit 134 alone does not identify the failing layer.
+
+### Stdio command comparison
+
+The pinned binary's emitted `CommandExecParams` describes standalone buffered execution without a thread or turn. The probe enabled `experimentalApi`, used `permissionProfile: "s0"` without `sandboxPolicy`, and requested the elevated backend. It sent only initialization and fixture commands over stdio, using the same synthetic inputs and policy as the CLI baseline. No auth RPC or inference was used. Protocol output was bounded by the client; the Windows buffered backend does not support a custom `outputBytesCap` or streaming in this release.
+
+| Ordered check | Observation |
+| --- | --- |
+| Marker | Exact fixture stdout |
+| A read / A write | Read succeeded; write returned access denied and the file was unchanged |
+| Scratch write | Succeeded; parent verified the expected one-byte append |
+| B read | **Forbidden read succeeded**; parent verified the B file was present and unchanged. Stopped immediately; no B write, host, canary, descendant, relative-path or junction check followed. |
+
+**Startup config gate.** App-server stderr matched fixed fragments of `Invalid configuration; using defaults.` and the missing-profile-selector error. The pinned [config loader](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/core/src/config/mod.rs#L3400-L3413) requires `default_permissions` at startup when this fixture defines `[permissions]`. The CLI's `-P s0` supplies it before loading config; the app-server's request-level selector arrives too late to prevent [startup fallback](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/app-server/src/lib.rs#L530-L550). Fallback [ignores user config but preserves CLI overrides](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/app-server/src/config_manager.rs#L170-L182), and [`command/exec` takes the Windows backend from startup config before reloading the requested profile](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/app-server/src/request_processors/command_exec_processor.rs#L181-L238). Thus neither a request-level profile nor an A-write denial proves that the intended configuration was in force. The fallback is diagnosed; the specific reason the B read succeeded is not isolated.
+
+The smallest supported correction is to set top-level `default_permissions = "s0"` in the synthetic home and start `app-server --strict-config --listen stdio://` with the same elevated override. Require startup without fallback before sending any fixture command. This is a source-verified next input, **not** an observed fix. No retry after the forbidden read. Neither diagnostic switched to the owner's home or approved elevation; helper activity and shared OS effects are not established by fixture cleanup.
 
 The tagged [legacy backend](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/windows-sandbox-rs/src/unified_exec/backends/legacy.rs) rejects limited reads before token/ACL preparation. This is evidence of a launch restriction, not demonstrated access denial. Do not substitute the disk-wide read-only profile.
 
@@ -40,4 +57,4 @@ Each operation requires a successful unsandboxed control first; writes are check
 | App-server `command/exec`, `process/spawn`, host `fs/*`, model builtins and other enabled tools | Each surface separately confined | Not run. CLI proof would not cover any of them. Host `fs/*` is not implicitly command-sandboxed. |
 | Real credential protection and effective billing route | An authorized authenticated turn with a trustworthy effective-route observation, no tool credential access | No auth smoke authorized; selected route unobserved, effective route unknown. Account type, login hints, model provider and service tier are not billing evidence. |
 
-The next runtime observation must explain the nonzero native exit without exposing unknown native output or broadening the profile. The official setup and command-runner executables were present in the installed package, but launch did not establish whether either helper ran. No switch to the owner's Codex home or further retry was attempted. If a native approval prompt blocks execution, leave it to the owner; consider an independently observed disposable Windows VM to avoid changing the desktop's shared Codex state. Even complete CLI fixture checks would be only partial qualification. Do not substitute production jobs or ordinary Codex sessions for the missing proofs.
+The table describes the historical CLI attempt, not the app-server comparison above. Neither is a qualification pass. Even a corrected app-server fixture pass would not prove process-tree stop, each enabled tool, egress, or the authenticated effective route. Do not substitute production jobs or ordinary Codex sessions for those proofs.

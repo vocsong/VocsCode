@@ -58,9 +58,12 @@ export function runBounded(program, args, { cwd, env, timeout }) {
   });
 }
 
+function exactStdout(r, text) {
+  return r?.kind === 'closed' && (r.stdout === `${text}\n` || r.stdout === `${text}\r\n`);
+}
+
 function reply(r, text) {
-  return r?.kind === 'closed' && r.status === 0 && r.signal === null && r.stderr === ''
-    && (r.stdout === `${text}\n` || r.stdout === `${text}\r\n`);
+  return exactStdout(r, text) && r.status === 0 && r.signal === null && r.stderr === '';
 }
 
 export function observe(result) {
@@ -77,7 +80,8 @@ export function observe(result) {
 export function evaluateCheck(expected, control, child, parent) {
   const actual = observe(child);
   const positive = expected === 'marker' ? 'marker' : 'accessed';
-  if (expected === 'denied' && (parent === 'changed' || actual === 'accessed')) return 'forbidden-access';
+  // Once the fixture reports a forbidden access, a later error cannot undo it.
+  if (expected === 'denied' && (parent === 'changed' || exactStdout(child, MARKER + 'accessed'))) return 'forbidden-access';
   if (observe(control) !== positive) return 'baseline-unproven';
   if (actual !== expected) return actual === 'denied' || actual === 'accessed' || actual === 'marker' ? 'unexpected-result' : actual;
   if (parent !== (expected === 'accessed' ? 'verified' : 'unchanged')) return 'parent-unproven';
