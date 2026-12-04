@@ -822,10 +822,9 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     const menu = composer.getByRole('menu');
     await model.click();
     await expectMenuLeft(menu, model);
+    // The wider model panel still starts at the pill and opens its search for typing.
+    expect(await menu.getByRole('textbox', { name: 'Search models' }).evaluate((el) => el === document.activeElement)).toBe(true);
     await win.screenshot({ path: path.join(shots, 'session-view-08-model-menu.png') });
-    await menu.getByRole('menuitem', { name: 'More models' }).click();
-    await menu.getByRole('textbox', { name: 'Search models' }).waitFor();
-    await expectMenuLeft(menu, model);
     await win.keyboard.press('Escape');
     await menu.waitFor({ state: 'hidden' });
     await permission.click();
@@ -1378,16 +1377,29 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
         if (theme === 'dark' && width === 320) {
           // Full-width menus must not overflow a split pane just to keep their left edges aligned.
           const menu = footer.getByRole('menu');
-          for (const pill of [modelPill, permission]) {
-            await pill.click();
-            await menu.waitFor();
-            const [popup, row, button] = await Promise.all([menu.boundingBox(), footer.boundingBox(), pill.boundingBox()]);
-            expect(popup!.x).toBeGreaterThanOrEqual(row!.x - 1);
-            expect(popup!.x).toBeLessThan(button!.x);
-            expect(Math.abs((popup!.x + popup!.width) - (row!.x + row!.width))).toBeLessThanOrEqual(1);
-            await win.keyboard.press('Escape');
-            await menu.waitFor({ state: 'hidden' });
-          }
+          await permission.click();
+          await menu.waitFor();
+          const [popup, row, button] = await Promise.all([menu.boundingBox(), footer.boundingBox(), permission.boundingBox()]);
+          expect(popup!.x).toBeGreaterThanOrEqual(row!.x - 1);
+          expect(popup!.x).toBeLessThan(button!.x);
+          expect(Math.abs((popup!.x + popup!.width) - (row!.x + row!.width))).toBeLessThanOrEqual(1);
+          await win.keyboard.press('Escape');
+          await menu.waitFor({ state: 'hidden' });
+
+          // The model panel is deliberately wider than a split pane: it floats above the pill, from
+          // its left edge, and stays inside the window rather than the pane.
+          await modelPill.click();
+          await menu.waitFor();
+          const [panel, pill] = await Promise.all([menu.boundingBox(), modelPill.boundingBox()]);
+          const view = win.viewportSize()!;
+          expect(panel!.width).toBeGreaterThan(row!.width);
+          expect(panel!.x).toBeGreaterThanOrEqual(0);
+          expect(panel!.x + panel!.width).toBeLessThanOrEqual(view.width);
+          expect(panel!.y).toBeGreaterThanOrEqual(0);
+          expect(panel!.y + panel!.height).toBeLessThanOrEqual(pill!.y);
+          if (pill!.x + panel!.width <= view.width - 12) expect(Math.abs(panel!.x - pill!.x)).toBeLessThanOrEqual(1);
+          await win.keyboard.press('Escape');
+          await menu.waitFor({ state: 'hidden' });
         }
 
         await sendOptions.click();
@@ -1750,8 +1762,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.locator('[data-session-id="s_switch_e2e"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'claude', pill: 'Claude', project: 'project', name: 'Continue in same worktree' });
     await win.locator('.pane.active [title="Model"]').click();
-    await win.getByRole('menuitem', { name: /Switch harness/ }).click();
-    await win.getByRole('menuitem', { name: /^Native/ }).click();
+    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Native/ }).click();
 
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Continue in same worktree' });
     const handoffBanner = win.locator('.pane.active [data-testid="composer-handoff-banner"]');
@@ -1763,8 +1774,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.locator('[data-session-id="s_switch_noshare"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'claude', pill: 'Claude', project: 'project', name: 'Skip handoff in same worktree' });
     await win.locator('.pane.active [title="Model"]').click();
-    await win.getByRole('menuitem', { name: /Switch harness/ }).click();
-    await win.getByRole('menuitem', { name: /^Native/ }).click();
+    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Native/ }).click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Skip handoff in same worktree' });
     await handoffBanner.waitFor({ timeout: 10_000 });
     await handoffBanner.getByRole('button', { name: 'Continue without prior chat', exact: true }).click();
