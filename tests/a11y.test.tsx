@@ -126,6 +126,25 @@ describe('Toast announcements', () => {
     }
   });
 
+  it('mounts a persistent polite banner region without nested live regions', () => {
+    render(<Toasts />);
+    const region = screen.getByRole('region', { name: 'In-app notifications' });
+    expect(region.getAttribute('aria-live'), 'banner region is polite before any notification').toBe('polite');
+    expect(region.getAttribute('aria-atomic')).toBe('false');
+    expect(region.textContent).toBe('');
+
+    act(() => {
+      receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Approval needed', event: 'approval' });
+      receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Turn failed', event: 'turnFailed' });
+    });
+    expect(screen.getByRole('region', { name: 'In-app notifications' })).toBe(region);
+    expect(region.contains(screen.getByText('Approval needed'))).toBe(true);
+    expect(region.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Turn failed');
+    expect(region.contains(alert)).toBe(false);
+  });
+
   it('keeps a focused banner past its deadline and dismisses it after focus leaves', () => {
     vi.useFakeTimers();
     try {
@@ -138,6 +157,27 @@ describe('Toast announcements', () => {
       expect(document.activeElement).toBe(close);
       act(() => screen.getByRole('button', { name: 'Outside' }).focus());
       act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a focused banner past its deadline when the window blurs', () => {
+    vi.useFakeTimers();
+    try {
+      render(<><button type="button">Outside</button><Toasts /></>);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Done', event: 'turnCompleted' }));
+      const close = screen.getByRole('button', { name: 'Dismiss notification' });
+      act(() => close.focus());
+      // Window deactivation sends focusout without changing the document's active element.
+      fireEvent.focusOut(close, { relatedTarget: null });
+      expect(document.activeElement).toBe(close);
+      act(() => { vi.advanceTimersByTime(11_000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' }), 'banner survives window blur').toBe(close);
+      expect(document.activeElement).toBe(close);
+      act(() => screen.getByRole('button', { name: 'Outside' }).focus());
+      act(() => { vi.advanceTimersByTime(6000); });
       expect(screen.queryByRole('button', { name: 'Dismiss notification' })).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -187,12 +227,15 @@ describe('Toast announcements', () => {
     useStore.setState({ setActive: open });
     vi.useFakeTimers();
     try {
-      render(<><main tabIndex={-1} /><Toasts /></>);
+      render(<><main className="main" /><button type="button">Outside</button><Toasts /></>);
       act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Ready for review' }));
       const bannerButton = screen.getByRole('button', { name: /Build report.*Ready for review/ });
       act(() => bannerButton.focus());
       fireEvent.click(bannerButton);
-      expect(document.activeElement).toBe(screen.getByRole('main'));
+      const main = screen.getByRole('main');
+      expect(document.activeElement).toBe(main);
+      act(() => screen.getByRole('button', { name: 'Outside' }).focus());
+      expect(main.hasAttribute('tabindex')).toBe(false);
       expect(open).toHaveBeenCalledExactlyOnceWith('session-1');
       expect(screen.queryByText('Ready for review')).toBeNull();
 

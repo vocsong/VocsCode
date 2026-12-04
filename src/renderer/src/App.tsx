@@ -162,12 +162,13 @@ export function App() {
         // shortcuts above keep priority.
       } else if (e.key === 'Escape' && !st.newSessionOpen && !st.paletteOpen && !st.searchOpen) {
         // Escape interrupts the agent only when nothing else would consume it: no open menu, dialog or
-        // popover, and focus is on the page body or an empty composer.
+        // popover, and focus is on the page body, the banner hand-off, or an empty composer.
         if (document.querySelector('.dropdown-menu, .modal, .popover, .activity-tray, .session-rename, .find-bar')) return;
         const el = document.activeElement as HTMLElement | null;
         const onBody = !el || el === document.body;
         const onEmptyComposer = el?.tagName === 'TEXTAREA' && el.closest('.composer') !== null && !(el as HTMLTextAreaElement).value;
-        if (!onBody && !onEmptyComposer) return;
+        const onBannerHandoff = el?.matches('main.main[tabindex="-1"]');
+        if (!onBody && !onEmptyComposer && !onBannerHandoff) return;
         // A freshly split pane is empty and holds focus, so `activeId` is null. The turn still
         // running in the other pane has to stay interruptible from the keyboard.
         const targetId = st.activeId ?? st.layout.panes.find((p) => p.sessionId)?.sessionId;
@@ -215,7 +216,7 @@ export function App() {
       <div className={`app ${sidebarOpen ? '' : 'no-sidebar'} ${showPanel && panelOpen ? '' : 'no-panel'} ${previewOnly ? 'panel-preview-only' : ''} ${pins.left ? 'pin-left' : ''} ${pins.right ? 'pin-right' : ''}`} style={{ ['--sidebar' as string]: `${settings.sidebarWidth}px`, ['--panel' as string]: `${settings.panelWidth}px`, ['--panel-split' as string]: `${Math.min(0.8, Math.max(0.2, settings.panelSplit ?? 0.62))}` }}>
         {sidebarOpen && <div className="sidebar-backdrop" onClick={toggleSidebar} />}
         {sidebarOpen && <Sidebar />}
-        <main className="main" tabIndex={-1}>
+        <main className="main">
           {view === 'settings' ? (
             <SettingsView />
           ) : view === 'analytics' ? (
@@ -250,9 +251,15 @@ export function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
     <div className="toast-area">
-      <section className="notification-banners" aria-label="In-app notifications">
-        {toasts.map((t) => t.banner && <NotificationBanner key={t.id} id={t.id} banner={t.banner} />)}
-      </section>
+      <div className="notification-banners">
+        <section aria-label="In-app notifications" aria-live="polite" aria-atomic="false">
+          {toasts.map((t) => t.banner && t.banner.event !== 'turnFailed' && <NotificationBanner key={t.id} id={t.id} banner={t.banner} />)}
+        </section>
+        {/* Failed turns announce as alerts, outside the polite region. */}
+        <div>
+          {toasts.map((t) => t.banner?.event === 'turnFailed' && <NotificationBanner key={t.id} id={t.id} banner={t.banner} />)}
+        </div>
+      </div>
       <div className="toasts" role="status" aria-live="polite" aria-atomic="false">
         {toasts.map((t) => !t.banner && (
           <div
@@ -287,19 +294,36 @@ function NotificationBanner({ id, banner }: { id: string; banner: NotificationBa
     if (!card.current?.contains(document.activeElement)) return;
     // Opening switches views, so the previous control may be unmounted. The main landmark stays.
     if (!opening && previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
-    if (card.current.contains(document.activeElement)) document.querySelector('main')?.focus({ preventScroll: true });
+    if (!card.current.contains(document.activeElement)) return;
+    const main = document.querySelector<HTMLElement>('main.main');
+    if (!main) return;
+    // Don't turn ordinary clicks on the transcript or Welcome into a focus target.
+    const release = () => {
+      if (document.activeElement === main) return;
+      main.removeAttribute('tabindex');
+      main.removeEventListener('blur', release);
+    };
+    main.tabIndex = -1;
+    main.focus({ preventScroll: true });
+    if (document.activeElement === main) main.addEventListener('blur', release);
+    else release();
   };
 
   return (
-    <div ref={card} className="notification-banner" data-event={banner.event} role={failed ? 'alert' : 'status'}
+    <div ref={card} className="notification-banner" data-event={banner.event} role={failed ? 'alert' : undefined}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget)) return;
+        if (focused || e.currentTarget.contains(e.relatedTarget)) return;
         previousFocus.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
         setFocused(true);
       }}
-      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}>
+      onBlur={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget)) return;
+        // Window blur has no related target and leaves the focused button in this card.
+        if (e.relatedTarget === null && e.currentTarget.contains(document.activeElement)) return;
+        setFocused(false);
+      }}>
       <button type="button" className="notification-banner-body" onClick={() => {
         moveFocus(true);
         useStore.getState().openNotificationBanner(id);

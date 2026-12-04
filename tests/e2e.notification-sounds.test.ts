@@ -169,6 +169,8 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       const nativeWindow = await app!.browserWindow(second);
       await nativeWindow.evaluate((native: BrowserWindow) => native.webContents.send('push:notificationSound', 'bell'));
       await expect.poll(autoNotes, { timeout }).toEqual([880, 1760]);
+      await second.getByRole('heading', { name: 'Welcome to Vocs Code' }).click({ timeout });
+      expect(await second.evaluate(() => document.activeElement === document.body), 'clicking Welcome text leaves focus on the body').toBe(true);
       await nativeWindow.evaluate((native: BrowserWindow) => native.webContents.send('push:notificationBanner', {
         sessionId: 'fixture-session', title: 'Fixture session', body: 'Approval is needed', event: 'approval'
       }));

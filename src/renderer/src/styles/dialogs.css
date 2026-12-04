@@ -881,14 +881,18 @@
   z-index: 200;
 }
 .toasts,
-.notification-banners {
+.notification-banners,
+.notification-banners > * {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: min(420px, 100%);
 }
-/* The ordinary stack keeps the bottom edge; banners clear its actual height. */
-.notification-banners:not(:empty) + .toasts:not(:empty) {
+.toasts,
+.notification-banners > * { gap: 8px; }
+.toasts,
+.notification-banners { max-width: min(420px, 100%); }
+/* Empty announcement regions stay mounted without adding space. */
+.notification-banners > :not(:empty) + :not(:empty),
+.notification-banners:has(.notification-banner) + .toasts:not(:empty) {
   margin-top: 8px;
 }
 .toast,
