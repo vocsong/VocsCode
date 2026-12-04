@@ -33,17 +33,20 @@ function toolPath(input: Record<string, unknown> | undefined): string | undefine
 
 type PiContentBlock = { type: string; id?: string; text?: string; thinking?: string };
 type PiTextDelta = 'text_delta' | 'thinking_delta';
+type PiAssistantItem = Extract<TranscriptItem, { kind: 'assistant' }>;
+type PiSegmentStart = number | { toolId: string; from: number; crossedOpenSlot?: boolean };
 
 export class PiAdapter implements HarnessAdapter {
   readonly id = 'pi' as const;
   private child: ChildProcess | null = null;
   private pending = new Map<string, Deferred<unknown>>();
   private _busy = false;
-  private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
+  private currentAssistant: PiAssistantItem | null = null;
   private assistantModel: string | undefined;
-  // After an unverified boundary, use only streamed content until a snapshot locates that tool.
-  // Undefined means message_end already consumed the final snapshot.
-  private assistantContentStart: number | { toolId: string; from: number } | undefined = 0;
+  // An unknown tool position is distinct from an indexed boundary with an unfinished prefix.
+  private assistantContentStart: PiSegmentStart | undefined;
+  private readonly closedSegments: { start: PiSegmentStart; toolId: string; index?: number; item: PiAssistantItem | null }[] = [];
+  private lengthTail?: { content: PiContentBlock[]; from: number; model?: string };
   private readonly completedBlocks = new Map<number, PiContentBlock>();
   // An indexed delta after an open call belongs to a later row, not currentAssistant.
   private readonly openToolSlots = new Map<number, string | undefined>();
@@ -324,8 +327,8 @@ export class PiAdapter implements HarnessAdapter {
           this.usage.onAssistantStart(msg.provider, msg.model);
           this.settleAssistant();
           this.assistantModel = msg.model;
-          this.assistantContentStart = 0;
           this.clearContentBlocks();
+          this.assistantContentStart = 0;
         }
         return;
       }
@@ -344,17 +347,21 @@ export class PiAdapter implements HarnessAdapter {
         const settledBlock = index !== undefined && index >= 0 && index < from;
         if ((ame.type === 'text_delta' || ame.type === 'thinking_delta') && ame.delta && !settledBlock) {
           if (index !== undefined && Number.isSafeInteger(index) && index >= from &&
-            (index > this.firstOpenToolSlot() || this.heldDeltas.has(index))) {
+            ((typeof cursor !== 'number' && cursor.crossedOpenSlot) ||
+              index >= this.assistantDeltaLimit(from) || this.heldDeltas.has(index))) {
             const held = this.heldDeltas.get(index);
             this.heldDeltas.set(index, { type: ame.type, delta: (held?.type === ame.type ? held.delta : '') + ame.delta });
           } else this.streamAssistantDelta(ame.type, ame.delta);
-        } else if (ame.type === 'toolcall_start' && index !== undefined && Number.isSafeInteger(index) && index >= from) {
+        } else if ((ame.type === 'toolcall_start' || ame.type === 'toolcall_delta') &&
+          index !== undefined && Number.isSafeInteger(index) && index >= from) {
           const msg = ev.message as { role?: string; content?: PiContentBlock[] } | undefined;
           const content = msg?.role === 'assistant' && Array.isArray(msg.content) ? msg.content : ame.partial?.content;
           const block = content?.[index];
-          const id = ame.id ?? block?.id;
-          if ((!content || (block?.type === 'toolCall' && block.id === id)) &&
-            (!id || !this.toolItems.has(id)) && !this.openToolSlots.has(index)) this.openToolSlots.set(index, id);
+          const id = ame.id || block?.id || undefined;
+          const openId = this.openToolSlots.get(index);
+          if ((ame.type === 'toolcall_start' || this.openToolSlots.has(index)) && !openId &&
+            (!content || (block?.type === 'toolCall' && (block.id || undefined) === id)) &&
+            (!id || !this.toolItems.has(id))) this.openToolSlots.set(index, id);
         } else if ((ame.type === 'text_end' || ame.type === 'thinking_end') &&
           index !== undefined && Number.isSafeInteger(index) && index >= from && typeof ame.content === 'string') {
           this.completedBlocks.set(index, ame.type === 'text_end'
@@ -381,23 +388,7 @@ export class PiAdapter implements HarnessAdapter {
           this.lastStopReason = msg.stopReason ?? null;
           this.lastErrorMessage = msg.errorMessage ?? null;
           if (this.assistantContentStart !== undefined) {
-            // message_end is the whole message; only settle the tail after the last tool.
-            const content = Array.isArray(msg.content) ? msg.content : [];
-            const start = this.assistantStartIn(content);
-            // A fallback may have published a tool without knowing its index. Resolve that
-            // slot from the final snapshot, but don't cross a call that never got a row.
-            for (const [index, id] of this.openToolSlots) {
-              const block = content[index];
-              if (block?.type === 'toolCall' && block.id && (id === undefined || id === block.id) &&
-                this.toolItems.has(block.id)) this.openToolSlots.delete(index);
-            }
-            const limit = this.firstOpenToolSlot();
-            const tail = start === undefined ? [] : content.slice(start, limit);
-            if (start !== undefined && !tail.length) this.releaseHeldDeltas(start, limit);
-            this.settleAssistantContent(start !== undefined && !tail.length ? this.completedContent(start, limit) : tail, msg.model);
-            this.clearContentBlocks();
-            this.assistantContentStart = undefined;
-            this.assistantModel = undefined;
+            this.finishAssistantMessage(this.assistantContentStart, Array.isArray(msg.content) ? msg.content : [], msg.model, msg.stopReason);
           }
         }
         return;
@@ -405,6 +396,7 @@ export class PiAdapter implements HarnessAdapter {
       case 'tool_execution_start': {
         const e = ev as { toolCallId: string; toolName: string; args: Record<string, unknown> };
         this.startTool(e.toolCallId, e.toolName, e.args);
+        this.releaseLengthTail(e.toolCallId);
         return;
       }
       case 'tool_execution_update': {
@@ -487,11 +479,11 @@ export class PiAdapter implements HarnessAdapter {
     }
   }
 
-  private newAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
+  private newAssistant(): PiAssistantItem {
     return { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true, model: this.assistantModel };
   }
 
-  private ensureAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
+  private ensureAssistant(): PiAssistantItem {
     if (!this.currentAssistant) {
       this.currentAssistant = this.newAssistant();
       this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
@@ -519,7 +511,15 @@ export class PiAdapter implements HarnessAdapter {
     return first;
   }
 
-  private releaseHeldDeltas(start: number, limit = this.firstOpenToolSlot()): void {
+  private assistantDeltaLimit(from: number): number {
+    let limit = this.firstOpenToolSlot();
+    for (const { index } of this.closedSegments) {
+      if (index !== undefined && index >= from) limit = Math.min(limit, index);
+    }
+    return limit;
+  }
+
+  private releaseHeldDeltas(start: number, limit = this.assistantDeltaLimit(start)): void {
     for (const [index, { type, delta }] of [...this.heldDeltas].sort(([a], [b]) => a - b)) {
       if (index < limit) {
         this.heldDeltas.delete(index);
@@ -532,6 +532,9 @@ export class PiAdapter implements HarnessAdapter {
     this.openToolSlots.clear();
     this.heldDeltas.clear();
     this.completedBlocks.clear();
+    this.closedSegments.length = 0;
+    this.lengthTail = undefined;
+    this.assistantContentStart = undefined;
   }
 
   private settleAssistant(): void {
@@ -541,9 +544,8 @@ export class PiAdapter implements HarnessAdapter {
     this.ctx.emit({ type: 'item.upsert', item: { ...item, streaming: false } });
   }
 
-  private assistantStartIn(content: PiContentBlock[], before = content.length): number | undefined {
-    const cursor = this.assistantContentStart;
-    if (typeof cursor === 'number' || cursor === undefined) return cursor;
+  private assistantStartIn(cursor: PiSegmentStart, content: PiContentBlock[], before = content.length): number | undefined {
+    if (typeof cursor === 'number') return cursor;
     const index = content.findIndex((block, i) => i >= cursor.from && i < before &&
       block?.type === 'toolCall' && block.id === cursor.toolId);
     return index < 0 ? undefined : index + 1;
@@ -554,16 +556,89 @@ export class PiAdapter implements HarnessAdapter {
       .sort(([a], [b]) => a - b).map(([, block]) => block);
   }
 
-  private settleAssistantContent(content: PiContentBlock[], model?: string): void {
+  private settleAssistantContent(content: PiContentBlock[], model?: string, row = this.currentAssistant): PiAssistantItem | null {
     const text = content.flatMap((block) => block?.type === 'text' && block.text ? [block.text] : []).join('');
     const thinking = content.flatMap((block) => block?.type === 'thinking' && block.thinking ? [block.thinking] : []).join('\n');
-    const item = this.currentAssistant ?? (text || thinking ? this.newAssistant() : null);
-    if (!item) return;
-    item.text = text || item.text;
-    item.thinking = thinking || item.thinking;
-    item.model = model ?? item.model;
-    this.currentAssistant = item;
-    this.settleAssistant();
+    const item = row ?? (text || thinking ? this.newAssistant() : null);
+    if (!item) return null;
+    const next = { ...item, text: text || item.text, thinking: thinking || item.thinking, model: model ?? item.model, streaming: false };
+    if (row && row === this.currentAssistant) this.currentAssistant = null;
+    if (item.streaming || next.text !== item.text || next.thinking !== item.thinking || next.model !== item.model) {
+      this.ctx.emit({ type: 'item.upsert', item: next });
+    }
+    return next;
+  }
+
+  private finishAssistantMessage(cursor: PiSegmentStart, content: PiContentBlock[], model?: string, stopReason?: string): void {
+    // Verify fallbacks by ID, and never restore content across a call without a published row.
+    for (const [index, id] of this.openToolSlots) {
+      const block = content[index];
+      if (block?.type === 'toolCall' && block.id && (!id || id === block.id) && this.toolItems.has(block.id)) {
+        this.openToolSlots.delete(index);
+      }
+    }
+    const pending = content.findIndex((block) => block?.type === 'toolCall' && (!block.id || !this.toolItems.has(block.id)));
+    const limit = Math.min(this.firstOpenToolSlot(), pending < 0 ? Infinity : pending);
+    const positions = new Map<string, number>();
+    const segmentEnds = new Map<number, number>();
+    let segmentStart = 0;
+    for (const [index, block] of content.entries()) {
+      if (block?.type !== 'toolCall') continue;
+      if (block.id) positions.set(block.id, index);
+      segmentEnds.set(segmentStart, index);
+      segmentStart = index + 1;
+    }
+    segmentEnds.set(segmentStart, content.length);
+
+    // Each row owns at most one final segment. A streamed row can be corrected in place;
+    // if there was no row before a published tool, append its recovered prose instead.
+    const owned = new Set<number>();
+    for (const { start, toolId, item } of this.closedSegments) {
+      const to = positions.get(toolId);
+      if (to === undefined) continue;
+      const from = this.assistantStartIn(start, content, to);
+      const segmentEnd = from === undefined ? undefined : segmentEnds.get(from);
+      if (from !== undefined && segmentEnd !== undefined && from < to && from < limit && !owned.has(from)) {
+        this.settleAssistantContent(content.slice(from, Math.min(segmentEnd, limit)), undefined, item);
+        owned.add(from);
+      }
+    }
+    const from = this.assistantStartIn(cursor, content);
+    const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
+    const tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
+    if (from !== undefined && !tail.length && !owned.has(from)) this.releaseHeldDeltas(from, Math.min(limit, this.assistantDeltaLimit(from)));
+    this.settleAssistantContent(from !== undefined && !tail.length && !owned.has(from) ? this.completedContent(from, tailLimit) : tail, model);
+    // Tool ends can arrive out of slot order. Such a segment may have no row to update;
+    // publish it at the first safe final boundary, without moving either tool row.
+    if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
+      for (const [start, end] of segmentEnds) {
+        if (start !== from && start < limit && !owned.has(start)) {
+          this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model);
+        }
+      }
+    }
+    this.clearContentBlocks();
+    this.assistantModel = undefined;
+    // Pi reports length before emitting the failed call's execution events. Wait for the real
+    // row; aborted/error messages never keep content for a later execution event.
+    if (stopReason === 'length' && pending >= 0 && pending === limit && from !== undefined) {
+      this.lengthTail = { content, from: pending, model };
+    }
+  }
+
+  private releaseLengthTail(id: string): void {
+    const tail = this.lengthTail;
+    if (!tail || !tail.content.some((block, index) => index >= tail.from && block?.type === 'toolCall' && block.id === id)) return;
+    // Each segment waits for its preceding tool. A late tool cannot move ahead of any row
+    // already published, so newly available prose is appended at the first safe point.
+    while (tail.from < tail.content.length) {
+      const tool = tail.content[tail.from];
+      if (!tool?.id || !this.toolItems.has(tool.id)) return;
+      const next = tail.content.findIndex((block, index) => index > tail.from && block?.type === 'toolCall');
+      this.settleAssistantContent(tail.content.slice(tail.from + 1, next < 0 ? undefined : next), tail.model);
+      tail.from = next < 0 ? tail.content.length : next;
+    }
+    this.lengthTail = undefined;
   }
 
   private startTool(id: string, name: string, args: Record<string, unknown>, boundary?: { content: PiContentBlock[] | undefined; index: number | undefined }): void {
@@ -574,29 +649,31 @@ export class PiAdapter implements HarnessAdapter {
       // fallback has no snapshot; don't guess from message_end unless it locates this tool by ID.
       const from = typeof cursor === 'number' ? cursor : cursor.from;
       const { content, index } = boundary ?? {};
+      const block = index === undefined ? undefined : content?.[index];
+      const openId = index === undefined ? undefined : this.openToolSlots.get(index);
+      const slot = index !== undefined && Number.isSafeInteger(index) && index >= from &&
+        (!openId || openId === id) && (!content || (block?.type === 'toolCall' && block.id === id)) ? index : undefined;
+      const firstOpen = this.firstOpenToolSlot(id, index);
+      const cut = slot !== undefined && slot < firstOpen ? slot : undefined;
       let prefix: PiContentBlock[] | undefined;
-      if (index !== undefined && Number.isSafeInteger(index) && index >= from && index < this.firstOpenToolSlot(id, index)) {
+      if (cut !== undefined && cut <= this.assistantDeltaLimit(from)) {
         if (content) {
-          const block = content[index];
-          if (block?.type === 'toolCall' && block.id === id) {
-            const start = this.assistantStartIn(content, index);
-            prefix = start === undefined ? [] : content.slice(start, index);
-          }
+          const start = this.assistantStartIn(cursor, content, cut);
+          if (start !== undefined) prefix = content.slice(start, cut);
         } else if (typeof cursor === 'number') {
-          // Without a snapshot, accept a boundary only when every preceding slot in this
-          // segment was closed. Otherwise keep the streamed row and locate the tool later.
-          const completed = this.completedContent(cursor, index);
-          if (completed.length === index - cursor) prefix = completed;
+          // Compact updates can prove prefix values only when every preceding slot closed.
+          const completed = this.completedContent(cursor, cut);
+          if (completed.length === cut - cursor) prefix = completed;
         }
       }
-      if (prefix && index !== undefined) {
-        this.settleAssistantContent(prefix);
-        this.assistantContentStart = index + 1;
-        for (const key of this.completedBlocks.keys()) if (key <= index) this.completedBlocks.delete(key);
+      const item = this.settleAssistantContent(prefix ?? []);
+      this.closedSegments.push({ start: cursor, toolId: id, index: slot, item });
+      // An indexed end verifies the slot even if preceding text has not finalized yet.
+      if (cut !== undefined) {
+        this.assistantContentStart = cut + 1;
+        for (const key of this.completedBlocks.keys()) if (key <= cut) this.completedBlocks.delete(key);
       } else {
-        this.settleAssistant();
-        this.assistantContentStart = { toolId: id, from };
-        this.completedBlocks.clear();
+        this.assistantContentStart = { toolId: id, from, crossedOpenSlot: slot !== undefined && slot > firstOpen };
       }
     }
     const hint = name === 'bash' || name === 'powershell' ? 'execute' : name === 'edit' || name === 'write' ? 'edit' : name === 'read' ? 'read' : name === 'grep' || name === 'find' || name === 'rg' || name === 'glob' || name === 'ls' ? 'search' : SUBAGENT_TOOLS.has(name) ? 'agent' : 'other';
@@ -804,7 +881,6 @@ export class PiAdapter implements HarnessAdapter {
     // measuring from 0 would report an epoch-long wall time.
     const wallMs = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : undefined;
     this.settleAssistant();
-    this.assistantContentStart = 0;
     this.clearContentBlocks();
     this.assistantModel = undefined;
     try {
