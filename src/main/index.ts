@@ -409,9 +409,9 @@ async function main(): Promise<void> {
   // Routines live in main and use only the owning session's normal send path.
   const routines = new RoutineScheduler(new RoutineStore(userData, logTo), {
     state: (id) => sessions?.routineState(id) ?? 'missing',
-    deliver: async (id, routine, mode) => {
+    deliver: async (id, routine, mode, delivery) => {
       if (!sessions) throw new Error('Sessions are unavailable.');
-      await sessions.deliverRoutine(id, routine, mode);
+      await sessions.deliverRoutine(id, routine, mode, delivery);
     }
   }, logTo);
   let turnScanRevision = 0;
@@ -783,10 +783,8 @@ async function main(): Promise<void> {
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
 
   // Desktop owner only: routine management is not exposed over the remote transport.
-  const disposeRoutineIpc = registerRoutineHandlers<IpcMainInvokeEvent>(ipcMain, routines, (event) => {
-    const contents = currentWindow()?.webContents;
-    return !!contents && event.sender === contents && event.senderFrame === contents.mainFrame;
-  }, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
+  const disposeRoutineIpc = registerRoutineHandlers<IpcMainInvokeEvent>(ipcMain, routines,
+    () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
   void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
 
   winController.open();
@@ -815,7 +813,7 @@ async function main(): Promise<void> {
     e.preventDefault();
     disposeRoutineIpc();
     const routineDrain = withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)));
-    void Promise.all([routineDrain, runGracefulShutdown({
+    void routineDrain.then(() => runGracefulShutdown({
       localControl,
       keepAwake,
       updater,
@@ -837,7 +835,7 @@ async function main(): Promise<void> {
       sharedGitnexus,
       processes,
       log: logTo
-    })]).then(() => app.exit(0));
+    })).then(() => app.exit(0));
   });
 }
 

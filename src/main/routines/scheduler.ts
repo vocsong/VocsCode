@@ -7,9 +7,14 @@ import { errorMessage } from '../util/async';
 import { newRoutineId, RoutineStore } from './store';
 
 export type RoutineSessionState = 'idle' | 'busy' | 'stopped' | 'blocked' | 'unsupported' | 'missing';
+export interface RoutineDelivery {
+  signal: AbortSignal;
+  /** Call synchronously just before handing input to the adapter. */
+  handOff(): void;
+}
 export interface RoutineHost {
   state(sessionId: string): RoutineSessionState;
-  deliver(sessionId: string, routine: Routine, mode: 'now' | 'queue'): Promise<void>;
+  deliver(sessionId: string, routine: Routine, mode: 'now' | 'queue', delivery: RoutineDelivery): Promise<void>;
 }
 export interface RoutineClock {
   now(): number;
@@ -34,20 +39,27 @@ function nextRun(routine: Pick<Routine, 'kind' | 'spec'>, now: number, strictlyF
 
 export class RoutineScheduler {
   private running = false;
-  private closed = false;
+  private readonly shutdown = new AbortController();
+  private get closed(): boolean { return this.shutdown.signal.aborted; }
   private startup?: Promise<void>;
   private ticking?: Promise<void>;
   private cancelTimer?: () => void;
   private readonly listeners = new Set<(summaries: RoutineSummary[]) => void>();
   // An adapter may acknowledge after its idle event or the receipt may need a write retry.
-  private readonly deliveries = new Map<string, { sessionId: string; idle: boolean }>();
+  private readonly deliveries = new Map<string, { sessionId: string; handedOff: boolean; idle: boolean }>();
   // Never resend because the write of an already-attempted fire failed.
   private readonly uncommitted = new Map<string, (draft: Routine[]) => boolean>();
 
   constructor(private readonly store: RoutineStore, private readonly host: RoutineHost, private readonly log: Logger, private readonly clock = systemClock) {}
 
   start(): Promise<void> {
-    this.startup ??= this.initialize();
+    this.startup ??= this.initialize().catch((error) => {
+      this.log('warn', `routines: startup failed, retrying: ${errorMessage(error)}`);
+      return this.initialize();
+    }).catch((error) => {
+      this.startup = undefined;
+      throw error;
+    });
     return this.startup;
   }
 
@@ -80,7 +92,7 @@ export class RoutineScheduler {
 
   /** Fence new fires synchronously, then wait for any already-admitted fire. */
   async stop(): Promise<void> {
-    this.closed = true;
+    this.shutdown.abort();
     this.running = false;
     this.cancelTimer?.();
     this.cancelTimer = undefined;
@@ -147,7 +159,7 @@ export class RoutineScheduler {
   async onSessionIdle(sessionId: string): Promise<void> {
     let inFlight = false;
     for (const delivery of this.deliveries.values()) {
-      if (delivery.sessionId === sessionId) { delivery.idle = true; inFlight = true; }
+      if (delivery.sessionId === sessionId && delivery.handedOff) { delivery.idle = true; inFlight = true; }
     }
     if (!inFlight && !this.store.snapshot().some((routine) => routine.sessionId === sessionId && routine.pending)) return;
     await this.update((draft) => {
@@ -233,7 +245,7 @@ export class RoutineScheduler {
 
   private async fire(routine: Routine): Promise<void> {
     const at = this.clock.now();
-    const delivery = { sessionId: routine.sessionId, idle: false };
+    const delivery = { sessionId: routine.sessionId, handedOff: false, idle: false };
     let state: RoutineSessionState;
     let result: RoutineOutcome['result'];
     let detail: string | undefined;
@@ -254,10 +266,20 @@ export class RoutineScheduler {
       else {
         this.deliveries.set(routine.id, delivery);
         const mode = state === 'busy' ? 'queue' : 'now';
-        await this.host.deliver(routine.sessionId, routine, mode);
+        await this.host.deliver(routine.sessionId, routine, mode, {
+          signal: this.shutdown.signal,
+          handOff: () => {
+            this.shutdown.signal.throwIfAborted();
+            delivery.handedOff = true;
+          }
+        });
         result = mode === 'queue' ? 'queued' : 'sent';
       }
     } catch {
+      if (this.closed && !delivery.handedOff) {
+        this.deliveries.delete(routine.id);
+        return;
+      }
       // Adapter errors can contain prompt text; don't put them in summaries or logs.
       result = 'skipped-blocked';
       detail = 'Delivery failed.';

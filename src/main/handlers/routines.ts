@@ -9,6 +9,9 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.enum(['pause', 'resume', 'remove']), sessionId: sessionIdSchema, id: z.string().length(18).regex(ROUTINE_ID) })
 ]);
 
+type OwnerContents = { mainFrame: unknown };
+type OwnerEvent = { sender: unknown; senderFrame: unknown };
+
 type Service = Pick<RoutineScheduler, 'list' | 'listAll' | 'pause' | 'resume' | 'remove' | 'subscribe'>;
 export interface RoutineIpc<Event = unknown> {
   handle(channel: string, handler: (event: Event, request: unknown) => Promise<unknown>): void;
@@ -16,12 +19,15 @@ export interface RoutineIpc<Event = unknown> {
 }
 
 /** Desktop-only, like the keep-awake bridge: no routine routes in the remote registry. */
-export function registerRoutineHandlers<Event>(
-  ipc: RoutineIpc<Event>, service: Service, isOwner: (event: Event) => boolean,
+export function registerRoutineHandlers<Event extends OwnerEvent>(
+  ipc: RoutineIpc<Event>, service: Service, ownerContents: () => OwnerContents | undefined,
   push: (channel: string, payload: unknown) => void
 ): () => void {
   ipc.handle(ROUTINES_CHANNEL, async (event, input) => {
-    if (!isOwner(event)) throw new Error('Routine requests require the desktop owner frame.');
+    const contents = ownerContents();
+    if (!contents || event.sender !== contents || !event.senderFrame || event.senderFrame !== contents.mainFrame) {
+      throw new Error('Routine requests require the desktop owner frame.');
+    }
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) throw new Error('Invalid routine request.');
     const request = parsed.data;

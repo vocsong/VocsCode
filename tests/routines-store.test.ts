@@ -36,6 +36,18 @@ it('quarantines malformed JSON and starts empty', async () => {
   expect(await fs.readFile(path.join(root, backup ?? ''), 'utf8')).toBe('{');
 });
 
+it.each(['null', '[]', '{"version":2,"routines":[]}'])('backs up unsupported JSON shape %s without rejecting load', async (raw) => {
+  await fs.writeFile(store.file, raw);
+  await expect(store.list()).resolves.toEqual([]);
+  expect(await fs.readFile(store.file, 'utf8')).toBe(raw);
+  const backup = (await fs.readdir(root)).find((file) => file.startsWith('routines.json.corrupt-'));
+  expect(backup).toBeDefined();
+  expect(await fs.readFile(path.join(root, backup ?? ''), 'utf8')).toBe(raw);
+  expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('Unsupported routines.json format'));
+  await store.update((draft) => { draft.push(record); return true; });
+  expect(await store.list()).toEqual([record]);
+});
+
 it('does not publish an ENOSPC draft and serializes later writes on the last committed state', async () => {
   await store.update((draft) => { draft.push(record); return true; });
   vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));

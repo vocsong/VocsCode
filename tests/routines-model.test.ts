@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest';
-import { afterFire, nextFrom, timerDelay, validateRoutineInput } from '../src/shared/routines';
+import { afterFire, isRoutineOutcome, nextFrom, timerDelay, validateRoutineInput } from '../src/shared/routines';
+
+it('does not accept a dropped-expired log entry as a stored outcome', () => {
+  expect(isRoutineOutcome({ at: 1, result: 'dropped-expired' })).toBe(false);
+});
 
 it('keeps interval cadence through missed slots', () => {
   expect(afterFire({ kind: 'every', spec: '1m', nextRunAt: 60_000 }, 192_000)).toBe(240_000);

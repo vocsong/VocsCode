@@ -5,7 +5,7 @@ export interface RoutineInput {
   spec: string;
 }
 
-const outcomes = ['sent', 'queued', 'skipped-pending', 'skipped-blocked', 'skipped-unsupported', 'dropped-expired'] as const;
+const outcomes = ['sent', 'queued', 'skipped-pending', 'skipped-blocked', 'skipped-unsupported'] as const;
 export interface RoutineOutcome {
   at: number;
   result: typeof outcomes[number];

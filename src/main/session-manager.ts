@@ -62,7 +62,7 @@ import {
   type SessionSendSource
 } from './session-types';
 import type { Routine } from '../shared/routines';
-import type { RoutineSessionState } from './routines/scheduler';
+import type { RoutineDelivery, RoutineSessionState } from './routines/scheduler';
 
 export { titleFromPrompt };
 export type { ControlledTurnResult, SessionActivity, SessionManagerDeps };
@@ -80,8 +80,9 @@ class ControlledStartRefused extends Error {}
 const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Shared skill turn.';
 
 /** Internal only: never read the payload or authority for a Shared turn from a generic UserInput. */
-type RoutineReceipt = Pick<Routine, 'id' | 'name'>;
+type RoutineReceipt = { provenance: Pick<Routine, 'id' | 'name'>; delivery?: RoutineDelivery };
 interface RoutineAdmission {
+  handOff?: () => void;
   check(): void;
   record(): void;
 }
@@ -631,7 +632,7 @@ export class SessionManager {
     }
     const tWorktree = Date.now();
     await this.deps.store.remove(id);
-    await this.deps.routines?.removeForSession(id);
+    await this.cleanupRoutines(id);
     const tStore = Date.now();
     this.deps.log('info', `[${id}] session deleted (${meta.config.harness}, "${meta.title.slice(0, 60)}")${meta.worktreeBranch ? `; worktree ${meta.worktreeBranch} ${removeWt ? 'removed' : 'kept'}` : ''}`);
     if (tStore - t0 >= 1000) this.deps.log('warn', `slow session delete ${id}: stop ${tStop - t0}ms, worktree ${tWorktree - tStop}ms, store ${tStore - tWorktree}ms`);
@@ -757,7 +758,7 @@ export class SessionManager {
         Object.assign(meta, before);
         throw new Error(removed ? 'Worktree removed; the session archive could not be saved. Its branch is retained.' : 'The session archive could not be saved.', { cause: error });
       }
-      await this.deps.routines?.removeForSession(id);
+      await this.cleanupRoutines(id);
       this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
       this.pushSessions();
       return removed;
@@ -794,11 +795,19 @@ export class SessionManager {
       }
     }
     this.deps.log('info', `[${id}] session ${archived ? 'archived' : 'unarchived'}${archived && removeWt && meta.worktreeBranch ? ` (worktree removed${forceWt ? ', forced' : ''})` : ''}`);
-    // Also clean up before unarchiving if the earlier routine-store write failed.
-    if (!archived && meta.archived) await this.deps.routines?.removeForSession(id);
+    // Retry while still archived so a stale routine cannot fire during a successful cleanup.
+    if (!archived && meta.archived) await this.cleanupRoutines(id);
     const updated = await this.patch(id, { archived });
-    if (archived) await this.deps.routines?.removeForSession(id);
+    if (archived) await this.cleanupRoutines(id);
     return updated;
+  }
+
+  private async cleanupRoutines(id: string): Promise<void> {
+    try { await this.deps.routines?.removeForSession(id); }
+    catch (error) {
+      // Deleted and archived sessions remain ineligible even if routine storage is unavailable.
+      this.deps.log('warn', `[${id}] could not remove routines: ${errorMessage(error)}`);
+    }
   }
 
   /**
@@ -1445,12 +1454,16 @@ export class SessionManager {
         this.housekeepArchives.has(id) || this.harnessSwitches.has(id) || this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) ||
         this.retiring.has(id) || this.unprovenDisposals.has(id) || (this.configDispatches.get(id) ?? 0) > ownDispatches) return 'blocked';
     if (!active) return 'stopped';
-    if (active.starting || active.adapter.busy || active.turnPending || meta.queued || meta.status === 'running' || meta.status === 'starting') return 'busy';
+    if (active.starting || active.adapter.busy || active.turnPending || meta.queued || meta.status === 'running' || meta.status === 'starting') {
+      // Codex exec rejects busy sends despite advertising queue support in harness metadata.
+      return active.adapter.id === 'codex-exec' || !HARNESS_BY_ID[meta.config.harness].capabilities.queue ? 'blocked' : 'busy';
+    }
     return 'idle';
   }
 
-  async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue'): Promise<void> {
-    const receipt = { id: routine.id, name: routine.name };
+  async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
+    delivery?.signal.throwIfAborted();
+    const receipt = { provenance: { id: routine.id, name: routine.name }, delivery };
     this.assertRoutineDispatch(id, mode, 0);
     await this.sendAs(id, { text: routine.prompt, mode }, 'routine', routine.prompt, receipt);
   }
@@ -1490,12 +1503,15 @@ export class SessionManager {
       id: shortId('u_'), kind: 'user', ts: Date.now(), text: input.text,
       images: input.images, files: files.length ? files : undefined, queuedAs: input.mode,
       userInput: source === 'user' ? measureUserInput(id, originalText) : undefined,
-      ...(routine ? { routine } : {})
+      ...(routine ? { routine: routine.provenance } : {})
     };
     if (source === 'routine') {
-      // Record only once startup/preamble gates have passed, immediately before dispatch.
       await this.dispatchInput(id, { ...input, transcriptItemId: userItem.id }, undefined, {
-        check: () => this.assertRoutineDispatch(id, input.mode, 2),
+        check: () => {
+          routine?.delivery?.signal.throwIfAborted();
+          this.assertRoutineDispatch(id, input.mode, 2);
+        },
+        handOff: routine?.delivery?.handOff,
         record: () => this.emit(id, { type: 'item.upsert', item: userItem })
       });
       return;
@@ -1607,7 +1623,6 @@ export class SessionManager {
       (active.adapter.busy || active.turnPending || this.get(id)?.status === 'running');
     const pending = active.turnPending = Symbol();
     if (queuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = pending;
-    routine?.record();
     if (shared) {
       // Even if a saved app preamble starts with '/', the prepared text cannot invoke a native command.
       prepared.text = `Vocs Code Shared skill turn\n\n${prepared.text}`;
@@ -1619,6 +1634,7 @@ export class SessionManager {
       if (active.adapter.id === 'pi' && active.adapter.busy && input.mode !== 'queue') {
         this.cancelApprovals(id, active, 'Interrupted');
       }
+      routine?.handOff?.();
       await active.adapter.send(prepared);
     } catch (e) {
       if (active.routineQueuedBehindClaudeTurn === pending) active.routineQueuedBehindClaudeTurn = undefined;
@@ -1632,6 +1648,8 @@ export class SessionManager {
       }
       throw e;
     }
+    // Unlike an owner's typed input, an unattended fire is only a transcript receipt once accepted.
+    routine?.record();
     await this.preamble.consume(id, shared ? 'shared-skill' : undefined);
   }
 

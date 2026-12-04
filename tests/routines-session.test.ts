@@ -8,6 +8,8 @@ import { defaultSettings, type SettingsStore } from '../src/main/settings';
 import type { SessionManagerDeps } from '../src/main/session-types';
 import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
+import { RoutineScheduler } from '../src/main/routines/scheduler';
+import { RoutineStore } from '../src/main/routines/store';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn() }));
 
@@ -16,6 +18,7 @@ let store: SessionStore;
 let manager: SessionManager;
 let ctx: HarnessContext;
 let adapter: HarnessAdapter;
+const pushSessions = vi.fn();
 const send = vi.fn<HarnessAdapter['send']>(async () => {
   ctx.emit({ type: 'status', status: 'running' });
 });
@@ -32,7 +35,7 @@ beforeEach(async () => {
     store, settings: { get: defaultSettings, update: async () => defaultSettings() } as unknown as SettingsStore,
     runtime: undefined as unknown as SessionManagerDeps['runtime'],
     analytics: { touchSession: vi.fn(), recordUserInputs: vi.fn(), recordUserMessage: vi.fn(), recordTurn: vi.fn(), flush: vi.fn(async () => undefined) } as unknown as SessionManagerDeps['analytics'],
-    getSecret: async () => undefined, pushEvent: vi.fn(), pushSessions: vi.fn(), notify: vi.fn(), log: vi.fn(), routines: hooks
+    getSecret: async () => undefined, pushEvent: vi.fn(), pushSessions, notify: vi.fn(), log: vi.fn(), routines: hooks
   });
   vi.mocked(createAdapter).mockImplementation((id, context) => {
     ctx = context;
@@ -46,7 +49,29 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-const create = () => manager.create({ title: 'Routine session', config: { harness: 'native', projectRoot: root, permissionMode: 'full-auto', model: { provider: 'local', model: 'test' } } });
+const create = (harness: HarnessAdapter['id'] = 'native') => manager.create({ title: 'Routine session', config: { harness, projectRoot: root, permissionMode: 'full-auto', model: { provider: 'local', model: 'test' } } });
+
+async function fireOnce(id: string) {
+  let now = 0;
+  let wake: (() => Promise<void>) | undefined;
+  const scheduler = new RoutineScheduler(new RoutineStore(root, vi.fn()), {
+    state: (sessionId) => manager.routineState(sessionId),
+    deliver: (sessionId, row, mode, delivery) => manager.deliverRoutine(sessionId, row, mode, delivery)
+  }, vi.fn(), {
+    now: () => now,
+    arm: (_delay, fire) => { wake = fire; return () => { wake = undefined; }; }
+  });
+  try {
+    await scheduler.add(id, { name: routine.name, prompt: routine.prompt, kind: 'every', spec: '1m' });
+    now = 60_000;
+    if (!wake) throw new Error('Routine timer was not armed');
+    await wake();
+    const [row] = await scheduler.list(id);
+    return row;
+  } finally {
+    await scheduler.stop();
+  }
+}
 
 it('cold-starts a stopped routine session and persists provenance without a user receipt', async () => {
   const { id } = await create();
@@ -63,11 +88,44 @@ it('cold-starts a stopped routine session and persists provenance without a user
   const reloaded = new SessionStore(root);
   await reloaded.load();
   const items = await reloaded.readTranscript(id);
-  const item = items.find((row) => row.kind === 'user');
-  expect(item).toMatchObject({ text: routine.prompt, routine: { id: routine.id, name: routine.name } });
-  expect(item?.userInput).toBeUndefined();
+  const users = items.filter((row) => row.kind === 'user');
+  expect(users).toMatchObject([{ text: routine.prompt, routine: { id: routine.id, name: routine.name } }]);
+  expect(users[0]?.userInput).toBeUndefined();
   expect(hooks.onSessionIdle).toHaveBeenCalledWith(id);
   expect(reloaded.get(id)?.lastUserMessageAt).toBeUndefined();
+});
+
+it('skips busy Codex exec without emitting a routine user item', async () => {
+  const { id } = await create('codex-exec');
+  await manager.send(id, { text: 'Initial turn' });
+  expect(await fireOnce(id)).toMatchObject({ runs: 0, lastOutcome: { result: 'skipped-blocked' } });
+  expect((await manager.transcript(id)).filter((item) => item.kind === 'user')).toMatchObject([{ text: 'Initial turn' }]);
+  expect(manager.routineState(id)).toBe('blocked');
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('does not keep a labelled user item when the adapter rejects a routine fire', async () => {
+  const { id } = await create();
+  send.mockRejectedValueOnce(new Error('adapter refused'));
+  await expect(manager.deliverRoutine(id, routine, 'now')).rejects.toThrow('adapter refused');
+  expect((await manager.transcript(id)).filter((item) => item.kind === 'user')).toEqual([]);
+});
+
+it('rechecks quit admission after a cold adapter start', async () => {
+  const { id } = await create();
+  const starting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  start.mockImplementationOnce(() => { entered.resolve(); return starting.promise; });
+  const shutdown = new AbortController();
+  const handOff = vi.fn();
+  const fire = manager.deliverRoutine(id, routine, 'now', { signal: shutdown.signal, handOff });
+  await entered.promise;
+  shutdown.abort();
+  starting.resolve();
+  await expect(fire).rejects.toMatchObject({ name: 'AbortError' });
+  expect(handOff).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(await manager.transcript(id)).toEqual([]);
 });
 
 it('reports idle only after the adapter queue drains, and clears pending on fatal teardown', async () => {
@@ -106,6 +164,40 @@ it('does not clear Claude routine pending on the preceding turn’s idle', async
   expect(hooks.onSessionIdle).toHaveBeenCalledExactlyOnceWith(id);
 });
 
+it('emits exactly one labelled user item per fire in an already-running idle session', async () => {
+  const { id } = await create();
+  await manager.send(id, { text: 'Initial turn' });
+  ctx.emit({ type: 'item.upsert', item: { id: 'first', kind: 'turn', ts: Date.now(), status: 'completed' } });
+  ctx.emit({ type: 'status', status: 'idle' });
+  expect(manager.routineState(id)).toBe('idle');
+  const labelled: unknown[] = [];
+  const unsubscribe = manager.subscribe(({ event }) => {
+    if (event.type === 'item.upsert' && event.item.kind === 'user' && event.item.routine) labelled.push(event.item);
+  });
+  try {
+    const row = await fireOnce(id);
+    expect(row).toMatchObject({ runs: 1, lastRunAt: 60_000, lastOutcome: { result: 'sent' } });
+    expect(labelled).toMatchObject([{ text: routine.prompt, routine: { id: row?.id, name: routine.name } }]);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally { unsubscribe(); }
+});
+
+it.each(['app Goal', 'pending approval'] as const)('skips and re-arms when there is an %s', async (gate) => {
+  const { id } = await manager.create({ title: 'Gated session', config: { harness: 'native', projectRoot: root, permissionMode: 'ask' } });
+  await manager.send(id, { text: 'Initial turn' });
+  if (gate === 'app Goal') {
+    await manager.patch(id, { goal: { objective: 'Finish the work', status: 'active', createdAt: 1, updatedAt: 1, iterations: 0, maxIterations: 5, autoContinue: true } });
+  } else {
+    void ctx.requestApproval({ kind: 'tool', title: 'Scripted operation', options: [{ id: 'deny', label: 'Deny', kind: 'deny' }] });
+    expect(manager.get(id)?.status).toBe('awaiting');
+    // Even an adapter's early idle cannot make a pending approval safe for a routine.
+    ctx.emit({ type: 'status', status: 'idle' });
+  }
+  expect(await fireOnce(id)).toMatchObject({ runs: 0, nextRunAt: 120_000, lastOutcome: { result: 'skipped-blocked' } });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
 it('blocks routine dispatch at approval and Goal boundaries', async () => {
   const { id } = await create();
   await manager.send(id, { text: 'Initial turn' });
@@ -117,6 +209,32 @@ it('blocks routine dispatch at approval and Goal boundaries', async () => {
   expect(manager.routineState(id)).toBe('blocked');
   await expect(manager.deliverRoutine(id, routine, 'now')).rejects.toThrow('no longer accepts');
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('publishes lifecycle changes despite failed routine cleanup', async () => {
+  const [deleted, first, second, archived, housekept] = await Promise.all(Array.from({ length: 5 }, () => create()));
+  if (!deleted || !first || !second || !archived || !housekept) throw new Error('Missing sessions');
+  hooks.removeForSession.mockRejectedValue(new Error('disk full'));
+  const expectPush = () => { expect(pushSessions).toHaveBeenCalled(); pushSessions.mockClear(); };
+  pushSessions.mockClear();
+  try {
+    await expect(manager.delete(deleted.id)).resolves.toBeUndefined();
+    expect(manager.get(deleted.id)).toBeUndefined();
+    expectPush();
+    await expect(manager.deleteMany([first.id, second.id])).resolves.toBe(2);
+    for (const { id } of [first, second]) expect(manager.get(id)).toBeUndefined();
+    expectPush();
+    await expect(manager.setArchived(archived.id, true)).resolves.toMatchObject({ archived: true });
+    expectPush();
+    await expect(manager.setArchived(archived.id, false)).resolves.toMatchObject({ archived: false });
+    expectPush();
+    await expect(manager.archiveForHousekeep(housekept.id, async () => false)).resolves.toBe(false);
+    expect(manager.get(housekept.id)?.archived).toBe(true);
+    expectPush();
+    expect(hooks.removeForSession.mock.calls.flat()).toEqual([deleted.id, first.id, second.id, archived.id, archived.id, housekept.id]);
+  } finally {
+    hooks.removeForSession.mockImplementation(async () => undefined);
+  }
 });
 
 it('removes routines on delete, batch delete and both archive paths, and never starts archived sessions', async () => {

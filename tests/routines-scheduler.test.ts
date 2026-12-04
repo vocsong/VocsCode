@@ -12,7 +12,8 @@ let now: number;
 let timer: { at: number; wake: () => Promise<void> } | undefined;
 const states = new Map<string, RoutineSessionState>();
 const state = (id: string) => states.get(id) ?? 'idle';
-const deliver = vi.fn(async (_id: string, _routine: unknown, _mode: string) => {});
+// Optional at the test seam so these regressions can replay on the old three-argument host.
+const deliver = vi.fn(async (_id: string, _routine: unknown, _mode: string, delivery?: { handOff: () => void; signal: AbortSignal }) => { delivery?.handOff(); });
 const log = vi.fn();
 const clock: RoutineClock = {
   now: () => now,
@@ -69,12 +70,52 @@ it('queues at most one fire per routine until idle is reported', async () => {
   await scheduler.add('s', input);
   await advance(60_000);
   await advance(120_000);
-  expect(deliver).toHaveBeenCalledExactlyOnceWith('s', expect.objectContaining({ prompt: input.prompt }), 'queue');
+  expect(deliver).toHaveBeenCalledExactlyOnceWith('s', expect.objectContaining({ prompt: input.prompt }), 'queue', expect.anything());
   expect(await scheduler.list('s')).toMatchObject([{ pending: true, runs: 1, lastOutcome: { result: 'skipped-pending' } }]);
   await scheduler.onSessionIdle('s');
   expect(await scheduler.list('s')).toMatchObject([{ pending: false }]);
   await advance(180_000);
   expect(deliver).toHaveBeenCalledTimes(2);
+});
+
+it('ignores startup idle before the queued fire reaches the adapter', async () => {
+  const starting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  states.set('s', 'busy');
+  await scheduler.add('s', input);
+  deliver.mockImplementationOnce(async (_id, _routine, _mode, delivery) => {
+    entered.resolve();
+    await starting.promise;
+    delivery?.handOff();
+  });
+  const firing = advance(60_000);
+  await entered.promise;
+  try { await scheduler.onSessionIdle('s'); }
+  finally { starting.resolve(); await firing; }
+  await advance(120_000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(await scheduler.list('s')).toMatchObject([{ pending: true, lastOutcome: { result: 'skipped-pending' } }]);
+});
+
+it('aborts a fire waiting for startup as soon as stop begins', async () => {
+  const starting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const accepted = vi.fn();
+  await scheduler.add('s', input);
+  deliver.mockImplementationOnce(async (_id, _routine, _mode, delivery) => {
+    entered.resolve();
+    await starting.promise;
+    delivery?.signal.throwIfAborted();
+    accepted();
+  });
+  const firing = advance(60_000);
+  await entered.promise;
+  const stopping = scheduler.stop();
+  starting.resolve();
+  await Promise.all([firing, stopping]);
+  expect(accepted).not.toHaveBeenCalled();
+  expect(timer).toBeUndefined();
+  expect(await scheduler.list('s')).toMatchObject([{ runs: 0 }]);
 });
 
 it('does not restore adapter pending input or catch up on app startup', async () => {
@@ -93,6 +134,22 @@ it('does not restore adapter pending input or catch up on app startup', async ()
   scheduler = make();
   await scheduler.start();
   expect(log).toHaveBeenCalledTimes(1);
+});
+
+it('keeps running after an ENOSPC writing the startup rebase', async () => {
+  const row = await scheduler.add('s', input);
+  await scheduler.stop();
+  now = 61_000;
+  scheduler = make();
+  vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+  await expect(scheduler.start()).resolves.toBeUndefined();
+  expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('disk full'));
+  await advance(61_000);
+  expect(deliver).not.toHaveBeenCalled();
+  await advance(121_000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  await expect(scheduler.pause('s', row.id)).resolves.toMatchObject({ paused: true });
+  expect(await store.list()).toMatchObject([{ paused: true, runs: 1 }]);
 });
 
 it('removes delivered one-shots and isolates a failed deliver', async () => {

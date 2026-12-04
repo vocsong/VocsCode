@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isRoutineOutcome, isRoutineTimestamp, MAX_ROUTINES_PER_SESSION, ROUTINE_ID, validateRoutineInput, type Routine } from '../../shared/routines';
 import type { Logger } from '../log';
+import { errorMessage } from '../util/async';
 import { readJson, writeJson } from '../util/fs';
 
 export function newRoutineId(routines: readonly Routine[]): string {
@@ -38,9 +40,17 @@ export class RoutineStore {
   }
 
   private load(): Promise<void> {
-    this.loaded ??= readJson<unknown>(this.file, { version: 1, routines: [] }, { log: this.log }).then((raw) => {
+    this.loaded ??= readJson<unknown>(this.file, { version: 1, routines: [] }, { log: this.log }).then(async (raw) => {
       if (!raw || typeof raw !== 'object' || !('version' in raw) || raw.version !== 1 || !('routines' in raw) || !Array.isArray(raw.routines)) {
-        throw new Error('Unsupported routines.json format.');
+        const backup = `${this.file}.corrupt-${Date.now()}`;
+        const reason = 'Unsupported routines.json format; using defaults';
+        try {
+          await fs.copyFile(this.file, backup);
+          this.log('warn', `${reason}; backed up to ${backup}`);
+        } catch (error) {
+          this.log('warn', `${reason}; could not back up: ${errorMessage(error)}`);
+        }
+        return;
       }
       const ids = new Set<string>();
       const counts = new Map<string, number>();
