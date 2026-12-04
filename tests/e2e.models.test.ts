@@ -314,14 +314,12 @@ describe.runIf(enabled)('model picker before the first message', () => {
     await win.locator('.composer').waitFor({ timeout: 60_000 });
     const modelPill = win.locator('.composer').getByRole('button', { name: /^Model:/ });
     const menu = win.locator('.composer .run-controls').getByRole('menu');
-    const more = menu.getByRole('menuitem', { name: 'More models', exact: true });
     await modelPill.click();
     // The checked tier follows the effective effort, not the differing saved preference.
-    await menu.getByRole('group', { name: 'Reasoning Effort', exact: true })
+    await menu.getByRole('group', { name: 'Reasoning effort', exact: true })
       .getByRole('menuitemradio', { name: 'low', exact: true, checked: true }).waitFor({ timeout: 20_000 });
-    await more.click();
-    const picker = menu.locator('.model-picker');
-    const refs = () => picker.locator('.mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0)));
+    const picker = menu.getByRole('group', { name: 'Models', exact: true });
+    const refs = () => picker.locator('.mpc-model .mpc-row-name').evaluateAll((els) => els.map((el) => el.textContent).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0)));
     await expect.poll(refs, { timeout: 20_000 }).toEqual(['openai/gpt-5.4']);
 
     // Reproduce a stale session-owned list without starting Pi or sending a paid prompt. The
@@ -331,9 +329,9 @@ describe.runIf(enabled)('model picker before the first message', () => {
         sessionId, event: { type: 'models', models: [model] }, ts: Date.now(), seq: 1
       });
     }, { channel: PUSH_CHANNELS.sessionEvent, sessionId: existing.id, model: { ...baseline, displayName: 'Session-reported baseline', contextWindow: 128_000 } });
-    await expect.poll(() => picker.locator('.mp-row').innerText(), { timeout: 10_000 }).toContain('Session-reported baseline');
+    await expect.poll(() => picker.locator('.mpc-model .mpc-row').first().getAttribute('title'), { timeout: 10_000 }).toContain('Session-reported baseline');
     const draft = 'Keep this unsent draft while refreshing models';
-    await picker.locator('.mp-search input').press('Escape');
+    await picker.getByRole('textbox', { name: 'Search models', exact: true }).press('Escape');
     await picker.waitFor({ state: 'hidden' });
     await win.locator('.composer textarea').fill(draft);
 
@@ -362,15 +360,13 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await app.evaluate(() => (globalThis as FixtureGlobal).__vocsModelRefreshFixture.discoveries.length)).toBe(beforeDiscovery + 1);
     expect(await win.locator('.composer textarea').inputValue()).toBe(draft);
     await modelPill.click();
-    await more.click();
     await expect.poll(refs, { timeout: 20_000 }).toEqual(['openai/gpt-5.4', 'openai/gpt-6.2']);
-    const reported = picker.locator('.mp-row:has(.mp-name[title="openai/gpt-5.4"])');
-    expect(await reported.innerText()).toContain('Session-reported baseline');
-    expect(await reported.innerText()).toContain('Context 128k');
-    expect(await picker.locator('.mp-name[title="openai/gpt-6.2"]').count()).toBe(1);
-    await menu.getByRole('button', { name: 'Back', exact: true }).click();
-    await menu.getByRole('group', { name: 'Favourite', exact: true })
-      .getByRole('menuitem', { name: /^openai\/gpt-6\.2\b/ }).click();
+    const reported = picker.getByRole('menuitemradio', { name: /^openai\/gpt-5\.4\b/ });
+    expect(await reported.getAttribute('title')).toContain('Session-reported baseline');
+    expect(await reported.getAttribute('title')).toContain('Context 128k');
+    expect(await reported.innerText()).toContain('128k');
+    expect(await picker.getByRole('menuitemradio', { name: /^openai\/gpt-6\.2\b/ }).count()).toBe(1);
+    await picker.getByRole('menuitemradio', { name: /^openai\/gpt-6\.2\b/ }).click();
     await expect.poll(() => modelPill.locator('.pill-text').getAttribute('title'), { timeout: 10_000 }).toBe('openai/gpt-6.2');
     expect(await win.locator('.composer textarea').inputValue()).toBe(draft);
     const persisted = JSON.parse(await fs.readFile(path.join(userData, 'sessions.json'), 'utf8')) as SessionMeta[];
@@ -426,20 +422,17 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await creationToggle.isChecked()).toBe(true);
     await win.getByRole('button', { name: /Start session/ }).click();
 
-    // All three groups are visible together; the shortlist includes the unstarred current model.
+    // Harness, Models and Effort columns are visible together, with Fast mode under the levels.
     const controls = win.locator('.composer .run-controls');
     const modelPill = controls.getByRole('button', { name: /^Model:/ });
     const menu = controls.getByRole('menu');
-    const favourite = menu.getByRole('group', { name: 'Favourite', exact: true });
-    const starred = favourite.getByRole('menuitem', { name: /^openai\/gpt-4\.1(?:\s|$)/ });
-    const more = menu.getByRole('menuitem', { name: 'More models', exact: true });
-    const effort = menu.getByRole('group', { name: 'Reasoning Effort', exact: true });
+    const models = menu.getByRole('group', { name: 'Models', exact: true });
+    const starred = models.getByRole('menuitemradio', { name: 'openai/gpt-4.1', exact: true });
+    const effort = menu.getByRole('group', { name: 'Reasoning effort', exact: true });
     const low = effort.getByRole('menuitemradio', { name: 'low', exact: true });
     const high = effort.getByRole('menuitemradio', { name: 'high', exact: true });
-    const fast = menu.getByRole('group', { name: 'Fast Mode', exact: true });
-    const on = fast.getByRole('menuitemradio', { name: 'On', exact: true });
-    const off = fast.getByRole('menuitemradio', { name: 'Off', exact: true });
-    const requested = fast.getByText('Requested', { exact: true });
+    const fast = menu.getByRole('menuitemcheckbox', { name: /^Fast mode/ });
+    const requested = menu.getByRole('status').filter({ hasText: /^Requested$/ });
     const confirm = win.getByRole('button', { name: 'Enable Fast mode', exact: true });
     const bolt = modelPill.locator('[data-icon="bolt"]');
     const electric = win.locator('.composer-box > svg.fast-mode-electric');
@@ -447,14 +440,16 @@ describe.runIf(enabled)('model picker before the first message', () => {
 
     await modelPill.click({ timeout: 60_000 });
     await starred.waitFor({ timeout: 20_000 });
-    expect(await favourite.getByRole('menuitem', { name: /^openai\/gpt-5\.4(?:\s|$)/ }).isVisible()).toBe(true);
-    expect(await favourite.getByRole('menuitem', { name: /^[^/]+\// }).count()).toBe(2);
-    expect(await effort.getByRole('menuitemradio').count()).toBe(2);
+    expect(await models.locator('.mpc-group').allInnerTexts()).toEqual(['Favourites', 'openai']);
+    expect(await models.getByRole('menuitemradio', { name: 'openai/gpt-5.4', exact: true }).getAttribute('aria-checked')).toBe('true');
+    expect(await models.getByRole('menuitemradio').count()).toBe(3);
+    expect(await menu.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { checked: true }).innerText()).toContain('Native');
+    // Native offers every level; the ones GPT 5.4 does not take stay visible but disabled.
+    expect(await effort.getByRole('menuitemradio').count()).toBe(6);
+    expect(await effort.locator('[role="menuitemradio"]:not([disabled])').allInnerTexts()).toEqual(['low', 'high']);
     expect(await low.getAttribute('aria-checked')).toBe('false');
     expect(await high.getAttribute('aria-checked')).toBe('true');
-    expect(await fast.getByRole('menuitemradio').count()).toBe(2);
-    expect(await on.getAttribute('aria-checked')).toBe('true');
-    expect(await off.getAttribute('aria-checked')).toBe('false');
+    expect(await fast.getAttribute('aria-checked')).toBe('true');
     expect(await requested.isVisible()).toBe(true);
     await expect.poll(async () => (await saved())[0]?.config.fastMode, { timeout: 10_000 }).toBe(true);
     expect((await saved())[0].config.effort).toBe('high');
@@ -469,40 +464,46 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await modelPill.locator('svg.fast-mode-electric').count()).toBe(0);
     await electric.waitFor({ state: 'visible' });
 
-    // More models follows the shortlist; the arrow keys reach both sets of inline radio items.
-    await starred.press('ArrowDown');
-    expect(await more.evaluate((el) => el === document.activeElement)).toBe(true);
+    // The search has focus; arrows walk down a column and across to the next one.
+    const search = models.getByRole('textbox', { name: 'Search models', exact: true });
+    expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
     await win.keyboard.press('ArrowDown');
-    expect(await low.evaluate((el) => el === document.activeElement)).toBe(true);
-    await high.press('ArrowDown');
-    expect(await on.evaluate((el) => el === document.activeElement)).toBe(true);
-    await win.keyboard.press('ArrowDown');
-    expect(await off.evaluate((el) => el === document.activeElement)).toBe(true);
+    expect(await starred.evaluate((el) => el === document.activeElement)).toBe(true);
+    await win.keyboard.press('ArrowRight');
+    expect(await high.evaluate((el) => el === document.activeElement)).toBe(true);
+    await win.keyboard.press('End');
+    expect(await fast.evaluate((el) => el === document.activeElement)).toBe(true);
     await win.keyboard.press('Enter');
-    await expect.poll(() => off.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
-    expect(await on.getAttribute('aria-checked')).toBe('false');
-    expect(await requested.isVisible()).toBe(false);
+    await expect.poll(() => fast.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('false');
+    expect(await requested.count()).toBe(0);
     expect(await confirm.count()).toBe(0);
     expect(await electric.count()).toBe(0);
     expect(await bolt.count()).toBe(0);
     await expect.poll(async () => (await saved())[0]?.config.fastMode, { timeout: 10_000 }).toBe(false);
     expect(await high.getAttribute('aria-checked')).toBe('true');
-    expect(await menu.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), 'all groups fit in the review screenshot').toBe(true);
+    // The panel floats inside the window and every column's content fits without the panel scrolling.
+    const box = await menu.boundingBox();
+    if (!box) throw new Error('Expected the model panel on screen');
+    expect(box.width).toBeGreaterThan(600);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual((await modelPill.boundingBox())!.y);
+    expect(await menu.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), 'the panel itself does not scroll').toBe(true);
     await fs.mkdir(shots, { recursive: true });
-    await menu.screenshot({ path: path.join(shots, 'models-07-inline-model-menu.png'), animations: 'disabled' });
+    await menu.screenshot({ path: path.join(shots, 'models-07-model-panel.png'), animations: 'disabled' });
 
+    // Effort changes keep the panel open, so the next choice is one click away.
     await low.click();
-    await menu.waitFor({ state: 'hidden' });
     await expect.poll(() => modelPill.locator('.pill-effort').innerText(), { timeout: 10_000 }).toBe('low');
-    await modelPill.click();
-    expect(await low.getAttribute('aria-checked')).toBe('true');
+    await expect.poll(() => low.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
     expect(await high.getAttribute('aria-checked')).toBe('false');
 
-    await on.click();
+    await fast.click();
     const warning = win.getByRole('dialog', { name: 'Enable Fast mode?' });
     await warning.waitFor();
     expect(await warning.getByText(FAST_MODE_COST_WARNING, { exact: true }).isVisible()).toBe(true);
-    const [option, dialog] = await Promise.all([on.boundingBox(), warning.boundingBox()]);
+    const [option, dialog] = await Promise.all([fast.boundingBox(), warning.boundingBox()]);
     if (!option || !dialog) throw new Error('Expected the Fast Mode option and warning to be on screen');
     // The composer menu is near the bottom; the warning may flip above the option to fit.
     const gap = Math.max(option.y - dialog.y - dialog.height, dialog.y - option.y - option.height);
@@ -515,14 +516,13 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(dialog.x + dialog.width).toBeLessThanOrEqual(viewport.width);
     expect(dialog.y + dialog.height).toBeLessThanOrEqual(viewport.height);
     await win.screenshot({ path: path.join(shots, 'models-08-fast-confirm.png'), animations: 'disabled' });
-    expect(await on.getAttribute('aria-checked')).toBe('false');
+    expect(await fast.getAttribute('aria-checked')).toBe('false');
     expect(await electric.count()).toBe(0);
     expect((await saved())[0].config.fastMode).toBe(false);
     await confirm.click();
     await menu.waitFor({ state: 'hidden' });
     await modelPill.click();
-    await expect.poll(() => on.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
-    expect(await off.getAttribute('aria-checked')).toBe('false');
+    await expect.poll(() => fast.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
     await electric.waitFor({ state: 'visible' });
     await requested.waitFor();
     expect(await low.getAttribute('aria-checked')).toBe('true');
@@ -552,45 +552,37 @@ describe.runIf(enabled)('model picker before the first message', () => {
     // Nothing was ever sent, so the harness never spawned: this is the state that used to be empty.
     expect(await win.locator('.transcript .item').count()).toBe(0);
 
-    // The pill opens a short list first; the full catalog is one step in, under More models.
+    // The pill opens the whole catalog in the panel's Models column, beside Harness and Effort.
     const controls = win.locator('.composer .run-controls');
     const modelPill = controls.getByRole('button', { name: /^Model:/ });
     const menu = controls.getByRole('menu');
-    const more = menu.getByRole('menuitem', { name: 'More models', exact: true });
     await modelPill.click();
-    const shortlist = menu.getByRole('group', { name: 'Favourite', exact: true })
-      .getByRole('menuitem', { name: /^[^/]+\// });
-    await shortlist.first().waitFor({ timeout: 20_000 });
-    expect(await menu.getByRole('group', { name: 'Reasoning Effort', exact: true }).isVisible()).toBe(true);
-    await win.screenshot({ path: path.join(shots, 'models-00-model-menu.png') });
-    await more.click();
-    const picker = win.locator('.model-picker');
-    await picker.waitFor({ timeout: 10_000 });
-    await picker.locator('.mp-row').first().waitFor({ timeout: 20_000 });
-    expect(await picker.locator('.mp-row').count()).toBeGreaterThan(1);
+    const picker = menu.getByRole('group', { name: 'Models', exact: true });
+    const rows = picker.getByRole('menuitemradio');
+    await rows.first().waitFor({ timeout: 20_000 });
+    expect(await menu.getByRole('group', { name: 'Reasoning effort', exact: true }).isVisible()).toBe(true);
+    expect(await menu.getByRole('group', { name: 'Harness', exact: true }).isVisible()).toBe(true);
+    expect(await rows.count()).toBeGreaterThan(1);
     const text = await picker.innerText();
     expect(text).not.toContain('No models available');
     expect(text).not.toContain('Loading models');
-    expect(text).toContain('Context ');
-    expect(await picker.locator('.mp-row .menu-item-hint').count()).toBe(await picker.locator('.mp-row').count());
+    // Every row carries its label, context and price in its description.
+    expect(await rows.evaluateAll((els) => els.every((el) => (el.getAttribute('title') ?? '').startsWith(el.getAttribute('aria-label') ?? '\0')))).toBe(true);
     await win.screenshot({ path: path.join(shots, 'models-01-fresh-session.png') });
 
     // Picking one sticks even with no process to tell about it.
-    const first = picker.locator('.mp-row .mp-select').first();
+    const first = rows.first();
     // The row is named `provider/id`; the compact model pill preserves that qualified name in its tooltip.
-    const picked = (await first.locator('.mp-name').getAttribute('title')) ?? '';
+    const picked = (await first.getAttribute('aria-label')) ?? '';
     expect(picked).toContain('/');
     await first.click();
     await expect.poll(() => modelPill.locator('.pill-text').getAttribute('title'), { timeout: 10_000 }).toBe(picked);
+    expect(await first.getAttribute('aria-checked')).toBe('true');
 
     // A gateway id that no catalog lists can still be typed and sticks: a bare id is adopted under
     // the provider already in use, and the pill's tooltip retains that qualified name.
-    await modelPill.click();
-    await more.click();
-    const picker2 = win.locator('.model-picker');
-    await picker2.waitFor({ timeout: 10_000 });
-    await picker2.locator('.mp-search input').fill('acme-custom-1');
-    await picker2.getByRole('button', { name: 'Use “acme-custom-1”' }).click();
+    await picker.getByRole('textbox', { name: 'Search models', exact: true }).fill('acme-custom-1');
+    await picker.getByRole('menuitem', { name: 'Use “acme-custom-1”' }).click();
     await expect.poll(() => modelPill.locator('.pill-text').getAttribute('title'), { timeout: 10_000 }).toBe(`${picked.split('/')[0]}/acme-custom-1`);
     expect(await modelPill.locator('.pill-text').innerText()).toBe(`${picked.split('/')[0]}/acme-custom-1`);
   }, 180_000);
@@ -777,7 +769,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const controls = win.locator('.composer .run-controls');
     const modelPill = controls.getByRole('button', { name: /^Model:/ });
     await modelPill.click();
-    const effortGroup = controls.getByRole('menu').getByRole('group', { name: 'Reasoning Effort', exact: true });
+    const effortGroup = controls.getByRole('menu').getByRole('group', { name: 'Reasoning effort', exact: true });
     await effortGroup.getByText(/does not support reasoning effort/).waitFor({ timeout: 60_000 });
     expect(await effortGroup.getByRole('menuitemradio').count()).toBe(0);
     expect(await effortGroup.getByRole('menuitem').count()).toBe(0);

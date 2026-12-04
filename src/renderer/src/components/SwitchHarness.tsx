@@ -47,20 +47,58 @@ export function switchSessionHarness(
     .catch((e) => toast(invokeErrorMessage(e), 'error'));
 }
 
-/** Harness list shared by the header dropdown and the composer model menu's drill-in view. */
+/** One row of the composer model menu's Harness column; ACP presets are rows of their own. */
+export interface HarnessChoice {
+  key: string;
+  harness: HarnessId;
+  acpAgent?: string;
+  label: string;
+  current: boolean;
+  disabled: boolean;
+  hint?: string;
+}
+
+/** The current harness first, then every other harness in catalogue order, with why a row cannot be picked. */
+export function useHarnessChoices(session: SessionMeta): { choices: HarnessChoice[]; reason?: string } {
+  const availability = useStore((s) => s.availability);
+  const availabilityError = useStore((s) => s.availabilityError);
+  const acpAgents = useStore((s) => s.settings?.acpAgents ?? NO_ACP_PRESETS);
+  const reason = switchHarnessDisabledReason(session);
+  const { harness, acpAgent } = session.config;
+  const ordered = [HARNESS_BY_ID[harness], ...HARNESSES.filter((x) => x.id !== harness)];
+  const choices = ordered.flatMap((x): HarnessChoice[] => {
+    const av = availability[x.id];
+    const unavailable = !!av && !av.available;
+    const blocked = !!reason || unavailable || !!availabilityError;
+    const hint = unavailable ? 'Not installed' : undefined;
+    if (x.id !== 'acp') {
+      const current = x.id === harness;
+      return [{ key: x.id, harness: x.id, label: harnessShort(x.id), current, disabled: current || blocked, hint }];
+    }
+    const presetRows = acpAgents.map((preset): HarnessChoice => {
+      const current = harness === 'acp' && acpAgent === preset.id;
+      return { key: `acp:${preset.id}`, harness: 'acp', acpAgent: preset.id, label: `${harnessShort('acp')} · ${preset.name}`, current, disabled: current || blocked, hint };
+    });
+    // An ACP session whose preset was since deleted still shows where it is.
+    if (harness === 'acp' && !presetRows.some((row) => row.current)) {
+      presetRows.unshift({ key: 'acp', harness: 'acp', label: harnessShort('acp'), current: true, disabled: true });
+    }
+    return presetRows.length ? presetRows : [{ key: 'acp', harness: 'acp', label: harnessShort('acp'), current: false, disabled: true, hint: 'No preset' }];
+  });
+  // The current row leads even when it is one ACP preset among several.
+  choices.sort((a, b) => Number(b.current) - Number(a.current));
+  return { choices, reason };
+}
+
+/** Harness list for the header's Switch harness dropdown. */
 export function SwitchHarnessOptions({
   session,
   close,
-  onSwitched,
-  onBack,
-  showHeading = true
+  onSwitched
 }: {
   session: SessionMeta;
   close: () => void;
   onSwitched?: (s: SessionMeta) => void;
-  /** Provided by ModelMenu so drilling into ACP presets replaces the back button instead of stacking two. */
-  onBack?: () => void;
-  showHeading?: boolean;
 }) {
   const availability = useStore((s) => s.availability);
   const availabilityError = useStore((s) => s.availabilityError);
@@ -92,12 +130,7 @@ export function SwitchHarnessOptions({
 
   return (
     <>
-      {onBack && (
-        <button type="button" className="menu-item model-menu-back" aria-label="Back" onClick={onBack}>
-          <Icon name="arrowLeft" size={13} /> <span className="menu-item-label">Switch harness</span>
-        </button>
-      )}
-      {showHeading && <MenuItem disabled>Switch harness (same workspace)</MenuItem>}
+      <MenuItem disabled>Switch harness (same workspace)</MenuItem>
       {reason && <div className="run-more-note">{reason}</div>}
       {availabilityError && (
         <MenuItem onClick={() => { close(); void refreshAvailability(); }}>

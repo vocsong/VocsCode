@@ -4,13 +4,12 @@ import { FAST_MODE_COST_WARNING, fastModeSupport } from '../../../shared/fast-mo
 import { canInvoke } from '../api';
 import { setSessionFastMode } from '../sessionActions';
 import { useStore } from '../store';
-import { askConfirm, MenuItem, Spinner } from './ui';
+import { askConfirm, Icon, Spinner } from './ui';
 
 const STATUS_LABELS = { off: 'Inactive', requested: 'Requested', on: 'Active', unavailable: 'Unavailable', cooldown: 'Cooldown' };
 
-/** On/Off selects the request; the header reports what the runtime actually did. */
-export function FastModeOptions({ session }: { session: SessionMeta }) {
-  const labelId = useId();
+/** One switch selects the request; the line under it reports what the runtime actually did. */
+export function FastModeSwitch({ session }: { session: SessionMeta }) {
   const reasonId = useId();
   const providers = useStore((s) => s.settings?.providers);
   const toast = useStore((s) => s.toast);
@@ -47,18 +46,29 @@ export function FastModeOptions({ session }: { session: SessionMeta }) {
   };
 
   return (
-    <div className="run-more-section" role="group" aria-labelledby={labelId} aria-describedby={reason ? reasonId : undefined} aria-busy={pending}>
-      <div className="run-more-label row gap6">
-        <span id={labelId}>Fast Mode</span>
-        <span className="spacer" />
-        {pending ? <Spinner size={11} /> : requested && (
-          <span className="menu-item-hint" role="status" title={status?.detail}>{STATUS_LABELS[status?.state ?? 'requested']}</span>
-        )}
-      </div>
-      <MenuItem checked={requested} disabled={pending || !!reason} onClick={(e) => void change(true, e.currentTarget)}>On</MenuItem>
-      <MenuItem checked={!requested} disabled={pending || !!blocked} onClick={() => void change(false)}>Off</MenuItem>
-      {reason && <div className="run-more-note" id={reasonId}>{reason}</div>}
-      {error && <div role="alert" className="run-more-note">Fast mode change failed: {error}</div>}
+    <div className="mpc-fast" aria-busy={pending}>
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        aria-label="Fast mode"
+        aria-checked={requested}
+        aria-describedby={reason ? reasonId : undefined}
+        // The model panel's arrow keys reach it as the last item of the Effort column.
+        data-mpc-item=""
+        className={`mpc-fast-btn${requested ? ' on' : ''}`}
+        // Turning a request off stays possible on a route that no longer supports it.
+        disabled={pending || !!blocked || (!requested && !!unavailable)}
+        onClick={(e) => void change(!requested, e.currentTarget)}
+      >
+        {pending ? <Spinner size={12} /> : <Icon name="bolt" size={13} />}
+        <span>Fast mode</span>
+        <span className="mpc-fast-state">{requested ? 'On' : 'Off'}</span>
+      </button>
+      {requested && (
+        <div className="mpc-note" role="status" title={status?.detail}>{STATUS_LABELS[status?.state ?? 'requested']}</div>
+      )}
+      {reason && <div className="mpc-note" id={reasonId}>{reason}</div>}
+      {error && <div role="alert" className="mpc-note">Fast mode change failed: {error}</div>}
     </div>
   );
 }

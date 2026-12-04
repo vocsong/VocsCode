@@ -188,9 +188,13 @@ option with no level the app models stays unknown too.
 
 The desktop composer footer stays on one row, including narrow split panes. Its model pill uses
 catalog display text (or the model id), with the full `provider/model` identity in its accessible
-label, tooltip and menu. The menu shows Favourite models, the available Reasoning Effort levels,
-and Fast Mode On/Off together; More models opens the searchable catalog. Model and permission
-buttons fit their labels. Their popups align to the button's left edge unless the edge of the
+label, tooltip and panel. The pill opens a model panel of three columns under a breadcrumb of the
+current path: Harness (each ACP preset is its own row), the searchable model catalog (favourites
+first, then by provider) and Effort with the Fast mode switch. Effort levels the harness offers but
+the model does not take stay visible and disabled. Model, effort and Fast changes keep the panel
+open; a harness switch closes it, because the catalog belongs to the harness. The panel is wider
+than most composers, so it floats above the pill and stays inside the window. The permission
+button fits its label, and its popup aligns to the button's left edge unless the edge of the
 composer leaves too little room. Steer is primary while running, with Queue in its adjacent menu;
 queue-only harnesses get one Queue button. Composer options holds dictation's Cloud/Local selector,
 attachments, cost/context details and queued-message counts. Narrow widths rely on that menu for
