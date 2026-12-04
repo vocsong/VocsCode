@@ -960,6 +960,88 @@ it.each([false, true])('keeps verified Pi Goal prose after an unindexed close (o
   expect(await restart()).toStrictEqual(await appended());
 }));
 
+// Synthetic RPC defenses, not traces attributed to a live Pi producer.
+it.each([
+  { lane: 'Spec: thinking-only slice admits streamed failed-checks prose', speaking: false, mapped: true },
+  { lane: 'Spec: speaking slice takes precedence over completed update prose', speaking: true, mapped: true },
+  { lane: 'Spec: unmapped pending tool does not authorize streamed prose', speaking: false, mapped: false },
+] as const)('Pi tail provenance $lane', ({ speaking, mapped }) => goalReplay(async ({
+  feed, live, appended, restart, settled, goal, prompts, writesAtTurn, published,
+}) => {
+  const pending = { ...goalTool, id: 'pending' };
+  const failed = 'Checks failed; work remains.';
+  feed(goalStart);
+  feed(indexedUpdate('text_delta', 0, { delta: finalToken }));
+  feed(indexedUpdate('text_end', 0, { content: finalToken }));
+  feed(indexedUpdate('thinking_end', 1, { content: 'before A' }));
+  feed(indexedUpdate('toolcall_end', 2, { toolCall: goalTool }));
+  feed(indexedUpdate('thinking_end', 3, { content: 'pre-B' }));
+  if (!speaking) feed(indexedUpdate('text_delta', 4, { delta: failed }));
+  feed(indexedUpdate('text_end', 4, { content: failed }));
+  feed(indexedUpdate('toolcall_start', 5, { id: pending.id }));
+  const priorRow = (await live()).at(-1);
+  feed(goalMessageEnd('toolUse', textBlock(finalToken), goalTool, thinkingBlock('pre-B'),
+    ...(speaking ? [textBlock(finalToken)] : []), mapped ? pending : { ...pending, id: 'unknown' }));
+  const closed = await live();
+  expect.soft(visible(closed), 'Spec live rows at message close').toStrictEqual([
+    userRow, assistant(finalToken, 'before A'), { kind: 'tool', id: goalTool.id }, assistant(speaking ? finalToken : failed, mapped ? 'pre-B' : ''),
+  ]);
+  if (!speaking) {
+    expect.soft(priorRow).toMatchObject({ kind: 'assistant', text: failed, streaming: true });
+    expect.soft(closed.at(-1)?.id).toBe(priorRow?.id);
+    expect.soft(published.filter(({ id }) => id === priorRow?.id)).toHaveLength(2);
+  }
+  expect.soft(await appended(), 'Spec appended rows at message close').toStrictEqual(closed);
+  await checkTailProvenance({ feed, live, appended, restart, settled, goal, prompts, writesAtTurn }, closed, speaking || !mapped);
+}));
+
+it.each([
+  { lane: 'Standards: mapped pending tool bounds held prose after unindexed close', indexed: false, mapped: true },
+  { lane: 'Standards: indexed close preserves held prose', indexed: true, mapped: true },
+  { lane: 'Standards: unmapped pending tool cannot release held prose', indexed: false, mapped: false },
+] as const)('Pi tail provenance $lane', ({ indexed, mapped }) => goalReplay(async ({
+  feed, live, appended, restart, settled, goal, prompts, writesAtTurn,
+}) => {
+  const second = { ...goalTool, id: 'second' };
+  const pending = { ...goalTool, id: 'pending' };
+  feed(goalStart);
+  feed(indexedUpdate('toolcall_start', 0, { id: goalTool.id }));
+  feed(indexedUpdate('toolcall_start', 2, { id: second.id }));
+  feed(indexedUpdate('text_delta', 1, { delta: finalToken }));
+  feed(indexedUpdate('text_end', 1, { content: finalToken }));
+  feed(indexedUpdate('toolcall_end', 2, { toolCall: second }));
+  feed(indexedUpdate('toolcall_start', 3, { id: pending.id }));
+  feed(compactUpdate({ type: 'toolcall_end', toolCall: goalTool, ...(indexed ? { contentIndex: 0 } : {}) }));
+  feed(goalMessageEnd('toolUse', goalTool, second, mapped ? pending : { ...pending, id: 'unknown' }));
+  const closed = await live();
+  expect.soft(visible(closed), 'Standards live rows at message close').toStrictEqual([
+    userRow, { kind: 'tool', id: second.id }, { kind: 'tool', id: goalTool.id }, ...(mapped ? [assistant(finalToken)] : []),
+  ]);
+  expect.soft(await appended(), 'Standards appended rows at message close').toStrictEqual(closed);
+  await checkTailProvenance({ feed, live, appended, restart, settled, goal, prompts, writesAtTurn }, closed, mapped);
+}));
+
+async function checkTailProvenance({ feed, live, appended, restart, settled, goal, prompts, writesAtTurn }: Pick<
+  Parameters<Parameters<typeof replay>[0]>[0], 'feed' | 'live' | 'appended' | 'restart' | 'settled' | 'goal' | 'prompts' | 'writesAtTurn'
+>, closed: TranscriptItem[], completes: boolean) {
+  feed(goalStart);
+  feed(goalMessageEnd('stop', thinkingBlock('No eligible prose.')));
+  feed({ type: 'agent_settled' });
+  await settled();
+  expect.soft(goal()?.goal, 'Goal only consumes eligible prose').toMatchObject({ status: completes ? 'complete' : 'active', iterations: completes ? 0 : 1 });
+  const terminal = await live();
+  const conversation = terminal.filter(({ kind }) => kind !== 'info');
+  expect.soft(conversation.slice(0, closed.length)).toStrictEqual(closed);
+  expect.soft(visible(conversation.slice(closed.length))).toStrictEqual([assistant('', 'No eligible prose.'), { kind: 'turn' }]);
+  const disk = [...conversation, ...terminal.filter(({ kind }) => kind === 'info')];
+  expect.soft(await appended(), 'terminal appended rows').toStrictEqual(disk);
+  expect.soft(writesAtTurn, 'exact append order and count at turn completion').toEqual([disk.map(({ id }) => id)]);
+  await vi.advanceTimersByTimeAsync(6_500);
+  if (goal()?.goal?.iterations) await expect.poll(() => prompts.length).toBe(2);
+  expect.soft(prompts, 'actual outgoing Pi prompts').toEqual(completes ? ['go'] : ['go', expect.stringContaining('Goal check-in 1/3')]);
+  expect(await restart(), 'strict reopen parity').toStrictEqual(await appended());
+}
+
 const goalThinkingOnly = (feed: (event: object) => void) => {
   feed(goalStart);
   feed(goalMessageEnd('stop', thinkingBlock('No prose on this turn.')));
