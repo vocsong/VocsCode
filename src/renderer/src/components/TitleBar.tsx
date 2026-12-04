@@ -24,6 +24,7 @@ const PANEL_TABS: { id: PanelTab; label: string }[] = [
   { id: 'changes', label: 'Changes' },
   { id: 'files', label: 'Files' },
   { id: 'goal', label: 'Goal' },
+  { id: 'routines', label: 'Routines' },
   { id: 'usage', label: 'Usage' },
   { id: 'terminal', label: 'Terminal' }
 ];
@@ -278,7 +279,7 @@ function ViewMenu({ close }: { close: () => void }) {
         Side panel
       </MenuItem>
       <Sep />
-      {PANEL_TABS.map((t) => (
+      {PANEL_TABS.filter((t) => t.id !== 'routines' || window.routines).map((t) => (
         <MenuItem
           key={t.id}
           active={panelOpen && panelTab === t.id}

@@ -10,6 +10,7 @@ import { canSplit, paneShowing, SESSION_DRAG_TYPE } from '../../panes';
 import { archiveSession } from '../../sessionActions';
 import { useSessionBuilders } from '../../live-builders';
 import { useStore } from '../../store';
+import { useRoutines } from '../../store/routines';
 import { useMinimalUi } from '../../ui-mode';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from '../ContextMenu';
 import { ForkIntoDropdown } from '../ForkInto';
@@ -52,6 +53,7 @@ export const SessionRow = memo(function SessionRow({
   // re-render it; OS processes are desktop-only, so paired web shells see harness work alone.
   const builders = useSessionBuilders(s.id);
   const activity = archiving || s.statusLabel ? null : sessionActivityBadge(s, builders);
+  const hasActiveRoutines = useRoutines((state) => state.bySession.get(s.id)?.some((routine) => !routine.paused) ?? false);
   const renameAction = useRef<'idle' | 'committed' | 'cancelled'>('idle');
   // Zen's rail hides the title, so the row names itself on hover there.
   const minimal = useMinimalUi();
@@ -240,6 +242,9 @@ export const SessionRow = memo(function SessionRow({
           )}
           {(s.queued ?? 0) > 0 && <span className="session-queued">+{s.queued}</span>}
           <span className="spacer" />
+          {hasActiveRoutines && (
+            <span className="session-routine-clock" role="img" aria-label="Has active routines" title="Has active routines"><Icon name="clock" size={12} /></span>
+          )}
           {/* Time clicks must bubble to the row so they select the session; only the status pill swallows them. */}
           <span className="session-side" onClick={(e) => e.stopPropagation()}>
             <Dropdown align="right" width={200} trigger={() => archiving

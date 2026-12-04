@@ -12,6 +12,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
+import type { Routine } from '../src/shared/routines';
 import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, RUNNER_WINDOW, seedSettings } from './e2e-ui';
 
@@ -481,6 +482,89 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(landedStandard).toBeGreaterThanOrEqual(0);
     expect(landedStandard).toBeLessThanOrEqual(60);
     await win.screenshot({ path: path.join(shots, 'transcript-08-pinned-standard-jumped.png') });
+  }, 120_000);
+
+  it('labels a saved Routine fire and keeps the Routines tab and sidebar clock in sync', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-routines-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    const sid = 's_routines_e2e';
+    const dir = path.join(userData, 'sessions', sid);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(project);
+    const session: SessionMeta = {
+      id: sid, title: 'Routine notes', createdAt: T, updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      cwd: project, status: 'idle', harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 2 }
+    };
+    const recurring: Routine = {
+      id: 'r_0000000000000001', sessionId: sid, name: 'Review notes', prompt: 'Summarize the latest notes.',
+      kind: 'every', spec: '15m', createdAt: T - 900_000, nextRunAt: Date.now() + 900_000,
+      runs: 1, lastRunAt: T, lastOutcome: { at: T, result: 'sent' }, paused: false, pending: false
+    };
+    const once: Routine = {
+      ...recurring, id: 'r_0000000000000002', name: 'Check reminders', kind: 'in', spec: '45m',
+      nextRunAt: Date.now() + 2_700_000, runs: 0, lastRunAt: undefined, lastOutcome: undefined
+    };
+    const items: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T - 100, text: 'Find my notes.' },
+      { id: 'a1', kind: 'assistant', ts: T - 99, text: 'I found the notes.' },
+      { id: 't1', kind: 'turn', ts: T - 98, status: 'completed' },
+      { id: 'u2', kind: 'user', ts: T, text: recurring.prompt, routine: { id: recurring.id, name: recurring.name } },
+      { id: 'a2', kind: 'assistant', ts: T + 1, text: Array.from({ length: 30 }, (_, i) => `Note ${i + 1}: a point from the review.`).join('\n\n') },
+      { id: 't2', kind: 'turn', ts: T + 2, status: 'completed' }
+    ];
+    let routineApp: ElectronApplication | undefined;
+    try {
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard', windowBounds: RUNNER_WINDOW }));
+      await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+      await fs.writeFile(path.join(userData, 'routines.json'), JSON.stringify({ version: 1, routines: [recurring, once] }));
+      await fs.writeFile(path.join(dir, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+      const packaged = process.env.HARNESS_E2E_EXE;
+      routineApp = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData), timeout: 60_000
+      });
+      const win = await routineApp.firstWindow();
+      await win.waitForSelector('.brand', { timeout: 60_000 });
+      const clock = win.getByTestId('session-row').getByRole('img', { name: 'Has active routines' });
+      await clock.waitFor({ state: 'visible' });
+      await win.getByRole('button', { name: 'Routines', exact: true }).click();
+      const list = win.getByRole('list', { name: 'Session Routines' });
+      const review = list.getByRole('listitem').filter({ hasText: 'Review notes' });
+      const reminders = list.getByRole('listitem').filter({ hasText: 'Check reminders' });
+      await review.getByText('every 15m · Runs: 1').waitFor();
+      await reminders.getByText('once in 45m · Runs: 0').waitFor();
+      await expect.poll(() => list.getByRole('listitem').count()).toBe(2);
+      await fs.mkdir(shots, { recursive: true });
+      await win.locator('aside.panel').screenshot({ path: path.join(shots, 'routines-tab.png') });
+
+      // At the bottom of the long Routine answer, only the actual user's message is pinnable.
+      await expect.poll(() => win.locator('.pinned-prompt').allTextContents(), { timeout: 10_000 }).toEqual([expect.stringContaining('Find my notes.')]);
+      const fire = win.locator('.msg-user').filter({ hasText: recurring.prompt });
+      await fire.getByText('Routine · Review notes', { exact: true }).waitFor({ state: 'visible' });
+      expect(await fire.getByRole('button', { name: 'Edit and rerun message' }).count()).toBe(0);
+      await fire.screenshot({ path: path.join(shots, 'routines-transcript-label.png') });
+
+      await review.getByRole('button', { name: 'Pause' }).click();
+      await review.getByRole('button', { name: 'Resume' }).waitFor();
+      expect(await clock.isVisible()).toBe(true);
+      await reminders.getByRole('button', { name: 'Pause' }).click();
+      await clock.waitFor({ state: 'detached' });
+      await reminders.getByRole('button', { name: 'Resume' }).click();
+      await clock.waitFor({ state: 'visible' });
+      await reminders.getByRole('button', { name: 'Remove' }).click();
+      await win.getByRole('dialog', { name: 'Remove Routine?' }).getByRole('button', { name: 'Remove Routine' }).click();
+      await reminders.waitFor({ state: 'detached' });
+      await clock.waitFor({ state: 'detached' });
+      expect(await list.getByRole('listitem').count()).toBe(1);
+      expect(await review.getByRole('button', { name: 'Resume' }).isVisible()).toBe(true);
+    } finally {
+      await routineApp?.close();
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 4 });
+    }
   }, 120_000);
 
   it('draws a mermaid block as a diagram, keeps its source a click away, and leaves a broken one as code', async () => {

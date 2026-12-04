@@ -18,6 +18,7 @@ import { DesktopTab } from './DesktopTab';
 import { KnowledgeTab } from './KnowledgeTab';
 import { ProcessesTab } from './ProcessesTab';
 import { Resizer, SplitResizer } from './Resizer';
+import { RoutinesTab } from './RoutinesTab';
 import { SessionUsage } from './SessionUsage';
 import { SubagentsTab } from './SubagentsTab';
 import { TerminalPanel } from './TerminalPanel';
@@ -31,6 +32,7 @@ const TABS: { id: PanelTab; label: string; icon: string }[] = [
   { id: 'files', label: 'Files', icon: 'folder' },
   { id: 'branches', label: 'Git', icon: 'branch' },
   { id: 'goal', label: 'Goal', icon: 'target' },
+  { id: 'routines', label: 'Routines', icon: 'clock' },
   { id: 'usage', label: 'Usage', icon: 'chart' },
   { id: 'terminal', label: 'Terminal', icon: 'terminal' }
 ];
@@ -108,7 +110,8 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
       {runningSubagents}
     </span>
   ) : null;
-  const currentTop = TABS.find((t) => t.id === tab);
+  const tabs = TABS.filter((t) => t.id !== 'routines' || window.routines);
+  const currentTop = tabs.find((t) => t.id === tab);
   const currentLabel = focus === 'bottom' ? BOTTOM_TABS.find((t) => t.id === bottomTab)?.label : currentTop?.label;
   return (
     <aside
@@ -122,7 +125,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
     >
       {minimal && (
         <nav className="panel-rail" aria-label="Side panel">
-          {TABS.map((t) => {
+          {tabs.map((t) => {
             const label = t.label;
             const active = focus === 'top' && tab === t.id;
             return (
@@ -155,7 +158,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
       <div className="panel-section panel-top">
         {!minimal && (
           <div className="panel-tabs">
-            {TABS.map((t) => (
+            {tabs.map((t) => (
               <button key={t.id} type="button" className={`panel-tab ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}>
                 <Icon name={t.icon} size={13} /> {t.label}
                 {t.id === 'goal' && session.goal?.status === 'active' && <span className="dot-live" />}
@@ -170,6 +173,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {tab === 'files' && <FilesTab key={`${session.id}:${session.cwd}`} session={session} />}
           {tab === 'branches' && <BranchesTab session={session} cache={cache} />}
           {tab === 'goal' && <GoalTab session={session} />}
+          {tab === 'routines' && window.routines && <RoutinesTab sessionId={session.id} bridge={window.routines} />}
           {tab === 'usage' && <UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} />}
           {tab === 'terminal' && <TerminalPanel session={session} />}
         </div>
