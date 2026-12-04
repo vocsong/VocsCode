@@ -99,16 +99,54 @@ it('skips busy Codex exec without emitting a routine user item', async () => {
   const { id } = await create('codex-exec');
   await manager.send(id, { text: 'Initial turn' });
   expect(await fireOnce(id)).toMatchObject({ runs: 0, lastOutcome: { result: 'skipped-blocked' } });
-  expect((await manager.transcript(id)).filter((item) => item.kind === 'user')).toMatchObject([{ text: 'Initial turn' }]);
+  expect((await manager.transcript(id)).filter((item) => item.kind === 'user' || item.kind === 'info')).toMatchObject([{ kind: 'user', text: 'Initial turn' }]);
   expect(manager.routineState(id)).toBe('blocked');
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it('does not keep a labelled user item when the adapter rejects a routine fire', async () => {
+it('keeps the labelled user item and emits a notice when the adapter rejects a routine fire', async () => {
   const { id } = await create();
+  const items: unknown[] = [];
+  const unsubscribe = manager.subscribe(({ event }) => {
+    if (event.type === 'item.upsert') items.push(event.item);
+  });
   send.mockRejectedValueOnce(new Error('adapter refused'));
-  await expect(manager.deliverRoutine(id, routine, 'now')).rejects.toThrow('adapter refused');
-  expect((await manager.transcript(id)).filter((item) => item.kind === 'user')).toEqual([]);
+  try {
+    const row = await fireOnce(id);
+    expect(row).toMatchObject({ runs: 0, nextRunAt: 120_000, lastOutcome: { at: 60_000, result: 'skipped-blocked', detail: 'Delivery failed.' } });
+    const expected = [
+      { kind: 'user', text: routine.prompt, routine: { id: row?.id, name: routine.name } },
+      { kind: 'info', level: 'warn', text: 'Routine "Review" could not be delivered: adapter refused' }
+    ];
+    expect(items).toMatchObject(expected);
+    expect(await manager.transcript(id)).toMatchObject(expected);
+  } finally { unsubscribe(); }
+});
+
+it('sequences the routine user item before a turn emitted inside adapter send', async () => {
+  const { id } = await create();
+  const seqs: number[] = [];
+  const unsubscribe = manager.subscribe(({ event, seq }) => {
+    if (event.type !== 'item.upsert' || seq === undefined) return;
+    if (event.item.kind === 'user' && event.item.routine) seqs[0] = seq;
+    if (event.item.id === 'fast-turn') seqs[1] = seq;
+  });
+  send.mockImplementationOnce(async () => {
+    ctx.emit({ type: 'item.upsert', item: { id: 'fast-turn', kind: 'turn', ts: Date.now(), status: 'completed' } });
+  });
+  try {
+    await manager.deliverRoutine(id, routine, 'now');
+    expect(seqs).toEqual([expect.any(Number), expect.any(Number)]);
+    expect(seqs[0]).toBeLessThan(seqs[1]!);
+    await manager.stop(id);
+    await manager.flushPendingPersists();
+    const reloaded = new SessionStore(root);
+    await reloaded.load();
+    expect(await reloaded.readTranscript(id)).toMatchObject([
+      { kind: 'user', routine: { id: routine.id, name: routine.name } },
+      { kind: 'turn', id: 'fast-turn' }
+    ]);
+  } finally { unsubscribe(); }
 });
 
 it('rechecks quit admission after a cold adapter start', async () => {

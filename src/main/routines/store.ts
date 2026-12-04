@@ -74,17 +74,31 @@ export class RoutineStore {
     return this.snapshot();
   }
 
-  /** Last committed snapshot. Call after load (list or update). */
+  /** Current snapshot, including a startup rebase that could not be saved yet. Call after load. */
   snapshot(): Routine[] {
     return structuredClone(this.routines);
   }
 
   update(change: (draft: Routine[]) => boolean): Promise<boolean> {
+    return this.apply(change, false);
+  }
+
+  /** Keep the startup rebase in memory on write failure; the next mutation saves the full draft. */
+  rebaseOnStartup(change: (draft: Routine[]) => boolean): Promise<boolean> {
+    return this.apply(change, true);
+  }
+
+  private apply(change: (draft: Routine[]) => boolean, keepOnWriteFailure: boolean): Promise<boolean> {
     const run = this.chain.then(async () => {
       await this.load();
       const draft = this.snapshot();
       if (!change(draft)) return false;
-      await writeJson(this.file, { version: 1, routines: draft });
+      try {
+        await writeJson(this.file, { version: 1, routines: draft });
+      } catch (error) {
+        if (!keepOnWriteFailure) throw error;
+        this.log('warn', `routines: startup rebase could not be saved; using in-memory state: ${errorMessage(error)}`);
+      }
       this.routines = draft;
       return true;
     });

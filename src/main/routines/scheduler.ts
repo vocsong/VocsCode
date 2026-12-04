@@ -54,9 +54,6 @@ export class RoutineScheduler {
 
   start(): Promise<void> {
     this.startup ??= this.initialize().catch((error) => {
-      this.log('warn', `routines: startup failed, retrying: ${errorMessage(error)}`);
-      return this.initialize();
-    }).catch((error) => {
       this.startup = undefined;
       throw error;
     });
@@ -65,7 +62,7 @@ export class RoutineScheduler {
 
   private async initialize(): Promise<void> {
     const dropped: string[] = [];
-    await this.update((draft) => {
+    const changed = await this.store.rebaseOnStartup((draft) => {
       let dirty = false;
       const now = this.clock.now();
       for (const [index, routine] of [...draft.entries()].reverse()) {
@@ -87,6 +84,7 @@ export class RoutineScheduler {
     for (const id of dropped) this.log('info', `routines: ${id} dropped-expired`);
     if (this.closed) return;
     this.running = true;
+    if (changed) this.publish();
     this.arm();
   }
 
@@ -188,12 +186,16 @@ export class RoutineScheduler {
 
   private async update(change: (draft: Routine[]) => boolean): Promise<void> {
     if (!await this.store.update(change)) return;
+    this.publish();
+    this.arm();
+  }
+
+  private publish(): void {
     const summaries = this.store.snapshot().map(routineSummary);
     for (const listener of this.listeners) {
       try { listener(structuredClone(summaries)); }
       catch (error) { this.log('warn', `routines: change listener failed: ${errorMessage(error)}`); }
     }
-    this.arm();
   }
 
   private arm(): void {

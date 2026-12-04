@@ -85,6 +85,7 @@ interface RoutineAdmission {
   handOff?: () => void;
   check(): void;
   record(): void;
+  reportFailure(error: unknown): void;
 }
 
 interface SharedSkillAdmission {
@@ -1512,7 +1513,8 @@ export class SessionManager {
           this.assertRoutineDispatch(id, input.mode, 2);
         },
         handOff: routine?.delivery?.handOff,
-        record: () => this.emit(id, { type: 'item.upsert', item: userItem })
+        record: () => this.emit(id, { type: 'item.upsert', item: userItem }),
+        reportFailure: (error) => this.note(id, `Routine "${routine?.provenance.name}" could not be delivered: ${errorMessage(error)}`, 'warn')
       });
       return;
     }
@@ -1634,6 +1636,8 @@ export class SessionManager {
       if (active.adapter.id === 'pi' && active.adapter.busy && input.mode !== 'queue') {
         this.cancelApprovals(id, active, 'Interrupted');
       }
+      // An adapter can emit its turn before acknowledging the send.
+      routine?.record();
       routine?.handOff?.();
       await active.adapter.send(prepared);
     } catch (e) {
@@ -1646,10 +1650,9 @@ export class SessionManager {
         if (active.sharedSkillTurn && this.active.get(id) === active) active.uncertain = true;
         throw new Error('Could not confirm the Shared skill send. Check the session before trying again; Vocs did not retry.');
       }
+      routine?.reportFailure(e);
       throw e;
     }
-    // Unlike an owner's typed input, an unattended fire is only a transcript receipt once accepted.
-    routine?.record();
     await this.preamble.consume(id, shared ? 'shared-skill' : undefined);
   }
 

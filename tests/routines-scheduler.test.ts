@@ -136,20 +136,30 @@ it('does not restore adapter pending input or catch up on app startup', async ()
   expect(log).toHaveBeenCalledTimes(1);
 });
 
-it('keeps running after an ENOSPC writing the startup rebase', async () => {
+it('re-arms overdue routines despite persistent startup ENOSPC', async () => {
   const row = await scheduler.add('s', input);
+  const one = await scheduler.add('s', { ...input, kind: 'in', spec: '20s' });
   await scheduler.stop();
   now = 61_000;
   scheduler = make();
-  vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+  const rename = vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
   await expect(scheduler.start()).resolves.toBeUndefined();
   expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('disk full'));
-  await advance(61_000);
+  expect(log).toHaveBeenCalledWith('info', expect.stringContaining(`${one.id} dropped-expired`));
+  expect(await scheduler.list('s')).toMatchObject([{ id: row.id, nextRunAt: 121_000, runs: 0 }]);
+  expect(timer?.at).toBe(121_000);
+  await advance(120_999);
   expect(deliver).not.toHaveBeenCalled();
   await advance(121_000);
-  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith('s', expect.objectContaining({ id: row.id }), 'now', expect.anything());
+  expect(await store.list()).toMatchObject([{ id: row.id, nextRunAt: 60_000 }, { id: one.id }]);
+
+  rename.mockRestore();
   await expect(scheduler.pause('s', row.id)).resolves.toMatchObject({ paused: true });
-  expect(await store.list()).toMatchObject([{ paused: true, runs: 1 }]);
+  expect(await new RoutineStore(root, log).list()).toMatchObject([{ id: row.id, nextRunAt: 121_000, paused: true }]);
+  await advance(122_000);
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(await new RoutineStore(root, log).list()).toMatchObject([{ id: row.id, nextRunAt: 181_000, paused: true, runs: 1 }]);
 });
 
 it('removes delivered one-shots and isolates a failed deliver', async () => {

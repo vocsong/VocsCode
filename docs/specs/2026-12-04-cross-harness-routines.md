@@ -55,6 +55,7 @@ Defaults (conventional, not separately asked):
 - **Harness scope.** Pi, Claude, Codex, Codex exec, ACP and Native all inject MCP, so all of them get
   the tool. Cursor and Antigravity get no app MCP, so they have no routines. They still render
   routine items and the panel if routines ever exist on them, for example after a harness switch.
+- Codex exec can't queue a turn while busy, so a fire on a busy Codex exec session is skipped as blocked.
 - **Harness switch.** A session's routines survive a harness switch. The new harness gets the tool if
   it supports MCP.
 - **Glossary.** **Routine** is reworded to the app-owned meaning (S3 owns the edit).
