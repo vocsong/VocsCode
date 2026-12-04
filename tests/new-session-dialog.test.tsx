@@ -619,7 +619,7 @@ describe('NewSessionDialog', () => {
     render(<NewSessionDialog />);
     fireEvent.click(screen.getByRole('button', { name: 'Pi (SDK)' }));
     const checklist = await screen.findByRole('region', { name: 'Pi SDK setup' });
-    expect(within(checklist).getByText(`Your Pi is 0.85.1; Pi SDK mode needs ${PI_SDK_COMPATIBLE_VERSION}`, { exact: false })).toBeTruthy();
+    expect(within(checklist).getByText(new RegExp(String.raw`Your Pi is 0\.85\.1; Pi SDK mode needs ${PI_SDK_COMPATIBLE_VERSION.replaceAll('.', '\\.')}`))).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Needs install' })).toBeTruthy();
     fireEvent.click(within(checklist).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'pi-sdk' }));

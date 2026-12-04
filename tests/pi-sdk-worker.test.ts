@@ -251,6 +251,63 @@ test.runIf(Boolean(packageDir))('flushes the SDK catalog and exits even when a g
   expect(result.code).toBe(0);
 });
 
+test.runIf(Boolean(packageDir))('loads only llama.cpp in the real catalog and all four built-ins in a session', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  const probe = path.join(f.root, 'observe-loader.mjs');
+  const preload = ['--import', pathToFileURL(probe).href];
+  const observed = path.join(f.root, 'built-ins.json');
+  await writeFile(probe, `
+    import { writeFileSync } from 'node:fs';
+    import { DefaultResourceLoader } from ${JSON.stringify(pathToFileURL(path.join(packageDir!, 'dist/index.js')).href)};
+    const getExtensions = DefaultResourceLoader.prototype.getExtensions;
+    DefaultResourceLoader.prototype.getExtensions = function () {
+      const result = getExtensions.call(this);
+      writeFileSync(${JSON.stringify(observed)}, JSON.stringify(result.extensions.map(({ path }) => path)
+        .filter((path) => path.startsWith('builtin:')).sort()));
+      return result;
+    };
+  `);
+  const catalog = await capture([...preload, ...workerArgs({ mode: 'catalog' })], f);
+  expect(catalog.code, catalog.stderr).toBe(0);
+  expect(JSON.parse(catalog.stdout)).toMatchObject({ models: [{ provider: PROVIDER, id: MODEL }] });
+  expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual(['builtin:llama.cpp']);
+  await rm(observed);
+  const child = rpc(f, process.execPath, [...preload, ...workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF })]);
+  await child.request('get_state');
+  expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual(['builtin:codemode', 'builtin:llama.cpp', 'builtin:mcp', 'builtin:tool-search']);
+  expect(child.badLines).toEqual([]);
+  expect(await child.close()).toBe(0);
+});
+
+test.runIf(Boolean(packageDir))('keeps real package-install subprocess output out of SDK JSONL', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  const name = 'pi-local-package-fixture';
+  const local = path.join(f.root, name);
+  const installer = path.join(f.root, 'local-installer.mjs');
+  await mkdir(local);
+  await writeFile(path.join(local, 'package.json'), JSON.stringify({ name, version: '1.0.0', pi: { extensions: ['./extension.ts'] } }));
+  await writeFile(path.join(local, 'extension.ts'), `export default (pi) => pi.registerCommand('local-package-fixture', { handler: async () => {} });`);
+  // The real Pi package manager launches its configured installer. The fixture installer
+  // only copies the disposable local package, with no registry or lifecycle scripts.
+  await writeFile(installer, `
+    import { cpSync } from 'node:fs';
+    import { join } from 'node:path';
+    const args = process.argv.slice(2);
+    if (args[0] !== 'install' || args[1] !== ${JSON.stringify(`${name}@1.0.0`)} || !args.includes('--prefix')) process.exit(1);
+    cpSync(${JSON.stringify(local)}, join(args[args.indexOf('--prefix') + 1], 'node_modules', ${JSON.stringify(name)}), { recursive: true });
+    process.stdout.write('package installer fixture output\\n');
+  `);
+  await writeFile(path.join(f.profile, 'settings.json'), JSON.stringify({ packages: [`npm:${name}@1.0.0`], npmCommand: [process.execPath, installer] }));
+  const child = rpc({ ...f, env: { ...f.env, PI_OFFLINE: undefined } }, process.execPath,
+    workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF }));
+  const { commands } = await child.request('get_commands');
+  expect(commands).toContainEqual(expect.objectContaining({ name: 'local-package-fixture' }));
+  expect(await child.close()).toBe(0);
+  expect(child.badLines).toEqual([]);
+});
+
 test.runIf(Boolean(packageDir))('matches CLI RPC built-in commands and sets the same Pi process markers before extensions load', async () => {
   const f = await fixture();
   await configureProfile(f, 'http://127.0.0.1:1/v1');
@@ -259,23 +316,28 @@ test.runIf(Boolean(packageDir))('matches CLI RPC built-in commands and sets the 
   expect(version.stdout.trim()).toBe(PI_SDK_COMPATIBLE_VERSION);
   const extension = path.join(f.root, 'marker.ts');
   const marker = path.join(f.root, 'marker.json');
+  await writeFile(path.join(f.profile, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode', '+tool_search'] }));
   await writeFile(extension, `
     import { writeFileSync } from 'node:fs';
-    export default () => writeFileSync(${JSON.stringify(marker)}, JSON.stringify([
-      process.env.AI_AGENT ?? null, process.env.PI_CODING_AGENT ?? null,
-    ]));`);
+    export default (pi) => {
+      const markers = [process.env.AI_AGENT ?? null, process.env.PI_CODING_AGENT ?? null];
+      pi.on('session_start', () => writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+        markers, activeTools: pi.getActiveTools(),
+      })));
+    };`);
   const observe = async (args: string[]) => {
     const child = rpc(f, process.execPath, args);
     const { commands } = await child.request('get_commands');
     expect(await child.close()).toBe(0);
-    const markers = JSON.parse(await readFile(marker, 'utf8'));
+    const observed = JSON.parse(await readFile(marker, 'utf8'));
     await rm(marker);
-    return { markers, llama: commands.find((command: Frame) => command.name === 'llama') };
+    return { ...observed, llama: commands.find((command: Frame) => command.name === 'llama') };
   };
   const cli = await observe([manifestCli(), '--mode', 'rpc', '--no-session', '--offline',
     '--provider', PROVIDER, '--model', MODEL, '--extension', extension]);
   const sdk = await observe(workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF, extensionPaths: [extension] }));
-  expect(cli).toMatchObject({ markers: ['pi', 'true'], llama: { name: 'llama', source: 'extension' } });
+  expect(cli).toMatchObject({ markers: ['pi', 'true'], llama: { name: 'llama', source: 'extension' },
+    activeTools: expect.arrayContaining(['codemode', 'tool_search']) });
   expect(sdk).toEqual(cli);
 });
 
@@ -734,7 +796,7 @@ test.runIf(Boolean(packageDir))('recomputes project trust on SDK reload and bloc
   await writeFile(path.join(f.profile, 'settings.json'), JSON.stringify({ defaultProjectTrust: 'never', retry: { enabled: false } }));
   const fixtureWorker = path.join(f.root, 'sdk-worker.mjs');
   const approvals = path.join(f.root, 'vocs-code-approvals.ts');
-  await Promise.all([path.basename(worker), 'sdk-version.mjs', 'vocs-code-approvals.ts',
+  await Promise.all([path.basename(worker), 'sdk-version.mjs', 'sdk-mcp-ui.mjs', 'vocs-code-approvals.ts',
     'subagent-gate.ts', 'vocs-code-mcp.ts', 'mcp-client.ts',
   ].map((file) => copyFile(path.join(path.dirname(worker), file), path.join(f.root, file))));
   // Pi exposes ctx.reload() to extension commands, not as an RPC command.
@@ -852,7 +914,7 @@ test.runIf(Boolean(packageDir))('rejects a buffered first prompt when the packag
   const incompleteWorker = path.join(f.root, 'sdk-worker.mjs');
   await Promise.all([
     copyFile(worker, incompleteWorker),
-    copyFile(path.join(path.dirname(worker), 'sdk-version.mjs'), path.join(f.root, 'sdk-version.mjs')),
+    ...['sdk-version.mjs', 'sdk-mcp-ui.mjs'].map((file) => copyFile(path.join(path.dirname(worker), file), path.join(f.root, file))),
   ]);
   const session = rpc(f, process.execPath, [incompleteWorker, packageDir!, JSON.stringify({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF })]);
   session.send({ type: 'prompt', message: 'write unsafe.txt', id: 'first' });
@@ -924,6 +986,7 @@ async function fakeSdk(f: Fixture, builtins: string | undefined, extra = '') {
 test.each([
   ['valid', builtinDescriptors, 0],
   ['missing export file', undefined, 1],
+  ['empty array', '[]', 1],
   ['missing entry', `${builtinDescriptors}.slice(0, 3)`, 1],
   ['duplicate', `${builtinDescriptors}.map((entry, i, all) => i === 3 ? all[1] : entry)`, 1],
   ['unexpected entry', builtinDescriptors.replace("'mcp'", "'unsupported'"), 1],
@@ -936,8 +999,10 @@ test.each([
   const root = await fakeSdk(f, builtins);
   const result = await capture([worker, root, '{"mode":"check"}'], f);
   expect(result.code, result.stderr).toBe(code);
-  if (code) expect(result.stderr).toContain(`supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK`);
-  else expect(result.stderr).toBe('');
+  if (code) {
+    expect(result.stderr).toContain(`supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK`);
+    expect(result.stderr).toContain('Install the Pi SDK');
+  } else expect(result.stderr).toBe('');
   expect(result.stdout).toBe('');
 });
 
