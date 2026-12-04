@@ -55,6 +55,8 @@ export class PiAdapter implements HarnessAdapter {
   private declinedTools = new Set<string>();
   private readonly builderWatches = new Map<string, OngoingItem>();
   private turnStartedAt = 0;
+  // null invalidates reply selection until the next admitted turn.
+  private goalReply: string | null = '';
   private readonly usage: PiUsageAndFastMode;
   private readonly subagents: PiSubagentTracker;
   /** stopReason/errorMessage of the last assistant message — pi reports turn failures here, not as events. */
@@ -296,7 +298,10 @@ export class PiAdapter implements HarnessAdapter {
         this.idleReported = false;
         this._busy = true;
         this.subagents.clearWakeup();
-        if (!this.turnStartedAt) this.usage.beginTurn();
+        if (!this.turnStartedAt) {
+          this.goalReply = '';
+          this.usage.beginTurn();
+        }
         this.turnStartedAt = this.turnStartedAt || Date.now();
         this.ctx.emit({ type: 'status', status: 'running' });
         return;
@@ -390,6 +395,7 @@ export class PiAdapter implements HarnessAdapter {
           if (this.assistantContentStart !== undefined) {
             this.finishAssistantMessage(this.assistantContentStart, Array.isArray(msg.content) ? msg.content : [], msg.model, msg.stopReason);
           }
+          if ((msg.stopReason === 'aborted' || msg.stopReason === 'error') && this.goalReply !== null) this.goalReply = '';
         }
         return;
       }
@@ -541,7 +547,12 @@ export class PiAdapter implements HarnessAdapter {
     const item = this.currentAssistant;
     if (!item) return;
     this.currentAssistant = null;
+    this.rememberGoalReply(item.text);
     this.ctx.emit({ type: 'item.upsert', item: { ...item, streaming: false } });
+  }
+
+  private rememberGoalReply(text: string | undefined): void {
+    if (text && this.goalReply !== null) this.goalReply = text;
   }
 
   private assistantStartIn(cursor: PiSegmentStart, content: PiContentBlock[], before = content.length): number | undefined {
@@ -593,15 +604,29 @@ export class PiAdapter implements HarnessAdapter {
     // Correct existing rows in place. New rows share this final boundary, so defer
     // their first upserts until all recoverable segments can be emitted in source order.
     const owned = new Set<number>();
+    // A correction preserves the transcript position, but the source slot determines answer recency.
+    let latestSlot = -1;
+    let latestText: string | undefined;
+    const consider = (slot: number, item: PiAssistantItem | null) => {
+      if (slot >= latestSlot && item?.text) {
+        latestSlot = slot;
+        latestText = item.text;
+      }
+    };
     const recovered = new Map<number, { blocks: PiContentBlock[]; model?: string }>();
     for (const { start, toolId, item } of this.closedSegments) {
       const to = positions.get(toolId);
-      if (to === undefined) continue;
+      if (to === undefined) {
+        // An empty snapshot can omit already-published prefixes, but the open-tool barrier still applies.
+        const from = typeof start === 'number' ? start : start.from;
+        if (!content.length && from < limit) consider(from, item);
+        continue;
+      }
       const from = this.assistantStartIn(start, content, to);
       const segmentEnd = from === undefined ? undefined : segmentEnds.get(from);
       if (from !== undefined && segmentEnd !== undefined && from < to && from < limit && !owned.has(from)) {
         const blocks = content.slice(from, Math.min(segmentEnd, limit));
-        if (item) this.settleAssistantContent(blocks, undefined, item);
+        if (item) consider(from, this.settleAssistantContent(blocks, undefined, item));
         else recovered.set(from, { blocks });
         owned.add(from);
       }
@@ -615,8 +640,15 @@ export class PiAdapter implements HarnessAdapter {
       // An empty terminal snapshot has no content bounds; use only the known tool boundary.
       tail = this.completedContent(from, content.length ? tailLimit : fallbackLimit);
     }
-    if (this.currentAssistant) this.settleAssistantContent(tail, model);
-    else if (from !== undefined && tail.length) recovered.set(from, { blocks: tail, model });
+    if (this.currentAssistant) {
+      const item = this.settleAssistantContent(tail, model);
+      if (from !== undefined && from < limit && !owned.has(from)) consider(from, item);
+      else if (from === undefined && typeof cursor !== 'number' && !cursor.crossedOpenSlot && limit === Infinity) {
+        // An already-streamed tail after a published, unindexed tool is admissible even
+        // when its exact slot cannot be recovered. Do not infer additional text from the snapshot.
+        consider(cursor.from, item);
+      }
+    } else if (from !== undefined && tail.length) recovered.set(from, { blocks: tail, model });
     // Out-of-order tool ends can leave segments without an owner. Recover them only
     // when all closed boundaries are verified, without moving published tool rows.
     if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
@@ -626,9 +658,10 @@ export class PiAdapter implements HarnessAdapter {
         }
       }
     }
-    for (const [, segment] of [...recovered].sort(([a], [b]) => a - b)) {
-      this.settleAssistantContent(segment.blocks, segment.model, null);
+    for (const [slot, segment] of [...recovered].sort(([a], [b]) => a - b)) {
+      consider(slot, this.settleAssistantContent(segment.blocks, segment.model, null));
     }
+    this.rememberGoalReply(latestText);
     this.clearContentBlocks();
     this.assistantModel = undefined;
     // Pi reports length before emitting the failed call's execution events. Wait for the real
@@ -647,7 +680,8 @@ export class PiAdapter implements HarnessAdapter {
       const tool = tail.content[tail.from];
       if (!tool?.id || !this.toolItems.has(tool.id)) return;
       const next = tail.content.findIndex((block, index) => index > tail.from && block?.type === 'toolCall');
-      this.settleAssistantContent(tail.content.slice(tail.from + 1, next < 0 ? undefined : next), tail.model);
+      const item = this.settleAssistantContent(tail.content.slice(tail.from + 1, next < 0 ? undefined : next), tail.model);
+      this.rememberGoalReply(item?.text);
       tail.from = next < 0 ? tail.content.length : next;
     }
     this.lengthTail = undefined;
@@ -893,6 +927,8 @@ export class PiAdapter implements HarnessAdapter {
     // measuring from 0 would report an epoch-long wall time.
     const wallMs = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : undefined;
     this.settleAssistant();
+    const goalReply = this.goalReply ?? '';
+    const canPublish = () => this.child === child && !this.transportError && !this.stopping;
     this.clearContentBlocks();
     this.assistantModel = undefined;
     try {
@@ -901,6 +937,7 @@ export class PiAdapter implements HarnessAdapter {
         10_000,
         'get_session_stats'
       );
+      if (!canPublish()) return;
       if (stats.sessionFile) this.ctx.updateRef({ piSessionFile: stats.sessionFile });
       // A snapshot that overlaps a newer run already includes its deferred samples. Keep this
       // turn's streamed usage; the next non-overlapping cumulative snapshot reconciles both.
@@ -914,7 +951,7 @@ export class PiAdapter implements HarnessAdapter {
       this.ctx.log('debug', `get_session_stats failed: ${errorMessage(e)}`);
     }
     // Accounting cannot publish a completed turn after a transport error or during teardown.
-    if (this.child !== child || this.transportError || this.stopping) return;
+    if (!canPublish()) return;
     // Subagent spend accrued since the last report, so analytics can put it on the model that ran it.
     const { turnCost, turnUsage } = this.usage.finishTurn(this.subagents.drainPendingCost());
     // pi ends a failed turn with an assistant message (stopReason 'error'), not an error event.
@@ -925,6 +962,8 @@ export class PiAdapter implements HarnessAdapter {
     const failed = stopReason === 'error' && errorMsg;
     if (failed) this.info(`Turn failed: ${errorMsg}`, 'error');
     this._busy = false;
+    const completion = !failed && stopReason !== 'aborted' ? { goalReply: this.goalReply === null ? '' : goalReply } : undefined;
+    this.goalReply = '';
     this.ctx.emit({
       type: 'item.upsert',
       item: {
@@ -937,7 +976,7 @@ export class PiAdapter implements HarnessAdapter {
         usage: turnUsage,
         error: failed ? errorMsg : undefined
       }
-    });
+    }, completion);
     this.turnStartedAt = 0;
   }
 
@@ -997,6 +1036,7 @@ export class PiAdapter implements HarnessAdapter {
       }
       if (this._busy) {
         this.steeringInterrupt = true;
+        this.goalReply = null;
         try {
           await withTimeout(this.request('abort'), 15_000, 'Pi steering cancellation');
           await this.turnFinishing;
@@ -1030,6 +1070,7 @@ export class PiAdapter implements HarnessAdapter {
     this._busy = true;
     this.settling = false;
     this.turnStartedAt = Date.now();
+    this.goalReply = '';
     // Arm the turn here: send() sets turnStartedAt before pi emits agent_start, so the guard in
     // agent_start never fires for a normal prompt and the turn would never be counted.
     this.usage.beginTurn();
@@ -1037,12 +1078,16 @@ export class PiAdapter implements HarnessAdapter {
     try {
       await this.request('prompt', { message: input.text, images: this.images(input) });
     } catch (e) {
-      if (this.child === child && !this.exited && !this.stopping) this._busy = false;
+      if (this.child === child && !this.exited && !this.stopping) {
+        this.goalReply = null;
+        this._busy = false;
+      }
       throw e;
     }
   }
 
   async interrupt(): Promise<void> {
+    this.goalReply = null;
     if (!this.child) return;
     await this.request('abort').catch((e) => this.ctx.log('warn', `abort failed: ${errorMessage(e)}`));
   }
@@ -1142,6 +1187,7 @@ export class PiAdapter implements HarnessAdapter {
     this.inputRevision++;
     this.followUps.length = 0;
     this.deferredLines.length = 0;
+    this.goalReply = null;
     this.clearContentBlocks();
     this.runtimeQueued = 0;
     this.subagents.clearWakeup();

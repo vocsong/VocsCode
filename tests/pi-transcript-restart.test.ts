@@ -23,18 +23,36 @@ async function replay(check: (fixture: {
   settled(): Promise<void>;
   dispose(): Promise<void>;
   writes: { mock: { calls: Parameters<SessionStore['appendTranscript']>[] } };
-}) => Promise<void>) {
+  published: TranscriptItem[];
+  writesAtTurn: string[][];
+  prompts: unknown[];
+  goal: () => ReturnType<SessionManager['get']>;
+  replaceGoal(): Promise<unknown>;
+  stop(): Promise<void>;
+}) => Promise<void>, goalReplay?: { stats?: Promise<object> }) {
   const id = 'pi-replay';
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-transcript-'));
   const store = new SessionStore(root);
   const writes = vi.spyOn(store, 'appendTranscript');
   const first = new Set<string>();
+  const published: TranscriptItem[] = [];
+  const writesAtTurn: string[][] = [];
+  const prompts: unknown[] = [];
   let adapter: PiAdapter | undefined;
   vi.mocked(createAdapter).mockImplementation((_harness, ctx) => {
     adapter = new PiAdapter(ctx);
     // Only the subprocess boundary is stubbed: feed the same JSON lines as CLI/SDK RPC.
     vi.spyOn(adapter, 'start').mockResolvedValue();
-    vi.spyOn(adapter, 'send').mockResolvedValue();
+    if (goalReplay) {
+      const pi = adapter;
+      pi['extensionCapabilities'] = new Set(['approvals', 'tools', 'subagents']);
+      pi['write'] = (cmd) => {
+        if (cmd.type === 'prompt') prompts.push(cmd.message);
+        const respond = (data: object) => pi['handleLine'](JSON.stringify({ type: 'response', id: cmd.id, command: cmd.type, success: true, data }));
+        if (cmd.type === 'get_session_stats' && goalReplay.stats) void goalReplay.stats.then(respond);
+        else respond({});
+      };
+    } else vi.spyOn(adapter, 'send').mockResolvedValue();
     return adapter;
   });
   const makeManager = (disk: SessionStore) => new SessionManager({
@@ -42,7 +60,12 @@ async function replay(check: (fixture: {
     runtime: undefined as unknown as RuntimeResolver,
     analytics: { recordUserMessage: vi.fn(), touchSession: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordTurn: vi.fn() } as unknown as AnalyticsStore,
     getSecret: async () => undefined,
-    pushEvent: ({ event }) => { if (event.type === 'item.upsert') first.add(event.item.id); },
+    pushEvent: ({ event }) => {
+      if (event.type !== 'item.upsert') return;
+      first.add(event.item.id);
+      published.push({ ...event.item });
+      if (event.item.kind === 'turn') writesAtTurn.push(writes.mock.calls.map(([, item]) => item.id));
+    },
     pushSessions: vi.fn(), notify: vi.fn(), log: vi.fn(),
   });
   const manager = makeManager(store);
@@ -56,6 +79,7 @@ async function replay(check: (fixture: {
     await store.upsert({
       id, title: 'Pi replay', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
       config: { harness: 'pi', piRuntime: 'sdk', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+      ...(goalReplay && { goal: { objective: 'Run checks', status: 'active', createdAt: 1, updatedAt: 1, iterations: 0, maxIterations: 3, autoContinue: true } }),
     });
     await manager.send(id, { text: 'go' });
     await check({
@@ -77,12 +101,15 @@ async function replay(check: (fixture: {
         return makeManager(reopened).transcript(id);
       },
       settled: async () => {
-        const finishing = (adapter as unknown as { turnFinishing: Promise<void> | null }).turnFinishing;
+        const finishing = adapter?.['turnFinishing'];
         if (!finishing) throw new Error('Pi turn did not start finalizing');
         await finishing;
       },
       dispose: async () => { await adapter?.dispose(); },
-      writes,
+      writes, writesAtTurn, published, prompts,
+      goal: () => manager.get(id),
+      replaceGoal: () => manager.goal(id, 'set', { objective: 'Replacement' }),
+      stop: () => manager.stop(id),
     });
   } finally {
     try {
@@ -208,7 +235,7 @@ it.each([
 
 const indexedUpdate = (type: string, contentIndex: number, fields: object = {}) =>
   compactUpdate({ type, contentIndex, ...fields });
-const executeStart = (toolCall = call) => ({ type: 'tool_execution_start', toolCallId: toolCall.id, toolName: toolCall.name, args: toolCall.arguments });
+const executeStart = (toolCall: { id: string; name: string; arguments: Record<string, unknown> } = call) => ({ type: 'tool_execution_start', toolCallId: toolCall.id, toolName: toolCall.name, args: toolCall.arguments });
 const a4Marker = 'indexed prose exactly once';
 
 it.each([
@@ -553,3 +580,147 @@ it('does not guess a Pi tail when neither snapshot identifies the tool boundary'
   expect(visible(before)).toStrictEqual([userRow, toolRow, assistant('streamed tail')]);
   expect(await restart()).toStrictEqual(before);
 }));
+
+// Relevant fields frozen from the reviewed Pi 0.87 Responses parser + compact RPC replay.
+// The tool closes before the earlier text; only the later text arrives as a delta.
+const goalTool = { type: 'toolCall', id: 'call_check|fc_check', name: 'fixture_tool', arguments: {} };
+const earlyToken = 'Prior draft: GOAL_COMPLETE';
+const laterFailure = 'Checks failed; work remains.';
+const finalToken = 'Final: checks passed.\nGOAL_COMPLETE';
+const goalMessageEnd = (stopReason: string, ...content: object[]) => ({
+  type: 'message_end', message: { role: 'assistant', model: 'offline-goal', content, stopReason },
+});
+const goalStart = { ...start, message: { ...start.message, model: 'offline-goal' } };
+const goalWire = (early: string, late: string, followup?: string) => [
+  goalStart,
+  indexedUpdate('text_start', 0, {}),
+  indexedUpdate('toolcall_start', 1, { id: goalTool.id, toolName: goalTool.name }),
+  indexedUpdate('toolcall_end', 1, { toolCall: goalTool }),
+  indexedUpdate('text_end', 0, { content: early }),
+  indexedUpdate('text_start', 2, {}),
+  indexedUpdate('text_delta', 2, { delta: late }),
+  indexedUpdate('text_end', 2, { content: late }),
+  goalMessageEnd('toolUse', textBlock(early), goalTool, textBlock(late)),
+  executeStart(goalTool),
+  { ...endTool, toolCallId: goalTool.id, toolName: goalTool.name },
+  goalStart,
+  ...(followup ? [
+    indexedUpdate('text_start', 0, {}),
+    indexedUpdate('text_delta', 0, { delta: followup }),
+    indexedUpdate('text_end', 0, { content: followup }),
+    goalMessageEnd('stop', textBlock(followup)),
+  ] : [
+    indexedUpdate('thinking_start', 0, {}),
+    indexedUpdate('thinking_end', 0, { content: 'Review the result.' }),
+    goalMessageEnd('stop', thinkingBlock('Review the result.')),
+  ]),
+];
+
+const goalReplay = async (check: Parameters<typeof replay>[0], options: NonNullable<Parameters<typeof replay>[1]> = {}) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try { await replay(check, options); } finally { vi.useRealTimers(); }
+};
+
+it.each([
+  { name: 'earlier-only token', early: earlyToken, late: laterFailure, followup: undefined, status: 'active', continuations: 1 },
+  { name: 'later-only token', early: 'Still working.', late: 'Verified.\nGOAL_COMPLETE', followup: undefined, status: 'complete', continuations: 0 },
+  { name: 'final prose control', early: earlyToken, late: laterFailure, followup: finalToken, status: 'complete', continuations: 0 },
+])('Pi Goal wire: $name', ({ early, late, followup, status, continuations }) => goalReplay(async ({
+  feed, settled, live, appended, restart, published, writesAtTurn, prompts, goal,
+}) => {
+  goalWire(early, late, followup).forEach(feed);
+  feed({ type: 'agent_settled' });
+  await settled();
+  const rows = await live();
+  const info = rows.filter((item) => item.kind === 'info');
+  const assistants = rows.filter((item) => item.kind === 'assistant');
+  expect(assistants.map(({ text, thinking }) => [text, thinking])).toEqual([[late, ''], [early, ''], [followup ?? '', followup ? '' : 'Review the result.']]);
+  const [later, earlier, tail] = assistants;
+  const turn = rows.find((item) => item.kind === 'turn');
+  expect(turn).toMatchObject({ status: 'completed' });
+  const user = rows[0];
+  const toolUpserts = published.filter((item) => item.kind === 'tool');
+  expect(toolUpserts).toMatchObject([{ id: goalTool.id, status: 'running' }, { id: goalTool.id, status: 'done' }]);
+  const [toolRunning, toolDone] = toolUpserts;
+  // The existing synchronous Goal notice publishes before the turn, but is appended after it.
+  const infoIds = info.map(({ id }) => id);
+  expect(rows.map(({ id }) => id)).toEqual([user.id, goalTool.id, later.id, earlier.id, tail.id, ...infoIds, turn?.id]);
+  const terminal = (items: TranscriptItem[]) => items.filter((item) => item.kind !== 'assistant' || !item.streaming);
+  expect(terminal(published).map(({ id }) => id)).toEqual([user.id, toolRunning.id, later.id, earlier.id, toolDone.id, tail.id, ...info.map(({ id }) => id), turn?.id]);
+  expect(writesAtTurn).toEqual([[user.id, toolRunning.id, later.id, earlier.id, toolDone.id, tail.id, turn?.id, ...infoIds]]);
+  const disk = await appended();
+  expect(disk).toEqual([...rows.filter((item) => item.kind !== 'info'), ...info]);
+  expect.soft(goal()?.goal?.status, 'Goal status follows source-latest eligible prose').toBe(status);
+  expect.soft(goal()?.goal?.iterations, 'exact continuation schedule count').toBe(continuations);
+  await vi.advanceTimersByTimeAsync(6_500);
+  if (goal()?.goal?.iterations) await expect.poll(() => prompts.length).toBe(2);
+  expect.soft(prompts, 'actual Pi prompt writes').toEqual(continuations ? ['go', expect.stringContaining('Goal check-in 1/3')] : ['go']);
+  expect(await restart()).toEqual(await appended());
+}));
+
+const goalThinkingOnly = (feed: (event: object) => void) => {
+  feed(goalStart);
+  feed(goalMessageEnd('stop', thinkingBlock('No prose on this turn.')));
+  feed({ type: 'agent_settled' });
+};
+
+it.each(['completed', 'failed', 'interrupted'] as const)('does not carry Pi Goal prose from a turn that %s', (outcome) => goalReplay(async ({
+  feed, settled, send, goal, replaceGoal, prompts, published,
+}) => {
+  feed(goalStart);
+  const stopReason = outcome === 'failed' ? 'error' : outcome === 'interrupted' ? 'aborted' : 'stop';
+  const finish = goalMessageEnd(stopReason, textBlock(finalToken));
+  feed({ ...finish, message: { ...finish.message, errorMessage: outcome === 'failed' ? 'Fixture failure' : undefined } });
+  feed({ type: 'agent_settled' });
+  await settled();
+  expect(published.filter((item) => item.kind === 'turn').map(({ status }) => status)).toEqual([outcome]);
+  expect(goal()?.goal).toMatchObject({ status: outcome === 'completed' ? 'complete' : 'active', iterations: 0 });
+  await vi.advanceTimersByTimeAsync(6_500);
+  expect(prompts).toEqual(['go']);
+  if (outcome === 'completed') await replaceGoal();
+  else await send('next');
+  expect(prompts.length).toBe(2);
+  goalThinkingOnly(feed);
+  await settled();
+  expect(goal()?.goal).toMatchObject({ status: 'active', iterations: 1 });
+  await vi.advanceTimersByTimeAsync(6_500);
+  await expect.poll(() => prompts.length).toBe(3);
+  expect(prompts[2]).toEqual(expect.stringContaining('Goal check-in 1/'));
+}));
+
+it('keeps a replacement Goal scoped to its own kickoff while Pi stats settle', () => {
+  const stats = Promise.withResolvers<object>();
+  return goalReplay(async ({ feed, settled, replaceGoal, goal, prompts }) => {
+    goalWire('Earlier prose', finalToken).forEach(feed);
+    feed({ type: 'agent_settled' });
+    await replaceGoal();
+    expect(prompts).toEqual(['go']);
+    stats.resolve({});
+    await settled();
+    expect(goal()?.goal).toMatchObject({ objective: 'Replacement', status: 'active', iterations: 0 });
+    await vi.advanceTimersByTimeAsync(6_500);
+    await expect.poll(() => prompts.length).toBe(2);
+    expect(prompts).toEqual(['go', expect.stringContaining('<goal>\nReplacement\n</goal>')]);
+    expect(prompts[1]).toEqual(expect.stringContaining('You have a persistent goal'));
+  }, { stats: stats.promise });
+});
+
+it.each(['stop', 'replacement'] as const)('does not deliver a Pi Goal completion after %s during stats', (mode) => {
+  const stats = Promise.withResolvers<object>();
+  return goalReplay(async ({ feed, settled, send, stop, goal, prompts, published, appended }) => {
+    goalWire('Earlier prose', finalToken).forEach(feed);
+    feed({ type: 'agent_settled' });
+    const oldTurn = settled();
+    await stop();
+    if (mode === 'replacement') await send('replacement input');
+    stats.resolve({ sessionFile: 'obsolete.jsonl', cost: 1.25 });
+    await oldTurn;
+    await vi.advanceTimersByTimeAsync(6_500);
+    expect(goal()?.harnessRef.piSessionFile).toBeUndefined();
+    expect(goal()?.usage.costUsd).toBe(0);
+    expect(goal()?.goal).toMatchObject({ status: 'active', iterations: 0 });
+    expect(published.filter((item) => item.kind === 'turn')).toEqual([]);
+    expect((await appended()).filter((item) => item.kind === 'turn')).toEqual([]);
+    expect(prompts).toEqual(mode === 'replacement' ? ['go', 'replacement input'] : ['go']);
+  }, { stats: stats.promise });
+});
