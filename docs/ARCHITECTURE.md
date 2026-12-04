@@ -67,12 +67,13 @@ src/web           the browser shell at code.vocs.io/app (plain Vite build into r
   sheets/         bottom sheets: computers, devices, new session, terminal
   terminal/       the live terminal: stream controller, headless-xterm screen model, key mapping, view
   components/     web composer, session header, status chip, connection banner
-resources/pi      extensions loaded into pi at spawn time: approvals, tools, subagents and the MCP bridge
+resources/pi      extensions loaded into Pi at spawn time: approvals, tools, subagents, the MCP bridge and schedule
 
 resources/processes the read-only Windows process-table reader (Toolhelp snapshot) behind the Processes panel
 resources/skills  built-in skills: housekeep (embedded) and the v* playbooks (docs/specs/2026-11-29-vocs-playbooks.md),
                   embedded by main/skill-pack-bundle.ts and synced into harness skill folders by main/skill-pack.ts
-                  (manifest .vocs-code-skills.json; edited copies are never overwritten). Repo overlays: .vocs/playbooks/
+                  (manifest .vocs-code-skills.json; edited copies are never overwritten). The Pi-only schedule/ skill
+                  ships via electron-builder extraResources, not the embedded pack. Repo overlays: .vocs/playbooks/
 tests             unit + format + review-fixes run offline; smoke and e2e are opt-in
 ```
 

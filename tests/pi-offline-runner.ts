@@ -20,7 +20,7 @@ export function piIntegrationPaths(): { cli: string; resources: string } {
   const cli = path.join(packageDir, manifest.bin.pi);
   if (!existsSync(cli)) throw new Error(`Pi CLI is unavailable: ${cli}`);
   const resources = path.resolve(process.env.VOCS_CODE_PI_RESOURCES_DIR ?? 'resources/pi');
-  for (const file of ['vocs-code-tools.ts', 'tool-arguments.ts', 'search-tools.ts', 'question-tool.ts', 'vocs-code-approvals.ts', 'vocs-code-subagents.ts', 'subagent-gate.ts', 'subagent-agents.ts', 'subagent-runs.ts', 'agents/general-purpose.md', 'agents/Explore.md', 'agents/Plan.md']) {
+  for (const file of ['vocs-code-tools.ts', 'tool-arguments.ts', 'search-tools.ts', 'question-tool.ts', 'vocs-code-approvals.ts', 'vocs-code-subagents.ts', 'subagent-gate.ts', 'subagent-agents.ts', 'subagent-runs.ts', 'vocs-code-schedule.ts', 'agents/general-purpose.md', 'agents/Explore.md', 'agents/Plan.md']) {
     if (!existsSync(path.join(resources, file))) throw new Error(`Pi resource is unavailable: ${path.join(resources, file)}`);
   }
   return { cli, resources };
@@ -56,6 +56,7 @@ export class PiOfflineRunner {
       ...(options.competing ? ['-e', fixture] : []),
       '-e', path.join(resources, 'vocs-code-tools.ts'),
       '-e', path.join(resources, 'vocs-code-subagents.ts'),
+      '-e', path.join(resources, 'vocs-code-schedule.ts'),
       // The app loads the MCP bridge only when the session has servers.
       ...(options.mcpConfig ? ['-e', path.join(resources, 'vocs-code-mcp.ts')] : []),
       ...(!options.competing ? ['-e', fixture] : []),

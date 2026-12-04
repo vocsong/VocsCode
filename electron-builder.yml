@@ -16,6 +16,7 @@ extraResources:
     filter:
       - vfeature/pi/builder-wake.ts
       - vcore/scripts/builders.mjs
+      - schedule/SKILL.md
   - from: resources/mcp
     to: mcp
   - from: resources/processes
