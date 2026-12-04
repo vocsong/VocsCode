@@ -722,23 +722,27 @@ it.each([
   expect(await restart()).toEqual(await appended());
 }));
 
-it.each(['snapshot', 'anonymous update'] as const)('does not accept a Pi Goal reply across a %s boundary', (boundary) => goalReplay(async ({ feed, settled, goal, live }) => {
+it.each(['snapshot', 'anonymous update', 'unmapped snapshot tool'] as const)('does not accept a Pi Goal reply across a %s boundary', (boundary) => goalReplay(async ({ feed, settled, goal, live }) => {
   feed(goalStart);
   const pending = { ...goalTool, id: 'unpublished' };
   feed(indexedUpdate('toolcall_end', 0, { toolCall: goalTool }));
   if (boundary === 'snapshot') {
     feed(indexedUpdate('text_delta', 1, { delta: finalToken }));
     feed(goalMessageEnd('toolUse', pending, goalTool, textBlock(finalToken)));
-  } else {
+  } else if (boundary === 'anonymous update') {
     feed(indexedUpdate('toolcall_start', 1, { id: '' }));
     feed(goalMessageEnd('toolUse', thinkingBlock('before'), goalTool, textBlock(finalToken)));
+  } else {
+    feed(indexedUpdate('text_end', 2, { content: finalToken }));
+    feed(indexedUpdate('toolcall_start', 3, { id: 'omitted-open' }));
+    feed(goalMessageEnd('toolUse', thinkingBlock('before'), goalTool, pending, textBlock(finalToken)));
   }
   feed(goalStart);
   feed(goalMessageEnd('stop', thinkingBlock('No eligible prose.')));
   feed({ type: 'agent_settled' });
   await settled();
   expect.soft(goal()?.goal).toMatchObject({ status: 'active', iterations: 1 });
-  if (boundary === 'anonymous update') expect((await live()).filter((item) => item.kind === 'assistant').map((item) => item.text)).not.toContain(finalToken);
+  if (boundary !== 'snapshot') expect((await live()).filter((item) => item.kind === 'assistant').map((item) => item.text)).not.toContain(finalToken);
 }));
 
 const goalThinkingOnly = (feed: (event: object) => void) => {
