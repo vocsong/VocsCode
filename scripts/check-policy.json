@@ -232,7 +232,7 @@
       "id": "renderer-css-layers",
       "paths": ["src/renderer/src/**/*.css", "tests/store-reset-and-layers.test.ts"],
       "checks": [
-        { "id": "offline.renderer-css-layers", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/store-reset-and-layers.test.ts" }
+        { "id": "offline.renderer-css-layers", "kind": "suite", "required": true, "command": "node scripts/test-changed-selected.mjs --css-layers" }
       ]
     },
     {

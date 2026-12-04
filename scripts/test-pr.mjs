@@ -44,8 +44,8 @@ const reporters = (file) => ['--reporter=default', '--reporter=json', `--outputF
 const check = (file, files, ...flags) => node([path.join(root, 'scripts', 'test-report-check.mjs'), ...flags, file, ...files]);
 
 /** @param {string[]} files @param {string} report @param {boolean} parallel */
-function runWithCss(files, report, parallel) {
-  const run = spawnSync(process.execPath, [path.join(root, 'scripts/test-selected.mjs')], {
+function runSelected(files, report, parallel) {
+  const run = spawnSync(process.execPath, [path.join(root, 'scripts/test-changed-selected.mjs')], {
     cwd: root, env: childEnv, stdio: ['pipe', 'inherit', 'inherit'],
     input: JSON.stringify({ action: 'run', files, report, parallel }),
   });
@@ -85,7 +85,7 @@ if ('full' in selected) {
     console.log(`This shard runs ${owned.length} offline file(s).`);
     // With no file filters Vitest would run the whole suite, repeating every other shard's work.
     if (!owned.length) process.exit(0);
-    const status = owned.includes(CSS_LAYER_SUITE) ? runWithCss(owned, report, false)
+    const status = owned.includes(CSS_LAYER_SUITE) ? runSelected(owned, report, false)
       : node([vitest, 'run', '--exclude', LIVE, ...owned, ...reporters(report)]);
     if (status !== 0) process.exit(status);
     const ownedAllowlist = allowlist.filter((file) => owned.includes(file));
@@ -109,7 +109,7 @@ if (!runListed && !extras.length) process.exit(0);
 // Parallelize only the reviewed allowlist. Affected files run serially, as in the full suite.
 let status = 0;
 if (runListed) {
-  status = listed.includes(CSS_LAYER_SUITE) ? runWithCss(listed, report, true)
+  status = listed.includes(CSS_LAYER_SUITE) ? runSelected(listed, report, true)
     : node([vitest, 'run', '--fileParallelism', '--maxWorkers=2', ...listed, ...reporters(report)]);
 }
 if (status === 0 && runListed) status = check(report, listed);
@@ -117,7 +117,8 @@ if (status === 0 && runListed) status = check(report, listed);
 if (extras.length) {
   // A shard that owns no allowlisted file writes its affected files straight to the one report.
   const extraReport = runListed ? report.replace(/(\.json)?$/, '.affected.json') : report;
-  let extraStatus = node([vitest, 'run', ...extras, ...reporters(extraReport)]);
+  // A positional filter could also run a case-variant or substring match owned by another shard.
+  let extraStatus = runSelected(extras, extraReport, false);
   if (extraStatus === 0) extraStatus = check(extraReport, extras);
   // One report for the timing summary: fold the affected files into the allowlist's.
   if (runListed) {

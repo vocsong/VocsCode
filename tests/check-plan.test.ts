@@ -362,6 +362,28 @@ it.each(['scripts/check-plan.mjs', 'scripts/test-changed-scope.mjs', 'vitest.con
   });
 });
 
+it('keeps the trusted policy floor and withholds discovery when the exact selector changes, with or without CSS', () => {
+  withRepo(({ write, commit, run }) => {
+    const selector = 'scripts/test-changed-selected.mjs';
+    write(selector, 'throw new Error("do not run the candidate selector");');
+    commit();
+    const only = plan(run());
+    expect(only).toMatchObject({ plannerChanged: true, trusted: true, changed: [selector], offlineSuites: null });
+    expect(only.checks.map(({ id }) => id)).toEqual(['offline.full', 'offline.test-infrastructure', ...staticChecks]);
+
+    write('src/renderer/src/styles.css', '/* CSS change */');
+    commit();
+    const mixed = plan(run());
+    expect(mixed).toMatchObject({ plannerChanged: true, offlineSuites: null, offlineSuitesUnavailable: expect.stringMatching(/planner/i) });
+    expect(mixed.checks).toContainEqual(expect.objectContaining({
+      id: 'offline.changed-tests', required: true, offlineSuitesUnavailable: mixed.offlineSuitesUnavailable,
+    }));
+    expect(mixed.checks).toContainEqual(expect.objectContaining({
+      id: 'offline.renderer-css-layers', required: true, command: `node ${selector} --css-layers`,
+    }));
+  });
+});
+
 it('runs the base planner copied outside the repo with --repo', () => {
   withRepo(({ cwd, write, commit }) => {
     copyFileSync(path.join(root, 'scripts/check-plan.mjs'), path.join(cwd, 'scripts/check-plan.mjs'));

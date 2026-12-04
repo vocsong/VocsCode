@@ -1,12 +1,18 @@
 #!/usr/bin/env node
-/** Internal runner for selections that require the exact CSS layer suite. The selection travels
- * over stdin, never as filename filters (substring matches limited by the process argv size). */
+/** Exact offline selections for test:changed and test:pr. Keep this under test-changed*.mjs so
+ * the trusted planner detects changes to its discovery inputs. File lists travel over stdin;
+ * --css-layers independently runs just the CSS layer suite for check policy. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CSS_LAYER_SUITE } from './test-changed-scope.mjs';
 
 /** @type {{ action: 'list' | 'run', base?: string, files?: string[], listFile?: string, report?: string, parallel?: boolean }} */
-const { action, base, files, listFile, report, parallel } = JSON.parse(readFileSync(0, 'utf8'));
+const cssOnly = process.argv.length === 3 && process.argv[2] === '--css-layers';
+if (!cssOnly && process.argv.length > 2) throw new Error('Expected --css-layers or an exact selection on stdin');
+const { action, base, files, listFile, report, parallel } = cssOnly
+  ? { action: 'run', files: [CSS_LAYER_SUITE] }
+  : JSON.parse(readFileSync(0, 'utf8'));
+const requiresCss = !files || files.includes(CSS_LAYER_SUITE);
 const root = process.cwd();
 /** @param {{ moduleId: string }} spec */
 const relative = (spec) => path.relative(root, spec.moduleId).split(path.sep).join('/');
@@ -20,17 +26,18 @@ process.env.NODE_ENV ??= 'test';
 // ambient types into unrelated JavaScript scripts during type-aware lint.
 const { createVitest } = await import(import.meta.resolve('vitest/node'));
 const ctx = await createVitest('test', {
-  root, run: true, watch: false, changed: base ?? false,
+  root, run: true, watch: false, changed: base ?? false, passWithNoTests: false,
+  // Like Vitest's CLI --exclude, add to project exclusions before globbing or graph expansion.
+  cliExclude: [LIVE],
+  ...(cssOnly ? { expect: { requireAssertions: true } } : {}),
   ...(parallel ? { fileParallelism: true, maxWorkers: 2 } : {}),
   ...(report ? { reporters: ['default', 'json'], outputFile: report } : {}),
 });
 try {
-  // Both lists respect the actual Vitest project, include and exclude config. Do not make a
-  // synthetic spec from a path: a suite excluded by config must not turn into a green plan.
-  // Passing `exclude` to createVitest replaces the config's exclusions rather than adding to them.
+  // Use discovered specs, not synthetic paths that could bypass project includes or exclusions.
   const all = (await ctx.globTestSpecifications()).filter((spec) => relative(spec) !== LIVE);
   const css = all.filter((spec) => relative(spec) === CSS_LAYER_SUITE);
-  if (!css.length) throw new Error(`Required suite ${CSS_LAYER_SUITE} is missing or excluded by Vitest`);
+  if (requiresCss && !css.length) throw new Error(`Required suite ${CSS_LAYER_SUITE} is missing or excluded by Vitest`);
   const named = files && new Set(files);
   let selected = all;
   if (named) selected = all.filter((spec) => named.has(relative(spec)));
@@ -44,8 +51,13 @@ try {
   } else {
     await ctx.standalone(); // Initialize Vitest's reporters before running the exact specs.
     const { testModules } = await ctx.runTestSpecifications(selected, !files && !base);
-    if (!testModules.some((module) => relative(module) === CSS_LAYER_SUITE)) {
-      throw new Error(`Required suite ${CSS_LAYER_SUITE} was not collected by Vitest`);
+    if (requiresCss) {
+      const collected = testModules.filter((module) => relative(module) === CSS_LAYER_SUITE);
+      if (!collected.length) throw new Error(`Required suite ${CSS_LAYER_SUITE} was not collected by Vitest`);
+      // A collected TestModule can be empty or all skipped, even when another module passed.
+      if (!collected.some((module) => !module.children.allTests('passed').next().done)) {
+        throw new Error(`Required suite ${CSS_LAYER_SUITE} ran no passing tests`);
+      }
     }
   }
 } finally {

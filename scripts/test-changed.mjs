@@ -42,7 +42,7 @@ const scope = reason ? [] : ['--changed', base, '--passWithNoTests'];
 const requiresCss = rendererCssChanged(changed);
 
 function withCss(action, listFile) {
-  return spawnSync(process.execPath, [path.join(root, 'scripts/test-selected.mjs')], {
+  return spawnSync(process.execPath, [path.join(root, 'scripts/test-changed-selected.mjs')], {
     cwd: root,
     input: JSON.stringify({ action, base: reason ? undefined : base, listFile }),
     stdio: ['pipe', listFile ? 'ignore' : 'inherit', 'inherit'],
