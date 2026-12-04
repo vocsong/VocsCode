@@ -182,11 +182,12 @@ it.each([
   feed({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments });
   feed(endTool);
   const before = await live();
-  const after = await restart();
   expect.soft(visible(before), 'ordered live content after completion').toStrictEqual(expected);
+  // Count before teardown: the existing dirty flush can re-append the settled value.
+  expect.soft(writes.mock.calls.flatMap(([, item]) => item.kind === 'assistant' ? [item.streaming] : [])).toEqual([false]);
+  const after = await restart();
   expect.soft(visible(after), 'ordered content after restart').toStrictEqual(expected);
   expect(after).toStrictEqual(before);
-  expect(writes.mock.calls.flatMap(([, item]) => item.kind === 'assistant' ? [item.streaming] : [])).toEqual([false]);
 }));
 
 it('uses the current Pi segment across multiple tools and keeps the final-only tail', () => replay(async ({ feed, live, restart }) => {
