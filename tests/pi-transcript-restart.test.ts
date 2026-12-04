@@ -29,7 +29,9 @@ async function replay(check: (fixture: {
   goal: () => ReturnType<SessionManager['get']>;
   replaceGoal(): Promise<unknown>;
   stop(): Promise<void>;
-}) => Promise<void>, goalReplay?: { stats?: Promise<object> }) {
+  interrupt(): Promise<void>;
+  aborts: unknown[];
+}) => Promise<void>, goalReplay?: { stats?: Promise<object>; rejectedPrompt?: string; connected?: boolean }) {
   const id = 'pi-replay';
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-transcript-'));
   const store = new SessionStore(root);
@@ -38,6 +40,7 @@ async function replay(check: (fixture: {
   const published: TranscriptItem[] = [];
   const writesAtTurn: string[][] = [];
   const prompts: unknown[] = [];
+  const aborts: unknown[] = [];
   let adapter: PiAdapter | undefined;
   vi.mocked(createAdapter).mockImplementation((_harness, ctx) => {
     adapter = new PiAdapter(ctx);
@@ -45,9 +48,17 @@ async function replay(check: (fixture: {
     vi.spyOn(adapter, 'start').mockResolvedValue();
     if (goalReplay) {
       const pi = adapter;
+      if (goalReplay.connected) pi['child'] = { exitCode: 0 } as NonNullable<(typeof pi)['child']>;
       pi['extensionCapabilities'] = new Set(['approvals', 'tools', 'subagents']);
       pi['write'] = (cmd) => {
-        if (cmd.type === 'prompt') prompts.push(cmd.message);
+        if (cmd.type === 'prompt') {
+          prompts.push(cmd.message);
+          if (cmd.message === goalReplay.rejectedPrompt) {
+            pi['handleLine'](JSON.stringify({ type: 'response', id: cmd.id, command: 'prompt', success: false, error: 'Cannot submit a prompt while compaction is in progress.' }));
+            return;
+          }
+        }
+        if (cmd.type === 'abort') aborts.push(cmd.type);
         const respond = (data: object) => pi['handleLine'](JSON.stringify({ type: 'response', id: cmd.id, command: cmd.type, success: true, data }));
         if (cmd.type === 'get_session_stats' && goalReplay.stats) void goalReplay.stats.then(respond);
         else respond({});
@@ -110,6 +121,8 @@ async function replay(check: (fixture: {
       goal: () => manager.get(id),
       replaceGoal: () => manager.goal(id, 'set', { objective: 'Replacement' }),
       stop: () => manager.stop(id),
+      interrupt: () => manager.interrupt(id),
+      aborts,
     });
   } finally {
     try {
@@ -657,6 +670,106 @@ it.each([
   expect.soft(prompts, 'actual Pi prompt writes').toEqual(continuations ? ['go', expect.stringContaining('Goal check-in 1/3')] : ['go']);
   expect(await restart()).toEqual(await appended());
 }));
+
+it.each([
+  { name: 'preserve token', prefix: finalToken, failed: '', status: 'complete', sends: 0 },
+  { name: 'no token control', prefix: laterFailure, failed: '', status: 'active', sends: 1 },
+  { name: 'ignore failed token', prefix: laterFailure, failed: 'Partial.\nGOAL_COMPLETE', status: 'active', sends: 1 },
+])('Pi Goal reply lifetime: $name across retry', ({ prefix, failed, status, sends }) => goalReplay(async ({
+  feed, settled, live, appended, restart, published, writesAtTurn, goal, prompts,
+}) => {
+  feed({ type: 'agent_start' });
+  feed(goalStart);
+  feed(indexedUpdate('text_start', 0, {}));
+  feed(indexedUpdate('text_delta', 0, { delta: prefix }));
+  feed(indexedUpdate('text_end', 0, { content: prefix }));
+  feed(indexedUpdate('toolcall_start', 1, { id: goalTool.id, toolName: goalTool.name }));
+  feed(indexedUpdate('toolcall_end', 1, { toolCall: goalTool }));
+  feed(goalMessageEnd('toolUse', textBlock(prefix), goalTool));
+  feed(executeStart(goalTool));
+  feed({ ...endTool, toolCallId: goalTool.id, toolName: goalTool.name });
+  feed(goalStart);
+  if (failed) feed(indexedUpdate('text_delta', 0, { delta: failed }));
+  const error = goalMessageEnd('error', ...(failed ? [textBlock(failed)] : []));
+  feed({ ...error, message: { ...error.message, errorMessage: 'overloaded' } });
+  feed({ type: 'agent_end', willRetry: true });
+  feed({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: 'overloaded' });
+  expect(published.filter(({ kind }) => kind === 'turn')).toEqual([]);
+  feed({ type: 'agent_start' });
+  feed(goalStart);
+  feed(indexedUpdate('thinking_start', 0, {}));
+  feed(indexedUpdate('thinking_end', 0, { content: 'No prose on this turn.' }));
+  feed(goalMessageEnd('stop', thinkingBlock('No prose on this turn.')));
+  feed({ type: 'auto_retry_end', success: true, attempt: 1 });
+  feed({ type: 'agent_end', willRetry: false });
+  feed({ type: 'agent_settled' });
+  await settled();
+
+  const rows = await live();
+  expect(rows.filter(({ kind }) => kind === 'assistant').map(({ text, thinking }) => [text, thinking]))
+    .toEqual([[prefix, ''], ...(failed ? [[failed, '']] : []), ['', 'No prose on this turn.']]);
+  expect(rows.filter(({ kind }) => kind !== 'info').map(({ kind }) => kind))
+    .toEqual(['user', 'assistant', 'tool', ...(failed ? ['assistant'] : []), 'assistant', 'turn']);
+  expect(rows.at(-1)).toMatchObject({ kind: 'turn', status: 'completed' });
+  const toolRows = published.filter(({ kind }) => kind === 'tool');
+  expect(toolRows).toMatchObject([{ id: goalTool.id, status: 'running' }, { id: goalTool.id, status: 'done' }]);
+  const retryNotice = rows.find((item) => item.kind === 'info' && item.text === 'Retrying (1/3): overloaded');
+  expect(rows[failed ? 4 : 3]).toMatchObject({ kind: 'info', text: 'Retrying (1/3): overloaded' });
+  const goalNotices = rows.filter((item) => item.kind === 'info' && item !== retryNotice);
+  const diskOrder = rows.filter((item) => !goalNotices.includes(item)).concat(goalNotices);
+  expect(await appended()).toEqual(diskOrder);
+  const ids = diskOrder.map(({ id }) => id);
+  expect(writesAtTurn).toEqual([[...ids.slice(0, 3), goalTool.id, ...ids.slice(3)]]);
+  expect(published.filter((item) => item.kind !== 'assistant' || !item.streaming).map(({ id }) => id))
+    .toEqual([...rows.slice(0, 3).map(({ id }) => id), goalTool.id, ...rows.slice(3).map(({ id }) => id)]);
+  expect.soft(goal()?.goal, 'Goal follows eligible prose across retry').toMatchObject({ status, iterations: sends });
+  await vi.advanceTimersByTimeAsync(6_500);
+  if (goal()?.goal?.iterations) await expect.poll(() => prompts.length).toBe(2);
+  expect.soft(prompts, 'actual Pi prompt writes').toEqual(sends ? ['go', expect.stringContaining('Goal check-in 1/3')] : ['go']);
+  expect(await restart()).toEqual(await appended());
+}));
+
+it('Pi Goal reply lifetime: Interrupt during stats does not discard a settled reply or abort a newer run', () => {
+  const stats = Promise.withResolvers<object>();
+  return goalReplay(async ({ feed, settled, interrupt, goal, prompts, aborts, published }) => {
+    feed({ type: 'agent_start' });
+    feed(goalStart);
+    feed(goalMessageEnd('stop', textBlock(finalToken)));
+    feed({ type: 'agent_settled' });
+    // An extension may start a new run while the app is still awaiting stats for the old one.
+    feed({ type: 'agent_start' });
+    expect(published.filter(({ kind }) => kind === 'turn')).toEqual([]);
+    await interrupt();
+    stats.resolve({});
+    await settled();
+    expect(published.filter(({ kind }) => kind === 'turn')).toMatchObject([{ status: 'completed' }]);
+    expect.soft(goal()?.goal, 'settled reply is authoritative').toMatchObject({ status: 'complete', iterations: 0 });
+    expect.soft(aborts, 'do not abort the extension run').toEqual([]);
+    await vi.advanceTimersByTimeAsync(6_500);
+    expect(prompts).toEqual(['go']);
+  }, { stats: stats.promise, connected: true });
+});
+
+it('Pi Goal reply lifetime: an extension run after prompt rejection owns fresh reply selection', () => goalReplay(async ({
+  feed, settled, send, goal, prompts, published,
+}) => {
+  feed(goalStart);
+  feed(goalMessageEnd('aborted', textBlock('Interrupted')));
+  feed({ type: 'agent_settled' });
+  await settled();
+  await expect(send('reject this prompt')).rejects.toThrow('Cannot submit a prompt while compaction is in progress.');
+  expect(published.filter(({ kind }) => kind === 'turn')).toMatchObject([{ status: 'interrupted' }]);
+  feed({ type: 'agent_start' });
+  feed(goalStart);
+  feed(goalMessageEnd('stop', textBlock(finalToken)));
+  feed({ type: 'agent_settled' });
+  await settled();
+  expect(published.filter(({ kind }) => kind === 'turn')).toMatchObject([{ status: 'interrupted' }, { status: 'completed' }]);
+  expect.soft(goal()?.goal, 'extension run can select its own prose').toMatchObject({ status: 'complete', iterations: 0 });
+  await vi.advanceTimersByTimeAsync(6_500);
+  if (goal()?.goal?.iterations) await expect.poll(() => prompts.length).toBe(3);
+  expect(prompts).toEqual(['go', 'reject this prompt']);
+}, { rejectedPrompt: 'reject this prompt' }));
 
 const goalThinkingOnly = (feed: (event: object) => void) => {
   feed(goalStart);
