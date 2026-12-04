@@ -41,6 +41,7 @@ type HostSliceKeys =
   | 'openVesta'
   | 'toast'
   | 'dismissToast'
+  | 'openNotificationBanner'
   | 'openOnboarding'
   | 'dismissOnboarding'
   | 'recordHarnessAvailability'
@@ -91,6 +92,16 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:settingsChanged', (s) => get().setSettings(s));
             on('push:sessionEvent', (env) => get().applyEvent(env));
             on('push:focusSession', ({ sessionId }) => void get().setActive(sessionId).catch(toastError));
+            on('push:notificationBanner', (banner) => {
+              const id = `t${++rt.toastCounter}`;
+              const kind = banner.event === 'turnFailed' ? 'error' : 'info';
+              set((s) => {
+                const banners = s.toasts.filter((t) => t.banner);
+                const oldest = banners.length >= 4 ? banners[0] : undefined;
+                return { toasts: [...s.toasts.filter((t) => t !== oldest), { id, kind, text: banner.body, banner }] };
+              });
+              setTimeout(() => get().dismissToast(id), banner.event === 'turnCompleted' ? 6000 : 10000);
+            });
             on('push:terminalsChanged', (list) => get().setTerminals(list));
             on('push:agentState', (s) => get().setAgentState(s));
             on('push:updateState', (s) => set({ updateState: s }));
@@ -226,7 +237,14 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     },
 
     dismissToast(id) {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+      set((s) => s.toasts.some((t) => t.id === id) ? { toasts: s.toasts.filter((t) => t.id !== id) } : s);
+    },
+
+    openNotificationBanner(id) {
+      const banner = get().toasts.find((t) => t.id === id)?.banner;
+      if (!banner) return;
+      get().dismissToast(id);
+      void get().setActive(banner.sessionId).catch(toastError);
     },
 
     openOnboarding(harness) {

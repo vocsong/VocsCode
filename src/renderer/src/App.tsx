@@ -249,7 +249,20 @@ export function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
     <div className="toasts" role="status" aria-live="polite" aria-atomic="false">
-      {toasts.map((t) => (
+      {toasts.map((t) => t.banner ? (
+        <div key={t.id}
+          className={`toast toast-${t.kind} notification-banner`}
+          data-event={t.banner.event}
+          role={t.kind === 'error' ? 'alert' : 'status'}>
+          <button type="button" className="notification-banner-body" onClick={() => useStore.getState().openNotificationBanner(t.id)}>
+            <Icon name="bell" size={14} />
+            <span><strong>{t.banner.title}</strong>{t.text}</span>
+          </button>
+          <button type="button" className="icon-btn" aria-label="Dismiss notification" onClick={() => useStore.getState().dismissToast(t.id)}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      ) : (
         <div
           key={t.id}
           className={`toast toast-${t.kind}`}

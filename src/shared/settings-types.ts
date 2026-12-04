@@ -17,6 +17,7 @@ import type {
 import type { IntelligenceSettings } from './intelligence';
 import type { KnowledgeSettings } from './knowledge';
 import type { McpProjectState, McpServerDef } from './mcp-types';
+import type { NotificationBannerSettings } from './notification-banners';
 import type { NotificationSoundSettings } from './notification-sounds';
 import type { RemoteConfig } from './remote-types';
 import type { ShortcutCommand } from './shortcuts';
@@ -96,6 +97,7 @@ export interface AppSettings {
   /** Legacy system sound preference, migrated into notificationSounds. */
   soundOnApproval: boolean;
   notificationSounds?: NotificationSoundSettings;
+  notificationBanners?: NotificationBannerSettings;
   /** Explicit binary paths (empty = auto-detect). */
   binaries: {
     claude?: string;

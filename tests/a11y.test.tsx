@@ -2,7 +2,7 @@
 // and dropdown menu ARIA plus keyboard navigation.
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 // Stub the preload bridge before any renderer module runs.
 const invokeMock = vi.fn().mockResolvedValue({});
@@ -113,6 +113,46 @@ describe('Modal accessibility', () => {
 });
 
 describe('Toast announcements', () => {
+  it('opens the target session when a pushed banner is selected', async () => {
+    const bridge = vi.mocked(window.harness.on);
+    invokeMock.mockImplementation(async (channel: string) => channel === 'sessions:list' ? [] : {});
+    await useStore.getState().boot();
+    const receive = bridge.mock.calls.find(([channel]) => channel === 'push:notificationBanner')?.[1];
+    const original = useStore.getState().setActive;
+    const open = vi.fn().mockResolvedValue(undefined);
+    useStore.setState({ setActive: open });
+    vi.useFakeTimers();
+    try {
+      render(<Toasts />);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Ready for review' }));
+      fireEvent.click(screen.getByRole('button', { name: /Build report.*Ready for review/ }));
+      expect(open).toHaveBeenCalledExactlyOnceWith('session-1');
+      expect(screen.queryByText('Ready for review')).toBeNull();
+
+      act(() => {
+        useStore.getState().toast('Ordinary toast');
+        for (const [index, event] of (['approval', 'turnCompleted', 'turnFailed', 'question', undefined] as const).entries()) {
+          receive?.({ sessionId: 'session-1', title: 'Build report', body: `Update ${index}`, event });
+        }
+      });
+      expect(screen.getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(4);
+      expect(screen.queryByText('Update 0')).toBeNull();
+      expect(screen.getByText('Ordinary toast')).toBeTruthy();
+      expect(screen.getByRole('alert').textContent).toContain('Update 2');
+      act(() => { vi.advanceTimersByTime(5999); });
+      expect(screen.getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(4);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.queryByText('Update 1')).toBeNull();
+      act(() => { vi.advanceTimersByTime(3999); });
+      expect(screen.getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(3);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.queryAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      useStore.setState({ setActive: original });
+      invokeMock.mockResolvedValue({});
+    }
+  });
   it('uses a polite status stack and assertive error toasts', () => {
     useStore.setState({
       toasts: [

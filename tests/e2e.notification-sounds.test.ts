@@ -1,4 +1,4 @@
-/** Settings → Sound notification tones and local microphone choice in real Electron, without starting a session. */
+/** Settings → Sound tones, in-app banners and local microphone choice in real Electron, without starting a session. */
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
@@ -38,6 +38,8 @@ async function openSoundSettings(win: Page) {
   await master.waitFor({ timeout });
   return {
     master, dedicated,
+    bannerMaster: win.getByRole('checkbox', { name: 'In-app banners', exact: true }),
+    bannerSwitch: (event: string) => win.getByRole('checkbox', { name: `Show banner for ${event}`, exact: true }),
     microphone: win.getByRole('combobox', { name: 'Microphone input' }),
     choice: (event: string) => win.getByRole('combobox', { name: event, exact: true }),
     preview: (event: string) => win.getByRole('button', { name: `Preview sound for ${event}`, exact: true })
@@ -86,6 +88,8 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       return win;
     };
     const readSounds = async () => (JSON.parse(await fs.readFile(settingsPath, 'utf8')) as { notificationSounds?: unknown }).notificationSounds;
+    const readBanners = async () => (JSON.parse(await fs.readFile(settingsPath, 'utf8')) as { notificationBanners?: unknown }).notificationBanners;
+    const bannerEvents = { turnCompleted: true, turnFailed: true, question: false, approval: true };
     const savedEvents = { turnCompleted: 'marimba', turnFailed: 'pulse', question: 'off', approval: 'bell' };
 
     try {
@@ -97,7 +101,9 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       const playedNotes = await observeAudio(first);
       const sounds = await openSoundSettings(first);
       expect(await sounds.master.isChecked()).toBe(false);
+      await expect.poll(() => sounds.bannerMaster.isChecked(), { timeout }).toBe(true);
       for (const [event, tone] of Object.entries(defaults)) {
+        expect(await sounds.bannerSwitch(event).isChecked(), event).toBe(true);
         expect(await sounds.choice(event).inputValue({ timeout }), event).toBe(tone);
         const select = await sounds.choice(event).boundingBox({ timeout });
         const preview = await sounds.preview(event).boundingBox({ timeout });
@@ -144,6 +150,13 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       await sounds.master.press('Space', { timeout });
       await expect.poll(readSounds, { timeout }).toEqual({ enabled: false, events: savedEvents });
       await expect.poll(() => sounds.master.isChecked(), { timeout }).toBe(false);
+      await sounds.bannerSwitch('Question asked').press('Space', { timeout });
+      await expect.poll(readBanners, { timeout }).toEqual({ enabled: true, events: bannerEvents });
+      await expect.poll(() => sounds.bannerSwitch('Question asked').isChecked(), { timeout }).toBe(false);
+      await sounds.bannerMaster.press('Space', { timeout });
+      await expect.poll(readBanners, { timeout }).toEqual({ enabled: false, events: bannerEvents });
+      await expect.poll(() => sounds.bannerSwitch('Question asked').isDisabled(), { timeout }).toBe(true);
+      expect(await readSounds()).toEqual({ enabled: false, events: savedEvents });
       // Close the process, not just the renderer, and relaunch with the same isolated profile.
       await app?.close();
       app = undefined;
@@ -156,8 +169,29 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       const nativeWindow = await app!.browserWindow(second);
       await nativeWindow.evaluate((native: BrowserWindow) => native.webContents.send('push:notificationSound', 'bell'));
       await expect.poll(autoNotes, { timeout }).toEqual([880, 1760]);
+      await nativeWindow.evaluate((native: BrowserWindow) => native.webContents.send('push:notificationBanner', {
+        sessionId: 'fixture-session', title: 'Fixture session', body: 'Approval is needed', event: 'approval'
+      }));
+      const banner = second.locator('.toasts').getByRole('button', { name: /Fixture session.*Approval is needed/ });
+      await banner.waitFor({ timeout });
+      const position = await second.locator('.toasts').evaluate((stack) => {
+        const { bottom, right } = stack.getBoundingClientRect();
+        return { bottom: window.innerHeight - bottom, right: window.innerWidth - right };
+      });
+      expect(position.bottom).toBeCloseTo(16, 0);
+      expect(position.right).toBeCloseTo(16, 0);
+      const shots = path.join(root, 'tests', 'artifacts');
+      await fs.mkdir(shots, { recursive: true });
+      await second.screenshot({ path: path.join(shots, 'notification-banner.png'), timeout: 5_000 });
+      await second.locator('.toasts').getByRole('button', { name: 'Dismiss notification' }).click({ timeout });
+      await banner.waitFor({ state: 'detached', timeout });
+
       const restarted = await openSoundSettings(second);
       expect(await restarted.master.isChecked()).toBe(false);
+      expect(await restarted.bannerMaster.isChecked()).toBe(false);
+      expect(await restarted.bannerSwitch('Question asked').isChecked()).toBe(false);
+      for (const event of Object.keys(defaults)) expect(await restarted.bannerSwitch(event).isDisabled(), event).toBe(true);
+      expect(await restarted.bannerSwitch('Approval needed').isChecked()).toBe(true);
       for (const [event, tone] of Object.entries({ ...defaults, 'Turn finished': 'marimba', 'Question asked': 'off' })) {
         expect(await restarted.choice(event).inputValue({ timeout }), event).toBe(tone);
       }

@@ -900,6 +900,33 @@
 .toast-success {
   border-left-color: var(--green);
 }
+.notification-banner {
+  padding: 0;
+  cursor: default;
+  max-width: calc(100vw - 32px);
+}
+.notification-banner[data-event='approval'],
+.notification-banner[data-event='question'] {
+  border-left-color: var(--amber);
+}
+.notification-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 10px 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.notification-banner-body:hover { background: var(--bg-hover); }
+.notification-banner-body > svg { flex-shrink: 0; }
+.notification-banner-body strong { display: block; }
+.notification-banner > .icon-btn { flex-shrink: 0; margin: 4px; }
 
 /* Theme picker (Settings → General): one swatch card per theme, grouped by family. */
 .theme-picker {
