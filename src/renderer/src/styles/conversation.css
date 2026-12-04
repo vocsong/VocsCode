@@ -1137,6 +1137,16 @@
   display: flow-root;
   padding: 2px 0;
 }
+.msg-copy-response {
+  display: flex;
+  clear: both;
+  width: fit-content;
+  gap: 5px;
+  margin-top: 4px;
+  padding: 0 4px;
+  color: var(--fg-muted);
+  font-size: 11px;
+}
 .msg-plan {
   border-left: 3px solid var(--purple);
   padding-left: 12px;
