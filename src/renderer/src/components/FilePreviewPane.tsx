@@ -86,7 +86,8 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const [matches, setMatches] = useState<{ reference: string; paths: string[]; line?: number } | null>(null);
   const [resolving, setResolving] = useState(false);
   const [reading, setReading] = useState(false);
-  const [failure, setFailure] = useState<{ message: string; path: string; retry: () => void; missing?: boolean } | null>(null);
+  // `seq` is the read that failed: each failed attempt gets its own alert node.
+  const [failure, setFailure] = useState<{ seq: number; message: string; path: string; retry: () => void; missing?: boolean } | null>(null);
   const [copyStatus, setCopyStatus] = useState('');
   const mdBody = useRef<HTMLDivElement>(null);
   const shown = useRef<Preview | null>(null);
@@ -101,9 +102,9 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const sessionId = target.sessionId;
   const current = (seq: number) => mounted.current && readSeq.current === seq && useStore.getState().layout.filePreview === target;
   const close = () => useStore.getState().closeFilePreview();
-  const fail = (message: string, path: string, retry: () => void, missing = false) => {
+  const fail = (seq: number, message: string, path: string, retry: () => void, missing = false) => {
     setCopyStatus('');
-    setFailure({ message, path, retry, missing });
+    setFailure({ seq, message, path, retry, missing });
   };
 
   const keyFor = (path: string) => JSON.stringify([scopeKey, path]);
@@ -134,7 +135,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       setMdView(false);
       setScrollLine(line && line > 0 ? { line } : null);
     } catch (err) {
-      if (current(seq)) fail(invokeErrorMessage(err), path, () => void openFile(rel, line, ++readSeq.current, discard));
+      if (current(seq)) fail(seq, invokeErrorMessage(err), path, () => void openFile(rel, line, ++readSeq.current, discard));
     } finally {
       if (current(seq)) setReading(false);
     }
@@ -166,13 +167,13 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
           void openFile(result.path, target.line, seq);
         }
         else if (result.status === 'ambiguous') setMatches({ reference: target.path, paths: result.paths, line: target.line });
-        else if (result.status === 'missing') fail(`${target.path} was not found in ${root}`, target.path, lookup, true);
-        else fail(`Could not finish searching for ${target.path}. Use its full workspace-relative path.`, target.path, lookup);
+        else if (result.status === 'missing') fail(seq, `${target.path} was not found in ${root}`, target.path, lookup, true);
+        else fail(seq, `Could not finish searching for ${target.path}. Use its full workspace-relative path.`, target.path, lookup);
       })
       .catch((err) => {
         if (!current(seq)) return;
         setResolving(false);
-        fail(invokeErrorMessage(err), target.path, lookup);
+        fail(seq, invokeErrorMessage(err), target.path, lookup);
       });
   };
 
@@ -303,7 +304,8 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       ) : null}
       {failure && (
         <div className="callout warn file-preview-error">
-          <div role="alert">{failure.message}</div>
+          {/* Keyed by attempt: a lookup that clears and fails again in one commit still announces anew. */}
+          <div role="alert" key={failure.seq}>{failure.message}</div>
           {failure.missing && <div className="muted small">If this file was generated in another folder, use its full absolute path.</div>}
           <div className="row gap8 file-preview-error-actions">
             <Button size="sm" icon="refresh" onClick={failure.retry}>Retry</Button>
