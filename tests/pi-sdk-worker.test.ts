@@ -251,6 +251,80 @@ test.runIf(Boolean(packageDir))('flushes the SDK catalog and exits even when a g
   expect(result.code).toBe(0);
 });
 
+test.runIf(Boolean(packageDir))('persists a pending Pi credential write before publishing catalog success', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  const authPath = path.join(f.profile, 'auth.json');
+  const probe = path.join(f.root, 'pending-write.mjs');
+  const atPublication = path.join(f.root, 'write-observation.json');
+  const provider = 'local-write-fixture';
+  const credential = { type: 'api_key', key: 'dummy-local-write-value' };
+  await writeFile(probe, `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    import { ModelRuntime } from ${JSON.stringify(pathToFileURL(path.join(packageDir!, 'dist/index.js')).href)};
+    import { AuthStorage } from ${JSON.stringify(pathToFileURL(path.join(packageDir!, 'dist/core/auth-storage.js')).href)};
+    const authPath = ${JSON.stringify(authPath)};
+    const provider = ${JSON.stringify(provider)};
+    const credential = ${JSON.stringify(credential)};
+    let writeStarted = false;
+    const create = ModelRuntime.create;
+    ModelRuntime.create = async function (options) {
+      const storage = AuthStorage.create(authPath);
+      const { promise: started, resolve: markStarted } = Promise.withResolvers();
+      // Inject latency only at the public CredentialStore write boundary. Pi still
+      // tracks the real login's modification and AuthStorage performs the disk write.
+      const credentials = {
+        read: storage.read.bind(storage), list: storage.list.bind(storage), delete: storage.delete.bind(storage),
+        async modify(id, fn, options) {
+          if (id === provider) {
+            writeStarted = true;
+            markStarted();
+            await delay(500);
+          }
+          return storage.modify(id, fn, options);
+        },
+      };
+      const runtime = await create.call(this, { ...options, credentials });
+      runtime.registerNativeProvider({
+        id: provider, name: provider, getModels: () => [], getAllModels: () => [],
+        auth: { apiKey: { name: 'Dummy', login: async () => credential, resolve: async () => undefined } },
+      });
+      const getAvailable = runtime.getAvailable.bind(runtime);
+      runtime.getAvailable = async (...args) => {
+        const models = await getAvailable(...args);
+        const login = runtime.login(provider, 'api_key', {
+          prompt: async () => { throw new Error('Unexpected interactive prompt'); }, notify: () => {},
+        });
+        // Wait until Pi has an in-flight write, not until login or the write completes.
+        await Promise.race([started, login]);
+        return models;
+      };
+      return runtime;
+    };
+    // Read the actual disk state at the raw stdout boundary, forwarding bytes unchanged.
+    const write = process.stdout.write;
+    process.stdout.write = function (chunk, ...args) {
+      if (chunk.length) {
+        const record = JSON.parse(readFileSync(authPath, 'utf8'))[provider];
+        writeFileSync(${JSON.stringify(atPublication)}, JSON.stringify({ writeStarted, record }));
+      }
+      return write.call(this, chunk, ...args);
+    };
+  `);
+  const result = await capture(['--import', pathToFileURL(probe).href, ...workerArgs({ mode: 'catalog' })], f);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).toBe('');
+  const lines = result.stdout.split(/\r?\n/);
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toBe('');
+  expect(JSON.parse(lines[0])).toMatchObject({ models: [{ provider: PROVIDER, id: MODEL }] });
+  expect(result.stdout).not.toContain(credential.key);
+  expect(JSON.parse(await readFile(atPublication, 'utf8')), 'catalog published before the pending write reached disk')
+    .toEqual({ writeStarted: true, record: credential });
+  expect(JSON.parse(await readFile(authPath, 'utf8'))[provider]).toEqual(credential);
+}, 12_000);
+
 test.runIf(Boolean(packageDir))('loads only llama.cpp in the real catalog and all four built-ins in a session', async () => {
   const f = await fixture();
   await configureProfile(f, 'http://127.0.0.1:1/v1');
