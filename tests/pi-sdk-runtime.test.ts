@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { PI_SDK_COMPATIBLE_VERSION, piNpmShimTarget, resolvePiSdkLaunch } from '../src/main/pi/sdk-runtime';
+import { PI_SDK_COMPATIBLE_VERSION, managedPiSdkPackage, piNpmShimTarget, piSdkStatus, resolvePiSdkLaunch } from '../src/main/pi/sdk-runtime';
 
 const temps: string[] = [];
 afterEach(() => {
@@ -9,11 +9,10 @@ afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function installation(root: string): string {
-  const pi = path.join(root, 'node_modules', '@earendil-works', 'pi-coding-agent');
+function installation(root: string, version = PI_SDK_COMPATIBLE_VERSION, pi = path.join(root, 'node_modules', '@earendil-works', 'pi-coding-agent')): string {
   mkdirSync(path.join(pi, 'dist', 'bundle'), { recursive: true });
   writeFileSync(path.join(pi, 'package.json'), JSON.stringify({
-    name: '@earendil-works/pi-coding-agent', version: PI_SDK_COMPATIBLE_VERSION, bin: { pi: 'dist/bundle/cli.js' },
+    name: '@earendil-works/pi-coding-agent', version, bin: { pi: 'dist/bundle/cli.js' },
     exports: { '.': { import: './dist/index.js' } },
   }));
   writeFileSync(path.join(pi, 'dist', 'index.js'), '');
@@ -73,7 +72,7 @@ test('refuses a selected wrapper even if an unrelated SDK is installed locally',
   const { dir, runtime } = fixture();
   const wrapper = path.join(dir, 'pi-wrapper');
   writeFileSync(wrapper, '#!/bin/sh\nexec pi "$@"\n');
-  expect(() => resolvePiSdkLaunch(runtime(wrapper), { mode: 'catalog' })).toThrow(/selected Pi executable.*Set Pi SDK path/);
+  expect(() => resolvePiSdkLaunch(runtime(wrapper), { mode: 'catalog' })).toThrow(/selected Pi executable.*Install the Pi SDK/);
 });
 
 test('an explicit SDK package or executable works beside a CLI wrapper, but a bad override never falls back', () => {
@@ -84,7 +83,7 @@ test('an explicit SDK package or executable works beside a CLI wrapper, but a ba
   for (const sdkPath of [pi, cli]) {
     expect(resolvePiSdkLaunch(runtime(wrapper), { mode: 'catalog' }, sdkPath).args).toEqual([worker, pi, '{"mode":"catalog"}']);
   }
-  expect(() => resolvePiSdkLaunch(runtime(cli), { mode: 'catalog' }, wrapper)).toThrow(/Set Pi SDK path/);
+  expect(() => resolvePiSdkLaunch(runtime(cli), { mode: 'catalog' }, wrapper)).toThrow(/Install the Pi SDK/);
 });
 
 test('refuses legacy inline prompt text before constructing argv', () => {
@@ -128,4 +127,34 @@ test('finds Node inside quoted Windows PATH entries and beside a POSIX pi entry'
     vi.stubEnv('PATH', '');
     expect(resolvePiSdkLaunch(runtime(piLink), { mode: 'catalog' }).command).toBe(siblingNode);
   }
+});
+
+test('finds the app-installed Pi SDK before an incompatible Pi on PATH, and a Settings path before both', () => {
+  const { dir, worker, runtime } = fixture();
+  const onPath = installation(path.join(dir, 'path-pi'), '0.85.1');
+  const appRuntimeDir = path.join(dir, 'runtime');
+  const pathCli = path.join(onPath, 'dist', 'bundle', 'cli.js');
+  const base = { ...runtime(pathCli), runtimePaths: { appRuntimeDir } };
+
+  // Before the app install: the Pi on PATH is selected and reported as the wrong version.
+  expect(piSdkStatus(base)).toMatchObject({ compatible: false, version: '0.85.1', required: PI_SDK_COMPATIBLE_VERSION, source: 'pi', path: onPath });
+  expect(resolvePiSdkLaunch(base, { mode: 'catalog' }).args[1]).toBe(onPath);
+
+  const managed = installation(dir, PI_SDK_COMPATIBLE_VERSION, managedPiSdkPackage(appRuntimeDir));
+  expect(piSdkStatus(base)).toMatchObject({ compatible: true, version: PI_SDK_COMPATIBLE_VERSION, source: 'app-runtime', path: managed });
+  expect(resolvePiSdkLaunch(base, { mode: 'catalog' }).args).toEqual([worker, managed, '{"mode":"catalog"}']);
+
+  const pinned = installation(path.join(dir, 'pinned'));
+  expect(piSdkStatus(base, pinned)).toMatchObject({ compatible: true, source: 'settings', path: pinned });
+  expect(resolvePiSdkLaunch(base, { mode: 'catalog' }, pinned).args[1]).toBe(pinned);
+});
+
+test('ignores an app install of another version and reports a missing or broken selection', () => {
+  const { dir, runtime } = fixture();
+  const appRuntimeDir = path.join(dir, 'runtime');
+  installation(dir, '0.80.0', managedPiSdkPackage(appRuntimeDir));
+  const none = { resolve: () => null, resource: runtime('').resource, runtimePaths: { appRuntimeDir } };
+  expect(piSdkStatus(none)).toEqual({ compatible: false, required: PI_SDK_COMPATIBLE_VERSION });
+  const bogus = path.join(dir, 'not-pi');
+  expect(piSdkStatus(none, bogus)).toEqual({ compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'settings', path: bogus, configured: bogus });
 });
