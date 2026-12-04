@@ -861,6 +861,105 @@ it.each(['snapshot', 'anonymous update', 'unmapped snapshot tool'] as const)('do
   if (boundary !== 'snapshot') expect((await live()).filter((item) => item.kind === 'assistant').map((item) => item.text)).not.toContain(finalToken);
 }));
 
+it.each([
+  { lane: 'unindexed close with omitted open tool', completes: false },
+  { lane: 'already-streamed text after unknown snapshot tool', completes: false },
+  { lane: 'cached prefix before omitted and mapped later tools', completes: true },
+  { lane: 'authoritative prefix before unknown snapshot tool', completes: true },
+  { lane: 'plain whole reply', completes: true },
+] as const)('Pi combined boundary: $lane', ({ lane, completes }) => goalReplay(async ({
+  feed, settled, goal, prompts, live, published, writes, writesAtTurn, appended, restart,
+}) => {
+  const first = { ...goalTool, id: 'first' };
+  const pending = { ...goalTool, id: 'not-published' };
+  const later = { ...goalTool, id: 'later-open' };
+  const unindexed = lane === 'unindexed close with omitted open tool';
+  const cached = lane === 'cached prefix before omitted and mapped later tools';
+  const plain = lane === 'plain whole reply';
+  const streamed = lane === 'already-streamed text after unknown snapshot tool';
+  feed(goalStart);
+  if (unindexed) {
+    feed(indexedUpdate('toolcall_end', 0, { toolCall: first }));
+    feed(compactUpdate({ type: 'toolcall_end', toolCall: goalTool }));
+    feed(indexedUpdate('toolcall_start', 2, { id: pending.id }));
+    feed(indexedUpdate('text_delta', 3, { delta: finalToken }));
+  } else if (!plain) {
+    if (cached) feed(indexedUpdate('toolcall_end', 0, { toolCall: first }));
+    feed(indexedUpdate('toolcall_end', 2, { toolCall: goalTool }));
+    if (cached) {
+      feed(indexedUpdate('text_end', 3, { content: finalToken }));
+      feed(indexedUpdate('toolcall_start', 4, { id: pending.id }));
+      feed(indexedUpdate('text_delta', 5, { delta: 'unverified tail' }));
+      feed(indexedUpdate('toolcall_start', 6, { id: later.id }));
+    } else feed(indexedUpdate('text_delta', 3, { delta: finalToken }));
+  }
+  const before = await live();
+  if (plain) feed(goalMessageEnd('stop', textBlock(finalToken)));
+  else if (unindexed) feed(goalMessageEnd('toolUse', goalTool, textBlock(finalToken)));
+  else if (cached) feed(goalMessageEnd('toolUse', goalTool, later));
+  else feed(goalMessageEnd('toolUse', goalTool, thinkingBlock('Verified pre-B thought'),
+    ...(streamed ? [] : [textBlock(finalToken)]), pending, ...(streamed ? [textBlock(finalToken)] : [])));
+
+  const closed = await live();
+  const expected = [userRow, ...(unindexed || cached ? [{ kind: 'tool', id: first.id }] : []),
+    ...(plain ? [] : [{ kind: 'tool', id: goalTool.id }]), ...(unindexed ? [] : [{ kind: 'assistant', text: finalToken, streaming: false }])];
+  expect.soft(visible(closed), 'published presentation at message close').toMatchObject(expected);
+  expect.soft(await appended()).toStrictEqual(closed);
+  expect.soft(writes.mock.calls.map(([, item]) => item.id)).toEqual(closed.map(({ id }) => id));
+  if (streamed) {
+    const row = before.at(-1);
+    expect.soft(row).toMatchObject({ kind: 'assistant', text: finalToken, streaming: true });
+    expect.soft(closed.at(-1)?.id).toBe(row?.id);
+    expect.soft(published.filter(({ id }) => id === row?.id)).toHaveLength(2);
+  }
+
+  feed(goalStart);
+  feed(goalMessageEnd('stop', thinkingBlock('No eligible prose.')));
+  feed({ type: 'agent_settled' });
+  await settled();
+  expect.soft(goal()?.goal, 'Goal only consumes eligible prose').toMatchObject({
+    status: completes ? 'complete' : 'active', iterations: completes ? 0 : 1,
+  });
+  const terminal = await live();
+  const conversation = terminal.filter(({ kind }) => kind !== 'info');
+  expect.soft(conversation.slice(0, closed.length)).toStrictEqual(closed);
+  expect.soft(visible(conversation.slice(closed.length))).toStrictEqual([assistant('', 'No eligible prose.'), { kind: 'turn' }]);
+  const disk = [...conversation, ...terminal.filter(({ kind }) => kind === 'info')];
+  expect.soft(await appended()).toStrictEqual(disk);
+  expect.soft(writesAtTurn).toEqual([disk.map(({ id }) => id)]);
+  expect.soft(terminal.at(-1)).toMatchObject({ kind: 'turn', status: 'completed' });
+  await vi.advanceTimersByTimeAsync(6_500);
+  if (goal()?.goal?.iterations) await expect.poll(() => prompts.length).toBe(2);
+  expect.soft(prompts, 'actual outgoing Pi prompts').toEqual(completes ? ['go'] : ['go', expect.stringContaining('Goal check-in 1/3')]);
+  expect(await restart()).toStrictEqual(await appended());
+}));
+
+it.each([false, true])('keeps verified Pi Goal prose after an unindexed close (omitted tool: %s)', (omitted) => goalReplay(async ({
+  feed, settled, live, appended, restart, goal, prompts,
+}) => {
+  const first = { ...goalTool, id: 'first' };
+  feed(goalStart);
+  feed(indexedUpdate('toolcall_end', 2, { toolCall: first }));
+  feed(compactUpdate({ type: 'toolcall_end', toolCall: goalTool }));
+  if (omitted) feed(indexedUpdate('toolcall_start', 4, { id: 'omitted' }));
+  // The last tool shifts left of the cursor in both cases. With an omission,
+  // only the source-verified prefix before the earlier published tool is safe.
+  feed(goalMessageEnd('toolUse', ...(omitted ? [textBlock(finalToken)] : []), first, goalTool,
+    textBlock(omitted ? 'unverified tail' : finalToken)));
+  const atClose = await live();
+  const tools = [{ kind: 'tool', id: first.id }, { kind: 'tool', id: goalTool.id }];
+  expect(visible(atClose)).toStrictEqual([userRow, ...tools, assistant(finalToken)]);
+  expect(await appended()).toStrictEqual(atClose);
+  feed(goalStart);
+  feed(goalMessageEnd('stop', thinkingBlock('No later prose.')));
+  feed({ type: 'agent_settled' });
+  await settled();
+  expect(goal()?.goal).toMatchObject({ status: 'complete', iterations: 0 });
+  await vi.advanceTimersByTimeAsync(6_500);
+  expect(prompts).toEqual(['go']);
+  expect(await restart()).toStrictEqual(await appended());
+}));
+
 const goalThinkingOnly = (feed: (event: object) => void) => {
   feed(goalStart);
   feed(goalMessageEnd('stop', thinkingBlock('No prose on this turn.')));
