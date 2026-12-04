@@ -195,10 +195,14 @@ export function piSdkStatus(runtime: PiSdkRuntime, sdkPath?: string): PiSdkInsta
     const version = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
     return {
       compatible: version === PI_SDK_COMPATIBLE_VERSION, required: PI_SDK_COMPATIBLE_VERSION, source: selected.source, path: root,
-      ...(typeof version === 'string' ? { version } : {})
+      ...(typeof version === 'string' ? { version } : {}),
+      ...(selected.source === 'settings' ? { configured: selected.value } : {})
     };
   } catch {
-    return { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: selected.source, path: selected.value };
+    return {
+      compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: selected.source, path: selected.value,
+      ...(selected.source === 'settings' ? { configured: selected.value } : {})
+    };
   }
 }
 

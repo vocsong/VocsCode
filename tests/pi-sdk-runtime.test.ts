@@ -156,5 +156,5 @@ test('ignores an app install of another version and reports a missing or broken 
   const none = { resolve: () => null, resource: runtime('').resource, runtimePaths: { appRuntimeDir } };
   expect(piSdkStatus(none)).toEqual({ compatible: false, required: PI_SDK_COMPATIBLE_VERSION });
   const bogus = path.join(dir, 'not-pi');
-  expect(piSdkStatus(none, bogus)).toEqual({ compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'settings', path: bogus });
+  expect(piSdkStatus(none, bogus)).toEqual({ compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'settings', path: bogus, configured: bogus });
 });

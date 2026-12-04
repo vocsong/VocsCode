@@ -712,7 +712,10 @@ export async function claudeHasCredentials(): Promise<boolean> {
 export async function piHasCredentials(): Promise<boolean> {
   if (process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY) return true;
   try {
-    const raw = await fs.readFile(path.join(piAgentDir(), 'auth.json'), 'utf8');
+    const file = path.join(piAgentDir(), 'auth.json');
+    // A FIFO or device here would block the read, and with it every harness's availability check.
+    if (!(await fs.stat(file)).isFile()) return false;
+    const raw = await fs.readFile(file, 'utf8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return Object.values(parsed).some((v) => v !== null && v !== undefined && (typeof v !== 'object' || Object.keys(v as object).length > 0));
   } catch {

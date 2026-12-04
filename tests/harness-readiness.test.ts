@@ -289,9 +289,29 @@ describe('harness setup checks', () => {
     const [, args] = launch.mock.calls[0]!;
     const script = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
     expect(script).toContain(`& '${shim.replaceAll("'", "''")}'`);
+    // A pinned Pi path that no longer exists doesn't win over that install either.
+    vi.mocked(runtime.resolve).mockReturnValue({ path: path.join(dir, 'gone', 'pi.cmd'), source: 'settings' });
+    await expect(openHarnessLogin(runtime, 'pi', false, {
+      platform: 'win32', which: (tool) => path.join(dir, `${tool}.exe`), spawn: launch as unknown as typeof spawn
+    })).resolves.toEqual({ ok: true });
+    const [, pinnedArgs] = launch.mock.calls[1]!;
+    expect(Buffer.from(pinnedArgs[pinnedArgs.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le')).toContain(`& '${shim.replaceAll("'", "''")}'`);
+    vi.mocked(runtime.resolve).mockReturnValue(null);
     // Without that install there is still nothing to launch.
     await fs.rm(path.join(pkg, 'package.json'));
     await expect(openHarnessLogin(runtime, 'pi', false, { platform: 'win32', spawn: launch as unknown as typeof spawn })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('never blocks the availability check on an auth.json that is not a regular file', async () => {
+    const { runtime } = await resolver();
+    vi.mocked(runtime.resolve).mockReturnValue(null);
+    const agent = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-agent-'));
+    dirs.push(agent);
+    // A directory stands in for a FIFO or device: both must be skipped without reading.
+    await fs.mkdir(path.join(agent, 'auth.json'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', agent);
+    for (const key of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY']) vi.stubEnv(key, '');
+    expect(await runtime.availability('pi')).toMatchObject({ available: false, authenticated: false });
   });
 
   it('checks the Pi profile sign-in even when only the SDK is installed', async () => {

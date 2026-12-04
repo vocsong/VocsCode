@@ -114,9 +114,11 @@ export async function openHarnessLogin(
   deps: TerminalLaunchDeps = {}
 ): Promise<TerminalLaunchResult> {
   const args = loginArgs(harness, device); // validates before resolving or creating anything
-  const resolved = runtime.resolve(harness === 'antigravity' ? 'agy' : harness)?.path;
-  // With only the app-installed Pi SDK, its own `pi` launcher signs in to the same Pi profile.
-  const binary = resolved ?? (harness === 'pi' ? managedPiExecutable(runtime.runtimePaths.appRuntimeDir) : undefined);
+  const resolved = runtime.resolve(harness === 'antigravity' ? 'agy' : harness);
+  // With only the app-installed Pi SDK (or a pinned Pi path that no longer exists), its own `pi`
+  // launcher signs in to the same Pi profile.
+  const usable = resolved && (resolved.source !== 'settings' || (await fs.stat(resolved.path).catch(() => undefined))?.isFile()) ? resolved.path : undefined;
+  const binary = usable ?? (harness === 'pi' ? managedPiExecutable(runtime.runtimePaths.appRuntimeDir) : undefined) ?? resolved?.path;
   if (!binary) return { ok: false, error: 'Install or repair this runtime first, then recheck setup.' };
   const cwd = path.join(runtime.runtimePaths.appRuntimeDir, 'sign-in');
   return openInteractiveTerminal({ harness, action: 'sign-in', binary, args, cwd }, deps);

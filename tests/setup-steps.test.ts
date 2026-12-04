@@ -57,9 +57,9 @@ describe('setupReadiness', () => {
 describe('setupReadiness after review', () => {
   const signedIn = { available: true, authenticated: true } as const;
   it('treats an SDK the worker rejects as an install problem, even with a compatible manifest', () => {
-    const av = { ...signedIn, piSdk: { compatible: true, required: '0.87.0', version: '0.87.0', source: 'settings' as const, path: '/broken' } };
+    const av = { ...signedIn, piSdk: { compatible: true, required: '0.87.0', version: '0.87.0', source: 'settings' as const, path: '/broken', configured: '/broken' } };
     const r = setupReadiness({ harness: 'pi', name: 'Pi SDK', sdk: true, availability: av, catalog: { loading: false, count: 0, error: 'The selected installation does not provide the supported Pi 0.87.0 SDK. Install the Pi SDK from New Session or Settings → Harnesses, or start a separate Pi CLI (RPC) session.' } });
-    expect(r).toMatchObject({ summary: 'Needs install', next: { id: 'install', action: { kind: 'install', id: 'pi-sdk', replacesSdkPath: true } } });
+    expect(r).toMatchObject({ summary: 'Needs install', next: { id: 'install', action: { kind: 'install', id: 'pi-sdk', replacesSdkPath: '/broken' } } });
     expect(r.next?.detail).toMatch(/path in Settings couldn’t start/);
   });
 

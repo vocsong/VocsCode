@@ -145,6 +145,8 @@ export interface PiSdkInstallStatus {
   /** Absent when no install was found at all. */
   source?: 'settings' | 'app-runtime' | 'pi';
   path?: string;
+  /** With `source: 'settings'`: the Pi SDK path exactly as saved, so a fix can replace only that value. */
+  configured?: string;
 }
 
 /** One harness CLI's installed-vs-published state, from an on-demand npm registry check. */

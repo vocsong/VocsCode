@@ -43,9 +43,12 @@ function HarnessSetupRow({ card, settings, update, focused }: { card: HarnessCar
   const av = useStore((s) => s.availability[h.id]);
   const catalog = useStore((s) => s.modelCatalog[key === 'pi-sdk' ? 'pi-sdk' : h.id]);
   const [open, setOpen] = useState(focused);
+  // Settings never starts a model probe itself, but reloads a catalog New Session loaded, even if a
+  // settings change (such as clearing the Pi SDK path) invalidated it during the fix.
+  const loadedCatalog = useRef(false);
+  if (catalog) loadedCatalog.current = true;
   const actions = useSetupAction(() => {
-    // Only reload a catalog someone has already asked for; Settings itself never starts a model probe.
-    if (useStore.getState().modelCatalog[key === 'pi-sdk' ? 'pi-sdk' : h.id]) void useStore.getState().refreshModelCatalog(h.id, card.runtime === 'sdk' ? { piRuntime: 'sdk' } : undefined);
+    if (loadedCatalog.current) void useStore.getState().refreshModelCatalog(h.id, card.runtime === 'sdk' ? { piRuntime: 'sdk' } : undefined);
   });
   const readiness = setupReadiness({
     harness: h.id, name, sdk: card.runtime === 'sdk', availability: av,
@@ -85,7 +88,8 @@ function HarnessSetupRow({ card, settings, update, focused }: { card: HarnessCar
         <div id={advancedId} className="harness-setup-advanced">
           <p className="muted small">{h.description}</p>
           <InstalledLine card={card} />
-          <AdvancedFields card={card} settings={settings} update={update} />
+          {h.id === 'acp' && <p className="muted small">Checked for the default preset{settings.acpAgents?.[0] ? `, ${settings.acpAgents[0].name}` : ''}. New Session checks the preset you pick.</p>}
+          <AdvancedFields card={card} settings={settings} update={update} installing={actions.busy === 'install'} />
           <div className="row gap8 wrap">
             <Button size="sm" onClick={() => useStore.getState().openOnboarding(h.id)}>Open setup guide</Button>
             <UpdateButton card={card} actions={actions} />
@@ -125,7 +129,7 @@ function PathField({ settings, update, tool, label, hint }: { settings: AppSetti
   );
 }
 
-function AdvancedFields({ card, settings, update }: { card: HarnessCard; settings: AppSettings; update: Update }) {
+function AdvancedFields({ card, settings, update, installing }: { card: HarnessCard; settings: AppSettings; update: Update; installing: boolean }) {
   const refresh = useStore((s) => s.refreshAvailability);
   switch (harnessCardKey(card)) {
     case 'claude':
@@ -163,7 +167,7 @@ function AdvancedFields({ card, settings, update }: { card: HarnessCard; setting
     case 'pi-sdk':
       return (
         <Field label="Pi SDK path" hint="Optional. Leave blank to use the Pi SDK Vocs Code installs, or your own Pi if it’s a compatible version. An absolute path to a Pi npm package or executable overrides both.">
-          <input aria-label="Pi SDK path" placeholder="Detected automatically" value={settings.pi.sdkPath ?? ''} onChange={(e) => update({ pi: { ...settings.pi, sdkPath: e.target.value } })} onBlur={() => void refresh()} />
+          <input aria-label="Pi SDK path" placeholder="Detected automatically" disabled={installing} value={settings.pi.sdkPath ?? ''} onChange={(e) => update({ pi: { ...settings.pi, sdkPath: e.target.value } })} onBlur={() => void refresh()} />
         </Field>
       );
     case 'acp':

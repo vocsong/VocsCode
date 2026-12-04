@@ -244,7 +244,21 @@ export function NewSessionDialog() {
   // models at all. Anything else that needs attention (signed out with an API route still listing
   // models, an unconfirmed sign-in, saved suggestions) keeps the picker under a one-step notice.
   const setupStep = selectedReadiness.next;
-  const needsSetup = !!setupStep && (setupStep.id === 'install' || (!modelsLoading && models.length === 0));
+  const needsSetup = !!setupStep && (setupStep.id === 'install' || (!modelsLoading && models.length === 0)
+    // Signed out with only saved suggestions: none of them is known to have a route.
+    || (availability[harness]?.authenticated === false && !!modelsError));
+  // A settings change that invalidates the shared catalog (a model override, a new Pi SDK path)
+  // reloads this dialog's too, so the card here and the row in Settings tell the same story.
+  const sharedEntry = catalogs[selectedKey as keyof typeof catalogs];
+  const lastShared = useRef({ key: selectedKey, had: !!sharedEntry });
+  useEffect(() => {
+    const before = lastShared.current;
+    lastShared.current = { key: selectedKey, had: !!sharedEntry };
+    // Same harness, entry gone, and no reload of ours already under way (which would re-add it).
+    if (before.key === selectedKey && before.had && !sharedEntry && !useStore.getState().modelCatalog[selectedKey as keyof typeof catalogs]) {
+      setModelRefresh((v) => v + 1);
+    }
+  }, [sharedEntry, selectedKey]);
   const setupNotice = !!setupStep && !needsSetup && !modelsLoading;
   const pathTool = HARNESS_PATH_SETTING[harness];
   const saveSettings = async (patch: Partial<AppSettings>) => {
