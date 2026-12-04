@@ -536,9 +536,14 @@ describe('background runs and lifecycle', () => {
       const gateB = b.gate(bash('b1'));
       await vi.waitFor(() => expect(h.select).toHaveBeenCalledTimes(1)); // B waits behind A's card
       await stop(b.runId);
+      // B is released while A's card is still open, and never gets a card of its own.
+      await expect(gateB).resolves.toMatchObject({ block: true });
+      let aSettled = false;
+      void gateA.then(() => { aSettled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(aSettled).toBe(false);
       answers[0]!('Deny');
       await expect(gateA).resolves.toMatchObject({ block: true });
-      await expect(gateB).resolves.toMatchObject({ block: true });
       expect(h.select).toHaveBeenCalledTimes(1);
 
       // A late "Allow for session" on a stopped run's card neither runs the tool nor grants bash.

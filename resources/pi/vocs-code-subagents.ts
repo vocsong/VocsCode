@@ -149,6 +149,8 @@ interface ActiveRun {
   assistantStartedAt: number;
   toolsThisTurn: string[];
   aborted: boolean;
+  /** Fires once, when `aborted` is first set: releases anything this run is queued behind. */
+  stopping: AbortController;
   interrupted: boolean;
   starting: Promise<void>;
   started: () => void;
@@ -270,6 +272,12 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     }
   };
 
+  /** Marks a run stopped (idempotent). Every abort path goes through here. */
+  const abortRun = (run: ActiveRun): void => {
+    run.aborted = true;
+    if (!run.stopping.signal.aborted) run.stopping.abort();
+  };
+
   /** One approval card at a time: four parallel children must not flood the UI. */
   const askApproval = (run: ActiveRun, decision: Extract<GateDecision, { action: 'ask' }>, event: ToolCallEventLike): Promise<ApprovalChoice> => {
     const ctx = parentCtx;
@@ -292,7 +300,13 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     };
     const queued = approvalChain.then(ask, ask);
     approvalChain = queued.catch(() => undefined);
-    return queued;
+    // Stopping releases this run at once, even queued behind a sibling's open card; the chain
+    // itself keeps its order, so the next run still waits for that card.
+    const stopped = new Promise<ApprovalChoice>((resolve) => {
+      if (run.stopping.signal.aborted) resolve('Deny');
+      else run.stopping.signal.addEventListener('abort', () => resolve('Deny'), { once: true });
+    });
+    return Promise.race([queued, stopped]);
   };
 
   /** The permission gate every child runs with. Identical rules to the parent's, by construction. */
@@ -442,7 +456,8 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       pendingCall: null,
       assistantStartedAt: 0,
       toolsThisTurn: [],
-      aborted: !!signal?.aborted,
+      aborted: false,
+      stopping: new AbortController(),
       interrupted: false,
       starting,
       started,
@@ -451,8 +466,9 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       events: Promise.resolve(),
     };
     runs.set(runId, run);
+    if (signal?.aborted) abortRun(run);
     signal?.addEventListener('abort', () => {
-      run.aborted = true;
+      abortRun(run);
       void run.session?.abort().catch((error) => reportUncertain(run, error));
     }, { once: true });
 
@@ -716,7 +732,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       // Awaiting the abort here would deadlock a child parked on a tool approval, which cannot
       // settle until that approval is answered. A child still starting sees `aborted` and never
       // runs its prompt.
-      run.aborted = true;
+      abortRun(run);
       void run.session?.abort().catch((error) => reportUncertain(run, error));
       return;
     }
@@ -782,7 +798,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, capability, ready: false }), 'info');
     }
     const active = [...runs.values()].filter((run) => run.status === 'running');
-    for (const run of active) { run.aborted = true; run.interrupted = true; }
+    for (const run of active) { abortRun(run); run.interrupted = true; }
     shutdown = Promise.all(active.map(async (run) => {
       await run.starting;
       await run.session?.abort();
@@ -799,7 +815,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     if (message?.role !== 'assistant' || message.stopReason !== 'aborted') return undefined;
     for (const run of runs.values()) {
       if (run.status !== 'running') continue;
-      run.aborted = true;
+      abortRun(run);
       void run.session?.abort().catch((error) => reportUncertain(run, error));
     }
     return undefined;
