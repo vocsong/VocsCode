@@ -33,6 +33,9 @@ export function SetupChecklist({ name, readiness, compact = false, path, onSettl
 }) {
   const actions = useSetupAction(onSettled);
   const [editing, setEditing] = useState(false);
+  // While a path save is in flight, no action may start: an install could finish first and clear it.
+  const [pathSaving, setPathSaving] = useState(false);
+  const locked = !!actions.busy || pathSaving;
   const { next } = readiness;
   const act = (action: SetupAction, device = false) => action.kind === 'path' ? setEditing(true) : void actions.run(action, { device });
   const busyLabel = actions.busy === 'install' ? 'Installing into Vocs Code’s own folder. This can take a few minutes…' : actions.busy === 'login' ? 'Opening sign-in…' : actions.busy === 'recheck' ? 'Checking again…' : null;
@@ -40,18 +43,18 @@ export function SetupChecklist({ name, readiness, compact = false, path, onSettl
   const buttons = (action: SetupAction | undefined, withPath: boolean) => (
     <div className="row gap8 wrap setup-checklist-actions">
       {action && (
-        <Button variant="primary" size="sm" disabled={!!actions.busy} onClick={() => act(action)}>
+        <Button variant="primary" size="sm" disabled={locked} onClick={() => act(action)}>
           {actions.busy === action.kind && <Spinner size={12} />} {action.label}
         </Button>
       )}
       {action?.kind === 'login' && action.id === 'codex' && (
-        <Button variant="ghost" size="sm" disabled={!!actions.busy} onClick={() => act(action, true)}>Use device sign-in</Button>
+        <Button variant="ghost" size="sm" disabled={locked} onClick={() => act(action, true)}>Use device sign-in</Button>
       )}
       {action?.kind !== 'recheck' && (
-        <Button variant="ghost" size="sm" icon="refresh" disabled={!!actions.busy} onClick={() => void actions.recheck()}>Recheck</Button>
+        <Button variant="ghost" size="sm" icon="refresh" disabled={locked} onClick={() => void actions.recheck()}>Recheck</Button>
       )}
       {withPath && path && !editing && action?.kind !== 'path' && (
-        <Button variant="ghost" size="sm" disabled={!!actions.busy} onClick={() => setEditing(true)}>Use a different installation…</Button>
+        <Button variant="ghost" size="sm" disabled={locked} onClick={() => setEditing(true)}>Use a different installation…</Button>
       )}
     </div>
   );
@@ -60,7 +63,7 @@ export function SetupChecklist({ name, readiness, compact = false, path, onSettl
     {actions.problem && <div role="alert" className="callout warn">{actions.problem}</div>}
     {actions.notice && <p role="status" className="callout">{actions.notice}</p>}
     {!!actions.log && <details><summary>Installer output</summary><pre className="setup-log">{actions.log.slice(-16000)}</pre></details>}
-    {editing && path && <PathEditor path={path} disabled={!!actions.busy} onSaved={() => void actions.recheck()} onOpenSettings={onOpenSettings} />}
+    {editing && path && <PathEditor path={path} disabled={!!actions.busy} onSaving={setPathSaving} onSaved={() => void actions.recheck()} onOpenSettings={onOpenSettings} />}
   </>;
 
   if (compact && next) {
@@ -104,17 +107,17 @@ export function SetupChecklist({ name, readiness, compact = false, path, onSettl
   );
 }
 
-function PathEditor({ path, disabled, onSaved, onOpenSettings }: { path: PathSetting; disabled: boolean; onSaved: () => void; onOpenSettings: () => void }) {
+function PathEditor({ path, disabled, onSaving, onSaved, onOpenSettings }: { path: PathSetting; disabled: boolean; onSaving: (saving: boolean) => void; onSaved: () => void; onOpenSettings: () => void }) {
   const id = useId();
   const [draft, setDraft] = useState(path.value);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const save = async () => {
     if (draft.trim() === path.value.trim()) return;
-    setSaving(true); setProblem(null);
+    setSaving(true); onSaving(true); setProblem(null);
     try { await path.save(draft.trim()); onSaved(); }
     catch (error) { setProblem(`The path wasn’t saved: ${error instanceof Error ? error.message : String(error)}`); }
-    finally { setSaving(false); }
+    finally { setSaving(false); onSaving(false); }
   };
   return (
     <div className="setup-path">
