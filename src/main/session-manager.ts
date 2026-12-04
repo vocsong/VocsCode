@@ -910,15 +910,18 @@ export class SessionManager {
     if (!firstUpserts?.size) return { items, seq: this.seq };
     // Preserve the disk order of history from before this runtime. For its live items, use
     // first-upsert order even after a checkpoint lands; disk order reflects first write instead.
+    // Project only the live overlay through the same JSON semantics as JSONL (including nested
+    // undefined optionals), so Electron's structured clone sees the same shape after reopening.
+    const snapshotItem = (item: TranscriptItem): TranscriptItem => JSON.parse(JSON.stringify(item)) as TranscriptItem;
     const ordered: TranscriptItem[] = [];
     for (const item of items) {
       const current = active.liveItems.get(item.id);
-      if (!current || history?.ids.has(item.id)) ordered.push(current ? { ...current } : item);
+      if (!current || history?.ids.has(item.id)) ordered.push(current ? snapshotItem(current) : item);
     }
     for (const id of firstUpserts.keys()) {
       if (history?.ids.has(id)) continue;
       const item = active.liveItems.get(id);
-      if (item) ordered.push({ ...item });
+      if (item) ordered.push(snapshotItem(item));
     }
     return { items: ordered, seq: this.seq };
   }
