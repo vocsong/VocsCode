@@ -20,7 +20,7 @@ export function piIntegrationPaths(): { cli: string; resources: string } {
   const cli = path.join(packageDir, manifest.bin.pi);
   if (!existsSync(cli)) throw new Error(`Pi CLI is unavailable: ${cli}`);
   const resources = path.resolve(process.env.VOCS_CODE_PI_RESOURCES_DIR ?? 'resources/pi');
-  for (const file of ['vocs-code-tools.ts', 'tool-arguments.ts', 'search-tools.ts', 'question-tool.ts', 'vocs-code-approvals.ts', 'vocs-code-subagents.ts', 'subagent-gate.ts', 'subagent-agents.ts', 'subagent-runs.ts', 'vocs-code-schedule.ts', 'agents/general-purpose.md', 'agents/Explore.md', 'agents/Plan.md']) {
+  for (const file of ['vocs-code-tools.ts', 'tool-arguments.ts', 'search-tools.ts', 'question-tool.ts', 'vocs-code-approvals.ts', 'vocs-code-subagents.ts', 'subagent-gate.ts', 'subagent-agents.ts', 'subagent-runs.ts', 'subagent-control.ts', 'vocs-code-schedule.ts', 'agents/general-purpose.md', 'agents/Explore.md', 'agents/Plan.md']) {
     if (!existsSync(path.join(resources, file))) throw new Error(`Pi resource is unavailable: ${path.join(resources, file)}`);
   }
   return { cli, resources };
@@ -47,7 +47,7 @@ export class PiOfflineRunner {
   private waiters = new Set<{ match: (event: PiEvent) => boolean; resolve: (event: PiEvent) => void; reject: (error: Error) => void }>();
   private ended = false;
 
-  constructor(options: { cwd: string; agentDir: string; mode?: string; extraArgs?: string[]; modeFile?: string; competing?: boolean; projectRoot?: string; choice?: (payload: PiEvent) => string; mcpConfig?: string; stageSearchTools?: boolean }) {
+  constructor(options: { cwd: string; agentDir: string; mode?: string; extraArgs?: string[]; modeFile?: string; competing?: boolean; projectRoot?: string; choice?: (payload: PiEvent) => string | undefined; mcpConfig?: string; stageSearchTools?: boolean }) {
     const { cli, resources } = piIntegrationPaths();
     if (options.stageSearchTools) stageSearchTools(options.agentDir);
     const fixture = path.resolve('tests/fixtures/pi-scripted-provider.mjs');
@@ -86,7 +86,9 @@ export class PiOfflineRunner {
       for (const waiter of [...this.waiters]) if (waiter.match(event)) waiter.resolve(event);
       if (event.type === 'extension_ui_request' && event.method === 'select' && event.title?.startsWith('VCODE_APPROVAL::')) {
         const payload = JSON.parse(event.title.slice('VCODE_APPROVAL::'.length));
-        this.send({ type: 'extension_ui_response', id: event.id, value: options.choice?.(payload) ?? 'Deny' });
+        // A choice that returns undefined leaves the approval to an attached production adapter.
+        const value = options.choice ? options.choice(payload) : 'Deny';
+        if (value !== undefined) this.send({ type: 'extension_ui_response', id: event.id, value });
       }
     });
   }
