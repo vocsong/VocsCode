@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { AppSettings, SessionMeta } from '../src/shared/types';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { AppSettings, PiSdkInstallStatus, SessionMeta } from '../src/shared/types';
 import { DEFAULT_DICTATION } from '../src/shared/dictation';
 import { claudeSdkCatalog, mergeClaudeCatalog } from '../src/main/models/claude-catalog';
 
@@ -75,6 +75,7 @@ beforeEach(() => {
     sessions: [],
     activeId: null,
     availability: {},
+    modelCatalog: {},
     view: 'chat',
     toasts: [],
     newSessionRoot: 'G:/project',
@@ -344,9 +345,9 @@ describe('NewSessionDialog', () => {
     for (const card of document.querySelectorAll('.harness-card')) {
       expect([...card.children].map((c) => c.className)).toEqual(['harness-card-name', 'harness-card-status']);
     }
-    const claude = screen.getByRole('button', { name: 'Claude Code (SDK)', description: 'Subscription sign-in detected' });
-    expect(claude.querySelector('.harness-card-status .badge')?.getAttribute('title')).toBe('Subscription sign-in detected');
-    expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Opt-in' })).toBeTruthy();
+    const claude = screen.getByRole('button', { name: 'Claude Code (SDK)', description: 'Ready' });
+    expect(claude.querySelector('.harness-card-status .badge')?.textContent).toBe('Ready');
+    expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Checking…' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Pi (CLI / RPC)', description: 'Checking…' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Vocs Code Native (Built-in)' }).textContent).toBe('Vocs Code Native');
     fireEvent.click(screen.getByRole('button', { name: 'Google Antigravity (ACP)' }));
@@ -525,34 +526,65 @@ describe('NewSessionDialog', () => {
     expect((call?.[1] as { config?: { useWorktree?: boolean } } | undefined)?.config?.useWorktree).toBe(false);
   });
 
-  // The setup entry point is for a harness that is not ready; a signed-in harness with a catalog hides it.
+  // The checklist replaces the model picker only when a session can't start; a warning alone keeps the picker.
   const sonnet = { id: 'claude-sonnet-5', provider: 'anthropic', displayName: 'Claude Sonnet 5' };
   it.each([
-    { name: 'a signed-in harness with a model catalog', harness: 'claude', availability: { available: true, authenticated: true, authMethod: 'subscription' }, catalog: { models: [sonnet] }, shown: false },
-    { name: 'the built-in loop with a provider model', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, shown: false },
-    { name: 'a signed-out harness', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet] }, shown: true },
-    { name: 'a harness whose sign-in cannot be verified', harness: 'claude', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, shown: true },
-    { name: 'a missing runtime', harness: 'cursor', availability: { available: false }, catalog: { models: [sonnet] }, shown: true },
-    { name: 'a failed model discovery', harness: 'claude', availability: { available: true, authenticated: true }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, shown: true },
-    { name: 'the built-in loop with no provider models', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [] }, shown: true },
-  ])('offers Set up / sign in only when setup is needed: $name', async ({ harness, availability, catalog, shown }) => {
+    { name: 'a signed-in harness with a model catalog', harness: 'claude', availability: { available: true, authenticated: true, authMethod: 'subscription' }, catalog: { models: [sonnet] }, card: 'Ready', action: undefined },
+    { name: 'the built-in loop with a provider model', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: undefined, action: undefined },
+    { name: 'a harness whose sign-in cannot be verified but lists models', harness: 'claude', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: 'Sign-in unconfirmed', action: undefined },
+    { name: 'a failed discovery with a saved catalog', harness: 'claude', availability: { available: true, authenticated: true }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, card: 'No models', action: undefined },
+    { name: 'a signed-out harness', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet] }, card: 'Needs sign-in', action: 'Sign in with Claude' },
+    { name: 'a missing runtime', harness: 'codex', availability: { available: false, detail: 'codex not found.' }, catalog: { models: [] }, card: 'Needs install', action: 'Install Codex App Server' },
+    { name: 'the built-in loop with no provider models', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [] }, card: 'Needs an API key', action: 'Add an API key' },
+  ])('shows the setup checklist only when a session cannot start: $name', async ({ harness, availability, catalog, card, action }) => {
     const openOnboarding = vi.fn();
     useStore.setState({ settings: { ...settings, defaultHarness: harness }, availability: { [harness]: availability }, openOnboarding } as never);
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'harness:models') return catalog;
       if (channel === 'git:folderIsRepo') return { isRepo: true };
+      if (channel === 'harness:login') return { ok: true };
+      if (channel === 'harness:install') return { ok: true, log: '' };
       return {};
     });
     render(<NewSessionDialog />);
-    const start = screen.getByTitle('Start from the prompt area with Enter') as HTMLButtonElement;
-    await waitFor(() => expect(start.disabled).toBe(false));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:models', expect.objectContaining({ harness })));
 
-    const setup = screen.queryByRole('button', { name: 'Set up / sign in' });
-    expect(!!setup).toBe(shown);
-    if (setup) {
-      fireEvent.click(setup);
-      expect(openOnboarding).toHaveBeenCalledWith(harness);
-    }
+    const selected = document.querySelector('.harness-card.active')!;
+    await waitFor(() => expect(selected.querySelector('.badge')?.textContent).toBe(card));
+    const checklist = screen.queryByRole('region', { name: /setup$/ });
+    expect(!!checklist).toBe(!!action);
+    expect(!!screen.queryByPlaceholderText('Search models…')).toBe(!action);
+    if (!action) return;
+    fireEvent.click(within(checklist!).getByRole('button', { name: action }));
+    if (harness === 'native') expect(openOnboarding).toHaveBeenCalledWith('native');
+    else if (action.startsWith('Sign in')) await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:login', { harness: 'claude' }));
+    else await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'codex' }));
+  });
+
+  it('installs the pinned Pi SDK from the checklist and reloads the SDK catalog without a restart', async () => {
+    let installed = false;
+    const piSdk = (): PiSdkInstallStatus => installed
+      ? { compatible: true, required: '0.87.0', version: '0.87.0', source: 'app-runtime' }
+      : { compatible: false, required: '0.87.0', version: '0.85.1', source: 'pi' };
+    const pi = () => ({ available: true, version: '0.85.1', authenticated: true, piSdk: piSdk() });
+    useStore.setState({ availability: { pi: pi() }, refreshAvailability: async () => useStore.setState({ availability: { pi: pi() } }) } as never);
+    invoke.mockImplementation(async (channel: string, req?: { piRuntime?: string }) => {
+      if (channel === 'harness:install') { installed = true; return { ok: true, log: 'added 1 package' }; }
+      if (channel === 'harness:models' && req?.piRuntime === 'sdk') return installed ? { models: [sonnet] } : { models: [], error: 'The selected installation does not provide the supported Pi 0.87.0 SDK.' };
+      if (channel === 'harness:models') return { models: [sonnet] };
+      if (channel === 'git:folderIsRepo') return { isRepo: true };
+      return {};
+    });
+    render(<NewSessionDialog />);
+    fireEvent.click(screen.getByRole('button', { name: 'Pi (SDK)' }));
+    const checklist = await screen.findByRole('region', { name: 'Pi SDK setup' });
+    expect(within(checklist).getByText(/Your Pi is 0\.85\.1; Pi SDK mode needs 0\.87\.0/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Needs install' })).toBeTruthy();
+    fireEvent.click(within(checklist).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'pi-sdk' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Pi SDK setup' })).toBeNull());
+    expect(await screen.findByPlaceholderText('Search models…')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Ready' })).toBeTruthy();
   });
 
   const fileDrag = (files: File[], folders: string[] = []) => ({

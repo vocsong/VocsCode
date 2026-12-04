@@ -80,7 +80,7 @@ it('fails SDK resolution without launching the CLI, changing its profile or read
   vi.stubEnv('ANTHROPIC_API_KEY', undefined);
   const { adapter, commands, getApiKey } = await setup(['approvals', 'tools', 'subagents'], false, { piRuntime: 'sdk' });
   // The fixture has CLI extra arguments. The SDK must ignore them, then fail on the missing SDK.
-  await expect(adapter.send({ text: 'must not reach the wrapper' })).rejects.toThrow(/SDK behind the selected Pi executable.*Set Pi SDK path/);
+  await expect(adapter.send({ text: 'must not reach the wrapper' })).rejects.toThrow(/SDK behind the selected Pi executable.*Install the Pi SDK/);
   expect(spawn.spawnTool).not.toHaveBeenCalled();
   expect(commands).toEqual([]);
   expect(installPiAgentOverrides).not.toHaveBeenCalled();

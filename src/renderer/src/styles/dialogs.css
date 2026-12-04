@@ -594,32 +594,6 @@
   flex-direction: column;
   gap: 8px;
 }
-.harness-table {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.harness-row {
-  display: flex;
-  gap: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 10px 14px;
-  background: var(--bg-elev);
-}
-.harness-row-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.harness-row-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  align-items: flex-end;
-}
 .doctor {
   border-collapse: collapse;
   width: 100%;

@@ -865,7 +865,7 @@ test.each([
   }
   const result = await capture([worker, root, '{"mode":"check"}'], f);
   expect(result.code).toBe(1);
-  expect(result.stderr).toMatch(/supported Pi 0\.87\.0 SDK.*Set Pi SDK path/);
+  expect(result.stderr).toMatch(/supported Pi 0\.87\.0 SDK.*Install the Pi SDK/);
   expect(result.stdout).toBe('');
 });
 
@@ -880,7 +880,7 @@ test('rejects an unverified installed version before importing any of its code',
   await writeFile(path.join(root, 'dist', 'index.js'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'loaded');`);
   const result = await capture([worker, root, '{"mode":"catalog"}'], f);
   expect(result.code).toBe(1);
-  expect(result.stderr).toMatch(/supported Pi.*SDK.*Set Pi SDK path/);
+  expect(result.stderr).toMatch(/supported Pi.*SDK.*Install the Pi SDK/);
   expect(result.stdout).toBe('');
   expect(existsSync(sentinel)).toBe(false);
 });

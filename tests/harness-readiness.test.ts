@@ -11,6 +11,7 @@ import { openHarnessLogin } from '../src/main/harness-setup';
 import { listHarnessModels } from '../src/main/harness/registry';
 import { RuntimeResolver, clearRuntimeProbeCache, clearWhichCache } from '../src/main/runtime';
 import { defaultSettings } from '../src/main/settings';
+import { PI_SDK_COMPATIBLE_VERSION, managedPiSdkPrefix } from '../src/main/pi/sdk-runtime';
 
 const { spawnTool, killTree } = vi.hoisted(() => ({ spawnTool: vi.fn(), killTree: vi.fn() }));
 vi.mock('../src/main/harness/spawn', () => ({
@@ -271,5 +272,15 @@ describe('harness setup checks', () => {
     spawnTool.mockImplementation(() => answer(''));
     await expect(runtime.install('unknown-package' as never)).rejects.toThrow(/unsupported|unknown/i);
     expect(spawnTool).not.toHaveBeenCalled();
+  });
+
+  it('installs the pinned Pi SDK under its own prefix, leaving the Pi CLI in the runtime dir alone', async () => {
+    const { runtime } = await resolver();
+    spawnTool.mockImplementation(() => answer('added 1 package'));
+    await expect(runtime.install('pi-sdk')).resolves.toMatchObject({ ok: true });
+    const [, args] = spawnTool.mock.calls[0]!;
+    const prefix = managedPiSdkPrefix(runtime.runtimePaths.appRuntimeDir);
+    expect(args).toEqual(['install', '-g', '--prefix', prefix, `@earendil-works/pi-coding-agent@${PI_SDK_COMPATIBLE_VERSION}`]);
+    expect(prefix).not.toBe(runtime.runtimePaths.appRuntimeDir);
   });
 });
