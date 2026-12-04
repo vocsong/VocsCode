@@ -70,6 +70,64 @@ it('uses the branch diff for fallback, but still sees local toolchain edits', ()
   }
 });
 
+it('adds suites that read a changed stylesheet from disk, unless arguments narrow the run', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'vocs-test-changed-css-'));
+  const file = (...parts: string[]) => path.join(cwd, ...parts);
+  const git = (...args: string[]) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgSign=false',
+    '-c', 'core.hooksPath=.git/no-hooks', ...args,
+  ], { cwd, stdio: 'pipe' });
+  const invoke = (...args: string[]) => spawnSync(process.execPath, [file('scripts/test-changed.mjs'), ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, VOCS_CODE_TEST_BASE: 'develop' }, timeout: 10_000,
+  });
+  const selected = (...args: string[]) => {
+    const result = invoke(...args);
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+    return { argv: JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)!), stderr: result.stderr };
+  };
+
+  try {
+    mkdirSync(file('scripts'));
+    for (const script of ['test-changed.mjs', 'test-changed-scope.mjs', 'vitest-bin.mjs']) {
+      copyFileSync(path.join(scripts, script), file('scripts', script));
+    }
+    // Discovery (`list --json=`) finds one import-graph suite; any other call echoes its argv.
+    mkdirSync(file('node_modules/vitest'), { recursive: true });
+    writeFileSync(file('node_modules/vitest/package.json'), JSON.stringify({ name: 'vitest', bin: { vitest: 'vitest.mjs' } }));
+    writeFileSync(file('node_modules/vitest/vitest.mjs'), `
+      import { writeFileSync } from 'node:fs';
+      import { resolve } from 'node:path';
+      const json = process.argv.find((arg) => arg.startsWith('--json='));
+      if (json) writeFileSync(json.slice('--json='.length), JSON.stringify([{ file: resolve('tests/graph.test.ts') }]));
+      else console.log(JSON.stringify(process.argv.slice(2)));
+    `);
+    writeFileSync(file('.gitignore'), 'node_modules/\n');
+    mkdirSync(file('src/renderer/src'), { recursive: true });
+    writeFileSync(file('src/renderer/src/zen.css'), '@layer base {}\n');
+    git('init', '-b', 'develop');
+    git('add', '.');
+    git('commit', '-m', 'Base');
+    git('switch', '-c', 'feature');
+    writeFileSync(file('src/renderer/src/zen.css'), '@layer base { a { color: red; } }\n');
+    git('commit', '-am', 'Stylesheet change');
+
+    const excludeLive = ['--exclude', 'tests/smoke.remote-live.test.ts'];
+    const scannedSuite = 'tests/store-reset-and-layers.test.ts';
+    // Absolute paths, because Vitest matches file filters by substring (tests/x/tests/graph.test.ts).
+    const named = [file('tests/graph.test.ts'), file(scannedSuite)];
+    expect(selected().argv).toEqual(['run', ...named, ...excludeLive]);
+    expect(selected('--list').argv).toEqual(['list', '--filesOnly', ...named, ...excludeLive]);
+
+    // A filename filter keeps narrowing the plain --changed run instead of widening the selection.
+    const filtered = selected('tests/other.test.ts');
+    const changed = ['--changed', git('rev-parse', 'develop').toString().trim(), '--passWithNoTests'];
+    expect(filtered.argv).toEqual(['run', ...changed, ...excludeLive, 'tests/other.test.ts']);
+    expect(filtered.stderr).toContain(`not added: ${scannedSuite}`);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 it('resolves vitest from a parent node_modules directory when the worktree has none', () => {
   const outer = mkdtempSync(path.join(tmpdir(), 'vocs-test-changed-parent-'));
   const worktree = path.join(outer, 'worktree');

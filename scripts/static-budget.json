@@ -10,9 +10,9 @@
   ],
   "ceilings": {
     "asUnknownAs": 44,
-    "nonNull": 259,
-    "swallowedCatch": 165,
-    "commentOnlyCatch": 93,
+    "nonNull": 252,
+    "swallowedCatch": 164,
+    "commentOnlyCatch": 92,
     "emptyCatch": 0,
     "any": 0,
     "tsIgnore": 0,
@@ -167,7 +167,7 @@
       "asUnknownAs": 4
     },
     "src/main/harness/native/index.ts": {
-      "nonNull": 2,
+      "nonNull": 1,
       "commentOnlyCatch": 1
     },
     "src/main/harness/native/mcp-tools.ts": {
@@ -291,7 +291,7 @@
     },
     "src/main/pi/discovery.ts": {
       "nonNull": 1,
-      "commentOnlyCatch": 4
+      "commentOnlyCatch": 3
     },
     "src/main/pi/patterns.ts": {
       "nonNull": 3
@@ -360,9 +360,6 @@
       "swallowedCatch": 3,
       "commentOnlyCatch": 1
     },
-    "src/main/skill-pack-bundle.ts": {
-      "nonNull": 1
-    },
     "src/main/skill-pack.ts": {
       "nonNull": 4,
       "swallowedCatch": 9
@@ -421,10 +418,6 @@
     "src/renderer/src/components/CommandPalette.tsx": {
       "nonNull": 1
     },
-    "src/renderer/src/components/Composer.tsx": {
-      "nonNull": 1,
-      "swallowedCatch": 1
-    },
     "src/renderer/src/components/FileSourceEditor.tsx": {
       "swallowedCatch": 1
     },
@@ -435,9 +428,6 @@
     },
     "src/renderer/src/components/HarnessSetup.tsx": {
       "nonNull": 1
-    },
-    "src/renderer/src/components/Header.tsx": {
-      "nonNull": 2
     },
     "src/renderer/src/components/LocalControlSettings.tsx": {
       "swallowedCatch": 1
@@ -525,9 +515,6 @@
     },
     "src/renderer/src/components/settings/TerminalSection.tsx": {
       "swallowedCatch": 1
-    },
-    "src/renderer/src/components/sidebar/SessionRow.tsx": {
-      "nonNull": 2
     },
     "src/renderer/src/components/sidebar/useSidebarDnd.ts": {
       "nonNull": 1

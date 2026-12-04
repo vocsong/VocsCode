@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { affectedExtras } from '../scripts/test-changed-scope.mjs';
+import { affectedExtras, scannedSuites } from '../scripts/test-changed-scope.mjs';
 
 const scripts = path.resolve(import.meta.dirname, '../scripts');
 
@@ -156,5 +156,17 @@ describe('affected extras', () => {
   it('drops allowlisted, E2E, live and integration files, normalising and de-duplicating paths', () => {
     expect(affectedExtras(['tests\\b.test.tsx', 'tests/a.test.ts', 'tests/a.test.ts', 'tests/e2e.git.test.ts', 'tests/smoke.remote-live.test.ts', 'tests/x.integration.test.ts', 'tests/keep.test.ts'], ['tests/keep.test.ts']))
       .toEqual(['tests/a.test.ts', 'tests/b.test.tsx']);
+  });
+});
+
+describe('scanned suites', () => {
+  it('selects the stylesheet layer check for renderer CSS edits only', () => {
+    expect(scannedSuites(['src\\renderer\\src\\ui-zen.css', 'src/renderer/src/components/settings.css'])).toEqual(['tests/store-reset-and-layers.test.ts']);
+    expect(scannedSuites(['src/renderer/src/App.tsx', 'docs/TESTING.md', 'relay/src/page.css'])).toEqual([]);
+  });
+
+  it('names only suites that exist and the hosted gate already runs', () => {
+    const allowlist: string[] = JSON.parse(readFileSync(path.join(process.cwd(), 'scripts/pr-test-files.json'), 'utf8'));
+    for (const suite of scannedSuites(['src/renderer/src/styles.css'])) expect(allowlist).toContain(suite);
   });
 });
