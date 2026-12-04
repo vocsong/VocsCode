@@ -7,6 +7,7 @@ import { PI_SDK_COMPATIBLE_VERSION, SDK_HINT as MODE_HINT } from './sdk-version.
 const PACKAGE = '@earendil-works/pi-coding-agent';
 const approvalsPath = fileURLToPath(new URL('./vocs-code-approvals.ts', import.meta.url));
 const deadline = () => AbortSignal.timeout(15_000);
+const CATALOG_DISABLED_BUILTINS = ['codemode', 'tool-search', 'mcp'];
 
 class StartupError extends Error {}
 
@@ -38,11 +39,16 @@ async function loadPi(root) {
       sdk.initTheme, sdk.ProjectTrustStore, sdk.resolveCliModel, sdk.resolveModelScopeWithDiagnostics,
       trust.resolveProjectTrusted, output.takeOverStdout, output.writeRawStdout, output.flushRawStdout,
       http.applyHttpProxySettings, http.configureHttpDispatcher].some((fn) => typeof fn !== 'function')) throw new Error();
-    // Pi 0.87.0 ships exactly one built-in. Reject a partial installation rather than
-    // silently losing its command and provider; review this contract with the version pin.
-    if (!Array.isArray(builtInExtensions) || builtInExtensions.length !== 1 ||
-        builtInExtensions[0]?.name !== 'llama.cpp' || builtInExtensions[0].hidden !== true ||
-        typeof builtInExtensions[0].factory !== 'function') throw new Error();
+    // Review the CLI's exact descriptor contract with every version pin.
+    const expected = new Set(['llama.cpp', ...CATALOG_DISABLED_BUILTINS]);
+    if (!Array.isArray(builtInExtensions) || builtInExtensions.length !== expected.size) throw new Error();
+    for (const entry of builtInExtensions) {
+      if (!expected.delete(entry?.name)) throw new Error();
+      const keys = entry.name === 'llama.cpp' ? ['name', 'factory', 'builtin'] : ['name', 'factory', 'builtin', 'replaceable'];
+      if (Reflect.ownKeys(entry).length !== keys.length || keys.some((key) => !Object.hasOwn(entry, key)) ||
+          entry.builtin !== true || typeof entry.factory !== 'function' ||
+          (entry.name !== 'llama.cpp' && entry.replaceable !== true)) throw new Error();
+    }
     return { sdk, trust, output, http, builtInExtensions };
   } catch {
     throw new StartupError(`The selected installation does not provide the supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK. ${MODE_HINT}`);
@@ -150,7 +156,12 @@ async function start() {
         // The CLI passes these to the loader; the SDK does not install them by default.
         extensionFactories: [...builtInExtensions],
         additionalExtensionPaths: extensionPaths,
-        ...(catalog ? { noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true } : {}),
+        // Child processes can write to inherited stdout even when Pi guards JS writes.
+        packageCommandOutput: 'capture',
+        ...(catalog ? {
+          disabledBuiltinExtensions: CATALOG_DISABLED_BUILTINS,
+          noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+        } : {}),
         ...(appendedPrompts.length ? {
           // The override takes literal text; Pi's appendSystemPrompt input also interprets paths.
           appendSystemPromptOverride: () => [...appendedPrompts],
@@ -187,6 +198,8 @@ async function start() {
     const providers = new Set(models.map(({ provider }) => provider));
     const launchable = request.supplement?.filter((ref) => providers.has(ref.provider) &&
       resolveExactModel(sdk, modelRuntime, ref)).map(({ provider, model }) => ({ provider, model }));
+    // Catalog discovery can refresh credentials. Do not publish success or exit before Pi settles its writes.
+    await modelRuntime.settleCredentialWrites();
     output.writeRawStdout(JSON.stringify({ models: models.map(modelSummary), launchable }) + '\n');
     await output.flushRawStdout();
     // This one-shot process is done even if a global extension left timers open.

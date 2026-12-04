@@ -1,3 +1,4 @@
+import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -78,7 +79,7 @@ async function configureProfile(f: Fixture, url: string, providers = [PROVIDER])
   )));
 }
 
-async function loopbackProvider(f: Fixture) {
+async function loopbackProvider(f: Fixture, scriptedTool?: (turn: string) => { name: string; args: object } | undefined) {
   let authorized = 0;
   let rejected = 0;
   const systemPrompts: string[] = [];
@@ -96,14 +97,16 @@ async function loopbackProvider(f: Fixture) {
       .map((m: { content: string }) => m.content).join('\n'));
     const last = body.messages.findLast((m: { role: string }) => ['user', 'assistant', 'tool'].includes(m.role));
     const turn = typeof last?.content === 'string' ? last.content : last?.content?.map((part: { text?: string }) => part.text ?? '').join('');
-    const call = last?.role === 'user' && turn?.startsWith('write ');
+    const call = last?.role === 'user' && typeof turn === 'string' && (scriptedTool?.(turn) ?? (turn.startsWith('write ')
+      ? { name: 'write', args: { path: turn.slice(6), content: 'approved fixture write' } }
+      : undefined));
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const chunk = (delta: object, finish: string | null = null) => res.write(`data: ${JSON.stringify({
       id: 'fixture', object: 'chat.completion.chunk', model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }],
     })}\n\n`);
     if (call) {
       chunk({ tool_calls: [{ index: 0, id: 'call_write', type: 'function', function: {
-        name: 'write', arguments: JSON.stringify({ path: turn.slice(6), content: 'approved fixture write' }),
+        name: call.name, arguments: JSON.stringify(call.args),
       } }] });
       chunk({}, 'tool_calls');
     } else {
@@ -166,6 +169,16 @@ function rpc(f: { cwd: string; env: NodeJS.ProcessEnv }, command: string, args: 
   return { events, badLines, wait, send, request, close, closed: closedPromise, stderr: () => stderr };
 }
 
+test.runIf(Boolean(packageDir))('accepts the independently pinned Pi 1.8.0 installation', async () => {
+  const f = await fixture();
+  const version = await capture([manifestCli(), '--version'], f);
+  expect(version.code, version.stderr).toBe(0);
+  expect(version.stdout.trim()).toBe('1.8.0');
+  const check = await capture(workerArgs({ mode: 'check' }), f);
+  expect(check.code, check.stderr).toBe(0);
+  expect(check.stdout).toBe('');
+});
+
 test.runIf(Boolean(packageDir))('uses the literal tilde profile override for the main-chat catalog without exposing credentials', async () => {
   const f = await fixture();
   const profile = path.join(f.env.HOME, 'custom-pi');
@@ -179,7 +192,7 @@ test.runIf(Boolean(packageDir))('uses the literal tilde profile override for the
     vi.stubEnv('OPENAI_API_KEY', undefined);
     const getApiKey = vi.fn(async (id: string) => id === 'openai' ? 'unused-app-vault-fixture-key' : undefined);
     const catalog = () => listHarnessModels({ harness: 'pi', piRuntime: 'sdk', settings, runtime, getApiKey });
-    expect(await runtime.availability('pi')).toMatchObject({ available: true, version: '0.87.0', authenticated: true });
+    expect(await runtime.availability('pi')).toMatchObject({ available: true, version: PI_SDK_COMPATIBLE_VERSION, authenticated: true });
     const result = await catalog();
     expect(getApiKey).not.toHaveBeenCalled();
     expect(result.error).toBeUndefined();
@@ -243,7 +256,7 @@ test.runIf(Boolean(packageDir))('matches CLI RPC built-in commands and sets the 
   await configureProfile(f, 'http://127.0.0.1:1/v1');
   const version = await capture([manifestCli(), '--version'], f);
   expect(version.code).toBe(0);
-  expect(version.stdout.trim()).toBe('0.87.0');
+  expect(version.stdout.trim()).toBe(PI_SDK_COMPATIBLE_VERSION);
   const extension = path.join(f.root, 'marker.ts');
   const marker = path.join(f.root, 'marker.json');
   await writeFile(extension, `
@@ -265,6 +278,44 @@ test.runIf(Boolean(packageDir))('matches CLI RPC built-in commands and sets the 
   expect(cli).toMatchObject({ markers: ['pi', 'true'], llama: { name: 'llama', source: 'extension' } });
   expect(sdk).toEqual(cli);
 });
+
+test.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('gates real builtin MCP resource calls, direct and nested, in %s', async (mode) => {
+  const f = await fixture();
+  const ledger = path.join(f.root, 'resource-reads');
+  const server = 'fixture';
+  const args = { server, uri: 'fixture://resource' };
+  const read = 'read_mcp_resource';
+  const provider = await loopbackProvider(f, (turn) => turn === 'nested'
+    ? { name: 'codemode', args: { code: `return await tools.${read}(${JSON.stringify(args)});` } }
+    : { name: read, args });
+  await writeFile(path.join(f.profile, 'mcp.json'), JSON.stringify({ mcpServers: { [server]: {
+    command: process.execPath, args: [path.resolve('tests/fixtures/pi-parity-mcp.mjs'), path.join(f.root, 'tool-calls'), ledger], exposure: 'direct',
+  } } }));
+  await writeFile(path.join(f.profile, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode', '+tool_search'] }));
+  const child = rpc(f, process.execPath, mode === 'cli'
+    ? [manifestCli(), '--mode', 'rpc', '--offline', '--no-session', '--provider', PROVIDER, '--model', MODEL,
+      '--extension', path.join(resources, 'pi', 'vocs-code-approvals.ts')]
+    : workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF }));
+  const { commands } = await child.request('get_commands');
+  expect(commands).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'mcp' })]));
+  for (const [message, choice, reads] of [['direct', 'Deny', 0], ['nested', 'Deny', 0], ['nested', 'Allow once', 1]] as const) {
+    const from = child.events.length;
+    await child.request('prompt', { message });
+    const dialog = await child.wait((e) => e.type === 'extension_ui_request' && e.method === 'select', from);
+    expect(dialog.title).toContain(`"tool":"${read}"`);
+    child.send({ type: 'extension_ui_response', id: dialog.id, value: choice });
+    const result = await child.wait((e) => e.type === 'tool_execution_end' && e.toolName === read, from);
+    expect(result.isError).toBe(choice === 'Deny');
+    if (message === 'nested') expect(result.parentToolCallId).toEqual(expect.any(String));
+    await child.wait((e) => e.type === 'agent_settled', from);
+    if (reads) expect(await readFile(ledger, 'utf8')).toBe('read\n');
+    else expect(existsSync(ledger)).toBe(false);
+    expect(child.events.slice(from).filter((e) => e.type === 'extension_ui_request' && e.method === 'select')).toHaveLength(1);
+  }
+  expect(child.badLines).toEqual([]);
+  expect(await child.close()).toBe(0);
+  expect(provider.counts()).toEqual({ authorized: 6, rejected: 0 });
+}, 25_000);
 
 test.runIf(Boolean(packageDir))('lists and selects a configured built-in llama.cpp model from the same offline profile as CLI RPC', async () => {
   const f = await fixture();
@@ -486,11 +537,11 @@ const fastStatuses = (events: Frame[]) => events
   .filter((e) => e.type === 'extension_ui_request' && e.method === 'notify' && e.message?.startsWith('VCODE_PI_FAST_MODE::'))
   .map((e) => JSON.parse(e.message.slice('VCODE_PI_FAST_MODE::'.length)));
 
-test.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('sends Fast mode on/off on the wire using Pi 0.87.0 %s', async (mode) => {
+test.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)(`sends Fast mode on/off on the wire using Pi ${PI_SDK_COMPATIBLE_VERSION} %s`, async (mode) => {
   const f = await fixture(tmpdir());
   const root = await realpath(packageDir!);
   const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  expect(manifest).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: '0.87.0', bin: { pi: expect.any(String) } });
+  expect(manifest).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: PI_SDK_COMPATIBLE_VERSION, bin: { pi: expect.any(String) } });
   const cli = path.join(root, manifest.bin.pi);
   const provider = await fastModeProvider();
   const preload = await fastModeTransport(f, provider.port);
@@ -686,7 +737,7 @@ test.runIf(Boolean(packageDir))('recomputes project trust on SDK reload and bloc
   await Promise.all([path.basename(worker), 'sdk-version.mjs', 'vocs-code-approvals.ts',
     'subagent-gate.ts', 'vocs-code-mcp.ts', 'mcp-client.ts',
   ].map((file) => copyFile(path.join(path.dirname(worker), file), path.join(f.root, file))));
-  // Pi 0.87.0 exposes ctx.reload() to extension commands, not as an RPC command.
+  // Pi exposes ctx.reload() to extension commands, not as an RPC command.
   const reloadExtension = path.join(f.root, 'fixture-reload.ts');
   await writeFile(reloadExtension, `export default (pi) => pi.registerCommand('fixture-reload', {
     handler: async (_args, ctx) => { await ctx.reload(); },
@@ -835,38 +886,90 @@ test.runIf(Boolean(packageDir))('does not fall back to a different provider when
   expect(result.stderr).toMatch(/selected Pi model is unavailable under its provider/);
 });
 
-test.each([
-  ['missing', undefined],
-  ['empty', 'export const builtInExtensions = [];'],
-  ['malformed', 'export const builtInExtensions = [{ name: "llama.cpp", hidden: true, factory: null }];'],
-] as const)('fails the SDK compatibility check when the pinned built-in export is %s', async (_label, builtins) => {
-  const f = await fixture();
-  const root = path.join(f.root, 'incompatible-sdk');
+const builtinDescriptors = `[
+  { name: 'llama.cpp', builtin: true, factory: fn },
+  { name: 'codemode', builtin: true, replaceable: true, factory: fn },
+  { name: 'tool-search', builtin: true, replaceable: true, factory: fn },
+  { name: 'mcp', builtin: true, replaceable: true, factory: fn },
+]`;
+
+async function fakeSdk(f: Fixture, builtins: string | undefined, extra = '') {
+  const root = path.join(f.root, 'fake-sdk');
   await mkdir(path.join(root, 'dist', 'core'), { recursive: true });
   await writeFile(path.join(root, 'package.json'), JSON.stringify({
-    name: '@earendil-works/pi-coding-agent', type: 'module', version: '0.87.0', exports: { '.': { import: './dist/index.js' } },
+    name: '@earendil-works/pi-coding-agent', type: 'module', version: PI_SDK_COMPATIBLE_VERSION, exports: { '.': { import: './dist/index.js' } },
   }));
   // Give the compatibility check every other export it expects, isolating the private built-ins.
   await writeFile(path.join(root, 'dist', 'index.js'), `
-    export const VERSION = '0.87.0';
+    export const VERSION = ${JSON.stringify(PI_SDK_COMPATIBLE_VERSION)};
     const fn = () => {};
-    export const SettingsManager = { create: fn }, SessionManager = { create: fn, open: fn };
-    export const getAgentDir = fn, createAgentSessionServices = fn, createAgentSessionFromServices = fn,
-      createAgentSessionRuntime = fn, runRpcMode = fn, initTheme = fn, ProjectTrustStore = fn,
-      resolveCliModel = fn, resolveModelScopeWithDiagnostics = fn;`);
+    export const SettingsManager = { create: () => ({ getGlobalSettings: () => ({}), getHttpIdleTimeoutMs: fn }) };
+    export const SessionManager = { create: fn, open: fn };
+    export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;
+    export const createAgentSessionFromServices = fn, createAgentSessionRuntime = fn, runRpcMode = fn,
+      initTheme = fn, ProjectTrustStore = function () {}, resolveCliModel = fn, resolveModelScopeWithDiagnostics = fn;
+    ${extra || 'export const createAgentSessionServices = fn;'}`);
   await Promise.all(Object.entries({
     'project-trust': 'export const resolveProjectTrusted = () => {};',
-    'output-guard': 'export const takeOverStdout = () => {}, writeRawStdout = () => {}, flushRawStdout = () => {};',
+    'output-guard': 'export const takeOverStdout = () => {}, writeRawStdout = (text) => process.stdout.write(text), flushRawStdout = () => {};',
     'http-dispatcher': 'export const applyHttpProxySettings = () => {}, configureHttpDispatcher = () => {};',
   }).map(([file, contents]) => writeFile(path.join(root, 'dist', 'core', `${file}.js`), contents)));
   if (builtins !== undefined) {
     await mkdir(path.join(root, 'dist', 'extensions'));
-    await writeFile(path.join(root, 'dist', 'extensions', 'index.js'), builtins);
+    await writeFile(path.join(root, 'dist', 'extensions', 'index.js'), `const fn = () => {}; export const builtInExtensions = ${builtins};`);
   }
+  return root;
+}
+
+test.each([
+  ['valid', builtinDescriptors, 0],
+  ['missing export file', undefined, 1],
+  ['missing entry', `${builtinDescriptors}.slice(0, 3)`, 1],
+  ['duplicate', `${builtinDescriptors}.map((entry, i, all) => i === 3 ? all[1] : entry)`, 1],
+  ['unexpected entry', builtinDescriptors.replace("'mcp'", "'unsupported'"), 1],
+  ['altered builtin flag', builtinDescriptors.replace('builtin: true', 'builtin: false'), 1],
+  ['altered replaceable flag', builtinDescriptors.replace('replaceable: true', 'replaceable: false'), 1],
+  ['extra descriptor setting', builtinDescriptors.replace('builtin: true', 'builtin: true, hidden: true'), 1],
+  ['invalid factory', builtinDescriptors.replace('factory: fn', 'factory: null'), 1],
+] as const)('validates the %s pinned built-in contract before discovery', async (_label, builtins, code) => {
+  const f = await fixture();
+  const root = await fakeSdk(f, builtins);
   const result = await capture([worker, root, '{"mode":"check"}'], f);
-  expect(result.code).toBe(1);
-  expect(result.stderr).toMatch(/supported Pi 0\.87\.0 SDK.*Install the Pi SDK/);
+  expect(result.code, result.stderr).toBe(code);
+  if (code) expect(result.stderr).toContain(`supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK`);
+  else expect(result.stderr).toBe('');
   expect(result.stdout).toBe('');
+});
+
+test.each(['success', 'failure', 'missing'])('catalog requires credential settlement before reporting %s', async (kind) => {
+  const f = await fixture();
+  const settled = path.join(f.root, 'settled');
+  const root = await fakeSdk(f, builtinDescriptors, `
+    import { writeFile } from 'node:fs/promises';
+    import { spawnSync } from 'node:child_process';
+    export async function createAgentSessionServices({ resourceLoaderOptions: options }) {
+      if (JSON.stringify(options.disabledBuiltinExtensions) !== '["codemode","tool-search","mcp"]' ||
+          options.extensionFactories.length !== 4) throw new Error('Wrong catalog built-ins');
+      spawnSync(process.execPath, ['-e', 'console.log("package subprocess output")'], {
+        stdio: options.packageCommandOutput === 'capture' ? 'pipe' : 'inherit',
+      });
+      let discovered = false;
+      return { diagnostics: [], modelRuntime: {
+        getAvailable: async () => { discovered = true; return []; },
+        ${kind === 'missing' ? '' : `async settleCredentialWrites() {
+          if (!discovered) throw new Error('Settled before discovery');
+          await new Promise((resolve) => setTimeout(resolve, 35));
+          await writeFile(${JSON.stringify(settled)}, 'settled');
+          if (${JSON.stringify(kind)} === 'failure') throw new Error('private-credential-fixture');
+        }`}
+      } };
+    }`);
+  const result = await capture([worker, root, '{"mode":"catalog"}'], f);
+  expect(result.code, result.stderr).toBe(kind === 'success' ? 0 : 1);
+  expect(result.stdout).toBe(kind === 'success' ? '{"models":[]}\n' : '');
+  expect(existsSync(settled)).toBe(kind !== 'missing');
+  if (kind !== 'success') expect(result.stderr).toContain('Pi SDK startup failed');
+  expect(result.stderr).not.toContain('private-credential-fixture');
 });
 
 test('rejects an unverified installed version before importing any of its code', async () => {

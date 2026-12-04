@@ -1,4 +1,5 @@
-/** Opt-in, non-Electron parity: set VOCS_CODE_PI_SDK_PACKAGE_DIR to an installed Pi 0.87.0 package. */
+/** Opt-in, non-Electron parity: set VOCS_CODE_PI_SDK_PACKAGE_DIR to an installed Pi package. */
+import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -81,10 +82,10 @@ function notices(frames: Frame[]) {
 }
 
 it.runIf(Boolean(packageDir))('settles the parent before the background child, then records and wakes once in both Pi runtimes', async () => {
-  if (!packageDir) throw new Error('Set VOCS_CODE_PI_SDK_PACKAGE_DIR to the installed Pi 0.87.0 package.');
+  if (!packageDir) throw new Error(`Set VOCS_CODE_PI_SDK_PACKAGE_DIR to the installed Pi ${PI_SDK_COMPATIBLE_VERSION} package.`);
   const installed = path.resolve(packageDir);
   const manifest = JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8')) as { bin: { pi: string }; version: string };
-  expect(manifest.version).toBe('0.87.0');
+  expect(manifest.version).toBe(PI_SDK_COMPATIBLE_VERSION);
   const extensionPaths = ['tools', 'subagents'].map((name) => path.join(resources, `vocs-code-${name}.ts`));
   const approvalPrefix = 'VCODE_APPROVAL::';
 
@@ -100,7 +101,7 @@ it.runIf(Boolean(packageDir))('settles the parent before the background child, t
     let session: ReturnType<typeof rpc> | undefined;
     try {
       await Promise.all([cwd, home, extensionDir, sessionDir].map((dir) => mkdir(dir, { recursive: true })));
-      // Pi 0.87.0 discovers the shared scripted provider when it has a .js extension.
+      // Pi discovers the shared scripted provider when it has a .js extension.
       await copyFile(path.resolve('tests/fixtures/pi-scripted-provider.mjs'), path.join(extensionDir, 'scripted.js'));
       await writeFile(path.join(profile, 'settings.json'), JSON.stringify({ compaction: { enabled: false }, retry: { enabled: false } }));
       const env = {

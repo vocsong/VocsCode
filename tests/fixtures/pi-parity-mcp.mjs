@@ -14,4 +14,11 @@ server.registerTool('echo', {
   await appendFile(ledger, `${JSON.stringify({ text })}\n`);
   return { content: [{ type: 'text', text: `echo:${text}:VOCS_PI_STDIO` }] };
 });
+const resourceLedger = process.argv[3];
+if (resourceLedger) {
+  server.registerResource('fixture', 'fixture://resource', {}, async (uri) => {
+    await appendFile(resourceLedger, 'read\n');
+    return { contents: [{ uri: uri.href, text: 'native MCP fixture resource' }] };
+  });
+}
 await server.connect(new StdioServerTransport());

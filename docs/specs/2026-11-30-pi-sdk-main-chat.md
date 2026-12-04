@@ -2,6 +2,11 @@
 
 Status: approved for implementation · 2026-11-30
 
+Upgrade note (2026-12-04): The supported SDK pin is now 1.8.0. SDK sessions supply the
+same built-in extensions as the Pi CLI; catalog discovery disables MCP, codemode, and tool search,
+retains llama.cpp, and waits for Pi's credential writes before exiting. Native MCP resource tools
+follow the same Vocs Code permission tiers as third-party MCP tools.
+
 New Session offers **Pi CLI (RPC)** and **Pi SDK** as neighboring cards in the existing Harness section. The CLI remains the default; the SDK runs in a separate process only for chats that choose it. Both use the same Pi profile, so trying the SDK does not require signing in again.
 
 ## Settled decisions

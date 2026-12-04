@@ -1,4 +1,5 @@
 /** Readiness copy is shared by New Session and Settings, so its rules are pinned here once. */
+import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
 import { describe, expect, it } from 'vitest';
 import { harnessPinned, setupReadiness } from '../src/shared/setup-steps';
 import type { HarnessAvailability, HarnessId } from '../src/shared/types';
@@ -27,16 +28,16 @@ describe('setupReadiness', () => {
 
   it('checks the Pi SDK card against the SDK it would load, not the Pi CLI', () => {
     const cli = { available: true, version: '0.85.1', authenticated: true } as const;
-    const fromPath = ready('pi', { ...cli, piSdk: { compatible: false, required: '0.87.0', version: '0.85.1', source: 'pi' } }, models, true);
-    expect(fromPath).toMatchObject({ summary: 'Needs install', next: { id: 'install', action: { kind: 'install', id: 'pi-sdk', label: 'Install Pi SDK 0.87.0' } } });
+    const fromPath = ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, version: '0.85.1', source: 'pi' } }, models, true);
+    expect(fromPath).toMatchObject({ summary: 'Needs install', next: { id: 'install', action: { kind: 'install', id: 'pi-sdk', label: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` } } });
     expect(fromPath.next?.detail).toMatch(/Your Pi is 0\.85\.1; Pi SDK mode needs 0\.87\.0.*your Pi CLI stays as it is/);
-    expect(ready('pi', { ...cli, piSdk: { compatible: false, required: '0.87.0', source: 'settings', path: '/nope' } }, models, true).next?.detail)
+    expect(ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'settings', path: '/nope' } }, models, true).next?.detail)
       .toMatch(/path in Settings isn’t a Pi SDK install.*clears that path/);
-    expect(ready('pi', { ...cli, piSdk: { compatible: false, required: '0.87.0' } }, models, true).next?.detail).toBe('Pi SDK mode needs Pi 0.87.0. Vocs Code installs it in its own folder.');
-    expect(ready('pi', { ...cli, piSdk: { compatible: true, required: '0.87.0', version: '0.87.0', source: 'app-runtime' } }, models, true)).toMatchObject({ summary: 'Ready' });
+    expect(ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION } }, models, true).next?.detail).toBe(`Pi SDK mode needs Pi ${PI_SDK_COMPATIBLE_VERSION}. Vocs Code installs it in its own folder.`);
+    expect(ready('pi', { ...cli, piSdk: { compatible: true, required: PI_SDK_COMPATIBLE_VERSION, version: PI_SDK_COMPATIBLE_VERSION, source: 'app-runtime' } }, models, true)).toMatchObject({ summary: 'Ready' });
     expect(ready('pi', cli, models, true).steps[0]).toMatchObject({ state: 'checking' });
     // The CLI card ignores the SDK's state.
-    expect(ready('pi', { ...cli, piSdk: { compatible: false, required: '0.87.0', source: 'pi' } })).toMatchObject({ summary: 'Ready' });
+    expect(ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'pi' } })).toMatchObject({ summary: 'Ready' });
   });
 
   it('describes agents that own their sign-in or need an API key in plain terms', () => {
@@ -57,14 +58,14 @@ describe('setupReadiness', () => {
 describe('setupReadiness after review', () => {
   const signedIn = { available: true, authenticated: true } as const;
   it('treats an SDK the worker rejects as an install problem, even with a compatible manifest', () => {
-    const av = { ...signedIn, piSdk: { compatible: true, required: '0.87.0', version: '0.87.0', source: 'settings' as const, path: '/broken', configured: '/broken' } };
-    const r = setupReadiness({ harness: 'pi', name: 'Pi SDK', sdk: true, availability: av, catalog: { loading: false, count: 0, error: 'The selected installation does not provide the supported Pi 0.87.0 SDK. Install the Pi SDK from New Session or Settings → Harnesses, or start a separate Pi CLI (RPC) session.' } });
+    const av = { ...signedIn, piSdk: { compatible: true, required: PI_SDK_COMPATIBLE_VERSION, version: PI_SDK_COMPATIBLE_VERSION, source: 'settings' as const, path: '/broken', configured: '/broken' } };
+    const r = setupReadiness({ harness: 'pi', name: 'Pi SDK', sdk: true, availability: av, catalog: { loading: false, count: 0, error: `The selected installation does not provide the supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK. Install the Pi SDK from New Session or Settings → Harnesses, or start a separate Pi CLI (RPC) session.` } });
     expect(r).toMatchObject({ summary: 'Needs install', next: { id: 'install', action: { kind: 'install', id: 'pi-sdk', replacesSdkPath: '/broken' } } });
     expect(r.next?.detail).toMatch(/path in Settings couldn’t start/);
   });
 
   it('shows the real catalog error, and calls listed fallbacks unverified rather than missing', () => {
-    expect(setupReadiness({ harness: 'pi', name: 'Pi SDK', sdk: true, availability: { ...signedIn, piSdk: { compatible: true, required: '0.87.0' } }, catalog: { loading: false, count: 0, error: 'Pi SDK mode requires Node.js 22.19 or later.' } }))
+    expect(setupReadiness({ harness: 'pi', name: 'Pi SDK', sdk: true, availability: { ...signedIn, piSdk: { compatible: true, required: PI_SDK_COMPATIBLE_VERSION } }, catalog: { loading: false, count: 0, error: 'Pi SDK mode requires Node.js 22.19 or later.' } }))
       .toMatchObject({ summary: 'No models', next: { detail: 'Pi SDK mode requires Node.js 22.19 or later.' } });
     const fallback = setupReadiness({ harness: 'claude', name: 'Claude', availability: signedIn, catalog: { loading: false, count: 2, error: 'Discovery failed.' } });
     expect(fallback.summary).toBe('Models unverified');
