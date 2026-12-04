@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BrowserWindow, Menu, Notification, app, nativeTheme, net, powerSaveBlocker, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, app, ipcMain, nativeTheme, net, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
 import { PUSH_CHANNELS } from '../shared/ipc';
 import { hasOngoingWork } from '../shared/ongoing';
 import { sessionTitleText } from '../shared/session-title';
@@ -16,6 +16,10 @@ import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitResolveCommit, setGitLog } from './git';
 import { resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
+import { registerRoutineHandlers } from './handlers/routines';
+import { RoutineScheduler } from './routines/scheduler';
+import { RoutineStore } from './routines/store';
+import { withTimeout } from './util/async';
 import { SkillPackService } from './skill-pack';
 import { KeepAwake } from './keep-awake';
 import { KnowledgeService } from './knowledge/service';
@@ -403,8 +407,17 @@ async function main(): Promise<void> {
     const current = new Map(builderLeads().map(({ id, cwd }) => [id, cwd]));
     return current.size === leads.length && leads.every(({ id, cwd }) => current.get(id) === cwd);
   };
+  // Routines live in main and use only the owning session's normal send path.
+  const routines = new RoutineScheduler(new RoutineStore(userData, logTo), {
+    state: (id) => sessions?.routineState(id) ?? 'missing',
+    deliver: async (id, routine, mode, delivery) => {
+      if (!sessions) throw new Error('Sessions are unavailable.');
+      await sessions.deliverRoutine(id, routine, mode, delivery);
+    }
+  }, logTo);
   let turnScanRevision = 0;
   sessions = new SessionManager({
+    routines,
     store,
     settings,
     runtime,
@@ -773,6 +786,11 @@ async function main(): Promise<void> {
   // application menu because the system requires one for the app menu and standard shortcuts.
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
 
+  // Desktop owner only: routine management is not exposed over the remote transport.
+  const disposeRoutineIpc = registerRoutineHandlers<IpcMainInvokeEvent>(ipcMain, routines,
+    () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
+  void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
+
   winController.open();
   setTimeout(() => { void pullRequests?.refresh({ ifStale: true }); }, ANALYTICS_FIRST_SYNC_MS).unref();
   // A sign-in kept on this computer renews in the background; Settings shows "restoring" meanwhile.
@@ -797,7 +815,9 @@ async function main(): Promise<void> {
     if (quitting) return;
     quitting = true;
     e.preventDefault();
-    void runGracefulShutdown({
+    disposeRoutineIpc();
+    const routineDrain = withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)));
+    void routineDrain.then(() => runGracefulShutdown({
       localControl,
       keepAwake,
       updater,
@@ -819,7 +839,7 @@ async function main(): Promise<void> {
       sharedGitnexus,
       processes,
       log: logTo
-    }).then(() => app.exit(0));
+    })).then(() => app.exit(0));
   });
 }
 
