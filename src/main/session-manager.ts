@@ -58,8 +58,11 @@ import {
   type ControlledTurn,
   type ControlledTurnResult,
   type SessionActivity,
-  type SessionManagerDeps
+  type SessionManagerDeps,
+  type SessionSendSource
 } from './session-types';
+import type { Routine } from '../shared/routines';
+import type { RoutineSessionState } from './routines/scheduler';
 
 export { titleFromPrompt };
 export type { ControlledTurnResult, SessionActivity, SessionManagerDeps };
@@ -77,6 +80,12 @@ class ControlledStartRefused extends Error {}
 const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Shared skill turn.';
 
 /** Internal only: never read the payload or authority for a Shared turn from a generic UserInput. */
+type RoutineReceipt = Pick<Routine, 'id' | 'name'>;
+interface RoutineAdmission {
+  check(): void;
+  record(): void;
+}
+
 interface SharedSkillAdmission {
   assertCurrent(): void;
   beforeSend(): Promise<void>;
@@ -622,6 +631,7 @@ export class SessionManager {
     }
     const tWorktree = Date.now();
     await this.deps.store.remove(id);
+    await this.deps.routines?.removeForSession(id);
     const tStore = Date.now();
     this.deps.log('info', `[${id}] session deleted (${meta.config.harness}, "${meta.title.slice(0, 60)}")${meta.worktreeBranch ? `; worktree ${meta.worktreeBranch} ${removeWt ? 'removed' : 'kept'}` : ''}`);
     if (tStore - t0 >= 1000) this.deps.log('warn', `slow session delete ${id}: stop ${tStop - t0}ms, worktree ${tWorktree - tStop}ms, store ${tStore - tWorktree}ms`);
@@ -747,6 +757,7 @@ export class SessionManager {
         Object.assign(meta, before);
         throw new Error(removed ? 'Worktree removed; the session archive could not be saved. Its branch is retained.' : 'The session archive could not be saved.', { cause: error });
       }
+      await this.deps.routines?.removeForSession(id);
       this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
       this.pushSessions();
       return removed;
@@ -783,7 +794,11 @@ export class SessionManager {
       }
     }
     this.deps.log('info', `[${id}] session ${archived ? 'archived' : 'unarchived'}${archived && removeWt && meta.worktreeBranch ? ` (worktree removed${forceWt ? ', forced' : ''})` : ''}`);
-    return this.patch(id, { archived });
+    // Also clean up before unarchiving if the earlier routine-store write failed.
+    if (!archived && meta.archived) await this.deps.routines?.removeForSession(id);
+    const updated = await this.patch(id, { archived });
+    if (archived) await this.deps.routines?.removeForSession(id);
+    return updated;
   }
 
   /**
@@ -1415,15 +1430,52 @@ export class SessionManager {
     if (lease.writeFailed) throw new Error('Controlled turn persistence failed');
   }
 
-  /**
-   * `source` is host provenance, never supplied by a renderer or model. Goal dispatch is not a user
-   * action: it confers no new authority and must not affect user recency.
-   */
-  private async sendAs(id: string, input: UserInput, source: 'user' | 'goal', originalText = input.text): Promise<void> {
-    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText));
+  routineState(id: string): RoutineSessionState {
+    return this.routineStateDuringDispatch(id, 0);
   }
 
-  private async sendUncontrolled(id: string, input: UserInput, source: 'user' | 'goal', originalText = input.text): Promise<void> {
+  private routineStateDuringDispatch(id: string, ownDispatches: number): RoutineSessionState {
+    const meta = this.get(id);
+    if (!meta || meta.archived) return 'missing';
+    if (meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
+    const active = this.active.get(id);
+    if (meta.status === 'awaiting' || active?.approvals.size || meta.goal?.status === 'active' || meta.nativeGoal ||
+        meta.controlCreation || this.controlled.has(id) || active?.pendingGoalKickoff || active?.goalContinuationTimer || active?.deferredGoalContinuation ||
+        active?.sharedSkillTurn || this.sharedSkillAdmissions.has(id) || active?.compactionInFlight || active?.tearingDown || active?.uncertain ||
+        this.housekeepArchives.has(id) || this.harnessSwitches.has(id) || this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) ||
+        this.retiring.has(id) || this.unprovenDisposals.has(id) || (this.configDispatches.get(id) ?? 0) > ownDispatches) return 'blocked';
+    if (!active) return 'stopped';
+    if (active.starting || active.adapter.busy || active.turnPending || meta.queued || meta.status === 'running' || meta.status === 'starting') return 'busy';
+    return 'idle';
+  }
+
+  async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue'): Promise<void> {
+    const receipt = { id: routine.id, name: routine.name };
+    this.assertRoutineDispatch(id, mode, 0);
+    await this.sendAs(id, { text: routine.prompt, mode }, 'routine', routine.prompt, receipt);
+  }
+
+  private assertRoutineDispatch(id: string, mode: UserInput['mode'], ownDispatches: number): void {
+    const state = this.routineStateDuringDispatch(id, ownDispatches);
+    if (state === 'missing') throw new Error('Session not found or archived.');
+    if (state === 'unsupported' || state === 'blocked' || (state === 'busy' && mode !== 'queue')) {
+      throw new Error('Session no longer accepts this routine fire.');
+    }
+  }
+
+  private reportRoutineIdle(id: string): void {
+    void this.deps.routines?.onSessionIdle(id).catch((error) => this.deps.log('warn', `[${id}] could not clear pending routines: ${errorMessage(error)}`));
+  }
+
+  /**
+   * `source` is host provenance, never supplied by a renderer or model. A host-authored send is not a user
+   * action: it confers no new authority and must not affect user recency.
+   */
+  private async sendAs(id: string, input: UserInput, source: SessionSendSource, originalText = input.text, routine?: RoutineReceipt): Promise<void> {
+    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText, routine));
+  }
+
+  private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, routine?: RoutineReceipt): Promise<void> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (meta.config.harness === 'antigravity' && source !== 'user') throw new Error('Antigravity sessions are driven by direct user prompts.');
@@ -1437,8 +1489,17 @@ export class SessionManager {
     const userItem: TranscriptItem = {
       id: shortId('u_'), kind: 'user', ts: Date.now(), text: input.text,
       images: input.images, files: files.length ? files : undefined, queuedAs: input.mode,
-      userInput: source === 'user' ? measureUserInput(id, originalText) : undefined
+      userInput: source === 'user' ? measureUserInput(id, originalText) : undefined,
+      ...(routine ? { routine } : {})
     };
+    if (source === 'routine') {
+      // Record only once startup/preamble gates have passed, immediately before dispatch.
+      await this.dispatchInput(id, { ...input, transcriptItemId: userItem.id }, undefined, {
+        check: () => this.assertRoutineDispatch(id, input.mode, 2),
+        record: () => this.emit(id, { type: 'item.upsert', item: userItem })
+      });
+      return;
+    }
     this.emit(id, { type: 'item.upsert', item: userItem });
     // The sidebar orders rows by the user's own last message: stamp it before the harness even
     // starts, so the row moves up on the send rather than on whatever the turn does next.
@@ -1481,6 +1542,7 @@ export class SessionManager {
     const index = items.findIndex((item) => item.id === userItemId && item.kind === 'user');
     if (index < 0) throw new Error('Message no longer exists in this transcript');
     const previous = items[index] as Extract<TranscriptItem, { kind: 'user' }>;
+    if (previous.routine) throw new Error('Routine fires cannot be edited and resent. Start a new turn from the composer.');
     if (previous.sharedSkill || isSharedSkillCommand(input.text)) {
       throw new Error('Shared skills cannot be edited and resent. Start a new turn from the composer.');
     }
@@ -1518,14 +1580,15 @@ export class SessionManager {
     return this.transcript(id);
   }
 
-  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
+  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
     this.assertNotSwitchingHarness(id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
-    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared));
+    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared, routine));
   }
 
-  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
-    const active = await this.ensureActive(id, shared?.assertCurrent);
+  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
+    const active = await this.ensureActive(id, shared?.assertCurrent ?? routine?.check);
+    routine?.check();
     // Compaction can run without marking an adapter busy. Keep a new turn from reading or
     // mutating its context until that operation has settled.
     if (active.compactionInFlight) await active.compactionInFlight.catch(() => undefined);
@@ -1539,7 +1602,12 @@ export class SessionManager {
       shared.assertCurrent();
     }
     assertCurrent();
+    routine?.check();
+    const queuedBehindClaudeTurn = routine && active.adapter.id === 'claude' && input.mode === 'queue' &&
+      (active.adapter.busy || active.turnPending || this.get(id)?.status === 'running');
     const pending = active.turnPending = Symbol();
+    if (queuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = pending;
+    routine?.record();
     if (shared) {
       // Even if a saved app preamble starts with '/', the prepared text cannot invoke a native command.
       prepared.text = `Vocs Code Shared skill turn\n\n${prepared.text}`;
@@ -1553,6 +1621,7 @@ export class SessionManager {
       }
       await active.adapter.send(prepared);
     } catch (e) {
+      if (active.routineQueuedBehindClaudeTurn === pending) active.routineQueuedBehindClaudeTurn = undefined;
       // A refused send may go idle without a turn item. Retire only its own marker.
       if (active.turnPending === pending && !active.adapter.busy) active.turnPending = undefined;
       if (shared) {
@@ -1657,7 +1726,11 @@ export class SessionManager {
     active.ongoingBySource?.clear();
     const metaClearing = this.get(id);
     if (metaClearing && this.active.get(id) === active) metaClearing.ongoing = this.builderItems.get(id);
-    if (this.active.get(id) === active) this.active.delete(id);
+    if (this.active.get(id) === active) {
+      this.active.delete(id);
+      // This runtime's adapter queue will not survive disposal.
+      this.reportRoutineIdle(id);
+    }
     const retiring = this.retiring.get(id) ?? new Set<ActiveSession>();
     retiring.add(active);
     this.retiring.set(id, retiring);
@@ -2118,6 +2191,9 @@ export class SessionManager {
           // persist above, but every transition must be published immediately.
           this.pushSessions();
           if (event.status === 'idle') {
+            // Several adapters emit intermediate idle while draining their follow-up queue.
+            if (active?.routineQueuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = undefined;
+            else if (!meta.queued && !active?.adapter.busy && !active?.turnPending && !active?.tearingDown) this.reportRoutineIdle(sessionId);
             this.compaction.scheduleAuto(meta.id);
             this.gitState.schedule(meta.id);
             // A goal installed while another turn was in flight belongs to the next turn, not
