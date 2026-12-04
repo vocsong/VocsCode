@@ -156,13 +156,50 @@ describe.runIf(enabled)('electron e2e: terminal', () => {
       expect(seeded, 'the dialog is seeded with the folder of the session that is active').toBe(project.replace(/\\/g, '/'));
       // The header's folder menu opens on its filter box, at its own width rather than squeezed to
       // the header button's, lists the folder once with its path, and closes on Escape before the dialog.
-      await win.locator('.ns-root-btn').click();
+      const headerRoot = win.locator('.ns-header-root');
+      await headerRoot.locator('.ns-root-btn').click();
       const filter = win.getByRole('textbox', { name: 'Filter folders' });
       await filter.waitFor({ timeout: 15_000 });
       expect(await filter.evaluate((el) => el === document.activeElement), 'the folder filter takes focus').toBe(true);
-      const menuWidth = await win.locator('.ns-header-root .dropdown-menu').evaluate((el) => el.getBoundingClientRect().width);
-      const buttonWidth = await win.locator('.ns-root-btn').evaluate((el) => el.getBoundingClientRect().width);
-      expect(menuWidth, 'the folder menu is not clamped to the header button').toBeGreaterThan(Math.max(buttonWidth, 300));
+      const menu = headerRoot.getByRole('menu').filter({ has: filter });
+      const { narrow, wide } = await menu.evaluate((el) => {
+        const slot = el.closest<HTMLElement>('.ns-header-root');
+        const button = slot?.querySelector<HTMLElement>('.ns-root-btn');
+        if (!slot || !button) throw new Error('Folder menu is missing its header trigger');
+        const slotStyle = slot.getAttribute('style');
+        const buttonStyle = button.getAttribute('style');
+        const sample = (width: number) => {
+          slot.style.width = button.style.width = `${width}px`;
+          const trigger = button.getBoundingClientRect();
+          const { width: menuWidth, left, right } = el.getBoundingClientRect();
+          return { viewport: window.innerWidth, triggerWidth: trigger.width, triggerRight: trigger.right, menuWidth, left, right };
+        };
+        try {
+          // Change the trigger and its containing slot, not the menu. The header is right-aligned.
+          slot.style.maxWidth = 'none';
+          return { narrow: sample(240), wide: sample(520) };
+        } finally {
+          if (slotStyle === null) slot.removeAttribute('style');
+          else slot.setAttribute('style', slotStyle);
+          if (buttonStyle === null) button.removeAttribute('style');
+          else button.setAttribute('style', buttonStyle);
+        }
+      });
+      const cap = Math.min(440, narrow.viewport - 32);
+      const tolerance = 0.5; // CSS px: allow fractional layout rounding, not a visible width change.
+      expect(wide.viewport, 'the trigger samples use the same viewport').toBe(narrow.viewport);
+      expect(Math.abs(wide.triggerRight - narrow.triggerRight), 'the fixture keeps the trigger right edge fixed').toBeLessThan(tolerance);
+      expect(narrow.triggerWidth, 'the narrow trigger is below the menu cap').toBeLessThan(cap - tolerance);
+      expect(wide.triggerWidth, 'the wide trigger exceeds the menu cap').toBeGreaterThan(cap + tolerance);
+      expect(Math.abs(wide.menuWidth - narrow.menuWidth),
+        `the folder menu width is independent of the header trigger (trigger/menu: ${narrow.triggerWidth}/${narrow.menuWidth} → ${wide.triggerWidth}/${wide.menuWidth} CSS px)`
+      ).toBeLessThan(tolerance);
+      for (const sample of [narrow, wide]) {
+        expect(Math.abs(sample.menuWidth - cap), 'the folder menu uses the viewport-aware width cap').toBeLessThan(tolerance);
+        expect(Math.abs(sample.right - sample.triggerRight), 'the folder menu aligns with the trigger right edge').toBeLessThan(tolerance);
+        expect(sample.left, 'the folder menu stays inside the left viewport edge').toBeGreaterThanOrEqual(-tolerance);
+        expect(sample.right, 'the folder menu stays inside the right viewport edge').toBeLessThanOrEqual(sample.viewport + tolerance);
+      }
       const folderRows = win.getByRole('menuitemradio');
       expect(await folderRows.count(), 'the session folder is listed once').toBe(1);
       expect((await folderRows.first().locator('.folder-choice-path').innerText()).replace(/\\/g, '/')).toBe(project.replace(/\\/g, '/'));
