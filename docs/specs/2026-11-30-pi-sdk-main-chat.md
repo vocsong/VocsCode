@@ -8,11 +8,11 @@ MCP, codemode, and tool search, retains llama.cpp, and waits for Pi's credential
 exiting. Native MCP resource tools follow the same Vocs Code permission tiers as other third-party
 MCP tools.
 
-In an SDK session, native `/mcp login` directs users to `pi mcp login <server>` in standalone Pi
-with the same Pi profile and project, followed by `/mcp reconnect <server>` in the SDK session.
-The SDK does not collect native MCP sign-in input in chat. The native MCP UI gives fixed guidance
-instead of forwarding raw diagnostics; run `pi mcp list` in standalone Pi with the same profile and
-project for details.
+For native MCP recovery, use interactive Pi from the selected SDK installation with the same Pi
+profile, session working directory, and any extensions that register the server loaded. Run
+`/mcp login <server>` there to sign in or `/mcp` to see diagnostics, then run
+`/mcp reconnect <server>` in the SDK session after resolving the issue. The SDK does not collect
+native MCP sign-in input in chat or forward raw diagnostics; it shows fixed guidance instead.
 
 New Session offers **Pi CLI (RPC)** and **Pi SDK** as neighboring cards in the existing Harness section. The CLI remains the default; the SDK runs in a separate process only for chats that choose it. Both use the same Pi profile, so trying the SDK does not require signing in again.
 

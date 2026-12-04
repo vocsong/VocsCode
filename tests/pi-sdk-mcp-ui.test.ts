@@ -17,7 +17,7 @@ test('cancels native MCP text input before asking the host', async () => {
   expect(await on.mock.calls[0]?.[1]({}, ctx)).toEqual([undefined, undefined]);
   expect(ctx.ui.input).not.toHaveBeenCalled();
   expect(ctx.ui.editor).not.toHaveBeenCalled();
-  expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('pi mcp login'), 'info');
+  expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('`/mcp login <server>`'), 'info');
 });
 
 test('routes native MCP sign-in to standalone Pi without invoking the embedded handler', async () => {
@@ -26,7 +26,7 @@ test('routes native MCP sign-in to standalone Pi without invoking the embedded h
   withSdkMcpUi((pi: typeof api) => pi.registerCommand('mcp', { handler }))(api);
   await registerCommand.mock.calls[0]?.[1].handler(' login   example ', ctx);
   expect(handler).not.toHaveBeenCalled();
-  expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('pi mcp login'), 'info');
+  expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('`/mcp login <server>`'), 'info');
 });
 
 test('replaces native MCP diagnostics before they reach the shared host UI', async () => {
@@ -45,10 +45,11 @@ test('replaces native MCP diagnostics before they reach the shared host UI', asy
   await on.mock.calls[0]?.[1]({}, ctx);
   await registerCommand.mock.calls[0]?.[1].handler('', ctx);
   await registerCommand.mock.calls[0]?.[1].handler('reconnect example', ctx);
+  const details = 'Open interactive Pi from your selected Pi SDK installation. Use the same Pi profile and session working directory, and load any extensions that register the server. Run `/mcp` there for details. After fixing the issue, run `/mcp reconnect <server>` here.';
   expect(ctx.ui.notify.mock.calls).toEqual([
-    [expect.stringContaining('MCP servers need attention'), 'warning'],
-    [expect.stringContaining('pi mcp list'), 'info'],
-    [expect.stringContaining('MCP command needs attention'), 'error'],
+    [`MCP servers need attention. ${details}`, 'warning'],
+    [`MCP status details are not shown here. ${details}`, 'info'],
+    [`MCP command needs attention. ${details}`, 'error'],
   ]);
   expect(ctx.ui.select).toHaveBeenCalledWith('MCP server', ['example']);
   // Wrapping the native callbacks does not change the shared UI for other extensions.

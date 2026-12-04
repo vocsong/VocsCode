@@ -1,5 +1,6 @@
-const SIGN_IN = 'Sign in outside Vocs Code with `pi mcp login <server>` using the same Pi profile and project. Then use `/mcp reconnect <server>` here.';
-const DETAILS = 'Run `pi mcp list` outside Vocs Code using the same Pi profile and project for details.';
+const STANDALONE = 'Open interactive Pi from your selected Pi SDK installation. Use the same Pi profile and session working directory, and load any extensions that register the server.';
+const SIGN_IN = `${STANDALONE} Run \`/mcp login <server>\` there, then \`/mcp reconnect <server>\` here.`;
+const DETAILS = `${STANDALONE} Run \`/mcp\` there for details. After fixing the issue, run \`/mcp reconnect <server>\` here.`;
 const CONNECTING = 'MCP servers are still connecting; their tools become available once connected.';
 
 function withMcpContext(ctx, action) {
