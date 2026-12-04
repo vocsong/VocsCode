@@ -10,7 +10,8 @@ import * as panes from '../panes';
 import type { FilePreviewTarget } from '../panes';
 import { loadPins, savePins } from '../pins';
 import { applyNav, markPanelBottomOpened, pushHistory } from './helpers';
-import type { Getter, Setter, State, StoreRuntime } from './types';
+import { sessionHasRoutines } from './routines';
+import { DEFAULT_PANEL_TAB, type Getter, type Setter, type State, type StoreRuntime } from './types';
 
 type LayoutSliceKeys =
   | 'activeId'
@@ -79,7 +80,7 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
     analyticsRange: 30,
     sidebarOpen: true,
     panelOpen: true,
-    panelTab: 'changes',
+    panelTab: DEFAULT_PANEL_TAB,
     panelBottomTab: 'mcp',
     panelBottomOpened: [],
     panelFocus: 'top',
@@ -186,7 +187,9 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
     setPanelTab(tab) {
       // MCP moved to the lower half; asking for that tab opens the half instead of an empty top pane.
       if (tab === 'mcp') get().setPanelBottomTab('mcp');
-      else set({ panelTab: tab, panelOpen: true, panelFocus: 'top', panelPeek: true });
+      else if (tab !== 'routines' || sessionHasRoutines(get().activeId)) {
+        set({ panelTab: tab, panelOpen: true, panelFocus: 'top', panelPeek: true });
+      }
     },
 
     setGitPanelView(gitPanelView) {

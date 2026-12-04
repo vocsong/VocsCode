@@ -7,9 +7,10 @@ import type { SessionMeta } from '../../shared/types';
 import * as panes from './panes';
 import { createHostSlice } from './store/host-slice';
 import { createLayoutSlice } from './store/layout-slice';
+import { sessionHasRoutines, useRoutines } from './store/routines';
 import { configureStore, createStoreRuntime } from './store/runtime';
 import { createSessionsSlice } from './store/sessions-slice';
-import { COMPOSER_HISTORY_LIMIT, NO_COMPOSER_HISTORY, type State } from './store/types';
+import { COMPOSER_HISTORY_LIMIT, DEFAULT_PANEL_TAB, NO_COMPOSER_HISTORY, type State } from './store/types';
 
 export type {
   AnalyticsRange,
@@ -24,7 +25,7 @@ export type {
   Toast,
   View
 } from './store/types';
-export { COMPOSER_HISTORY_LIMIT, configureStore, NO_COMPOSER_HISTORY };
+export { COMPOSER_HISTORY_LIMIT, configureStore, DEFAULT_PANEL_TAB, NO_COMPOSER_HISTORY };
 
 const runtime = createStoreRuntime();
 
@@ -52,6 +53,19 @@ useStore.subscribe((s, prev) => {
     useStore.setState({ gitPullRequestPreview: null });
   }
 });
+
+// Clear unavailable selections even when the panel isn't mounted. Don't reopen it or change focus.
+function resetUnavailablePanelTab() {
+  const { activeId, panelTab } = useStore.getState();
+  if (panelTab === 'routines' && !sessionHasRoutines(activeId)) {
+    useStore.setState({ panelTab: DEFAULT_PANEL_TAB });
+  }
+}
+
+useStore.subscribe((s, prev) => {
+  if (s.activeId !== prev.activeId) resetUnavailablePanelTab();
+});
+useRoutines.subscribe(resetUnavailablePanelTab);
 
 export function useActiveSession(): SessionMeta | undefined {
   return useStore((s) => s.sessions.find((x) => x.id === s.activeId));

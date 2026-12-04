@@ -291,6 +291,33 @@ body.resizing {
 .panel-tab.active > .icon {
   color: var(--accent);
 }
+.panel-top > .panel-tabs {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.panel-top > .panel-tabs > .panel-tab {
+  min-height: 39px;
+  /* Leave room for the close button alongside the six base tabs at 420px. */
+  padding-inline: 6px;
+}
+.routines-list {
+  list-style: none;
+  margin: 0;
+}
+.routine-row {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.routine-row + .routine-row {
+  border-top: 1px solid var(--border);
+}
+.routine-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
 .panel-bottom > .panel-tabs {
   background: var(--bg-sunken);
 }
