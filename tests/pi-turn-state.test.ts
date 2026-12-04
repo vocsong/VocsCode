@@ -7,6 +7,7 @@ import type { HarnessContext } from '../src/main/harness/types';
 import { describe, expect, it } from 'vitest';
 import { PiAdapter } from '../src/main/harness/pi';
 import { toolCallFromItem } from '../src/main/analytics';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 
@@ -23,11 +24,11 @@ function stubCtx(): { ctx: HarnessContext; events: SessionEvent[] } {
     harnessRef: {},
     usage: { ...ZERO_USAGE }
   };
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] } }) as never,
-    runtime: {} as never,
+    runtime: {},
     sessionDir: '.',
     permissionMode: () => 'ask' as const,
     effort: () => undefined,
@@ -39,7 +40,7 @@ function stubCtx(): { ctx: HarnessContext; events: SessionEvent[] } {
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
   return { ctx, events };
 }
 

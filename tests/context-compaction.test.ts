@@ -16,7 +16,8 @@ import { SessionManager } from '../src/main/session-manager';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { claudeModelToInfo } from '../src/main/models/claude-catalog';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
-import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
+import type { HarnessAdapter } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import type { AnalyticsStore } from '../src/main/analytics';
 import type { RuntimeResolver } from '../src/main/runtime';
 import type { SettingsStore } from '../src/main/settings';
@@ -288,7 +289,7 @@ describe('engines that compact themselves', () => {
 
 describe('adapter compaction coordination', () => {
   it('does not resolve until Claude reports that manual compaction finished', async () => {
-    const adapter = new ClaudeAdapter({ emit: vi.fn(), session: () => ({ usage: usage(0) }) } as unknown as HarnessContext);
+    const adapter = new ClaudeAdapter(makeTestHarnessContext({ emit: vi.fn(), session: () => ({ usage: usage(0) }) as SessionMeta }));
     (adapter as unknown as { q: object }).q = {};
     let settled = false;
     const compacting = adapter.compact().then(() => {
@@ -306,10 +307,10 @@ describe('adapter compaction coordination', () => {
   });
 
   it('does not resolve until Codex emits thread/compacted', async () => {
-    const adapter = new CodexAppServerAdapter({
+    const adapter = new CodexAppServerAdapter(makeTestHarnessContext({
       emit: vi.fn(),
-      session: () => ({ usage: usage(0) }),
-    } as unknown as HarnessContext);
+      session: () => ({ usage: usage(0) }) as SessionMeta,
+    }));
     const notifications = new Map<string, (params: unknown) => void>();
     const request = vi.fn(async () => ({}));
     const rpc = {

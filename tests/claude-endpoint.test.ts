@@ -4,6 +4,7 @@
  *  Regression coverage for "Claude Code on other models". */
 import type { AppSettings, ModelRef, ProviderConfig, SessionEvent, SessionMeta } from '../src/shared/types';
 import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { queryMock, setModelMock } = vi.hoisted(() => ({ queryMock: vi.fn(), setModelMock: vi.fn() }));
@@ -41,7 +42,7 @@ function metaFor(model: ModelRef | undefined): SessionMeta {
 }
 
 function stubCtx(s: AppSettings, model: ModelRef | undefined, apiKey: string | undefined, events: SessionEvent[] = []): HarnessContext {
-  return {
+  return makeTestHarnessContext({
     sessionId: 's1',
     session: () => metaFor(model),
     settings: () => s,
@@ -59,7 +60,7 @@ function stubCtx(s: AppSettings, model: ModelRef | undefined, apiKey: string | u
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
 }
 
 /** Starts once against an empty message stream and captures the env handed to the SDK. */
@@ -96,7 +97,7 @@ describe('Claude provider resolution', () => {
 describe('Claude endpoint env', () => {
   it.skipIf(process.platform !== 'win32')('refuses to start without a native executable instead of passing a batch shim to the SDK', async () => {
     queryMock.mockClear();
-    const ctx = { ...stubCtx(settings(), undefined, undefined), runtime: { resolve: () => null } } as unknown as HarnessContext;
+    const ctx = makeTestHarnessContext({ ...stubCtx(settings(), undefined, undefined), runtime: { resolve: () => null } });
     await expect(new ClaudeAdapter(ctx).start()).rejects.toThrow(/native Claude Code executable.*\.cmd\/\.bat/);
     expect(queryMock).not.toHaveBeenCalled();
   });
