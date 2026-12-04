@@ -12,7 +12,7 @@ import { parseRunFile } from '../src/shared/subagents';
 import type { ScriptedCall } from './pi-offline-runner';
 
 const packageDir = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR;
-const resources = path.resolve('resources/pi');
+const resources = path.resolve(process.env.VOCS_CODE_PI_SDK_RESOURCES_DIR ?? 'resources', 'pi');
 const model = { provider: 'vocs-offline', model: 'scripted' };
 const fixtureText = 'offline child wrote this';
 const completionMs = 10;

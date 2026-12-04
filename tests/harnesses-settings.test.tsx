@@ -39,7 +39,7 @@ it('shows what each New Session choice still needs, with its one next action', (
   ]);
   const sdk = screen.getByRole('group', { name: 'Pi (SDK)' });
   expect(within(sdk).getByText('Needs install')).toBeTruthy();
-  expect(within(sdk).getByText(`The Pi SDK path in Settings is version 0.80.0; this mode needs ${PI_SDK_COMPATIBLE_VERSION}`, { exact: false })).toBeTruthy();
+  expect(within(sdk).getByText(new RegExp(String.raw`The Pi SDK path in Settings is version 0\.80\.0; this mode needs ${PI_SDK_COMPATIBLE_VERSION.replaceAll('.', '\\.')}`))).toBeTruthy();
   expect(within(sdk).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` })).toBeTruthy();
   expect(within(screen.getByRole('group', { name: 'Claude Code (SDK)' })).getByText('Ready')).toBeTruthy();
   expect(within(screen.getByRole('group', { name: 'Codex App Server (CLI / RPC)' })).getByRole('button', { name: 'Install Codex App Server' })).toBeTruthy();

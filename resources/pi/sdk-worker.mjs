@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PI_SDK_COMPATIBLE_VERSION, SDK_HINT as MODE_HINT } from './sdk-version.mjs';
+import { withSdkMcpUi } from './sdk-mcp-ui.mjs';
 
 const PACKAGE = '@earendil-works/pi-coding-agent';
 const approvalsPath = fileURLToPath(new URL('./vocs-code-approvals.ts', import.meta.url));
@@ -154,7 +155,9 @@ async function start() {
       cwd, agentDir, settingsManager, modelRuntimeSignal: deadline(), resourceLoaderReloadOptions: reloadOptions,
       resourceLoaderOptions: {
         // The CLI passes these to the loader; the SDK does not install them by default.
-        extensionFactories: [...builtInExtensions],
+        extensionFactories: builtInExtensions.map((entry) => !catalog && entry.name === 'mcp'
+          ? { ...entry, factory: withSdkMcpUi(entry.factory) }
+          : entry),
         additionalExtensionPaths: extensionPaths,
         // Child processes can write to inherited stdout even when Pi guards JS writes.
         packageCommandOutput: 'capture',
