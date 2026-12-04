@@ -649,13 +649,20 @@ export class PiAdapter implements HarnessAdapter {
       }
     }
     const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
+    // Cache keys use update coordinates. An omitted update tool cannot establish
+    // where a different, snapshot-only tool belongs in those coordinates.
+    const pendingId = pending < 0 ? undefined : content[pending]?.id;
+    const pendingInUpdates = pendingId
+      ? [...this.openToolSlots].find(([, id]) => id === pendingId)?.[0]
+      : undefined;
+    const shiftedCacheLimit = pending < 0 || pendingInUpdates !== undefined
+      ? Math.min(updateLimit, pendingInUpdates ?? Infinity)
+      : 0;
     const settleTail = () => {
       let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
-      // Cache keys use update coordinates. A shifted snapshot's unresolved tool is
-      // bounded by the update barrier; do not infer an update index from a snapshot slot.
       if (from !== undefined && updateFrom !== undefined && !owned.has(from) && !tail.length &&
-          (!shifted || (from <= snapshotLimit && (omittedOpen || from === content.length)))) {
-        const fallbackLimit = Math.min(shifted ? updateLimit : limit, this.assistantDeltaLimit(updateFrom));
+          (!shifted || (updateFrom < shiftedCacheLimit && from <= snapshotLimit && (omittedOpen || from === content.length)))) {
+        const fallbackLimit = Math.min(shifted ? shiftedCacheLimit : limit, this.assistantDeltaLimit(updateFrom));
         // This can allocate a row, so release deltas at the tail's turn in the ordered pass.
         this.releaseHeldDeltas(updateFrom, fallbackLimit);
         tail = this.completedContent(updateFrom, content.length && !shifted ? tailLimit : fallbackLimit);
@@ -665,7 +672,7 @@ export class PiAdapter implements HarnessAdapter {
     if (this.currentAssistant) {
       const item = settleTail();
       if (from !== undefined && !owned.has(from) && (from < limit ||
-          (shifted && omittedOpen && from <= snapshotLimit && updateFrom !== undefined && updateFrom < updateLimit))) {
+          (shifted && omittedOpen && from <= snapshotLimit && updateFrom !== undefined && updateFrom < shiftedCacheLimit))) {
         consider(from, item);
       } else if (from === undefined && typeof cursor !== 'number' && !cursor.crossedOpenSlot && limit === Infinity) {
         // An already-streamed tail after a published, unindexed tool is admissible even
