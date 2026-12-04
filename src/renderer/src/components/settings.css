@@ -178,17 +178,13 @@
 .type-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 @media (max-width: 560px) { .type-width { grid-template-columns: 1fr; } }
 /* The remaining sections share the same card, field, disclosure and table vocabulary. */
-.settings .provider-card, .settings .harness-row, .settings .shortcut-ref { background: var(--bg-elev); border-radius: 11px; margin: 14px 0; }
+.settings .provider-card, .settings .shortcut-ref { background: var(--bg-elev); border-radius: 11px; margin: 14px 0; }
 .settings .provider-head { gap: 10px; flex-wrap: wrap; padding: 16px 20px; }
 .settings .provider-body { padding: 4px 20px 18px; gap: 10px; }
 .settings .provider-head .toggle { margin: 0; }
 .settings .provider-name { font-size: 13px; }
 .settings .provider-body .field-inline { align-items: flex-start; }
 .settings .provider-card.disabled { opacity: 0.8; background: var(--bg-sunken); }
-.settings .harness-row { padding: 20px; margin: 0; }
-.settings .harness-table { gap: 12px; }
-.settings .harness-row-main { gap: 8px; line-height: 1.7; }
-.settings .harness-row-main .mono { overflow-wrap: anywhere; }
 .settings .doctor { display: block; overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; }
 .settings .doctor tbody { display: table; width: 100%; }
 .settings .doctor td { padding: 14px 12px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -217,8 +213,6 @@
   .settings-quick-links { grid-template-columns: 1fr; }
   .settings-overview { padding: 20px; gap: 15px; }
   .settings-overview-symbol { display: none; }
-  .settings .harness-row { flex-direction: column; }
-  .settings .harness-row-actions { flex-direction: row; align-items: center; flex-wrap: wrap; }
 }
 @container settings (max-width: 650px) {
   .settings-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
