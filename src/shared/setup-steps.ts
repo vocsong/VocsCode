@@ -9,8 +9,8 @@ import { ANTIGRAVITY_INSTALL_URL, INSTALL_HARNESS, LOGIN_HARNESS, type Installab
 
 export type StepState = 'done' | 'todo' | 'unknown' | 'checking';
 export type SetupAction =
-  /** `replacesSdkPath`: the failing Pi SDK path in Settings is cleared after a successful install, if unchanged. */
-  | { kind: 'install'; id: InstallableHarnessId | 'pi-sdk'; label: string; replacesSdkPath?: boolean }
+  /** `replacesSdkPath`: the failing Pi SDK path, as saved; cleared after a successful install only if it is still that value. */
+  | { kind: 'install'; id: InstallableHarnessId | 'pi-sdk'; label: string; replacesSdkPath?: string }
   | { kind: 'login'; id: LoginHarnessId; label: string }
   | { kind: 'providers'; label: string }
   | { kind: 'recheck'; label: string }
@@ -72,7 +72,7 @@ function installStep({ harness, name, sdk = false, availability: av, catalog, pi
     if (s.compatible && !rejected) return { ...base, state: 'done', detail: `Pi SDK ${s.version ?? s.required}, ${s.source ? SOURCE_TEXT[s.source] : 'installed'}` };
     const install = {
       kind: 'install' as const, id: 'pi-sdk' as const, label: `Install Pi SDK ${s.required}`,
-      ...(s.source === 'settings' ? { replacesSdkPath: true } : {})
+      ...(s.source === 'settings' && s.configured ? { replacesSdkPath: s.configured } : {})
     };
     const detail = s.source === 'settings'
       ? `The Pi SDK path in Settings ${s.compatible ? 'couldn’t start' : s.version ? `is version ${s.version}` : 'isn’t a Pi SDK install'}; this mode needs ${s.required}. Installing switches to Vocs Code’s own copy and clears that path.`

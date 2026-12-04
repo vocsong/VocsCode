@@ -45,8 +45,8 @@ export function useSetupAction(onSettled?: () => void) {
       } else if (action.kind === 'path') {
         // Callers open the path field themselves; nothing runs here.
       } else if (action.kind === 'install') {
-        // Remember the path this install was asked to replace, so a path typed meanwhile survives.
-        const replacing = action.replacesSdkPath ? useStore.getState().settings?.pi?.sdkPath?.trim() || undefined : undefined;
+        // Only the exact path the user saw failing is replaced; one saved meanwhile survives.
+        const replacing = action.replacesSdkPath?.trim() || undefined;
         const result = await invoke('harness:install', { id: action.id });
         if (!current()) return;
         if (!result.ok) {
@@ -75,6 +75,8 @@ export function useSetupAction(onSettled?: () => void) {
           return;
         }
         if (id === 'cursor' && result.kind === 'completed') {
+          // The previous account's model rows must not stand in for the new account's.
+          useStore.setState((s) => ({ modelCatalog: { ...s.modelCatalog, cursor: undefined } }));
           await recheck();
           if (current()) setState({ busy: null, problem: null, notice: 'Signed in to Cursor.', log: '' });
           return;
