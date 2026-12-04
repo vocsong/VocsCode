@@ -311,8 +311,11 @@ export class PiAdapter implements HarnessAdapter {
       case 'agent_settled': {
         if (this.settling) return;
         this.settling = true;
-        const finishing = this.finishTurn();
+        // Install the barrier before finalization can emit an event and re-enter the adapter.
+        const settlement = deferred<void>();
+        const finishing = settlement.promise;
         this.turnFinishing = finishing;
+        void this.finishTurn().then(settlement.resolve, settlement.reject);
         void finishing.finally(() => {
           if (this.turnFinishing !== finishing) return;
           this.turnFinishing = null;
@@ -1122,8 +1125,13 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   async interrupt(): Promise<void> {
-    // Pi already settled. Stats belong to the old turn; abort could hit a newer extension run.
-    if (this.turnFinishing) return;
+    // Pi already settled. Abort could hit a newer extension run, but a controlled caller
+    // must not retire the old turn before its terminal accounting has had a chance to publish.
+    const finishing = this.turnFinishing;
+    if (finishing) {
+      await finishing;
+      return;
+    }
     this.goalReply = null;
     if (!this.child) return;
     await this.request('abort').catch((e) => this.ctx.log('warn', `abort failed: ${errorMessage(e)}`));
