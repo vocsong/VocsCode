@@ -35,8 +35,7 @@ describe('shared model catalog refresh', () => {
     render(<SessionControls session={session} />);
     await act(async () => { await useStore.getState().refreshModelCatalog('pi'); });
     fireEvent.click(screen.getByRole('button', { name: /^Model:/ }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /More models/ }));
-    fireEvent.click(screen.getByTitle('openai/gpt-6.2').closest('button')!);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^openai\/gpt-6\.2/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:setModel', { id: 'existing', model: { provider: 'openai', model: 'gpt-6.2' } }));
     expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['harness:models', 'sessions:setModel']);
     expect(useStore.getState().drafts.existing).toBe('Keep my draft');

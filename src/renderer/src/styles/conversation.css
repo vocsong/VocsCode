@@ -171,10 +171,6 @@
   top: auto;
   bottom: calc(100% + 6px);
 }
-/* The expanded quick choices use more of the viewport, but still scroll for long lists. */
-.run-controls .dropdown-menu:has(.model-menu:not(.model-menu-wide)) {
-  max-height: 76vh;
-}
 .run-more-label {
   padding: 8px 8px 4px;
   font-size: 11px;
@@ -250,22 +246,249 @@
   color: var(--fg-muted);
   font-weight: 400;
 }
-.model-menu:not(.model-menu-wide) .menu-item {
-  padding-block: 5px;
+/* Model panel: Harness → Model → Effort columns under a breadcrumb of the current path. */
+/* --mpc-room is the measured space between the pill and the window edge on the side it opens. */
+.model-panel {
+  display: flex;
+  flex-direction: column;
+  height: min(500px, var(--mpc-room, 500px));
+  font-size: 12.5px;
 }
-/* A short-list row keeps the model name whole; the catalog's label truncates instead. */
-.model-menu-models .menu-item-label {
-  flex: 0 1 auto;
-  max-width: 80%;
+.mpc-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-faint);
+  white-space: nowrap;
 }
-.model-menu-models .menu-item-hint {
+.mpc-crumb {
+  color: var(--fg);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mpc-crumb-fast {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.mpc-cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(104px, 150px) minmax(150px, 1fr) minmax(112px, 170px);
+}
+.mpc-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mpc-col + .mpc-col {
+  border-left: 1px solid var(--border);
+}
+.mpc-col-side {
+  background: var(--bg-sunken);
+}
+.mpc-effort {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mpc-head {
+  padding: 9px 12px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+}
+.mpc-head-hint {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.mpc-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-muted);
+}
+.mpc-search input {
   flex: 1;
   min-width: 0;
-  max-width: none;
-  text-align: right;
+  border: none;
+  background: none;
+  outline: none;
+  color: var(--fg);
+  font-size: 12.5px;
+  padding: 2px 0;
 }
-.model-menu .menu-item > .icon:last-child:not([data-icon='check']) {
+.mpc-clear,
+.mpc-star {
+  border: none;
+  background: none;
   color: var(--fg-faint);
+  cursor: pointer;
+  display: flex;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+}
+.mpc-clear:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+.mpc-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 6px 6px;
+}
+.mpc-group {
+  padding: 8px 8px 3px;
+  font-size: 10.5px;
+  color: var(--fg-faint);
+}
+.mpc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+}
+.mpc-row:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.mpc-row:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.mpc-row.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mpc-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mpc-hint {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-faint);
+}
+.mpc-model {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+}
+.mpc-model:hover {
+  background: var(--bg-hover);
+}
+.mpc-model .mpc-row:hover {
+  background: none;
+}
+.mpc-model.on {
+  background: var(--accent-soft);
+}
+.mpc-model .mpc-row.on {
+  background: none;
+}
+/* Stars stay out of the way until the row is pointed at, unless the model is a favourite. */
+.mpc-star {
+  margin-right: 4px;
+  opacity: 0;
+}
+.mpc-model:hover .mpc-star,
+.mpc-star:focus-visible,
+.mpc-star.fav {
+  opacity: 1;
+}
+.mpc-star:hover,
+.mpc-star.fav {
+  color: var(--amber);
+}
+.mpc-star.fav .icon {
+  fill: currentColor;
+}
+.mpc-note {
+  font-size: 11px;
+  color: var(--fg-faint);
+  padding: 6px 12px;
+  line-height: 1.35;
+}
+.mpc-fast {
+  border-top: 1px solid var(--border);
+  padding: 10px 10px 4px;
+}
+.mpc-fast .mpc-note {
+  padding: 4px 2px 0;
+  text-align: center;
+}
+.mpc-fast-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.mpc-fast-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.mpc-fast-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.mpc-fast-btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mpc-fast-state {
+  color: var(--fg-faint);
+  font-weight: 400;
+}
+.mpc-fast-btn.on .mpc-fast-state {
+  color: inherit;
+}
+.mpc-price {
+  padding: 4px 12px 10px;
+  font-size: 11px;
+  color: var(--fg-faint);
+  text-align: center;
 }
 .model-menu-back {
   color: var(--fg-muted);
@@ -1918,11 +2141,22 @@
   min-width: 0;
   left: clamp(0px, anchor(--run-control left, 0px), calc(100% - var(--run-menu-width)));
 }
-.composer-actions .run-controls .dropdown-menu:has(.model-menu) {
-  --run-menu-width: 330px;
+/* The model panel is wider than most composers, so it floats over the window instead of the footer:
+   above the pill, starting at its left edge and pushed back inside the window when it would spill. */
+.composer-actions .run-controls .dropdown-menu:has(.model-panel) {
+  --run-menu-width: min(720px, calc(100vw - 24px));
+  position: fixed;
+  left: clamp(12px, anchor(--run-control left, 12px), calc(100vw - var(--run-menu-width) - 12px));
+  bottom: calc(anchor(--run-control top, 80px) + 8px);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
 }
-.composer-actions .run-controls .dropdown-menu:has(.model-menu-wide) {
-  --run-menu-width: 390px;
+/* Near the top of the window (the upper pane of a vertical split) it opens below the pill instead. */
+.composer-actions .run-controls .dropdown-menu:has(.model-panel[data-side='below']) {
+  top: calc(anchor(--run-control bottom, 80px) + 8px);
+  bottom: auto;
 }
 .composer-actions .run-controls > .dropdown:first-child {
   flex: 0 1 auto;
