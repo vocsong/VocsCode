@@ -410,10 +410,10 @@ it('appends earlier Pi prose before releasing a held tail on a partial snapshot'
 it('recovers finalized Pi prose when the closing snapshot shifts a published tool slot', () => replay(async ({ feed, live, restart }) => {
   feed(start);
   feed(tool); // Compact update puts the tool at index 1; the closing snapshot puts it at 0.
-  feed(end(toolBlock, textBlock('recovered from the closing snapshot')));
+  feed(end(toolBlock, thinkingBlock('plan'), textBlock('recovered from the closing snapshot')));
   feed(endTool);
   const before = await live();
-  expect.soft(visible(before)).toStrictEqual([userRow, toolRow, assistant('recovered from the closing snapshot')]);
+  expect.soft(visible(before)).toStrictEqual([userRow, toolRow, assistant('recovered from the closing snapshot', 'plan')]);
   expect(await restart()).toStrictEqual(before);
 }));
 

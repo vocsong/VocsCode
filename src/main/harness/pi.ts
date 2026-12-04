@@ -590,7 +590,12 @@ export class PiAdapter implements HarnessAdapter {
     }
     segmentEnds.set(segmentStart, content.length);
 
-    const from = this.assistantStartIn(cursor, content);
+    const observedFrom = this.assistantStartIn(cursor, content);
+    const lastTool = this.closedSegments.at(-1);
+    const finalToolIndex = lastTool && positions.get(lastTool.toolId);
+    // A compact update's index can disagree with the closing snapshot. Anchor the
+    // final segment to the published tool ID so it can't also be recovered as an orphan.
+    const from = finalToolIndex === undefined ? observedFrom : finalToolIndex + 1;
     const recoverInOrder = from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId));
     // Correct published rows in place. When all boundaries resolve, leave missing rows
     // for the ordered pass below, including segments whose tool closed without a row.
@@ -610,7 +615,8 @@ export class PiAdapter implements HarnessAdapter {
     const settleTail = () => {
       const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
       let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
-      if (from !== undefined && !tail.length && !owned.has(from)) {
+      // Cached deltas use the update's coordinates, not a shifted snapshot's.
+      if (from !== undefined && from === observedFrom && !tail.length && !owned.has(from)) {
         const fallbackLimit = Math.min(limit, this.assistantDeltaLimit(from));
         // Releasing a held delta can publish a row, so wait for the tail's slot too.
         this.releaseHeldDeltas(from, fallbackLimit);
