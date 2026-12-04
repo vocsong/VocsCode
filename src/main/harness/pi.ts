@@ -37,6 +37,10 @@ type PiTextDelta = 'text_delta' | 'thinking_delta';
 type PiAssistantItem = Extract<TranscriptItem, { kind: 'assistant' }>;
 type PiSegmentStart = number | { toolId: string; from: number; crossedOpenSlot?: boolean };
 
+function piContentText(content: PiContentBlock[]): string {
+  return content.flatMap((block) => block?.type === 'text' && block.text ? [block.text] : []).join('');
+}
+
 export class PiAdapter implements HarnessAdapter {
   readonly id = 'pi' as const;
   private child: ChildProcess | null = null;
@@ -533,13 +537,18 @@ export class PiAdapter implements HarnessAdapter {
     return limit;
   }
 
-  private releaseHeldDeltas(start: number, limit = this.assistantDeltaLimit(start)): void {
+  private releaseHeldDeltas(start: number, limit = this.assistantDeltaLimit(start)): string {
+    let text = '';
     for (const [index, { type, delta }] of [...this.heldDeltas].sort(([a], [b]) => a - b)) {
       if (index < limit) {
         this.heldDeltas.delete(index);
-        if (index >= start) this.streamAssistantDelta(type, delta);
+        if (index >= start) {
+          this.streamAssistantDelta(type, delta);
+          if (type === 'text_delta') text += delta;
+        }
       }
     }
+    return text;
   }
 
   private clearContentBlocks(): void {
@@ -575,8 +584,7 @@ export class PiAdapter implements HarnessAdapter {
       .sort(([a], [b]) => a - b).map(([, block]) => block);
   }
 
-  private settleAssistantContent(content: PiContentBlock[], model?: string, row = this.currentAssistant): PiAssistantItem | null {
-    const text = content.flatMap((block) => block?.type === 'text' && block.text ? [block.text] : []).join('');
+  private settleAssistantContent(content: PiContentBlock[], model?: string, row = this.currentAssistant, text = piContentText(content)): PiAssistantItem | null {
     const thinking = content.flatMap((block) => block?.type === 'thinking' && block.thinking ? [block.thinking] : []).join('\n');
     const item = row ?? (text || thinking ? this.newAssistant() : null);
     if (!item) return null;
@@ -612,11 +620,11 @@ export class PiAdapter implements HarnessAdapter {
       segmentStart = index + 1;
     }
     segmentEnds.set(segmentStart, content.length);
-    const updateFrom = this.assistantStartIn(cursor, content);
+    const updateFrom = typeof cursor === 'number' ? cursor : undefined;
     const lastTool = this.closedSegments.at(-1);
     const lastPosition = lastTool && positions.get(lastTool.toolId);
-    // Use the published tool's snapshot slot so the tail cannot overlap an orphan segment.
-    const from = lastPosition === undefined ? updateFrom : lastPosition + 1;
+    // A snapshot ID proves a source position, not an update slot.
+    const from = lastPosition === undefined ? this.assistantStartIn(cursor, content) : lastPosition + 1;
     const shifted = from !== updateFrom;
     // An open call can be absent from a partial closing snapshot. When coordinates moved,
     // only reuse the update cache for text beyond the last anchored tool, not snapshot prose.
@@ -632,31 +640,34 @@ export class PiAdapter implements HarnessAdapter {
     // A correction preserves the transcript position, but the source slot determines answer recency.
     let latestSlot = -1;
     let latestText: string | undefined;
-    const consider = (slot: number, item: PiAssistantItem | null) => {
-      if (slot >= latestSlot && item?.text) {
+    const consider = (slot: number, text: string | undefined) => {
+      if (slot >= latestSlot && text) {
         latestSlot = slot;
-        latestText = item.text;
+        latestText = text;
       }
     };
-    const recovered = new Map<number, () => PiAssistantItem | null>();
+    const recovered = new Map<number, () => string | undefined>();
     for (const { start, toolId, item } of this.closedSegments) {
       const to = positions.get(toolId);
       if (to === undefined) {
         // An empty snapshot can omit already-published prefixes, but the open-tool barrier still applies.
         const from = typeof start === 'number' ? start : start.from;
-        if (!content.length && from < limit) consider(from, item);
+        if (!content.length && from < limit) consider(from, item?.text);
         continue;
       }
       const from = this.assistantStartIn(start, content, to);
       const segmentEnd = from === undefined ? undefined : segmentEnds.get(from);
       if (from !== undefined && segmentEnd !== undefined && from < to && from < limit && !owned.has(from)) {
         const blocks = content.slice(from, Math.min(segmentEnd, limit));
-        if (item) consider(from, this.settleAssistantContent(blocks, undefined, item));
-        else recovered.set(from, () => this.settleAssistantContent(blocks, undefined, null));
+        if (item) consider(from, this.settleAssistantContent(blocks, undefined, item)?.text);
+        else recovered.set(from, () => this.settleAssistantContent(blocks, undefined, null)?.text);
         owned.add(from);
       }
     }
-    const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
+    // An unindexed close cannot place the tail before an omitted open slot.
+    // Keep the existing prefix bound; only the snapshot tail has lost its anchor.
+    const sourceTailLimit = omittedOpen && updateFrom === undefined ? Math.min(limit, from ?? Infinity) : limit;
+    const tailLimit = from === undefined ? sourceTailLimit : Math.min(sourceTailLimit, segmentEnds.get(from) ?? sourceTailLimit);
     // Cache keys use update coordinates. An omitted update tool cannot establish
     // where a different, snapshot-only tool belongs in those coordinates.
     const pendingId = pending < 0 ? undefined : content[pending]?.id;
@@ -666,34 +677,37 @@ export class PiAdapter implements HarnessAdapter {
     const shiftedCacheLimit = pending < 0 || pendingInUpdates !== undefined
       ? Math.min(updateLimit, pendingInUpdates ?? Infinity)
       : 0;
+    // Without an unresolved tool, a forward snapshot match can release the
+    // deferred tail of an unindexed close. It cannot locate an open slot.
+    const cacheFrom = updateFrom ?? (limit === Infinity ? this.assistantStartIn(cursor, content) : undefined);
     const settleTail = () => {
-      let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
-      if (from !== undefined && updateFrom !== undefined && !owned.has(from) && !tail.length &&
-          (!shifted || (updateFrom < shiftedCacheLimit && from <= snapshotLimit && (omittedOpen || from === content.length)))) {
-        const fallbackLimit = Math.min(shifted ? shiftedCacheLimit : limit, this.assistantDeltaLimit(updateFrom));
+      const anchored = from !== undefined && !owned.has(from);
+      let tail = anchored ? content.slice(from, tailLimit) : [];
+      let releasedText = '';
+      if (anchored && cacheFrom !== undefined && !tail.length &&
+          (from === cacheFrom || (cacheFrom < shiftedCacheLimit && from <= snapshotLimit && (omittedOpen || from === content.length)))) {
+        const fallbackLimit = Math.min(from === cacheFrom ? limit : shiftedCacheLimit, this.assistantDeltaLimit(cacheFrom));
         // This can allocate a row, so release deltas at the tail's turn in the ordered pass.
-        this.releaseHeldDeltas(updateFrom, fallbackLimit);
-        tail = this.completedContent(updateFrom, content.length && !shifted ? tailLimit : fallbackLimit);
+        releasedText = this.releaseHeldDeltas(cacheFrom, fallbackLimit);
+        tail = this.completedContent(cacheFrom, content.length && from === cacheFrom ? tailLimit : fallbackLimit);
       }
-      return this.settleAssistantContent(tail, model);
+      const text = piContentText(tail);
+      const item = this.settleAssistantContent(tail, model, this.currentAssistant, text);
+      // Retaining a streamed row for presentation does not prove its prose belongs
+      // before a tool in different coordinates. Only bounded source/update text does.
+      if (anchored && (shifted ? limit === Infinity : from < limit)) return item?.text;
+      if (anchored && shifted) return text || releasedText;
+      if (from === undefined && typeof cursor !== 'number' && !cursor.crossedOpenSlot && limit === Infinity) return item?.text;
+      return undefined;
     };
-    if (this.currentAssistant) {
-      const item = settleTail();
-      if (from !== undefined && !owned.has(from) && (from < limit ||
-          (shifted && omittedOpen && from <= snapshotLimit && updateFrom !== undefined && updateFrom < shiftedCacheLimit))) {
-        consider(from, item);
-      } else if (from === undefined && typeof cursor !== 'number' && !cursor.crossedOpenSlot && limit === Infinity) {
-        // An already-streamed tail after a published, unindexed tool is admissible even
-        // when its exact slot cannot be recovered. Do not infer additional text from the snapshot.
-        consider(cursor.from, item);
-      }
-    } else if (from !== undefined && !owned.has(from)) recovered.set(from, settleTail);
+    if (this.currentAssistant) consider(from ?? (typeof cursor === 'number' ? cursor : cursor.from), settleTail());
+    else if (from !== undefined && !owned.has(from)) recovered.set(from, settleTail);
     // Out-of-order tool ends can leave segments without an owner. Recover them only
     // when all closed boundaries are verified, without moving published tool rows.
     if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
       for (const [start, end] of segmentEnds) {
         if (start !== from && start < limit && !owned.has(start)) {
-          recovered.set(start, () => this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model, null));
+          recovered.set(start, () => this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model, null)?.text);
         }
       }
     }
