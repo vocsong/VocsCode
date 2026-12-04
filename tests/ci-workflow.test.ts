@@ -174,7 +174,8 @@ describe('sharded suites keep the required checks', () => {
     // A skipped required check counts as passing, so the aggregate must run after a failed need.
     expect(conditionOf(body)).toMatch(/^"?always\(\)/);
     expect(body).toContain("RESULTS: ${{ join(needs.*.result, ' ') }}");
-    expect(body).toContain("r.every((x) => x === 'success') ? 0 : 1");
+    expect(body).toContain('[ -n "$RESULTS" ] || exit 1');
+    expect(body).toContain('for result in $RESULTS; do [ "$result" = success ] || exit 1; done');
     expect(body).not.toContain('continue-on-error');
   });
 

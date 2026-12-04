@@ -108,7 +108,10 @@ jobs:
       - name: Require every part to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: node -e "const r = process.env.RESULTS.split(' '); console.log('needs:', r.join(', ')); process.exit(r.length && r.every((x) => x === 'success') ? 0 : 1)"
+        run: |
+          echo "Results: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
 
   # Full no-provider Electron coverage runs on Windows in the release tier, in four serial shards.
   e2e-shards:
@@ -159,7 +162,10 @@ jobs:
       - name: Require every shard to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: node -e "const r = process.env.RESULTS.split(' '); console.log('needs:', r.join(', ')); process.exit(r.length && r.every((x) => x === 'success') ? 0 : 1)"
+        run: |
+          echo "Results: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
 
   # Package-only regressions need the real asar layout, not Electron launched against out/.
   # Keep this behind the full E2E gate; develop PRs do not build installers.

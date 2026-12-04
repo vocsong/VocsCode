@@ -307,7 +307,14 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
 `.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable
-Object suite, and a production build. `test:pr` runs a reviewed fast Vitest allowlist
+Object suite, and a production build. Typecheck, lint, the relay suite and the build run in one job
+beside the offline tests, which split across three Ubuntu shards; no-provider E2E splits across four
+Windows shards. `scripts/test-shard.mjs` deals the sorted file list round-robin
+(`VOCS_CODE_TEST_SHARD=<index>/<total>` for `test:pr` and `test:e2e:ci`), so each file runs in
+exactly one shard and each shard still runs its files serially. The no-skip checks cover the files a
+shard owns. The `typecheck · test · build (ubuntu)` and `e2e, no provider credit (windows)` jobs
+only aggregate: they keep the required check names and pass only when every part passed. Locally,
+leave the variable unset to run everything. `test:pr` runs a reviewed fast Vitest allowlist
 (`scripts/pr-test-files.json`) with two isolated Vitest workers. It then runs, serially, every other
 offline test file the PR reaches through the import graph (`vitest --changed` against the merge base
 with `origin/develop`, the same selection as `test:changed`; the gate checks out full history for
