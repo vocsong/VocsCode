@@ -67,9 +67,16 @@ export interface SessionManagerDeps {
    * the three harnesses with a system prompt take it at start, the rest through the first message.
    */
   appInstructions?: (harness: HarnessId) => Promise<string | undefined>;
+  /** Main-process routine lifecycle; absent in hosts without a scheduler. */
+  routines?: {
+    onSessionIdle(sessionId: string): Promise<void>;
+    removeForSession(sessionId: string): Promise<void>;
+  };
   /** Test seam: how long an ordinary Stop waits for its adapter's disposal before releasing the session. */
   disposeWaitMs?: number;
 }
+
+export type SessionSendSource = 'user' | 'goal' | 'routine';
 
 export interface ControlledTurnResult {
   outcome: 'succeeded' | 'failed' | 'interrupted' | 'unknown';
@@ -125,6 +132,8 @@ export interface ActiveSession {
   adapter: HarnessAdapter;
   /** Input acceptance is not a terminal turn observation (including ordinary source writers). */
   turnPending?: symbol;
+  /** Claude's SDK queue does not report its length through session metadata. */
+  routineQueuedBehindClaudeTurn?: symbol;
   turnBuilderScan?: AbortController;
   /** While this turn is live, do not send possibly echoed skill content to diagnostics or titling. */
   sharedSkillTurn?: boolean;

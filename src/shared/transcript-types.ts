@@ -81,6 +81,8 @@ export type TranscriptItem =
       userInput?: { id: string; sessionId: string; ts: number; tokens: number };
       /** Host receipt of the Shared skill revision dispatched for this command, never the skill body. */
       sharedSkill?: import('./shared-skills').SharedSkillReceipt;
+      /** Host provenance for a routine fire, including queued fires. */
+      routine?: { id: string; name: string };
       /** Historical host-authored text. Readable, but not a user prompt or editable input. */
       origin?: string;
     }
