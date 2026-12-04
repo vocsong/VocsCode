@@ -107,7 +107,7 @@ export async function preparePiLaunch(
   const ephemeral = gatewayServers;
   const persisted = mcpServers.filter((server) => !gatewayServers.includes(server));
   const extensionPaths = [
-    ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts']
+    ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
       .map((name) => ctx.runtime.resource('pi', name)),
     ctx.runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts'),
   ];

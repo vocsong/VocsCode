@@ -176,7 +176,9 @@ describe('Pi adapter startup capability boundary', () => {
     expect(args.some((arg) => arg.endsWith('vocs-code-subagents.ts'))).toBe(true);
     expect(installPiAgentOverrides).toHaveBeenCalledOnce();
     const extensions = args.flatMap((arg, index) => arg === '-e' ? [args[index + 1]] : []);
-    expect(extensions.filter((file) => file?.endsWith('builder-wake.ts'))).toEqual([
+    expect(extensions).toEqual([
+      ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
+        .map((name) => path.join(root, 'resources', 'pi', name)),
       path.join(root, 'resources', 'skills', 'vfeature', 'pi', 'builder-wake.ts')
     ]);
     expect(spawn.spawnTool.mock.calls[0][2].env.VOCS_CODE_SUBAGENT_DIR).toContain(path.join('pi', 'subagents'));
