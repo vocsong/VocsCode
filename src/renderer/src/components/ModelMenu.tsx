@@ -3,14 +3,14 @@
  * with the current path as a breadcrumb. Model, effort and Fast changes keep the panel open so all
  * three can be set together; switching harness closes it, because the catalog belongs to the harness.
  */
-import { useMemo, useState, type KeyboardEvent } from 'react';
+import { Fragment, useMemo, useState, type KeyboardEvent } from 'react';
 import type { EffortLevel, ModelInfo, ModelRef, SessionMeta } from '../../../shared/types';
 import { EFFORT_LEVELS, HARNESS_BY_ID } from '../../../shared/harness-meta';
 import { modelName, modelRefName } from '../../../shared/model-names';
 import type { SessionControlOption } from '../session-controls';
 import { invoke } from '../api';
 import { useCanInvoke } from '../capabilities';
-import { fmtTokens } from '../format';
+import { fmtTokens, harnessShort } from '../format';
 import { useStore } from '../store';
 import { Icon, Spinner } from './ui';
 import { FastModeSwitch } from './FastModeSwitch';
@@ -75,26 +75,30 @@ export function ModelMenu({
         <div className="mpc-col mpc-col-side" role="group" aria-label="Harness" data-mpc-col="">
           <div className="mpc-head">Harness</div>
           <div className="mpc-scroll">
-            {choices.map((c) => (
-              <button
-                key={c.key}
-                type="button"
-                role="menuitemradio"
-                aria-checked={c.current}
-                data-mpc-item=""
-                className={`mpc-row${c.current ? ' on' : ''}`}
-                // The current row stays focusable so arrow keys can land on it.
-                disabled={c.disabled && !c.current}
-                title={c.label}
-                onClick={() => {
-                  if (c.current) return;
-                  close();
-                  switchSessionHarness(session, c.harness, toast, undefined, c.acpAgent);
-                }}
-              >
-                <span className="mpc-row-name">{c.label}</span>
-                {c.current ? <Icon name="chevronRight" size={12} /> : c.hint && <span className="mpc-hint">{c.hint}</span>}
-              </button>
+            {choices.map((c, i) => (
+              <Fragment key={c.key}>
+                {/* ACP presets sit under their own heading so the column shows their names, not a repeated prefix. */}
+                {c.preset !== undefined && choices[i - 1]?.preset === undefined && <div className="mpc-group">{harnessShort('acp')}</div>}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={c.current}
+                  aria-label={c.label}
+                  data-mpc-item=""
+                  className={`mpc-row${c.current ? ' on' : ''}`}
+                  // The current row stays focusable so arrow keys can land on it.
+                  disabled={c.disabled && !c.current}
+                  title={c.hint ? `${c.label} — ${c.hint}` : c.label}
+                  onClick={() => {
+                    if (c.current) return;
+                    close();
+                    switchSessionHarness(session, c.harness, toast, undefined, c.acpAgent);
+                  }}
+                >
+                  <span className="mpc-row-name">{c.preset ?? c.label}</span>
+                  {c.current ? <Icon name="chevronRight" size={12} /> : c.hint && <span className="mpc-hint">{c.hint}</span>}
+                </button>
+              </Fragment>
             ))}
             {availabilityError && (
               <button type="button" role="menuitem" data-mpc-item="" className="mpc-row" onClick={() => { close(); void refreshAvailability(); }}>

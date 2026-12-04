@@ -52,13 +52,18 @@ export interface HarnessChoice {
   key: string;
   harness: HarnessId;
   acpAgent?: string;
+  /** Full name, e.g. `ACP · Gemini CLI`; a preset row shows only `preset` under an ACP heading. */
   label: string;
+  preset?: string;
   current: boolean;
   disabled: boolean;
   hint?: string;
 }
 
-/** The current harness first, then every other harness in catalogue order, with why a row cannot be picked. */
+/**
+ * The current harness first, then every other harness in catalogue order, then one row per ACP
+ * preset, each with why it cannot be picked.
+ */
 export function useHarnessChoices(session: SessionMeta): { choices: HarnessChoice[]; reason?: string } {
   const availability = useStore((s) => s.availability);
   const availabilityError = useStore((s) => s.availabilityError);
@@ -66,6 +71,7 @@ export function useHarnessChoices(session: SessionMeta): { choices: HarnessChoic
   const reason = switchHarnessDisabledReason(session);
   const { harness, acpAgent } = session.config;
   const ordered = [HARNESS_BY_ID[harness], ...HARNESSES.filter((x) => x.id !== harness)];
+  const presets: HarnessChoice[] = [];
   const choices = ordered.flatMap((x): HarnessChoice[] => {
     const av = availability[x.id];
     const unavailable = !!av && !av.available;
@@ -75,19 +81,15 @@ export function useHarnessChoices(session: SessionMeta): { choices: HarnessChoic
       const current = x.id === harness;
       return [{ key: x.id, harness: x.id, label: harnessShort(x.id), current, disabled: current || blocked, hint }];
     }
-    const presetRows = acpAgents.map((preset): HarnessChoice => {
+    for (const preset of acpAgents) {
       const current = harness === 'acp' && acpAgent === preset.id;
-      return { key: `acp:${preset.id}`, harness: 'acp', acpAgent: preset.id, label: `${harnessShort('acp')} · ${preset.name}`, current, disabled: current || blocked, hint };
-    });
-    // An ACP session whose preset was since deleted still shows where it is.
-    if (harness === 'acp' && !presetRows.some((row) => row.current)) {
-      presetRows.unshift({ key: 'acp', harness: 'acp', label: harnessShort('acp'), current: true, disabled: true });
+      presets.push({ key: `acp:${preset.id}`, harness: 'acp', acpAgent: preset.id, label: `${harnessShort('acp')} · ${preset.name}`, preset: preset.name, current, disabled: current || blocked, hint });
     }
-    return presetRows.length ? presetRows : [{ key: 'acp', harness: 'acp', label: harnessShort('acp'), current: false, disabled: true, hint: 'No preset' }];
+    // An ACP session whose preset was since deleted still shows where it is.
+    if (harness === 'acp' && !presets.some((row) => row.current)) return [{ key: 'acp', harness: 'acp', label: harnessShort('acp'), current: true, disabled: true }];
+    return presets.length ? [] : [{ key: 'acp', harness: 'acp', label: harnessShort('acp'), current: false, disabled: true, hint: 'No preset' }];
   });
-  // The current row leads even when it is one ACP preset among several.
-  choices.sort((a, b) => Number(b.current) - Number(a.current));
-  return { choices, reason };
+  return { choices: [...choices, ...presets], reason };
 }
 
 /** Harness list for the header's Switch harness dropdown. */

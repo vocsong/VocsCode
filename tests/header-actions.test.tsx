@@ -470,16 +470,19 @@ describe('composer run controls', () => {
     expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'acp', acpAgent: 'gemini-cli' });
     unmount();
 
-    // The composer panel shows each preset as a row; the current preset leads, checked.
+    // The composer panel lists each preset by name under an ACP heading, the current one checked.
     const controls = setupControls({ config: { harness: 'acp', acpAgent: 'dsh', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
     act(() => {
       useStore.setState({ settings: { acpAgents: presets } as never });
     });
     fireEvent.click(controls.container.querySelector('[title="Model"]') as HTMLElement);
-    const harness = within(screen.getByRole('group', { name: 'Harness' }));
+    const column = screen.getByRole('group', { name: 'Harness' });
+    const harness = within(column);
+    expect([...column.querySelectorAll('.mpc-group')].map((g) => g.textContent)).toEqual(['ACP']);
     const rows = harness.getAllByRole('menuitemradio');
-    expect(rows[0].textContent).toContain('ACP · DeepSeek Harness');
-    expect(rows[0].getAttribute('aria-checked')).toBe('true');
+    expect(rows.slice(-2).map((row) => row.textContent)).toEqual(['DeepSeek Harness', 'Gemini CLI']);
+    expect(harness.getByRole('menuitemradio', { checked: true }).getAttribute('aria-label')).toBe('ACP · DeepSeek Harness');
+    expect(screen.getByLabelText('Current selection').textContent).toMatch(/^ACP · DeepSeek Harness/);
     invokeMock.mockResolvedValueOnce(session('s_h', { config: { harness: 'acp', acpAgent: 'gemini-cli', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
     fireEvent.click(harness.getByRole('menuitemradio', { name: /ACP · Gemini CLI/ }));
     expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'acp', acpAgent: 'gemini-cli' });

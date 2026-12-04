@@ -1377,16 +1377,29 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
         if (theme === 'dark' && width === 320) {
           // Full-width menus must not overflow a split pane just to keep their left edges aligned.
           const menu = footer.getByRole('menu');
-          for (const pill of [modelPill, permission]) {
-            await pill.click();
-            await menu.waitFor();
-            const [popup, row, button] = await Promise.all([menu.boundingBox(), footer.boundingBox(), pill.boundingBox()]);
-            expect(popup!.x).toBeGreaterThanOrEqual(row!.x - 1);
-            expect(popup!.x).toBeLessThan(button!.x);
-            expect(Math.abs((popup!.x + popup!.width) - (row!.x + row!.width))).toBeLessThanOrEqual(1);
-            await win.keyboard.press('Escape');
-            await menu.waitFor({ state: 'hidden' });
-          }
+          await permission.click();
+          await menu.waitFor();
+          const [popup, row, button] = await Promise.all([menu.boundingBox(), footer.boundingBox(), permission.boundingBox()]);
+          expect(popup!.x).toBeGreaterThanOrEqual(row!.x - 1);
+          expect(popup!.x).toBeLessThan(button!.x);
+          expect(Math.abs((popup!.x + popup!.width) - (row!.x + row!.width))).toBeLessThanOrEqual(1);
+          await win.keyboard.press('Escape');
+          await menu.waitFor({ state: 'hidden' });
+
+          // The model panel is deliberately wider than a split pane: it floats above the pill, from
+          // its left edge, and stays inside the window rather than the pane.
+          await modelPill.click();
+          await menu.waitFor();
+          const [panel, pill] = await Promise.all([menu.boundingBox(), modelPill.boundingBox()]);
+          const view = win.viewportSize()!;
+          expect(panel!.width).toBeGreaterThan(row!.width);
+          expect(panel!.x).toBeGreaterThanOrEqual(0);
+          expect(panel!.x + panel!.width).toBeLessThanOrEqual(view.width);
+          expect(panel!.y).toBeGreaterThanOrEqual(0);
+          expect(panel!.y + panel!.height).toBeLessThanOrEqual(pill!.y);
+          if (pill!.x + panel!.width <= view.width - 12) expect(Math.abs(panel!.x - pill!.x)).toBeLessThanOrEqual(1);
+          await win.keyboard.press('Escape');
+          await menu.waitFor({ state: 'hidden' });
         }
 
         await sendOptions.click();
