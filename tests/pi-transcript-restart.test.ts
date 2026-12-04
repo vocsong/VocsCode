@@ -21,6 +21,7 @@ async function replay(check: (fixture: {
   appended(): Promise<TranscriptItem[]>;
   restart(): Promise<TranscriptItem[]>;
   settled(): Promise<void>;
+  dispose(): Promise<void>;
   writes: { mock: { calls: Parameters<SessionStore['appendTranscript']>[] } };
 }) => Promise<void>) {
   const id = 'pi-replay';
@@ -80,6 +81,7 @@ async function replay(check: (fixture: {
         if (!finishing) throw new Error('Pi turn did not start finalizing');
         await finishing;
       },
+      dispose: async () => { await adapter?.dispose(); },
       writes,
     });
   } finally {
@@ -201,6 +203,134 @@ it.each([
   expect.soft(before.filter(({ kind }) => kind === 'tool')).toMatchObject([{ id: call.id, status: 'done', output: 'result' }]);
   expect.soft(before.filter(({ kind }) => kind === 'turn')).toMatchObject([{ status: 'completed' }]);
   expect.soft(writes.mock.calls.flatMap(([, item]) => item.kind === 'assistant' ? [item.streaming] : [])).toEqual([false, false]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+const indexedUpdate = (type: string, contentIndex: number, fields: object = {}) =>
+  compactUpdate({ type, contentIndex, ...fields });
+const executeStart = (toolCall = call) => ({ type: 'tool_execution_start', toolCallId: toolCall.id, toolName: toolCall.name, args: toolCall.arguments });
+const a4Marker = 'indexed prose exactly once';
+
+it.each(['text', 'thinking'] as const)('A4: keeps %s after a Pi tool whose ID arrives late', (kind) => replay(async ({ feed, live, appended, restart, settled }) => {
+  const block = kind === 'text' ? textBlock(a4Marker) : thinkingBlock(a4Marker);
+  const row = kind === 'text' ? assistant(a4Marker) : assistant('', a4Marker);
+  feed(start);
+  feed(indexedUpdate('toolcall_start', 0, { id: '', toolName: call.name }));
+  feed(indexedUpdate(`${kind}_delta`, 1, { delta: a4Marker }));
+  feed(indexedUpdate('toolcall_delta', 0, { delta: '' }));
+  expect(visible(await live())).toStrictEqual([userRow]);
+  feed(indexedUpdate('toolcall_end', 0, { toolCall: call }));
+  feed(indexedUpdate(`${kind}_end`, 1, { content: a4Marker }));
+  feed(end(toolBlock, block));
+  feed(executeStart());
+  feed(endTool);
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before), 'one post-tool marker').toStrictEqual([userRow, toolRow, row, { kind: 'turn' }]);
+  expect.soft(await appended()).toStrictEqual(before);
+  expect.soft(before.filter(({ kind }) => kind === 'tool')).toMatchObject([{ id: call.id, status: 'done' }]);
+  expect.soft(before.at(-1)).toMatchObject({ kind: 'turn', status: 'completed' });
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it('A4: keeps the segment between Pi tools when the first prefix is still closing', () => replay(async ({ feed, live, appended, restart, settled }) => {
+  const next = { ...call, id: 'read-2' };
+  const prior = 'prior prose';
+  feed(start);
+  feed(indexedUpdate('text_delta', 0, { delta: prior }));
+  feed(indexedUpdate('toolcall_start', 1, { id: call.id }));
+  feed(indexedUpdate('text_delta', 2, { delta: a4Marker }));
+  feed(indexedUpdate('toolcall_end', 1, { toolCall: call }));
+  feed(indexedUpdate('text_end', 0, { content: prior }));
+  feed(indexedUpdate('text_end', 2, { content: a4Marker }));
+  feed(indexedUpdate('toolcall_start', 3, { id: next.id }));
+  feed(indexedUpdate('toolcall_end', 3, { toolCall: next }));
+  const rows = [userRow, assistant(prior), toolRow, assistant(a4Marker), { kind: 'tool', id: next.id }];
+  expect.soft(visible(await live()), 'one marker between tools before message end').toStrictEqual(rows);
+  feed(end(textBlock(prior), toolBlock, textBlock(a4Marker), { type: 'toolCall', ...next }));
+  feed(executeStart());
+  feed(endTool);
+  feed(executeStart(next));
+  feed({ ...endTool, toolCallId: next.id });
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before), 'one marker between tools after message end').toStrictEqual([...rows, { kind: 'turn' }]);
+  expect.soft(await appended()).toStrictEqual(before);
+  expect.soft(before.filter(({ kind }) => kind === 'tool')).toMatchObject([{ id: call.id, status: 'done' }, { id: next.id, status: 'done' }]);
+  expect.soft(before.at(-1)).toMatchObject({ kind: 'turn', status: 'completed' });
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it('A4: keeps finalized Pi prose after a length-limited tool gets its error row', () => replay(async ({ feed, live, appended, restart, settled }) => {
+  feed(start);
+  feed(indexedUpdate('toolcall_start', 0, { id: call.id }));
+  feed(indexedUpdate('text_delta', 1, { delta: a4Marker }));
+  feed(indexedUpdate('text_end', 1, { content: a4Marker }));
+  const final = end(toolBlock, textBlock(a4Marker));
+  feed({ ...final, message: { ...final.message, stopReason: 'length' } });
+  expect(visible(await live())).toStrictEqual([userRow]);
+  feed(executeStart());
+  feed({ ...endTool, isError: true });
+  // Pi continues the loop after reporting the failed call, without executing its implementation.
+  feed(start);
+  feed(indexedUpdate('text_delta', 0, { delta: 'ordinary follow-up' }));
+  feed(end(textBlock('ordinary follow-up')));
+  expect(visible(await live()).filter(({ kind }) => kind === 'turn')).toHaveLength(0);
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before), 'finalized marker after the late tool').toStrictEqual([userRow, toolRow, assistant(a4Marker), assistant('ordinary follow-up'), { kind: 'turn' }]);
+  expect.soft(await appended()).toStrictEqual(before);
+  expect.soft(before.filter(({ kind }) => kind === 'tool')).toMatchObject([{ id: call.id, status: 'error' }]);
+  expect.soft(before.at(-1)).toMatchObject({ kind: 'turn', status: 'completed' });
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it('A4: recovers each final segment without moving tools published out of slot order', () => replay(async ({ feed, live, restart, settled }) => {
+  const next = { ...call, id: 'read-2' };
+  const nextRow = { kind: 'tool', id: next.id };
+  feed(start);
+  feed(indexedUpdate('text_delta', 0, { delta: 'prior' }));
+  feed(indexedUpdate('toolcall_start', 1, { id: call.id }));
+  feed(indexedUpdate('text_delta', 2, { delta: a4Marker }));
+  feed(indexedUpdate('toolcall_start', 3, { id: next.id }));
+  feed(indexedUpdate('thinking_delta', 4, { delta: 'tail' }));
+  feed(indexedUpdate('toolcall_end', 3, { toolCall: next }));
+  expect(visible(await live())).toStrictEqual([userRow, assistant('prior'), nextRow]);
+  feed(indexedUpdate('toolcall_end', 1, { toolCall: call }));
+  feed(end(textBlock('prior finalized'), toolBlock, textBlock(a4Marker), { type: 'toolCall', ...next }, thinkingBlock('tail')));
+  feed(endTool);
+  feed({ ...endTool, toolCallId: next.id });
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect(visible(before)).toStrictEqual([userRow, assistant('prior finalized'), nextRow, toolRow, assistant(a4Marker), assistant('', 'tail'), { kind: 'turn' }]);
+  expect(before.filter(({ kind }) => kind === 'tool')).toMatchObject([{ id: next.id, status: 'done' }, { id: call.id, status: 'done' }]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it.each(['new message', 'settlement', 'disposal'])('A4: drops the unclaimed length tail on %s', (boundary) => replay(async ({ feed, live, restart, settled, dispose }) => {
+  feed(start);
+  feed(indexedUpdate('toolcall_start', 0, { id: call.id }));
+  feed(indexedUpdate('text_end', 1, { content: a4Marker }));
+  const final = end(toolBlock, textBlock(a4Marker));
+  feed({ ...final, message: { ...final.message, stopReason: 'length' } });
+  expect(visible(await live())).toStrictEqual([userRow]);
+  if (boundary === 'disposal') await dispose();
+  else if (boundary === 'settlement') {
+    feed({ type: 'agent_settled' });
+    await settled();
+  } else {
+    feed(start);
+    feed(end(textBlock('new reply')));
+  }
+  feed(executeStart());
+  feed({ ...endTool, isError: true });
+  const before = await live();
+  expect(visible(before)).toStrictEqual(boundary === 'disposal' ? [userRow] :
+    [userRow, boundary === 'settlement' ? { kind: 'turn' } : assistant('new reply'), toolRow]);
   expect(await restart()).toStrictEqual(before);
 }));
 
