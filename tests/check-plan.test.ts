@@ -109,7 +109,9 @@ it.each([
 
   ['src/main/util/fs.ts', ['formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
   ['src/renderer/src/store/sessions-slice.ts', ['formal.transcript-snapshot-floor', ...rendererChecks]],
-  ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
+  ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', 'offline.renderer-css-layers', ...rendererChecks]],
+  ['src/renderer/src/components/nested/probe.css', ['offline.renderer-css-layers', ...rendererChecks]],
+  ['src/renderer/public/probe.css', rendererChecks],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
   ['src/main/remote/analytics-sync.ts', ['e2e.remote', 'e2e.web-dashboard', 'formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],

@@ -83,6 +83,12 @@ and untracked edits. Fetch to refresh the base; set `VOCS_CODE_TEST_BASE` to use
 branch or worktree** falls back to the full offline suite: it can affect tests that don't import it.
 An upstream-only edit no longer triggers that fallback.
 
+Changes to `src/renderer/src/**/*.css` also select `tests/store-reset-and-layers.test.ts` in the
+unfiltered plan, list and run. The suite reads CSS from disk, so Vitest's import graph alone won't
+select it. This addition matches the exact discovered test path and fails if Vitest can't discover
+the required suite. Extra arguments other than bare `--list` keep the usual Vitest CLI selection
+and don't add the suite outside the import graph (unless the full-suite fallback applies).
+
 Use `npm run test:changed -- --plan` to inspect the unfiltered local selection without executing
 suites. Use `npm --silent run test:changed -- --plan` for machine consumers: `--silent` suppresses
 npm's script banner. `--plan` must be the only argument after the npm separator; it does not accept
@@ -316,7 +322,8 @@ exactly one shard and each shard still runs its files serially. The no-skip chec
 shard owns. The `typecheck · test · build (ubuntu)` and `e2e, no provider credit (windows)` jobs
 only aggregate: they keep the required check names and pass only when every part passed. Locally,
 leave the variable unset to run everything. `test:pr` runs a reviewed fast Vitest allowlist
-(`scripts/pr-test-files.json`) with two isolated Vitest workers. It then runs, serially, every other
+(`scripts/pr-test-files.json`) with two isolated Vitest workers. This includes the CSS layer suite
+by its exact path, even if the diff doesn't reach it through imports. It then runs, serially, every other
 offline test file the PR reaches through the import graph (`vitest --changed` against the merge base
 with `origin/develop`, the same selection as `test:changed`; the gate checks out full history for
 it). E2E, `*.integration` and live files are left out. Missing, uncollected, failed or skipped tests

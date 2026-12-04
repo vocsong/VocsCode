@@ -1,5 +1,12 @@
 import { spawnSync } from 'node:child_process';
 
+export const CSS_LAYER_SUITE = 'tests/store-reset-and-layers.test.ts';
+
+/** This suite scans renderer CSS on disk rather than importing it. @param {string[]} files */
+export function rendererCssChanged(files) {
+  return files.some((file) => /^src\/renderer\/src\/.*\.css$/.test(file.replace(/\\/g, '/')));
+}
+
 /**
  * Which offline tests a develop PR runs, locally (test:changed) and in the hosted gate (test:pr). `vitest --changed` follows the import graph, which
  * cannot see a dependency bump or a build/test config edit, so those escalate to the full suite.
