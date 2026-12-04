@@ -83,6 +83,19 @@ and untracked edits. Fetch to refresh the base; set `VOCS_CODE_TEST_BASE` to use
 branch or worktree** falls back to the full offline suite: it can affect tests that don't import it.
 An upstream-only edit no longer triggers that fallback.
 
+Changes to `src/renderer/src/**/*.css` also select `tests/store-reset-and-layers.test.ts` in the
+unfiltered plan, list and run. The suite reads CSS from disk, so Vitest's import graph alone won't
+select it. This addition matches the exact discovered test path, preserves the project's
+exclusions, and excludes the remote-live file before expanding the import graph. Discovery fails
+if the canonical suite is missing or excluded; a run also fails if it has no ordinary passing tests
+(expected failures don't count). Extra arguments other than bare `--list` keep the usual Vitest CLI
+selection and don't add the suite outside the import graph (unless the full-suite fallback applies).
+
+`offline.renderer-css-layers` runs `node scripts/test-changed-selected.mjs --css-layers` to verify
+only the canonical suite, regardless of the diff. This check requires at least one ordinary passing
+case, requires assertions in every executed case, and rejects executed expected-failure cases
+(`it.fails`), which can mask assertion errors. A similarly named suite can't satisfy it.
+
 Use `npm run test:changed -- --plan` to inspect the unfiltered local selection without executing
 suites. Use `npm --silent run test:changed -- --plan` for machine consumers: `--silent` suppresses
 npm's script banner. `--plan` must be the only argument after the npm separator; it does not accept
@@ -316,10 +329,12 @@ exactly one shard and each shard still runs its files serially. The no-skip chec
 shard owns. The `typecheck · test · build (ubuntu)` and `e2e, no provider credit (windows)` jobs
 only aggregate: they keep the required check names and pass only when every part passed. Locally,
 leave the variable unset to run everything. `test:pr` runs a reviewed fast Vitest allowlist
-(`scripts/pr-test-files.json`) with two isolated Vitest workers. It then runs, serially, every other
+(`scripts/pr-test-files.json`) with two isolated Vitest workers. This includes the CSS layer suite
+by its exact path, even if the diff doesn't reach it through imports. It then runs, serially, every other
 offline test file the PR reaches through the import graph (`vitest --changed` against the merge base
-with `origin/develop`, the same selection as `test:changed`; the gate checks out full history for
-it). E2E, `*.integration` and live files are left out. Missing, uncollected, failed or skipped tests
+with `origin/develop`; the gate checks out full history for it). Affected extras use exact paths,
+so a case or substring match can't run a file on the wrong shard. E2E, `*.integration` and live
+files are left out. Missing, uncollected, failed or skipped tests
 fail the check, except a case its own file gates with `it.runIf`/`it.skipIf` (or `describe.*`) to
 the other platform or to an opt-in variable (see [Platform-gated tests](#platform-gated-tests)). A
 toolchain change (as for `test:changed`), more than 120 affected files outside the allowlist
