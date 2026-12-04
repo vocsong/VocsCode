@@ -230,6 +230,18 @@ it('releases Pi content between two open tools without exposing the second tail 
   expect(await restart()).toStrictEqual(before);
 }));
 
+it('recovers deferred Pi content only after a final snapshot verifies an unindexed boundary', () => replay(async ({ feed, live, restart }) => {
+  feed(start);
+  feed(compactUpdate({ type: 'toolcall_start', contentIndex: 0 }));
+  feed(compactUpdate({ type: 'text_delta', contentIndex: 1, delta: 'deferred tail' }));
+  feed(compactUpdate({ type: 'toolcall_end', toolCall: call }));
+  expect.soft(visible(await live())).toStrictEqual([userRow, toolRow]);
+  feed(end(toolBlock, textBlock('deferred tail')));
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([userRow, toolRow, assistant('deferred tail')]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
 it('does not carry a deferred Pi block past an interrupted message with no published tool', () => replay(async ({ feed, live, restart, settled }) => {
   feed(start);
   feed(compactUpdate({ type: 'toolcall_start', contentIndex: 0, id: call.id }));
