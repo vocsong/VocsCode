@@ -232,10 +232,12 @@ describe('installation and login recovery', () => {
     useStore.setState({ availability: { claude: { available: true, authenticated: 'unknown' } } });
     render(<SettingsView />);
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', { name: 'Harnesses' }));
-    const row = screen.getByText(HARNESS_BY_ID.claude.name).closest('.harness-row')! as HTMLElement;
-    expect(within(row).getByText('Sign-in not verified')).toBeTruthy();
+    const row = screen.getByRole('group', { name: 'Claude Code (SDK)' });
+    expect(within(row).getByText('Sign-in unconfirmed')).toBeTruthy();
     expect(within(row).queryByText(/^ready$/i)).toBeNull();
-    fireEvent.click(within(row).getByRole('button', { name: `Set up ${HARNESS_BY_ID.claude.name}` }));
+    expect(within(row).getByRole('button', { name: 'Sign in with Claude' })).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'Advanced' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Open setup guide' }));
     expect(useStore.getState()).toMatchObject({ onboardingOpen: true, onboardingHarness: 'claude' });
   });
 });

@@ -155,7 +155,7 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   });
 
   handle('harness:install', async ({ id }) => {
-    if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id)) throw new Error('Unsupported harness installer');
+    if (typeof id !== 'string' || (id !== 'pi-sdk' && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
     deps.log('info', `installing ${id} into the app runtime directory`);
     const r = await runtime.install(id);
     invalidateAvailability();
