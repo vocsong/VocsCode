@@ -6,6 +6,7 @@
  * real main-process probe (package manifests). npm is kept off PATH, so the install fails offline
  * and nothing is downloaded. Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
+import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
@@ -61,13 +62,13 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
     expect(await win.getByPlaceholder('Search models…').count()).toBe(0);
 
     // A failed install explains itself, keeps its output and leaves the next step in place.
-    await checklist.getByRole('button', { name: 'Install Pi SDK 0.87.0', exact: true }).click();
+    await checklist.getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}`, exact: true }).click();
     const alert = checklist.getByRole('alert');
     await alert.waitFor({ timeout: 60_000 });
     expect(await alert.innerText()).toMatch(/The install didn’t finish/);
     await checklist.getByText('Installer output', { exact: true }).click();
     expect(await checklist.locator('.setup-log').innerText()).toMatch(/npm is not available/);
-    expect(await checklist.getByRole('button', { name: 'Install Pi SDK 0.87.0', exact: true }).isEnabled()).toBe(true);
+    expect(await checklist.getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}`, exact: true }).isEnabled()).toBe(true);
     await expect(fs.access(path.join(userData, 'runtime', 'pi-sdk'))).rejects.toThrow();
     const saved = () => win.evaluate(() => window.harness.invoke('settings:get', undefined).then((s) => s.pi.sdkPath));
     expect(await saved(), 'a failed install keeps the Settings path').toBe(notPi);
@@ -88,7 +89,7 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
     expect(await row.getByRole('button', { name: 'Advanced', exact: true }).getAttribute('aria-expanded')).toBe('true');
     expect(await row.getByRole('textbox', { name: 'Pi SDK path', exact: true }).inputValue()).toBe(otherPi);
     await expect.poll(() => row.getByText('Needs install', { exact: true }).count()).toBe(1);
-    expect(await row.getByRole('button', { name: 'Install Pi SDK 0.87.0', exact: true }).count()).toBe(1);
+    expect(await row.getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}`, exact: true }).count()).toBe(1);
     expect(await row.evaluate((el) => {
       const r = el.getBoundingClientRect();
       return r.top >= 0 && r.bottom <= window.innerHeight;

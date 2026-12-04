@@ -79,10 +79,10 @@ visits to Import within the guide; dismissing the guide does not persist those d
   chats without a choice stay on CLI. Both use the same Pi profile (`~/.pi/agent` or
   `PI_CODING_AGENT_DIR`), so signing in with Pi CLI also signs in the SDK. The SDK uses that
   profile and inherited environment, not provider keys saved in Vocs Code. It requires
-  Pi 0.87.0. The SDK is chosen in this order: **Pi SDK path** (Settings → Harnesses → Pi under
+  Pi 1.8.0. The SDK is chosen in this order: **Pi SDK path** (Settings → Harnesses → Pi under
   SDK → Advanced), then the copy Vocs Code installs, then the Pi executable on PATH. When none of
-  them is 0.87.0, the card says **Needs install** and **Install Pi SDK 0.87.0** installs that exact
-  version into `<userData>/runtime/pi-sdk/0.87.0` with npm, leaving the Pi CLI and its version alone.
+  them is 1.8.0, the card says **Needs install** and **Install Pi SDK 1.8.0** installs that exact
+  version into `<userData>/runtime/pi-sdk/1.8.0` with npm, leaving the Pi CLI and its version alone.
   Installing over a failing **Pi SDK path** also clears that path, so the new copy is used; a path
   changed while the install runs is kept, and **Reinstall Pi SDK** never clears one. With only the
   app-installed SDK and no Pi CLI, **Sign in to a provider** opens that install's own `pi` to run
