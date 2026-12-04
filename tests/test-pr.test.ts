@@ -3,7 +3,7 @@
  * allowlist plus the diff's affected files, the opt-in exclusions, the cap and the full-run fallbacks.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + '\\n');
+if (process.env.VOCS_CODE_TEST_SHARD) appendFileSync(process.env.FAKE_LOG + '.shard', process.env.VOCS_CODE_TEST_SHARD + '\\n');
 const value = (prefix) => args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
 if (args[0] === 'list') {
   const files = (process.env.FAKE_AFFECTED || '').split(',').filter(Boolean);
@@ -28,7 +29,9 @@ if (args[0] === 'list') {
 } else {
   const filters = args.slice(1).filter((arg, i, all) => !arg.startsWith('-') && all[i - 1] !== '--exclude');
   // No file filters is the full suite, which here is the one allowlisted file plus an unrelated one.
-  const named = filters.length ? filters : ['tests/allowed.test.ts', 'tests/other.test.ts'];
+  // FAKE_UNCOLLECTED files are excluded by config: named or not, they never reach the report.
+  const uncollected = (process.env.FAKE_UNCOLLECTED || '').split(',');
+  const named = (filters.length ? filters : ['tests/allowed.test.ts', 'tests/other.test.ts']).filter((file) => !uncollected.includes(file));
   const skip = (process.env.FAKE_SKIP || '').split(',');
   const testResults = named.map((file) => ({ name: path.resolve(file), assertionResults: [{ status: skip.includes(file) ? 'skipped' : 'passed', title: 'case', fullName: 'case', ancestorTitles: [] }] }));
   mkdirSync(path.dirname(value('--outputFile=')), { recursive: true });
@@ -45,18 +48,26 @@ const git = (...args: string[]) => execFileSync('git', [
 
 function gate(env: Record<string, string> = {}) {
   writeFileSync(file('vitest.log'), '');
+  rmSync(file('vitest.log.shard'), { force: true });
+  rmSync(file('out'), { recursive: true, force: true });
   const result = spawnSync(process.execPath, [file('scripts/test-pr.mjs')], {
     cwd, encoding: 'utf8', timeout: 20_000,
-    env: { ...process.env, VOCS_CODE_TEST_BASE: 'develop', VOCS_CODE_TEST_REPORT: file('out', 'report.json'), FAKE_LOG: file('vitest.log'), ...env },
+    env: { ...process.env, VOCS_CODE_TEST_SHARD: '', VOCS_CODE_TEST_BASE: 'develop', VOCS_CODE_TEST_REPORT: file('out', 'report.json'), FAKE_LOG: file('vitest.log'), ...env },
   });
   const calls = readFileSync(file('vitest.log'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]);
-  return { status: result.status, output: result.stdout + result.stderr, calls, runs: calls.filter((call) => call[0] === 'run') };
+  return {
+    status: result.status, output: result.stdout + result.stderr, calls, runs: calls.filter((call) => call[0] === 'run'),
+    childSawShard: existsSync(file('vitest.log.shard'))
+  };
 }
+
+/** The test files a gate run asked Vitest to run, from every `run` call. */
+const ranFiles = (runs: string[][]) => runs.flatMap((run) => run.slice(1).filter((arg, i, all) => !arg.startsWith('-') && all[i - 1] !== '--exclude'));
 
 beforeEach(() => {
   cwd = mkdtempSync(path.join(tmpdir(), 'vocs-test-pr-'));
   mkdirSync(file('scripts'));
-  for (const script of ['test-pr.mjs', 'test-changed-scope.mjs', 'vitest-bin.mjs', 'test-report-check.mjs', 'e2e-guard-report.mjs', 'test-platform-gates.mjs']) {
+  for (const script of ['test-pr.mjs', 'test-changed-scope.mjs', 'test-shard.mjs', 'vitest-bin.mjs', 'test-report-check.mjs', 'e2e-guard-report.mjs', 'test-platform-gates.mjs']) {
     copyFileSync(path.join(scripts, script), file('scripts', script));
   }
   writeFileSync(file('scripts', 'pr-test-files.json'), JSON.stringify(['tests/allowed.test.ts']));
@@ -70,7 +81,7 @@ beforeEach(() => {
   symlinkSync(path.dirname(createRequire(import.meta.url).resolve('typescript/package.json')), file('node_modules/typescript'), 'junction');
   writeFileSync(file('node_modules/vitest/package.json'), JSON.stringify({ name: 'vitest', bin: { vitest: 'vitest.mjs' } }));
   writeFileSync(file('node_modules/vitest/vitest.mjs'), FAKE_VITEST);
-  writeFileSync(file('.gitignore'), 'node_modules/\nvitest.log\nout/\n');
+  writeFileSync(file('.gitignore'), 'node_modules/\nvitest.log\nvitest.log.shard\nout/\n');
   git('init', '-b', 'develop');
   writeFileSync(file('src.ts'), 'export const a = 1;');
   git('add', '.');
@@ -149,6 +160,81 @@ describe('develop PR gate', () => {
     const skipped = gate({ VOCS_CODE_TEST_BASE: 'origin/nowhere', FAKE_SKIP: 'tests/allowed.test.ts' });
     expect(skipped.status).toBe(1);
     expect(skipped.output).toContain('skipped:');
+  });
+});
+
+describe('develop PR gate in CI shards', () => {
+  const affected = 'tests/allowed.test.ts,tests/extra.test.ts,tests/plain.test.ts';
+
+  it('runs every selected file in exactly one shard, holding each shard to the no-skip check on what it owns', () => {
+    const one = gate({ FAKE_AFFECTED: affected, VOCS_CODE_TEST_SHARD: '1/2' });
+    const two = gate({ FAKE_AFFECTED: affected, VOCS_CODE_TEST_SHARD: '2/2' });
+    expect(one.status, one.output).toBe(0);
+    expect(two.status, two.output).toBe(0);
+    // Shard 1 owns the allowlist file (still in parallel) and one affected file; shard 2 the other.
+    expect(one.runs[0]).toEqual(expect.arrayContaining(['--fileParallelism', '--maxWorkers=2', 'tests/allowed.test.ts']));
+    expect(ranFiles(one.runs)).toEqual(['tests/allowed.test.ts', 'tests/extra.test.ts']);
+    expect(ranFiles(two.runs)).toEqual(['tests/plain.test.ts']);
+    // A shard without allowlist files still leaves its affected results in the one report.
+    const report = JSON.parse(readFileSync(file('out', 'report.json'), 'utf8')) as { testResults: { name: string }[] };
+    expect(report.testResults.map((result) => path.basename(result.name))).toEqual(['plain.test.ts']);
+    const skipped = gate({ FAKE_AFFECTED: affected, VOCS_CODE_TEST_SHARD: '2/2', FAKE_SKIP: 'tests/plain.test.ts' });
+    expect(skipped.status).toBe(1);
+    expect(skipped.output).toContain('skipped:');
+  });
+
+  it('splits the full-suite fallback too, checking the allowlist in the shard that owns it', () => {
+    const fallback = { FAKE_AFFECTED: affected, VOCS_CODE_PR_AFFECTED_CAP: '1' };
+    const one = gate({ ...fallback, VOCS_CODE_TEST_SHARD: '1/2' });
+    const two = gate({ ...fallback, VOCS_CODE_TEST_SHARD: '2/2' });
+    expect(one.status, one.output).toBe(0);
+    expect(two.status, two.output).toBe(0);
+    expect(one.output).toContain('2 affected test files exceed the cap of 1: running the full offline suite (shard 1/2)');
+    expect([...ranFiles(one.runs), ...ranFiles(two.runs)].sort()).toEqual(affected.split(','));
+    expect(ranFiles(one.runs)).toContain('tests/allowed.test.ts');
+    // Neither the file listing nor the run inherits the shard.
+    expect(one.calls.map((call) => call[0])).toEqual(['list', 'list', 'run']);
+    expect(one.childSawShard).toBe(false);
+    const skipped = gate({ ...fallback, VOCS_CODE_TEST_SHARD: '1/2', FAKE_SKIP: 'tests/allowed.test.ts' });
+    expect(skipped.status).toBe(1);
+    expect(skipped.output).toContain('skipped:');
+  });
+
+  it('fails the full-suite fallback in some shard when Vitest stops discovering an allowlisted file', () => {
+    // Discovery (the fake's list) has lost tests/allowed.test.ts; the unsharded fallback fails it as uncollected.
+    const fallback = { FAKE_AFFECTED: 'tests/extra.test.ts,tests/plain.test.ts', FAKE_UNCOLLECTED: 'tests/allowed.test.ts', VOCS_CODE_PR_AFFECTED_CAP: '1' };
+    const unsharded = gate(fallback);
+    expect(unsharded.status).toBe(1);
+    expect(unsharded.output).toContain('no tests collected');
+    const shards = ['1/2', '2/2'].map((shard) => gate({ ...fallback, VOCS_CODE_TEST_SHARD: shard }));
+    const owner = shards.find((run) => ranFiles(run.runs).includes('tests/allowed.test.ts'));
+    expect(owner?.status).toBe(1);
+    expect(owner?.output).toContain('no tests collected');
+  });
+
+  it('runs nothing, rather than the whole suite, in a fallback shard that owns no files', () => {
+    // Three files, four shards: shard 4/4 owns none and must not call Vitest without file filters.
+    const empty = gate({ FAKE_AFFECTED: 'tests/allowed.test.ts,tests/extra.test.ts,tests/plain.test.ts', VOCS_CODE_PR_AFFECTED_CAP: '1', VOCS_CODE_TEST_SHARD: '4/4' });
+    expect(empty.status, empty.output).toBe(0);
+    expect(empty.output).toContain('This shard runs 0 offline file(s).');
+    expect(empty.runs).toEqual([]);
+  });
+
+  it('still runs and checks an empty allowlist unsharded, as before sharding', () => {
+    writeFileSync(file('scripts', 'pr-test-files.json'), '[]');
+    const { status, runs } = gate({ FAKE_AFFECTED: '' });
+    expect(runs).toHaveLength(1);
+    expect(status).toBe(2);
+  });
+
+  it('keeps the shard from the Vitest children it starts, and rejects a malformed shard', () => {
+    const run = gate({ FAKE_AFFECTED: affected, VOCS_CODE_TEST_SHARD: '1/2' });
+    expect(run.status, run.output).toBe(0);
+    expect(run.childSawShard).toBe(false);
+    const bad = gate({ FAKE_AFFECTED: affected, VOCS_CODE_TEST_SHARD: '3/2' });
+    expect(bad.status).not.toBe(0);
+    expect(bad.output).toContain('VOCS_CODE_TEST_SHARD must be <index>/<total>');
+    expect(bad.runs).toEqual([]);
   });
 });
 

@@ -307,7 +307,14 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
 `.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable
-Object suite, and a production build. `test:pr` runs a reviewed fast Vitest allowlist
+Object suite, and a production build. Typecheck, lint, the relay suite and the build run in one job
+beside the offline tests, which split across three Ubuntu shards; no-provider E2E splits across four
+Windows shards. `scripts/test-shard.mjs` deals the sorted file list round-robin
+(`VOCS_CODE_TEST_SHARD=<index>/<total>` for `test:pr` and `test:e2e:ci`), so each file runs in
+exactly one shard and each shard still runs its files serially. The no-skip checks cover the files a
+shard owns. The `typecheck · test · build (ubuntu)` and `e2e, no provider credit (windows)` jobs
+only aggregate: they keep the required check names and pass only when every part passed. Locally,
+leave the variable unset to run everything. `test:pr` runs a reviewed fast Vitest allowlist
 (`scripts/pr-test-files.json`) with two isolated Vitest workers. It then runs, serially, every other
 offline test file the PR reaches through the import graph (`vitest --changed` against the merge base
 with `origin/develop`, the same selection as `test:changed`; the gate checks out full history for
@@ -336,7 +343,7 @@ Paid/live tiers remain manual.
 Type-aware linting and zero-dependency AST checks run in every develop PR gate:
 
 - **Type-aware linter**: `npm run lint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`).
-  - Runs in the CI `gate` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
+  - Runs in the CI `static` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
   - `npm run lint:fix` applies safe auto-fixes.
 - **Diff-scoped lint advisor**: `npm run lint:suggest` (`scripts/lint-suggest.mjs`, tested by `tests/lint-suggest.test.ts`).
   - Advisory (exits 0 by default; `--strict` exits 1, `--quiet` stays silent when clean). Inspects only touched files (or explicit file paths) for local ratchet debt, determinism smells (bare `.sort()`, unpinned `localeCompare`/`toLocale*String`/`Intl`, ambient clock/RNG in `src/shared/`, unsorted `Object.keys`/`Object.entries` near serialization/hashing), React array-index keys, deep relative imports, and budget slack.
