@@ -133,7 +133,8 @@ describe('Pi command publishing', () => {
         { name: 'skill:pdf', description: 'PDF tools', source: 'skill', sourceInfo: { path: 'y', scope: 'user' } },
         { name: 'goal', description: 'Long-running goal', source: 'extension', sourceInfo: { path: 'z', scope: 'user' } },
         { name: 'vocs-code-fast-mode', source: 'extension' },
-        { name: 'vocs-subagent-stop', source: 'extension' }
+        { name: 'vocs-subagent-stop', source: 'extension' },
+        { name: 'vocs-subagent-control', source: 'extension' }
       ]
     });
     try {

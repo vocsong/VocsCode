@@ -44,6 +44,7 @@ import {
   type AgentType
 } from './subagent-agents';
 import { RunStore, addUsage, emptyCall, emptyTotals, type RunItem, type RunStatus, type RunCall, type RunTotals, type UsageLike } from './subagent-runs';
+import { SUBAGENT_CONTROL_COMMAND, SUBAGENT_CONTROL_MARKER, type SubagentControlKind } from './subagent-control';
 import { mcpReadOnlyToolNames, mcpToolNames, registerMcpTools } from './vocs-code-mcp';
 
 /** Tools that must never exist inside a child, whether ours or the third-party extension's. */
@@ -148,6 +149,8 @@ interface ActiveRun {
   assistantStartedAt: number;
   toolsThisTurn: string[];
   aborted: boolean;
+  /** Fires once, when `aborted` is first set: releases anything this run is queued behind. */
+  stopping: AbortController;
   interrupted: boolean;
   starting: Promise<void>;
   started: () => void;
@@ -269,10 +272,18 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     }
   };
 
+  /** Marks a run stopped (idempotent). Every abort path goes through here. */
+  const abortRun = (run: ActiveRun): void => {
+    run.aborted = true;
+    if (!run.stopping.signal.aborted) run.stopping.abort();
+  };
+
   /** One approval card at a time: four parallel children must not flood the UI. */
   const askApproval = (run: ActiveRun, decision: Extract<GateDecision, { action: 'ask' }>, event: ToolCallEventLike): Promise<ApprovalChoice> => {
     const ctx = parentCtx;
     const ask = async (): Promise<ApprovalChoice> => {
+      // A run stopped while its card waited in the queue never opens one: it has nothing to settle.
+      if (run.aborted) return 'Deny';
       if (!ctx?.ui || typeof ctx.ui.select !== 'function') return 'Deny';
       const payload = JSON.stringify({
         tool: event.toolName,
@@ -283,11 +294,19 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
         agent: run.agent.name,
       });
       const choice = (await ctx.ui.select(APPROVAL_MARKER + payload, APPROVAL_OPTIONS)) as ApprovalChoice | undefined;
+      // A late answer for a stopped run must not run its tool or grant the session anything.
+      if (run.aborted) return 'Deny';
       return choice === 'Allow once' || choice === 'Allow for session' ? choice : 'Deny';
     };
     const queued = approvalChain.then(ask, ask);
     approvalChain = queued.catch(() => undefined);
-    return queued;
+    // Stopping releases this run at once, even queued behind a sibling's open card; the chain
+    // itself keeps its order, so the next run still waits for that card.
+    const stopped = new Promise<ApprovalChoice>((resolve) => {
+      if (run.stopping.signal.aborted) resolve('Deny');
+      else run.stopping.signal.addEventListener('abort', () => resolve('Deny'), { once: true });
+    });
+    return Promise.race([queued, stopped]);
   };
 
   /** The permission gate every child runs with. Identical rules to the parent's, by construction. */
@@ -437,7 +456,8 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       pendingCall: null,
       assistantStartedAt: 0,
       toolsThisTurn: [],
-      aborted: !!signal?.aborted,
+      aborted: false,
+      stopping: new AbortController(),
       interrupted: false,
       starting,
       started,
@@ -446,8 +466,9 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       events: Promise.resolve(),
     };
     runs.set(runId, run);
+    if (signal?.aborted) abortRun(run);
     signal?.addEventListener('abort', () => {
-      run.aborted = true;
+      abortRun(run);
       void run.session?.abort().catch((error) => reportUncertain(run, error));
     }, { once: true });
 
@@ -702,14 +723,52 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     });
   };
 
+  /** Applies one stop or steer to a live child; throws the reason a child did not take it. */
+  const controlRun = async (runId: string, kind: SubagentControlKind, message?: string): Promise<void> => {
+    const run = runs.get(runId);
+    if (!run || run.status !== 'running' || run.settling || shuttingDown) throw new Error('Subagent is no longer running.');
+    if (kind === 'stop') {
+      // Accepted once the abort is issued; the run's `end` event reports when it actually stopped.
+      // Awaiting the abort here would deadlock a child parked on a tool approval, which cannot
+      // settle until that approval is answered. A child still starting sees `aborted` and never
+      // runs its prompt.
+      abortRun(run);
+      void run.session?.abort().catch((error) => reportUncertain(run, error));
+      return;
+    }
+    if (run.aborted) throw new Error('Subagent is stopping.');
+    if (!run.session) throw new Error('Subagent is still starting.');
+    if (!message?.trim()) throw new Error('Message cannot be empty.');
+    await run.session.steer(message);
+  };
+
   pi.registerCommand?.('vocs-subagent-stop', {
     description: 'Stop a Vocs Code subagent run by id',
     handler: async (args: string) => {
       const runId = args.trim().split(/\s+/)[0] ?? '';
-      const run = runs.get(runId);
-      if (!run || run.status !== 'running') return;
-      run.aborted = true;
-      await run.session?.abort();
+      if (runs.get(runId)?.status === 'running') await controlRun(runId, 'stop');
+    },
+  });
+
+  // Host-only: the desktop's Stop/Steer. The receipt names the exact request so the app reports
+  // what the child did, not merely that a command was written.
+  pi.registerCommand?.(SUBAGENT_CONTROL_COMMAND, {
+    description: 'Apply a Vocs Code desktop subagent control',
+    handler: async (args, ctx) => {
+      let request: Record<string, unknown> | null;
+      try { request = JSON.parse(args) as Record<string, unknown> | null; } catch { return; }
+      const nonce = process.env.VOCS_CODE_PI_NONCE;
+      if (!request || !nonce || request.nonce !== nonce || request.version !== 1 || typeof request.requestId !== 'string' ||
+          typeof request.runId !== 'string' || (request.kind !== 'stop' && request.kind !== 'steer')) return;
+      const identity = { version: 1, nonce, requestId: request.requestId, runId: request.runId, kind: request.kind } as const;
+      let outcome: { ok: true } | { ok: false; error: string };
+      try {
+        await controlRun(identity.runId, identity.kind, typeof request.message === 'string' ? request.message : undefined);
+        outcome = { ok: true };
+      } catch (error) {
+        outcome = { ok: false, error: error instanceof Error ? error.message : 'The subagent did not accept the control.' };
+      }
+      (ctx?.ui ?? parentCtx?.ui)?.notify(SUBAGENT_CONTROL_MARKER + JSON.stringify({ ...identity, ...outcome }), 'info');
     },
   });
 
@@ -718,7 +777,9 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     modeFile = process.env.VOCS_CODE_MODE_FILE;
     // Readiness is emitted synchronously: the host checks it right after get_state, before any
     // await we start here could resolve. Discovery below only refines the tool description.
-    ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, capability: 'subagents', ready: true }), 'info');
+    const ready = { version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, ready: true };
+    ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ ...ready, capability: 'subagents' }), 'info');
+    if (pi.registerCommand) ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ ...ready, capability: 'subagent-control' }), 'info');
     agentsReady = (async () => {
       mode = await readModeFile(modeFile);
       agents = await discoverAgents({ cwd: ctx.cwd ?? process.cwd(), projectRoot, agentDir, templateDir });
@@ -733,9 +794,11 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     completionTimer = null;
     if (pendingCompletions.length) notify({ kind: 'wakeup', pending: false });
     pendingCompletions = [];
-    ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, capability: 'subagents', ready: false }), 'info');
+    for (const capability of ['subagents', 'subagent-control']) {
+      ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, capability, ready: false }), 'info');
+    }
     const active = [...runs.values()].filter((run) => run.status === 'running');
-    for (const run of active) { run.aborted = true; run.interrupted = true; }
+    for (const run of active) { abortRun(run); run.interrupted = true; }
     shutdown = Promise.all(active.map(async (run) => {
       await run.starting;
       await run.session?.abort();
@@ -752,7 +815,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     if (message?.role !== 'assistant' || message.stopReason !== 'aborted') return undefined;
     for (const run of runs.values()) {
       if (run.status !== 'running') continue;
-      run.aborted = true;
+      abortRun(run);
       void run.session?.abort().catch((error) => reportUncertain(run, error));
     }
     return undefined;
