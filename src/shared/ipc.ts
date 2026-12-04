@@ -589,6 +589,7 @@ export const PUSH_CHANNELS = {
   settingsChanged: 'push:settingsChanged',
   focusSession: 'push:focusSession',
   notificationSound: 'push:notificationSound',
+  notificationBanner: 'push:notificationBanner',
   terminalData: 'push:terminalData',
   terminalsChanged: 'push:terminalsChanged',
   agentState: 'push:agentState',
@@ -607,6 +608,7 @@ export type PushPayloads = {
   'push:focusSession': { sessionId: string };
   /** Desktop-only live cue; no session or transcript content. */
   'push:notificationSound': Exclude<import('./notification-sounds').NotificationSound, 'off'>;
+  'push:notificationBanner': import('./notification-banners').NotificationBannerPayload;
   /** Raw PTY output for one terminal; `seq` orders it against an attach snapshot. */
   'push:terminalData': { terminalId: string; seq: number; data: string };
   'push:terminalsChanged': TerminalInfo[];
