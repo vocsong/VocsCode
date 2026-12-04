@@ -27,6 +27,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright-core';
+import type { Routine } from '../src/shared/routines';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
 
@@ -202,6 +203,12 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
   it('switches Standard → Zen → Standard live, re-laying the window out without losing the session, its draft or the panel', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ui-modes-'));
     const { userData } = await seed(tmp);
+    const routine: Routine = {
+      id: 'r_0000000000000001', sessionId: FIRST, name: 'Review notes', prompt: 'Review the latest notes.',
+      kind: 'every', spec: '15m', createdAt: T, nextRunAt: Date.now() + 900_000,
+      runs: 0, paused: false, pending: false
+    };
+    await fs.writeFile(path.join(userData, 'routines.json'), JSON.stringify({ version: 1, routines: [routine] }));
     const win = await launch(userData);
     expect(await uiMode(win)).toBe('standard');
 
@@ -274,6 +281,9 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     // Zen: a 52px rail that opens over the conversation on hover, the panel as a floating drawer.
     await park(win);
     await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(52);
+    const routineClock = win.locator(`[data-session-id="${FIRST}"]`).getByRole('button', { name: 'Open routines' });
+    await expect.poll(() => routineClock.isVisible(), { message: 'the Routine clock is visible in Zen' }).toBe(true);
+    await win.getByTestId('panel-top-routines').waitFor();
     expect(await style(win, '.panel', 'position')).toBe('fixed');
     expect(await activeRow(win)).toBe(FIRST);
     expect(await draft(win)).toBe(DRAFT);
@@ -766,6 +776,7 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     const rail = await rect(win, '.panel');
     expect(rail.x + rail.width).toBe(1280);
     expect(await win.locator('.panel-rail .panel-tab').count()).toBe(11);
+    expect(await win.getByTestId('panel-top-routines').count()).toBe(0);
     expect(await win.locator('.panel .panel-tabs').count()).toBe(0);
     expect(await win.locator('.pane.active .header-panel-toggle').isVisible()).toBe(false);
     expect(await win.locator('.pane.active .header-changes').isVisible()).toBe(false);
