@@ -4,6 +4,8 @@
 # packaged smoke. The release tag gate exempts only the skipped Windows Builder lifecycle (offline)
 # job on master pushes and manual dispatches. Nothing waits on the release tier after a develop
 # push; the develop release-tier signal tracks a red develop in one issue. Paid/live tiers remain manual.
+# The serial suites are split across machines (scripts/test-shard.mjs; each shard stays serial), and
+# the `gate` and `e2e` jobs keep the required check names by passing only when every shard passed.
 name: CI
 
 on:
@@ -20,10 +22,38 @@ concurrency:
   cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/develop') }}
 
 jobs:
-  # Fast gate, and the one place the POSIX branches of the path-handling suites get exercised.
-  gate:
-    name: typecheck · test · build (ubuntu)
+  # Typecheck, lint, the workerd relay suite and the production build run beside the offline test
+  # shards rather than before and after them.
+  static:
+    name: typecheck · lint · build (ubuntu)
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # NODE_ENV=production would drop every devDependency.
+      - run: npm ci --include=dev
+        env:
+          NODE_ENV: development
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: node --test scripts/graphify-runtime.test.mjs
+      # Run Hub + socket tags/queues in workerd; the Node fake cannot model DO hibernation.
+      - run: npm run test:relay-do
+      - run: npm run build
+
+  # Offline Vitest in three serial shards, and the one place the POSIX branches of the path-handling
+  # suites get exercised.
+  offline-tests:
+    name: offline tests (ubuntu ${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    strategy:
+      # Let every shard finish so one run shows every failure, as the single serial run did.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -39,19 +69,19 @@ jobs:
           NODE_ENV: development
       # The native search regressions exercise both real ripgrep and the JS fallback.
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: node --test scripts/graphify-runtime.test.mjs
       # Develop PRs run the reviewed allowlist plus the diff's affected offline tests (capped, with a
-      # full-suite fallback); every other run takes the broad offline suite.
+      # full-suite fallback); every other run takes the broad offline suite. Each shard runs its share.
       - name: Focused develop regression suite
         if: github.event_name == 'pull_request' && github.base_ref == 'develop'
         run: npm run test:pr
         env:
           VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/pr-report.json
+          VOCS_CODE_TEST_SHARD: ${{ matrix.shard }}/3
       - name: Full offline suite
         if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
-        run: npm test -- --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/full-report.json"
+        run: |
+          files=$(node scripts/test-shard.mjs offline "${{ matrix.shard }}/3")
+          npm test -- $files --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/full-report.json"
       - name: Summarize focused test timings
         if: always() && github.event_name == 'pull_request' && github.base_ref == 'develop'
         run: node scripts/test-metrics.mjs "$RUNNER_TEMP/pr-report.json" develop-pr tests/artifacts/pr-metrics.json
@@ -61,20 +91,35 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: offline-test-report
+          name: offline-test-report-${{ matrix.shard }}
           path: tests/artifacts/*-metrics.json
           if-no-files-found: ignore
           retention-days: 7
-      # Run Hub + socket tags/queues in workerd; the Node fake cannot model DO hibernation.
-      - run: npm run test:relay-do
-      - run: npm run build
 
-  # Full no-provider Electron coverage runs on Windows in the release tier.
-  e2e:
-    name: e2e, no provider credit (windows)
+  # The required check: passes only when the static job and every offline shard passed. always() makes
+  # a failed or cancelled need fail this job instead of skipping it, since a skipped required check
+  # counts as passing.
+  gate:
+    name: typecheck · test · build (ubuntu)
+    needs: [static, offline-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every part to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: node -e "const r = process.env.RESULTS.split(' '); console.log('needs:', r.join(', ')); process.exit(r.length && r.every((x) => x === 'success') ? 0 : 1)"
+
+  # Full no-provider Electron coverage runs on Windows in the release tier, in four serial shards.
+  e2e-shards:
+    name: e2e, no provider credit (windows ${{ matrix.shard }}/4)
     # Every release-tier run (develop pushes included) runs the full browser suite; develop PRs don't.
     if: "!(github.event_name == 'pull_request' && github.base_ref == 'develop')"
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -86,10 +131,12 @@ jobs:
           NODE_ENV: development
       - run: node scripts/graphify-runtime.mjs prepare
       - run: npm run build
-      # Fails if a suite reports skipped: a green-but-dark run must not pass.
+      # Fails if a suite reports skipped: a green-but-dark run must not pass. The guard runs this
+      # shard's share of the suites.
       - run: npm run test:e2e:ci
         env:
           VOCS_CODE_TEST_REPORT: ${{ runner.temp }}/e2e-report.json
+          VOCS_CODE_TEST_SHARD: ${{ matrix.shard }}/4
           VOCS_CODE_E2E_WEB_PREBUILT: '1'
           VOCS_CODE_GRAPHIFY_E2E: '1'
       - run: node scripts/test-metrics.mjs "${{ runner.temp }}/e2e-report.json" e2e tests/artifacts/e2e-metrics.json
@@ -97,10 +144,22 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: e2e-screenshots
+          name: e2e-screenshots-${{ matrix.shard }}
           path: tests/artifacts/
           if-no-files-found: ignore
           retention-days: 7
+
+  # The required check: passes only when every E2E shard passed (always(), as for `gate`).
+  e2e:
+    name: e2e, no provider credit (windows)
+    needs: [e2e-shards]
+    if: "always() && !(github.event_name == 'pull_request' && github.base_ref == 'develop')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every shard to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: node -e "const r = process.env.RESULTS.split(' '); console.log('needs:', r.join(', ')); process.exit(r.length && r.every((x) => x === 'success') ? 0 : 1)"
 
   # Package-only regressions need the real asar layout, not Electron launched against out/.
   # Keep this behind the full E2E gate; develop PRs do not build installers.
