@@ -279,7 +279,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // Your message for the stretch being read floats at the top once it scrolls away. Row offsets
   // cover unmounted rows too, so this works the same with windowing on.
   // App-written rows never become the pinned prompt.
-  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && !c.item.origin ? [i] : [])), [chunks]);
+  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine ? [i] : [])), [chunks]);
   const [pinned, setPinned] = useState(-1);
   const rowBase = useRef(0);
   useLayoutEffect(() => {
