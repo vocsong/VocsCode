@@ -382,6 +382,24 @@ test.runIf(Boolean(packageDir))('keeps real package-install subprocess output ou
   expect(child.badLines).toEqual([]);
 });
 
+test.runIf(Boolean(packageDir))('shows interactive Pi recovery for /mcp login without starting a model turn', async () => {
+  const f = await fixture();
+  // No MCP servers or MCP credentials: this exercises help text only.
+  const provider = await loopbackProvider(f);
+  const child = rpc(f, process.execPath, workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF }));
+  await child.request('prompt', { message: '/mcp login' });
+  expect(await child.close()).toBe(0);
+  const ui = child.events.filter((e) => e.type === 'extension_ui_request' &&
+    !(e.method === 'notify' && String(e.message).startsWith('VCODE_PI_READY::')));
+  expect(ui).toEqual([
+    expect.objectContaining({ method: 'notify', message:
+      'Open interactive Pi from your selected Pi SDK installation. Use the same Pi profile and session working directory, and load any extensions that register the server. Run `/mcp login <server>` there, then `/mcp reconnect <server>` here.',
+    }),
+  ]);
+  expect(child.events.some((e) => e.type === 'agent_start')).toBe(false);
+  expect(provider.counts()).toEqual({ authorized: 0, rejected: 0 });
+});
+
 test.runIf(Boolean(packageDir))('matches CLI RPC built-in commands and sets the same Pi process markers before extensions load', async () => {
   const f = await fixture();
   await configureProfile(f, 'http://127.0.0.1:1/v1');
@@ -1074,8 +1092,8 @@ test.each([
   const result = await capture([worker, root, '{"mode":"check"}'], f);
   expect(result.code, result.stderr).toBe(code);
   if (code) {
-    expect(result.stderr).toContain(`supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK`);
-    expect(result.stderr).toContain('Install the Pi SDK');
+    const version = PI_SDK_COMPATIBLE_VERSION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    expect(result.stderr).toMatch(new RegExp(`supported Pi ${version} SDK.*Install the Pi SDK`));
   } else expect(result.stderr).toBe('');
   expect(result.stdout).toBe('');
 });

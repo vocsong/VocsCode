@@ -88,10 +88,12 @@ visits to Import within the guide; dismissing the guide does not persist those d
   app-installed SDK and no Pi CLI, **Sign in to a provider** opens that install's own `pi` to run
   `/login` against the same profile.
   SDK chats keep Pi's four built-in extensions: llama.cpp, codemode, tool search, and MCP.
-  For a native MCP server, `/mcp login` in an SDK chat directs you to standalone Pi. Run
-  `pi mcp login <server>` there with the same Pi profile and from the same project, then run
-  `/mcp reconnect <server>` in the SDK chat. The chat shows fixed guidance instead of raw native
-  MCP diagnostics; for details, run `pi mcp list` in standalone Pi with that profile and project.
+  For native MCP sign-in or diagnostics, open interactive Pi using the CLI from the selected SDK
+  installation, not an unrelated `pi` on PATH. For the app-installed SDK, use `node_modules/.bin/pi`
+  (`pi.cmd` on Windows) under that installation's directory. Launch it from the same session
+  working directory, with the same Pi profile and any extensions that register the server loaded.
+  Run `/mcp login <server>` there to sign in or `/mcp` for details the SDK chat doesn't show.
+  After signing in or fixing the issue, run `/mcp reconnect <server>` in the SDK chat.
   A failed SDK chat never falls back to CLI; choose **Pi** under **CLI / RPC** in a new chat to keep
   working. Vox Bot is unaffected.
 - **Google Antigravity.** Install Antigravity CLI (`agy`) 1.5.12 or newer. Open **Sign in with
