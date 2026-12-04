@@ -73,6 +73,8 @@ if ('full' in selected) {
     // whose check then fails it as uncollected, as the unsharded run does.
     const owned = shardFiles([...offlineFiles(root), ...allowlist], shard);
     console.log(`This shard runs ${owned.length} offline file(s).`);
+    // With no file filters Vitest would run the whole suite, repeating every other shard's work.
+    if (!owned.length) process.exit(0);
     const status = node([vitest, 'run', '--exclude', LIVE, ...owned, ...reporters(report)]);
     if (status !== 0) process.exit(status);
     const ownedAllowlist = allowlist.filter((file) => owned.includes(file));

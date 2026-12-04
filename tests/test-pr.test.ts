@@ -212,6 +212,14 @@ describe('develop PR gate in CI shards', () => {
     expect(owner?.output).toContain('no tests collected');
   });
 
+  it('runs nothing, rather than the whole suite, in a fallback shard that owns no files', () => {
+    // Three files, four shards: shard 4/4 owns none and must not call Vitest without file filters.
+    const empty = gate({ FAKE_AFFECTED: 'tests/allowed.test.ts,tests/extra.test.ts,tests/plain.test.ts', VOCS_CODE_PR_AFFECTED_CAP: '1', VOCS_CODE_TEST_SHARD: '4/4' });
+    expect(empty.status, empty.output).toBe(0);
+    expect(empty.output).toContain('This shard runs 0 offline file(s).');
+    expect(empty.runs).toEqual([]);
+  });
+
   it('still runs and checks an empty allowlist unsharded, as before sharding', () => {
     writeFileSync(file('scripts', 'pr-test-files.json'), '[]');
     const { status, runs } = gate({ FAKE_AFFECTED: '' });

@@ -47,6 +47,13 @@ describe('test shard split', () => {
     }
   });
 
+  it('groups paths case-insensitively, as Vitest matches its filters', () => {
+    const shards = split(['tests/A.test.ts', 'tests/a.test.tsx', 'tests/b.test.ts'], 3);
+    expect(shards.find((shard) => shard.includes('tests/A.test.ts'))).toContain('tests/a.test.tsx');
+    // Two groups across three shards: one shard owns nothing, and says so with an empty list.
+    expect(shards.map((shard) => shard.length).sort((a, b) => a - b)).toEqual([0, 1, 2]);
+  });
+
   it('returns the whole sorted list without a shard', () => {
     expect(shardFiles(['tests/b.test.ts', 'tests/a.test.ts'], undefined)).toEqual(['tests/a.test.ts', 'tests/b.test.ts']);
   });
