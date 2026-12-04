@@ -9,6 +9,7 @@ import { sessionTitleText } from '../../../shared/session-title';
 import { invoke, isMac, isWeb, modKey } from '../api';
 import { useActiveSession, useStore } from '../store';
 import type { PanelTab } from '../store';
+import { useRoutines } from '../store/routines';
 import { Icon, MenuItem } from './ui';
 import { ForkIntoItems } from './ForkInto';
 import { SwitchHarnessItems } from './SwitchHarness';
@@ -263,6 +264,8 @@ function ViewMenu({ close }: { close: () => void }) {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const panelOpen = useStore((s) => s.panelOpen);
   const panelTab = useStore((s) => s.panelTab);
+  const activeId = useStore((s) => s.activeId);
+  const hasRoutines = useRoutines((s) => !!activeId && !!s.bySession.get(activeId)?.length);
   const showThinking = useStore((s) => s.showThinking);
   const uiMode = useUiMode();
   const st = useStore.getState();
@@ -279,7 +282,7 @@ function ViewMenu({ close }: { close: () => void }) {
         Side panel
       </MenuItem>
       <Sep />
-      {PANEL_TABS.filter((t) => t.id !== 'routines' || window.routines).map((t) => (
+      {PANEL_TABS.filter((t) => t.id !== 'routines' || (window.routines && hasRoutines)).map((t) => (
         <MenuItem
           key={t.id}
           active={panelOpen && panelTab === t.id}

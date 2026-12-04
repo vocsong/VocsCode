@@ -281,8 +281,9 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     // Zen: a 52px rail that opens over the conversation on hover, the panel as a floating drawer.
     await park(win);
     await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(52);
-    const routineClock = win.locator(`[data-session-id="${FIRST}"]`).getByRole('img', { name: 'Has active routines' });
+    const routineClock = win.locator(`[data-session-id="${FIRST}"]`).getByRole('button', { name: 'Open routines' });
     await expect.poll(() => routineClock.isVisible(), { message: 'the Routine clock is visible in Zen' }).toBe(true);
+    await win.getByTestId('panel-top-routines').waitFor();
     expect(await style(win, '.panel', 'position')).toBe('fixed');
     expect(await activeRow(win)).toBe(FIRST);
     expect(await draft(win)).toBe(DRAFT);
@@ -774,8 +775,8 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     await expect.poll(panelWidth).toBe(52);
     const rail = await rect(win, '.panel');
     expect(rail.x + rail.width).toBe(1280);
-    expect(await win.locator('.panel-rail .panel-tab').count()).toBe(12);
-    expect(await win.getByRole('navigation', { name: 'Side panel' }).getByRole('button', { name: 'Routines' }).isVisible()).toBe(true);
+    expect(await win.locator('.panel-rail .panel-tab').count()).toBe(11);
+    expect(await win.getByTestId('panel-top-routines').count()).toBe(0);
     expect(await win.locator('.panel .panel-tabs').count()).toBe(0);
     expect(await win.locator('.pane.active .header-panel-toggle').isVisible()).toBe(false);
     expect(await win.locator('.pane.active .header-changes').isVisible()).toBe(false);

@@ -243,7 +243,21 @@ export const SessionRow = memo(function SessionRow({
           {(s.queued ?? 0) > 0 && <span className="session-queued">+{s.queued}</span>}
           <span className="spacer" />
           {hasActiveRoutines && (
-            <span className="session-routine-clock" role="img" aria-label="Has active routines" title="Has active routines"><Icon name="clock" size={12} /></span>
+            <button
+              type="button"
+              className="session-routine-clock"
+              aria-label="Open routines"
+              title="Open routines"
+              data-panel-trigger
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectSession(s.id);
+                useStore.getState().setPanelTab('routines');
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              <Icon name="clock" size={12} />
+            </button>
           )}
           {/* Time clicks must bubble to the row so they select the session; only the status pill swallows them. */}
           <span className="session-side" onClick={(e) => e.stopPropagation()}>

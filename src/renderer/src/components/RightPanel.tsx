@@ -8,7 +8,8 @@ import { useGitDiff, useGitSummary } from '../gitReads';
 import { GitPanelCache } from '../git-panel-cache';
 import { workspaceRelativePath } from '../file-refs';
 import { clamp, relTime } from '../format';
-import { useStore, type FileReveal, type PanelBottomTab, type PanelTab } from '../store';
+import { DEFAULT_PANEL_TAB, useStore, type FileReveal, type PanelBottomTab, type PanelTab } from '../store';
+import { useRoutines } from '../store/routines';
 import { useMinimalUi } from '../ui-mode';
 import { BranchesTab } from './BranchesTab';
 import { DiffView } from './DiffView';
@@ -49,7 +50,10 @@ const BOTTOM_TABS: { id: PanelBottomTab; label: string; icon: string }[] = [
 export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; gitPanelCache?: GitPanelCache }) {
   const cache = useMemo(() => gitPanelCache ?? new GitPanelCache(), [gitPanelCache]);
   const preview = useStore((s) => s.layout.filePreview);
-  const tab = useStore((s) => s.panelTab);
+  const selectedTab = useStore((s) => s.panelTab);
+  const routines = useRoutines((s) => s.bySession.get(session.id));
+  const routinesBridge = routines?.length ? window.routines : undefined;
+  const tab = selectedTab === 'routines' && !routinesBridge ? DEFAULT_PANEL_TAB : selectedTab;
   const setTab = useStore((s) => s.setPanelTab);
   const bottomTab = useStore((s) => s.panelBottomTab);
   const openBottom = useStore((s) => s.setPanelBottomTab);
@@ -110,7 +114,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
       {runningSubagents}
     </span>
   ) : null;
-  const tabs = TABS.filter((t) => t.id !== 'routines' || window.routines);
+  const tabs = TABS.filter((t) => t.id !== 'routines' || routinesBridge);
   const currentTop = tabs.find((t) => t.id === tab);
   const currentLabel = focus === 'bottom' ? BOTTOM_TABS.find((t) => t.id === bottomTab)?.label : currentTop?.label;
   return (
@@ -173,7 +177,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {tab === 'files' && <FilesTab key={`${session.id}:${session.cwd}`} session={session} />}
           {tab === 'branches' && <BranchesTab session={session} cache={cache} />}
           {tab === 'goal' && <GoalTab session={session} />}
-          {tab === 'routines' && window.routines && <RoutinesTab sessionId={session.id} harness={session.config.harness} bridge={window.routines} />}
+          {tab === 'routines' && routinesBridge && routines && <RoutinesTab routines={routines} bridge={routinesBridge} />}
           {tab === 'usage' && <UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} />}
           {tab === 'terminal' && <TerminalPanel session={session} />}
         </div>

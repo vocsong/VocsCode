@@ -1,11 +1,14 @@
 import { create } from 'zustand';
 import type { RoutinesBridge, RoutineSummary } from '@shared/routines';
 
-export const NO_ROUTINES: readonly RoutineSummary[] = [];
 export const useRoutines = create<{
   bySession: ReadonlyMap<string, readonly RoutineSummary[]>;
   status: 'loading' | 'ready' | 'error';
 }>(() => ({ bySession: new Map(), status: 'loading' }));
+
+export function sessionHasRoutines(sessionId: string | null): boolean {
+  return sessionId !== null && !!useRoutines.getState().bySession.get(sessionId)?.length;
+}
 
 /** One subscription per desktop window, independent of React mounts and session selection. */
 export function connectRoutines(bridge: RoutinesBridge): () => void {

@@ -297,10 +297,8 @@ body.resizing {
 }
 .panel-top > .panel-tabs > .panel-tab {
   min-height: 39px;
-}
-.routines-empty {
-  display: grid;
-  gap: 6px;
+  /* Leave room for the close button alongside the six base tabs at 420px. */
+  padding-inline: 6px;
 }
 .routines-list {
   list-style: none;

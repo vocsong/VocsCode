@@ -20,6 +20,7 @@ afterEach(() => {
   cleanup();
   disconnect?.();
   useRoutines.setState({ bySession: new Map(), status: 'loading' });
+  useStore.setState(useStore.getInitialState());
   vi.unstubAllGlobals();
 });
 
@@ -42,26 +43,16 @@ function fixture(initial: RoutineSummary[]) {
   return { bridge, publish: (snapshot: RoutineSummary[]) => push(snapshot) };
 }
 
-it('opens the Routines tab and explains how to create a Routine when empty', async () => {
-  const { bridge } = fixture([]);
+it('shows the Routines tab only when this session has at least one Routine, even if paused', async () => {
+  const { bridge, publish } = fixture([{ ...routine, sessionId: 'other' }]);
   disconnect = connectRoutines(bridge);
-  useStore.setState({ panelTab: 'goal' });
+  useStore.setState({ activeId: session.id, panelTab: 'goal' });
   render(<RightPanel session={session} />);
-  const tab = screen.queryByRole('button', { name: 'Routines' });
-  expect(tab).not.toBeNull();
+  await act(async () => {});
+  expect(screen.queryByRole('button', { name: 'Routines' })).toBeNull();
+  act(() => publish([{ ...routine, paused: true }]));
   fireEvent.click(screen.getByRole('button', { name: 'Routines' }));
-  expect(await screen.findByText(/No Routines yet/)).toBeTruthy();
-  expect(screen.getByText(/routine tools.*real turn/)).toBeTruthy();
-});
-
-it.each(['cursor', 'antigravity'] as const)('explains why %s cannot create Routines', async (harness) => {
-  const { bridge } = fixture([]);
-  disconnect = connectRoutines(bridge);
-  useStore.setState({ panelTab: 'routines' });
-  render(<RightPanel session={{ ...session, config: { ...session.config, harness } }} />);
-  await screen.findByText('No Routines yet');
-  expect(screen.getByText('This harness can’t create Routines.')).toBeTruthy();
-  expect(screen.queryByText(/Ask the agent/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
 });
 
 it('lists only this session’s Routines and dispatches controls by id', async () => {
@@ -70,9 +61,10 @@ it('lists only this session’s Routines and dispatches controls by id', async (
   const other = { ...routine, id: 'r4', sessionId: 'other', name: 'Other session' };
   const { bridge } = fixture([routine, daily, once, other]);
   disconnect = connectRoutines(bridge);
-  useStore.setState({ panelTab: 'routines' });
+  useStore.setState({ activeId: session.id });
   render(<><RightPanel session={session} /><ConfirmHost /></>);
-  const list = within(await screen.findByRole('list', { name: 'Session Routines' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Routines' }));
+  const list = within(screen.getByRole('list', { name: 'Session Routines' }));
   expect(list.getAllByRole('listitem')).toHaveLength(3);
   expect(list.getByText('every 15m · Runs: 2')).toBeTruthy();
   expect(list.getByText(/daily 09:00/)).toBeTruthy();
@@ -99,30 +91,50 @@ it('lists only this session’s Routines and dispatches controls by id', async (
   expect(bridge.listAll).toHaveBeenCalledTimes(1);
 });
 
-it('keeps a pushed snapshot that arrives before the initial list reply', async () => {
-  const { bridge, publish } = fixture([]);
-  disconnect = connectRoutines(bridge);
-  useStore.setState({ panelTab: 'routines' });
-  render(<RightPanel session={session} />);
-  expect(screen.getByText('Loading Routines…')).toBeTruthy();
-  await act(async () => publish([routine]));
-  expect(screen.getByText('Review notes')).toBeTruthy();
-  expect(screen.queryByText('No Routines yet')).toBeNull();
-});
-
-it('shows the session clock alongside activity and clears it when there are no active Routines', async () => {
+it('falls back to Changes when the last Routine is removed, even with the panel closed', async () => {
   const { bridge, publish } = fixture([routine]);
   disconnect = connectRoutines(bridge);
-  useStore.setState({ sessions: [{ ...session, ongoing: [{ id: 'task', kind: 'task', label: 'Review', startedAt: 1 }] }] });
+  useStore.setState({ activeId: session.id });
+  const view = render(<RightPanel session={session} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Routines' }));
+  expect(screen.getByRole('list', { name: 'Session Routines' })).toBeTruthy();
+  view.unmount();
+  useStore.getState().togglePanel(false);
+  act(() => publish([]));
+  expect(useStore.getState().panelTab).toBe('changes');
+  expect(useStore.getState().panelOpen).toBe(false);
+  useStore.getState().setPanelTab('routines');
+  expect(useStore.getState().panelTab).toBe('changes');
+});
+
+it('falls back to Changes when switching to a session without Routines', async () => {
+  const other = { ...session, id: 'other' };
+  const { bridge } = fixture([routine]);
+  disconnect = connectRoutines(bridge);
+  useStore.setState({ activeId: session.id });
+  const view = render(<RightPanel session={session} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Routines' }));
+  act(() => useStore.setState({ activeId: other.id }));
+  view.rerender(<RightPanel session={other} />);
+  expect(useStore.getState().panelTab).toBe('changes');
+  expect(screen.queryByRole('list', { name: 'Session Routines' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Changes' }).classList.contains('active')).toBe(true);
+});
+
+it('opens the session’s Routines tab from the clock alongside the activity badge', async () => {
+  const { bridge, publish } = fixture([routine]);
+  disconnect = connectRoutines(bridge);
+  useStore.setState({ panelOpen: false, loaded: { [session.id]: true }, sessions: [{ ...session, ongoing: [{ id: 'task', kind: 'task', label: 'Review', startedAt: 1 }] }] });
   const view = render(<Sidebar />);
   const row = within(await view.findByTestId('session-row'));
-  expect(await row.findByRole('img', { name: 'Has active routines' })).toBeTruthy();
+  fireEvent.click(await row.findByRole('button', { name: 'Open routines' }));
+  expect(useStore.getState()).toMatchObject({ activeId: session.id, panelOpen: true, panelTab: 'routines', panelFocus: 'top' });
   expect(row.getByTestId('session-ongoing-status').textContent).toBe('1 task');
   act(() => publish([{ ...routine, paused: true }, { ...routine, id: 'r2', sessionId: 'other' }]));
-  expect(row.queryByRole('img', { name: 'Has active routines' })).toBeNull();
+  expect(row.queryByRole('button', { name: 'Open routines' })).toBeNull();
   act(() => publish([routine]));
-  expect(row.getByRole('img', { name: 'Has active routines' })).toBeTruthy();
+  expect(row.getByRole('button', { name: 'Open routines' })).toBeTruthy();
   act(() => publish([]));
-  expect(row.queryByRole('img', { name: 'Has active routines' })).toBeNull();
+  expect(row.queryByRole('button', { name: 'Open routines' })).toBeNull();
   expect(row.getByTestId('session-ongoing-status')).toBeTruthy();
 });

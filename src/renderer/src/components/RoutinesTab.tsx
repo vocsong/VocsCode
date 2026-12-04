@@ -1,12 +1,7 @@
 import { useState } from 'react';
-import type { HarnessId } from '@shared/harness-types';
 import type { RoutinesBridge, RoutineOutcome, RoutineSummary } from '@shared/routines';
 import { toastError } from '../store';
-import { NO_ROUTINES, useRoutines } from '../store/routines';
-import { askConfirm, Badge, Button, Icon } from './ui';
-
-// Keep in sync with main's vocsScheduleBaseDef harness list.
-const routineToolHarnesses = new Set<HarnessId>(['pi', 'claude', 'codex', 'codex-exec', 'acp', 'native']);
+import { askConfirm, Badge, Button } from './ui';
 
 const schedule = { every: 'every', at: 'daily' };
 const outcome: Record<RoutineOutcome['result'], string> = {
@@ -14,20 +9,7 @@ const outcome: Record<RoutineOutcome['result'], string> = {
   'skipped-blocked': 'Skipped (session blocked)', 'skipped-unsupported': 'Skipped (not supported)'
 };
 
-export function RoutinesTab({ sessionId, harness, bridge }: { sessionId: string; harness: HarnessId; bridge: RoutinesBridge }) {
-  const routines = useRoutines((s) => s.bySession.get(sessionId) ?? NO_ROUTINES);
-  const status = useRoutines((s) => s.status);
-  if (status === 'loading') return <div className="pad muted">Loading Routines…</div>;
-  if (status === 'error') return <div className="pad" role="alert">Could not load Routines.</div>;
-  if (!routines.length) return (
-    <div className="panel-empty routines-empty pad">
-      <Icon name="clock" />
-      <strong>No Routines yet</strong>
-      <span>{routineToolHarnesses.has(harness)
-        ? 'Ask the agent to create a Routine with its routine tools. Each fire spends a real turn.'
-        : 'This harness can’t create Routines.'}</span>
-    </div>
-  );
+export function RoutinesTab({ routines, bridge }: { routines: readonly RoutineSummary[]; bridge: RoutinesBridge }) {
   return (
     <ul className="routines-list pad" aria-label="Session Routines">
       {routines.map((routine) => <RoutineRow key={routine.id} routine={routine} bridge={bridge} />)}

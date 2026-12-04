@@ -530,9 +530,24 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       const win = await routineApp.firstWindow();
       await win.waitForSelector('.brand', { timeout: 60_000 });
       await expectQuietWindow(routineApp);
-      const clock = win.getByTestId('session-row').getByRole('img', { name: 'Has active routines' });
+      await win.setViewportSize({ width: 1280, height: 860 });
+      const clock = win.getByTestId('session-row').getByRole('button', { name: 'Open routines' });
       await clock.waitFor({ state: 'visible' });
-      await win.getByRole('button', { name: 'Routines', exact: true }).click();
+      const topTabs = win.locator('.panel-top > .panel-tabs');
+      const titleMenu = win.locator('.menubar');
+      const viewMenu = titleMenu.getByRole('button', { name: 'View', exact: true });
+      const menuRoutines = titleMenu.getByRole('button', { name: 'Routines', exact: true });
+      await viewMenu.click();
+      await menuRoutines.click();
+      const routinesTab = topTabs.getByRole('button', { name: 'Routines', exact: true });
+      await expect.poll(() => routinesTab.getAttribute('class')).toContain('active');
+      await topTabs.getByRole('button', { name: 'Goal', exact: true }).click();
+      await topTabs.getByRole('button', { name: 'Close panel' }).click();
+      await topTabs.waitFor({ state: 'detached' });
+      await clock.click({ button: 'right' });
+      await win.getByTestId('context-menu').getByRole('menuitem', { name: 'Rename' }).waitFor();
+      await win.keyboard.press('Escape');
+      await clock.click();
       const list = win.getByRole('list', { name: 'Session Routines' });
       const review = list.getByRole('listitem').filter({ hasText: 'Review notes' });
       const reminders = list.getByRole('listitem').filter({ hasText: 'Check reminders' });
@@ -540,6 +555,9 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       await reminders.getByText('Once · Runs: 0').waitFor();
       await expect.poll(() => list.getByRole('listitem').count()).toBe(2);
       await fs.mkdir(shots, { recursive: true });
+      await win.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect((await win.locator('aside.panel').boundingBox())?.width).toBe(420);
+      await topTabs.screenshot({ path: path.join(shots, 'routines-tabstrip-with-routines.png') });
       await win.locator('aside.panel').screenshot({ path: path.join(shots, 'routines-tab.png') });
 
       // At the bottom of the long Routine answer, only the actual user's message is pinnable.
@@ -562,6 +580,20 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       await clock.waitFor({ state: 'detached' });
       expect(await list.getByRole('listitem').count()).toBe(1);
       expect(await review.getByRole('button', { name: 'Resume' }).isVisible()).toBe(true);
+      await review.getByRole('button', { name: 'Remove' }).click();
+      await win.getByRole('dialog', { name: 'Remove Routine?' }).getByRole('button', { name: 'Remove Routine' }).click();
+      await routinesTab.waitFor({ state: 'detached' });
+      await list.waitFor({ state: 'detached' });
+      await expect.poll(() => topTabs.getByRole('button', { name: 'Changes', exact: true }).getAttribute('class')).toContain('active');
+      await viewMenu.click();
+      await titleMenu.getByRole('button', { name: 'Changes', exact: true }).waitFor();
+      expect(await menuRoutines.count()).toBe(0);
+      await win.keyboard.press('Escape');
+      const tabTops = await topTabs.locator('.panel-tab').evaluateAll((tabs) => tabs.map((tab) => tab.getBoundingClientRect().top));
+      expect(tabTops).toHaveLength(6);
+      expect(new Set(tabTops).size).toBe(1);
+      expect((await topTabs.boundingBox())?.height, 'tabs and close button fit on one row at 420px without Routines').toBe(40);
+      await topTabs.screenshot({ path: path.join(shots, 'routines-tabstrip-after.png') });
     } finally {
       await routineApp?.close();
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 4 });
