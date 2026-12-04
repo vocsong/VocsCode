@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { LineSplitter } from '../src/main/util/async';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { emptyUsage } from '../src/main/models/static-models';
@@ -33,12 +33,12 @@ async function fixture() {
   await runner.ready();
   const events: SessionEvent[] = [];
   const meta = { id: 'steering', config: { harness: 'pi', permissionMode: 'full-auto' }, usage: emptyUsage(), cwd, harnessRef: {} } as SessionMeta;
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     settings: defaultSettings,
     session: () => meta, permissionMode: () => 'full-auto', emit: (event: SessionEvent) => events.push(event),
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch), updateRef: () => {}, log: () => {},
     requestApproval: async () => ({ optionId: 'deny' }),
-  } as unknown as HarnessContext;
+  });
   const adapter = new PiAdapter(ctx);
   // Startup is exercised by PiOfflineRunner; everything after admission uses the production RPC
   // writer, parser, cancellation, scheduler, accounting and normalized event path.

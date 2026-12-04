@@ -11,8 +11,9 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { emptyUsage } from '../src/main/models/static-models';
-import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
-import type { ApprovalDecision, PermissionMode, SessionEvent } from '../src/shared/types';
+import type { ApprovalDraft } from '../src/main/harness/types';
+import type { ApprovalDecision, PermissionMode, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type Handler = (params: unknown) => Promise<unknown>;
 
@@ -41,16 +42,16 @@ function harness(initial: PermissionMode, decisions: ApprovalDecision[] = []) {
   const events: SessionEvent[] = [];
   const queue = [...decisions];
   const requestApproval = vi.fn(async (_draft: ApprovalDraft): Promise<ApprovalDecision> => queue.shift() ?? { optionId: 'allow' });
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     emit: (e: SessionEvent) => events.push(e),
-    session: () => ({ cwd: ROOT, usage: emptyUsage() }),
+    session: () => ({ cwd: ROOT, usage: emptyUsage() }) as SessionMeta,
     permissionMode: () => mode,
     requestApproval,
     log: vi.fn(),
     updateMeta: vi.fn(),
     updateRef: vi.fn(),
     sessionDir: ROOT
-  } as unknown as HarnessContext;
+  });
   const adapter = new CodexAppServerAdapter(ctx);
   const handlers = new Map<string, Handler>();
   const notifications = new Map<string, (params: unknown) => void>();

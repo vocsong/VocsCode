@@ -3,6 +3,7 @@
  *  for the "Interrupted but still continuing with no stop button" bug. */
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
 import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { describe, expect, it } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 
@@ -21,11 +22,11 @@ function stubCtx(): { ctx: HarnessContext; events: SessionEvent[] } {
     harnessRef: {},
     usage: { ...ZERO_USAGE }
   };
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] } }) as never,
-    runtime: {} as never,
+    runtime: {},
     sessionDir: '.',
     permissionMode: () => 'ask' as const,
     effort: () => undefined,
@@ -37,7 +38,7 @@ function stubCtx(): { ctx: HarnessContext; events: SessionEvent[] } {
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
   return { ctx, events };
 }
 

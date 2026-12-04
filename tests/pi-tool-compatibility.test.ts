@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { prepareToolArguments, TOOL_GUIDELINES, type CompatibleTool } from '../resources/pi/tool-arguments';
 import { createSearchToolDefinitions, type PiToolDefinition } from '../resources/pi/search-tools';
 import { PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
-import type { SessionEvent, TranscriptItem } from '../src/shared/types';
+import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const FILE_TOOLS: CompatibleTool[] = ['read', 'write', 'edit'];
 
@@ -94,9 +94,9 @@ describe('Pi search tool aliases', () => {
 
 function host() {
   const events: SessionEvent[] = [];
-  const ctx = {
-    session: () => ({ usage: {} }), emit: (event: SessionEvent) => events.push(event), log: () => {},
-  } as unknown as HarnessContext;
+  const ctx = makeTestHarnessContext({
+    session: () => ({ usage: {} }) as SessionMeta, emit: (event: SessionEvent) => events.push(event), log: () => {},
+  });
   const adapter = new PiAdapter(ctx);
   const access = adapter as unknown as { handleLine(line: string): void; assertExtensionsReady(): void; extensionNonce: string };
   access.extensionNonce = 'current-process';
