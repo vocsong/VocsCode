@@ -348,6 +348,39 @@ it('A4: recovers each final segment without moving tools published out of slot o
   expect(await restart()).toStrictEqual(before);
 }));
 
+it('recovers missing Pi prose in slot order without moving already published rows', () => replay(async ({ feed, live, appended, restart, settled }) => {
+  const second = { ...call, id: 'read-2' };
+  const third = { ...call, id: 'read-3' };
+  const visiblePrefix = 'already published prose';
+  const earlier = 'earlier recovered prose';
+  const later = 'later finalized prose';
+  feed(start);
+  feed(indexedUpdate('toolcall_start', 0, { id: call.id }));
+  feed(indexedUpdate('text_delta', 1, { delta: visiblePrefix }));
+  feed(indexedUpdate('text_end', 1, { content: visiblePrefix }));
+  feed(indexedUpdate('toolcall_start', 2, { id: second.id }));
+  feed(indexedUpdate('toolcall_end', 2, { toolCall: second }));
+  feed(indexedUpdate('toolcall_end', 0, { toolCall: call }));
+  feed(indexedUpdate('text_delta', 3, { delta: earlier }));
+  feed(indexedUpdate('text_end', 3, { content: earlier }));
+  feed(indexedUpdate('toolcall_start', 4, { id: third.id }));
+  feed(indexedUpdate('toolcall_end', 4, { toolCall: third }));
+  feed(indexedUpdate('text_end', 5, { content: later }));
+  const published = await live();
+  const prefix = [userRow, { kind: 'tool', id: second.id }, toolRow, assistant(visiblePrefix), { kind: 'tool', id: third.id }];
+  expect(visible(published)).toStrictEqual(prefix);
+
+  feed(end(toolBlock, textBlock(visiblePrefix), { type: 'toolCall', ...second }, textBlock(earlier), { type: 'toolCall', ...third }, textBlock(later)));
+  for (const { id } of [second, call, third]) feed({ ...endTool, toolCallId: id });
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([...prefix, assistant(earlier), assistant(later), { kind: 'turn' }]);
+  expect.soft(before.slice(0, published.length).map(({ id }) => id)).toStrictEqual(published.map(({ id }) => id));
+  expect.soft(await appended()).toStrictEqual(before);
+  expect(await restart()).toStrictEqual(before);
+}));
+
 it.each(['new message', 'settlement', 'disposal'])('A4: drops the unclaimed length tail on %s', (boundary) => replay(async ({ feed, live, restart, settled, dispose }) => {
   feed(start);
   feed(indexedUpdate('toolcall_start', 0, { id: call.id }));
