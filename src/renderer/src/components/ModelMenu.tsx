@@ -25,6 +25,7 @@ const MIN_ROOM = 320;
 const EDGE = 16;
 
 const sameModel = (m: ModelInfo, ref?: ModelRef) => !!ref && m.provider === ref.provider && m.id === ref.model;
+const sameList = (a: ModelRef[], b: ModelRef[]) => a.length === b.length && a.every((r, i) => r.provider === b[i].provider && r.model === b[i].model);
 
 export function ModelMenu({
   session,
@@ -70,11 +71,24 @@ export function ModelMenu({
   const scale = effortSupported ? effortScale(session, effortLevels) : [];
   const effortStop = scale.find((l) => l.level === effort && l.supported)?.level ?? scale.find((l) => l.supported)?.level;
 
-  // Leaving the panel with Tab dismisses it, as a menu does; a dialog it opened (Fast mode's
-  // confirmation) does not count as leaving.
+  // Pointer presses are the Dropdown's to judge (outside closes, the pill toggles); this only tracks
+  // whether one is in progress so a focus change it causes is not mistaken for keyboard focus leaving.
+  const pressing = useRef(false);
+  useEffect(() => {
+    const down = () => { pressing.current = true; };
+    const up = () => { setTimeout(() => { pressing.current = false; }); };
+    document.addEventListener('pointerdown', down, true);
+    document.addEventListener('pointerup', up, true);
+    return () => {
+      document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('pointerup', up, true);
+    };
+  }, []);
+  // Tabbing out of the panel either way (including back to the pill) dismisses it, as a menu does;
+  // a dialog it opened (Fast mode's confirmation) does not count as leaving.
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {
     const next = e.relatedTarget as Element | null;
-    if (!next || e.currentTarget.closest('.dropdown')?.contains(next) || next.closest('[role="dialog"]')) return;
+    if (!next || pressing.current || e.currentTarget.contains(next) || next.closest('[role="dialog"]')) return;
     close();
   };
 
@@ -200,7 +214,14 @@ function usePlacement(ref: RefObject<HTMLDivElement | null>): { side: 'above' | 
     };
     measure();
     window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    // The pill moves without a window resize when its pane splits or resizes under the open panel.
+    const pane = ref.current?.closest('.pane, .composer');
+    const observer = pane && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined;
+    if (pane) observer?.observe(pane);
+    return () => {
+      window.removeEventListener('resize', measure);
+      observer?.disconnect();
+    };
   }, [ref]);
   return place;
 }
@@ -233,10 +254,14 @@ function ModelColumn({
   onSelectCustom: (id: string) => void;
 }) {
   const saved = useStore((s) => s.settings?.favoriteModels ?? NO_FAVORITES);
-  // Starring writes the whole list, so two quick stars must build on each other rather than both on
-  // the list the settings push last delivered. The pending list stands in until the push lands.
+  const toast = useStore((s) => s.toast);
+  // Starring writes the whole list, so quick stars must build on each other rather than on the list
+  // the last settings push delivered. The latest written list stands in until a push matches it; an
+  // earlier push arriving in between does not replace it.
   const [pending, setPending] = useState<ModelRef[]>();
-  useEffect(() => setPending(undefined), [saved]);
+  useEffect(() => {
+    if (pending && sameList(saved, pending)) setPending(undefined);
+  }, [saved, pending]);
   const favorites = pending ?? saved;
   // A remote shell cannot write app settings, so it shows favourites read-only (no stars).
   const canFavorite = useCanInvoke('settings:update');
@@ -256,7 +281,8 @@ function ModelColumn({
     for (const m of models) if (!fav.includes(m) && match(m)) byProvider.set(m.provider, [...(byProvider.get(m.provider) ?? []), m]);
     return [...out, ...byProvider.entries()];
   }, [models, favorites, current, needle]);
-  const exact = models.find((m) => m.id.toLowerCase() === needle || modelName(m.provider, m.id).toLowerCase() === needle);
+  // A full `provider/model` beats a bare id that happens to read the same (an aggregator's `openai/…`).
+  const exact = models.find((m) => modelName(m.provider, m.id).toLowerCase() === needle) ?? models.find((m) => m.id.toLowerCase() === needle);
   // Offer the typed id only when it is not already a listed model, so an exact match stays a click.
   const showCustom = typed.length > 0 && !exact;
   const rows = groups.flatMap(([, list]) => list);
@@ -265,7 +291,11 @@ function ModelColumn({
   const toggleFavorite = (m: ModelInfo) => {
     const next = isFav(m) ? favorites.filter((f) => !sameModel(m, f)) : [...favorites, { provider: m.provider, model: m.id }];
     setPending(next);
-    void invoke('settings:update', { favoriteModels: next });
+    invoke('settings:update', { favoriteModels: next }).catch((e: unknown) => {
+      // A refused write produces no push; drop the stand-in so the stars show what is saved.
+      setPending((p) => (p === next ? undefined : p));
+      toast(`Could not update favourites: ${e instanceof Error ? e.message : String(e)}`, 'error');
+    });
   };
 
   return (
@@ -371,13 +401,18 @@ function navigate(e: KeyboardEvent<HTMLDivElement>) {
     el?.focus();
   };
   const inSearch = active === search;
+  // In the search box Left/Right move the caret, and leave the column only from its ends.
+  const caretAtEdge = (key: string) => !search || search.selectionStart !== search.selectionEnd
+    ? false
+    : key === 'ArrowLeft' ? search.selectionStart === 0 : search.selectionEnd === search.value.length;
   if (e.key === 'ArrowDown') focus(inSearch ? items[0] : items[at + 1] ?? items[at]);
   else if (e.key === 'ArrowUp') focus(at > 0 ? items[at - 1] : search ?? items[0]);
-  else if (inSearch) return;
-  else if (e.key === 'Home') focus(items[0]);
-  else if (e.key === 'End') focus(items[items.length - 1]);
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    if (inSearch && !caretAtEdge(e.key)) return;
     const next = cols[cols.indexOf(col) + (e.key === 'ArrowLeft' ? -1 : 1)];
     if (next) focus(next.querySelector<HTMLElement>(`${ITEM}[aria-checked="true"]`) ?? next.querySelector<HTMLElement>(ITEM) ?? next.querySelector<HTMLElement>('.mpc-search input'));
   }
+  else if (inSearch) return;
+  else if (e.key === 'Home') focus(items[0]);
+  else if (e.key === 'End') focus(items[items.length - 1]);
 }

@@ -175,10 +175,11 @@ export function Dropdown({
     const onDoc = (e: MouseEvent) => {
       const target = e.target as Element;
       if (ref.current?.contains(target)) return;
-      // A dialog opened from the menu (Fast mode's cost confirmation) sits above it: answering it is
-      // not a press outside the menu. A menu that itself lives inside a dialog still closes.
-      const stacked = target.closest?.('.modal-backdrop');
-      if (stacked && !stacked.contains(ref.current)) return;
+      // A dialog anchored to one of this menu's items (Fast mode's cost confirmation) belongs to it:
+      // answering it is not a press outside the menu. Any other overlay (the command palette) is.
+      const dialog = target.closest?.('.modal[role="dialog"].is-anchored');
+      const anchor = document.querySelector(`[${DIALOG_ANCHOR_ATTR}]`);
+      if (dialog && anchor && menuRef.current?.contains(anchor)) return;
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {

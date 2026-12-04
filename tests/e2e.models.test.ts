@@ -444,7 +444,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const groups = await models.locator('.mpc-group').allInnerTexts();
     expect(groups[0]).toBe('Favourites');
     expect(groups).toContain('openai');
-    expect(await models.locator('.mpc-group').first().locator('xpath=..').getByRole('menuitemradio').allInnerTexts()).toEqual(['openai/gpt-4.1']);
+    expect(await models.locator('.mpc-group').first().locator('xpath=..').getByRole('menuitemradio').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).toEqual(['openai/gpt-4.1']);
     expect(await models.getByRole('menuitemradio', { name: 'openai/gpt-5.4', exact: true }).getAttribute('aria-checked')).toBe('true');
     expect(await menu.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { checked: true }).innerText()).toContain('Native');
     // Native offers every level; the ones GPT 5.4 does not take stay visible but disabled.
@@ -538,22 +538,27 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await win.locator('.transcript .item').count()).toBe(0);
 
     // In the upper pane of a vertical split the pill sits mid-window: the panel still fits the window,
-    // opening on whichever side has room and never covering the pill.
-    await win.keyboard.press('Escape');
-    await menu.waitFor({ state: 'hidden' });
-    await win.keyboard.press('Control+Shift+Backslash');
-    await expect.poll(() => win.locator('.pane').count(), { timeout: 10_000 }).toBe(2);
+    // opening on whichever side has room and never covering the pill — both when the pane splits
+    // under the open panel and when it opens afresh in the upper pane.
     const upper = win.locator('.pane').first().locator('.composer .run-controls');
     const upperPill = upper.getByRole('button', { name: /^Model:/ });
-    await upperPill.click();
     const upperMenu = upper.getByRole('menu');
+    const fitsBesidePill = async (label: string) => {
+      await expect.poll(async () => {
+        const [panel, pillBox] = await Promise.all([upperMenu.boundingBox(), upperPill.boundingBox()]);
+        if (!panel || !pillBox) return 'missing';
+        return panel.y >= 0 && panel.y + panel.height <= viewport.height && (panel.y + panel.height <= pillBox.y || panel.y >= pillBox.y + pillBox.height) ? 'fits' : `${label}: ${JSON.stringify({ panel, pillBox })}`;
+      }, { timeout: 10_000 }).toBe('fits');
+      expect(await upperMenu.getByRole('textbox', { name: 'Search models', exact: true }).isVisible()).toBe(true);
+    };
+    await win.keyboard.press('Control+Shift+Backslash');
+    await expect.poll(() => win.locator('.pane').count(), { timeout: 10_000 }).toBe(2);
+    await fitsBesidePill('split under the open panel');
+    await win.keyboard.press('Escape');
+    await upperMenu.waitFor({ state: 'hidden' });
+    await upperPill.click();
     await upperMenu.getByRole('group', { name: 'Models', exact: true }).waitFor();
-    const [panel, pillBox] = await Promise.all([upperMenu.boundingBox(), upperPill.boundingBox()]);
-    if (!panel || !pillBox) throw new Error('Expected the upper pane’s model panel on screen');
-    expect(panel.y, 'panel top inside the window').toBeGreaterThanOrEqual(0);
-    expect(panel.y + panel.height, 'panel bottom inside the window').toBeLessThanOrEqual(viewport.height);
-    expect(panel.y + panel.height <= pillBox.y || panel.y >= pillBox.y + pillBox.height, 'panel does not cover the pill').toBe(true);
-    expect(await upperMenu.getByRole('textbox', { name: 'Search models', exact: true }).isVisible()).toBe(true);
+    await fitsBesidePill('opened in the upper pane');
     await win.screenshot({ path: path.join(shots, 'models-09-model-panel-split.png'), animations: 'disabled' });
   }, 180_000);
 

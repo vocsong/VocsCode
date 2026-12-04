@@ -335,6 +335,37 @@ describe('composer run controls', () => {
     ]);
   });
 
+  it('keeps a quick star when an earlier write’s settings push lands in between', () => {
+    const ref = (model: string) => ({ provider: 'p', model });
+    useStore.setState({ settings: { providers: [], favoriteModels: [] } } as never);
+    const { container } = setupControls({ activeModel: ref('a') as never });
+    act(() => useStore.setState({ models: { s_h: ['a', 'b', 'c'].map((id) => ({ id, provider: 'p', displayName: id })) } }));
+    fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
+    fireEvent.click(screen.getByRole('button', { name: 'Add p/a to favourites' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add p/b to favourites' }));
+    // The first write's push arrives with only A; B must not be forgotten.
+    act(() => useStore.setState({ settings: { providers: [], favoriteModels: [ref('a')] } } as never));
+    fireEvent.click(screen.getByRole('button', { name: 'Add p/c to favourites' }));
+    const writes = invokeMock.mock.calls.filter(([channel]) => channel === 'settings:update').map(([, request]) => request);
+    expect(writes.at(-1)).toEqual({ favoriteModels: [ref('a'), ref('b'), ref('c')] });
+    act(() => useStore.setState({ settings: { providers: [], favoriteModels: [ref('a'), ref('b'), ref('c')] } } as never));
+    expect(screen.getByRole('button', { name: 'Remove p/b from favourites' })).toBeTruthy();
+  });
+
+  it('prefers an exact provider/model over an aggregator id that reads the same on Enter', async () => {
+    useStore.setState({ settings: { providers: [], favoriteModels: [] } } as never);
+    const { container } = setupControls({ activeModel: { provider: 'openai', model: 'gpt-4.1' } });
+    act(() => useStore.setState({ models: { s_h: [
+      { id: 'openai/gpt-5.4', provider: 'openrouter', displayName: 'GPT 5.4 via OpenRouter' },
+      { id: 'gpt-5.4', provider: 'openai', displayName: 'GPT 5.4' }
+    ] } }));
+    fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
+    const search = screen.getByRole('textbox', { name: 'Search models' });
+    fireEvent.change(search, { target: { value: 'openai/gpt-5.4' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('sessions:setModel', { id: 's_h', model: { provider: 'openai', model: 'gpt-5.4' } }));
+  });
+
   it('opens above the pill when there is room, below it near the top of the window, and never taller than the room', () => {
     const { container } = setupControls();
     const pill = container.querySelector('[title="Model"]') as HTMLElement;
@@ -359,15 +390,63 @@ describe('composer run controls', () => {
     act(() => useStore.setState({ models: { s_h: catalog } }));
     const outside = document.createElement('button');
     document.body.append(outside);
-    fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
-    const stops = (group: string) => [...screen.getByRole('group', { name: group }).querySelectorAll<HTMLElement>('[role^="menuitem"]')].filter((el) => el.tabIndex === 0).map((el) => el.getAttribute('aria-label') ?? el.textContent);
-    expect(stops('Harness')).toEqual(['Native']);
-    expect(stops('Models')).toEqual(['p/b']);
-    expect(stops('Reasoning effort')).toEqual(['medium']);
+    const pill = container.querySelector('[title="Model"]') as HTMLElement;
+    fireEvent.click(pill);
+    // Every menu item in each column, including the Fast mode switch under the levels.
+    const stops = () => [...document.querySelectorAll<HTMLElement>('[data-mpc-col]')].map((col) =>
+      [...col.querySelectorAll<HTMLElement>('[role^="menuitem"]')].filter((el) => el.tabIndex === 0).map((el) => el.getAttribute('aria-label') ?? el.textContent));
+    expect(stops()).toEqual([['Native'], ['p/b'], ['medium']]);
     // Tab out of the panel dismisses it, as a menu does.
     fireEvent.blur(screen.getByRole('textbox', { name: 'Search models' }), { relatedTarget: outside });
     expect(screen.queryByRole('group', { name: 'Models' })).toBeNull();
+    // So does Shift+Tab back to the pill that opened it.
+    fireEvent.click(pill);
+    fireEvent.blur(screen.getByRole('textbox', { name: 'Search models' }), { relatedTarget: pill });
+    expect(screen.queryByRole('group', { name: 'Models' })).toBeNull();
+    // A press on the pill moves focus there too, but that is the pill's own toggle, not Tab.
+    fireEvent.click(pill);
+    fireEvent.pointerDown(pill);
+    fireEvent.blur(screen.getByRole('textbox', { name: 'Search models' }), { relatedTarget: pill });
+    expect(screen.getByRole('group', { name: 'Models' })).toBeTruthy();
+    fireEvent.pointerUp(pill);
     outside.remove();
+  });
+
+  it('leaves the search box with Left and Right only from the ends of its text', () => {
+    const { container } = setupControls({ activeModel: { provider: 'p', model: 'a' }, activeEffort: 'low' });
+    act(() => useStore.setState({ models: { s_h: [{ id: 'a', provider: 'p', displayName: 'A' }] } }));
+    fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
+    const search = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'zz' } });
+    // No catalog row matches; only the typed-id row is left, and the arrows still lead out of the column.
+    search.setSelectionRange(1, 1);
+    expect(fireEvent.keyDown(search, { key: 'ArrowRight' })).toBe(true); // Left to the caret.
+    expect(document.activeElement).toBe(search);
+    search.setSelectionRange(2, 2);
+    fireEvent.keyDown(search, { key: 'ArrowRight' });
+    expect((document.activeElement as HTMLElement).textContent).toBe('low');
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowLeft' });
+    expect((document.activeElement as HTMLElement).textContent).toBe('Use “zz”');
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(search);
+    search.setSelectionRange(0, 0);
+    fireEvent.keyDown(search, { key: 'ArrowLeft' });
+    expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('Native');
+  });
+
+  it('still closes a menu when another overlay, not its own confirmation, is pressed', () => {
+    const { container } = setupControls();
+    fireEvent.click(screen.getByRole('button', { name: 'Permission mode: Ask' }));
+    expect(screen.getByRole('menuitem', { name: /Accept edits/ })).toBeTruthy();
+    // An unrelated anchored dialog (as the command palette or another popover would be).
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop is-anchored';
+    backdrop.innerHTML = '<div class="modal is-anchored" role="dialog"><button>Elsewhere</button></div>';
+    document.body.append(backdrop);
+    fireEvent.mouseDown(backdrop.querySelector('button')!);
+    expect(screen.queryByRole('menuitem', { name: /Accept edits/ })).toBeNull();
+    backdrop.remove();
+    expect(container).toBeTruthy();
   });
 
   it('moves with the arrow keys within a column and across columns', () => {

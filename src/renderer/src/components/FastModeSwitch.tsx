@@ -53,8 +53,10 @@ export function FastModeSwitch({ session }: { session: SessionMeta }) {
         aria-label="Fast mode"
         aria-checked={requested}
         aria-describedby={reason ? reasonId : undefined}
-        // The model panel's arrow keys reach it as the last item of the Effort column.
+        // The model panel's arrow keys reach it as the last item of the Effort column, whose one tab
+        // stop is the checked level.
         data-mpc-item=""
+        tabIndex={-1}
         className={`mpc-fast-btn${requested ? ' on' : ''}`}
         // Turning a request off stays possible on a route that no longer supports it.
         disabled={pending || !!blocked || (!requested && !!unavailable)}
