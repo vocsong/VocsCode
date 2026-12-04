@@ -804,9 +804,11 @@ it('Pi Goal reply lifetime: Interrupt during stats does not discard a settled re
     // An extension may start a new run while the app is still awaiting stats for the old one.
     feed({ type: 'agent_start' });
     expect(published.filter(({ kind }) => kind === 'turn')).toEqual([]);
-    await interrupt();
+    const interrupted = interrupt();
+    const finishing = settled();
     stats.resolve({});
-    await settled();
+    await interrupted;
+    await finishing;
     expect(published.filter(({ kind }) => kind === 'turn')).toMatchObject([{ status: 'completed' }]);
     expect.soft(goal()?.goal, 'settled reply is authoritative').toMatchObject({ status: 'complete', iterations: 0 });
     expect.soft(aborts, 'do not abort the extension run').toEqual([]);
