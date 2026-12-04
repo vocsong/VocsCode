@@ -348,6 +348,47 @@ it('A4: recovers each final segment without moving tools published out of slot o
   expect(await restart()).toStrictEqual(before);
 }));
 
+it.each([
+  { lane: 'reversed', reversed: true }, { lane: 'normal', reversed: false },
+])('keeps recovered Pi prose in source order with $lane tool ends', ({ reversed }) => replay(async ({ feed, live, appended, restart, settled }) => {
+  const [a, b, c] = ['a', 'b', 'c'].map((id) => ({ id: `call_${id}|fc_${id}`, name: 'fixture_tool', arguments: {} }));
+  const firstTwo = reversed ? [b, a] : [a, b];
+  const asTool = ({ id }: typeof a) => ({ kind: 'tool', id });
+  const asBlock = (toolCall: typeof a) => ({ type: 'toolCall', ...toolCall });
+  const earlier = 'EARLIER_PROSE';
+  const later = 'LATER_PROSE';
+  feed(start);
+  // Pi 0.87 Responses compact wire: only the earlier text gets a delta.
+  feed(indexedUpdate('toolcall_start', 0));
+  feed(indexedUpdate('toolcall_start', 1));
+  for (const toolCall of firstTwo) feed(indexedUpdate('toolcall_end', toolCall === a ? 0 : 1, { toolCall }));
+  feed(indexedUpdate('text_start', 2));
+  feed(indexedUpdate('text_delta', 2, { delta: earlier }));
+  feed(indexedUpdate('text_end', 2, { content: earlier }));
+  feed(indexedUpdate('toolcall_start', 3));
+  feed(indexedUpdate('toolcall_end', 3, { toolCall: c }));
+  feed(indexedUpdate('text_start', 4));
+  feed(indexedUpdate('text_end', 4, { content: later }));
+  const tools = firstTwo.map(asTool);
+  const prefix = reversed ? [userRow, ...tools, asTool(c)] : [userRow, ...tools, assistant(earlier), asTool(c)];
+  expect(visible(await live()), 'published rows before final reconciliation').toStrictEqual(prefix);
+  feed(end(asBlock(a), asBlock(b), textBlock(earlier), asBlock(c), textBlock(later)));
+  for (const toolCall of [a, b, c]) {
+    feed(executeStart(toolCall));
+    feed({ ...endTool, toolCallId: toolCall.id, toolName: toolCall.name });
+  }
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before), 'published prefix followed by recovered prose in source order').toStrictEqual([
+    ...prefix, ...(reversed ? [assistant(earlier)] : []), assistant(later), { kind: 'turn' },
+  ]);
+  expect.soft(before.filter(({ kind }) => kind === 'tool')).toMatchObject([...firstTwo, c].map(({ id }) => ({ id, status: 'done' })));
+  expect.soft(before.at(-1)).toMatchObject({ kind: 'turn', status: 'completed' });
+  expect.soft(await appended()).toStrictEqual(before);
+  expect(await restart()).toStrictEqual(before);
+}));
+
 it.each(['new message', 'settlement', 'disposal'])('A4: drops the unclaimed length tail on %s', (boundary) => replay(async ({ feed, live, restart, settled, dispose }) => {
   feed(start);
   feed(indexedUpdate('toolcall_start', 0, { id: call.id }));

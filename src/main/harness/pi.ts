@@ -590,16 +590,19 @@ export class PiAdapter implements HarnessAdapter {
     }
     segmentEnds.set(segmentStart, content.length);
 
-    // Each row owns at most one final segment. A streamed row can be corrected in place;
-    // if there was no row before a published tool, append its recovered prose instead.
+    // Correct existing rows in place. New rows share this final boundary, so defer
+    // their first upserts until all recoverable segments can be emitted in source order.
     const owned = new Set<number>();
+    const recovered = new Map<number, { blocks: PiContentBlock[]; model?: string }>();
     for (const { start, toolId, item } of this.closedSegments) {
       const to = positions.get(toolId);
       if (to === undefined) continue;
       const from = this.assistantStartIn(start, content, to);
       const segmentEnd = from === undefined ? undefined : segmentEnds.get(from);
       if (from !== undefined && segmentEnd !== undefined && from < to && from < limit && !owned.has(from)) {
-        this.settleAssistantContent(content.slice(from, Math.min(segmentEnd, limit)), undefined, item);
+        const blocks = content.slice(from, Math.min(segmentEnd, limit));
+        if (item) this.settleAssistantContent(blocks, undefined, item);
+        else recovered.set(from, { blocks });
         owned.add(from);
       }
     }
@@ -612,15 +615,19 @@ export class PiAdapter implements HarnessAdapter {
       // An empty terminal snapshot has no content bounds; use only the known tool boundary.
       tail = this.completedContent(from, content.length ? tailLimit : fallbackLimit);
     }
-    this.settleAssistantContent(tail, model);
-    // Tool ends can arrive out of slot order. Such a segment may have no row to update;
-    // publish it at the first safe final boundary, without moving either tool row.
+    if (this.currentAssistant) this.settleAssistantContent(tail, model);
+    else if (from !== undefined && tail.length) recovered.set(from, { blocks: tail, model });
+    // Out-of-order tool ends can leave segments without an owner. Recover them only
+    // when all closed boundaries are verified, without moving published tool rows.
     if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
       for (const [start, end] of segmentEnds) {
         if (start !== from && start < limit && !owned.has(start)) {
-          this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model);
+          recovered.set(start, { blocks: content.slice(start, Math.min(end, limit)), model });
         }
       }
+    }
+    for (const [, segment] of [...recovered].sort(([a], [b]) => a - b)) {
+      this.settleAssistantContent(segment.blocks, segment.model, null);
     }
     this.clearContentBlocks();
     this.assistantModel = undefined;
