@@ -40,7 +40,13 @@ export function useSetupAction(onSettled?: () => void) {
         useStore.getState().openOnboarding('native');
       } else if (action.kind === 'recheck') {
         await recheck();
+      } else if (action.kind === 'link') {
+        await invoke('app:openExternal', { url: action.url });
+      } else if (action.kind === 'path') {
+        // Callers open the path field themselves; nothing runs here.
       } else if (action.kind === 'install') {
+        // Remember the path this install was asked to replace, so a path typed meanwhile survives.
+        const replacing = action.replacesSdkPath ? useStore.getState().settings?.pi?.sdkPath?.trim() || undefined : undefined;
         const result = await invoke('harness:install', { id: action.id });
         if (!current()) return;
         if (!result.ok) {
@@ -49,13 +55,16 @@ export function useSetupAction(onSettled?: () => void) {
         }
         // The app's own Pi SDK only takes effect when no Settings path overrides it.
         const settings = useStore.getState().settings;
-        if (action.id === 'pi-sdk' && settings?.pi?.sdkPath?.trim()) {
-          const updated = await invoke('settings:update', { pi: { ...settings.pi, sdkPath: '' } });
-          useStore.setState({ settings: updated });
+        let cleared: string | null = null;
+        if (replacing && settings?.pi && settings.pi.sdkPath?.trim() === replacing) {
+          try {
+            useStore.setState({ settings: await invoke('settings:update', { pi: { ...settings.pi, sdkPath: '' } }) });
+          } catch (error) {
+            cleared = `Installed, but the old Pi SDK path in Settings couldn’t be cleared, so it still wins: ${message(error)} Clear it under Advanced, then recheck.`;
+          }
         }
-        useStore.setState((s) => ({ modelCatalog: { ...s.modelCatalog, [action.id === 'pi-sdk' ? 'pi-sdk' : action.id]: undefined } }));
         await recheck();
-        if (current()) setState({ busy: null, problem: null, notice: 'Installed. Checked again; models load as soon as they’re available.', log: result.log });
+        if (current()) setState({ busy: null, problem: cleared, notice: cleared ? null : 'Installed. Checked again; models load as soon as they’re available.', log: result.log });
         return;
       } else {
         const id = action.id;
@@ -66,7 +75,6 @@ export function useSetupAction(onSettled?: () => void) {
           return;
         }
         if (id === 'cursor' && result.kind === 'completed') {
-          useStore.setState((s) => ({ modelCatalog: { ...s.modelCatalog, cursor: undefined } }));
           await recheck();
           if (current()) setState({ busy: null, problem: null, notice: 'Signed in to Cursor.', log: '' });
           return;

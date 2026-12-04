@@ -9,6 +9,7 @@ import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGI
 import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, which, type RuntimeResolver } from './runtime';
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
 import { withProcessOwner } from './process-context';
+import { managedPiExecutable } from './pi/sdk-runtime';
 
 const SDKS: Partial<Record<HarnessId, string>> = {
   claude: '@anthropic-ai/claude-agent-sdk', 'codex-exec': '@openai/codex-sdk'
@@ -113,10 +114,12 @@ export async function openHarnessLogin(
   deps: TerminalLaunchDeps = {}
 ): Promise<TerminalLaunchResult> {
   const args = loginArgs(harness, device); // validates before resolving or creating anything
-  const binary = runtime.resolve(harness === 'antigravity' ? 'agy' : harness);
+  const resolved = runtime.resolve(harness === 'antigravity' ? 'agy' : harness)?.path;
+  // With only the app-installed Pi SDK, its own `pi` launcher signs in to the same Pi profile.
+  const binary = resolved ?? (harness === 'pi' ? managedPiExecutable(runtime.runtimePaths.appRuntimeDir) : undefined);
   if (!binary) return { ok: false, error: 'Install or repair this runtime first, then recheck setup.' };
   const cwd = path.join(runtime.runtimePaths.appRuntimeDir, 'sign-in');
-  return openInteractiveTerminal({ harness, action: 'sign-in', binary: binary.path, args, cwd }, deps);
+  return openInteractiveTerminal({ harness, action: 'sign-in', binary, args, cwd }, deps);
 }
 
 /** Requests an interactive agy launch without probing it. Success does not verify the terminal or sign-in. */

@@ -47,6 +47,8 @@ export function piNpmShimTarget(shim: string): string | undefined {
 
 function realCli(binary: string): string {
   if (/\.(cmd|bat)$/i.test(binary)) {
+    // Never read a FIFO or device named like a shim: a blocking read would stall the main process.
+    if (!file(binary)) throw new Error('Not an npm JavaScript shim');
     const target = piNpmShimTarget(readFileSync(binary, 'utf8'));
     if (!target) throw new Error('Not an npm JavaScript shim');
     return realpathSync(path.resolve(path.dirname(binary), target));
@@ -123,12 +125,24 @@ export function managedPiSdkPackage(appRuntimeDir: string): string {
 function managedPiSdk(appRuntimeDir: string | undefined): string | undefined {
   if (!appRuntimeDir) return undefined;
   const dir = managedPiSdkPackage(appRuntimeDir);
+  if (!file(path.join(dir, 'package.json'))) return undefined;
   try {
     const manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
     return manifest.name === PACKAGE && manifest.version === PI_SDK_COMPATIBLE_VERSION ? dir : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The `pi` launcher npm wrote next to the app's own SDK install. Sign-in uses it when no Pi CLI is
+ * on PATH, so installing only the SDK still leaves a way to run `/login` against the shared profile.
+ */
+export function managedPiExecutable(appRuntimeDir: string): string | undefined {
+  if (!managedPiSdk(appRuntimeDir)) return undefined;
+  const prefix = managedPiSdkPrefix(appRuntimeDir);
+  const candidate = process.platform === 'win32' ? path.join(prefix, 'pi.cmd') : path.join(prefix, 'bin', 'pi');
+  return file(candidate) ? candidate : undefined;
 }
 
 export type PiSdkSource = 'settings' | 'app-runtime' | 'pi';
@@ -152,6 +166,7 @@ function piSdkRoot(selected: { value: string; source: PiSdkSource }): { root: st
     if (!path.isAbsolute(binary)) throw new Error('Pi path must be absolute');
     if (selected.source !== 'pi' && statSync(binary).isDirectory()) {
       const directory = realpathSync(binary);
+      if (!file(path.join(directory, 'package.json'))) throw new Error(invalid);
       const manifest = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
       if (manifest.name !== PACKAGE || typeof manifest.bin?.pi !== 'string') throw new Error(invalid);
       cli = realpathSync(path.resolve(directory, manifest.bin.pi));

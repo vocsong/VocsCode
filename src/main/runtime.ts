@@ -467,7 +467,8 @@ export class RuntimeResolver {
       case 'pi': {
         const bin = this.resolve('pi');
         const piSdk = piSdkStatus(this, this.getSettings().pi?.sdkPath);
-        if (!bin) return { available: false, detail: 'pi not found on PATH.', installHint: 'npm install -g @earendil-works/pi-coding-agent', piSdk };
+        // Pi SDK sessions share the profile's sign-in, so it is checked even without a Pi CLI.
+        if (!bin) return { available: false, detail: 'pi not found on PATH.', installHint: 'npm install -g @earendil-works/pi-coding-agent', piSdk, authenticated: await piHasCredentials() };
         const v = await probeOnce(bin.path, ['--version'], 20_000);
         const authenticated = await piHasCredentials();
         return { available: v.code === 0, version: v.stdout.trim() || undefined, binaryPath: bin.path, source: bin.source, authenticated, piSdk };
@@ -544,9 +545,9 @@ export class RuntimeResolver {
     if (typeof id !== 'string' || (!sdk && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
     const pkg = sdk ? `${HARNESS_PACKAGES.pi}@${PI_SDK_COMPATIBLE_VERSION}` : `${HARNESS_PACKAGES[id as InstallableHarness]}@latest`;
     const prefix = sdk ? managedPiSdkPrefix(this.paths.appRuntimeDir) : this.paths.appRuntimeDir;
-    await fs.mkdir(prefix, { recursive: true });
     const npm = which('npm');
     if (!npm) return { ok: false, log: 'Node.js/npm is not available. Install Node.js from https://nodejs.org, restart Vocs Code, then retry. Bundled Claude/Codex runtimes do not require this installer.' };
+    await fs.mkdir(prefix, { recursive: true });
     const r = await runCapture(npm, ['install', '-g', '--prefix', prefix, pkg], {
       timeoutMs: 600_000
     });

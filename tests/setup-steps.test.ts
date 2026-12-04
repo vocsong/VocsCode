@@ -1,6 +1,6 @@
 /** Readiness copy is shared by New Session and Settings, so its rules are pinned here once. */
 import { describe, expect, it } from 'vitest';
-import { setupReadiness } from '../src/shared/setup-steps';
+import { harnessPinned, setupReadiness } from '../src/shared/setup-steps';
 import type { HarnessAvailability, HarnessId } from '../src/shared/types';
 
 const models = { loading: false, count: 3 };
@@ -51,5 +51,39 @@ describe('setupReadiness', () => {
     const pending = setupReadiness({ harness: 'claude', name: 'Claude', catalog: { loading: false, count: 0, error: 'stale' } });
     expect(pending.summary).toBe('Checking…');
     expect(pending.steps.map((s) => s.state)).toEqual(['checking', 'checking', 'checking']);
+  });
+});
+
+describe('setupReadiness after review', () => {
+  const signedIn = { available: true, authenticated: true } as const;
+  it('treats an SDK the worker rejects as an install problem, even with a compatible manifest', () => {
+    const av = { ...signedIn, piSdk: { compatible: true, required: '0.87.0', version: '0.87.0', source: 'settings' as const, path: '/broken' } };
+    const r = setupReadiness({ harness: 'pi', name: 'Pi SDK', sdk: true, availability: av, catalog: { loading: false, count: 0, error: 'The selected installation does not provide the supported Pi 0.87.0 SDK. Install the Pi SDK from New Session or Settings → Harnesses, or start a separate Pi CLI (RPC) session.' } });
+    expect(r).toMatchObject({ summary: 'Needs install', next: { id: 'install', action: { kind: 'install', id: 'pi-sdk', replacesSdkPath: true } } });
+    expect(r.next?.detail).toMatch(/path in Settings couldn’t start/);
+  });
+
+  it('shows the real catalog error, and calls listed fallbacks unverified rather than missing', () => {
+    expect(setupReadiness({ harness: 'pi', name: 'Pi SDK', sdk: true, availability: { ...signedIn, piSdk: { compatible: true, required: '0.87.0' } }, catalog: { loading: false, count: 0, error: 'Pi SDK mode requires Node.js 22.19 or later.' } }))
+      .toMatchObject({ summary: 'No models', next: { detail: 'Pi SDK mode requires Node.js 22.19 or later.' } });
+    const fallback = setupReadiness({ harness: 'claude', name: 'Claude', availability: signedIn, catalog: { loading: false, count: 2, error: 'Discovery failed.' } });
+    expect(fallback.summary).toBe('Models unverified');
+    expect(fallback.next?.detail).toMatch(/saved suggestions.*Discovery failed\./);
+  });
+
+  it('never offers an installer a pinned path or bundled-only runtime would override', () => {
+    const missing = { available: false, detail: 'Not found.' };
+    expect(setupReadiness({ harness: 'codex', name: 'Codex', availability: missing, pinned: true }).next?.action).toEqual({ kind: 'path', label: 'Check the path' });
+    expect(harnessPinned({ binaries: { codex: ' C:/x ' }, claude: { runtime: 'auto' }, codex: { runtime: 'auto' } } as never, 'codex-exec')).toBe(true);
+    expect(harnessPinned({ binaries: {}, claude: { runtime: 'bundled' }, codex: { runtime: 'auto' } } as never, 'claude')).toBe(true);
+    expect(harnessPinned({ binaries: {}, claude: { runtime: 'auto' }, codex: { runtime: 'auto' } } as never, 'claude')).toBe(false);
+  });
+
+  it('links to the Antigravity installer and does not check DeepSeek Harness for another ACP agent', () => {
+    expect(setupReadiness({ harness: 'antigravity', name: 'Antigravity', availability: { available: false } }).next?.action).toMatchObject({ kind: 'link', label: 'Get the Antigravity CLI' });
+    const other = setupReadiness({ harness: 'acp', name: 'ACP Agent', availability: { available: false, detail: 'dsh not found.' }, acpCommand: 'my-agent' });
+    expect(other).toMatchObject({ summary: 'Sign-in at start' });
+    expect(other.next).toBeUndefined();
+    expect(setupReadiness({ harness: 'acp', name: 'ACP Agent', availability: { available: false }, acpCommand: 'dsh' }).next?.action).toMatchObject({ kind: 'install', id: 'dsh' });
   });
 });

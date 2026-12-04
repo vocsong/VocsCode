@@ -62,3 +62,11 @@
   .harness-setup-detail, .harness-setup-advanced { margin-left: 0; }
   .harness-setup-name { min-width: 0; }
 }
+
+/* New Session: compact notice above a working model picker, and the in-place path field. */
+.setup-notice { border: 1px solid var(--amber); background: var(--amber-soft); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.setup-notice-line { display: flex; gap: 8px; align-items: flex-start; line-height: 1.45; overflow-wrap: anywhere; }
+.setup-notice .setup-checklist-actions { margin-top: 0; }
+.setup-path { display: flex; flex-direction: column; gap: 4px; }
+.setup-path input { flex: 1; min-width: 0; }
+.setup-path .link-btn { align-self: flex-start; }

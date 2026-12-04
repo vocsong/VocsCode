@@ -526,19 +526,22 @@ describe('NewSessionDialog', () => {
     expect((call?.[1] as { config?: { useWorktree?: boolean } } | undefined)?.config?.useWorktree).toBe(false);
   });
 
-  // The checklist replaces the model picker only when a session can't start; a warning alone keeps the picker.
+  // The checklist replaces the model picker only when a session can't start. Anything else that needs
+  // attention keeps the picker under a one-step notice, so the fix stays one click away either way.
   const sonnet = { id: 'claude-sonnet-5', provider: 'anthropic', displayName: 'Claude Sonnet 5' };
   it.each([
-    { name: 'a signed-in harness with a model catalog', harness: 'claude', availability: { available: true, authenticated: true, authMethod: 'subscription' }, catalog: { models: [sonnet] }, card: 'Ready', action: undefined },
-    { name: 'the built-in loop with a provider model', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: undefined, action: undefined },
-    { name: 'a harness whose sign-in cannot be verified but lists models', harness: 'claude', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: 'Sign-in unconfirmed', action: undefined },
-    { name: 'a failed discovery with a saved catalog', harness: 'claude', availability: { available: true, authenticated: true }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, card: 'No models', action: undefined },
-    { name: 'a signed-out harness', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet] }, card: 'Needs sign-in', action: 'Sign in with Claude' },
-    { name: 'a missing runtime', harness: 'codex', availability: { available: false, detail: 'codex not found.' }, catalog: { models: [] }, card: 'Needs install', action: 'Install Codex App Server' },
-    { name: 'the built-in loop with no provider models', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [] }, card: 'Needs an API key', action: 'Add an API key' },
-  ])('shows the setup checklist only when a session cannot start: $name', async ({ harness, availability, catalog, card, action }) => {
+    { name: 'a signed-in harness with a model catalog', harness: 'claude', availability: { available: true, authenticated: true, authMethod: 'subscription' }, catalog: { models: [sonnet] }, card: 'Ready', mode: 'none', action: undefined },
+    { name: 'the built-in loop with a provider model', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: undefined, mode: 'none', action: undefined },
+    { name: 'a harness whose sign-in cannot be verified but lists models', harness: 'claude', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: 'Sign-in unconfirmed', mode: 'notice', action: 'Sign in with Claude' },
+    { name: 'a failed discovery with a saved catalog', harness: 'claude', availability: { available: true, authenticated: true }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, card: 'Models unverified', mode: 'notice', action: 'Retry' },
+    { name: 'a signed-out harness whose API route still lists models', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet] }, card: 'Needs sign-in', mode: 'notice', action: 'Sign in with Claude' },
+    { name: 'a missing runtime', harness: 'codex', availability: { available: false, detail: 'codex not found.' }, catalog: { models: [] }, card: 'Needs install', mode: 'checklist', action: 'Install Codex App Server' },
+    { name: 'a pinned runtime path that fails', harness: 'codex', availability: { available: false, detail: 'codex not found.', source: 'settings' }, catalog: { models: [] }, card: 'Needs install', mode: 'checklist', action: 'Check the path', pinned: true },
+    { name: 'the built-in loop with no provider models', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [] }, card: 'Needs an API key', mode: 'checklist', action: 'Add an API key' },
+  ])('offers the next setup step in place: $name', async ({ harness, availability, catalog, card, mode, action, pinned }) => {
     const openOnboarding = vi.fn();
-    useStore.setState({ settings: { ...settings, defaultHarness: harness }, availability: { [harness]: availability }, openOnboarding } as never);
+    const binaries = pinned ? { codex: 'C:/missing/codex.exe' } : {};
+    useStore.setState({ settings: { ...settings, defaultHarness: harness, binaries }, availability: { [harness]: availability }, openOnboarding } as never);
     invoke.mockImplementation(async (channel: string) => {
       if (channel === 'harness:models') return catalog;
       if (channel === 'git:folderIsRepo') return { isRepo: true };
@@ -547,18 +550,53 @@ describe('NewSessionDialog', () => {
       return {};
     });
     render(<NewSessionDialog />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:models', expect.objectContaining({ harness })));
+    const start = screen.getByTitle('Start from the prompt area with Enter') as HTMLButtonElement;
+    await waitFor(() => expect(start.disabled).toBe(false));
 
     const selected = document.querySelector('.harness-card.active')!;
     await waitFor(() => expect(selected.querySelector('.badge')?.textContent).toBe(card));
-    const checklist = screen.queryByRole('region', { name: /setup$/ });
-    expect(!!checklist).toBe(!!action);
-    expect(!!screen.queryByPlaceholderText('Search models…')).toBe(!action);
+    const region = screen.queryByRole('region', { name: /setup$/ });
+    expect(region ? (region.classList.contains('setup-notice') ? 'notice' : 'checklist') : 'none').toBe(mode);
+    // The picker stays whenever models are listed; only a session that can't start loses it.
+    expect(!!screen.queryByPlaceholderText('Search models…')).toBe(mode !== 'checklist');
     if (!action) return;
-    fireEvent.click(within(checklist!).getByRole('button', { name: action }));
+    fireEvent.click(within(region!).getByRole('button', { name: action }));
     if (harness === 'native') expect(openOnboarding).toHaveBeenCalledWith('native');
     else if (action.startsWith('Sign in')) await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:login', { harness: 'claude' }));
-    else await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'codex' }));
+    else if (action === 'Retry') await waitFor(() => expect(invoke.mock.calls.filter(([c]) => c === 'harness:models').length).toBeGreaterThan(1));
+    else if (pinned) {
+      // A pinned path is fixed in place, not by installing a copy the pin would still override.
+      expect((within(region!).getByRole('textbox', { name: 'Codex App Server path' }) as HTMLInputElement).value).toBe('C:/missing/codex.exe');
+      expect(invoke).not.toHaveBeenCalledWith('harness:install', expect.anything());
+    } else await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'codex' }));
+  });
+
+  it('changes the Pi SDK path in place without closing the dialog or losing the draft', async () => {
+    const update = vi.fn(async (patch: Partial<AppSettings>) => ({ ...settings, ...patch }));
+    useStore.setState({
+      settings: { ...settings, pi: { extraArgs: [], sdkPath: 'C:/old/pi' } },
+      availability: { pi: { available: true, authenticated: true, piSdk: { compatible: false, required: '0.87.0', source: 'settings', path: 'C:/old/pi' } } },
+      refreshAvailability: vi.fn(async () => undefined),
+    } as never);
+    invoke.mockImplementation(async (channel: string, req?: Partial<AppSettings>) => {
+      if (channel === 'settings:update') return update(req as Partial<AppSettings>);
+      if (channel === 'harness:models') return { models: [] };
+      if (channel === 'git:folderIsRepo') return { isRepo: true };
+      return {};
+    });
+    render(<NewSessionDialog />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'First prompt (optional)' }), { target: { value: 'keep me' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Pi (SDK)' }));
+    const checklist = await screen.findByRole('region', { name: 'Pi SDK setup' });
+    expect(within(checklist).getByText(/path in Settings isn’t a Pi SDK install.*clears that path/)).toBeTruthy();
+    fireEvent.click(within(checklist).getByRole('button', { name: 'Use a different installation…' }));
+    const field = within(checklist).getByRole('textbox', { name: 'Pi SDK path' }) as HTMLInputElement;
+    expect(field.value).toBe('C:/old/pi');
+    fireEvent.change(field, { target: { value: 'C:/new/pi' } });
+    fireEvent.blur(field);
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ pi: { extraArgs: [], sdkPath: 'C:/new/pi' } }));
+    expect(useStore.getState().openNewSession).not.toHaveBeenCalled();
+    expect((screen.getByRole('textbox', { name: 'First prompt (optional)' }) as HTMLTextAreaElement).value).toBe('keep me');
   });
 
   it('installs the pinned Pi SDK from the checklist and reloads the SDK catalog without a restart', async () => {
