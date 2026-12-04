@@ -589,7 +589,8 @@ export class PiAdapter implements HarnessAdapter {
       }
     }
     const pending = content.findIndex((block) => block?.type === 'toolCall' && (!block.id || !this.toolItems.has(block.id)));
-    const limit = Math.min(this.firstOpenToolSlot(), pending < 0 ? Infinity : pending);
+    const updateLimit = this.firstOpenToolSlot();
+    const snapshotLimit = pending < 0 ? Infinity : pending;
     const positions = new Map<string, number>();
     const segmentEnds = new Map<number, number>();
     let segmentStart = 0;
@@ -600,6 +601,19 @@ export class PiAdapter implements HarnessAdapter {
       segmentStart = index + 1;
     }
     segmentEnds.set(segmentStart, content.length);
+    const updateFrom = this.assistantStartIn(cursor, content);
+    const lastTool = this.closedSegments.at(-1);
+    const lastPosition = lastTool && positions.get(lastTool.toolId);
+    // Use the published tool's snapshot slot so the tail cannot overlap an orphan segment.
+    const from = lastPosition === undefined ? updateFrom : lastPosition + 1;
+    const shifted = from !== updateFrom;
+    // An open call can be absent from a partial closing snapshot. When coordinates moved,
+    // only reuse the update cache for text beyond the last anchored tool, not snapshot prose.
+    const omittedOpen = [...this.openToolSlots.values()].some((id) => !id || !positions.has(id));
+    let limit = Math.min(updateLimit, snapshotLimit);
+    if (shifted && from !== undefined && updateFrom !== undefined) {
+      limit = omittedOpen ? Math.min(snapshotLimit, updateLimit < updateFrom ? 0 : from) : snapshotLimit;
+    }
 
     // Correct existing rows in place. New rows share this final boundary, so defer
     // their first upserts until all recoverable segments can be emitted in source order.
@@ -631,29 +645,25 @@ export class PiAdapter implements HarnessAdapter {
         owned.add(from);
       }
     }
-    const updateFrom = this.assistantStartIn(cursor, content);
-    const lastTool = this.closedSegments.at(-1);
-    const lastPosition = lastTool && positions.get(lastTool.toolId);
-    // Use the published tool's snapshot slot so the tail cannot overlap an orphan segment.
-    const from = lastPosition === undefined ? updateFrom : lastPosition + 1;
     const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
     const settleTail = () => {
       let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
-      // Cache keys use update coordinates. If the snapshot moved the slot, consult the
-      // cache only for an empty suffix with no remaining tool boundary in that snapshot.
-      const sameSlot = from === updateFrom;
+      // Cache keys use update coordinates. A shifted snapshot's unresolved tool is
+      // bounded by the update barrier; do not infer an update index from a snapshot slot.
       if (from !== undefined && updateFrom !== undefined && !owned.has(from) && !tail.length &&
-          (sameSlot || (limit === Infinity && from === content.length))) {
-        const fallbackLimit = Math.min(limit, this.assistantDeltaLimit(updateFrom));
+          (!shifted || (pending < 0 && (omittedOpen || from === content.length)))) {
+        const fallbackLimit = Math.min(shifted ? updateLimit : limit, this.assistantDeltaLimit(updateFrom));
         // This can allocate a row, so release deltas at the tail's turn in the ordered pass.
         this.releaseHeldDeltas(updateFrom, fallbackLimit);
-        tail = this.completedContent(updateFrom, content.length && sameSlot ? tailLimit : fallbackLimit);
+        tail = this.completedContent(updateFrom, content.length && !shifted ? tailLimit : fallbackLimit);
       }
       return this.settleAssistantContent(tail, model);
     };
     if (this.currentAssistant) {
       const item = settleTail();
-      if (from !== undefined && from < limit && !owned.has(from)) consider(from, item);
+      if (from !== undefined && !owned.has(from) && (from < limit || (shifted && updateFrom !== undefined && updateFrom < updateLimit))) {
+        consider(from, item);
+      }
       else if (from === undefined && typeof cursor !== 'number' && !cursor.crossedOpenSlot && limit === Infinity) {
         // An already-streamed tail after a published, unindexed tool is admissible even
         // when its exact slot cannot be recovered. Do not infer additional text from the snapshot.
