@@ -13,12 +13,20 @@ Every harness choice in New Session is checked the same way: **Install → Sign 
 or **Sign-in at start** (ACP agents that own their sign-in). An unconfirmed sign-in is never shown
 as Ready.
 
-When a session can't start — nothing installed, signed out, or no models at all — the model panel
-becomes a setup checklist with one primary action on the first unfinished step: **Install …**,
-**Sign in with …**, **Add an API key** or **Retry**. **Recheck** reruns the checks, and the models
-load as soon as the step is done, with no restart. **Use a different installation…** closes the
-dialog and opens that harness's row in Settings → Harnesses with **Advanced** expanded. An
-unconfirmed sign-in or a fallback catalog keeps the model picker and warns on the card instead.
+When a session can't start — nothing installed, or no models at all — the model panel becomes a
+setup checklist with one primary action on the first unfinished step: **Install …**, **Sign in
+with …**, **Add an API key**, **Get the Antigravity CLI** or **Retry**. When a session can start
+but something needs attention — signed out while an API route still lists models, an unconfirmed
+sign-in, or saved suggestions after a failed catalog check — the picker stays and a one-step notice
+above it offers the same action. **Recheck** reruns the checks, and the models load as soon as the
+step is done, with no restart. A failed install keeps its installer output and the retry.
+
+If the failing runtime is one you pinned (a path override, or a bundled-only Claude/Codex choice),
+installing another copy can't help, so the action is **Check the path** instead. **Use a different
+installation…** edits the executable or Pi SDK path right there and saves it to Settings, keeping
+the draft; **All options in Settings → Harnesses** closes the dialog and opens that harness's row
+with **Advanced** expanded. ACP agents other than DeepSeek Harness are started, not checked, so
+their install step says so rather than suggesting DeepSeek Harness.
 
 Settings → **Harnesses** lists the same choices in the same groups, each with its three steps and
 the same next action. Runtime choices, path overrides and extra arguments are under **Advanced** on
@@ -75,7 +83,10 @@ visits to Import within the guide; dismissing the guide does not persist those d
   SDK → Advanced), then the copy Vocs Code installs, then the Pi executable on PATH. When none of
   them is 0.87.0, the card says **Needs install** and **Install Pi SDK 0.87.0** installs that exact
   version into `<userData>/runtime/pi-sdk/0.87.0` with npm, leaving the Pi CLI and its version alone.
-  Installing over an incompatible **Pi SDK path** also clears that path, so the new copy is used.
+  Installing over a failing **Pi SDK path** also clears that path, so the new copy is used; a path
+  changed while the install runs is kept, and **Reinstall Pi SDK** never clears one. With only the
+  app-installed SDK and no Pi CLI, **Sign in to a provider** opens that install's own `pi` to run
+  `/login` against the same profile.
   A failed SDK chat never falls back to CLI; choose **Pi** under **CLI / RPC** in a new chat to keep
   working. Vox Bot is unaffected.
 - **Google Antigravity.** Install Antigravity CLI (`agy`) 1.5.12 or newer. Open **Sign in with
@@ -167,8 +178,9 @@ See the onboarding row in [TESTING.md](TESTING.md). Offline tests cover prerequi
 SDK repair, pinned/bundled runtime intent, unknown authentication, fixed launch arguments and
 quoting, desktop dispatch authorization, stale checks, draft/save failures, and modal focus.
 
-`e2e.harness-setup` drives the New Session checklist for an unusable Pi SDK and its hand-off to the
-expanded Settings row, off the real main-process SDK probe, with no install or network.
+`e2e.harness-setup` drives the New Session checklist for an unusable Pi SDK off the real
+main-process SDK probe: a failed install (npm kept off PATH, so no network), an in-place path change
+that keeps the draft, and the hand-off to the expanded Settings row.
 
 The guarded `e2e.models`, `e2e.vision`, `e2e.instructions` and `e2e.session-view` suites exercise
 clean profiles, real IPC and persistence, first-run choices, Settings/Home recovery, dismissal versus skip/restart,

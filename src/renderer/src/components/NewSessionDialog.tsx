@@ -22,8 +22,8 @@ import { ModelPicker } from './ModelPicker';
 import { FolderPicker } from './FolderPicker';
 import { folderChoices } from '../folderChoices';
 import { HARNESS_CARDS, HARNESS_GROUPS, harnessCardKey, harnessCardLabel, harnessCardSetupName, type HarnessCard } from '../harness-cards';
-import { setupReadiness } from '../../../shared/setup-steps';
-import { SetupChecklist } from './setup/SetupChecklist';
+import { HARNESS_PATH_SETTING, harnessPinned, setupReadiness } from '../../../shared/setup-steps';
+import { SetupChecklist, type PathSetting } from './setup/SetupChecklist';
 import { openHarnessRow } from './setup/harness-row-request';
 
 /** The prefix select's "Custom…" option; never a valid prefix itself (`:` cannot be in a ref). */
@@ -229,22 +229,39 @@ export function NewSessionDialog() {
   }, [harness, acpAgent, projectRoot, modelRefresh, sdk, sdkPath]);
 
   const catalogs = useStore((s) => s.modelCatalog);
+  const acpCommand = settings.acpAgents.find((a) => a.id === acpAgent)?.command;
+  const readinessFor = (card: HarnessCard, catalog: { loading: boolean; count: number; error?: string } | undefined) => setupReadiness({
+    harness: card.descriptor.id, name: harnessCardSetupName(card), sdk: card.runtime === 'sdk', availability: availability[card.descriptor.id], catalog,
+    pinned: card.runtime !== 'sdk' && harnessPinned(settings, card.descriptor.id), acpCommand
+  });
   const cardReadiness = (card: HarnessCard) => {
     const cached = catalogs[harnessCardKey(card) as keyof typeof catalogs];
-    return setupReadiness({
-      harness: card.descriptor.id, name: harnessCardSetupName(card), sdk: card.runtime === 'sdk', availability: availability[card.descriptor.id],
-      catalog: cached && { loading: cached.loading, count: cached.models.length, error: cached.error }
-    });
+    return readinessFor(card, cached && { loading: cached.loading, count: cached.models.length, error: cached.error });
   };
   const selectedKey = harnessCardKey(selectedCard);
-  const selectedReadiness = setupReadiness({
-    harness, name: harnessCardSetupName(selectedCard), sdk, availability: availability[harness],
-    catalog: projectRoot ? { loading: modelsLoading, count: models.length, error: modelsError } : undefined
-  });
-  // The checklist replaces the picker only when a session can't start: nothing installed, signed out,
-  // or no models at all. An unconfirmed sign-in or a fallback catalog keeps the picker and its notice.
+  const selectedReadiness = readinessFor(selectedCard, projectRoot ? { loading: modelsLoading, count: models.length, error: modelsError } : undefined);
+  // The checklist replaces the picker only when a session can't start: nothing installed, or no
+  // models at all. Anything else that needs attention (signed out with an API route still listing
+  // models, an unconfirmed sign-in, saved suggestions) keeps the picker under a one-step notice.
   const setupStep = selectedReadiness.next;
-  const needsSetup = !!setupStep && (setupStep.id === 'install' || availability[harness]?.authenticated === false || (!modelsLoading && models.length === 0));
+  const needsSetup = !!setupStep && (setupStep.id === 'install' || (!modelsLoading && models.length === 0));
+  const setupNotice = !!setupStep && !needsSetup && !modelsLoading;
+  const pathTool = HARNESS_PATH_SETTING[harness];
+  const saveSettings = async (patch: Partial<AppSettings>) => {
+    useStore.setState({ settings: await invoke('settings:update', patch) });
+    await refreshAvailability();
+  };
+  const setupPath: PathSetting | undefined = sdk
+    ? { label: 'Pi SDK path', value: settings.pi?.sdkPath ?? '', save: (value) => saveSettings({ pi: { ...settings.pi, sdkPath: value } }) }
+    : pathTool && { label: `${harnessCardSetupName(selectedCard)} path`, value: settings.binaries?.[pathTool] ?? '', save: (value) => saveSettings({ binaries: { ...settings.binaries, [pathTool]: value } }) };
+  const setupProps = {
+    name: harnessCardSetupName(selectedCard),
+    readiness: selectedReadiness,
+    path: setupPath,
+    onSettled: () => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); },
+    onOpenSettings: () => { close(); openHarnessRow(selectedKey); },
+    onGuide: () => useStore.getState().openOnboarding(harness),
+  };
   const selectedModel = models.find((m) => model && m.id === model.model && m.provider === model.provider);
   const effortOptions = effortOptionsFor(descriptor, selectedModel);
   // Use the selected ref, not catalog metadata: a custom or remembered id may not be listed.
@@ -626,17 +643,9 @@ export function NewSessionDialog() {
               <span className="field-label">Model</span>
               <Button size="sm" variant="ghost" icon="refresh" disabled={modelsLoading} onClick={() => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); void refreshAvailability(); }}>Recheck models and sign-in</Button>
             </div>
-            {needsSetup ? (
-              <SetupChecklist
-                key={selectedKey}
-                name={harnessCardSetupName(selectedCard)}
-                readiness={selectedReadiness}
-                onSettled={() => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); }}
-                onAdvanced={() => { close(); openHarnessRow(selectedKey); }}
-                onGuide={() => useStore.getState().openOnboarding(harness)}
-              />
-            ) : <>
-            {modelsError && !modelsAfterStart && !sdk && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. If a model is rejected, recheck your sign-in.</p>}
+            {needsSetup ? <SetupChecklist key={selectedKey} {...setupProps} /> : <>
+            {setupNotice && <SetupChecklist key={selectedKey} {...setupProps} compact />}
+            {modelsError && !modelsAfterStart && !sdk && !setupNotice && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. If a model is rejected, recheck your sign-in.</p>}
             <ModelPicker
               models={models}
               loading={modelsLoading}

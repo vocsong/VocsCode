@@ -3,16 +3,20 @@
  * Models, each with at most one next action. New Session's checklist, its cards and Settings →
  * Harnesses all read this, so they cannot disagree. Read-only: no credentials cross this boundary.
  */
-import type { HarnessAvailability, HarnessId } from './types';
+import type { AppSettings, HarnessAvailability, HarnessId } from './types';
 import { HARNESS_BY_ID } from './harness-meta';
-import { INSTALL_HARNESS, LOGIN_HARNESS, type InstallableHarnessId, type LoginHarnessId } from './harness-setup';
+import { ANTIGRAVITY_INSTALL_URL, INSTALL_HARNESS, LOGIN_HARNESS, type InstallableHarnessId, type LoginHarnessId } from './harness-setup';
 
 export type StepState = 'done' | 'todo' | 'unknown' | 'checking';
 export type SetupAction =
-  | { kind: 'install'; id: InstallableHarnessId | 'pi-sdk'; label: string }
+  /** `replacesSdkPath`: the failing Pi SDK path in Settings is cleared after a successful install, if unchanged. */
+  | { kind: 'install'; id: InstallableHarnessId | 'pi-sdk'; label: string; replacesSdkPath?: boolean }
   | { kind: 'login'; id: LoginHarnessId; label: string }
   | { kind: 'providers'; label: string }
-  | { kind: 'recheck'; label: string };
+  | { kind: 'recheck'; label: string }
+  /** A pinned path or runtime choice is what fails; the fix is to change it, not to install another copy. */
+  | { kind: 'path'; label: string }
+  | { kind: 'link'; url: string; label: string };
 export interface SetupStep { id: 'install' | 'signin' | 'models'; title: string; state: StepState; detail: string; action?: SetupAction }
 export interface SetupReadiness {
   steps: SetupStep[];
@@ -23,31 +27,71 @@ export interface SetupReadiness {
   next?: SetupStep;
 }
 export interface CatalogState { loading: boolean; count: number; error?: string }
+export interface ReadinessInput {
+  harness: HarnessId;
+  name: string;
+  sdk?: boolean;
+  availability?: HarnessAvailability;
+  catalog?: CatalogState;
+  /** The user pinned this harness's executable or chose its bundled-only runtime (see `harnessPinned`). */
+  pinned?: boolean;
+  /** ACP only: the command of the agent preset in question. Only DeepSeek Harness (`dsh`) is checked. */
+  acpCommand?: string;
+}
 
 export const LOGIN_LABELS: Record<LoginHarnessId, string> = {
   claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Sign in to a provider', antigravity: 'Sign in with Google', cursor: 'Sign in with Cursor'
 };
 
-const SOURCE_TEXT = { settings: 'the path in Settings', 'app-runtime': 'installed by Vocs Code', pi: 'from your Pi installation' } as const;
+/** The executable override each harness reads from Settings → Harnesses → Advanced. */
+export const HARNESS_PATH_SETTING: Partial<Record<HarnessId, keyof AppSettings['binaries']>> = {
+  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh', antigravity: 'agy'
+};
 
-function installStep(harness: HarnessId, name: string, sdk: boolean, av: HarnessAvailability | undefined): SetupStep {
+/** True when an install into the app's runtime folder can't change what this harness runs. */
+export function harnessPinned(settings: Pick<AppSettings, 'binaries' | 'claude' | 'codex'> | null | undefined, harness: HarnessId): boolean {
+  if (!settings) return false;
+  const tool = HARNESS_PATH_SETTING[harness];
+  if (tool && settings.binaries?.[tool]?.trim()) return true;
+  if (harness === 'claude') return settings.claude?.runtime === 'bundled';
+  if (harness === 'codex' || harness === 'codex-exec') return settings.codex?.runtime === 'bundled';
+  return false;
+}
+
+const SOURCE_TEXT = { settings: 'the path in Settings', 'app-runtime': 'installed by Vocs Code', pi: 'from your Pi installation' } as const;
+/** The worker's fixed diagnostics that mean the selected install can't serve as the SDK. */
+const SDK_INSTALL_FAILURE = /does not provide the supported Pi|Cannot locate the SDK|No Pi SDK installation was found/;
+
+function installStep({ harness, name, sdk = false, availability: av, catalog, pinned, acpCommand }: ReadinessInput): SetupStep {
   const base = { id: 'install' as const, title: 'Install' };
   if (!av) return { ...base, state: 'checking', detail: 'Checking this computer…' };
   if (sdk) {
     const s = av.piSdk;
     if (!s) return { ...base, state: 'checking', detail: 'Checking for the Pi SDK…' };
-    if (s.compatible) return { ...base, state: 'done', detail: `Pi SDK ${s.version ?? s.required}, ${s.source ? SOURCE_TEXT[s.source] : 'installed'}` };
-    const install = { kind: 'install' as const, id: 'pi-sdk' as const, label: `Install Pi SDK ${s.required}` };
+    const rejected = !!catalog?.error && SDK_INSTALL_FAILURE.test(catalog.error);
+    if (s.compatible && !rejected) return { ...base, state: 'done', detail: `Pi SDK ${s.version ?? s.required}, ${s.source ? SOURCE_TEXT[s.source] : 'installed'}` };
+    const install = {
+      kind: 'install' as const, id: 'pi-sdk' as const, label: `Install Pi SDK ${s.required}`,
+      ...(s.source === 'settings' ? { replacesSdkPath: true } : {})
+    };
     const detail = s.source === 'settings'
-      ? `The Pi SDK path in Settings ${s.version ? `is version ${s.version}` : 'isn’t a Pi SDK install'}; this mode needs ${s.required}. Installing switches to Vocs Code’s own copy and clears that path.`
-      : s.source === 'pi'
-        ? `Your Pi is ${s.version ?? 'a version this mode can’t use'}; Pi SDK mode needs ${s.required}. Vocs Code installs it in its own folder, so your Pi CLI stays as it is.`
-        : `Pi SDK mode needs Pi ${s.required}. Vocs Code installs it in its own folder.`;
+      ? `The Pi SDK path in Settings ${s.compatible ? 'couldn’t start' : s.version ? `is version ${s.version}` : 'isn’t a Pi SDK install'}; this mode needs ${s.required}. Installing switches to Vocs Code’s own copy and clears that path.`
+      : s.compatible
+        ? `The selected Pi SDK couldn’t start. Vocs Code can install a fresh copy of ${s.required} in its own folder.`
+        : s.source === 'pi'
+          ? `Your Pi is ${s.version ?? 'a version this mode can’t use'}; Pi SDK mode needs ${s.required}. Vocs Code installs it in its own folder, so your Pi CLI stays as it is.`
+          : `Pi SDK mode needs Pi ${s.required}. Vocs Code installs it in its own folder.`;
     return { ...base, state: 'todo', detail, action: install };
   }
+  if (harness === 'acp' && acpCommand && acpCommand !== 'dsh') {
+    return { ...base, state: 'unknown', detail: `Vocs Code starts ${acpCommand} when the session starts; it can’t check that install ahead of time.` };
+  }
   if (av.available) return { ...base, state: 'done', detail: av.source === 'bundled' ? 'Included with Vocs Code' : `Installed${av.version ? ` · ${av.version}` : ''}` };
+  const detail = av.detail || `${name} isn’t installed on this computer.`;
+  if (pinned) return { ...base, state: 'todo', detail: `${detail} The path or runtime chosen in Settings is what’s failing, so installing another copy won’t help.`, action: { kind: 'path', label: 'Check the path' } };
+  if (harness === 'antigravity') return { ...base, state: 'todo', detail, action: { kind: 'link', url: ANTIGRAVITY_INSTALL_URL, label: 'Get the Antigravity CLI' } };
   const id = INSTALL_HARNESS[harness];
-  return { ...base, state: 'todo', detail: av.detail || `${name} isn’t installed on this computer.`, ...(id ? { action: { kind: 'install', id, label: id === 'dsh' ? 'Install DeepSeek Harness' : `Install ${name}` } } : {}) };
+  return { ...base, state: 'todo', detail, ...(id ? { action: { kind: 'install', id, label: id === 'dsh' ? 'Install DeepSeek Harness' : `Install ${name}` } } : {}) };
 }
 
 function signinStep(harness: HarnessId, av: HarnessAvailability | undefined, install: SetupStep, catalog: CatalogState | undefined): SetupStep {
@@ -79,12 +123,14 @@ function modelsStep(harness: HarnessId, install: SetupStep, catalog: CatalogStat
   if (!catalog) return { ...base, state: 'unknown', detail: 'Checked when you pick it' };
   if (catalog.loading) return { ...base, state: 'checking', detail: 'Loading models…' };
   if (catalog.count > 0 && !catalog.error) return { ...base, state: 'done', detail: `${catalog.count} model${catalog.count === 1 ? '' : 's'} available` };
-  return { ...base, state: 'todo', detail: 'No models came back. Check your sign-in, then retry.', action: { kind: 'recheck', label: 'Retry' } };
+  const retry = { kind: 'recheck' as const, label: 'Retry' };
+  if (catalog.count > 0) return { ...base, state: 'todo', detail: `The model list couldn’t be checked, so these may be saved suggestions rather than what your account can use. ${catalog.error}`, action: retry };
+  return { ...base, state: 'todo', detail: catalog.error || 'No models came back. Check your sign-in, then retry.', action: retry };
 }
 
-export function setupReadiness(input: { harness: HarnessId; name: string; sdk?: boolean; availability?: HarnessAvailability; catalog?: CatalogState }): SetupReadiness {
-  const { harness, name, sdk = false, availability: av, catalog } = input;
-  const install = installStep(harness, name, sdk, av);
+export function setupReadiness(input: ReadinessInput): SetupReadiness {
+  const { harness, availability: av, catalog } = input;
+  const install = installStep(input);
   const signin = signinStep(harness, av, install, catalog);
   const models = modelsStep(harness, install, catalog);
   const steps = [install, signin, models];
@@ -96,7 +142,7 @@ export function setupReadiness(input: { harness: HarnessId; name: string; sdk?: 
   // A model list still loading doesn't hide what the install and sign-in checks already know.
   if ((install.state === 'checking' || signin.state === 'checking') && !next) return { steps, summary: 'Checking…', tone: 'neutral' };
   if (next?.id === 'signin') return { steps, next, summary: 'Sign-in unconfirmed', tone: 'amber' };
-  if (next?.id === 'models') return { steps, next, summary: 'No models', tone: 'amber' };
+  if (next?.id === 'models') return { steps, next, summary: catalog && catalog.count > 0 ? 'Models unverified' : 'No models', tone: 'amber' };
   if (signin.state === 'unknown') return { steps, summary: harness === 'native' ? 'Built in' : 'Sign-in at start', tone: 'neutral' };
   return { steps, summary: 'Ready', tone: 'green' };
 }

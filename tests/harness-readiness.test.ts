@@ -11,7 +11,7 @@ import { openHarnessLogin } from '../src/main/harness-setup';
 import { listHarnessModels } from '../src/main/harness/registry';
 import { RuntimeResolver, clearRuntimeProbeCache, clearWhichCache } from '../src/main/runtime';
 import { defaultSettings } from '../src/main/settings';
-import { PI_SDK_COMPATIBLE_VERSION, managedPiSdkPrefix } from '../src/main/pi/sdk-runtime';
+import { PI_SDK_COMPATIBLE_VERSION, managedPiSdkPackage, managedPiSdkPrefix } from '../src/main/pi/sdk-runtime';
 
 const { spawnTool, killTree } = vi.hoisted(() => ({ spawnTool: vi.fn(), killTree: vi.fn() }));
 vi.mock('../src/main/harness/spawn', () => ({
@@ -265,6 +265,42 @@ describe('harness setup checks', () => {
     expect((await pending).authenticated).toBe(false);
     expect((await runtime.availability('codex')).authenticated).toBe(true);
     expect(authCalls).toBe(2);
+  });
+
+  it('signs in to Pi through the app-installed SDK launcher when no Pi CLI is on PATH', async () => {
+    const { runtime, dir } = await resolver();
+    vi.mocked(runtime.resolve).mockReturnValue(null);
+    const appRuntimeDir = runtime.runtimePaths.appRuntimeDir;
+    const pkg = managedPiSdkPackage(appRuntimeDir);
+    await fs.mkdir(pkg, { recursive: true });
+    await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: PI_SDK_COMPATIBLE_VERSION }));
+    const prefix = managedPiSdkPrefix(appRuntimeDir);
+    const shim = process.platform === 'win32' ? path.join(prefix, 'pi.cmd') : path.join(prefix, 'bin', 'pi');
+    await fs.mkdir(path.dirname(shim), { recursive: true });
+    await fs.writeFile(shim, '');
+    const launch = vi.fn((_file: string, _args: string[], _options: SpawnOptions) => {
+      const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    });
+    await expect(openHarnessLogin(runtime, 'pi', false, {
+      platform: 'win32', which: (tool) => path.join(dir, `${tool}.exe`), spawn: launch as unknown as typeof spawn
+    })).resolves.toEqual({ ok: true });
+    const [, args] = launch.mock.calls[0]!;
+    const script = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+    expect(script).toContain(`& '${shim.replaceAll("'", "''")}'`);
+    // Without that install there is still nothing to launch.
+    await fs.rm(path.join(pkg, 'package.json'));
+    await expect(openHarnessLogin(runtime, 'pi', false, { platform: 'win32', spawn: launch as unknown as typeof spawn })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('checks the Pi profile sign-in even when only the SDK is installed', async () => {
+    const { runtime } = await resolver();
+    vi.mocked(runtime.resolve).mockReturnValue(null);
+    const status = await runtime.availability('pi');
+    expect(status.available).toBe(false);
+    expect(status).toHaveProperty('authenticated');
+    expect(typeof status.authenticated).toBe('boolean');
   });
 
   it('rejects unknown installer ids before starting any process', async () => {

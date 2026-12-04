@@ -94,3 +94,43 @@ it('opens with the requested row expanded when New Session sends the user here',
   expect(within(sdk).getByRole('button', { name: 'Advanced' }).getAttribute('aria-expanded')).toBe('true');
   expect((within(sdk).getByRole('textbox', { name: 'Pi SDK path' }) as HTMLInputElement).value).toBe('/old/pi');
 });
+
+it('keeps a Pi SDK path the user typed while the install ran, and reloads a catalog New Session had loaded', async () => {
+  let finish: (v: { ok: boolean; log: string }) => void = () => undefined;
+  const refreshModelCatalog = vi.fn(async () => ({ models: [], loading: false }));
+  useStore.setState({ refreshAvailability: vi.fn(async () => undefined), refreshModelCatalog, modelCatalog: { 'pi-sdk': { models: [], loading: false, error: 'The selected installation does not provide the supported Pi 0.87.0 SDK.' } } } as never);
+  invoke.mockImplementation(async (channel: string) => channel === 'harness:install' ? new Promise((resolve) => { finish = resolve; }) : undefined);
+  render(<HarnessesSection settings={settings} update={vi.fn()} />);
+  fireEvent.click(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'pi-sdk' }));
+  // Meanwhile the user points Settings at a different installation.
+  useStore.setState({ settings: { ...settings, pi: { extraArgs: [], sdkPath: '/new/pi' } } } as never);
+  finish({ ok: true, log: 'added 1 package' });
+  await waitFor(() => expect(refreshModelCatalog).toHaveBeenCalledWith('pi', { piRuntime: 'sdk' }));
+  expect(invoke).not.toHaveBeenCalledWith('settings:update', expect.anything());
+});
+
+it('reports an install whose stale path could not be cleared, and still rechecks', async () => {
+  const refreshAvailability = vi.fn(async () => undefined);
+  useStore.setState({ refreshAvailability } as never);
+  invoke.mockImplementation(async (channel: string) => {
+    if (channel === 'harness:install') return { ok: true, log: 'added 1 package' };
+    if (channel === 'settings:update') throw new Error('disk full');
+    return undefined;
+  });
+  render(<HarnessesSection settings={settings} update={vi.fn()} />);
+  const sdk = screen.getByRole('group', { name: 'Pi (SDK)' });
+  fireEvent.click(within(sdk).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+  expect((await within(sdk).findByRole('alert')).textContent).toMatch(/Installed, but the old Pi SDK path in Settings couldn’t be cleared.*disk full.*Clear it under Advanced/);
+  expect(refreshAvailability).toHaveBeenCalled();
+});
+
+it('offers a path fix, not an installer, when a pinned runtime is what fails', () => {
+  const pinned = { ...settings, binaries: { codex: 'C:/missing/codex.exe' } } as AppSettings;
+  useStore.setState({ settings: pinned } as never);
+  render(<HarnessesSection settings={pinned} update={vi.fn()} />);
+  const row = screen.getByRole('group', { name: 'Codex App Server (CLI / RPC)' });
+  expect(within(row).queryByRole('button', { name: 'Install Codex App Server' })).toBeNull();
+  fireEvent.click(within(row).getByRole('button', { name: 'Check the path' }));
+  expect((within(row).getByRole('textbox', { name: /^Codex path/ }) as HTMLInputElement).value).toBe('C:/missing/codex.exe');
+});

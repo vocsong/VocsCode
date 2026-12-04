@@ -1,6 +1,6 @@
 /** Settings → Harnesses: every choice New Session offers, what each still needs, and its advanced options. */
 import { useEffect, useRef, useState } from 'react';
-import { setupReadiness } from '../../../../shared/setup-steps';
+import { harnessPinned, setupReadiness, type SetupAction } from '../../../../shared/setup-steps';
 import type { AcpAgentPreset, AppSettings, HarnessId } from '../../../../shared/types';
 import type { InstallableHarnessId } from '../../../../shared/harness-setup';
 import { invoke } from '../../api';
@@ -47,7 +47,13 @@ function HarnessSetupRow({ card, settings, update, focused }: { card: HarnessCar
     // Only reload a catalog someone has already asked for; Settings itself never starts a model probe.
     if (useStore.getState().modelCatalog[key === 'pi-sdk' ? 'pi-sdk' : h.id]) void useStore.getState().refreshModelCatalog(h.id, card.runtime === 'sdk' ? { piRuntime: 'sdk' } : undefined);
   });
-  const readiness = setupReadiness({ harness: h.id, name, sdk: card.runtime === 'sdk', availability: av, catalog: catalog && { loading: catalog.loading, count: catalog.models.length, error: catalog.error } });
+  const readiness = setupReadiness({
+    harness: h.id, name, sdk: card.runtime === 'sdk', availability: av,
+    catalog: catalog && { loading: catalog.loading, count: catalog.models.length, error: catalog.error },
+    pinned: card.runtime !== 'sdk' && harnessPinned(settings, h.id), acpCommand: settings.acpAgents?.[0]?.command
+  });
+  // "Check the path" opens this row's Advanced fields instead of running anything.
+  const act = (action: SetupAction) => action.kind === 'path' ? setOpen(true) : void actions.run(action);
   const next = readiness.next;
   const nextAction = next?.action;
   const docsUrl = h.docsUrl;
@@ -64,7 +70,7 @@ function HarnessSetupRow({ card, settings, update, focused }: { card: HarnessCar
         </ol>
         <span className="spacer" />
         {nextAction && (
-          <Button size="sm" variant="primary" disabled={!!actions.busy} onClick={() => void actions.run(nextAction)}>
+          <Button size="sm" variant="primary" disabled={!!actions.busy} onClick={() => act(nextAction)}>
             {actions.busy === nextAction.kind && <Spinner size={12} />} {nextAction.label}
           </Button>
         )}
