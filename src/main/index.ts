@@ -42,6 +42,7 @@ import { providerSecrets } from './secret-ids';
 import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './vocs-account';
 import { createVocsHub, VOCS_HUB_VAULT_IDS } from './vocs-hub';
 import { SessionManager } from './session-manager';
+import { deliverSessionNotificationBanner } from './session-notification-banner';
 import { deliverSessionNotificationSound } from './session-notification-sound';
 import { retireLegacyMissionData } from './legacy-mission';
 import { createProcessSource } from './process-snapshot';
@@ -472,17 +473,20 @@ async function main(): Promise<void> {
       pushAll(PUSH_CHANNELS.sessionsChanged, list);
     },
     notify: (sessionId, title, body, soundEvent) => {
-      // Suppress both cues and native banners for off-screen test windows.
+      // Suppress notification cues and banners for off-screen test windows.
       if (e2eQuiet) return;
       const win = currentWindow();
       const prefs = settings.get();
       deliverSessionNotificationSound(prefs, soundEvent, (channel, cue) => pushToRenderer(win, channel, cue));
+      const session = store.get(sessionId);
+      const displayTitle = session ? sessionTitleText({ title, config: session.config }) : title;
+      deliverSessionNotificationBanner(prefs, { sessionId, title: displayTitle, body, event: soundEvent },
+        (channel, payload) => pushToRenderer(win, channel, payload));
       if (!prefs.notifications) return;
       if (win?.isFocused()) return;
       if (!Notification.isSupported()) return;
-      const session = store.get(sessionId);
       const n = new Notification({
-        title: session ? sessionTitleText({ title, config: session.config }) : title,
+        title: displayTitle,
         body: body.slice(0, 200),
         silent: true
       });

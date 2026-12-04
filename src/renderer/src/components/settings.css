@@ -69,7 +69,9 @@
 .settings .row > .field { flex: 1; }
 .settings .row { flex-wrap: wrap; }
 .settings .field-inline { flex-wrap: wrap; }
-.sound-tone-row { display: grid; grid-template-columns: minmax(0, 128px) minmax(0, 230px); align-items: center; gap: 8px; margin: 8px 0; }
+.notification-toggles { display: flex; flex-wrap: wrap; column-gap: 20px; }
+.sound-tone-row { display: grid; grid-template-columns: minmax(0, 128px) minmax(0, 230px) max-content; align-items: center; gap: 8px; margin: 8px 0; }
+.settings .sound-tone-row .toggle { margin: 0 0 0 4px; }
 .sound-tone-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .sound-tone-controls select { flex: 1; min-width: 0; }
 .sound-tone-controls button { flex-shrink: 0; }

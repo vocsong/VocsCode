@@ -1117,9 +1117,7 @@
   padding: 0 2px;
 }
 :root[data-ui='zen'] .toasts {
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
+  align-self: center;
   align-items: center;
 }
 :root[data-ui='zen'] .toast {

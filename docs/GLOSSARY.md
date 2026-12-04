@@ -17,6 +17,7 @@ or code identifiers when citing them.
 | **Cursor SDK account sign-in** | Desktop browser sign-in that lets the bundled Cursor SDK save an expiring API key. See [Onboarding](ONBOARDING.md#subscription-and-api-routes). | Not a Cursor CLI login, a manually configured API key, or proof of subscription entitlement. |
 | **Project folder** | The folder selected as a session's project. | The session's **working directory** (`cwd`), which can point to a separate checkout. |
 | **Worktree** | A Git checkout with its own working directory, used to isolate work when needed. | A **branch** is a Git ref; a worktree is a checkout. Don't use “worktree” as a synonym for project folder. |
+| **In-app banner** | A temporary notification in the bottom-right of the Vocs Code window; selecting it opens the session. | A native desktop banner is shown by the operating system and controlled separately by **Desktop notifications**. |
 | **Microphone input** | The device Vocs Code records from on the desktop, chosen in **Sound**. | The **dictation engine** in **Voice** transcribes the recording; it does not choose the device. See [Settings](SETTINGS.md#find-the-right-page). |
 
 See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness and worktree rules.

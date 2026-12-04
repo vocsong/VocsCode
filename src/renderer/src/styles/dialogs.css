@@ -871,17 +871,33 @@
   border-bottom-width: 1px;
   color: var(--fg-muted);
 }
-.toasts {
+.toast-area {
   position: fixed;
-  bottom: 16px;
-  right: 16px;
+  inset: auto 16px 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: flex-end;
+  pointer-events: none;
   z-index: 200;
-  max-width: 420px;
 }
-.toast {
+.toasts,
+.notification-banners,
+.notification-banners > * {
+  display: flex;
+  flex-direction: column;
+}
+.toasts,
+.notification-banners > * { gap: 8px; }
+.toasts,
+.notification-banners { max-width: min(420px, 100%); }
+/* Empty announcement regions stay mounted without adding space. */
+.notification-banners > :not(:empty) + :not(:empty),
+.notification-banners:has(.notification-banner) + .toasts:not(:empty) {
+  margin-top: 8px;
+}
+.toast,
+.notification-banner {
+  pointer-events: auto;
   display: flex;
   gap: 8px;
   align-items: flex-start;
@@ -889,17 +905,42 @@
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: var(--radius-sm);
-  padding: 10px 12px;
   box-shadow: var(--shadow);
-  cursor: pointer;
   word-break: break-word;
 }
-.toast-error {
+.toast {
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.toast-error,
+.notification-banner[data-event='turnFailed'] {
   border-left-color: var(--red);
 }
 .toast-success {
   border-left-color: var(--green);
 }
+.notification-banner[data-event='approval'],
+.notification-banner[data-event='question'] {
+  border-left-color: var(--amber);
+}
+.notification-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 10px 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.notification-banner-body:hover { background: var(--bg-hover); }
+.notification-banner-body > svg { flex-shrink: 0; }
+.notification-banner-body strong { display: block; }
+.notification-banner > .icon-btn { flex-shrink: 0; margin: 4px; }
 
 /* Theme picker (Settings → General): one swatch card per theme, grouped by family. */
 .theme-picker {
