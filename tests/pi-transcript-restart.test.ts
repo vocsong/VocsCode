@@ -134,3 +134,108 @@ it('returns the same absent optional keys before and after reload without an ord
   expect(before, 'live user row uses JSON-compatible optionals').toStrictEqual(after);
   for (const field of ['images', 'files', 'queuedAs']) expect(Object.hasOwn(before[1]!, field)).toBe(false);
 }));
+
+// The rich agent event has an outer snapshot; Pi 0.87's compact RPC wire omits it.
+const update = (assistantMessageEvent: object, content: object[]) => ({
+  type: 'message_update', message: { ...start.message, content }, assistantMessageEvent,
+});
+const toolBlock = { type: 'toolCall', ...call };
+const boundary = (contentIndex: number | undefined, content: object[]) =>
+  update({ ...tool.assistantMessageEvent, contentIndex }, content);
+const textBlock = (text: string) => ({ type: 'text', text });
+const thinkingBlock = (thinking: string) => ({ type: 'thinking', thinking });
+const assistant = (text: string, thinking = '') => ({ kind: 'assistant', text, thinking, streaming: false });
+const visible = (items: TranscriptItem[]) => items.map((item) => {
+  if (item.kind === 'assistant') return { ...assistant(item.text, item.thinking), streaming: item.streaming };
+  if (item.kind === 'tool') return { kind: item.kind, id: item.id };
+  if (item.kind === 'user') return { kind: item.kind, text: item.text };
+  return { kind: item.kind };
+});
+const userRow = { kind: 'user', text: 'go' };
+const toolRow = { kind: 'tool', id: call.id };
+
+it.each([
+  { name: 'orders end-only thinking', streamed: '', lane: 'agent snapshot' },
+  { name: 'retains streamed and end-only thinking', streamed: 'synthetic ordinary thinking', lane: 'agent snapshot' },
+  { name: 'orders end-only thinking', streamed: '', lane: 'compact RPC' },
+  { name: 'retains streamed and end-only thinking', streamed: 'synthetic ordinary thinking', lane: 'compact RPC' },
+])('$name before the following Pi tool ($lane)', ({ streamed, lane }) => replay(async ({ feed, live, appended, restart, writes }) => {
+  const placeholder = '[synthetic redacted thinking placeholder]';
+  const prefix = streamed ? [thinkingBlock(streamed)] : [];
+  const redacted = { ...thinkingBlock(placeholder), redacted: true };
+  const beforeTool = [...prefix, redacted];
+  const content = [...beforeTool, toolBlock];
+  const expected = [userRow, assistant('', streamed ? `${streamed}\n${placeholder}` : placeholder), toolRow];
+  const emitUpdate = (event: object, blocks: object[]) => feed(lane === 'compact RPC'
+    ? { type: 'message_update', assistantMessageEvent: event }
+    : update(event, blocks));
+  feed(start);
+  if (streamed) {
+    emitUpdate({ type: 'thinking_delta', contentIndex: 0, delta: streamed }, prefix);
+    emitUpdate({ type: 'thinking_end', contentIndex: 0, content: streamed }, prefix);
+  }
+  emitUpdate({ type: 'thinking_end', contentIndex: prefix.length, content: placeholder }, beforeTool);
+  emitUpdate({ type: 'toolcall_end', contentIndex: beforeTool.length, toolCall: call }, content);
+  expect.soft(visible(await live()), 'ordered content at tool boundary').toStrictEqual(expected);
+  expect.soft(visible(await appended()), 'ordered first appends at tool boundary').toStrictEqual(expected);
+  feed(end(...content));
+  feed({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments });
+  feed(endTool);
+  const before = await live();
+  const after = await restart();
+  expect.soft(visible(before), 'ordered live content after completion').toStrictEqual(expected);
+  expect.soft(visible(after), 'ordered content after restart').toStrictEqual(expected);
+  expect(after).toStrictEqual(before);
+  expect(writes.mock.calls.flatMap(([, item]) => item.kind === 'assistant' ? [item.streaming] : [])).toEqual([false]);
+}));
+
+it('uses the current Pi segment across multiple tools and keeps the final-only tail', () => replay(async ({ feed, live, restart }) => {
+  const nextCall = { ...call, id: 'read-2' };
+  const nextTool = { type: 'toolCall', ...nextCall };
+  const first = [textBlock('first complete text'), toolBlock];
+  const second = [...first, textBlock('second complete text'), nextTool];
+  const full = [...second, thinkingBlock('final complete thinking')];
+  feed(start);
+  feed({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: 'first complete text' } });
+  feed(tool); // Compact RPC: the first text is known only from its indexed end event.
+  feed(update({ type: 'text_delta', contentIndex: 2, delta: 'second' }, [...first, textBlock('second')]));
+  feed(boundary(1, first)); // Repeated announcement must not close the second segment.
+  feed(update({ type: 'text_end', contentIndex: 2, content: 'second complete text' }, second.slice(0, 3)));
+  feed(update({ type: 'toolcall_end', contentIndex: 3, toolCall: nextCall }, second));
+  const atSecondTool = [userRow, assistant('first complete text'), toolRow, assistant('second complete text'), { kind: 'tool', id: nextCall.id }];
+  expect(visible(await live())).toStrictEqual(atSecondTool);
+  feed(update({ type: 'text_delta', contentIndex: 2, delta: 'replayed settled text' }, second));
+  feed(end(...full));
+  feed(end(...full)); // A repeated final snapshot must not lift settled prefix into a new row.
+  const before = await live();
+  expect(visible(before)).toStrictEqual([...atSecondTool, assistant('', 'final complete thinking')]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it.each([
+  { name: 'missing', index: undefined, snapshot: [textBlock('not yet settled'), toolBlock] },
+  { name: 'negative', index: -1, snapshot: [textBlock('not yet settled'), toolBlock] },
+  { name: 'fractional', index: 0.5, snapshot: [textBlock('not yet settled'), toolBlock] },
+  { name: 'out-of-range on a partial snapshot', index: 1, snapshot: [textBlock('not yet settled')] },
+  { name: 'mismatched block', index: 0, snapshot: [{ ...toolBlock, id: 'different' }, toolBlock] },
+])('keeps streamed content at a $name Pi boundary and recovers a verified tail', ({ index, snapshot }) => replay(async ({ feed, live, restart }) => {
+  feed(start);
+  feed(delta('text_delta', 'already streamed'));
+  feed(boundary(index, snapshot));
+  const prefix = [userRow, assistant('already streamed'), toolRow];
+  expect(visible(await live())).toStrictEqual(prefix);
+  feed(end(textBlock('already streamed'), toolBlock, textBlock('tail only in final snapshot')));
+  const before = await live();
+  expect(visible(before)).toStrictEqual([...prefix, assistant('tail only in final snapshot')]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it('does not guess a Pi tail when neither snapshot identifies the tool boundary', () => replay(async ({ feed, live, restart }) => {
+  feed(start);
+  feed(boundary(undefined, []));
+  feed(delta('text_delta', 'streamed tail'));
+  feed(end(textBlock('unpositioned prefix'), textBlock('streamed tail')));
+  const before = await live();
+  expect(visible(before)).toStrictEqual([userRow, toolRow, assistant('streamed tail')]);
+  expect(await restart()).toStrictEqual(before);
+}));
