@@ -37,6 +37,9 @@ export class PiAdapter implements HarnessAdapter {
   private pending = new Map<string, Deferred<unknown>>();
   private _busy = false;
   private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
+  private assistantModel: string | undefined;
+  // null means a tool started without a content index; only streamed deltas can identify the tail.
+  private assistantContentStart: number | null = 0;
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private declinedTools = new Set<string>();
   private readonly builderWatches = new Map<string, OngoingItem>();
@@ -311,8 +314,9 @@ export class PiAdapter implements HarnessAdapter {
         const msg = ev.message as { role?: string; provider?: string; model?: string };
         if (msg?.role === 'assistant') {
           this.usage.onAssistantStart(msg.provider, msg.model);
-          this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true, model: msg.model };
-          this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
+          this.settleAssistant();
+          this.assistantModel = msg.model;
+          this.assistantContentStart = 0;
         }
         return;
       }
@@ -320,7 +324,7 @@ export class PiAdapter implements HarnessAdapter {
         // The RPC stream carries the provider's latest usage alongside each content delta. Turn it
         // into a per-message delta so the session totals can move while the model is still working.
         this.usage.reportUsage(ev.usage);
-        const ame = ev.assistantMessageEvent as { type: string; delta?: string; toolCall?: { id: string; name: string; arguments: Record<string, unknown> } } | undefined;
+        const ame = ev.assistantMessageEvent as { type: string; delta?: string; contentIndex?: number; toolCall?: { id: string; name: string; arguments: Record<string, unknown> } } | undefined;
         if (!ame) return;
         // Tool-call start/delta events can arrive after startTool has closed the text bubble. Only
         // text/thinking deltas may create a bubble; an empty one would be filled with the whole
@@ -334,7 +338,7 @@ export class PiAdapter implements HarnessAdapter {
           a.thinking = (a.thinking ?? '') + ame.delta;
           this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: ame.delta });
         } else if (ame.type === 'toolcall_end' && ame.toolCall) {
-          this.startTool(ame.toolCall.id, ame.toolCall.name, ame.toolCall.arguments);
+          this.startTool(ame.toolCall.id, ame.toolCall.name, ame.toolCall.arguments, ame.contentIndex);
         }
         return;
       }
@@ -352,17 +356,22 @@ export class PiAdapter implements HarnessAdapter {
           this.lastStopReason = msg.stopReason ?? null;
           this.lastErrorMessage = msg.errorMessage ?? null;
         }
-        if (msg?.role === 'assistant' && this.currentAssistant) {
-          const a = this.currentAssistant;
-          const content = Array.isArray(msg.content) ? msg.content : [];
+        if (msg?.role === 'assistant') {
+          // message_end contains the whole message, including text already settled before a tool.
+          const start = this.assistantContentStart;
+          const content = start !== null && Array.isArray(msg.content) ? msg.content.slice(start) : [];
           const text = content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
-          const thinking = content.filter((c) => c.type === 'thinking').map((c) => c.thinking ?? '').join('\n');
-          a.text = text || a.text;
-          a.thinking = thinking || a.thinking;
-          a.streaming = false;
-          a.model = msg.model ?? a.model;
-          this.ctx.emit({ type: 'item.upsert', item: { ...a } });
-          this.currentAssistant = null;
+          const thinking = content.flatMap((c) => c.type === 'thinking' && c.thinking ? [c.thinking] : []).join('\n');
+          const a = this.currentAssistant ?? (text || thinking ? this.newAssistant() : null);
+          if (a) {
+            a.text = text || a.text;
+            a.thinking = thinking || a.thinking;
+            a.model = msg.model ?? a.model;
+            this.currentAssistant = a;
+            this.settleAssistant();
+          }
+          this.assistantContentStart = 0;
+          this.assistantModel = undefined;
         }
         return;
       }
@@ -451,28 +460,39 @@ export class PiAdapter implements HarnessAdapter {
     }
   }
 
+  private newAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
+    return { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true, model: this.assistantModel };
+  }
+
   private ensureAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
     if (!this.currentAssistant) {
-      this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true };
+      this.currentAssistant = this.newAssistant();
       this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
     }
     return this.currentAssistant;
   }
 
-  private startTool(id: string, name: string, args: Record<string, unknown>): void {
+  private settleAssistant(): void {
+    const item = this.currentAssistant;
+    if (!item) return;
+    this.currentAssistant = null;
+    this.ctx.emit({ type: 'item.upsert', item: { ...item, streaming: false } });
+  }
+
+  private startTool(id: string, name: string, args: Record<string, unknown>, contentIndex?: number): void {
     if (this.toolItems.has(id)) return;
+    if (this.currentAssistant) {
+      // Finalize before the tool's first append, not after it. Live upsert order and JSONL's
+      // first-append order then agree without adding a checkpoint or rewriting history.
+      this.settleAssistant();
+      this.assistantContentStart = typeof contentIndex === 'number' ? contentIndex + 1 : null;
+    }
     const hint = name === 'bash' || name === 'powershell' ? 'execute' : name === 'edit' || name === 'write' ? 'edit' : name === 'read' ? 'read' : name === 'grep' || name === 'find' || name === 'rg' || name === 'glob' || name === 'ls' ? 'search' : SUBAGENT_TOOLS.has(name) ? 'agent' : 'other';
     const summary =
       typeof args?.command === 'string' ? (args.command as string) : typeof args?.description === 'string' ? (args.description as string) : toolPath(args) !== undefined ? toolPath(args) : typeof args?.pattern === 'string' ? (args.pattern as string) : truncate(JSON.stringify(args ?? {}), 200, '…');
     const item: Extract<TranscriptItem, { kind: 'tool' }> = { id, kind: 'tool', ts: Date.now(), name, hint, input: args, summary, status: 'running' };
     this.toolItems.set(id, item);
     this.ctx.emit({ type: 'item.upsert', item });
-    // Close the current text bubble so later text appears after the tool card.
-    if (this.currentAssistant && this.currentAssistant.text) {
-      this.currentAssistant.streaming = false;
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-      this.currentAssistant = null;
-    }
   }
 
   private handleSubagentEvent(raw: string): void {
@@ -667,11 +687,9 @@ export class PiAdapter implements HarnessAdapter {
     // turnStartedAt was reset (or before a start was seen) carries no duration at all, since
     // measuring from 0 would report an epoch-long wall time.
     const wallMs = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : undefined;
-    if (this.currentAssistant) {
-      this.currentAssistant.streaming = false;
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-      this.currentAssistant = null;
-    }
+    this.settleAssistant();
+    this.assistantContentStart = 0;
+    this.assistantModel = undefined;
     try {
       const stats = await withTimeout(
         this.request<{ tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }; cost?: number; contextUsage?: { tokens?: number; contextWindow?: number } | null; sessionFile?: string }>('get_session_stats'),
