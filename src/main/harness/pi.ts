@@ -45,6 +45,7 @@ export class PiAdapter implements HarnessAdapter {
   // Undefined means message_end already consumed the final snapshot.
   private assistantContentStart: number | { toolId: string; from: number } | undefined = 0;
   private readonly completedBlocks = new Map<number, PiContentBlock>();
+  // An indexed delta after an open call belongs to a later row, not currentAssistant.
   private readonly openToolSlots = new Map<number, string | undefined>();
   private readonly heldDeltas = new Map<number, { type: PiTextDelta; delta: string }>();
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
@@ -383,7 +384,13 @@ export class PiAdapter implements HarnessAdapter {
             // message_end is the whole message; only settle the tail after the last tool.
             const content = Array.isArray(msg.content) ? msg.content : [];
             const start = this.assistantStartIn(content);
-            // An interrupted message can still contain content beyond a call it never published.
+            // A fallback may have published a tool without knowing its index. Resolve that
+            // slot from the final snapshot, but don't cross a call that never got a row.
+            for (const [index, id] of this.openToolSlots) {
+              const block = content[index];
+              if (block?.type === 'toolCall' && block.id && (id === undefined || id === block.id) &&
+                this.toolItems.has(block.id)) this.openToolSlots.delete(index);
+            }
             const limit = this.firstOpenToolSlot();
             const tail = start === undefined ? [] : content.slice(start, limit);
             if (start !== undefined && !tail.length) this.releaseHeldDeltas(start, limit);
