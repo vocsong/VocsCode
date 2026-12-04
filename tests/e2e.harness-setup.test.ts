@@ -56,7 +56,7 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
     await sdk.click();
     const checklist = win.getByRole('region', { name: 'Pi SDK setup', exact: true });
     await checklist.waitFor({ timeout: 90_000 });
-    expect(await checklist.getByText(/The Pi SDK path in Settings isn’t a Pi SDK install; this mode needs 0\.87\.0/).count()).toBe(1);
+    expect(await checklist.getByText(`The Pi SDK path in Settings isn’t a Pi SDK install; this mode needs ${PI_SDK_COMPATIBLE_VERSION}`, { exact: false }).count()).toBe(1);
     await expect.poll(() => sdk.evaluate((el) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent)).toBe('Needs install');
     // The model picker gives way to the checklist; the rest of the dialog and the draft stay put.
     expect(await win.getByPlaceholder('Search models…').count()).toBe(0);
