@@ -20,7 +20,7 @@ async function replay(check: (fixture: {
   live(): Promise<TranscriptItem[]>;
   appended(): Promise<TranscriptItem[]>;
   restart(): Promise<TranscriptItem[]>;
-  writes: ReturnType<typeof vi.spyOn<SessionStore, 'appendTranscript'>>;
+  writes: { mock: { calls: Parameters<SessionStore['appendTranscript']>[] } };
 }) => Promise<void>) {
   const id = 'pi-replay';
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-pi-transcript-'));
