@@ -591,8 +591,7 @@ export class PiAdapter implements HarnessAdapter {
     segmentEnds.set(segmentStart, content.length);
 
     const from = this.assistantStartIn(cursor, content);
-    const recoverInOrder = from !== undefined && segmentEnds.has(from) &&
-      this.closedSegments.every(({ toolId }) => positions.has(toolId));
+    const recoverInOrder = from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId));
     // Correct published rows in place. When all boundaries resolve, leave missing rows
     // for the ordered pass below, including segments whose tool closed without a row.
     const owned = new Set<number>();
@@ -607,29 +606,31 @@ export class PiAdapter implements HarnessAdapter {
         owned.add(from);
       }
     }
-    const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
-    let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
-    if (from !== undefined && !tail.length && !owned.has(from)) {
-      const fallbackLimit = Math.min(limit, this.assistantDeltaLimit(from));
-      this.releaseHeldDeltas(from, fallbackLimit);
-      // An empty terminal snapshot has no content bounds; use only the known tool boundary.
-      tail = this.completedContent(from, content.length ? tailLimit : fallbackLimit);
-    }
-    if (recoverInOrder) {
-      if (this.currentAssistant) {
-        this.settleAssistantContent(tail, model);
-        owned.add(from);
+    let tailSettled = false;
+    const settleTail = () => {
+      const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
+      let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
+      if (from !== undefined && !tail.length && !owned.has(from)) {
+        const fallbackLimit = Math.min(limit, this.assistantDeltaLimit(from));
+        // Releasing a held delta can publish a row, so wait for the tail's slot too.
+        this.releaseHeldDeltas(from, fallbackLimit);
+        // An empty terminal snapshot has no content bounds; use only the known tool boundary.
+        tail = this.completedContent(from, content.length ? tailLimit : fallbackLimit);
       }
+      this.settleAssistantContent(tail, model);
+      tailSettled = true;
+    };
+    if (recoverInOrder) {
+      if (this.currentAssistant) settleTail();
       // Unseen segments first become safe to append together. Emit in snapshot order,
       // without moving any tool or assistant row that was already published.
       for (const [start, end] of segmentEnds) {
-        if (start < limit && !owned.has(start)) {
-          this.settleAssistantContent(start === from ? tail : content.slice(start, Math.min(end, limit)), model);
-        }
+        if (start >= limit || owned.has(start)) continue;
+        if (!tailSettled && from <= start) settleTail();
+        if (start !== from) this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model);
       }
-    } else {
-      this.settleAssistantContent(tail, model);
     }
+    if (!tailSettled) settleTail();
     this.clearContentBlocks();
     this.assistantModel = undefined;
     // Pi reports length before emitting the failed call's execution events. Wait for the real
