@@ -60,9 +60,12 @@ it.each(SESSION_SIZES)('measures S0 session index (%i sessions)', async (size) =
       const bootFingerprint = performanceFingerprint(loaded);
       await search.init();
       expect(search.available).toBe(true);
+      // init schedules real backfill without awaiting it. Keep its writes outside the measured steps.
       expect(backfill).toHaveBeenCalledOnce();
       const backfillResult = backfill.mock.results[0];
-      if (backfillResult?.type !== 'return') throw new Error('Missing search backfill completion');
+      if (backfillResult?.type !== 'return' || !(backfillResult.value instanceof Promise)) {
+        throw new Error('Missing search backfill completion');
+      }
       await backfillResult.value;
       db = new DatabaseSync(path.join(dir, 'search.db'));
       // BEFORE INSERT includes conflicting upserts; AFTER triggers count actual logical row mutations.

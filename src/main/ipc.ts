@@ -198,6 +198,8 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     }
     return registry.invoke(channel, req, 'desktop');
   });
+  // Not registered with the web or paired transports; `sessions:list` remains unchanged there.
+  ipcMain.handle('sessions:index', () => deps.sessions.sessionIndexSnapshot());
   const keepAwake = deps.keepAwake;
   if (keepAwake) {
     const request = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]+$/), enabled: z.boolean().optional() });

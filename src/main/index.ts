@@ -8,9 +8,9 @@ import { BrowserWindow, Menu, Notification, app, nativeTheme, net, powerSaveBloc
 import { PUSH_CHANNELS } from '../shared/ipc';
 import { hasOngoingWork } from '../shared/ongoing';
 import { sessionTitleText } from '../shared/session-title';
-import type { SessionEventEnvelope, SessionMeta } from '../shared/types';
+import type { SessionEventEnvelope } from '../shared/types';
 import { AnalyticsStore } from './analytics';
-import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
+import { repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
 import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitResolveCommit, setGitLog } from './git';
@@ -378,6 +378,7 @@ async function main(): Promise<void> {
   // Session-end reflection, when the user chose `auto`: archiving a session or merging its PR is the
   // signal that it is finished. Remembered per session so a restart does not reflect on old ones.
   const reflectedStates = new Map(store.list().map((session) => [session.id, session.archived === true || session.status === 'merged']));
+  const liveSessions = new Set<string>();
 
   // Git state can change outside the app (an agent may run `gh` itself). Remember the last state so
   // the existing PR/merge poll becomes a passive indexing hook too, without re-indexing old parked
@@ -439,37 +440,42 @@ async function main(): Promise<void> {
         processesRef?.soon(300);
       }
     },
-    pushSessions: (list: SessionMeta[]) => {
-      keepAwake.sync(list);
-      search.syncMeta(list);
-      const liveIds = new Set(list.map((session) => session.id));
+    pushSessionIndex: (change) => {
+      const list = change.rows.map((row) => row.session);
+      keepAwake.apply(list, change.removed);
+      for (const id of change.removed) {
+        liveSessions.delete(id);
+        indexedGitStates.delete(id);
+        reflectedStates.delete(id);
+        search.dropMeta(id);
+      }
       for (const session of list) {
-        const previous = indexedGitStates.get(session.id);
-        indexedGitStates.set(session.id, session.status);
-        if (previous === session.status) continue;
-        if (session.status === 'pr' || session.status === 'merged') {
+        search.updateMeta(session);
+        const { id, status } = session;
+        if (status === 'starting' || status === 'running' || status === 'awaiting' || hasOngoingWork(session)) liveSessions.add(id);
+        else liveSessions.delete(id);
+        const previous = indexedGitStates.get(id);
+        indexedGitStates.set(id, status);
+        if (previous !== status && (status === 'pr' || status === 'merged')) {
           gitnexusIndexer.schedule({
             cwd: session.cwd,
             projectRoot: session.config.projectRoot,
-            reason: session.status === 'pr' ? 'pull-request' : 'merge'
+            reason: status === 'pr' ? 'pull-request' : 'merge'
           });
         }
-      }
-      for (const id of indexedGitStates.keys()) if (!liveIds.has(id)) indexedGitStates.delete(id);
-      for (const session of list) {
-        const finished = session.archived === true || session.status === 'merged';
-        const before = reflectedStates.get(session.id);
-        reflectedStates.set(session.id, finished);
+        const finished = session.archived === true || status === 'merged';
+        const before = reflectedStates.get(id);
+        reflectedStates.set(id, finished);
         if (!finished || before !== false || resolveIntelligenceSettings(settings.get().intelligence).reflection !== 'auto') continue;
         void intelligenceCore
-          .reflect({ sessionId: session.id, projectRoot: session.config.projectRoot, cwd: session.cwd, ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}) }, { title: session.title }, 'auto')
+          .reflect({ sessionId: id, projectRoot: session.config.projectRoot, cwd: session.cwd, ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}) }, { title: session.title }, 'auto')
           .catch((e) => log('debug', `intelligence: automatic reflection skipped: ${e instanceof Error ? e.message : String(e)}`));
       }
-      for (const id of reflectedStates.keys()) if (!liveIds.has(id)) reflectedStates.delete(id);
       for (const hook of sessionsChangedHooks) hook();
       remoteMirror?.notifyIndex();
       analyticsSync?.notify();
-      pushAll(PUSH_CHANNELS.sessionsChanged, list);
+      pushToRenderer(currentWindow(), PUSH_CHANNELS.sessionIndex, change);
+      pushLegacySessions();
     },
     notify: (sessionId, title, body, soundEvent) => {
       // Suppress both cues and native banners for off-screen test windows.
@@ -504,6 +510,14 @@ async function main(): Promise<void> {
     pushToRenderer(currentWindow(), channel, payload);
     webServer?.broadcast(channel, payload);
     void remoteHost?.broadcastPush(channel, payload);
+  };
+
+  // S1R owns paired delivery. Until then, only compatibility clients pay for a full list.
+  const pushLegacySessions = () => {
+    if (!webServer && !remoteHost?.state().onlineClients.length) return;
+    const list = sessionsRef.list({ refreshGit: false });
+    webServer?.broadcast(PUSH_CHANNELS.sessionsChanged, list);
+    void remoteHost?.broadcastPush(PUSH_CHANNELS.sessionsChanged, list);
   };
 
   // Which session the desktop window is on, pushed to paired browsers so they can open the same
@@ -562,7 +576,7 @@ async function main(): Promise<void> {
     updater = new UpdateService({
       facade: electronUpdaterFacade(logTo),
       isPackaged: true,
-      isAnySessionLive: () => !!sessionsRef.list().some((s) => s.status === 'starting' || s.status === 'running' || s.status === 'awaiting' || hasOngoingWork(s)),
+      isAnySessionLive: () => liveSessions.size > 0,
       push: (state) => pushAll(PUSH_CHANNELS.updateState, state),
       log
     });
@@ -637,7 +651,10 @@ async function main(): Promise<void> {
   const pullRequests = process.env.VOCS_CODE_PR_ANALYTICS_DISABLE === '1' ? undefined : new PullRequestService({
     store: analytics,
     projectFolders: () => [...settings.get().folders, ...sessionsRef.list().map((session) => session.config.projectRoot)],
-    changed: () => pushAll(PUSH_CHANNELS.sessionsChanged, sessionsRef.list()),
+    changed: () => {
+      pushToRenderer(currentWindow(), PUSH_CHANNELS.sessionIndex, null);
+      pushLegacySessions();
+    },
     log
   });
 
@@ -779,7 +796,9 @@ async function main(): Promise<void> {
   // History written before a fork stopped inheriting its source's spend is corrected here rather
   // than in `analytics.load` with the other repairs: this one reads every transcript, so it runs
   // asynchronously once the window is up.
-  if (analytics.forkSweepPending) void reconcileForkInheritance(analytics, store, logTo);
+  if (analytics.forkSweepPending) void sessions.reconcileForkInheritance().catch((error) => {
+    log('warn', `usage: fork sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) winController.open();

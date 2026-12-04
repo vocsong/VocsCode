@@ -130,6 +130,34 @@ async function launch(userData: string, entry = desktopEntry, extraEnv: Record<s
 }
 
 describe.runIf(enabled)('electron e2e: session view layout', () => {
+  it('applies desktop session revisions and picks a replacement after archive', async ({ onTestFinished }) => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-e2e-index-'));
+    onTestFinished(async () => {
+      await app?.close().catch(() => undefined);
+      app = null;
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const project = path.join(tmp, 'project');
+    const userData = path.join(tmp, 'data');
+    await fs.mkdir(project);
+    await fs.mkdir(userData);
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { agent: { enabled: false } }));
+    const sessions: SessionMeta[] = [SID, OTHER].map((id, i) => ({ id, title: `Synthetic ${i}`, createdAt: T, updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' }, cwd: project, status: 'idle', harnessRef: {}, usage: usage() }));
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify(sessions));
+    const win = await launch(userData);
+    await win.locator(`[data-session-id="${SID}"]`).click();
+    const heading = win.locator('.pane.active .header-title');
+    await expect.poll(() => heading.textContent()).toContain('Synthetic 0');
+    const snapshot = await win.evaluate(() => window.harness.invoke('sessions:index', undefined));
+    expect(snapshot.rows.map(({ session }) => session.id)).toEqual([SID, OTHER]);
+    await win.evaluate((id) => window.harness.invoke('sessions:rename', { id, title: 'Synthetic renamed' }), SID);
+    await expect.poll(() => heading.textContent()).toContain('Synthetic renamed');
+    await win.evaluate((id) => window.harness.invoke('sessions:archive', { id, archived: true }), SID);
+    await expect.poll(() => heading.textContent()).toContain('Synthetic 1');
+    await win.evaluate((id) => window.harness.invoke('sessions:delete', { id }), SID);
+    expect((await win.evaluate(() => window.harness.invoke('sessions:index', undefined))).rows.map(({ session }) => session.id)).toEqual([OTHER]);
+  }, 60_000);
   it('runs the built-in Housekeep command with a preview, a protected age window, and one checked archive batch', async ({ onTestFinished }) => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-housekeep-ui-')));
     const userData = path.join(tmp, 'userData');
@@ -1802,11 +1830,13 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     // 4. Send two turns on the handoff session: request 1 carries the switch handoff exactly once; request 2 has no second handoff prefix.
     await win.locator('[data-session-id="s_switch_e2e"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Continue in same worktree' });
-    await win.locator('.pane.active [data-testid="composer-handoff-banner"]').waitFor({ timeout: 10_000 });
+    const activePane = win.locator('.pane.active');
+    const pendingBanner = activePane.getByTestId('composer-handoff-banner');
+    await pendingBanner.waitFor({ timeout: 10_000 });
     expect(requests).toHaveLength(0);
 
-    await win.getByPlaceholder(/^Message the agent/).fill('First turn after switch');
-    await win.getByRole('button', { name: 'Send', exact: true }).click();
+    await activePane.getByPlaceholder(/^Message the agent/).fill('First turn after switch');
+    await activePane.getByRole('button', { name: 'Send', exact: true }).click();
     const req1 = await waitForRequest(1);
     const req1Last = req1.body.messages.at(-1);
     expect(req1Last?.role).toBe('user');
@@ -1815,6 +1845,18 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(req1Text).toContain('Started on Claude');
     expect(req1Text).toContain('Edited uncommitted.txt');
     expect(req1Text.endsWith('First turn after switch')).toBe(true);
+    // Request arrival can precede handoff consumption. Observe main-process acceptance
+    // and the renderer update while the fixture still holds the provider response open.
+    await expect.poll(async () => ({
+      consumed: await win.evaluate(async (id) => {
+        const meta = await window.harness.invoke('sessions:get', { id });
+        return !!meta && !meta.pendingForkContext;
+      }, seededHandoff.id),
+      banners: await pendingBanner.count()
+    }), {
+      timeout: 5_000, message: 'handoff banner disappears on send acceptance before provider response'
+    }).toEqual({ consumed: true, banners: 0 });
+    expect(await activePane.count()).toBe(1);
     reply(req1, 'Acknowledged handoff.');
     await waitForIdle(win, 's_switch_e2e');
     await win.locator('.pane.active [data-testid="composer-handoff-banner"]').waitFor({ state: 'detached', timeout: 10_000 });

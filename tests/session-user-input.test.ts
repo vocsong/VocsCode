@@ -276,23 +276,32 @@ it('recovers a receipt after an analytics write failure for an already-backfille
   const baseline = await fs.readFile(path.join(root, 'analytics.json'), 'utf8');
   const oldIndex = await fs.readFile(path.join(root, 'sessions.json'), 'utf8');
   now += 2_000;
-  await resumed.manager.send(meta.id, { text: 'abcdefgh' });
-  // Older transcripts and generated prompts have no receipt; recovery must not guess from text.
-  await resumed.store.appendTranscript(meta.id, { id: 'legacy', kind: 'user', ts: now, text: 'Unmarked legacy or automated input. '.repeat(100) });
-  await resumed.manager.stopAll();
-  await resumed.manager.flushPendingPersists();
-  await resumed.store.readTranscript(meta.id);
-  const rename = fs.rename.bind(fs);
   let failed = 0;
-  const failure = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-    if (String(to) === path.join(root, 'analytics.json')) {
-      failed++;
-      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  // Leave the debounce pending so only the explicit flush attempts the failed write.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await resumed.manager.send(meta.id, { text: 'abcdefgh' });
+    // Older transcripts and generated prompts have no receipt; recovery must not guess from text.
+    await resumed.store.appendTranscript(meta.id, { id: 'legacy', kind: 'user', ts: now, text: 'Unmarked legacy or automated input. '.repeat(100) });
+    await resumed.manager.stopAll();
+    await resumed.manager.flushPendingPersists();
+    await resumed.store.readTranscript(meta.id);
+    const rename = fs.rename.bind(fs);
+    const failure = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === path.join(root, 'analytics.json')) {
+        failed++;
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      }
+      await rename(from, to);
+    });
+    try {
+      await resumed.analytics.flush();
+    } finally {
+      failure.mockRestore();
     }
-    await rename(from, to);
-  });
-  await resumed.analytics.flush();
-  failure.mockRestore();
+  } finally {
+    vi.useRealTimers();
+  }
   expect(failed).toBe(1);
   expect(resumed.log).toHaveBeenCalledWith('warn', expect.stringContaining('analytics write failed:'));
   expect(await fs.readFile(path.join(root, 'analytics.json'), 'utf8')).toBe(baseline);

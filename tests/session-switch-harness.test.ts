@@ -15,7 +15,9 @@ import { SessionStore } from '../src/main/store';
 import { deferred } from '../src/main/util/async';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import type { RuntimeResolver } from '../src/main/runtime';
-import type { HarnessId, SessionMeta, UserInput } from '../src/shared/types';
+import type { SessionIndexChange } from '../src/shared/ipc';
+import { DesktopSessionIndex } from '../src/renderer/src/store/session-index';
+import type { HarnessId, SessionEventEnvelope, SessionMeta, UserInput } from '../src/shared/types';
 
 interface FakeAdapterRecord {
   id: HarnessId;
@@ -81,7 +83,7 @@ afterEach(async () => {
   }
 });
 
-async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
+async function rig(userData?: string, opts: { disposeWaitMs?: number; pushSessionIndex?: (change: SessionIndexChange) => void } = {}) {
   const dir = userData ?? await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-switch-harness-'));
   if (!userData) tempDirs.push(dir);
   const store = new SessionStore(dir);
@@ -93,7 +95,7 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
   settings.defaultModelByHarness.antigravity = { provider: 'antigravity', model: 'gemini-3-pro' };
   settings.defaultModelByHarness.native = { provider: 'openai', model: 'gpt-5' };
   settings.defaultModelByHarness.cursor = { provider: 'cursor', model: 'auto' };
-  const events: unknown[] = [];
+  const events: SessionEventEnvelope[] = [];
   const pushed: SessionMeta[][] = [];
   const manager = new SessionManager({
     store,
@@ -103,6 +105,7 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
     getSecret: async () => undefined,
     pushEvent: (env) => events.push(env),
     pushSessions: (list) => pushed.push(list),
+    pushSessionIndex: opts.pushSessionIndex,
     notify: () => undefined,
     log: () => undefined,
     appInstructions: async () => 'Always keep tests green.',
@@ -117,6 +120,84 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
 }
 
 describe('SessionManager.switchHarness', () => {
+  it('publishes accepted handoff consumption even when saving sessions.json fails', async () => {
+    let rows: SessionMeta[] = [];
+    const desktop = new DesktopSessionIndex(() => rows, (next) => { rows = next; });
+    const { dir, store, manager, events } = await rig(undefined, { pushSessionIndex: (change) => desktop.change(change) });
+    const { id } = await manager.create({ config: { harness: 'native', projectRoot: dir, permissionMode: 'ask' } });
+    const control = await manager.create({ config: { harness: 'native', projectRoot: dir, permissionMode: 'ask' } });
+    await manager.send(id, { text: 'synthetic history for handoff' });
+    await manager.switchHarness(id, 'antigravity');
+    desktop.snapshot(manager.sessionIndexSnapshot());
+    const row = () => rows.find((entry) => entry.id === id);
+    expect(row()?.pendingForkContext).toBe(true);
+    const eventStart = events.length;
+    const fault = Object.assign(new Error('synthetic index ENOSPC'), { code: 'ENOSPC' });
+    const rename = fs.rename.bind(fs);
+    const faultWrite = vi.spyOn(fs, 'rename').mockImplementation(async (src, dest) => {
+      if (dest === path.join(dir, 'sessions.json') && !store.get(id)?.pendingForkContext) throw fault;
+      await rename(src, dest);
+    });
+    const send = manager.send(id, { text: 'accepted prompt' });
+    try {
+      await expect(send).rejects.toBe(fault);
+    } finally {
+      faultWrite.mockRestore();
+    }
+    expect(events.slice(eventStart).some(({ event }) => event.type === 'status' && event.status === 'idle')).toBe(true);
+    expect(store.get(id)?.pendingForkContext).toBeUndefined();
+    const saved = async () => (JSON.parse(await fs.readFile(path.join(dir, 'sessions.json'), 'utf8')) as SessionMeta[]).find((entry) => entry.id === id);
+    expect((await saved())?.pendingForkContext).toBe(true);
+    const atFault = row();
+    await manager.patch(control.id, { title: 'Unrelated save' });
+    expect(atFault?.pendingForkContext, 'desktop sees the consumed handoff despite ENOSPC').toBeUndefined();
+    expect(row()).toBe(atFault);
+    expect(rows.find((entry) => entry.id === control.id)?.title).toBe('Unrelated save');
+    expect(desktop.needsSnapshot).toBe(false);
+    expect((await saved())?.pendingForkContext).toBeUndefined();
+    await manager.send(id, { text: 'next prompt' });
+    const replaced = adapterState.created[1];
+    expect(replaced?.sent.map(({ text }) => text)).toEqual([expect.stringContaining('synthetic history for handoff'), 'next prompt']);
+  });
+  it('drains queued usage under the old harness before switching and fences later totals', async () => {
+    const { dir, analytics, manager, events } = await rig();
+    const { id, usage } = await manager.create({ config: { harness: 'claude', projectRoot: dir, permissionMode: 'ask' } });
+    await manager.send(id, { text: 'synthetic turn' });
+    const old = adapterState.created[0]!;
+    const delivered = () => events.flatMap(({ event }) => event.type === 'usage' ? [event.totals.inputTokens] : []);
+
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 10, contextTokens: 100 } });
+      old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 20, contextTokens: 200 } });
+      expect(delivered(), 'old usage tail is queued').toEqual([10]);
+      old.beforeDispose = async () => {
+        expect(delivered(), 'old tail drained before disposal').toEqual([10, 20]);
+        old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 90, contextTokens: 900 } });
+      };
+      const switched = await manager.switchHarness(id, 'antigravity');
+      expect(switched.usage).toMatchObject({ inputTokens: 20 });
+      expect(switched.usage.contextTokens).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(delivered()).toEqual([10, 20]);
+
+      await manager.send(id, { text: 'synthetic follow-up' });
+      const current = adapterState.created[1]!;
+      current.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 25, contextTokens: 25 } });
+      old.ctx.emit({ type: 'usage', totals: { ...usage, inputTokens: 99, contextTokens: 999 } });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(delivered()).toEqual([10, 20, 25]);
+      expect(manager.get(id)?.usage).toMatchObject({ inputTokens: 25, contextTokens: 25 });
+      const ledger = analytics.summary(0).byHarness;
+      expect(ledger.find(({ key }) => key === 'claude')?.usage.inputTokens).toBe(20);
+      expect(ledger.find(({ key }) => key === 'antigravity')?.usage.inputTokens).toBe(5);
+    } finally {
+      await manager.stopAll();
+      await manager.flushPendingPersists();
+      await analytics.flush();
+      vi.useRealTimers();
+    }
+  });
   it('switches an active session in place, preserves its worktree, fences the old adapter, clears stale harness commands, and hands over context once', async () => {
     const { store, manager } = await rig();
     const s = await manager.create({

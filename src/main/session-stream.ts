@@ -28,7 +28,7 @@ export interface SessionStreamHost {
   writeTranscriptItem(sessionId: string, item: TranscriptItem): Promise<void>;
   publish(sessionId: string, event: SessionEvent): void;
   schedulePersist(meta: SessionMeta): void;
-  pushSessions(): void;
+  pushSessions(ids: readonly string[]): void;
   notify(sessionId: string, title: string, body: string, soundEvent?: NotificationSoundEvent): void;
   advanceGoalContinuation(meta: SessionMeta, active: ActiveSession): void;
 }
@@ -139,7 +139,7 @@ export class SessionStreamController {
     const next = items.length ? items : undefined;
     if (!sameOngoingItems(prev, next)) {
       meta.ongoing = next;
-      this.host.pushSessions();
+      this.host.pushSessions([meta.id]);
     }
     if (!active) return;
     if (next && active.ongoingSettleTimer) {
@@ -187,7 +187,7 @@ export class SessionStreamController {
         if (notice.status === 'failed') meta.unseenFailed = true;
         else delete meta.unseenFailed;
         this.host.schedulePersist(meta);
-        this.host.pushSessions();
+        this.host.pushSessions([meta.id]);
       }
       this.host.notify(
         meta.id,

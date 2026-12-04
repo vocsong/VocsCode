@@ -45,7 +45,8 @@ export function AnalyticsDashboard() {
   // Live update: usage arrives as sessionsChanged pushes; refresh at most every 2 s while open.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const off = on('push:sessionsChanged', () => {
+    const channel = window.harness?.desktopSessionIndex ? 'push:sessionIndex' : 'push:sessionsChanged';
+    const off = on(channel, () => {
       if (timer) return;
       timer = setTimeout(() => {
         timer = undefined;

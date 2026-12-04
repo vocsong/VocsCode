@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { SearchFilters, SearchResponse, SearchResult, SessionMeta, TranscriptItem } from '../shared/types';
+import { errorMessage } from './util/async';
 
 const require_ = createRequire(import.meta.url);
 
@@ -28,6 +29,8 @@ const FLUSH_MS = 400;
 
 export interface SearchStore {
   list(): SessionMeta[];
+  indexSessions(): readonly SessionMeta[];
+  indexRow(id: string): { session: SessionMeta } | undefined;
   get(id: string): SessionMeta | undefined;
   readTranscript(id: string): Promise<TranscriptItem[]>;
   sessionDir(id: string): string;
@@ -91,8 +94,11 @@ export class SearchIndex {
   /** Rewrites and removals invalidate the identity held by in-flight reads and stats. */
   private coverage = new Map<string, TranscriptCoverage>();
   /** Sessions whose transcript changed wholesale (rewrite/clear); re-synced from disk. */
-  private resync = new Set<string>();
+  // Zero means the coverage stamp was invalidated; positive values count failed attempts.
+  private resync = new Map<string, number>();
   private flushTimer: NodeJS.Timeout | null = null;
+  private metaRetryTimer: NodeJS.Timeout | null = null;
+  private metaRetries = new Map<string, { purge: boolean; attempts: number }>();
   private statements = new Map<string, unknown>();
 
   constructor(
@@ -170,7 +176,7 @@ export class SearchIndex {
           size INTEGER NOT NULL
         );
       `);
-      this.syncMeta(this.deps.store.list());
+      this.syncMeta(this.deps.store.indexSessions());
       this.db.exec('COMMIT');
     } catch (e) {
       this.db?.close();
@@ -183,7 +189,11 @@ export class SearchIndex {
   }
 
   close(): void {
-    this.flushNow();
+    if (this.metaRetryTimer) clearTimeout(this.metaRetryTimer);
+    this.metaRetryTimer = null;
+    this.metaRetries.clear();
+    this.flushNow(false);
+    this.resync.clear();
     this.db?.close();
     this.db = null;
   }
@@ -217,9 +227,23 @@ export class SearchIndex {
     if (!this.db) return;
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
-    this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
-    this.resync.add(sessionId);
+    if (!this.resync.has(sessionId)) {
+      this.resync.set(sessionId, this.invalidateCoverage(sessionId) ? 0 : 1);
+    }
+    const meta = this.deps.store.indexRow(sessionId)?.session;
+    if (meta) this.updateMeta(meta);
     this.scheduleFlush();
+  }
+
+  private invalidateCoverage(id: string): boolean {
+    try {
+      this.stmt('DELETE FROM files WHERE sessionId = ?').run(id);
+      return true;
+    } catch (error) {
+      // The source rewrite has already committed. A derived write cannot reject it.
+      this.deps.log('warn', `search coverage invalidation failed for ${id}: ${errorMessage(error)}`);
+      return false;
+    }
   }
 
   /** Session deleted: drop everything indexed for it. */
@@ -228,25 +252,92 @@ export class SearchIndex {
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
     this.resync.delete(sessionId);
-    this.db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
-    this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
-    this.db.prepare('DELETE FROM files WHERE sessionId = ?').run(sessionId);
+    this.syncMetaChange(sessionId, undefined, true);
   }
 
-  /** Keeps the meta tier in sync with the current session list (called on every pushSessions). */
-  syncMeta(list: SessionMeta[]): void {
+  private metaValues = new Map<string, [string, string, string]>();
+
+  dropMeta(id: string): void {
+    this.syncMetaChange(id, undefined);
+  }
+
+  updateMeta(s: SessionMeta): void {
+    this.syncMetaChange(s.id, s);
+  }
+
+  private syncMetaChange(id: string, session: SessionMeta | undefined, purge = false): void {
     if (!this.db) return;
-    const upsert = this.stmt(
+    const pending = this.metaRetries.get(id);
+    if (pending) {
+      pending.purge ||= purge;
+      return;
+    }
+    try {
+      this.writeMetaChange(id, session, purge);
+    } catch (error) {
+      this.deps.log('warn', `search metadata write failed for ${id}; retrying: ${errorMessage(error)}`);
+      this.metaRetries.set(id, { purge, attempts: 0 });
+      this.scheduleMetaRetry();
+    }
+  }
+
+  private scheduleMetaRetry(): void {
+    if (!this.metaRetries.size || this.metaRetryTimer) return;
+    this.metaRetryTimer = setTimeout(() => {
+      this.metaRetryTimer = null;
+      for (const [id, retry] of this.metaRetries) {
+        try {
+          // A staged delete hides mutations, not committed Search ownership. Read the current row
+          // rather than replaying a publication that an edit or committed delete may have overtaken.
+          this.writeMetaChange(id, this.deps.store.indexRow(id)?.session, retry.purge);
+          this.metaRetries.delete(id);
+        } catch (error) {
+          if (++retry.attempts >= 3) {
+            this.metaRetries.delete(id);
+            this.deps.log('warn', `search metadata retry exhausted for ${id}: ${errorMessage(error)}`);
+          }
+        }
+      }
+      this.scheduleMetaRetry();
+    }, 100);
+    this.metaRetryTimer.unref?.();
+  }
+
+  private writeMetaChange(id: string, session: SessionMeta | undefined, purge: boolean): void {
+    if (session) {
+      this.writeMeta(session);
+      return;
+    }
+    if (purge) {
+      this.stmt('DELETE FROM items WHERE sessionId = ?').run(id);
+      this.stmt('DELETE FROM files WHERE sessionId = ?').run(id);
+    }
+    if (!this.metaValues.has(id)) return;
+    this.stmt('DELETE FROM session_meta WHERE sessionId = ?').run(id);
+    this.metaValues.delete(id);
+  }
+
+  private writeMeta(s: SessionMeta): void {
+    const next: [string, string, string] = [s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n')];
+    const previous = this.metaValues.get(s.id);
+    if (previous && previous.every((value, i) => value === next[i])) return;
+    this.stmt(
       `INSERT INTO session_meta(sessionId, title, goal, context) VALUES (?, ?, ?, ?)
        ON CONFLICT(sessionId) DO UPDATE SET title = excluded.title, goal = excluded.goal, context = excluded.context
        WHERE title <> excluded.title OR goal <> excluded.goal OR context <> excluded.context`
-    );
+    ).run(s.id, ...next);
+    this.metaValues.set(s.id, next);
+  }
+
+  /** Boot reconciliation; subsequent updates and removals name the affected sessions. */
+  syncMeta(list: readonly SessionMeta[]): void {
+    if (!this.db) return;
+    this.metaValues.clear();
     const alive = new Set<string>();
     for (const s of list) {
       alive.add(s.id);
-      upsert.run(s.id, s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n'));
+      this.writeMeta(s);
     }
-    // Meta rows for deleted sessions go too.
     for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
       if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);
     }
@@ -389,14 +480,26 @@ export class SearchIndex {
   }
 
   /** Drains queued appends and resyncs; also refreshes the mtime/size coverage rows. */
-  flushNow(): void {
+  flushNow(retry = true): void {
     if (!this.db) return;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    for (const id of this.resync) void this.syncSessionFromDisk(id);
-    this.resync.clear();
+    for (const [id, attempts] of this.resync) {
+      if (!this.deps.store.indexRow(id)) {
+        this.resync.delete(id);
+      } else if (!attempts || this.invalidateCoverage(id)) {
+        this.resync.delete(id);
+        void this.syncSessionFromDisk(id);
+      } else if (retry && attempts < 3) {
+        this.resync.set(id, attempts + 1);
+      } else {
+        this.resync.delete(id);
+        this.deps.log('warn', `search coverage invalidation retry stopped for ${id}`);
+      }
+    }
+    if (this.resync.size) this.scheduleFlush();
     const db = this.db;
     for (const [sessionId, byId] of this.pending) {
       const coverage = this.coverage.get(sessionId);
@@ -440,7 +543,7 @@ export class SearchIndex {
     try {
       const file = path.join(this.deps.store.sessionDir(sessionId), 'transcript.jsonl');
       const st = await fsStat(file);
-      if (!st || this.db !== db || this.coverage.get(sessionId) !== coverage) return;
+      if (!st || this.db !== db || this.coverage.get(sessionId) !== coverage || !this.deps.store.indexRow(sessionId)) return;
       const covered = this.stmt('SELECT mtime, size FROM files WHERE sessionId = ?').get(sessionId) as { mtime: number; size: number } | undefined;
       if (covered && covered.mtime === st.mtimeMs && covered.size === st.size) {
         coverage.validated = true;
@@ -449,7 +552,7 @@ export class SearchIndex {
       const version = coverage.version;
       const replay = coverage.replay = new Map<string, TranscriptItem>();
       const items = await this.deps.store.readTranscript(sessionId);
-      if (this.db !== db || this.coverage.get(sessionId) !== coverage) return;
+      if (this.db !== db || this.coverage.get(sessionId) !== coverage || !this.deps.store.indexRow(sessionId)) return;
       db.exec('BEGIN');
       try {
         db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
@@ -497,7 +600,7 @@ export class SearchIndex {
     const db = this.db;
     if (!db) return;
     try {
-      const alive = new Set(this.deps.store.list().map((s) => s.id));
+      const alive = new Set(this.deps.store.indexSessions().map((s) => s.id));
       for (const id of alive) this.coverage.set(id, { validated: false, version: 0 });
       const known = db.prepare('SELECT sessionId FROM files').all() as { sessionId: string }[];
       for (const { sessionId } of known) {
@@ -505,7 +608,7 @@ export class SearchIndex {
       }
       for (const id of alive) {
         if (this.db !== db) return;
-        if (this.deps.store.get(id) && !this.resync.has(id)) await this.syncSessionFromDisk(id);
+        if (this.deps.store.indexRow(id) && !this.resync.has(id)) await this.syncSessionFromDisk(id);
       }
     } catch (e) {
       this.deps.log('warn', `search backfill failed: ${e instanceof Error ? e.message : String(e)}`);

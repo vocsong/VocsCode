@@ -1,3 +1,5 @@
+import type { SessionIndexSnapshot, SessionIndexRow } from '../shared/ipc';
+import { USAGE_REPORT_INTERVAL_MS } from './util/usage-reporter';
 /** Owns sessions: transcripts, approvals, goals, worktrees, and resuming a session after a restart. */
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -45,6 +47,7 @@ import { SessionCompactionController } from './session-compaction';
 import { exportSessionMarkdown, forkSession } from './session-fork';
 import { SessionGitStateController } from './session-git-state';
 import { SessionGoalController, type GoalAction, type GoalActionOpts } from './session-goal';
+import { reconcileForkInheritance } from './analytics-migrations';
 import { seedSessionPreamble, SessionPreamble } from './session-preamble';
 import { SessionStreamController } from './session-stream';
 import {
@@ -147,7 +150,7 @@ export class SessionManager {
       sessionDir: (id) => this.deps.store.sessionDir(id),
       sessionPrRefs: (id, opts) => this.sessionPrRefs(id, opts),
       schedulePersist: (meta) => this.schedulePersist(meta),
-      pushSessions: () => this.pushSessions(),
+      pushSessions: (ids) => this.pushSessions(ids),
       log: (level, message) => this.deps.log(level, message)
     });
     this.compaction = new SessionCompactionController({
@@ -167,7 +170,7 @@ export class SessionManager {
       settings: () => this.settings(),
       upsertSession: (meta) => this.deps.store.upsert(meta),
       schedulePersist: (meta) => this.schedulePersist(meta),
-      pushSessions: () => this.pushSessions(),
+      pushSessions: (ids) => this.pushSessions(ids),
       emit: (sessionId, event) => this.emit(sessionId, event),
       sendGoalPrompt: (sessionId, input) => this.sendAs(sessionId, input, 'goal'),
       notify: (sessionId, title, body) => this.deps.notify(sessionId, title, body),
@@ -183,7 +186,7 @@ export class SessionManager {
       writeTranscriptItem: (sessionId, item) => this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)),
       publish: (sessionId, event) => this.publish(sessionId, event),
       schedulePersist: (meta) => this.schedulePersist(meta),
-      pushSessions: () => this.pushSessions(),
+      pushSessions: (ids) => this.pushSessions(ids),
       notify: (sessionId, title, body, soundEvent) => this.deps.notify(sessionId, title, body, soundEvent),
       advanceGoalContinuation: (meta, active) => this.goals.advanceContinuation(meta, active)
     });
@@ -192,7 +195,10 @@ export class SessionManager {
   list({ refreshGit = true }: { refreshGit?: boolean } = {}): SessionMeta[] {
     const list = this.deps.store.list();
     if (!refreshGit) return list;
-    this.gitState.scheduleRestoredChecks(list);
+    if (!this.deps.pushSessionIndex || !this.restoredGitScheduled) {
+      this.restoredGitScheduled = true;
+      this.gitState.scheduleRestoredChecks(list);
+    }
     return list;
   }
 
@@ -246,8 +252,84 @@ export class SessionManager {
     return this.deps.settings.get();
   }
 
-  private pushSessions(): void {
-    this.deps.pushSessions(this.list());
+  private indexRevision = 0;
+  private restoredGitScheduled = false;
+  private lastUsageAt = new Map<string, number>();
+  private pendingUsage = new Map<string, {
+    meta: SessionMeta;
+    generation: number | undefined;
+    event: Extract<SessionEvent, { type: 'usage' }>;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+
+  sessionIndexSnapshot(): SessionIndexSnapshot {
+    if (!this.restoredGitScheduled) this.list();
+    const rows = this.deps.store.indexSessions().map(({ id }) => {
+      const row = this.deps.store.indexRow(id);
+      if (!row) throw new Error(`Missing session index row for ${id}`);
+      return structuredClone(row);
+    });
+    return { revision: this.indexRevision, rows };
+  }
+
+  /** Startup repair runs after the window opens; publish corrections to live rows. */
+  reconcileForkInheritance(): Promise<void> {
+    const { analytics, store, log } = this.deps;
+    return reconcileForkInheritance(analytics, store, log, (ids) => this.pushSessions(ids));
+  }
+
+  private pushSessions(ids: readonly string[], removed: string[] = []): void {
+    if (this.deps.pushSessionIndex) {
+      if (!this.restoredGitScheduled) this.list();
+      const rows: SessionIndexRow[] = [];
+      for (const id of new Set(ids)) {
+        const row = this.deps.store.indexRow(id);
+        if (!row) continue;
+        this.gitState.scheduleRestoredChecks([row.session]);
+        rows.push(structuredClone(row));
+      }
+      // A same-ID replacement may already have committed by batch publication time.
+      const gone = removed.filter((id) => !this.deps.store.indexRow(id));
+      if (rows.length || gone.length) this.deps.pushSessionIndex({ revision: ++this.indexRevision, rows, removed: gone });
+    }
+    this.deps.pushSessions?.(this.list());
+  }
+
+  private queueUsage(meta: SessionMeta, event: Extract<SessionEvent, { type: 'usage' }>): void {
+    const generation = this.runtimeSeq.get(meta.id);
+    const pending = this.pendingUsage.get(meta.id);
+    if (pending?.meta === meta && pending.generation === generation) {
+      pending.event = structuredClone(event);
+      return;
+    }
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingUsage.delete(meta.id);
+    }
+    const last = this.lastUsageAt.get(meta.id);
+    const delay = last === undefined ? 0 : USAGE_REPORT_INTERVAL_MS - (Date.now() - last);
+    if (delay <= 0) {
+      this.deliverUsage(meta.id, structuredClone(event));
+      return;
+    }
+    const timer = setTimeout(() => this.flushUsage(meta.id), delay);
+    timer.unref?.();
+    this.pendingUsage.set(meta.id, { meta, generation, event: structuredClone(event), timer });
+  }
+
+  private flushUsage(id: string): void {
+    const pending = this.pendingUsage.get(id);
+    if (!pending) return;
+    this.pendingUsage.delete(id);
+    clearTimeout(pending.timer);
+    if (this.get(id) !== pending.meta || this.runtimeSeq.get(id) !== pending.generation) return;
+    this.deliverUsage(id, pending.event);
+  }
+
+  private deliverUsage(id: string, event: Extract<SessionEvent, { type: 'usage' }>): void {
+    this.lastUsageAt.set(id, Date.now());
+    this.pushSessions([id]);
+    this.publish(id, event);
   }
 
   /** Debounced per session; a persist never resurrects a session deleted in the meantime. */
@@ -366,7 +448,7 @@ export class SessionManager {
         await registerRoots();
         return { imported, skipped };
       } finally {
-        if (imported.length) this.pushSessions();
+        if (imported.length) this.pushSessions(imported.map(({ id }) => id));
       }
     });
     this.importQueue = run.then(() => undefined, () => undefined);
@@ -550,10 +632,10 @@ export class SessionManager {
           }
           this.emit(id, { type: 'error', message: errorMessage(e) });
         });
-      this.pushSessions();
+      this.pushSessions([id]);
       return meta;
     }
-    this.pushSessions();
+    this.pushSessions([id]);
     const promptText = req.initialPrompt?.trim() ?? '';
     const initialImages = req.initialImages?.length ? req.initialImages : undefined;
     const initialFiles = req.initialFiles?.length ? req.initialFiles : undefined;
@@ -578,7 +660,7 @@ export class SessionManager {
   }
 
   async delete(id: string, removeWt = false): Promise<void> {
-    if (await this.deleteOne(id, removeWt)) this.pushSessions();
+    await this.publishDeletes((removed) => this.deleteOne(id, removeWt, (gone) => removed.push(gone)));
   }
 
   /**
@@ -587,23 +669,39 @@ export class SessionManager {
    * departure and picks one replacement selection instead of hopping through the doomed rows.
    */
   async deleteMany(ids: string[]): Promise<number> {
-    let removed = 0;
-    for (const id of ids) {
-      const removeWt = !!this.get(id)?.worktreeBranch;
-      if (await this.deleteOne(id, removeWt)) removed++;
+    return this.publishDeletes(async (removed) => {
+      for (const id of ids) {
+        const removeWt = !!this.get(id)?.worktreeBranch;
+        await this.deleteOne(id, removeWt, (gone) => removed.push(gone));
+      }
+    });
+  }
+
+  private async publishDeletes(run: (removed: string[]) => Promise<void>): Promise<number> {
+    const removed: string[] = [];
+    try {
+      await run(removed);
+    } catch (error) {
+      // A partial batch (or a cleanup failure) can already have committed removals. A failed
+      // notification must not mask the original persistence/cleanup error.
+      try {
+        if (removed.length) this.pushSessions([], removed);
+      } catch (publishError) {
+        this.deps.log('warn', `could not publish committed session deletions: ${errorMessage(publishError)}`);
+      }
+      throw error;
     }
-    if (removed) this.pushSessions();
-    return removed;
+    if (removed.length) this.pushSessions([], removed);
+    return removed.length;
   }
 
-  /** The delete itself, without the list push; resolves false when the id is already gone. */
-  private async deleteOne(id: string, removeWt: boolean): Promise<boolean> {
-    return this.withoutControlled(id, () => this.deleteUncontrolled(id, removeWt));
+  private async deleteOne(id: string, removeWt: boolean, removed: (id: string) => void): Promise<void> {
+    return this.withoutControlled(id, () => this.deleteUncontrolled(id, removeWt, removed));
   }
 
-  private async deleteUncontrolled(id: string, removeWt: boolean): Promise<boolean> {
+  private async deleteUncontrolled(id: string, removeWt: boolean, removed: (id: string) => void): Promise<void> {
     const meta = this.get(id);
-    if (!meta) return false;
+    if (!meta) return;
     const t0 = Date.now();
     await this.stop(id);
     await this.preserveUserInputs(meta, await this.deps.store.readTranscript(id));
@@ -621,11 +719,12 @@ export class SessionManager {
       }
     }
     const tWorktree = Date.now();
-    await this.deps.store.remove(id);
+    this.flushUsage(id);
+    this.lastUsageAt.delete(id);
+    await this.deps.store.remove(id, () => removed(id));
     const tStore = Date.now();
     this.deps.log('info', `[${id}] session deleted (${meta.config.harness}, "${meta.title.slice(0, 60)}")${meta.worktreeBranch ? `; worktree ${meta.worktreeBranch} ${removeWt ? 'removed' : 'kept'}` : ''}`);
     if (tStore - t0 >= 1000) this.deps.log('warn', `slow session delete ${id}: stop ${tStop - t0}ms, worktree ${tWorktree - tStop}ms, store ${tStore - tWorktree}ms`);
-    return true;
   }
 
   async patch(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
@@ -641,7 +740,7 @@ export class SessionManager {
     const named = patch.title !== undefined ? { titleIsPlaceholder: undefined, titleIsAutomatic: false } : {};
     Object.assign(meta, patch, named, { updatedAt: Date.now() });
     await this.deps.store.upsert(meta);
-    this.pushSessions();
+    this.pushSessions([id]);
     return meta;
   }
 
@@ -662,7 +761,7 @@ export class SessionManager {
       delete meta.pinnedAt;
     }
     await this.deps.store.upsert(meta);
-    this.pushSessions();
+    this.pushSessions([id]);
     return meta;
   }
 
@@ -687,24 +786,27 @@ export class SessionManager {
       Object.assign(meta, before);
       throw e;
     }
-    this.pushSessions();
+    this.pushSessions([id]);
     return meta;
   }
 
   /** Persists a pinned-section drag reorder: ids in display order get ascending pin stamps. */
   async setPinOrder(ids: string[]): Promise<void> {
-    let changed = false;
-    for (let i = 0; i < ids.length; i++) {
-      const meta = this.get(ids[i]);
-      if (!meta || !meta.pinned) continue;
-      // Small ordinals keep future pins (stamped with Date.now()) below the reordered section.
-      const pinnedAt = i + 1;
-      if (meta.pinnedAt === pinnedAt) continue;
-      meta.pinnedAt = pinnedAt;
-      await this.deps.store.upsert(meta);
-      changed = true;
+    const changed: string[] = [];
+    try {
+      for (let i = 0; i < ids.length; i++) {
+        const meta = this.get(ids[i]);
+        if (!meta || !meta.pinned) continue;
+        // Small ordinals keep future pins (stamped with Date.now()) below the reordered section.
+        const pinnedAt = i + 1;
+        if (meta.pinnedAt === pinnedAt) continue;
+        meta.pinnedAt = pinnedAt;
+        changed.push(meta.id);
+        await this.deps.store.upsert(meta);
+      }
+    } finally {
+      if (changed.length) this.pushSessions(changed);
     }
-    if (changed) this.pushSessions();
   }
 
   /** Housekeeping must not stop a harness or acknowledge an unproven workspace writer. */
@@ -748,7 +850,7 @@ export class SessionManager {
         throw new Error(removed ? 'Worktree removed; the session archive could not be saved. Its branch is retained.' : 'The session archive could not be saved.', { cause: error });
       }
       this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
-      this.pushSessions();
+      this.pushSessions([id]);
       return removed;
     } finally {
       this.housekeepArchives.delete(id);
@@ -952,6 +1054,7 @@ export class SessionManager {
         if (!m) return;
         m.harnessRef = { ...m.harnessRef, ...patch };
         this.schedulePersist(m);
+        this.pushSessions([id]);
       },
       updateMeta: (patch) => {
         if (!current()) return;
@@ -971,12 +1074,12 @@ export class SessionManager {
             .then((changed) => {
               if (!changed) return;
               this.schedulePersist(m);
-              this.pushSessions();
+              this.pushSessions([id]);
             })
             .catch((e) => this.deps.log('warn', `[${id}] goal driver update failed: ${errorMessage(e)}`));
         }
         this.schedulePersist(m);
-        this.pushSessions();
+        this.pushSessions([id]);
       },
       // Adapter diagnostics may include reflected provider input. Normal turn telemetry remains.
       log: (level, message) => {
@@ -1007,6 +1110,8 @@ export class SessionManager {
     }
     beforeStart?.(); // Stop may have won while restoring the last advertised commands above.
     meta.fastModeStatus = { state: meta.config.fastMode ? 'requested' : 'off' };
+    this.flushUsage(id);
+    this.lastUsageAt.delete(id);
     const seq = (this.runtimeSeq.get(id) ?? 0) + 1;
     this.runtimeSeq.set(id, seq);
     // A runtime keeps recording its own events and writes while it disposes (its interrupted turn,
@@ -1053,7 +1158,7 @@ export class SessionManager {
     this.gitState.cancel(id);
     meta.status = 'starting';
     meta.statusDetail = `Starting ${HARNESS_BY_ID[meta.config.harness].name}…`;
-    this.pushSessions();
+    this.pushSessions([id]);
     const resume = describeResume(meta.harnessRef);
     this.deps.log('info', `[${id}] starting ${meta.config.harness} (model=${describeModel(meta.activeModel)} permissions=${meta.config.permissionMode} cwd=${meta.cwd}${resume ? ` resume=${resume}` : ''})`);
     const t0 = Date.now();
@@ -1081,7 +1186,7 @@ export class SessionManager {
         if (live() && m && m.status === 'starting') {
           m.status = 'idle';
           m.statusDetail = undefined;
-          this.pushSessions();
+          this.pushSessions([id]);
         }
       })
       .catch((e) => {
@@ -1107,7 +1212,7 @@ export class SessionManager {
           m.lastError = errorMessage(e);
           m.statusDetail = m.lastError;
           this.schedulePersist(m);
-          this.pushSessions();
+          this.pushSessions([id]);
         }
         this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'error', text: `Failed to start harness: ${errorMessage(e)}` } });
         throw e;
@@ -1180,7 +1285,7 @@ export class SessionManager {
           onRecorded?.();
           this.recordDirectUserActivity(session, ts);
           this.schedulePersist(session);
-          this.pushSessions();
+          this.pushSessions([session.id]);
         }
       });
     } finally {
@@ -1278,6 +1383,7 @@ export class SessionManager {
       assertCurrent();
       if (active.adapter.busy || active.turnPending || active.approvals.size || meta.queued || this.get(id)?.goal?.status === 'active' ||
           [...active.nativeChildren.values()].some((child) => child.running) || active.adapter.workspaceWriterState?.() === 'unknown') throw new Error('Controlled runtime is not idle');
+      const generation = this.runtimeSeq.get(id);
       const prepared = await this.preamble.prepare(id, { text: input.text, transcriptItemId: control.inputId });
       assertCurrent();
       this.emit(id, { type: 'item.upsert', item: { id: control.inputId, kind: 'user', ts: Date.now(), text: input.text } });
@@ -1309,7 +1415,7 @@ export class SessionManager {
       // Some adapters save provider history after emitting their terminal event. Do not fence those
       // writes on the normal completion path; an explicit Stop still need not await a hung send.
       if (lease.turnId && !lease.canceled) await accepted;
-      await this.preamble.consume(id);
+      await this.consumePreamble(id, generation);
       const state = this.activity(id);
       // Missing writer tracking cannot certify the absence of child work. This is evidence about
       // an ordinary turn, not adapter certification or proof of tests mentioned in assistant prose.
@@ -1455,7 +1561,7 @@ export class SessionManager {
       this.scheduleLlmTitle(id, { prompt: seed });
     }
     this.schedulePersist(meta);
-    this.pushSessions();
+    this.pushSessions([meta.id]);
     await this.dispatchInput(id, { ...input, files: undefined, text: promptWithFiles(input.text, files), transcriptItemId: userItem.id });
   }
 
@@ -1513,7 +1619,7 @@ export class SessionManager {
     // A re-sent prompt is a user message too, so the sidebar treats this as its latest one.
     meta.lastUserMessageAt = Date.now();
     this.schedulePersist(meta);
-    this.pushSessions();
+    this.pushSessions([meta.id]);
     await this.dispatchInput(id, { text: promptWithFiles(revised.text, files), images: revised.images, mode: 'now', transcriptItemId: userItemId });
     return this.transcript(id);
   }
@@ -1533,6 +1639,7 @@ export class SessionManager {
       if (this.active.get(id) !== active || active.tearingDown || active.uncertain) throw new Error('Session stopped before the message could be sent.');
     };
     assertCurrent();
+    const generation = this.runtimeSeq.get(id);
     const prepared = await this.preamble.prepare(id, input);
     if (shared) {
       await shared.beforeSend();
@@ -1563,7 +1670,16 @@ export class SessionManager {
       }
       throw e;
     }
-    await this.preamble.consume(id, shared ? 'shared-skill' : undefined);
+    await this.consumePreamble(id, generation, shared ? 'shared-skill' : undefined);
+  }
+
+  private async consumePreamble(id: string, generation: number | undefined, source?: 'shared-skill'): Promise<void> {
+    if (this.runtimeSeq.get(id) !== generation) return;
+    const meta = this.get(id);
+    if (!meta) return;
+    await this.preamble.consume(meta, () => {
+      if (this.runtimeSeq.get(id) === generation && this.get(id) === meta) this.pushSessions([id]);
+    }, source);
   }
 
   /** Opening-prompt naming is best-effort. Turn-end refreshes use only the configured utility model. */
@@ -1595,7 +1711,7 @@ export class SessionManager {
         current.titleIsPlaceholder = undefined;
         current.titleIsAutomatic = true;
         this.schedulePersist(current);
-        this.pushSessions();
+        this.pushSessions([current.id]);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -1604,8 +1720,9 @@ export class SessionManager {
   }
 
   /** Denies every pending approval and records the decision on its transcript card. */
-  private cancelApprovals(id: string, active: ActiveSession, note: string): void {
+  private cancelApprovals(id: string, active: ActiveSession, note: string, generation = this.runtimeSeq.get(id)): void {
     if (!active.approvals.size) return;
+    if (this.runtimeSeq.get(id) === generation) this.flushUsage(id);
     this.deps.log('info', `[${id}] denying ${active.approvals.size} pending approval(s): ${note}`);
     for (const [reqId, d] of [...active.approvals]) {
       const decision: ApprovalDecision = { optionId: 'deny', note };
@@ -1619,7 +1736,7 @@ export class SessionManager {
       }
       this.emit(id, { type: 'approval.resolved', requestId: reqId, decision });
     }
-    this.restoreStatusAfterApprovals(id, active);
+    if (this.runtimeSeq.get(id) === generation) this.restoreStatusAfterApprovals(id, active);
   }
 
   private restoreStatusAfterApprovals(id: string, active: ActiveSession): void {
@@ -1646,6 +1763,7 @@ export class SessionManager {
    */
   private retireOrdinary(id: string, active: ActiveSession, explicit: boolean): Promise<void> {
     if (active.disposal) return active.disposal;
+    const retiringGeneration = this.runtimeSeq.get(id);
     active.tearingDown = true;
     if (active.autoCompactionRetryTimer) clearTimeout(active.autoCompactionRetryTimer);
     if (active.goalContinuationTimer) clearTimeout(active.goalContinuationTimer);
@@ -1663,7 +1781,7 @@ export class SessionManager {
     this.retiring.set(id, retiring);
     const operation = Promise.resolve().then(async () => {
       // Install the disposal promise before notifying observers, which may themselves request stop.
-      this.cancelApprovals(id, active, 'Session stopped');
+      this.cancelApprovals(id, active, 'Session stopped', retiringGeneration);
       await this.stream.flushLive(id, active, true).catch((e) => this.deps.log('warn', `[${id}] live flush on stop failed: ${errorMessage(e)}`));
       const settled = Promise.resolve()
         .then(() => active.adapter.dispose())
@@ -1692,6 +1810,8 @@ export class SessionManager {
       if (!finished) this.deps.log('warn', `[${id}] ${active.adapter.id} is still shutting down after ${this.deps.disposeWaitMs ?? ORDINARY_DISPOSE_WAIT_MS}ms; the session is available again`);
       const meta = this.get(id);
       if (meta && explicit) {
+        // Deliver the retiring generation's tail before changing the visible status.
+        if (this.runtimeSeq.get(id) === retiringGeneration) this.flushUsage(id);
         // Stopping the harness does not change the branch's git state either.
         if (meta.status !== 'pr' && meta.status !== 'merged') {
           meta.status = 'idle';
@@ -1699,8 +1819,10 @@ export class SessionManager {
         }
         meta.queued = 0;
         await this.trackControlledWrite(id, Promise.resolve(this.deps.store.upsert(meta))).catch((e) => this.deps.log('warn', `[${id}] meta persist on stop failed: ${errorMessage(e)}`));
+      } else if (this.runtimeSeq.get(id) === retiringGeneration) {
+        this.flushUsage(id);
       }
-      this.pushSessions();
+      this.pushSessions([id]);
     }).finally(() => {
       active.disposal = null;
     });
@@ -1792,7 +1914,7 @@ export class SessionManager {
       meta.activeModel = model;
       this.deps.analytics.touchSession(meta);
       await this.deps.store.upsert(meta);
-      this.pushSessions();
+      this.pushSessions([id]);
       return meta;
     } finally {
       this.fastModeUpdates.delete(id);
@@ -1812,7 +1934,7 @@ export class SessionManager {
     const active = this.active.get(id);
     if (active) await active.adapter.setEffort(effort);
     await this.deps.store.upsert(meta);
-    this.pushSessions();
+    this.pushSessions([id]);
     return meta;
   }
 
@@ -1846,7 +1968,7 @@ export class SessionManager {
       if (!active || meta.fastModeStatus === status) meta.fastModeStatus = { state: enabled ? 'requested' : 'off' };
       await this.deps.store.upsert(meta);
       this.deps.log('info', `[${id}] Fast mode ${enabled ? 'requested' : 'off'}`);
-      this.pushSessions();
+      this.pushSessions([id]);
       return meta;
     } catch (error) {
       meta.config.fastMode = previous;
@@ -1861,7 +1983,7 @@ export class SessionManager {
       // Re-applying the old preference is not evidence that its old tier is active again.
       meta.fastModeStatus = applied ? { state: previous ? 'requested' : 'off' } : status;
       if (this.get(id) === meta) await this.deps.store.upsert(meta).catch(() => undefined);
-      this.pushSessions();
+      this.pushSessions([id]);
       throw error;
     } finally {
       this.fastModeUpdates.delete(id);
@@ -1904,7 +2026,7 @@ export class SessionManager {
     } finally {
       if (antigravity) this.antigravityModeUpdates.delete(id);
     }
-    this.pushSessions();
+    this.pushSessions([id]);
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'info', text: `Permission mode set to ${mode}.` } });
     return meta;
   }
@@ -1951,6 +2073,7 @@ export class SessionManager {
     const item = active.liveItems.get(requestId);
     // A rejected response must leave both the pending dialog and its editable audit card intact.
     if (item?.kind === 'approval') validateQuestionResponse(item.request, decision);
+    this.flushUsage(sessionId);
     active.approvals.delete(requestId);
     d.resolve(decision);
     // Audit trail for what the user allowed the agent to do; the command itself is on the transcript card.
@@ -1972,11 +2095,13 @@ export class SessionManager {
     const d = deferred<ApprovalDecision>();
     active.approvals.set(request.id, d);
     this.deps.log('info', `[${sessionId}] approval ${request.id} requested (${meta.config.permissionMode})${active.sharedSkillTurn ? '' : `: ${request.title.slice(0, 120)}`}`);
+    // Usage has its own index publication: drain it before changing the visible status.
+    this.flushUsage(sessionId);
     meta.status = 'awaiting';
     meta.statusDetail = request.title;
     this.emit(sessionId, { type: 'item.upsert', item: { id: request.id, kind: 'approval', ts: Date.now(), request } });
     this.emit(sessionId, { type: 'approval.request', request });
-    this.pushSessions();
+    this.pushSessions([sessionId]);
     const question = request.kind === 'question';
     this.deps.notify(sessionId, `${meta.title}: ${question ? 'question asked' : 'approval needed'}`, request.command ?? request.title, question ? 'question' : 'approval');
     return d.promise;
@@ -2018,6 +2143,8 @@ export class SessionManager {
       const allowed = { activeModel, activeEffort, title, queued, statusDetail, harnessCommands, harnessCommandList };
       event = { ...event, patch: Object.fromEntries(Object.entries(allowed).filter(([key]) => key in patch)) };
     }
+    if (event.type === 'status' || event.type === 'error' ||
+        event.type === 'item.upsert' && event.item.kind === 'turn') this.flushUsage(sessionId);
     switch (event.type) {
       case 'item.upsert': {
         const item = event.item;
@@ -2116,7 +2243,7 @@ export class SessionManager {
           if (event.status === 'stopped' && !gitParked && meta.worktreeBranch) this.gitState.schedule(sessionId);
           // Status events are the live source of truth for the sidebar. Terminal statuses also
           // persist above, but every transition must be published immediately.
-          this.pushSessions();
+          this.pushSessions([sessionId]);
           if (event.status === 'idle') {
             this.compaction.scheduleAuto(meta.id);
             this.gitState.schedule(meta.id);
@@ -2129,13 +2256,13 @@ export class SessionManager {
       }
       case 'usage':
         if (meta) {
-          meta.usage = event.totals;
+          meta.usage = { ...event.totals };
           this.deps.analytics.recordUsage(meta, event.totals, undefined, event.subagentCostByModel);
           this.schedulePersist(meta);
-          this.pushSessions();
+          this.queueUsage(meta, event);
           this.compaction.onUsage(meta, active, event.totals);
         }
-        break;
+        return; // Usage is delivered by the bounded timer or the next transition.
       case 'subagent.run': {
         const children = active ? (active.nativeChildren ??= new Map()) : undefined;
         const previous = children?.get(event.run.runId);
@@ -2174,7 +2301,7 @@ export class SessionManager {
         if (meta) {
           Object.assign(meta, event.patch);
           this.schedulePersist(meta);
-          this.pushSessions();
+          this.pushSessions([meta.id]);
         }
         break;
       case 'error':
@@ -2192,7 +2319,7 @@ export class SessionManager {
             }
           }
           this.schedulePersist(meta);
-          this.pushSessions();
+          this.pushSessions([meta.id]);
         }
         // Use the same ordered upsert as other transcript items, so a snapshot and its event
         // suffix both see this card. Still publish the original error event for the toast.
@@ -2290,7 +2417,7 @@ export class SessionManager {
         if (turn.status === 'failed') meta.unseenFailed = true;
         else delete meta.unseenFailed;
         this.schedulePersist(meta);
-        this.pushSessions();
+        this.pushSessions([meta.id]);
       }
       if (turn.status !== 'interrupted') {
         this.deps.notify(
@@ -2397,6 +2524,10 @@ export class SessionManager {
 
   private async commitHarnessSwitch(meta: SessionMeta, harness: HarnessId, targetAcpAgent: string | undefined, nextModel: ModelRef | undefined): Promise<SessionMeta> {
     const { id } = meta;
+    // Drain the last total while the old harness still owns it. The staged patch keeps
+    // cumulative usage but clears old context, and the new runtime gets a fresh cadence.
+    this.flushUsage(id);
+    this.lastUsageAt.delete(id);
     // Fence even a previously stopped runtime: ordinary Stop alone permits late callbacks.
     this.runtimeSeq.set(id, (this.runtimeSeq.get(id) ?? 0) + 1);
     const priorActive = this.active.get(id);
@@ -2459,7 +2590,7 @@ export class SessionManager {
       await this.deps.store.clearNativeHistory(id).catch((e) => this.deps.log('warn', `[${id}] clear native history after switch failed: ${errorMessage(e)}`));
     }
     this.deps.analytics.touchSession(meta);
-    this.pushSessions();
+    this.pushSessions([id]);
     const acpPresets = this.settings().acpAgents;
     const fromPreset = fromHarness === 'acp' && fromAcpAgent ? acpPresets.find((a) => a.id === fromAcpAgent) : undefined;
     const toPreset = harness === 'acp' && targetAcpAgent ? acpPresets.find((a) => a.id === targetAcpAgent) : undefined;
@@ -2516,7 +2647,7 @@ export class SessionManager {
         this.deps.store.deleteBlob(id, FORK_CONTEXT_FILE).catch((e) => this.deps.log('warn', `[${id}] delete handoff blob failed: ${errorMessage(e)}`)),
         this.deps.store.deleteBlob(id, ALTERNATE_FORK_CONTEXT_FILE).catch((e) => this.deps.log('warn', `[${id}] delete alternate handoff blob failed: ${errorMessage(e)}`))
       ]);
-      this.pushSessions();
+      this.pushSessions([id]);
       this.emit(id, {
         type: 'item.upsert',
         item: {
@@ -2558,7 +2689,7 @@ export class SessionManager {
     delete ref.forkOnResume;
     meta.harnessRef = ref;
     await this.deps.store.upsert(meta);
-    this.pushSessions();
+    this.pushSessions([id]);
     this.emit(id, {
       type: 'item.upsert',
       item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'info', text: `Session moved to ${cwd}${wasRunning ? ' — the harness restarts on the next message.' : '.'}` }
@@ -2587,7 +2718,7 @@ export class SessionManager {
           getSession: (sessionId) => this.get(sessionId),
           transcript: (sessionId) => this.transcript(sessionId),
           settings: () => this.settings(),
-          pushSessions: () => this.pushSessions(),
+          pushSessions: (ids) => this.pushSessions(ids),
           log: (level, message) => this.deps.log(level, message)
         },
         id,
