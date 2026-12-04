@@ -1,3 +1,5 @@
+export function pinnedBinary(file: string | undefined): boolean;
+export function removeFixture(dir: string, budget: { left: number }, depth?: number): void;
 export function evaluatePreflight(input?: unknown): {
   schema: 1;
   purpose: 'diagnostic-only';
