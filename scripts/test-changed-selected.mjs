@@ -27,9 +27,7 @@ process.env.NODE_ENV ??= 'test';
 const { createVitest } = await import(import.meta.resolve('vitest/node'));
 const ctx = await createVitest('test', {
   root, run: true, watch: false, changed: base ?? false, passWithNoTests: false,
-  // Like Vitest's CLI --exclude, add to project exclusions before globbing or graph expansion.
   cliExclude: [LIVE],
-  ...(cssOnly ? { expect: { requireAssertions: true } } : {}),
   ...(parallel ? { fileParallelism: true, maxWorkers: 2 } : {}),
   ...(report ? { reporters: ['default', 'json'], outputFile: report } : {}),
 });
@@ -42,22 +40,35 @@ try {
   let selected = all;
   if (named) selected = all.filter((spec) => named.has(relative(spec)));
   else if (base) {
-    const affected = await ctx.getRelevantTestSpecifications();
-    selected = [...affected.filter((spec) => ![CSS_LAYER_SUITE, LIVE].includes(relative(spec))), ...css];
+    // Vitest 4.1's getRelevantTestSpecifications re-globs, and named projects need not inherit
+    // cliExclude. Give the same graph filter the exact, already-filtered offline specs instead.
+    const affected = await ctx.specifications.filterTestsBySource(all);
+    selected = [...affected.filter((spec) => relative(spec) !== CSS_LAYER_SUITE), ...css];
   }
   if (action === 'list') {
     if (listFile) writeFileSync(listFile, JSON.stringify(selected.map((spec) => ({ file: spec.moduleId }))));
     else for (const line of selected.map((spec) => `${spec.project.name ? `[${spec.project.name}] ` : ''}${relative(spec)}`).sort()) console.log(line);
   } else {
+    if (cssOnly) {
+      // Workers serialize their own project's expect options, not the root CLI override.
+      for (const project of new Set(css.map((spec) => spec.project))) {
+        project.config.expect = { ...project.config.expect, requireAssertions: true };
+      }
+    }
     await ctx.standalone(); // Initialize Vitest's reporters before running the exact specs.
     const { testModules } = await ctx.runTestSpecifications(selected, !files && !base);
     if (requiresCss) {
       const collected = testModules.filter((module) => relative(module) === CSS_LAYER_SUITE);
       if (!collected.length) throw new Error(`Required suite ${CSS_LAYER_SUITE} was not collected by Vitest`);
-      // A collected TestModule can be empty or all skipped, even when another module passed.
-      if (!collected.some((module) => !module.children.allTests('passed').next().done)) {
-        throw new Error(`Required suite ${CSS_LAYER_SUITE} ran no passing tests`);
+      let passed = false;
+      for (const module of collected) {
+        for (const test of module.children.allTests('passed')) {
+          // Vitest flips it.fails to passed even when the failure was the no-assertion error.
+          if (!test.options.fails) passed = true;
+          else if (cssOnly) throw new Error(`Required suite ${CSS_LAYER_SUITE} ran an expected-failure test: ${test.fullName}`);
+        }
       }
+      if (!passed) throw new Error(`Required suite ${CSS_LAYER_SUITE} ran no passing tests`);
     }
   }
 } finally {

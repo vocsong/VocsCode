@@ -15,8 +15,12 @@ const nested = `tests/nested/${layers}`;
 const suffix = `${layers}x`;
 const graphSuite = 'tests/affected.test.ts';
 const live = 'tests/smoke.remote-live.test.ts';
-const config = (exclude: string[] = []) => `export default { test: { include: ['tests/**/*.test.{ts,tsx}'],
-  exclude: ${JSON.stringify(exclude)}, fileParallelism: false, pool: 'threads', isolate: false } };`;
+const options = (exclude: string[]) => `{ include: ['tests/**/*.test.{ts,tsx}'],
+  exclude: ${JSON.stringify(exclude)}, fileParallelism: false, pool: 'threads', isolate: false }`;
+const config = (exclude: string[] = []) => `export default { test: ${options(exclude)} };`;
+const inlineProject = (exclude: string[] = []) => `export default { test: {
+  projects: [{ test: { ...${options(exclude)}, name: 'offline', expect: { requireAssertions: false } } }]
+} };`;
 const suite = (name: string) => `import { it } from 'vitest'; it(${JSON.stringify(name)}, () => {});`;
 
 function withRepo(check: (fixture: {
@@ -185,6 +189,26 @@ it('keeps configured and CLI offline exclusions out of the changed graph', () =>
   });
 });
 
+it('keeps the remote-live and project-configured exclusions out of the inline project changed graph', () => {
+  withRepo(({ write, commit, invoke }) => {
+    const excluded = 'tests/config-excluded.test.ts';
+    for (const file of [live, excluded]) write(file, 'const = 1;');
+    write('vitest.config.mjs', inlineProject([excluded]));
+    commit();
+    write(css, '/* CSS edit */');
+    write('src/input.ts', 'export const selected = 2;');
+    const plan = invoke('test-changed', ['--plan']);
+    expect(plan.status, plan.output).toBe(0);
+    expect(JSON.parse(plan.stdout).suites).toEqual([graphSuite, layers]);
+    const list = invoke('test-changed', ['--list']);
+    expect(list.status, list.output).toBe(0);
+    expect(list.stdout.trim().split(/\r?\n/)).toEqual([`[offline] ${graphSuite}`, `[offline] ${layers}`]);
+    const run = invoke('test-changed');
+    expect(run.status, run.output).toBe(0);
+    expect(stripVTControlCharacters(run.stdout)).toMatch(/Test Files\s+2 passed \(2\)/);
+  });
+});
+
 it.each([
   ['empty', 'export {};'],
   ['all skipped', "import { it } from 'vitest'; it.skip('skipped CSS guard', () => {});"],
@@ -232,6 +256,49 @@ it('fails the standalone CSS policy on an assertionless canonical test', () => {
     const result = runCssPolicy(cwd);
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain('expected any number of assertion, but got none');
+  });
+});
+
+it('requires assertions in the standalone CSS policy in a non-extending inline project', () => {
+  withRepo(({ cwd, write }) => {
+    write('vitest.config.mjs', inlineProject());
+    const asserted = runCssPolicy(cwd);
+    expect(asserted.status, asserted.output).toBe(0);
+    expect(stripVTControlCharacters(asserted.stdout)).toMatch(/Tests\s+1 passed \(1\)/);
+    write(layers, suite('assertionless inline CSS guard'));
+    const result = runCssPolicy(cwd);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('expected any number of assertion, but got none');
+  });
+});
+
+it.each([false, true])('rejects an assertionless expected failure in standalone CSS policy (ordinary pass: %s)', (ordinaryPass) => {
+  withRepo(({ cwd, write }) => {
+    const passing = "it('asserted CSS guard', ({ expect }) => expect(1).toBe(1));";
+    write(layers, `import { it } from 'vitest'; ${passing}`);
+    const asserted = runCssPolicy(cwd);
+    expect(asserted.status, asserted.output).toBe(0);
+    expect(stripVTControlCharacters(asserted.stdout)).toMatch(/Tests\s+1 passed \(1\)/);
+    write(layers, `import { it } from 'vitest';
+      it.fails('assertionless expected-failure CSS guard', () => {}); ${ordinaryPass ? passing : ''}`);
+    const result = runCssPolicy(cwd);
+    expect(result.status, result.output).toBe(1);
+    expect(result.stderr).toContain(`Required suite ${layers} ran an expected-failure test`);
+  });
+});
+
+it('does not count a genuinely asserted expected failure as a local CSS pass', () => {
+  withRepo(({ write, invoke }) => {
+    const expected = "it.fails('asserted expected failure', ({ expect }) => expect(1).toBe(2));";
+    write(layers, `import { it } from 'vitest'; ${expected}`);
+    write(css, '/* CSS edit */');
+    const result = invoke('test-changed');
+    expect(result.status, result.output).toBe(1);
+    expect(result.stderr).toContain(`Required suite ${layers} ran no passing tests`);
+    write(layers, `import { it } from 'vitest'; ${expected} it('ordinary local case', () => {});`);
+    const mixed = invoke('test-changed');
+    expect(mixed.status, mixed.output).toBe(0);
+    expect(stripVTControlCharacters(mixed.stdout)).toMatch(/Tests\s+1 passed.*1 expected fail \(2\)/);
   });
 });
 

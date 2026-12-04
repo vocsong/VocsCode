@@ -87,13 +87,14 @@ Changes to `src/renderer/src/**/*.css` also select `tests/store-reset-and-layers
 unfiltered plan, list and run. The suite reads CSS from disk, so Vitest's import graph alone won't
 select it. This addition matches the exact discovered test path, preserves the project's
 exclusions, and excludes the remote-live file before expanding the import graph. Discovery fails
-if the canonical suite is missing or excluded; a run also fails if it has no passing tests. Extra
-arguments other than bare `--list` keep the usual Vitest CLI selection and don't add the suite
-outside the import graph (unless the full-suite fallback applies).
+if the canonical suite is missing or excluded; a run also fails if it has no ordinary passing tests
+(expected failures don't count). Extra arguments other than bare `--list` keep the usual Vitest CLI
+selection and don't add the suite outside the import graph (unless the full-suite fallback applies).
 
 `offline.renderer-css-layers` runs `node scripts/test-changed-selected.mjs --css-layers` to verify
-only the canonical suite, regardless of the diff. This check requires at least one passing test
-and at least one assertion in every test that runs; a similarly named suite can't satisfy it.
+only the canonical suite, regardless of the diff. This check requires at least one ordinary passing
+case, requires assertions in every executed case, and rejects executed expected-failure cases
+(`it.fails`), which can mask assertion errors. A similarly named suite can't satisfy it.
 
 Use `npm run test:changed -- --plan` to inspect the unfiltered local selection without executing
 suites. Use `npm --silent run test:changed -- --plan` for machine consumers: `--silent` suppresses
