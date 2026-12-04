@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { parseQuestionPayload, QUESTION_MARKER, QUESTION_RESPONSE_LIMIT, QUESTION_TOOL } from '../../../resources/pi/question-tool';
 import { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../../../resources/pi/vocs-code-fast-mode';
+import { SUBAGENT_CONTROL_COMMAND, SUBAGENT_CONTROL_MARKER, type SubagentControlKind } from '../../../resources/pi/subagent-control';
 import { isEffortLevel } from '../../shared/harness-meta';
 import type { OngoingItem } from '../../shared/ongoing';
 import { questionResponse } from '../../shared/question-response';
@@ -71,6 +72,8 @@ export class PiAdapter implements HarnessAdapter {
   private modeFile: string | null = null;
   private extensionNonce = '';
   private extensionCapabilities = new Set<string>();
+  /** Desktop Stop/Steer requests awaiting the subagents extension's receipt, by request id. */
+  private readonly subagentControls = new Map<string, { runId: string; kind: SubagentControlKind; ack: Deferred<void> }>();
   private extensionFailure: string | null = null;
   private runtimeMode: 'sdk' | 'cli' = 'cli';
   private removePromptFiles?: () => Promise<void>;
@@ -237,6 +240,8 @@ export class PiAdapter implements HarnessAdapter {
     for (const request of this.pending.values()) request.reject(error);
     this.pending.clear();
     this.usage.rejectFastModeChange(error);
+    for (const control of this.subagentControls.values()) control.ack.reject(error);
+    this.subagentControls.clear();
   }
 
   private throwTransportError(): void {
@@ -809,7 +814,7 @@ export class PiAdapter implements HarnessAdapter {
           return;
         }
         if (title.startsWith(PI_APPROVAL_MARKER)) {
-          let payload: { tool: string; toolCallId?: string; input: Record<string, unknown>; summary?: string } = { tool: 'tool', input: {} };
+          let payload: { tool: string; toolCallId?: string; input: Record<string, unknown>; summary?: string; runId?: unknown } = { tool: 'tool', input: {} };
           try {
             payload = JSON.parse(title.slice(PI_APPROVAL_MARKER.length));
           } catch {
@@ -827,7 +832,8 @@ export class PiAdapter implements HarnessAdapter {
             input: payload.input,
             description: payload.summary,
             changes: isEdit ? [{ path: toolPath(payload.input) ?? '', kind: 'update' }] : undefined,
-            options: OPTIONS_ALLOW_DENY
+            options: OPTIONS_ALLOW_DENY,
+            ...(typeof payload.runId === 'string' && payload.runId ? { subagentRunId: payload.runId } : {})
           });
           const map: Record<string, string> = { allow: 'Allow once', allow_session: 'Allow for session', deny: 'Deny' };
           const value = map[decision.optionId] ?? 'Deny';
@@ -914,14 +920,20 @@ export class PiAdapter implements HarnessAdapter {
       this.handleSubagentEvent(message.slice(PI_SUBAGENT_MARKER.length));
       return true;
     }
-    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER].find((prefix) => message.startsWith(prefix));
+    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, SUBAGENT_CONTROL_MARKER].find((prefix) => message.startsWith(prefix));
     if (!marker) return false;
     try {
       const payload = JSON.parse(message.slice(marker.length)) as Record<string, unknown>;
       if (!payload || payload.version !== 1 || !this.extensionNonce || payload.nonce !== this.extensionNonce) return true;
-      if (marker === PI_FAST_MODE_MARKER) {
+      if (marker === SUBAGENT_CONTROL_MARKER) {
+        const control = typeof payload.requestId === 'string' ? this.subagentControls.get(payload.requestId) : undefined;
+        if (control && control.runId === payload.runId && control.kind === payload.kind) {
+          if (payload.ok === true) control.ack.resolve();
+          else if (payload.ok === false) control.ack.reject(new Error(typeof payload.error === 'string' && payload.error ? payload.error : 'The subagent did not accept the control.'));
+        }
+      } else if (marker === PI_FAST_MODE_MARKER) {
         this.usage.handleFastModeNotification(payload);
-      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'mcp' || payload.capability === 'fast-mode')) {
+      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode')) {
         if (payload.ready === false) this.extensionCapabilities.delete(payload.capability);
         else this.extensionCapabilities.add(payload.capability);
       } else if (marker === PI_EXTENSION_ERROR_MARKER) {
@@ -1198,6 +1210,35 @@ export class PiAdapter implements HarnessAdapter {
 
   async compact(): Promise<void> {
     await this.request('compact', {});
+  }
+
+  /**
+   * Stops or steers one subagent run. The extension command goes straight over RPC `prompt`, so it
+   * never becomes a parent message, aborts a busy parent turn or marks an idle session busy; it
+   * resolves only when the extension confirms that exact request reached the child.
+   */
+  async controlSubagent(runId: string, kind: SubagentControlKind, message?: string): Promise<void> {
+    if (!this.child || this.exited || this.stopping) throw new Error('pi process is not running');
+    if (!this.extensionNonce || !this.extensionCapabilities.has('subagent-control')) throw new Error('Pi subagent controls are unavailable. Restart the session.');
+    // Pi renames clashing extension commands (`name:1`, `name:2`) and sends an unmatched slash
+    // command to the model as an ordinary prompt. Only send when the bare name is ours alone, so
+    // the request (and its nonce) can never become a parent message.
+    // Prompt templates and skills of the same name don't count: Pi dispatches extension commands first.
+    const listed = await withTimeout(this.request<{ commands?: { name?: unknown; source?: unknown }[] }>('get_commands'), 10_000, 'pi get_commands');
+    const claims = (listed?.commands ?? []).filter(({ name, source }) => source === 'extension' &&
+      (name === SUBAGENT_CONTROL_COMMAND || (typeof name === 'string' && name.startsWith(`${SUBAGENT_CONTROL_COMMAND}:`))));
+    if (claims.length !== 1 || claims[0]?.name !== SUBAGENT_CONTROL_COMMAND) {
+      throw new Error(`Pi subagent controls are unavailable: another Pi extension also registers /${SUBAGENT_CONTROL_COMMAND}. Remove it from the Pi profile and restart the session.`);
+    }
+    const requestId = randomUUID();
+    const ack = deferred<void>();
+    this.subagentControls.set(requestId, { runId, kind, ack });
+    const request = { version: 1, nonce: this.extensionNonce, requestId, runId, kind, ...(message === undefined ? {} : { message }) };
+    try {
+      await withTimeout(Promise.all([this.request('prompt', { message: `/${SUBAGENT_CONTROL_COMMAND} ${JSON.stringify(request)}` }), ack.promise]), 10_000, `Pi subagent ${kind} confirmation`);
+    } finally {
+      this.subagentControls.delete(requestId);
+    }
   }
 
   /**
