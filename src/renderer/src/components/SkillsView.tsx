@@ -113,12 +113,12 @@ function NativeSkillsView() {
     return installMarkdownHandlers(mdBody.current, (url) => void invoke('app:openExternal', { url }));
   }, [mdHtml]);
 
-  // Keep the active tab on a real root; default to the first harness that has skills.
+  // Keep the active tab on a real root; default to the first harness that has skills. Decide from
+  // the latest state, not this render's: a tab clicked before the effect runs must not be undone.
   useEffect(() => {
     if (!roots) return;
-    if (roots.some((r) => r.harness === harness)) return;
-    setHarness(roots.find((r) => r.skills.length > 0)?.harness ?? roots[0]?.harness ?? null);
-  }, [roots, harness]);
+    setHarness((current) => (roots.some((r) => r.harness === current) ? current : roots.find((r) => r.skills.length > 0)?.harness ?? roots[0]?.harness ?? null));
+  }, [roots]);
 
   const q = query.trim().toLowerCase();
   const showBuiltin = canHousekeepHere() && (!q || `housekeep sessions built-in ${HOUSEKEEP_SKILL.toLowerCase()}`.includes(q));
