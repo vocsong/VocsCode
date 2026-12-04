@@ -227,7 +227,10 @@ The right panel is a vertical split:
 - Run list for the active session: status, agent type, one-line description, model, turns, tool
   calls, cost. Live while running, refreshed from the `subagent.run` session events.
 - Run detail: child transcript (text, thinking, tool calls, outputs), the per-call analytics table,
-  and **Stop** / **Steer** for a running run (`/vocs-subagent-stop` and `/vocs-subagent-steer`).
+  and **Stop** / **Steer** for a running run. Pi applies them through the host-only
+  `/vocs-subagent-control` command, which never reaches the parent model or starts a turn; the app
+  reports success only after the extension confirms that exact request reached the child, and shows
+  the reason otherwise (for example, a run that already finished or is still starting).
 - A harness with no runs at all explains that rather than showing an empty pane.
 - The run list is one of up to three views, and the strip appears only for harnesses with something
   in it: **Runs** always, **Agents** for pi (the `.pi/agents` manager), **Models** for Claude.
@@ -326,11 +329,14 @@ New files under `resources/pi/`, copied by the existing `resources/pi → pi` en
 | `subagent-agents.ts` | Agent file discovery/parsing, templates, tool allowlists |
 | `subagent-gate.ts` | Shared permission decision + approval payload (also used by `vocs-code-approvals.ts`) |
 | `subagent-runs.ts` | Run records, run-file append, stats roll-up |
+| `subagent-control.ts` | Desktop Stop/Steer command and receipt marker, shared with the host adapter |
 | `agents/*.md` | The shipped templates, the project set's starting point |
 
 - Loaded with a new `-e` argument in `src/main/harness/pi.ts`, alongside the current five.
 - A new capability in the `VCODE_PI_READY::` handshake (`subagents`), so a broken extension fails
   loudly through the existing "Incompatible Pi runtime" path instead of silently degrading.
+  A second, optional capability (`subagent-control`) says the desktop Stop/Steer command exists;
+  without it those controls report that they are unavailable instead of failing silently.
 - Reads the existing env contract — `VOCS_CODE_PERMISSION_MODE`, `VOCS_CODE_MODE_FILE`,
   `VOCS_CODE_PI_NONCE`, `VOCS_CODE_EFFORT_FILE` — plus `VOCS_CODE_SUBAGENT_DIR` (where run files go)
   and `VOCS_CODE_PROJECT_ROOT` (whose `.pi/agents` is the project's managed set).

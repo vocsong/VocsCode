@@ -847,10 +847,10 @@ export class SessionManager {
   }
 
   /**
-   * Stops or steers one subagent run by sending the extension command straight to the harness.
-   * The command is not a user message: it must not appear in the transcript or start a turn, so it
-   * bypasses `send` and talks to the live adapter. Only harnesses with per-run control accept it —
-   * the Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
+   * Stops or steers one subagent run through the live adapter's acknowledged per-run control.
+   * It is not a user message: it must not reach the parent, appear in the transcript or start a
+   * turn, so it never goes through `send`. Only harnesses with per-run control accept it — the
+   * Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
    */
   async subagentCommand(id: string, runId: string, kind: 'stop' | 'steer', message?: string): Promise<{ ok: boolean; error?: string }> {
     return this.withoutControlled(id, () => this.subagentCommandUncontrolled(id, runId, kind, message));
@@ -864,9 +864,9 @@ export class SessionManager {
     if (kind === 'steer' && !message?.trim()) return { ok: false, error: 'Message cannot be empty' };
     const active = this.active.get(id);
     if (!active) return { ok: false, error: 'Session is not running' };
-    const text = kind === 'stop' ? `/vocs-subagent-stop ${runId}` : `/vocs-subagent-steer ${runId} ${message!.trim()}`;
+    if (!active.adapter.controlSubagent) return { ok: false, error: `Subagent stop/steer is not available for the ${meta.config.harness} harness` };
     try {
-      await active.adapter.send({ text });
+      await active.adapter.controlSubagent(runId, kind, kind === 'steer' ? message!.trim() : undefined);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };

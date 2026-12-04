@@ -516,6 +516,50 @@ describe('background runs and lifecycle', () => {
     await vi.waitFor(() => expect(eventsOf(h).some((e) => e.kind === 'end' && e.status === 'stopped')).toBe(true));
   });
 
+  it('answers each desktop control with a receipt: refused while starting or finished, applied while running', async () => {
+    const previousNonce = process.env.VOCS_CODE_PI_NONCE;
+    process.env.VOCS_CODE_PI_NONCE = 'test-pi';
+    try {
+      const h = harness({ childDriver: neverFinishes });
+      const admitted = deferred<void>();
+      const createChild = h.deps.createAgentSession;
+      h.deps.createAgentSession = async (opts) => { await admitted.promise; return createChild(opts); };
+      await createVocsCodeSubagents(h.pi as never, h.deps);
+      await h.fire('session_start');
+      expect(h.notifies.some((n) => n.startsWith('VCODE_PI_READY::') && n.includes('"capability":"subagent-control"') && n.includes('"ready":true'))).toBe(true);
+      const starting = h.tools.get('subagent')!.execute('call_1', { ...subagentCall, background: true }, undefined, undefined, h.parentCtx);
+      await vi.waitFor(() => expect(eventsOf(h).some((event) => event.kind === 'start')).toBe(true));
+      const { runId } = eventsOf(h).find((event) => event.kind === 'start')!;
+      const command = h.commands.get('vocs-subagent-control')!;
+      const request = { version: 1, nonce: 'test-pi', requestId: 'first', runId, kind: 'steer', message: 'focus on tests' };
+      const receipts = () => h.notifies.filter((n) => n.startsWith('VCODE_SUBAGENT_CONTROL::')).map((n) => JSON.parse(n.slice('VCODE_SUBAGENT_CONTROL::'.length)) as Record<string, unknown>);
+
+      await command.handler(JSON.stringify(request), h.parentCtx);
+      expect(receipts()).toEqual([{ version: 1, nonce: 'test-pi', requestId: 'first', runId, kind: 'steer', ok: false, error: 'Subagent is still starting.' }]);
+      // A foreign nonce or an unreadable request gets no receipt at all: the host times out instead.
+      await command.handler(JSON.stringify({ ...request, requestId: 'foreign', nonce: 'old-pi' }), h.parentCtx);
+      await command.handler('not json', h.parentCtx);
+      expect(receipts()).toHaveLength(1);
+
+      admitted.resolve();
+      await starting;
+      await vi.waitFor(() => expect(h.children).toHaveLength(1));
+      await command.handler(JSON.stringify({ ...request, requestId: 'retry' }), h.parentCtx);
+      expect(h.children[0]!.steers).toEqual(['focus on tests']);
+      expect(receipts().at(-1)).toMatchObject({ requestId: 'retry', runId, kind: 'steer', ok: true });
+
+      await command.handler(JSON.stringify({ ...request, requestId: 'stop', kind: 'stop', message: undefined }), h.parentCtx);
+      expect(receipts().at(-1)).toMatchObject({ requestId: 'stop', runId, kind: 'stop', ok: true });
+      await vi.waitFor(() => expect(eventsOf(h).some((e) => e.kind === 'end' && e.status === 'stopped')).toBe(true));
+      await command.handler(JSON.stringify({ ...request, requestId: 'late' }), h.parentCtx);
+      expect(receipts().at(-1)).toMatchObject({ requestId: 'late', ok: false, error: 'Subagent is no longer running.' });
+      expect(h.children[0]!.steers).toEqual(['focus on tests']);
+    } finally {
+      if (previousNonce === undefined) delete process.env.VOCS_CODE_PI_NONCE;
+      else process.env.VOCS_CODE_PI_NONCE = previousNonce;
+    }
+  });
+
   it('does not publish child completion or a follow-up before asynchronous disposal settles', async () => {
     const work = deferred<void>(), disposed = deferred<void>();
     const h = harness({ childDriver: () => work.promise });
