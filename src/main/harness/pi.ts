@@ -590,10 +590,14 @@ export class PiAdapter implements HarnessAdapter {
     }
     segmentEnds.set(segmentStart, content.length);
 
-    // Each row owns at most one final segment. A streamed row can be corrected in place;
-    // if there was no row before a published tool, append its recovered prose instead.
+    const from = this.assistantStartIn(cursor, content);
+    const recoverInOrder = from !== undefined && segmentEnds.has(from) &&
+      this.closedSegments.every(({ toolId }) => positions.has(toolId));
+    // Correct published rows in place. When all boundaries resolve, leave missing rows
+    // for the ordered pass below, including segments whose tool closed without a row.
     const owned = new Set<number>();
     for (const { start, toolId, item } of this.closedSegments) {
+      if (recoverInOrder && !item) continue;
       const to = positions.get(toolId);
       if (to === undefined) continue;
       const from = this.assistantStartIn(start, content, to);
@@ -603,7 +607,6 @@ export class PiAdapter implements HarnessAdapter {
         owned.add(from);
       }
     }
-    const from = this.assistantStartIn(cursor, content);
     const tailLimit = from === undefined ? limit : Math.min(limit, segmentEnds.get(from) ?? limit);
     let tail = from === undefined || owned.has(from) ? [] : content.slice(from, tailLimit);
     if (from !== undefined && !tail.length && !owned.has(from)) {
@@ -612,15 +615,20 @@ export class PiAdapter implements HarnessAdapter {
       // An empty terminal snapshot has no content bounds; use only the known tool boundary.
       tail = this.completedContent(from, content.length ? tailLimit : fallbackLimit);
     }
-    this.settleAssistantContent(tail, model);
-    // Tool ends can arrive out of slot order. Such a segment may have no row to update;
-    // publish it at the first safe final boundary, without moving either tool row.
-    if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
+    if (recoverInOrder) {
+      if (this.currentAssistant) {
+        this.settleAssistantContent(tail, model);
+        owned.add(from);
+      }
+      // Unseen segments first become safe to append together. Emit in snapshot order,
+      // without moving any tool or assistant row that was already published.
       for (const [start, end] of segmentEnds) {
-        if (start !== from && start < limit && !owned.has(start)) {
-          this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model);
+        if (start < limit && !owned.has(start)) {
+          this.settleAssistantContent(start === from ? tail : content.slice(start, Math.min(end, limit)), model);
         }
       }
+    } else {
+      this.settleAssistantContent(tail, model);
     }
     this.clearContentBlocks();
     this.assistantModel = undefined;
