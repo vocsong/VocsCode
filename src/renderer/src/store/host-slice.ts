@@ -100,7 +100,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
                 const oldest = banners.length >= 4 ? banners[0] : undefined;
                 return { toasts: [...s.toasts.filter((t) => t !== oldest), { id, kind, text: banner.body, banner }] };
               });
-              setTimeout(() => get().dismissToast(id), banner.event === 'turnCompleted' ? 6000 : 10000);
             });
             on('push:terminalsChanged', (list) => get().setTerminals(list));
             on('push:agentState', (s) => get().setAgentState(s));

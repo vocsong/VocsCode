@@ -1,8 +1,9 @@
 // Accessibility semantics for the shared primitives: modal focus management, toast live regions
 // and dropdown menu ARIA plus keyboard navigation.
 /** @vitest-environment jsdom */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { NotificationBannerPayload } from '../src/shared/notification-banners';
 
 // Stub the preload bridge before any renderer module runs.
 const invokeMock = vi.fn().mockResolvedValue({});
@@ -113,19 +114,85 @@ describe('Modal accessibility', () => {
 });
 
 describe('Toast announcements', () => {
-  it('opens the target session when a pushed banner is selected', async () => {
+  let receive: ((payload: NotificationBannerPayload) => void) | undefined;
+  beforeAll(async () => {
     const bridge = vi.mocked(window.harness.on);
     invokeMock.mockImplementation(async (channel: string) => channel === 'sessions:list' ? [] : {});
-    await useStore.getState().boot();
-    const receive = bridge.mock.calls.find(([channel]) => channel === 'push:notificationBanner')?.[1];
+    try {
+      await useStore.getState().boot();
+      receive = bridge.mock.calls.find(([channel]) => channel === 'push:notificationBanner')?.[1];
+    } finally {
+      invokeMock.mockResolvedValue({});
+    }
+  });
+
+  it('keeps a focused banner past its deadline and dismisses it after focus leaves', () => {
+    vi.useFakeTimers();
+    try {
+      render(<><button type="button">Outside</button><Toasts /></>);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Done', event: 'turnCompleted' }));
+      const close = screen.getByRole('button', { name: 'Dismiss notification' });
+      act(() => close.focus());
+      act(() => { vi.advanceTimersByTime(11_000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' }), 'focused banner survives its deadline').toBe(close);
+      expect(document.activeElement).toBe(close);
+      act(() => screen.getByRole('button', { name: 'Outside' }).focus());
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a hovered banner after focus leaves, until the pointer also leaves', () => {
+    vi.useFakeTimers();
+    try {
+      render(<><button type="button">Outside</button><Toasts /></>);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Approval needed', event: 'approval' }));
+      const region = screen.getByRole('region', { name: 'In-app notifications' });
+      const open = screen.getByRole('button', { name: /Build report.*Approval needed/ });
+      expect(region.contains(open)).toBe(true);
+      act(() => open.focus());
+      fireEvent.mouseEnter(open);
+      const outside = screen.getByRole('button', { name: 'Outside' });
+      act(() => outside.focus());
+      act(() => { vi.advanceTimersByTime(11_000); });
+      expect(region.contains(open)).toBe(true);
+      fireEvent.mouseLeave(open);
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(region.contains(open)).toBe(false);
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores previous focus when the close button dismisses a banner', () => {
+    render(<><button type="button">Outside</button><Toasts /></>);
+    act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Done' }));
+    const outside = screen.getByRole('button', { name: 'Outside' });
+    const close = screen.getByRole('button', { name: 'Dismiss notification' });
+    act(() => {
+      outside.focus();
+      close.focus();
+    });
+    fireEvent.click(close);
+    expect(document.activeElement).toBe(outside);
+    expect(screen.queryByRole('button', { name: 'Dismiss notification' })).toBeNull();
+  });
+
+  it('opens the target session when a pushed banner is selected', () => {
     const original = useStore.getState().setActive;
     const open = vi.fn().mockResolvedValue(undefined);
     useStore.setState({ setActive: open });
     vi.useFakeTimers();
     try {
-      render(<Toasts />);
+      render(<><main tabIndex={-1} /><Toasts /></>);
       act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Ready for review' }));
-      fireEvent.click(screen.getByRole('button', { name: /Build report.*Ready for review/ }));
+      const bannerButton = screen.getByRole('button', { name: /Build report.*Ready for review/ });
+      act(() => bannerButton.focus());
+      fireEvent.click(bannerButton);
+      expect(document.activeElement).toBe(screen.getByRole('main'));
       expect(open).toHaveBeenCalledExactlyOnceWith('session-1');
       expect(screen.queryByText('Ready for review')).toBeNull();
 

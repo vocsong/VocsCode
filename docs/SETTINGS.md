@@ -36,10 +36,16 @@ new-session harness, permission and effort defaults. Compaction is app-wide and 
 sessions at an idle boundary; the harness-native `/goal` preference updates existing sessions too.
 Auto-continue and iteration defaults are copied when a new goal is created.
 
-**General → Stay in the loop** controls desktop notification banners. **Sound → Notification tones**
-controls desktop sounds separately. Choose a tone for finished turns, failed turns, questions,
-and approval requests, and use **Preview** next to its dropdown to hear it. Choose **Off** on a row
-to mute only that event. When a turn leaves background
+**General → Stay in the loop → Desktop notifications** controls operating-system banners.
+**Sound → Notifications** controls **Notification sounds** and **In-app banners** separately.
+Choose a tone for **Turn finished**, **Turn failed**, **Question asked**, and **Approval needed**.
+Use **Preview** next to a dropdown to hear its tone, or choose **Off** to mute just that event.
+**In-app banners** and all four per-event **Show banner for …** switches start on. Turn off an
+individual switch (such as **Show banner for Approval needed**) to hide just that event's banner,
+or turn off **In-app banners** to hide them all. Banners appear in the bottom-right of the app in
+both Standard and Zen, even while the window is focused.
+
+When a turn leaves background
 harness work running, the turn cue waits for that work to settle. Sounds start off for new profiles.
 If you previously enabled system banner sounds, Vocs Code uses the new tones instead; they can
 also play while the desktop window is focused. Keep the window open or minimized for sounds.

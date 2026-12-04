@@ -172,10 +172,11 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       await nativeWindow.evaluate((native: BrowserWindow) => native.webContents.send('push:notificationBanner', {
         sessionId: 'fixture-session', title: 'Fixture session', body: 'Approval is needed', event: 'approval'
       }));
-      const banner = second.locator('.toasts').getByRole('button', { name: /Fixture session.*Approval is needed/ });
+      const card = second.locator('.notification-banner').filter({ hasText: 'Approval is needed' });
+      const banner = card.getByRole('button', { name: /Fixture session.*Approval is needed/ });
       await banner.waitFor({ timeout });
-      const position = await second.locator('.toasts').evaluate((stack) => {
-        const { bottom, right } = stack.getBoundingClientRect();
+      const position = await card.evaluate((element) => {
+        const { bottom, right } = element.getBoundingClientRect();
         return { bottom: window.innerHeight - bottom, right: window.innerWidth - right };
       });
       expect(position.bottom).toBeCloseTo(16, 0);
@@ -183,7 +184,7 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       const shots = path.join(root, 'tests', 'artifacts');
       await fs.mkdir(shots, { recursive: true });
       await second.screenshot({ path: path.join(shots, 'notification-banner.png'), timeout: 5_000 });
-      await second.locator('.toasts').getByRole('button', { name: 'Dismiss notification' }).click({ timeout });
+      await card.getByRole('button', { name: 'Dismiss notification' }).click({ timeout });
       await banner.waitFor({ state: 'detached', timeout });
 
       const restarted = await openSoundSettings(second);
@@ -199,6 +200,23 @@ describe.runIf(enabled)('notification sounds (e2e)', () => {
       expect(await restarted.microphone.inputValue()).toBe('test-usb');
       expect(await restarted.preview('Question asked').isDisabled()).toBe(true);
       expect(await restarted.preview('Turn finished').isEnabled()).toBe(true);
+
+      await second.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Appearance', exact: true }).click({ timeout });
+      await second.getByRole('group', { name: 'Interface', exact: true }).getByRole('button', { name: 'Zen interface', exact: true }).click({ timeout });
+      await second.locator('html[data-ui="zen"]').waitFor({ state: 'attached', timeout });
+      await nativeWindow.evaluate((native: BrowserWindow) => native.webContents.send('push:notificationBanner', {
+        sessionId: 'fixture-session', title: 'Fixture session', body: 'Approval is needed in Zen', event: 'approval'
+      }));
+      const zenBanner = second.locator('.notification-banner').filter({ hasText: 'Approval is needed in Zen' });
+      const zenPosition = await zenBanner.evaluate((card) => {
+        const { right, bottom } = card.getBoundingClientRect();
+        return { right: window.innerWidth - right, bottom: window.innerHeight - bottom };
+      }, undefined, { timeout });
+      expect(zenPosition.right, 'Zen banner right inset').toBeGreaterThanOrEqual(0);
+      expect(zenPosition.right, 'Zen banner right inset').toBeLessThanOrEqual(32);
+      expect(zenPosition.bottom, 'Zen banner bottom inset').toBeGreaterThanOrEqual(0);
+      expect(zenPosition.bottom, 'Zen banner bottom inset').toBeLessThanOrEqual(32);
+      await second.screenshot({ path: path.join(shots, 'notification-banner-zen.png'), timeout: 5_000 });
     } catch (error) {
       if (win) {
         const shots = path.join(root, 'tests', 'artifacts');

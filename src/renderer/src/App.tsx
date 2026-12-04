@@ -1,7 +1,8 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from './api';
 import { useActiveSession, useStore, toastError } from './store';
+import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { Vesta } from './components/Vesta';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { CommandPalette } from './components/CommandPalette';
@@ -214,7 +215,7 @@ export function App() {
       <div className={`app ${sidebarOpen ? '' : 'no-sidebar'} ${showPanel && panelOpen ? '' : 'no-panel'} ${previewOnly ? 'panel-preview-only' : ''} ${pins.left ? 'pin-left' : ''} ${pins.right ? 'pin-right' : ''}`} style={{ ['--sidebar' as string]: `${settings.sidebarWidth}px`, ['--panel' as string]: `${settings.panelWidth}px`, ['--panel-split' as string]: `${Math.min(0.8, Math.max(0.2, settings.panelSplit ?? 0.62))}` }}>
         {sidebarOpen && <div className="sidebar-backdrop" onClick={toggleSidebar} />}
         {sidebarOpen && <Sidebar />}
-        <main className="main">
+        <main className="main" tabIndex={-1}>
           {view === 'settings' ? (
             <SettingsView />
           ) : view === 'analytics' ? (
@@ -244,34 +245,74 @@ export function App() {
   );
 }
 
-/** Bottom-right toast stack: polite for status, assertive for errors. */
+/** Separate announcement stacks share the bottom edge without covering each other. */
 export function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
-    <div className="toasts" role="status" aria-live="polite" aria-atomic="false">
-      {toasts.map((t) => t.banner ? (
-        <div key={t.id}
-          className={`toast toast-${t.kind} notification-banner`}
-          data-event={t.banner.event}
-          role={t.kind === 'error' ? 'alert' : 'status'}>
-          <button type="button" className="notification-banner-body" onClick={() => useStore.getState().openNotificationBanner(t.id)}>
-            <Icon name="bell" size={14} />
-            <span><strong>{t.banner.title}</strong>{t.text}</span>
-          </button>
-          <button type="button" className="icon-btn" aria-label="Dismiss notification" onClick={() => useStore.getState().dismissToast(t.id)}>
-            <Icon name="x" size={14} />
-          </button>
-        </div>
-      ) : (
-        <div
-          key={t.id}
-          className={`toast toast-${t.kind}`}
-          role={t.kind === 'error' ? 'alert' : 'status'}
-          onClick={() => useStore.getState().dismissToast(t.id)}
-        >
-          <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'success' ? 'check' : 'info'} size={14} /> <span>{t.text}</span>
-        </div>
-      ))}
+    <div className="toast-area">
+      <section className="notification-banners" aria-label="In-app notifications">
+        {toasts.map((t) => t.banner && <NotificationBanner key={t.id} id={t.id} banner={t.banner} />)}
+      </section>
+      <div className="toasts" role="status" aria-live="polite" aria-atomic="false">
+        {toasts.map((t) => !t.banner && (
+          <div
+            key={t.id}
+            className={`toast toast-${t.kind}`}
+            role={t.kind === 'error' ? 'alert' : 'status'}
+            onClick={() => useStore.getState().dismissToast(t.id)}
+          >
+            <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'success' ? 'check' : 'info'} size={14} /> <span>{t.text}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function NotificationBanner({ id, banner }: { id: string; banner: NotificationBannerPayload }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const card = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const dismiss = useStore((s) => s.dismissToast);
+  const failed = banner.event === 'turnFailed';
+  useEffect(() => {
+    if (hovered || focused) return;
+    // Give the user a fresh display interval once both hover and focus leave the card.
+    const timer = setTimeout(() => dismiss(id), banner.event === 'turnCompleted' ? 6000 : 10000);
+    return () => clearTimeout(timer);
+  }, [hovered, focused, dismiss, id, banner.event]);
+
+  const moveFocus = (opening: boolean) => {
+    if (!card.current?.contains(document.activeElement)) return;
+    // Opening switches views, so the previous control may be unmounted. The main landmark stays.
+    if (!opening && previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
+    if (card.current.contains(document.activeElement)) document.querySelector('main')?.focus({ preventScroll: true });
+  };
+
+  return (
+    <div ref={card} className="notification-banner" data-event={banner.event} role={failed ? 'alert' : 'status'}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget)) return;
+        previousFocus.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
+        setFocused(true);
+      }}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}>
+      <button type="button" className="notification-banner-body" onClick={() => {
+        moveFocus(true);
+        useStore.getState().openNotificationBanner(id);
+      }}>
+        <Icon name="bell" size={14} />
+        <span><strong>{banner.title}</strong>{banner.body}</span>
+      </button>
+      <button type="button" className="icon-btn" aria-label="Dismiss notification" onClick={() => {
+        moveFocus(false);
+        dismiss(id);
+      }}>
+        <Icon name="x" size={14} />
+      </button>
     </div>
   );
 }
