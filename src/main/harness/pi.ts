@@ -395,7 +395,7 @@ export class PiAdapter implements HarnessAdapter {
           if (this.assistantContentStart !== undefined) {
             this.finishAssistantMessage(this.assistantContentStart, Array.isArray(msg.content) ? msg.content : [], msg.model, msg.stopReason);
           }
-          if ((msg.stopReason === 'aborted' || msg.stopReason === 'error') && this.goalReply !== null) this.goalReply = '';
+          if (msg.stopReason === 'aborted' && this.goalReply !== null) this.goalReply = '';
         }
         return;
       }
@@ -661,7 +661,9 @@ export class PiAdapter implements HarnessAdapter {
     for (const [slot, segment] of [...recovered].sort(([a], [b]) => a - b)) {
       consider(slot, this.settleAssistantContent(segment.blocks, segment.model, null));
     }
-    this.rememberGoalReply(latestText);
+    // Failed messages still belong in the transcript, but a retry stays in this turn.
+    // Do not replace the last eligible Goal reply with content from the failed attempt.
+    if (stopReason !== 'error' && stopReason !== 'aborted') this.rememberGoalReply(latestText);
     this.clearContentBlocks();
     this.assistantModel = undefined;
     // Pi reports length before emitting the failed call's execution events. Wait for the real
@@ -927,7 +929,7 @@ export class PiAdapter implements HarnessAdapter {
     // measuring from 0 would report an epoch-long wall time.
     const wallMs = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : undefined;
     this.settleAssistant();
-    const goalReply = this.goalReply ?? '';
+    const goalReply = this.lastStopReason === 'error' ? '' : this.goalReply ?? '';
     const canPublish = () => this.child === child && !this.transportError && !this.stopping;
     this.clearContentBlocks();
     this.assistantModel = undefined;
@@ -962,7 +964,7 @@ export class PiAdapter implements HarnessAdapter {
     const failed = stopReason === 'error' && errorMsg;
     if (failed) this.info(`Turn failed: ${errorMsg}`, 'error');
     this._busy = false;
-    const completion = !failed && stopReason !== 'aborted' ? { goalReply: this.goalReply === null ? '' : goalReply } : undefined;
+    const completion = !failed && stopReason !== 'aborted' ? { goalReply } : undefined;
     this.goalReply = '';
     this.ctx.emit({
       type: 'item.upsert',
@@ -1079,6 +1081,8 @@ export class PiAdapter implements HarnessAdapter {
       await this.request('prompt', { message: input.text, images: this.images(input) });
     } catch (e) {
       if (this.child === child && !this.exited && !this.stopping) {
+        // Preflight refused this turn. A later extension-started run must initialize its own reply.
+        this.turnStartedAt = 0;
         this.goalReply = null;
         this._busy = false;
       }
@@ -1087,6 +1091,8 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   async interrupt(): Promise<void> {
+    // Pi already settled. Stats belong to the old turn; abort could hit a newer extension run.
+    if (this.turnFinishing) return;
     this.goalReply = null;
     if (!this.child) return;
     await this.request('abort').catch((e) => this.ctx.log('warn', `abort failed: ${errorMessage(e)}`));
