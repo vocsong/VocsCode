@@ -847,10 +847,10 @@ export class SessionManager {
   }
 
   /**
-   * Stops or steers one subagent run by sending the extension command straight to the harness.
-   * The command is not a user message: it must not appear in the transcript or start a turn, so it
-   * bypasses `send` and talks to the live adapter. Only harnesses with per-run control accept it —
-   * the Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
+   * Stops or steers one subagent run through the live adapter's acknowledged per-run control.
+   * It is not a user message: it must not reach the parent, appear in the transcript or start a
+   * turn, so it never goes through `send`. Only harnesses with per-run control accept it — the
+   * Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
    */
   async subagentCommand(id: string, runId: string, kind: 'stop' | 'steer', message?: string): Promise<{ ok: boolean; error?: string }> {
     return this.withoutControlled(id, () => this.subagentCommandUncontrolled(id, runId, kind, message));
@@ -864,9 +864,12 @@ export class SessionManager {
     if (kind === 'steer' && !message?.trim()) return { ok: false, error: 'Message cannot be empty' };
     const active = this.active.get(id);
     if (!active) return { ok: false, error: 'Session is not running' };
-    const text = kind === 'stop' ? `/vocs-subagent-stop ${runId}` : `/vocs-subagent-steer ${runId} ${message!.trim()}`;
+    if (!active.adapter.controlSubagent) return { ok: false, error: `Subagent stop/steer is not available for the ${meta.config.harness} harness` };
     try {
-      await active.adapter.send({ text });
+      await active.adapter.controlSubagent(runId, kind, kind === 'steer' ? message!.trim() : undefined);
+      // A stopped child can be parked on an approval card. Deny it here so the child settles, and so
+      // no later "Allow for session" from a card nobody needs can grant the session anything.
+      if (kind === 'stop') this.cancelApprovals(id, active, 'Subagent stopped', (request) => request.subagentRunId === runId);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
@@ -1693,11 +1696,16 @@ export class SessionManager {
       });
   }
 
-  /** Denies every pending approval and records the decision on its transcript card. */
-  private cancelApprovals(id: string, active: ActiveSession, note: string): void {
-    if (!active.approvals.size) return;
-    this.deps.log('info', `[${id}] denying ${active.approvals.size} pending approval(s): ${note}`);
-    for (const [reqId, d] of [...active.approvals]) {
+  /** Denies pending approvals (every one, or those `which` selects) and records each on its card. */
+  private cancelApprovals(id: string, active: ActiveSession, note: string, which?: (request: ApprovalRequest) => boolean): void {
+    const selected = [...active.approvals].filter(([reqId]) => {
+      if (!which) return true;
+      const item = active.liveItems.get(reqId);
+      return item?.kind === 'approval' && which(item.request);
+    });
+    if (!selected.length) return;
+    this.deps.log('info', `[${id}] denying ${selected.length} pending approval(s): ${note}`);
+    for (const [reqId, d] of selected) {
       const decision: ApprovalDecision = { optionId: 'deny', note };
       active.approvals.delete(reqId);
       d.resolve(decision);

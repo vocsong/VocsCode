@@ -116,6 +116,40 @@ async function seedSession(userData: string, project: string, harness: 'pi' | 'c
   await fs.writeFile(path.join(dir, harness, 'subagents', 'agent_seed1.jsonl'), run.map((r) => JSON.stringify(r)).join('\n') + '\n');
 }
 
+/** Launches the app on the real installed pi with the offline scripted provider (no key, no credit). */
+async function launchRealPi(tmp: string): Promise<{ win: Page; project: string }> {
+  const userData = path.join(tmp, 'userData');
+  const agentDir = path.join(tmp, 'agent');
+  const project = path.join(tmp, 'project');
+  const { cli } = piIntegrationPaths();
+  await Promise.all([userData, agentDir, project].map((dir) => fs.mkdir(dir, { recursive: true })));
+  // Windows cannot spawn the installed pi entry point directly; the shim runs it with Node, the
+  // same way the pi-tools suite does.
+  const shim = path.join(tmp, process.platform === 'win32' ? 'pi.cmd' : 'pi');
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  await fs.writeFile(shim, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${cli}" %*\r\n`
+    : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(cli)} "$@"\n`);
+  if (process.platform !== 'win32') await fs.chmod(shim, 0o755);
+  // The scripted provider and the offline flags are passed to pi exactly like the pi-tools suite.
+  await fs.writeFile(
+    path.join(userData, 'settings.json'),
+    JSON.stringify({
+      ...JSON.parse(seedSettings(project)),
+      binaries: { pi: shim },
+      pi: {
+        extraArgs: [
+          '--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
+          '-e', path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'),
+          '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'
+        ]
+      }
+    })
+  );
+  const win = await launch(userData, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+  return { win, project };
+}
+
 describe.runIf(enabled)('electron e2e: subagents panel', () => {
   it('splits the panel, lists the recorded run, shows its transcript and per-call cost, and links from the card', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-subagents-ui-'));
@@ -409,38 +443,8 @@ describe.runIf(enabled)('electron e2e: subagents panel', () => {
   if (piEnabled) it('shows the run a real pi session actually recorded', async () => {
     piIntegrationPaths();
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-subagents-live-'));
-    const userData = path.join(tmp, 'userData');
-    const agentDir = path.join(tmp, 'agent');
-    const project = path.join(tmp, 'project');
-    const { cli } = piIntegrationPaths();
     try {
-      await Promise.all([userData, agentDir, project].map((dir) => fs.mkdir(dir, { recursive: true })));
-      // Windows cannot spawn the installed pi entry point directly; the shim runs it with Node, the
-      // same way the pi-tools suite does.
-      const shim = path.join(tmp, process.platform === 'win32' ? 'pi.cmd' : 'pi');
-      const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-      await fs.writeFile(shim, process.platform === 'win32'
-        ? `@echo off\r\n"${process.execPath}" "${cli}" %*\r\n`
-        : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(cli)} "$@"\n`);
-      if (process.platform !== 'win32') await fs.chmod(shim, 0o755);
-      // The scripted provider and the offline flags are passed to pi exactly like the pi-tools suite.
-      await fs.writeFile(
-        path.join(userData, 'settings.json'),
-        JSON.stringify({
-          ...JSON.parse(seedSettings(project)),
-          binaries: { pi: shim },
-          pi: {
-            extraArgs: [
-              '--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-themes', '--no-approve',
-              '-e', path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'),
-              '--provider', 'vocs-offline', '--model', 'scripted', '--thinking', 'off'
-            ]
-          }
-        })
-      );
-      const env = cleanEnv(userData);
-      Object.assign(env, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
-      const win = await launch(userData, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
+      const { win, project } = await launchRealPi(tmp);
 
       const session = await invoke(win, 'sessions:create', { config: { harness: 'pi', projectRoot: project, useWorktree: false, permissionMode: 'full-auto' }, title: 'Subagents panel live' });
       const id = session.id;
@@ -477,4 +481,57 @@ describe.runIf(enabled)('electron e2e: subagents panel', () => {
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }, 240_000);
+
+  // conditional-registration: the E2E guard fails any skipped case; real Pi is opt-in.
+  if (piEnabled) it('steers and stops a real pi child from the panel without messaging the parent', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-subagents-control-'));
+    try {
+      const { win, project } = await launchRealPi(tmp);
+      const session = await invoke(win, 'sessions:create', { config: { harness: 'pi', projectRoot: project, useWorktree: false, permissionMode: 'ask' }, title: 'Subagents control live' });
+      const id = session.id;
+      await win.locator('[data-testid="session-row"]', { hasText: 'Subagents control live' }).first().click();
+      await win.waitForSelector('.panel', { timeout: 30_000 });
+      await win.getByTestId('panel-bottom-subagents').click();
+      const transcript = () => invoke(win, 'sessions:transcript', { id });
+      const pendingCards = async () => (await transcript()).filter((item) => item.kind === 'approval' && !item.decision);
+      /** One foreground child parked on its first command approval, shown selected in the panel. */
+      const holdChild = async (description: string) => {
+        const child = JSON.stringify({ calls: [{ id: 'c1', name: 'bash', arguments: { command: 'echo child-tool' } }] });
+        const calls: ScriptedCall[] = [{ id: `s-${description}`, name: 'subagent', arguments: { description, prompt: child } }];
+        await invoke(win, 'sessions:send', { id, input: { text: JSON.stringify({ calls }) } });
+        await expect.poll(async () => (await pendingCards()).length, { timeout: 90_000, interval: 300 }).toBe(1);
+        await win.locator('.subagent-row', { hasText: description }).first().click();
+        await win.locator('.subagent-steer input').waitFor({ timeout: 20_000 });
+      };
+      const run = async (description: string) => (await invoke(win, 'subagents:list', { id })).find((summary) => summary.description === description);
+
+      await holdChild('Hold for steer');
+      await win.locator('.subagent-steer input').fill('PI_CONTROL_TEST:focus on verification');
+      await win.locator('.subagent-steer').getByRole('button', { name: 'Steer' }).click();
+      await expect.poll(() => win.locator('.subagent-steer input').inputValue(), { timeout: 15_000 }).toBe('');
+      expect(await win.locator('.subagents .callout.warn').count()).toBe(0);
+      const [card] = await pendingCards();
+      await invoke(win, 'approvals:respond', { sessionId: id, requestId: card!.kind === 'approval' ? card!.request.id : '', decision: { optionId: 'deny' } });
+      await expect.poll(async () => (await run('Hold for steer'))?.status, { timeout: 60_000, interval: 300 }).toBe('completed');
+      await win.locator('.subagent-detail:has-text("STEER_SEEN:focus on verification")').waitFor({ timeout: 20_000 });
+
+      await expect.poll(async () => (await invoke(win, 'sessions:get', { id }))?.status, { timeout: 30_000, interval: 300 }).toBe('idle');
+      await holdChild('Hold for stop');
+      await win.locator('.subagent-detail-head').getByRole('button', { name: 'Stop' }).click();
+      // The card the stopped child was waiting on is answered for it, so nothing stays awaiting.
+      await expect.poll(async () => (await pendingCards()).length, { timeout: 15_000, interval: 300 }).toBe(0);
+      await expect.poll(async () => (await run('Hold for stop'))?.status, { timeout: 60_000, interval: 300 }).toBe('stopped');
+      await expect.poll(async () => (await invoke(win, 'sessions:get', { id }))?.status, { timeout: 30_000, interval: 300 }).toBe('idle');
+      const items = await transcript();
+      expect(items.filter((item) => item.kind === 'approval').map((item) => item.kind === 'approval' && item.decision?.note)).toEqual([undefined, 'Subagent stopped']);
+      // Two scripted parent prompts and nothing else: neither control became a parent message.
+      expect(items.filter((item) => item.kind === 'user')).toHaveLength(2);
+      expect(items.some((item) => item.kind === 'user' && /vocs-subagent|PI_CONTROL_TEST/.test(item.text))).toBe(false);
+      await win.screenshot({ path: path.join(shots, 'subagents-control-live.png') });
+    } finally {
+      await app?.close().catch(() => undefined);
+      app = null;
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 300_000);
 });
