@@ -36,13 +36,24 @@ export function parseShard(spec) {
 
 /**
  * This shard's files: the sorted, de-duplicated list dealt round-robin. No shard returns everything.
+ *
+ * Vitest selects files by substring, so naming `tests/a.test.ts` also runs `tests/a.test.tsx`. Files
+ * where one path contains another are dealt as one group, so each still runs in exactly one shard.
  * @param {string[]} files
  * @param {{ index: number, total: number } | undefined} shard
  */
 export function shardFiles(files, shard) {
   const sorted = [...new Set(files.map((file) => file.replace(/\\/g, '/')))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (!shard) return sorted;
-  return sorted.filter((_, i) => i % shard.total === shard.index - 1);
+  const parent = sorted.map((_, i) => i);
+  /** @param {number} i @returns {number} */
+  const root = (i) => (parent[i] === i ? i : (parent[i] = root(parent[i])));
+  sorted.forEach((file, i) => sorted.forEach((other, j) => {
+    if (i !== j && other.includes(file)) parent[root(j)] = root(i);
+  }));
+  const groups = [...new Set(sorted.map((_, i) => root(i)))].sort((a, b) => a - b);
+  const mine = new Set(groups.filter((_, k) => k % shard.total === shard.index - 1));
+  return sorted.filter((_, i) => mine.has(root(i)));
 }
 
 /**

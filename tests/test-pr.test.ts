@@ -29,7 +29,9 @@ if (args[0] === 'list') {
 } else {
   const filters = args.slice(1).filter((arg, i, all) => !arg.startsWith('-') && all[i - 1] !== '--exclude');
   // No file filters is the full suite, which here is the one allowlisted file plus an unrelated one.
-  const named = filters.length ? filters : ['tests/allowed.test.ts', 'tests/other.test.ts'];
+  // FAKE_UNCOLLECTED files are excluded by config: named or not, they never reach the report.
+  const uncollected = (process.env.FAKE_UNCOLLECTED || '').split(',');
+  const named = (filters.length ? filters : ['tests/allowed.test.ts', 'tests/other.test.ts']).filter((file) => !uncollected.includes(file));
   const skip = (process.env.FAKE_SKIP || '').split(',');
   const testResults = named.map((file) => ({ name: path.resolve(file), assertionResults: [{ status: skip.includes(file) ? 'skipped' : 'passed', title: 'case', fullName: 'case', ancestorTitles: [] }] }));
   mkdirSync(path.dirname(value('--outputFile=')), { recursive: true });
@@ -196,6 +198,25 @@ describe('develop PR gate in CI shards', () => {
     const skipped = gate({ ...fallback, VOCS_CODE_TEST_SHARD: '1/2', FAKE_SKIP: 'tests/allowed.test.ts' });
     expect(skipped.status).toBe(1);
     expect(skipped.output).toContain('skipped:');
+  });
+
+  it('fails the full-suite fallback in some shard when Vitest stops discovering an allowlisted file', () => {
+    // Discovery (the fake's list) has lost tests/allowed.test.ts; the unsharded fallback fails it as uncollected.
+    const fallback = { FAKE_AFFECTED: 'tests/extra.test.ts,tests/plain.test.ts', FAKE_UNCOLLECTED: 'tests/allowed.test.ts', VOCS_CODE_PR_AFFECTED_CAP: '1' };
+    const unsharded = gate(fallback);
+    expect(unsharded.status).toBe(1);
+    expect(unsharded.output).toContain('no tests collected');
+    const shards = ['1/2', '2/2'].map((shard) => gate({ ...fallback, VOCS_CODE_TEST_SHARD: shard }));
+    const owner = shards.find((run) => ranFiles(run.runs).includes('tests/allowed.test.ts'));
+    expect(owner?.status).toBe(1);
+    expect(owner?.output).toContain('no tests collected');
+  });
+
+  it('still runs and checks an empty allowlist unsharded, as before sharding', () => {
+    writeFileSync(file('scripts', 'pr-test-files.json'), '[]');
+    const { status, runs } = gate({ FAKE_AFFECTED: '' });
+    expect(runs).toHaveLength(1);
+    expect(status).toBe(2);
   });
 
   it('keeps the shard from the Vitest children it starts, and rejects a malformed shard', () => {

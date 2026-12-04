@@ -343,7 +343,7 @@ Paid/live tiers remain manual.
 Type-aware linting and zero-dependency AST checks run in every develop PR gate:
 
 - **Type-aware linter**: `npm run lint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`).
-  - Runs in the CI `gate` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
+  - Runs in the CI `static` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
   - `npm run lint:fix` applies safe auto-fixes.
 - **Diff-scoped lint advisor**: `npm run lint:suggest` (`scripts/lint-suggest.mjs`, tested by `tests/lint-suggest.test.ts`).
   - Advisory (exits 0 by default; `--strict` exits 1, `--quiet` stays silent when clean). Inspects only touched files (or explicit file paths) for local ratchet debt, determinism smells (bare `.sort()`, unpinned `localeCompare`/`toLocale*String`/`Intl`, ambient clock/RNG in `src/shared/`, unsorted `Object.keys`/`Object.entries` near serialization/hashing), React array-index keys, deep relative imports, and budget slack.

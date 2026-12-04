@@ -193,6 +193,14 @@ describe('sharded suites keep the required checks', () => {
     // The shard reaches only the runner step, never the whole job, so spawned test children don't inherit it.
     expect(body).not.toMatch(/^ {4}env:/m);
   });
+
+  it('hands every test runner step its shard, so no shard runs its whole tier', () => {
+    const offline = job('offline-tests');
+    expect(stepOf(offline, 'Focused develop regression suite')).toMatch(/run: npm run test:pr\n {8}env:\n(?: {10}.*\n)* {10}VOCS_CODE_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/3\n/);
+    expect(stepOf(offline, 'Full offline suite')).toContain('files=$(node scripts/test-shard.mjs offline "${{ matrix.shard }}/3")\n          npm test -- $files ');
+    const e2e = job('e2e-shards').split(/^ {6}- /m).find((step) => step.startsWith('run: npm run test:e2e:ci\n'));
+    expect(e2e).toMatch(/ {10}VOCS_CODE_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/4\n/);
+  });
 });
 
 const workflowDir = path.join(root, '.github/workflows');

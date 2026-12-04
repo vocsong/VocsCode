@@ -69,7 +69,9 @@ const shardLabel = shard ? ` (shard ${shard.index}/${shard.total})` : '';
 if ('full' in selected) {
   console.log(`${selected.full}: running the full offline suite${shardLabel}.`);
   if (shard) {
-    const owned = shardFiles(offlineFiles(root), shard);
+    // Deal the allowlist in too: a listed file Vitest no longer discovers is still owned by a shard,
+    // whose check then fails it as uncollected, as the unsharded run does.
+    const owned = shardFiles([...offlineFiles(root), ...allowlist], shard);
     console.log(`This shard runs ${owned.length} offline file(s).`);
     const status = node([vitest, 'run', '--exclude', LIVE, ...owned, ...reporters(report)]);
     if (status !== 0) process.exit(status);
@@ -87,25 +89,29 @@ const listed = shard ? shardFiles(allowlist, shard) : allowlist;
 console.log(`${selected.changed} file(s) changed against ${baseRef}: the ${allowlist.length}-file allowlist plus ${selected.extras.length} affected file(s).`);
 if (shard) console.log(`This shard${shardLabel} runs ${listed.length} allowlisted and ${extras.length} affected file(s).`);
 if (extras.length) console.log(extras.map((file) => `  + ${file}`).join('\n'));
-if (!listed.length && !extras.length) process.exit(0);
+// Only a shard may own nothing; an unsharded run always runs and checks the allowlist, as before.
+const runListed = listed.length > 0 || !shard;
+if (!runListed && !extras.length) process.exit(0);
 
 // Parallelize only the reviewed allowlist. Affected files run serially, as in the full suite.
-let status = listed.length ? node([vitest, 'run', '--fileParallelism', '--maxWorkers=2', ...listed, ...reporters(report)]) : 0;
-if (status === 0 && listed.length) status = check(report, listed);
+let status = runListed ? node([vitest, 'run', '--fileParallelism', '--maxWorkers=2', ...listed, ...reporters(report)]) : 0;
+if (status === 0 && runListed) status = check(report, listed);
 
 if (extras.length) {
   // A shard that owns no allowlisted file writes its affected files straight to the one report.
-  const extraReport = listed.length ? report.replace(/(\.json)?$/, '.affected.json') : report;
+  const extraReport = runListed ? report.replace(/(\.json)?$/, '.affected.json') : report;
   let extraStatus = node([vitest, 'run', ...extras, ...reporters(extraReport)]);
   if (extraStatus === 0) extraStatus = check(extraReport, extras);
   // One report for the timing summary: fold the affected files into the allowlist's.
-  if (listed.length) try {
-    const main = JSON.parse(readFileSync(report, 'utf8'));
-    const more = JSON.parse(readFileSync(extraReport, 'utf8'));
-    main.testResults = [...(main.testResults ?? []), ...(more.testResults ?? [])];
-    writeFileSync(report, JSON.stringify(main));
-  } catch {
-    // A missing report already failed its check above.
+  if (runListed) {
+    try {
+      const main = JSON.parse(readFileSync(report, 'utf8'));
+      const more = JSON.parse(readFileSync(extraReport, 'utf8'));
+      main.testResults = [...(main.testResults ?? []), ...(more.testResults ?? [])];
+      writeFileSync(report, JSON.stringify(main));
+    } catch {
+      // A missing report already failed its check above.
+    }
   }
   if (status === 0) status = extraStatus;
 }

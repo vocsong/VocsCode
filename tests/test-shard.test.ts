@@ -35,6 +35,18 @@ describe('test shard split', () => {
     expect(shardFiles(files, { index: 1, total: 2 })).toEqual(['tests/a.test.ts', 'tests/c.test.ts']);
   });
 
+  it('keeps files Vitest would select through each other\'s path in one shard, so none runs twice', () => {
+    // Naming tests/a.test.ts also selects tests/a.test.tsx, and tests/x.test.ts selects tests/n/tests/x.test.ts.
+    const files = ['tests/a.test.ts', 'tests/a.test.tsx', 'tests/b.test.ts', 'tests/n/tests/x.test.ts', 'tests/x.test.ts', 'tests/y.test.ts'];
+    for (const total of [2, 3, 4]) {
+      const shards = split(files, total);
+      expect(shards.flat().sort(), `${total} shards`).toEqual([...files].sort());
+      for (const [path, contained] of [['tests/a.test.ts', 'tests/a.test.tsx'], ['tests/x.test.ts', 'tests/n/tests/x.test.ts']]) {
+        expect(shards.find((shard) => shard.includes(path)), `${total} shards: ${contained} with ${path}`).toContain(contained);
+      }
+    }
+  });
+
   it('returns the whole sorted list without a shard', () => {
     expect(shardFiles(['tests/b.test.ts', 'tests/a.test.ts'], undefined)).toEqual(['tests/a.test.ts', 'tests/b.test.ts']);
   });
