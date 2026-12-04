@@ -72,7 +72,7 @@ export function evaluatePreflight(input) {
   };
 }
 
-function pinnedBinary(file) {
+export function pinnedBinary(file) {
   if (!file || !isAbsolute(file) || basename(file).toLowerCase() !== 'codex.exe' || !lstatSync(file).isFile()) return false;
   const fd = openSync(file, 'r');
   try {
@@ -94,7 +94,7 @@ function pinnedBinary(file) {
 }
 
 // Delete only the owned tree. Never open a junction, even when it appears to be a directory.
-function removeFixture(dir, budget, depth = 0) {
+export function removeFixture(dir, budget, depth = 0) {
   if (depth > 8 || --budget.left < 0) throw new Error('cleanup limit');
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.isSymbolicLink()) {
