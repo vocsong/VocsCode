@@ -444,7 +444,8 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const groups = await models.locator('.mpc-group').allInnerTexts();
     expect(groups[0]).toBe('Favourites');
     expect(groups).toContain('openai');
-    expect(await models.locator('.mpc-group').first().locator('xpath=..').getByRole('menuitemradio').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).toEqual(['openai/gpt-4.1']);
+    // Named and shown by the qualified id; the context column beside it is checked separately.
+    expect(await models.locator('.mpc-group').first().locator('xpath=..').getByRole('menuitemradio').evaluateAll((els) => els.map((el) => [el.getAttribute('aria-label'), el.querySelector('.mpc-row-name')?.textContent]))).toEqual([['openai/gpt-4.1', 'openai/gpt-4.1']]);
     expect(await models.getByRole('menuitemradio', { name: 'openai/gpt-5.4', exact: true }).getAttribute('aria-checked')).toBe('true');
     expect(await menu.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { checked: true }).innerText()).toContain('Native');
     // Native offers every level; the ones GPT 5.4 does not take stay visible but disabled.

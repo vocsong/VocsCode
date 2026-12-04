@@ -335,21 +335,70 @@ describe('composer run controls', () => {
     ]);
   });
 
-  it('keeps a quick star when an earlier write’s settings push lands in between', () => {
+  it.each([
+    // Star A and B, unstar B, then star C while the earlier writes are still landing.
+    { name: 'an unstar between stars', clicks: ['Add p/a', 'Add p/b', 'Remove p/b'], last: 'Add p/c', saved: ['a', 'c'] },
+    // Star A, unstar it, then star B: the old empty list must not count as the unstar landing.
+    { name: 'a star undone before it landed', clicks: ['Add p/a', 'Remove p/a'], last: 'Add p/b', saved: ['b'] }
+  ])('keeps quick favourite changes when earlier writes land in between: $name', async ({ clicks, last, saved }) => {
     const ref = (model: string) => ({ provider: 'p', model });
     useStore.setState({ settings: { providers: [], favoriteModels: [] } } as never);
     const { container } = setupControls({ activeModel: ref('a') as never });
+    // Main saves each write, pushes the saved settings, and only then answers (handlers/settings-providers.ts).
+    const writes: { list: { provider: string; model: string }[]; land: () => void }[] = [];
+    invokeMock.mockImplementation((channel: string, request: { favoriteModels?: { provider: string; model: string }[] }) => {
+      if (channel !== 'settings:update') return Promise.resolve({});
+      return new Promise((resolve) => {
+        const list = request.favoriteModels ?? [];
+        writes.push({ list, land: () => { useStore.setState({ settings: { providers: [], favoriteModels: list } } as never); resolve({}); } });
+      });
+    });
     act(() => useStore.setState({ models: { s_h: ['a', 'b', 'c'].map((id) => ({ id, provider: 'p', displayName: id })) } }));
     fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
-    fireEvent.click(screen.getByRole('button', { name: 'Add p/a to favourites' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add p/b to favourites' }));
-    // The first write's push arrives with only A; B must not be forgotten.
-    act(() => useStore.setState({ settings: { providers: [], favoriteModels: [ref('a')] } } as never));
-    fireEvent.click(screen.getByRole('button', { name: 'Add p/c to favourites' }));
-    const writes = invokeMock.mock.calls.filter(([channel]) => channel === 'settings:update').map(([, request]) => request);
-    expect(writes.at(-1)).toEqual({ favoriteModels: [ref('a'), ref('b'), ref('c')] });
-    act(() => useStore.setState({ settings: { providers: [], favoriteModels: [ref('a'), ref('b'), ref('c')] } } as never));
-    expect(screen.getByRole('button', { name: 'Remove p/b from favourites' })).toBeTruthy();
+    const star = (label: string) => fireEvent.click(screen.getByRole('button', { name: `${label} to favourites`.replace(/^Remove (.*) to /, 'Remove $1 from ') }));
+    for (const click of clicks) star(click);
+    // All but the newest earlier write land (push, then answer) before the last change is made.
+    const inFlight = writes.at(-1)!;
+    for (const write of writes.slice(0, -1)) await act(async () => write.land());
+    star(last);
+    expect(writes.at(-1)!.list).toEqual(saved.map(ref));
+    // The writes are serialized in main, so they land in order.
+    await act(async () => inFlight.land());
+    await act(async () => writes.at(-1)!.land());
+    expect(useStore.getState().settings?.favoriteModels).toEqual(saved.map(ref));
+    for (const id of ['a', 'b', 'c']) {
+      expect(screen.getByRole('button', { name: new RegExp(`^${saved.includes(id) ? 'Remove' : 'Add'} p/${id} `) })).toBeTruthy();
+    }
+  });
+
+  it('re-places the open panel when its pane resizes under it', () => {
+    const observers: { target?: Element; callback: () => void }[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      entry: { target?: Element; callback: () => void };
+      constructor(callback: () => void) { this.entry = { callback }; observers.push(this.entry); }
+      observe(target: Element) { this.entry.target = target; }
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      reset();
+      const { container } = render(<div className="pane"><div className="composer"><SessionControls session={session('s_h')} /></div></div>);
+      const pill = container.querySelector('[title="Model"]') as HTMLElement;
+      let top = 800;
+      pill.getBoundingClientRect = () => ({ top, bottom: top + 28, left: 300, right: 500, width: 200, height: 28, x: 300, y: top, toJSON: () => ({}) });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+      fireEvent.click(pill);
+      const panel = () => document.querySelector('.model-panel') as HTMLElement;
+      expect(panel().dataset.side).toBe('above');
+      // It watches the pane, not the composer: a vertical split moves the composer without resizing it.
+      const watcher = observers.find((o) => o.target);
+      expect(watcher?.target?.className).toBe('pane');
+      top = 200;
+      act(() => watcher!.callback());
+      expect([panel().dataset.side, panel().style.getPropertyValue('--mpc-room')]).toEqual(['below', '656px']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('prefers an exact provider/model over an aggregator id that reads the same on Enter', async () => {

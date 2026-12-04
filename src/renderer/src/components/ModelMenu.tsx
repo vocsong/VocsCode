@@ -25,7 +25,6 @@ const MIN_ROOM = 320;
 const EDGE = 16;
 
 const sameModel = (m: ModelInfo, ref?: ModelRef) => !!ref && m.provider === ref.provider && m.id === ref.model;
-const sameList = (a: ModelRef[], b: ModelRef[]) => a.length === b.length && a.every((r, i) => r.provider === b[i].provider && r.model === b[i].model);
 
 export function ModelMenu({
   session,
@@ -79,9 +78,12 @@ export function ModelMenu({
     const up = () => { setTimeout(() => { pressing.current = false; }); };
     document.addEventListener('pointerdown', down, true);
     document.addEventListener('pointerup', up, true);
+    // A touch that turns into a scroll ends in pointercancel, not pointerup.
+    document.addEventListener('pointercancel', up, true);
     return () => {
       document.removeEventListener('pointerdown', down, true);
       document.removeEventListener('pointerup', up, true);
+      document.removeEventListener('pointercancel', up, true);
     };
   }, []);
   // Tabbing out of the panel either way (including back to the pill) dismisses it, as a menu does;
@@ -215,7 +217,8 @@ function usePlacement(ref: RefObject<HTMLDivElement | null>): { side: 'above' | 
     measure();
     window.addEventListener('resize', measure);
     // The pill moves without a window resize when its pane splits or resizes under the open panel.
-    const pane = ref.current?.closest('.pane, .composer');
+    // Watch the pane: a vertical split moves the composer without resizing it.
+    const pane = ref.current?.closest('.pane') ?? ref.current?.closest('.composer');
     const observer = pane && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined;
     if (pane) observer?.observe(pane);
     return () => {
@@ -256,12 +259,11 @@ function ModelColumn({
   const saved = useStore((s) => s.settings?.favoriteModels ?? NO_FAVORITES);
   const toast = useStore((s) => s.toast);
   // Starring writes the whole list, so quick stars must build on each other rather than on the list
-  // the last settings push delivered. The latest written list stands in until a push matches it; an
-  // earlier push arriving in between does not replace it.
+  // the last settings push delivered. The latest written list stands in until that write settles:
+  // main pushes the saved settings before it answers, so by then `saved` already holds it. Pushes of
+  // earlier writes arriving in between never replace it.
   const [pending, setPending] = useState<ModelRef[]>();
-  useEffect(() => {
-    if (pending && sameList(saved, pending)) setPending(undefined);
-  }, [saved, pending]);
+  const latestWrite = useRef(0);
   const favorites = pending ?? saved;
   // A remote shell cannot write app settings, so it shows favourites read-only (no stars).
   const canFavorite = useCanInvoke('settings:update');
@@ -290,10 +292,12 @@ function ModelColumn({
 
   const toggleFavorite = (m: ModelInfo) => {
     const next = isFav(m) ? favorites.filter((f) => !sameModel(m, f)) : [...favorites, { provider: m.provider, model: m.id }];
+    const write = ++latestWrite.current;
     setPending(next);
-    invoke('settings:update', { favoriteModels: next }).catch((e: unknown) => {
-      // A refused write produces no push; drop the stand-in so the stars show what is saved.
-      setPending((p) => (p === next ? undefined : p));
+    const settle = () => { if (write === latestWrite.current) setPending(undefined); };
+    invoke('settings:update', { favoriteModels: next }).then(settle, (e: unknown) => {
+      // A refused write produces no push; dropping the stand-in shows what is actually saved.
+      settle();
       toast(`Could not update favourites: ${e instanceof Error ? e.message : String(e)}`, 'error');
     });
   };
@@ -408,7 +412,8 @@ function navigate(e: KeyboardEvent<HTMLDivElement>) {
   if (e.key === 'ArrowDown') focus(inSearch ? items[0] : items[at + 1] ?? items[at]);
   else if (e.key === 'ArrowUp') focus(at > 0 ? items[at - 1] : search ?? items[0]);
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-    if (inSearch && !caretAtEdge(e.key)) return;
+    // Shift+Arrow extends a text selection in the search box.
+    if (inSearch && (e.shiftKey || !caretAtEdge(e.key))) return;
     const next = cols[cols.indexOf(col) + (e.key === 'ArrowLeft' ? -1 : 1)];
     if (next) focus(next.querySelector<HTMLElement>(`${ITEM}[aria-checked="true"]`) ?? next.querySelector<HTMLElement>(ITEM) ?? next.querySelector<HTMLElement>('.mpc-search input'));
   }
