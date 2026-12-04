@@ -6,9 +6,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CSS_LAYER_SUITE } from './test-changed-scope.mjs';
 
-/** @type {{ action: 'list' | 'run', base?: string, files?: string[], listFile?: string, report?: string, parallel?: boolean }} */
 const cssOnly = process.argv.length === 3 && process.argv[2] === '--css-layers';
 if (!cssOnly && process.argv.length > 2) throw new Error('Expected --css-layers or an exact selection on stdin');
+/** @type {{ action: 'list' | 'run', base?: string, files?: string[], listFile?: string, report?: string, parallel?: boolean }} */
 const { action, base, files, listFile, report, parallel } = cssOnly
   ? { action: 'run', files: [CSS_LAYER_SUITE] }
   : JSON.parse(readFileSync(0, 'utf8'));
