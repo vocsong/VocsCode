@@ -470,6 +470,23 @@ it.each([
   expect(await restart()).toStrictEqual(before);
 }));
 
+it.each([false, true])('uses update bounds when a shifted partial snapshot omits an open tool (cached prefix: %s)', (safePrefix) => replay(async ({ feed, live, restart }) => {
+  const first = { ...call, id: 'first' };
+  const pending = { ...call, id: 'not-published' };
+  feed(start);
+  feed(indexedUpdate('toolcall_end', 0, { toolCall: first }));
+  feed(indexedUpdate('toolcall_end', 2, { toolCall: call }));
+  if (safePrefix) feed(indexedUpdate('text_end', 3, { content: 'known prefix' }));
+  feed(indexedUpdate('toolcall_start', 4, { id: pending.id }));
+  feed(indexedUpdate('text_delta', 5, { delta: 'unverified tail' }));
+  feed(end(toolBlock, ...(safePrefix ? [] : [textBlock('unverified tail')])));
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([
+    userRow, { kind: 'tool', id: first.id }, toolRow, ...(safePrefix ? [assistant('known prefix')] : []),
+  ]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
 it.each(['new message', 'settlement', 'disposal'])('A4: drops the unclaimed length tail on %s', (boundary) => replay(async ({ feed, live, restart, settled, dispose }) => {
   feed(start);
   feed(indexedUpdate('toolcall_start', 0, { id: call.id }));
