@@ -622,8 +622,10 @@ export class PiAdapter implements HarnessAdapter {
     // only reuse the update cache for text beyond the last anchored tool, not snapshot prose.
     const omittedOpen = [...this.openToolSlots.values()].some((id) => !id || !positions.has(id));
     let limit = Math.min(updateLimit, snapshotLimit);
-    if (shifted && from !== undefined && updateFrom !== undefined) {
-      limit = omittedOpen ? Math.min(snapshotLimit, updateLimit < updateFrom ? 0 : from) : snapshotLimit;
+    if (shifted && from !== undefined) {
+      if (!omittedOpen) limit = snapshotLimit;
+      else if (updateFrom === undefined || updateLimit < updateFrom) limit = 0;
+      else limit = Math.min(snapshotLimit, from);
     }
 
     // Correct existing rows in place. New rows share this final boundary, so defer
