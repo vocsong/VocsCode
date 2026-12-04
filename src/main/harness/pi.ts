@@ -910,8 +910,10 @@ export class PiAdapter implements HarnessAdapter {
     // Pi renames clashing extension commands (`name:1`, `name:2`) and sends an unmatched slash
     // command to the model as an ordinary prompt. Only send when the bare name is ours alone, so
     // the request (and its nonce) can never become a parent message.
-    const listed = await withTimeout(this.request<{ commands?: { name?: unknown }[] }>('get_commands'), 10_000, 'pi get_commands');
-    const claims = (listed?.commands ?? []).filter(({ name }) => name === SUBAGENT_CONTROL_COMMAND || (typeof name === 'string' && name.startsWith(`${SUBAGENT_CONTROL_COMMAND}:`)));
+    // Prompt templates and skills of the same name don't count: Pi dispatches extension commands first.
+    const listed = await withTimeout(this.request<{ commands?: { name?: unknown; source?: unknown }[] }>('get_commands'), 10_000, 'pi get_commands');
+    const claims = (listed?.commands ?? []).filter(({ name, source }) => source === 'extension' &&
+      (name === SUBAGENT_CONTROL_COMMAND || (typeof name === 'string' && name.startsWith(`${SUBAGENT_CONTROL_COMMAND}:`))));
     if (claims.length !== 1 || claims[0]?.name !== SUBAGENT_CONTROL_COMMAND) {
       throw new Error(`Pi subagent controls are unavailable: another Pi extension also registers /${SUBAGENT_CONTROL_COMMAND}. Remove it from the Pi profile and restart the session.`);
     }

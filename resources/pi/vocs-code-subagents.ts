@@ -274,6 +274,8 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
   const askApproval = (run: ActiveRun, decision: Extract<GateDecision, { action: 'ask' }>, event: ToolCallEventLike): Promise<ApprovalChoice> => {
     const ctx = parentCtx;
     const ask = async (): Promise<ApprovalChoice> => {
+      // A run stopped while its card waited in the queue never opens one: it has nothing to settle.
+      if (run.aborted) return 'Deny';
       if (!ctx?.ui || typeof ctx.ui.select !== 'function') return 'Deny';
       const payload = JSON.stringify({
         tool: event.toolName,
@@ -284,6 +286,8 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
         agent: run.agent.name,
       });
       const choice = (await ctx.ui.select(APPROVAL_MARKER + payload, APPROVAL_OPTIONS)) as ApprovalChoice | undefined;
+      // A late answer for a stopped run must not run its tool or grant the session anything.
+      if (run.aborted) return 'Deny';
       return choice === 'Allow once' || choice === 'Allow for session' ? choice : 'Deny';
     };
     const queued = approvalChain.then(ask, ask);

@@ -516,6 +516,47 @@ describe('background runs and lifecycle', () => {
     await vi.waitFor(() => expect(eventsOf(h).some((e) => e.kind === 'end' && e.status === 'stopped')).toBe(true));
   });
 
+  it('never opens or honors an approval for a stopped run, even one queued behind another card', async () => {
+    const previousNonce = process.env.VOCS_CODE_PI_NONCE;
+    process.env.VOCS_CODE_PI_NONCE = 'test-pi';
+    try {
+      const answers: ((choice: string) => void)[] = [];
+      const h = harness({ mode: 'ask', childDriver: neverFinishes, select: () => new Promise<string | undefined>((resolve) => answers.push(resolve)) });
+      await createVocsCodeSubagents(h.pi as never, h.deps);
+      const start = async (n: number) => {
+        void h.tools.get('subagent')!.execute(`call_${n}`, { ...subagentCall, background: true }, undefined, undefined, h.parentCtx);
+        await vi.waitFor(() => expect(h.children).toHaveLength(n));
+        return { gate: childGate(h.loaderOptions[n - 1]!), runId: String(eventsOf(h).filter((e) => e.kind === 'start')[n - 1]!.runId) };
+      };
+      const stop = (runId: string) => h.commands.get('vocs-subagent-control')!.handler(JSON.stringify({ version: 1, nonce: 'test-pi', requestId: `stop-${runId}`, runId, kind: 'stop' }), h.parentCtx);
+      const bash = (id: string) => ({ toolName: 'bash', toolCallId: id, input: { command: 'echo hi' } });
+
+      const a = await start(1), b = await start(2);
+      const gateA = a.gate(bash('a1'));
+      const gateB = b.gate(bash('b1'));
+      await vi.waitFor(() => expect(h.select).toHaveBeenCalledTimes(1)); // B waits behind A's card
+      await stop(b.runId);
+      answers[0]!('Deny');
+      await expect(gateA).resolves.toMatchObject({ block: true });
+      await expect(gateB).resolves.toMatchObject({ block: true });
+      expect(h.select).toHaveBeenCalledTimes(1);
+
+      // A late "Allow for session" on a stopped run's card neither runs the tool nor grants bash.
+      const c = await start(3);
+      const gateC = c.gate(bash('c1'));
+      await vi.waitFor(() => expect(h.select).toHaveBeenCalledTimes(2));
+      await stop(c.runId);
+      answers[1]!('Allow for session');
+      await expect(gateC).resolves.toMatchObject({ block: true });
+      const d = await start(4);
+      void d.gate(bash('d1'));
+      await vi.waitFor(() => expect(h.select).toHaveBeenCalledTimes(3));
+    } finally {
+      if (previousNonce === undefined) delete process.env.VOCS_CODE_PI_NONCE;
+      else process.env.VOCS_CODE_PI_NONCE = previousNonce;
+    }
+  });
+
   it('answers each desktop control with a receipt: refused while starting or finished, applied while running', async () => {
     const previousNonce = process.env.VOCS_CODE_PI_NONCE;
     process.env.VOCS_CODE_PI_NONCE = 'test-pi';

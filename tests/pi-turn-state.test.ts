@@ -501,6 +501,17 @@ describe('Pi adapter desktop subagent controls', () => {
     }
   });
 
+  it('still sends when only a prompt template or skill shares the command name', async () => {
+    const { a, request, receipt } = controllable([
+      { name: 'vocs-subagent-control', source: 'extension' },
+      { name: 'vocs-subagent-control', source: 'prompt' },
+      { name: 'vocs-subagent-control', source: 'skill' },
+    ]);
+    const steering = a.controlSubagent('agent_1', 'steer', 'wrap up');
+    receipt({ ...(await request(0)), ok: true });
+    await expect(steering).resolves.toBeUndefined();
+  });
+
   it('refuses without the control capability and rejects a pending control when Pi stops', async () => {
     const { a, sent, prompts, internal, request } = controllable();
     internal.extensionCapabilities.delete('subagent-control');
