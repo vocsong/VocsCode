@@ -20,6 +20,7 @@ async function replay(check: (fixture: {
   live(): Promise<TranscriptItem[]>;
   appended(): Promise<TranscriptItem[]>;
   restart(): Promise<TranscriptItem[]>;
+  settled(): Promise<void>;
   writes: { mock: { calls: Parameters<SessionStore['appendTranscript']>[] } };
 }) => Promise<void>) {
   const id = 'pi-replay';
@@ -38,7 +39,7 @@ async function replay(check: (fixture: {
   const makeManager = (disk: SessionStore) => new SessionManager({
     store: disk, settings: { get: () => defaultSettings() } as SettingsStore,
     runtime: undefined as unknown as RuntimeResolver,
-    analytics: { recordUserMessage: vi.fn(), touchSession: vi.fn(), recordToolCall: vi.fn() } as unknown as AnalyticsStore,
+    analytics: { recordUserMessage: vi.fn(), touchSession: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordTurn: vi.fn() } as unknown as AnalyticsStore,
     getSecret: async () => undefined,
     pushEvent: ({ event }) => { if (event.type === 'item.upsert') first.add(event.item.id); },
     pushSessions: vi.fn(), notify: vi.fn(), log: vi.fn(),
@@ -73,6 +74,11 @@ async function replay(check: (fixture: {
         const reopened = new SessionStore(root);
         await reopened.load();
         return makeManager(reopened).transcript(id);
+      },
+      settled: async () => {
+        const finishing = (adapter as unknown as { turnFinishing: Promise<void> | null }).turnFinishing;
+        if (!finishing) throw new Error('Pi turn did not start finalizing');
+        await finishing;
       },
       writes,
     });
@@ -153,6 +159,93 @@ const visible = (items: TranscriptItem[]) => items.map((item) => {
 });
 const userRow = { kind: 'user', text: 'go' };
 const toolRow = { kind: 'tool', id: call.id };
+const compactUpdate = (assistantMessageEvent: object) => ({ type: 'message_update', assistantMessageEvent });
+
+it.each([
+  { kind: 'text', prior: false }, { kind: 'thinking', prior: false },
+  { kind: 'text', prior: true }, { kind: 'thinking', prior: true },
+] as const)('keeps indexed Pi $kind on its side of an open tool (prior=$prior)', ({ kind, prior }) => replay(async ({ feed, live, appended, restart, settled, writes }) => {
+  const marker = 'one indexed marker';
+  const block = kind === 'text' ? textBlock(marker) : thinkingBlock(marker);
+  const row = kind === 'text' ? assistant(marker) : assistant('', marker);
+  const toolIndex = prior ? 1 : 0;
+  const contentIndex = prior ? 0 : 1;
+  const content = prior ? [block, toolBlock] : [toolBlock, block];
+  const expected = prior ? [userRow, row, toolRow] : [userRow, toolRow, row];
+  feed(start);
+  feed(compactUpdate({ type: 'toolcall_start', contentIndex: toolIndex }));
+  feed(compactUpdate({ type: `${kind}_delta`, contentIndex, delta: marker }));
+  expect.soft(visible(await live()), 'before publishing the tool').toStrictEqual(prior ? [userRow, { ...row, streaming: true }] : [userRow]);
+  if (prior) feed(compactUpdate({ type: `${kind}_end`, contentIndex, content: marker }));
+  feed(compactUpdate({ type: 'toolcall_end', contentIndex: toolIndex, toolCall: call }));
+  const atBoundary = visible(await live());
+  if (prior) expect.soft(atBoundary, 'prior content at tool boundary').toStrictEqual(expected);
+  else {
+    expect.soft(atBoundary.slice(0, 2), 'tool precedes any later content').toStrictEqual([userRow, toolRow]);
+    expect.soft(atBoundary.length).toBeLessThanOrEqual(3);
+  }
+  if (!prior) feed(compactUpdate({ type: `${kind}_end`, contentIndex, content: marker }));
+  feed(end(...content));
+  expect.soft(visible(await live()), 'one marker at mixed message end').toStrictEqual(expected);
+  expect.soft(visible(await appended()), 'first appends follow visible order').toStrictEqual(expected);
+  feed({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments });
+  feed(endTool);
+  feed(start);
+  feed(compactUpdate({ type: 'text_delta', contentIndex: 0, delta: 'follow-up reply' }));
+  expect.soft(visible(await live()), 'ordinary reply still streams').toStrictEqual([...expected, { ...assistant('follow-up reply'), streaming: true }]);
+  feed(end(textBlock('follow-up reply')));
+  feed({ type: 'agent_settled' });
+  await settled();
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([...expected, assistant('follow-up reply'), { kind: 'turn' }]);
+  expect.soft(before.filter(({ kind }) => kind === 'tool')).toMatchObject([{ id: call.id, status: 'done', output: 'result' }]);
+  expect.soft(before.filter(({ kind }) => kind === 'turn')).toMatchObject([{ status: 'completed' }]);
+  expect.soft(writes.mock.calls.flatMap(([, item]) => item.kind === 'assistant' ? [item.streaming] : [])).toEqual([false, false]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it('releases Pi content between two open tools without exposing the second tail early', () => replay(async ({ feed, live, restart }) => {
+  const nextCall = { ...call, id: 'read-2' };
+  const nextTool = { type: 'toolCall', ...nextCall };
+  feed(start);
+  feed(compactUpdate({ type: 'toolcall_start', contentIndex: 0, id: call.id }));
+  feed(compactUpdate({ type: 'toolcall_start', contentIndex: 2, id: nextCall.id }));
+  feed(compactUpdate({ type: 'text_delta', contentIndex: 1, delta: 'between' }));
+  feed(compactUpdate({ type: 'thinking_delta', contentIndex: 3, delta: 'partial' }));
+  feed(compactUpdate({ type: 'text_end', contentIndex: 1, content: 'between' }));
+  expect.soft(visible(await live())).toStrictEqual([userRow]);
+  const firstEnd = compactUpdate({ type: 'toolcall_end', contentIndex: 0, toolCall: call });
+  feed(firstEnd);
+  feed(firstEnd);
+  feed(compactUpdate({ type: 'toolcall_start', contentIndex: 0, id: call.id }));
+  feed({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments });
+  expect.soft(visible(await live())).toStrictEqual([userRow, toolRow, { ...assistant('between'), streaming: true }]);
+  feed(compactUpdate({ type: 'toolcall_end', contentIndex: 2, toolCall: nextCall }));
+  feed(update({ type: 'thinking_delta', contentIndex: 3, delta: ' reasoning' }, [toolBlock, textBlock('between'), nextTool]));
+  const prefix = [userRow, toolRow, assistant('between'), { kind: 'tool', id: nextCall.id }];
+  expect.soft(visible(await live())).toStrictEqual([...prefix, { ...assistant('', 'partial reasoning'), streaming: true }]);
+  feed(end(toolBlock, textBlock('between'), nextTool, thinkingBlock('final reasoning'), thinkingBlock('end-only thinking')));
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([...prefix, assistant('', 'final reasoning\nend-only thinking')]);
+  expect(await restart()).toStrictEqual(before);
+}));
+
+it('does not carry a deferred Pi block past an interrupted message with no published tool', () => replay(async ({ feed, live, restart, settled }) => {
+  feed(start);
+  feed(compactUpdate({ type: 'toolcall_start', contentIndex: 0, id: call.id }));
+  feed(compactUpdate({ type: 'text_delta', contentIndex: 1, delta: 'unpublished' }));
+  feed({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [toolBlock, textBlock('unpublished')] } });
+  feed({ type: 'agent_settled' });
+  await settled();
+  feed(start);
+  feed(compactUpdate({ type: 'text_delta', contentIndex: 1, delta: 'next message' }));
+  expect.soft(visible(await live())).toStrictEqual([userRow, { kind: 'turn' }, { ...assistant('next message'), streaming: true }]);
+  feed(end(textBlock('next message')));
+  const before = await live();
+  expect.soft(visible(before)).toStrictEqual([userRow, { kind: 'turn' }, assistant('next message')]);
+  expect(before[1]).toMatchObject({ kind: 'turn', status: 'interrupted' });
+  expect(await restart()).toStrictEqual(before);
+}));
 
 it.each([
   { name: 'orders end-only thinking', streamed: '', lane: 'agent snapshot' },
