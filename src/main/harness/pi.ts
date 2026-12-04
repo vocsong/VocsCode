@@ -31,6 +31,8 @@ function toolPath(input: Record<string, unknown> | undefined): string | undefine
   return typeof input?.path === 'string' ? input.path : typeof input?.file_path === 'string' ? input.file_path : undefined;
 }
 
+type PiContentBlock = { type: string; id?: string; text?: string; thinking?: string };
+
 export class PiAdapter implements HarnessAdapter {
   readonly id = 'pi' as const;
   private child: ChildProcess | null = null;
@@ -38,8 +40,10 @@ export class PiAdapter implements HarnessAdapter {
   private _busy = false;
   private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
   private assistantModel: string | undefined;
-  // null means a tool started without a content index; only streamed deltas can identify the tail.
-  private assistantContentStart: number | null = 0;
+  // After an unverified boundary, use only streamed content until a snapshot locates that tool.
+  // Undefined means message_end already consumed the final snapshot.
+  private assistantContentStart: number | { toolId: string; from: number } | undefined = 0;
+  private readonly completedBlocks = new Map<number, PiContentBlock>();
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private declinedTools = new Set<string>();
   private readonly builderWatches = new Map<string, OngoingItem>();
@@ -317,6 +321,7 @@ export class PiAdapter implements HarnessAdapter {
           this.settleAssistant();
           this.assistantModel = msg.model;
           this.assistantContentStart = 0;
+          this.completedBlocks.clear();
         }
         return;
       }
@@ -324,26 +329,37 @@ export class PiAdapter implements HarnessAdapter {
         // The RPC stream carries the provider's latest usage alongside each content delta. Turn it
         // into a per-message delta so the session totals can move while the model is still working.
         this.usage.reportUsage(ev.usage);
-        const ame = ev.assistantMessageEvent as { type: string; delta?: string; contentIndex?: number; toolCall?: { id: string; name: string; arguments: Record<string, unknown> } } | undefined;
+        const ame = ev.assistantMessageEvent as { type: string; delta?: string; content?: string; contentIndex?: number; toolCall?: { id: string; name: string; arguments: Record<string, unknown> } } | undefined;
         if (!ame) return;
-        // Tool-call start/delta events can arrive after startTool has closed the text bubble. Only
-        // text/thinking deltas may create a bubble; an empty one would be filled with the whole
-        // message by message_end and repeat text already shown before the tool call.
-        if (ame.type === 'text_delta' && ame.delta) {
+        // Pi 0.87's JSON RPC serializer omits message_update.message in both lanes. Keep the
+        // indexed end events so we can settle completed blocks even on that compact wire.
+        const cursor = this.assistantContentStart;
+        if (cursor === undefined) return;
+        const { contentIndex: index } = ame;
+        const from = typeof cursor === 'number' ? cursor : cursor.from;
+        const settledBlock = index !== undefined && index >= 0 && index < from;
+        if (ame.type === 'text_delta' && ame.delta && !settledBlock) {
           const a = this.ensureAssistant();
           a.text += ame.delta;
           this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: ame.delta });
-        } else if (ame.type === 'thinking_delta' && ame.delta) {
+        } else if (ame.type === 'thinking_delta' && ame.delta && !settledBlock) {
           const a = this.ensureAssistant();
           a.thinking = (a.thinking ?? '') + ame.delta;
           this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: ame.delta });
+        } else if ((ame.type === 'text_end' || ame.type === 'thinking_end') &&
+          index !== undefined && Number.isSafeInteger(index) && index >= from && typeof ame.content === 'string') {
+          this.completedBlocks.set(index, ame.type === 'text_end'
+            ? { type: 'text', text: ame.content }
+            : { type: 'thinking', thinking: ame.content });
         } else if (ame.type === 'toolcall_end' && ame.toolCall) {
-          this.startTool(ame.toolCall.id, ame.toolCall.name, ame.toolCall.arguments, ame.contentIndex);
+          const msg = ev.message as { role?: string; content?: PiContentBlock[] } | undefined;
+          const content = msg?.role === 'assistant' && Array.isArray(msg.content) ? msg.content : undefined;
+          this.startTool(ame.toolCall.id, ame.toolCall.name, ame.toolCall.arguments, { content, index: ame.contentIndex });
         }
         return;
       }
       case 'message_end': {
-        const msg = ev.message as { role?: string; customType?: string; details?: unknown; display?: boolean; content?: string | { type: string; text?: string; thinking?: string }[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
+        const msg = ev.message as { role?: string; customType?: string; details?: unknown; display?: boolean; content?: string | PiContentBlock[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
         if (msg?.role === 'custom') {
           // pi-subagents reports each finished background run as a custom message; without this the
           // run's spend and tool uses were dropped on the floor.
@@ -355,23 +371,16 @@ export class PiAdapter implements HarnessAdapter {
           this.usage.onAssistantEnd(msg.usage);
           this.lastStopReason = msg.stopReason ?? null;
           this.lastErrorMessage = msg.errorMessage ?? null;
-        }
-        if (msg?.role === 'assistant') {
-          // message_end contains the whole message, including text already settled before a tool.
-          const start = this.assistantContentStart;
-          const content = start !== null && Array.isArray(msg.content) ? msg.content.slice(start) : [];
-          const text = content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
-          const thinking = content.flatMap((c) => c.type === 'thinking' && c.thinking ? [c.thinking] : []).join('\n');
-          const a = this.currentAssistant ?? (text || thinking ? this.newAssistant() : null);
-          if (a) {
-            a.text = text || a.text;
-            a.thinking = thinking || a.thinking;
-            a.model = msg.model ?? a.model;
-            this.currentAssistant = a;
-            this.settleAssistant();
+          if (this.assistantContentStart !== undefined) {
+            // message_end is the whole message; only settle the tail after the last tool.
+            const content = Array.isArray(msg.content) ? msg.content : [];
+            const start = this.assistantStartIn(content);
+            const tail = start === undefined ? [] : content.slice(start);
+            this.settleAssistantContent(start !== undefined && !tail.length ? this.completedContent(start) : tail, msg.model);
+            this.completedBlocks.clear();
+            this.assistantContentStart = undefined;
+            this.assistantModel = undefined;
           }
-          this.assistantContentStart = 0;
-          this.assistantModel = undefined;
         }
         return;
       }
@@ -479,13 +488,63 @@ export class PiAdapter implements HarnessAdapter {
     this.ctx.emit({ type: 'item.upsert', item: { ...item, streaming: false } });
   }
 
-  private startTool(id: string, name: string, args: Record<string, unknown>, contentIndex?: number): void {
+  private assistantStartIn(content: PiContentBlock[], before = content.length): number | undefined {
+    const cursor = this.assistantContentStart;
+    if (typeof cursor === 'number' || cursor === undefined) return cursor;
+    const index = content.findIndex((block, i) => i >= cursor.from && i < before &&
+      block?.type === 'toolCall' && block.id === cursor.toolId);
+    return index < 0 ? undefined : index + 1;
+  }
+
+  private completedContent(start: number, end = Infinity): PiContentBlock[] {
+    return [...this.completedBlocks].filter(([index]) => index >= start && index < end)
+      .sort(([a], [b]) => a - b).map(([, block]) => block);
+  }
+
+  private settleAssistantContent(content: PiContentBlock[], model?: string): void {
+    const text = content.flatMap((block) => block?.type === 'text' && block.text ? [block.text] : []).join('');
+    const thinking = content.flatMap((block) => block?.type === 'thinking' && block.thinking ? [block.thinking] : []).join('\n');
+    const item = this.currentAssistant ?? (text || thinking ? this.newAssistant() : null);
+    if (!item) return;
+    item.text = text || item.text;
+    item.thinking = thinking || item.thinking;
+    item.model = model ?? item.model;
+    this.currentAssistant = item;
+    this.settleAssistant();
+  }
+
+  private startTool(id: string, name: string, args: Record<string, unknown>, boundary?: { content: PiContentBlock[] | undefined; index: number | undefined }): void {
     if (this.toolItems.has(id)) return;
-    if (this.currentAssistant) {
-      // Finalize before the tool's first append, not after it. Live upsert order and JSONL's
-      // first-append order then agree without adding a checkpoint or rewriting history.
-      this.settleAssistant();
-      this.assistantContentStart = typeof contentIndex === 'number' ? contentIndex + 1 : null;
+    const cursor = this.assistantContentStart;
+    if (cursor !== undefined) {
+      // Finalize before the tool's first append so live and replay order agree. An execution-start
+      // fallback has no snapshot; don't guess from message_end unless it locates this tool by ID.
+      const from = typeof cursor === 'number' ? cursor : cursor.from;
+      const { content, index } = boundary ?? {};
+      let prefix: PiContentBlock[] | undefined;
+      if (index !== undefined && Number.isSafeInteger(index) && index >= from) {
+        if (content) {
+          const block = content[index];
+          if (block?.type === 'toolCall' && block.id === id) {
+            const start = this.assistantStartIn(content, index);
+            prefix = start === undefined ? [] : content.slice(start, index);
+          }
+        } else if (typeof cursor === 'number') {
+          // Without a snapshot, accept a boundary only when every preceding slot in this
+          // segment was closed. Otherwise keep the streamed row and locate the tool later.
+          const completed = this.completedContent(cursor, index);
+          if (completed.length === index - cursor) prefix = completed;
+        }
+      }
+      if (prefix && index !== undefined) {
+        this.settleAssistantContent(prefix);
+        this.assistantContentStart = index + 1;
+        for (const key of this.completedBlocks.keys()) if (key <= index) this.completedBlocks.delete(key);
+      } else {
+        this.settleAssistant();
+        this.assistantContentStart = { toolId: id, from };
+        this.completedBlocks.clear();
+      }
     }
     const hint = name === 'bash' || name === 'powershell' ? 'execute' : name === 'edit' || name === 'write' ? 'edit' : name === 'read' ? 'read' : name === 'grep' || name === 'find' || name === 'rg' || name === 'glob' || name === 'ls' ? 'search' : SUBAGENT_TOOLS.has(name) ? 'agent' : 'other';
     const summary =
@@ -689,6 +748,7 @@ export class PiAdapter implements HarnessAdapter {
     const wallMs = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : undefined;
     this.settleAssistant();
     this.assistantContentStart = 0;
+    this.completedBlocks.clear();
     this.assistantModel = undefined;
     try {
       const stats = await withTimeout(

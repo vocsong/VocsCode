@@ -97,8 +97,8 @@ looks the same on every harness and when a saved transcript is reopened:
   precedes; the Codex adapters emit it as a row of its own. Either way it is one collapsed
   "Thinking" toggle, open only while it streams: reasoning that leads into a message sits directly
   above that message, reasoning among steps collapses with them.
-- **Empty rows.** A row with no prose and no visible thinking (Pi leaves one for a tool-only
-  message; any row with thinking hidden) makes no row.
+- **Empty rows.** The renderer omits rows with no prose and no visible thinking, including empty
+  assistant rows in older Pi transcripts. Pi no longer creates an assistant row for a tool-only message.
 
 A header needs a step behind it: thinking or a notice with no step beside it stays a row of its
 own, never a "Worked" over nothing. Work in flight stays open until the next message starts. The
