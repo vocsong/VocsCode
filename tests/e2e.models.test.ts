@@ -185,7 +185,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await newSessionHarness(win, 'Pi (SDK)').evaluate((el) => {
       const id = el.getAttribute('aria-describedby');
       return id && document.getElementById(id)?.textContent;
-    }), 'Pi SDK status is a description, not part of its name').toBe('Opt-in');
+    }), 'Pi SDK status is a description, not part of its name').toMatch(/^(Ready|Needs install|Needs sign-in|Sign-in unconfirmed|No models)$/);
     await win.evaluate(() => document.fonts.ready.then(() => undefined));
     // Typing starts in the first prompt: it has focus on open, scrolled into view in a short dialog.
     const prompt = dialog.getByRole('textbox', { name: 'First prompt (optional)', exact: true });
@@ -895,7 +895,9 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     expect(await guide.count()).toBe(0);
     await win.locator('.main-empty').getByRole('button', { name: 'Settings', exact: true }).click();
     await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Harnesses', exact: true }).click();
-    await win.getByRole('button', { name: 'Set up Codex (app-server)', exact: true }).click();
+    const codexRow = win.getByRole('group', { name: 'Codex App Server (CLI / RPC)', exact: true });
+    await codexRow.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await codexRow.getByRole('button', { name: 'Open setup guide', exact: true }).click();
     await guide.getByRole('heading', { name: 'Connect Codex (app-server)', exact: true }).waitFor();
     await guide.getByRole('button', { name: 'Close', exact: true }).click();
     await apps[apps.length - 1]!.close();
@@ -1099,9 +1101,10 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       expect(overflowing, 'harness cards fit their column and keep names and badges on one line').toEqual([]);
       expect(badgedHeightCount, 'badged cards have equal rounded heights').toBe(1);
       expect(heightSpread, 'ready Native without a badge differs by at most 1 CSS px').toBeLessThanOrEqual(1);
-      const setupButton = win.getByRole('button', { name: 'Set up / sign in', exact: true });
-      // A ready harness with a catalog hides the setup entry point.
+      const setupButton = win.getByRole('button', { name: 'Add an API key', exact: true });
+      // A ready harness with a catalog keeps its model picker; the setup checklist stays hidden.
       expect(await setupButton.count()).toBe(0);
+      expect(await win.getByRole('region', { name: 'Vocs Code Native setup' }).count()).toBe(0);
       const prompt = win.getByPlaceholder('What should the agent do?');
       await prompt.fill('Keep this unsent draft while I check setup');
       // Settings normalization restores omitted built-ins. Disable those too so the fixture

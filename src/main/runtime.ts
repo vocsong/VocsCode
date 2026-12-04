@@ -9,6 +9,7 @@ import { killTree, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
 import { claudeConfigDir, piAgentDir } from './harness-homes';
 import { CURSOR_SDK_REPAIR, cursorAccountDetected, loadCursorAuth } from './cursor-sign-in';
+import { PI_SDK_COMPATIBLE_VERSION, managedPiSdkPrefix, piSdkStatus } from './pi/sdk-runtime';
 
 /**
  * Discovers external harness binaries (claude, codex, pi, dsh, npx) on PATH, in the
@@ -465,10 +466,11 @@ export class RuntimeResolver {
       }
       case 'pi': {
         const bin = this.resolve('pi');
-        if (!bin) return { available: false, detail: 'pi not found on PATH.', installHint: 'npm install -g @earendil-works/pi-coding-agent' };
+        const piSdk = piSdkStatus(this, this.getSettings().pi?.sdkPath);
+        if (!bin) return { available: false, detail: 'pi not found on PATH.', installHint: 'npm install -g @earendil-works/pi-coding-agent', piSdk };
         const v = await probeOnce(bin.path, ['--version'], 20_000);
         const authenticated = await piHasCredentials();
-        return { available: v.code === 0, version: v.stdout.trim() || undefined, binaryPath: bin.path, source: bin.source, authenticated };
+        return { available: v.code === 0, version: v.stdout.trim() || undefined, binaryPath: bin.path, source: bin.source, authenticated, piSdk };
       }
       case 'acp': {
         const dsh = this.resolve('dsh');
@@ -533,14 +535,19 @@ export class RuntimeResolver {
     }
   }
 
-  /** Installs a harness CLI into the app runtime dir with npm. */
-  async install(id: InstallableHarness): Promise<{ ok: boolean; log: string }> {
-    if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id)) throw new Error('Unsupported harness installer');
-    const pkg = HARNESS_PACKAGES[id];
-    await fs.mkdir(this.paths.appRuntimeDir, { recursive: true });
+  /**
+   * Installs a harness CLI into the app runtime dir with npm. `pi-sdk` installs the Pi version this
+   * build pins under a prefix of its own, so a Pi CLI the user runs keeps its version.
+   */
+  async install(id: InstallableHarness | 'pi-sdk'): Promise<{ ok: boolean; log: string }> {
+    const sdk = id === 'pi-sdk';
+    if (typeof id !== 'string' || (!sdk && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
+    const pkg = sdk ? `${HARNESS_PACKAGES.pi}@${PI_SDK_COMPATIBLE_VERSION}` : `${HARNESS_PACKAGES[id as InstallableHarness]}@latest`;
+    const prefix = sdk ? managedPiSdkPrefix(this.paths.appRuntimeDir) : this.paths.appRuntimeDir;
+    await fs.mkdir(prefix, { recursive: true });
     const npm = which('npm');
     if (!npm) return { ok: false, log: 'Node.js/npm is not available. Install Node.js from https://nodejs.org, restart Vocs Code, then retry. Bundled Claude/Codex runtimes do not require this installer.' };
-    const r = await runCapture(npm, ['install', '-g', '--prefix', this.paths.appRuntimeDir, `${pkg}@latest`], {
+    const r = await runCapture(npm, ['install', '-g', '--prefix', prefix, pkg], {
       timeoutMs: 600_000
     });
     // The install put a new binary in the runtime dir; drop the memoized misses so it is found,
