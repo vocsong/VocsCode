@@ -3,7 +3,7 @@
  * with the current path as a breadcrumb. Model, effort and Fast changes keep the panel open so all
  * three can be set together; switching harness closes it, because the catalog belongs to the harness.
  */
-import { Fragment, useMemo, useState, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type RefObject } from 'react';
 import type { EffortLevel, ModelInfo, ModelRef, SessionMeta } from '../../../shared/types';
 import { EFFORT_LEVELS, HARNESS_BY_ID } from '../../../shared/harness-meta';
 import { modelName, modelRefName } from '../../../shared/model-names';
@@ -18,6 +18,11 @@ import { switchSessionHarness, useHarnessChoices } from './SwitchHarness';
 
 const NO_FAVORITES: ModelRef[] = [];
 const ITEM = '[data-mpc-item]:not([disabled])';
+/** The panel's full height, and the least room above the pill before it opens below instead. */
+const PANEL_HEIGHT = 500;
+const MIN_ROOM = 320;
+/** Gap to the pill plus margin to the window edge. */
+const EDGE = 16;
 
 const sameModel = (m: ModelInfo, ref?: ModelRef) => !!ref && m.provider === ref.provider && m.id === ref.model;
 
@@ -60,9 +65,28 @@ export function ModelMenu({
   const fastRequested = !!session.config.fastMode;
   const currentInfo = models.find((m) => sameModel(m, current));
   const here = choices.find((c) => c.current);
+  const ref = useRef<HTMLDivElement>(null);
+  const place = usePlacement(ref);
+  const scale = effortSupported ? effortScale(session, effortLevels) : [];
+  const effortStop = scale.find((l) => l.level === effort && l.supported)?.level ?? scale.find((l) => l.supported)?.level;
+
+  // Leaving the panel with Tab dismisses it, as a menu does; a dialog it opened (Fast mode's
+  // confirmation) does not count as leaving.
+  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget as Element | null;
+    if (!next || e.currentTarget.closest('.dropdown')?.contains(next) || next.closest('[role="dialog"]')) return;
+    close();
+  };
 
   return (
-    <div className="model-panel" onKeyDown={navigate}>
+    <div
+      ref={ref}
+      className="model-panel"
+      data-side={place.side}
+      style={{ '--mpc-room': `${place.room}px` } as CSSProperties}
+      onKeyDown={navigate}
+      onBlur={onBlur}
+    >
       <div className="mpc-crumbs" aria-label="Current selection">
         <span className="mpc-crumb">{here?.label ?? session.config.harness}</span>
         <Icon name="chevronRight" size={12} />
@@ -86,9 +110,11 @@ export function ModelMenu({
                   aria-label={c.label}
                   data-mpc-item=""
                   className={`mpc-row${c.current ? ' on' : ''}`}
-                  // The current row stays focusable so arrow keys can land on it.
+                  // One tab stop per column; the arrow keys move within it. The current row stays
+                  // focusable so they can land on it.
+                  tabIndex={c.current ? 0 : -1}
                   disabled={c.disabled && !c.current}
-                  title={c.hint ? `${c.label} — ${c.hint}` : c.label}
+                  title={[c.label, c.description, c.hint].filter(Boolean).join(' — ')}
                   onClick={() => {
                     if (c.current) return;
                     close();
@@ -101,7 +127,7 @@ export function ModelMenu({
               </Fragment>
             ))}
             {availabilityError && (
-              <button type="button" role="menuitem" data-mpc-item="" className="mpc-row" onClick={() => { close(); void refreshAvailability(); }}>
+              <button type="button" role="menuitem" data-mpc-item="" tabIndex={-1} className="mpc-row" onClick={() => { close(); void refreshAvailability(); }}>
                 <span className="mpc-row-name">Could not check harnesses — retry</span>
               </button>
             )}
@@ -115,10 +141,6 @@ export function ModelMenu({
           current={current}
           emptyText={emptyText}
           onSelect={onSelect}
-          onSubmit={(pick) => {
-            close();
-            pick();
-          }}
           onSelectCustom={onSelectCustom}
         />
         <div className="mpc-col mpc-col-side" data-mpc-col="">
@@ -129,28 +151,25 @@ export function ModelMenu({
               {effortSupported && !effort && effortLevels.length > 0 && <span className="mpc-head-hint">Default</span>}
             </div>
             <div className="mpc-scroll">
-              {!effortSupported ? (
-                <div className="mpc-note">{HARNESS_BY_ID[session.config.harness].name} does not take a reasoning effort.</div>
-              ) : !effortLevels.length ? (
-                <div className="mpc-note">{noEffortNote}</div>
-              ) : (
-                effortScale(session, effortLevels).map(({ level, supported }) => (
-                  <button
-                    key={level}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={effort === level}
-                    data-mpc-item=""
-                    className={`mpc-row${effort === level ? ' on' : ''}`}
-                    disabled={!supported}
-                    title={supported ? undefined : 'This model does not take this level'}
-                    onClick={() => onEffort(level)}
-                  >
-                    <span className="mpc-row-name">{level}</span>
-                    {effort === level && <Icon name="check" size={13} />}
-                  </button>
-                ))
-              )}
+              {!effortSupported && <div className="mpc-note">{HARNESS_BY_ID[session.config.harness].name} does not take a reasoning effort.</div>}
+              {scale.map(({ level, supported }) => (
+                <button
+                  key={level}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={effort === level && supported}
+                  data-mpc-item=""
+                  tabIndex={level === effortStop ? 0 : -1}
+                  className={`mpc-row${effort === level && supported ? ' on' : ''}`}
+                  disabled={!supported}
+                  title={supported ? undefined : 'This model does not take this level'}
+                  onClick={() => onEffort(level)}
+                >
+                  <span className="mpc-row-name">{level}</span>
+                  {effort === level && supported && <Icon name="check" size={13} />}
+                </button>
+              ))}
+              {effortSupported && !effortLevels.length && <div className="mpc-note">{noEffortNote}</div>}
             </div>
           </div>
           <FastModeSwitch key={session.id} session={session} />
@@ -163,7 +182,33 @@ export function ModelMenu({
   );
 }
 
-/** The harness's levels in order; a level the model does not take stays visible but disabled. */
+/**
+ * Opens above the pill when there is room for a usable panel (or more room than below, as in the
+ * upper pane of a vertical split), and caps its height to that room so it never leaves the window.
+ */
+function usePlacement(ref: RefObject<HTMLDivElement | null>): { side: 'above' | 'below'; room: number } {
+  const [place, setPlace] = useState<{ side: 'above' | 'below'; room: number }>({ side: 'above', room: PANEL_HEIGHT });
+  useLayoutEffect(() => {
+    const measure = () => {
+      const pill = ref.current?.closest('.dropdown')?.querySelector('.pill');
+      if (!pill) return;
+      const r = pill.getBoundingClientRect();
+      const above = r.top - EDGE;
+      const below = window.innerHeight - r.bottom - EDGE;
+      const side = above >= Math.min(PANEL_HEIGHT, MIN_ROOM) || above >= below ? 'above' : 'below';
+      setPlace({ side, room: Math.max(0, Math.round(side === 'above' ? above : below)) });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [ref]);
+  return place;
+}
+
+/**
+ * The harness's levels in order. A level the model does not take stays visible but disabled, and a
+ * model that takes none shows them all disabled beside the note saying so.
+ */
 function effortScale(session: SessionMeta, offered: SessionControlOption<EffortLevel>[]): { level: EffortLevel; supported: boolean }[] {
   const supported = new Set(offered.map((o) => o.value));
   const harnessLevels: readonly EffortLevel[] = HARNESS_BY_ID[session.config.harness].capabilities.effortLevels ?? EFFORT_LEVELS;
@@ -177,7 +222,6 @@ function ModelColumn({
   current,
   emptyText,
   onSelect,
-  onSubmit,
   onSelectCustom
 }: {
   models: ModelInfo[];
@@ -186,11 +230,14 @@ function ModelColumn({
   current?: ModelRef;
   emptyText: string;
   onSelect: (m: ModelInfo) => void;
-  /** Enter in the search box picks and closes, like a command palette. */
-  onSubmit: (pick: () => void) => void;
   onSelectCustom: (id: string) => void;
 }) {
-  const favorites = useStore((s) => s.settings?.favoriteModels ?? NO_FAVORITES);
+  const saved = useStore((s) => s.settings?.favoriteModels ?? NO_FAVORITES);
+  // Starring writes the whole list, so two quick stars must build on each other rather than both on
+  // the list the settings push last delivered. The pending list stands in until the push lands.
+  const [pending, setPending] = useState<ModelRef[]>();
+  useEffect(() => setPending(undefined), [saved]);
+  const favorites = pending ?? saved;
   // A remote shell cannot write app settings, so it shows favourites read-only (no stars).
   const canFavorite = useCanInvoke('settings:update');
   const [query, setQuery] = useState('');
@@ -209,12 +256,15 @@ function ModelColumn({
     for (const m of models) if (!fav.includes(m) && match(m)) byProvider.set(m.provider, [...(byProvider.get(m.provider) ?? []), m]);
     return [...out, ...byProvider.entries()];
   }, [models, favorites, current, needle]);
+  const exact = models.find((m) => m.id.toLowerCase() === needle || modelName(m.provider, m.id).toLowerCase() === needle);
   // Offer the typed id only when it is not already a listed model, so an exact match stays a click.
-  const showCustom = typed.length > 0 && !models.some((m) => m.id.toLowerCase() === needle || modelName(m.provider, m.id).toLowerCase() === needle);
-  const any = groups.some(([, list]) => list.length > 0);
+  const showCustom = typed.length > 0 && !exact;
+  const rows = groups.flatMap(([, list]) => list);
+  const stop = rows.find((m) => sameModel(m, current)) ?? rows[0];
 
   const toggleFavorite = (m: ModelInfo) => {
     const next = isFav(m) ? favorites.filter((f) => !sameModel(m, f)) : [...favorites, { provider: m.provider, model: m.id }];
+    setPending(next);
     void invoke('settings:update', { favoriteModels: next });
   };
 
@@ -232,13 +282,14 @@ function ModelColumn({
           onKeyDown={(e) => {
             if (e.key !== 'Enter') return;
             e.preventDefault();
-            const first = groups.find(([, list]) => list.length)?.[1][0];
-            if (first) onSubmit(() => onSelect(first));
-            else if (showCustom) onSubmit(() => onSelectCustom(typed));
+            // An id typed in full picks that model even when a longer one sorts first.
+            const pick = exact ?? rows[0];
+            if (pick) { if (!sameModel(pick, current)) onSelect(pick); }
+            else if (showCustom) onSelectCustom(typed);
           }}
         />
         {query && (
-          <button type="button" className="mpc-clear" onClick={() => setQuery('')} aria-label="Clear search">
+          <button type="button" className="mpc-clear" tabIndex={-1} onClick={() => setQuery('')} aria-label="Clear search">
             <Icon name="x" size={12} />
           </button>
         )}
@@ -246,9 +297,9 @@ function ModelColumn({
       <div className="mpc-scroll">
         {loading && <div className="mpc-note row gap6"><Spinner size={11} /> Loading models…</div>}
         {error && <div className="mpc-note">{error}</div>}
-        {!loading && !error && !any && !showCustom && <div className="mpc-note">{needle ? `No models match “${typed}”.` : emptyText}</div>}
+        {!loading && !error && !rows.length && !showCustom && <div className="mpc-note">{needle ? `No models match “${typed}”.` : emptyText}</div>}
         {showCustom && (
-          <button type="button" role="menuitem" data-mpc-item="" className="mpc-row" onClick={() => onSelectCustom(typed)}>
+          <button type="button" role="menuitem" data-mpc-item="" tabIndex={stop ? -1 : 0} className="mpc-row" onClick={() => onSelectCustom(typed)}>
             <span className="mpc-row-name">Use “{typed}”</span>
           </button>
         )}
@@ -262,7 +313,7 @@ function ModelColumn({
               const context = m.contextWindow && m.contextWindow > 0 && Number.isFinite(m.contextWindow) ? fmtTokens(m.contextWindow) : undefined;
               // A catalog's own label is a hint, not the name: hand-added models carry their id as the label.
               const vendor = m.displayName && m.displayName !== m.id ? m.displayName : undefined;
-              const detail = [name, vendor, context && `Context ${context}`, m.pricing && `$${m.pricing.input}/$${m.pricing.output}`].filter(Boolean).join(' · ');
+              const detail = [name, vendor, `Context ${context ?? 'unknown'}`, m.pricing && `$${m.pricing.input}/$${m.pricing.output}`].filter(Boolean).join(' · ');
               return (
                 <div key={`${m.provider}::${m.id}`} className={`mpc-model${on ? ' on' : ''}`}>
                   <button
@@ -270,6 +321,7 @@ function ModelColumn({
                     role="menuitemradio"
                     aria-checked={on}
                     data-mpc-item=""
+                    tabIndex={m === stop ? 0 : -1}
                     className={`mpc-row${on ? ' on' : ''}`}
                     // Named by the model alone; the tooltip (its description) carries label, context and price.
                     aria-label={name}
@@ -277,7 +329,7 @@ function ModelColumn({
                     onClick={() => { if (!on) onSelect(m); }}
                   >
                     <span className="mpc-row-name">{name}</span>
-                    {context && <span className="mpc-hint">{context}</span>}
+                    <span className="mpc-hint">{context ?? '—'}</span>
                   </button>
                   {canFavorite && (
                     <button
@@ -302,7 +354,7 @@ function ModelColumn({
 
 /**
  * Arrow keys move within a column and across columns. Handled keys are marked so the Dropdown's
- * flat list navigation leaves them alone; Escape and Tab keep their usual meaning.
+ * flat list navigation leaves them alone; Escape keeps its usual meaning.
  */
 function navigate(e: KeyboardEvent<HTMLDivElement>) {
   const panel = e.currentTarget;
@@ -314,9 +366,9 @@ function navigate(e: KeyboardEvent<HTMLDivElement>) {
   const search = col.querySelector<HTMLInputElement>('.mpc-search input');
   const at = items.indexOf(active);
   const focus = (el: HTMLElement | null | undefined) => {
-    if (!el) return;
+    // A key that lands nowhere is still ours, so the Dropdown does not jump to another column.
     e.preventDefault();
-    el.focus();
+    el?.focus();
   };
   const inSearch = active === search;
   if (e.key === 'ArrowDown') focus(inSearch ? items[0] : items[at + 1] ?? items[at]);
@@ -326,6 +378,6 @@ function navigate(e: KeyboardEvent<HTMLDivElement>) {
   else if (e.key === 'End') focus(items[items.length - 1]);
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     const next = cols[cols.indexOf(col) + (e.key === 'ArrowLeft' ? -1 : 1)];
-    if (next) focus(next.querySelector<HTMLElement>(`${ITEM}[aria-checked="true"]`) ?? next.querySelector<HTMLElement>(ITEM));
+    if (next) focus(next.querySelector<HTMLElement>(`${ITEM}[aria-checked="true"]`) ?? next.querySelector<HTMLElement>(ITEM) ?? next.querySelector<HTMLElement>('.mpc-search input'));
   }
 }

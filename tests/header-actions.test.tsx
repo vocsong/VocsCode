@@ -247,7 +247,10 @@ describe('composer run controls', () => {
     fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
     const reasoning = within(screen.getByRole('group', { name: 'Reasoning effort' }));
     expect(reasoning.getByText('Haiku 4.5 does not support reasoning effort')).toBeTruthy();
-    expect(reasoning.queryAllByRole('menuitemradio')).toHaveLength(0);
+    // The harness's levels stay visible, all disabled and none checked.
+    const levels = reasoning.getAllByRole('menuitemradio') as HTMLButtonElement[];
+    expect(levels.map((l) => l.textContent?.trim())).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(levels.every((l) => l.disabled && l.getAttribute('aria-checked') === 'false')).toBe(true);
   });
 
   it('offers all of Claude’s effort levels inline when the model does not say which it takes', () => {
@@ -298,19 +301,73 @@ describe('composer run controls', () => {
     expect(within(screen.getByRole('group', { name: 'Models' })).getAllByRole('menuitemradio')).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search models' }), { key: 'Enter' });
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('sessions:setModel', { id: 's_h', model: { provider: 'openai', model: 'gpt-x' } }));
-    // Enter in the search picks and closes, like a command palette.
-    expect(screen.queryByRole('group', { name: 'Models' })).toBeNull();
+    // Enter picks like a click does, so the panel stays open for the next choice.
+    expect(screen.getByRole('group', { name: 'Models' })).toBeTruthy();
   });
 
-  it('stars and unstars a model from its row', () => {
+  it('picks the model whose id was typed in full on Enter, even when a starred longer id sorts first', async () => {
+    useStore.setState({ settings: { providers: [], favoriteModels: [{ provider: 'openai', model: 'gpt-5.4-mini' }] } } as never);
+    const { container } = setupControls({ activeModel: { provider: 'openai', model: 'gpt-4.1' } });
+    act(() => useStore.setState({ models: { s_h: ['gpt-4.1', 'gpt-5.4', 'gpt-5.4-mini'].map((id) => ({ id, provider: 'openai', displayName: id })) } }));
+    fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
+    const search = screen.getByRole('textbox', { name: 'Search models' });
+    fireEvent.change(search, { target: { value: 'openai/gpt-5.4' } });
+    // Both rows match the text and the favourite lists first, but the exact id wins.
+    expect(within(screen.getByRole('group', { name: 'Models' })).getAllByRole('menuitemradio').map((r) => r.getAttribute('aria-label'))).toEqual(['openai/gpt-5.4-mini', 'openai/gpt-5.4']);
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('sessions:setModel', { id: 's_h', model: { provider: 'openai', model: 'gpt-5.4' } }));
+    expect(invokeMock).not.toHaveBeenCalledWith('sessions:setModel', { id: 's_h', model: { provider: 'openai', model: 'gpt-5.4-mini' } });
+  });
+
+  it('stars and unstars models from their rows, each write building on the one before', () => {
     useStore.setState({ settings: { providers: [], favoriteModels: [{ provider: 'p', model: 'a' }] } } as never);
     const { container } = setupControls({ activeModel: { provider: 'p', model: 'a' } });
-    act(() => useStore.setState({ models: { s_h: [{ id: 'a', provider: 'p', displayName: 'A' }, { id: 'b', provider: 'p', displayName: 'B' }] } }));
+    act(() => useStore.setState({ models: { s_h: ['a', 'b', 'c'].map((id) => ({ id, provider: 'p', displayName: id.toUpperCase() })) } }));
     fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
+    // No settings push arrives between the clicks: each write still carries the earlier ones.
     fireEvent.click(screen.getByRole('button', { name: 'Add p/b to favourites' }));
-    expect(invokeMock).toHaveBeenCalledWith('settings:update', { favoriteModels: [{ provider: 'p', model: 'a' }, { provider: 'p', model: 'b' }] });
+    fireEvent.click(screen.getByRole('button', { name: 'Add p/c to favourites' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove p/a from favourites' }));
-    expect(invokeMock).toHaveBeenCalledWith('settings:update', { favoriteModels: [] });
+    expect(invokeMock.mock.calls.filter(([channel]) => channel === 'settings:update').map(([, request]) => request)).toEqual([
+      { favoriteModels: [{ provider: 'p', model: 'a' }, { provider: 'p', model: 'b' }] },
+      { favoriteModels: [{ provider: 'p', model: 'a' }, { provider: 'p', model: 'b' }, { provider: 'p', model: 'c' }] },
+      { favoriteModels: [{ provider: 'p', model: 'b' }, { provider: 'p', model: 'c' }] }
+    ]);
+  });
+
+  it('opens above the pill when there is room, below it near the top of the window, and never taller than the room', () => {
+    const { container } = setupControls();
+    const pill = container.querySelector('[title="Model"]') as HTMLElement;
+    const at = (top: number) => {
+      pill.getBoundingClientRect = () => ({ top, bottom: top + 28, left: 300, right: 500, width: 200, height: 28, x: 300, y: top, toJSON: () => ({}) });
+      fireEvent.click(pill);
+      const panel = document.querySelector('.model-panel') as HTMLElement;
+      const result = [panel.dataset.side, panel.style.getPropertyValue('--mpc-room')];
+      fireEvent.mouseDown(document.body);
+      return result;
+    };
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    expect(at(800)).toEqual(['above', '784px']);
+    // The upper pane of a vertical split: too little room above, more below.
+    expect(at(200)).toEqual(['below', '656px']);
+    expect(at(400)).toEqual(['above', '384px']);
+  });
+
+  it('keeps one tab stop per column and closes when focus leaves the panel', () => {
+    const catalog = ['a', 'b'].map((id) => ({ id, provider: 'p', displayName: id.toUpperCase() }));
+    const { container } = setupControls({ activeModel: { provider: 'p', model: 'b' }, activeEffort: 'medium' });
+    act(() => useStore.setState({ models: { s_h: catalog } }));
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
+    const stops = (group: string) => [...screen.getByRole('group', { name: group }).querySelectorAll<HTMLElement>('[role^="menuitem"]')].filter((el) => el.tabIndex === 0).map((el) => el.getAttribute('aria-label') ?? el.textContent);
+    expect(stops('Harness')).toEqual(['Native']);
+    expect(stops('Models')).toEqual(['p/b']);
+    expect(stops('Reasoning effort')).toEqual(['medium']);
+    // Tab out of the panel dismisses it, as a menu does.
+    fireEvent.blur(screen.getByRole('textbox', { name: 'Search models' }), { relatedTarget: outside });
+    expect(screen.queryByRole('group', { name: 'Models' })).toBeNull();
+    outside.remove();
   });
 
   it('moves with the arrow keys within a column and across columns', () => {
@@ -484,9 +541,20 @@ describe('composer run controls', () => {
     expect(harness.getByRole('menuitemradio', { checked: true }).getAttribute('aria-label')).toBe('ACP · DeepSeek Harness');
     expect(screen.getByLabelText('Current selection').textContent).toMatch(/^ACP · DeepSeek Harness/);
     invokeMock.mockResolvedValueOnce(session('s_h', { config: { harness: 'acp', acpAgent: 'gemini-cli', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
+    // Each preset's description tells similar presets apart.
+    expect(harness.getByRole('menuitemradio', { name: /ACP · Gemini CLI/ }).getAttribute('title')).toContain('Gemini ACP');
     fireEvent.click(harness.getByRole('menuitemradio', { name: /ACP · Gemini CLI/ }));
     expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'acp', acpAgent: 'gemini-cli' });
     controls.unmount();
+
+    // A session saved without a preset runs the default one, so that row is the current one.
+    const implicit = setupControls({ config: { harness: 'acp', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });
+    act(() => {
+      useStore.setState({ settings: { acpAgents: presets } as never });
+    });
+    fireEvent.click(implicit.container.querySelector('[title="Model"]') as HTMLElement);
+    expect(within(screen.getByRole('group', { name: 'Harness' })).getByRole('menuitemradio', { checked: true }).getAttribute('aria-label')).toBe('ACP · DeepSeek Harness');
+    implicit.unmount();
 
     // With no preset, ACP shows why it cannot be picked.
     const bare = setupControls({ config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] });

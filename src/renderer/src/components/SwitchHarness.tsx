@@ -55,6 +55,8 @@ export interface HarnessChoice {
   /** Full name, e.g. `ACP · Gemini CLI`; a preset row shows only `preset` under an ACP heading. */
   label: string;
   preset?: string;
+  /** An ACP preset's own description, which tells similar presets apart. */
+  description?: string;
   current: boolean;
   disabled: boolean;
   hint?: string;
@@ -69,7 +71,9 @@ export function useHarnessChoices(session: SessionMeta): { choices: HarnessChoic
   const availabilityError = useStore((s) => s.availabilityError);
   const acpAgents = useStore((s) => s.settings?.acpAgents ?? NO_ACP_PRESETS);
   const reason = switchHarnessDisabledReason(session);
-  const { harness, acpAgent } = session.config;
+  const { harness } = session.config;
+  // An ACP session saved without a preset runs the default one (see main/harness/acp-launch.ts).
+  const acpAgent = harness === 'acp' ? session.config.acpAgent ?? 'dsh' : undefined;
   const ordered = [HARNESS_BY_ID[harness], ...HARNESSES.filter((x) => x.id !== harness)];
   const presets: HarnessChoice[] = [];
   const choices = ordered.flatMap((x): HarnessChoice[] => {
@@ -83,7 +87,7 @@ export function useHarnessChoices(session: SessionMeta): { choices: HarnessChoic
     }
     for (const preset of acpAgents) {
       const current = harness === 'acp' && acpAgent === preset.id;
-      presets.push({ key: `acp:${preset.id}`, harness: 'acp', acpAgent: preset.id, label: `${harnessShort('acp')} · ${preset.name}`, preset: preset.name, current, disabled: current || blocked, hint });
+      presets.push({ key: `acp:${preset.id}`, harness: 'acp', acpAgent: preset.id, label: `${harnessShort('acp')} · ${preset.name}`, preset: preset.name, description: preset.description || undefined, current, disabled: current || blocked, hint });
     }
     // An ACP session whose preset was since deleted still shows where it is.
     if (harness === 'acp' && !presets.some((row) => row.current)) return [{ key: 'acp', harness: 'acp', label: harnessShort('acp'), current: true, disabled: true }];

@@ -523,9 +523,9 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await electric.count()).toBe(0);
     expect((await saved())[0].config.fastMode).toBe(false);
     await confirm.click();
-    await menu.waitFor({ state: 'hidden' });
-    await modelPill.click();
+    // Answering the confirmation is not a press outside the panel, so it stays open behind it.
     await expect.poll(() => fast.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
+    expect(await menu.isVisible()).toBe(true);
     await electric.waitFor({ state: 'visible' });
     await requested.waitFor();
     expect(await low.getAttribute('aria-checked')).toBe('true');
@@ -536,6 +536,25 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(stored[0].status).toBe('idle');
     expect(stored[0].usage.turns).toBe(0);
     expect(await win.locator('.transcript .item').count()).toBe(0);
+
+    // In the upper pane of a vertical split the pill sits mid-window: the panel still fits the window,
+    // opening on whichever side has room and never covering the pill.
+    await win.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    await win.keyboard.press('Control+Shift+Backslash');
+    await expect.poll(() => win.locator('.pane').count(), { timeout: 10_000 }).toBe(2);
+    const upper = win.locator('.pane').first().locator('.composer .run-controls');
+    const upperPill = upper.getByRole('button', { name: /^Model:/ });
+    await upperPill.click();
+    const upperMenu = upper.getByRole('menu');
+    await upperMenu.getByRole('group', { name: 'Models', exact: true }).waitFor();
+    const [panel, pillBox] = await Promise.all([upperMenu.boundingBox(), upperPill.boundingBox()]);
+    if (!panel || !pillBox) throw new Error('Expected the upper pane’s model panel on screen');
+    expect(panel.y, 'panel top inside the window').toBeGreaterThanOrEqual(0);
+    expect(panel.y + panel.height, 'panel bottom inside the window').toBeLessThanOrEqual(viewport.height);
+    expect(panel.y + panel.height <= pillBox.y || panel.y >= pillBox.y + pillBox.height, 'panel does not cover the pill').toBe(true);
+    expect(await upperMenu.getByRole('textbox', { name: 'Search models', exact: true }).isVisible()).toBe(true);
+    await win.screenshot({ path: path.join(shots, 'models-09-model-panel-split.png'), animations: 'disabled' });
   }, 180_000);
 
   it('lists models on a session whose harness has not been started', async () => {
@@ -569,8 +588,11 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const text = await picker.innerText();
     expect(text).not.toContain('No models available');
     expect(text).not.toContain('Loading models');
-    // Every row carries its label, context and price in its description.
-    expect(await rows.evaluateAll((els) => els.every((el) => (el.getAttribute('title') ?? '').startsWith(el.getAttribute('aria-label') ?? '\0')))).toBe(true);
+    // Every row shows its context size (or a dash when unknown) and carries it in its description.
+    expect(await rows.evaluateAll((els) => els.every((el) => {
+      const title = el.getAttribute('title') ?? '';
+      return title.startsWith(el.getAttribute('aria-label') ?? '\0') && title.includes('Context ') && !!el.querySelector('.mpc-hint')?.textContent?.trim();
+    }))).toBe(true);
     await win.screenshot({ path: path.join(shots, 'models-01-fresh-session.png') });
 
     // Picking one sticks even with no process to tell about it.
@@ -774,7 +796,11 @@ describe.runIf(enabled)('model picker before the first message', () => {
     await modelPill.click();
     const effortGroup = controls.getByRole('menu').getByRole('group', { name: 'Reasoning effort', exact: true });
     await effortGroup.getByText(/does not support reasoning effort/).waitFor({ timeout: 60_000 });
-    expect(await effortGroup.getByRole('menuitemradio').count()).toBe(0);
+    // Claude's levels stay visible beside the note, every one disabled and none checked.
+    const levels = effortGroup.getByRole('menuitemradio');
+    expect(await levels.count()).toBeGreaterThan(0);
+    expect(await effortGroup.locator('[role="menuitemradio"]:not([disabled])').count()).toBe(0);
+    expect(await effortGroup.getByRole('menuitemradio', { checked: true }).count()).toBe(0);
     expect(await effortGroup.getByRole('menuitem').count()).toBe(0);
     expect(await modelPill.getAttribute('aria-label')).not.toContain('Effort:');
     const sessions = await win.evaluate(() => window.harness.invoke('sessions:list', undefined));

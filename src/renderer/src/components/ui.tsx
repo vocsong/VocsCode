@@ -173,7 +173,13 @@ export function Dropdown({
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Element;
+      if (ref.current?.contains(target)) return;
+      // A dialog opened from the menu (Fast mode's cost confirmation) sits above it: answering it is
+      // not a press outside the menu. A menu that itself lives inside a dialog still closes.
+      const stacked = target.closest?.('.modal-backdrop');
+      if (stacked && !stacked.contains(ref.current)) return;
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;

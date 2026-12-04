@@ -247,10 +247,11 @@
   font-weight: 400;
 }
 /* Model panel: Harness → Model → Effort columns under a breadcrumb of the current path. */
+/* --mpc-room is the measured space between the pill and the window edge on the side it opens. */
 .model-panel {
   display: flex;
   flex-direction: column;
-  height: min(500px, calc(100vh - 140px));
+  height: min(500px, var(--mpc-room, 500px));
   font-size: 12.5px;
 }
 .mpc-crumbs {
@@ -2151,6 +2152,11 @@
   padding: 0;
   overflow: hidden;
   border-radius: var(--radius-lg);
+}
+/* Near the top of the window (the upper pane of a vertical split) it opens below the pill instead. */
+.composer-actions .run-controls .dropdown-menu:has(.model-panel[data-side='below']) {
+  top: calc(anchor(--run-control bottom, 80px) + 8px);
+  bottom: auto;
 }
 .composer-actions .run-controls > .dropdown:first-child {
   flex: 0 1 auto;
