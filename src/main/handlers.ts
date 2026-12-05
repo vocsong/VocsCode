@@ -8,6 +8,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../shared/ipc';
+import { isBotsChannel } from '../shared/bots';
+import { SharedSkillsStore } from './shared-skills';
+import { registerBotHandlers } from './handlers/bots';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
 import { spawnTool } from './harness/spawn';
@@ -131,6 +134,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     if (channel.startsWith('vocsAccount:') && actor !== 'desktop') throw new Error('Vocs account sign-in requires the local desktop owner.');
     if (channel.startsWith('control:') && actor !== 'desktop') throw new Error('External control grants require the local desktop owner.');
     if (channel.startsWith('housekeep:') && actor !== 'desktop') throw new Error('Housekeep requires the local desktop owner.');
+    if (isBotsChannel(channel) && actor !== 'desktop') throw new Error('Vocs Bots requires the local desktop owner.');
     if (channel.startsWith('sharedSkills:') && actor !== 'desktop') throw new Error('Shared skills require the local desktop owner.');
     // The playbook pack writes into the user's harness homes: the desktop owner only.
     if (channel.startsWith('skillPack:') && actor !== 'desktop') throw new Error('Playbook skill sync requires the local desktop owner.');
@@ -193,7 +197,10 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   registerAppHandlers(ctx);
   registerSettingsProviderHandlers(ctx);
   registerHarnessHandlers(ctx);
-  registerSharedSkillHandlers(ctx);
+  let sharedSkills = deps.sharedSkills;
+  const skills = () => sharedSkills ??= new SharedSkillsStore(path.join(deps.desktop.userDataPath(), 'shared-skills.json'));
+  registerSharedSkillHandlers(ctx, skills);
+  registerBotHandlers(ctx, skills);
   registerMcpCuaHandlers(ctx);
   registerSessionHandlers(ctx);
   registerGitFsHandlers(ctx);

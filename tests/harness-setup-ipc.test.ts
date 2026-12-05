@@ -9,7 +9,7 @@ const { listeners, invoke, mainFrame, contents, ownerChannels, ownerDocument } =
     'vocsAccount:hubConnect', 'vocsAccount:hubCancel', 'vocsAccount:hubDisconnect',
     'housekeep:preview', 'housekeep:assess', 'housekeep:apply', 'housekeep:inventory', 'fs:writeText', 'intelligence:view', 'intelligence:promote', 'desktop:setFocus',
     'sharedSkills:list', 'sharedSkills:read', 'sharedSkills:create', 'sharedSkills:save', 'sharedSkills:review', 'sharedSkills:invoke',
-    'skillPack:status', 'skillPack:setEnabled', 'skillPack:dismissNotice'
+    'skillPack:status', 'skillPack:setEnabled', 'skillPack:dismissNotice', 'bots:status', 'bots:setPreview', 'bots:start'
   ];
   return { listeners: new Map<string, (event: { sender: unknown; senderFrame: unknown }, req: unknown) => unknown>(), invoke: vi.fn(), mainFrame, ownerChannels, ownerDocument,
     contents: { mainFrame, isLoadingMainFrame: vi.fn(() => false) } };
@@ -81,6 +81,21 @@ describe('local desktop setup authority', () => {
     mainFrame.url = `${ownerDocument}#settings`;
     await expect(handler(event, undefined)).resolves.toEqual({ ok: true });
     expect(invoke).toHaveBeenCalledExactlyOnceWith('sharedSkills:list', undefined, 'desktop');
+  });
+  it.each(['bots:status', 'bots:setPreview', 'bots:start'])('requires the exact attached desktop document for %s', async (channel) => {
+    const handler = listeners.get(channel)!;
+    const event = { sender: contents, senderFrame: mainFrame };
+    mainFrame.url = `${ownerDocument}?other`;
+    expect(() => handler(event, undefined)).toThrow(/trusted desktop page/);
+    mainFrame.url = ownerDocument;
+    mainFrame.detached = true;
+    expect(() => handler(event, undefined)).toThrow(/trusted desktop page/);
+    expect(() => handler({ ...event, senderFrame: null }, undefined)).toThrow(/trusted desktop page/);
+    expect(invoke).not.toHaveBeenCalled();
+    mainFrame.detached = false;
+    mainFrame.url = `${ownerDocument}#bots`;
+    await expect(handler(event, undefined)).resolves.toEqual({ ok: true });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(channel, undefined, 'desktop');
   });
   it.each(['subscriptions:read', 'subscriptions:claudeObserved', 'subscriptions:openUsage'])('refuses stale main frames for %s', (channel) => {
     mainFrame.detached = true;
