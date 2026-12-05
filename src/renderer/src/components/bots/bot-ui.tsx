@@ -1,0 +1,71 @@
+import type { BotBlockReason, BotHost, BotJobState, BotRunBinding, BotSelection } from '../../../../shared/bots';
+import { useStore, toastError } from '../../store';
+import { useBotsPreview } from '../../bots-preview';
+import { Button, Field } from '../ui';
+
+export type BotTask = <T>(operation: () => Promise<T>, refresh?: boolean) => Promise<T | undefined>;
+export const scriptedLabel = 'Scripted test output';
+
+const reasonText: Record<BotBlockReason, string> = {
+  archived: 'This bot is archived and cannot accept new work.',
+  brief_required: 'Enter a job brief.',
+  project_required: 'Select a project for this job.',
+  selection_required: 'Set a harness and model in the bot’s Settings.',
+  host_unavailable: 'The selected host is unavailable. No other host was selected.',
+  runner_unqualified: 'No qualified runner is available for this selection.'
+};
+
+export const jobStates: Record<BotJobState, [string, string]> = {
+  queued: ['Queued', 'Waiting to start.'],
+  starting: ['Starting', 'Starting is not confirmation that work is running.'],
+  running: ['Running', 'Work is reported in progress.'],
+  awaiting_owner: ['Awaiting owner', 'Waiting for owner input or approval.'],
+  completed: ['Completed', 'Work ended; completion does not verify the result.'],
+  blocked: ['Blocked', 'Work could not proceed. A receipt does not mean it ran.'],
+  failed: ['Failed', 'Work ended with an error.'],
+  cancelled: ['Cancelled', 'The job was cancelled.'],
+  interrupted: ['Interrupted', 'Work did not finish normally. Inspect its state before retrying.']
+};
+
+export function Blocked({ reasons }: { reasons: BotBlockReason[] }) {
+  return <div role="status" className="bots-card"><strong>Blocked</strong><ul>{reasons.map((reason) => <li key={reason}>{reasonText[reason]}</li>)}</ul></div>;
+}
+
+export function HostField({ label, value, hosts, inherited, onChange }: {
+  label: string; value: string | null; hosts: BotHost[]; inherited: string; onChange: (value: string | null) => void;
+}) {
+  return <Field label={label}><select value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+    <option value="">{inherited}</option>
+    {value && !hosts.some((host) => host.id === value) && <option value={value}>{value} (unavailable)</option>}
+    {hosts.map(({ id }) => <option value={id} key={id}>Local desktop ({id})</option>)}
+  </select></Field>;
+}
+
+export function SelectionSummary({ selection }: { selection: BotSelection }) {
+  const source = { job: 'Job override', bot: 'Bot override', owner: 'Owner default' }[selection.hostSource];
+  return <dl className="bots-binding">
+    <dt>Host</dt><dd>{selection.hostId} · {source}</dd>
+    <dt>Harness</dt><dd>{selection.harness ?? 'Not set'} · Bot default</dd>
+    <dt>Model</dt><dd>{selection.model ?? 'Not set'} · Bot default</dd>
+    <dt>Billing route</dt><dd>{selection.billingRoute}</dd>
+  </dl>;
+}
+
+export function Binding({ binding }: { binding: BotRunBinding }) {
+  return <p>{binding.runner === 'scripted' && <strong>{scriptedLabel} · </strong>}
+    {binding.hostId} · {binding.harness} · {binding.model} · Billing route: {binding.billingRoute}</p>;
+}
+
+export function openAssociatedSession(sessionId: string | null) {
+  const state = useStore.getState();
+  if (sessionId && state.view === 'bots' && useBotsPreview.getState().status?.enabled && state.sessions.some(({ id }) => id === sessionId)) {
+    void state.setActive(sessionId).catch(toastError);
+  }
+}
+
+export function SessionLink({ sessionId }: { sessionId: string | null }) {
+  const available = useStore((s) => s.sessions.some(({ id }) => id === sessionId));
+  if (!sessionId) return null;
+  return available ? <Button onClick={() => openAssociatedSession(sessionId)}>Open associated session</Button>
+    : <p className="muted">Associated session is not available in this window yet.</p>;
+}
