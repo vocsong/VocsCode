@@ -360,6 +360,7 @@ async function start(input) {
 function supervise() {
   // No shell interpolation: on Windows use an executable or node + a CLI's JS entry, not a .cmd shim.
   process.once('message', ([command, ...args]) => {
+    const started = harnessStartBound();
     const child = spawn(command, args, { stdio: 'inherit', windowsHide: true });
     let finished = false;
     let harness;
@@ -371,7 +372,7 @@ function supervise() {
     };
     // Identify the harness while it lives, but write it only with the exit: a live builder may be
     // rewriting its own status file.
-    child.once('spawn', () => { harness = harnessIdentity(child.pid); });
+    child.once('spawn', () => { if (started && validPid(child.pid)) harness = { pid: child.pid, startTime: started }; });
     child.once('error', (error) => {
       console.error(`Builder launch failed: ${error.message}`);
       finish(null, null, `Builder launch failed: ${error.message}`);
@@ -406,15 +407,12 @@ function readExit(file) {
 }
 
 // Windows keeps an exited harness's PID as its orphans' parent, so recording the harness lets a
-// status read find processes it left behind even when no poll saw them.
-function harnessIdentity(pid) {
-  try {
-    const harness = snapshotProcess(pid);
-    return harness?.startTime ? { pid, startTime: harness.startTime } : undefined;
-  } catch (error) {
-    console.error(`Builder harness not identified: ${error.message}`);
-    return undefined;
-  }
+// status read find processes it left behind even when no poll saw them (POSIX reparents them, so
+// it records nothing there). The clock read just before spawn is at or before the real creation
+// time, so everything the harness started still compares as later, and it needs no process query
+// that would keep the supervisor alive in the worktree.
+function harnessStartBound() {
+  return windows ? `windows:${BigInt(Date.now()) * 10_000n + 621355968000000000n}` : undefined;
 }
 
 // Facts only: the record stays pending, so a concurrent stop or cleanup still decides the outcome.

@@ -14,7 +14,7 @@ export { fileHash } from './skill-pack-hash';
  * scripts/skill-pack-version.mjs checks for a version bump against the merge base.
  */
 export const SKILL_PACK_VERSION = 15;
-export const SKILL_PACK_HASH = '50b5fcbf0fc548b660834cd8853c5a8e89aa466e56a7fd63964567de8cd526f5';
+export const SKILL_PACK_HASH = '5d0a5638db0ce144079425d041906ade5f1feaa40031e934ac8599cad8c009bb';
 
 /** skill name → relative file path (forward slashes) → LF text. */
 export type SkillPackBundle = ReadonlyMap<string, ReadonlyMap<string, string>>;
