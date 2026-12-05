@@ -103,6 +103,13 @@
       ]
     },
     {
+      "id": "mirror-transport-ordering",
+      "paths": ["src/main/remote/mirror-transport.ts", "tests/formal-mirror-transport-ordering.test.ts"],
+      "checks": [
+        { "id": "formal.mirror-transport-ordering", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/mirror-transport-ordering.md" }
+      ]
+    },
+    {
       "id": "analytics-sync",
       "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
       "checks": [

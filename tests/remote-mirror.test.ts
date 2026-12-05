@@ -4,6 +4,7 @@
  *  host. The builder talks to a stub host, so no relay is involved. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { capItems, MAX_SNAPSHOT_BYTES, RemoteMirror } from '../src/main/remote/mirror';
+import { RemoteMirrorTransport } from '../src/main/remote/mirror-transport';
 import { MIRROR_MAX_BLOB_CHARS } from '../relay/src/core';
 import { importAesKey, openBlob, randomKeyB64 } from '../src/shared/crypto';
 import type { MirrorIndex, MirrorSnapshot } from '../src/shared/mirror';
@@ -53,6 +54,33 @@ function harness(opts: { secret: string; puts: Put[]; cleared: () => void; relay
     deleteMirrorSession: async (id: string) => void opts.deleted?.push(id)
   } as unknown as RemoteHost;
 }
+
+it('keeps only the newest waiting index and lets a different path upload independently', async () => {
+  const sent: string[] = [];
+  const replies: Array<() => void> = [];
+  const transport = new RemoteMirrorTransport({
+    enrolled: () => true,
+    isOff: () => false,
+    log: () => undefined,
+    relayFetch: (path, init) => new Promise((resolve) => {
+      const { ct } = JSON.parse(String(init?.body)) as { ct: string };
+      sent.push(`${path}: ${ct}`);
+      replies.push(() => resolve(new Response(null, { status: 204 })));
+    })
+  });
+  const first = transport.put('index', undefined, { iv: 'iv', ct: 'first' });
+  const middle = transport.put('index', undefined, { iv: 'iv', ct: 'middle' });
+  const latest = transport.put('index', undefined, { iv: 'iv', ct: 'latest' });
+  const sessionWrite = transport.put('session', 's1', { iv: 'iv', ct: 'session' });
+  expect(sent).toEqual(['/v1/mirror: first', '/v1/mirror/s1: session']);
+  expect(await middle).toBe(false);
+  replies[0]();
+  expect(await first).toBe(true);
+  expect(sent).toEqual(['/v1/mirror: first', '/v1/mirror/s1: session', '/v1/mirror: latest']);
+  replies[2]();
+  replies[1]();
+  expect(await Promise.all([latest, sessionWrite])).toEqual([true, true]);
+});
 
 describe('offline mirror builder', () => {
   it('debounces a session snapshot and seals it under the host key', async () => {
