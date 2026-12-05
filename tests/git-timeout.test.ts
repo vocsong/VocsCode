@@ -11,7 +11,8 @@ const { which, runCapture } = vi.hoisted(() => ({ which: vi.fn(), runCapture: vi
 
 vi.mock('../src/main/runtime', () => ({ which, runCapture }));
 
-import { gitBranchesOverview, gitDiff, gitSummary } from '../src/main/git';
+import { BotPrivateFiles } from '../src/main/bots/private-files';
+import { gitBranchesOverview, gitCommit, gitDiff, gitStageAll, gitSummary } from '../src/main/git';
 import { makeFileChange } from '../src/main/util/file-changes';
 
 const GIT = '/usr/bin/git';
@@ -21,6 +22,7 @@ interface Reply {
   stdout?: string;
   stderr?: string;
   timedOut?: boolean;
+  truncated?: boolean;
 }
 
 const replies = new Map<string, Reply>();
@@ -56,6 +58,21 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
+});
+
+it('returns fixed diagnostics for truncated Git status output', async () => {
+  const capture = { stdout: '?? partial.txt\n', truncated: true };
+  gitReply(STATUS, { ...capture, code: 0 });
+  gitReply(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], { ...capture, code: 1 });
+  const summary = await gitSummary(root);
+  const policy = new BotPrivateFiles(path.join(root, 'data'));
+  const stage = await gitStageAll(root, policy);
+  expect({ summary: { files: summary.files, error: summary.error }, stage }).toEqual({
+    summary: { files: [], error: 'git status output was truncated — the change list is too large to display.' },
+    stage: { ok: false, error: 'Could not check changes before staging: git status output was truncated.' }
+  });
+  await expect(gitCommit(root, 'Do not commit an unchecked index', policy)).resolves.toEqual({ ok: false, output: 'Private file is not available.' });
+  expect(runCapture.mock.calls.some(([, args]) => args[0] === 'add' || args[0] === 'commit')).toBe(false);
 });
 
 describe('gitSummary', () => {

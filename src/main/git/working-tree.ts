@@ -45,7 +45,8 @@ export async function gitSummary(cwd: string, policy?: BotPrivateFiles): Promise
   ]);
   const base = { isRepo: true as const, root, branch: branch.code === 0 ? branch.stdout.trim() || undefined : undefined };
   // A partial status list is not usable: report the failure instead of rendering a subset of files.
-  if (status.code !== 0 || status.truncated) {
+  if (status.truncated) return { ...base, files: [], error: 'git status output was truncated — the change list is too large to display.' };
+  if (status.code !== 0) {
     return { ...base, files: [], error: timedOut(status) ? 'git status timed out — the change list could not be loaded. Refresh to retry.' : `git status failed: ${failure(status)}` };
   }
   const counts = new Map<string, { additions: number; deletions: number }>();
@@ -122,8 +123,9 @@ export async function gitDiff(cwd: string, file?: string, staged = false, policy
   if (policy && changes) {
     if (timedOut(changes)) return { diff: '', error: diffTimeoutMessage() };
     if (changes.truncated) return { diff: '', error: truncation };
-    if (changes.code !== 0 && (staged || !/bad revision 'HEAD'|ambiguous argument 'HEAD'/.test(changes.stderr))) {
-      return { diff: '', error: `git diff failed: ${failure(changes)}` };
+    if (changes.code !== 0) {
+      const head = staged ? undefined : await git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+      if (head?.code !== 1 || head.truncated || timedOut(head)) return { diff: '', error: `git diff failed: ${failure(changes)}` };
     }
     const fields = changes.stdout.split('\0');
     for (let i = 0; i < fields.length - 1;) {
@@ -187,7 +189,10 @@ export async function gitRevertFile(cwd: string, file: string, policy?: BotPriva
   return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr || r.stdout };
 }
 
-export async function gitStageAll(cwd: string, policy?: BotPrivateFiles): Promise<{ ok: boolean; error?: string }> {
+type StageResult = { ok: true } | { ok: false; error: string; refused?: true };
+const privateStagingRefusal = (): StageResult => ({ ok: false, error: PRIVATE_FILE_ERROR, refused: true });
+
+async function stageAll(cwd: string, policy?: BotPrivateFiles): Promise<StageResult> {
   const root = policy ? await gitRoot(cwd) : null;
   let exclusions: string[] = [];
   if (root && policy) {
@@ -195,22 +200,40 @@ export async function gitStageAll(cwd: string, policy?: BotPrivateFiles): Promis
     try {
       namespace = await policy.stagingExclusions(root);
     } catch {
-      return { ok: false, error: PRIVATE_FILE_ERROR };
+      return privateStagingRefusal();
     }
     exclusions = namespace.pathspecs;
     const status = await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames']);
-    if (status.code !== 0 || status.truncated) return { ok: false, error: `Could not check changes before staging: ${failure(status)}` };
-    for (const entry of status.stdout.split('\0').filter(Boolean)) {
+    if (status.code !== 0) {
+      const detail = status.truncated ? 'git status output was truncated.' : failure(status);
+      return { ok: false, error: `Could not check changes before staging: ${detail}`, refused: true };
+    }
+    if (status.truncated && exclusions.length) {
+      // Exclusions cannot remove an existing staged change. Check the namespace separately.
+      const includes = exclusions.map((spec) => spec.replace(':(exclude,', ':('));
+      const staged = await git(root, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--', ...includes]);
+      if (staged.code !== 0 || staged.truncated || staged.stdout.split('\0').some((name) => name && namespace.reserves(path.join(root, name)))) {
+        return privateStagingRefusal();
+      }
+    }
+    // Keep staging above the capture cap. A junction or hard-link alias in such a change
+    // set can escape the per-entry check; the direct namespace exclusions still apply.
+    for (const entry of status.truncated ? [] : status.stdout.split('\0').filter(Boolean)) {
       const target = path.join(root, entry.slice(3));
       if (namespace.reserves(target)) {
         // Excludes prevent future adds, but an already-staged private change could still commit.
-        if (entry[0] !== ' ' && entry[0] !== '?') return { ok: false, error: PRIVATE_FILE_ERROR };
-      } else if (await policy.blocks(target)) return { ok: false, error: PRIVATE_FILE_ERROR };
+        if (entry[0] !== ' ' && entry[0] !== '?') return privateStagingRefusal();
+      } else if (await policy.blocks(target)) return privateStagingRefusal();
     }
   }
   // Use exclusions even if no reserved file exists yet: an atomic save may start during add.
   const r = await git(exclusions.length ? (root ?? cwd) : cwd, ['add', '-A', ...(exclusions.length ? ['--', ...exclusions] : [])]);
   return r.code === 0 ? { ok: true } : { ok: false, error: failure(r) };
+}
+
+export async function gitStageAll(cwd: string, policy?: BotPrivateFiles): Promise<{ ok: boolean; error?: string }> {
+  const result = await stageAll(cwd, policy);
+  return result.ok ? result : { ok: false, error: result.error };
 }
 
 /** Commits and a bounded patch between `base` and `head` (or HEAD), for a PR reflection. */
@@ -230,8 +253,9 @@ export async function gitCommit(cwd: string, message: string, policy?: BotPrivat
     const head = await git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
     if (head.code === 0) return { ok: false, output: 'This repository already has commits.' };
   }
-  const stage = await gitStageAll(cwd, policy);
-  if (!stage.ok) return { ok: false, output: stage.error ?? 'git add failed' };
+  const stage = await stageAll(cwd, policy);
+  if (!stage.ok && stage.refused) return { ok: false, output: PRIVATE_FILE_ERROR };
+  // A failed add can leave a usable index. Let Git commit what was already staged.
   const r = await git(cwd, ['commit', ...(initial ? ['--allow-empty'] : []), '-m', initial ? message.trim() || 'Initial commit' : message]);
   return { ok: r.code === 0, output: (r.stdout + r.stderr).trim() || (initial ? (r.code === 0 ? 'Created the initial commit.' : 'git commit failed') : '') };
 }

@@ -32,7 +32,7 @@ async function fixture({ external = false, hardLink = true, dataName = 'data', i
   const root = external ? path.join(base, 'repo') : base;
   if (external) await fs.mkdir(root);
   const userData = path.join(base, dataName);
-  await fs.mkdir(userData);
+  if (userData !== root) await fs.mkdir(userData);
   const cwd = nestedSession ? path.join(root, 'nested-session') : root;
   if (nestedSession) await fs.mkdir(cwd);
   const registry = createHandlerRegistry({
@@ -143,8 +143,11 @@ it('limits a single-file diff and revert to the checked literal path from a subf
   expect(blocks.mock.calls.map(([p]) => p)).toEqual([target, target]);
 });
 
-it.each(['visible', 'ignored'])('stages and commits ordinary files with %s userData inside the repo', async (visibility) => {
-  const f = await fixture({ hardLink: false, dataName: 'data[local]' });
+it.each([
+  ['visible', 'data[local]'], ['ignored', 'data[local]'],
+  ['visible', 'data'], ['ignored', 'data'], ['visible', '.']
+])('stages and commits ordinary files with %s userData at %s', async (visibility, dataName) => {
+  const f = await fixture({ hardLink: false, dataName });
   const git = realGit(f.root);
   const ignored = visibility === 'ignored';
   if (ignored) await fs.writeFile(path.join(f.root, '.gitignore'), '/data*/\n');
@@ -160,6 +163,41 @@ it.each(['visible', 'ignored'])('stages and commits ordinary files with %s userD
   expect(git('diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').trim().split('\n')).toEqual(['added.txt', 'ordinary.png']);
   expect(git('ls-files').trim().split('\n')).toEqual([...firstFiles.slice(0, -1), 'added.txt', 'ordinary.png']);
   expect(f.deniedBytes).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('uses exclusions on truncated status and refuses an already staged store path (%s)', async (stagedPrivate) => {
+  const f = await fixture({ hardLink: false });
+  const git = realGit(f.root);
+  if (stagedPrivate) git('add', '--', 'data/bots.json');
+  const realCapture = capture.getMockImplementation();
+  capture.mockImplementation(async (...args: unknown[]) => {
+    const [, argv] = args as [string, string[]];
+    if (argv[0] === 'status') return { stdout: '?? ordinary.png\0?? partial', stderr: '', code: 0, truncated: true };
+    return realCapture?.(...args);
+  });
+  const blocks = vi.spyOn(BotPrivateFiles.prototype, 'blocks');
+  await expect(f.invoke('git:stageAll', {}, 'desktop')).resolves.toEqual(stagedPrivate
+    ? { ok: false, error: 'Private file is not available.' }
+    : { ok: true });
+  expect(git('ls-files').trim()).toBe(stagedPrivate ? 'data/bots.json' : 'ordinary.png');
+  expect(blocks).not.toHaveBeenCalled();
+});
+
+it('commits the existing index when Git add fails', async () => {
+  const f = await fixture({ hardLink: false });
+  const git = realGit(f.root);
+  git('commit', '--allow-empty', '-qm', 'Seed HEAD');
+  git('add', '--', 'ordinary.png');
+  await fs.writeFile(path.join(f.root, 'unreadable.txt'), 'not staged');
+  const realCapture = capture.getMockImplementation();
+  capture.mockImplementation(async (...args: unknown[]) => {
+    const [, argv] = args as [string, string[]];
+    if (argv[0] === 'add') return { stdout: '', stderr: 'fatal: adding files failed', code: 1 };
+    return realCapture?.(...args);
+  });
+  await expect(f.invoke('git:commit', { message: 'Commit staged file' }, 'desktop')).resolves.toMatchObject({ ok: true });
+  expect(git('ls-tree', '--name-only', '-r', 'HEAD').trim()).toBe('ordinary.png');
+  expect(git('status', '--porcelain').trim()).toMatch(/\?\? unreadable\.txt/);
 });
 
 it('refuses to stage or preview a changed tracked alias without delegating a content command', async () => {
@@ -216,6 +254,41 @@ it('reads an inode-zero open file only when both path and handle are off the sto
   await expect(different.invoke('fs:read', { path: 'ordinary.png' })).resolves.toMatchObject({ content: 'ordinary' });
   expect(different.ordinaryBytes).toHaveBeenCalledOnce();
   expect(different.deniedBytes).not.toHaveBeenCalled();
+});
+
+it.each(['ELOOP', 'EACCES'])('handles %s without authorizing a content read', async (code) => {
+  const f = await fixture({ hardLink: false });
+  const git = realGit(f.root);
+  git('commit', '--allow-empty', '-qm', 'Seed HEAD');
+  const policy = new BotPrivateFiles(path.dirname(f.privateFile));
+  const stat = fs.stat.bind(fs);
+  const opened = await stat(f.ordinary, { bigint: true });
+  vi.spyOn(fs, 'stat').mockImplementation(async (target, options) => {
+    if (path.resolve(String(target)) === f.ordinary) throw Object.assign(new Error(code), { code });
+    return stat(target, options);
+  });
+  const summary = await f.invoke('git:summary', {});
+  const commit = await f.invoke('git:commit', { message: 'Commit ordinary changes' }, 'desktop');
+  expect({ summary, commit }).toMatchObject(code === 'ELOOP'
+    ? { summary: { files: [{ path: 'ordinary.png', additions: undefined }] }, commit: { ok: true } }
+    : { summary: { files: [] }, commit: { ok: false, output: 'Private file is not available.' } });
+  expect(await policy.blocks(f.ordinary, opened)).toBe(true);
+  expect(f.ordinaryBytes).not.toHaveBeenCalled();
+  expect(f.deniedBytes).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform === 'win32')('lists and commits a self-looping symlink without reading its target', async () => {
+  const f = await fixture({ hardLink: false });
+  const git = realGit(f.root);
+  await fs.symlink('loop', path.join(f.root, 'loop'));
+  const summary = await f.invoke('git:summary', {});
+  const commit = await f.invoke('git:commit', { message: 'Commit loop' }, 'desktop');
+  expect({ summary, commit }).toMatchObject({
+    summary: { files: expect.arrayContaining([expect.objectContaining({ path: 'loop', additions: undefined })]) },
+    commit: { ok: true }
+  });
+  expect(git('ls-tree', 'HEAD', 'loop')).toMatch(/^120000 blob /);
+  expect(f.deniedBytes).not.toHaveBeenCalled();
 });
 
 it('checks the opened identity even when the path passed the earlier metadata check', async () => {
@@ -324,6 +397,22 @@ it.each(['hard link', 'directory alias'])('denies a tracked %s to a private file
   await expect(f.invoke('git:diff', {})).resolves.toEqual({ diff: '', error });
   expect(contentCommand).not.toHaveBeenCalled();
   expect(f.deniedBytes).not.toHaveBeenCalled();
+});
+
+it.each([1, 0])('uses HEAD verification exit %s for a localized diff error', async (headCode) => {
+  const f = await fixture({ hardLink: false });
+  const stderr = "fatal: Mehrdeutiges Argument 'HEAD'";
+  const run = (stdout: string, code = 0, err = '') => ({ stdout, stderr: err, code });
+  capture.mockImplementation(async (_bin, args: string[]) => {
+    if (args.includes('--show-toplevel')) return run(f.root);
+    if (args.join(' ') === 'rev-parse --verify --quiet HEAD') return run(headCode === 0 ? 'deadbeef' : '', headCode);
+    if (args[0] === 'diff') return run('', 128, stderr);
+    if (args[0] === 'ls-files') return run('ordinary.png\0');
+    throw new Error('Unexpected synthetic Git command');
+  });
+  await expect(f.invoke('git:diff', {})).resolves.toEqual(headCode === 1
+    ? { diff: expect.stringContaining('+ordinary') }
+    : { diff: '', error: `git diff failed: ${stderr}` });
 });
 
 it('checks individual and aggregate Git previews before untracked file reads', async () => {

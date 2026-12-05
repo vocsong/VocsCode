@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 export const BOT_STORE_FILENAME = 'bots.json';
 const nativePath = promisify(realpath.native);
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+const loop = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ELOOP';
 const sameIdentity = (a: BigIntStats, b: BigIntStats) => a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
 
 function pathKey(target: string): string {
@@ -66,10 +67,13 @@ export class BotPrivateFiles {
     const relatives = [...relativeRoots];
     const pathspecs = relatives.flatMap((relative) => {
       const prefix = relative ? `${relative.split(path.sep).join('/')}/` : '';
-      // Use singleton character classes for literal glob characters. Git treats a literal
-      // pathspec as an explicit request to add its ignored parent, even on an exclusion.
-      const globPrefix = prefix.replace(/[\\*?[\]]/g, (character) => character === '\\' ? '\\\\' : `[${character}]`);
-      return [`:(exclude,glob${icase})${globPrefix}[b]ots.json`, `:(exclude,glob${icase})${globPrefix}${BOT_STORE_FILENAME}.*.tmp`];
+      // Leave Git no literal prefix: even an exclusion can otherwise name an ignored parent.
+      const name = `${prefix}${BOT_STORE_FILENAME}`;
+      const first = name.charAt(0);
+      // Git's glob classes match bytes. For non-ASCII names, escape the leading byte instead.
+      const start = /^[\x20-\x7e]$/.test(first) ? `[${/[!^\\]/.test(first) ? '\\' : ''}${first}]` : `\\${first}`;
+      const glob = start + name.slice(1).replace(/[\\*?[\]]/g, (character) => character === '\\' ? '\\\\' : `[${character}]`);
+      return [`:(exclude,glob${icase})${glob}`, `:(exclude,glob${icase})${glob}.*.tmp`];
     });
     return { pathspecs, reserves: (target) => relatives.some((relative) => this.named(target, path.join(directory, relative))) };
   }
@@ -107,17 +111,22 @@ export class BotPrivateFiles {
       });
       if (this.named(target, root)) return true;
       const canonical = await nativePath(target).catch(async (error: unknown) => {
-        if (!missing(error) || opened) throw error;
+        if (opened) throw error;
+        // An unresolvable link has no target to compare. Only relax the metadata check.
+        if (loop(error)) return null;
+        if (!missing(error)) throw error;
         // Also reserve a not-yet-created file reached through an existing directory alias.
         const parent = await nativePath(path.dirname(target)).catch((parentError: unknown) => {
+          if (loop(parentError)) return null;
           if (!missing(parentError)) throw parentError;
           return path.dirname(target);
         });
-        return path.join(parent, path.basename(target));
+        return parent === null ? null : path.join(parent, path.basename(target));
       });
+      if (canonical === null) return false;
       if (this.named(canonical, root)) return true;
       const current = await fs.stat(canonical, { bigint: true }).catch((error: unknown) => {
-        if (!opened && missing(error)) return null;
+        if (!opened && (missing(error) || loop(error))) return null;
         throw error;
       });
       const identity = opened ?? current;
