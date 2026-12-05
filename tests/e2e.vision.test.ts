@@ -14,7 +14,7 @@ import { promises as fs, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
-import { openAnalytics, openNewSession, pickModel, seedSettings } from './e2e-ui';
+import { newSessionHarness, openAnalytics, openNewSession, pickModel, seedSettings } from './e2e-ui';
 import { AnalyticsStore } from '../src/main/analytics';
 import { SessionStore } from '../src/main/store';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
@@ -77,7 +77,7 @@ describe.runIf(enabled)('vision capability UI', () => {
 
     // A DeepSeek model: the built-in catalog marks the whole provider text-only.
     await openNewSession(win);
-    await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: /^Native loop$/ }) }).click();
+    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
     await pickModel(win, 'deepseek/deepseek-v4-flash');
     await win.fill('textarea[placeholder="What should the agent do?"]', 'hello');
     await win.click('button:has-text("Start session")');

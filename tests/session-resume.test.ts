@@ -27,6 +27,7 @@ import { PiAdapter } from '../src/main/harness/pi';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { NativeAdapter } from '../src/main/harness/native';
 import { deferred, withTimeout } from '../src/main/util/async';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
@@ -235,13 +236,13 @@ function makeAdapterCtx(opts: { harness: HarnessId; ref?: HarnessRef; permission
   const events: SessionEvent[] = [];
   const items = new Map<string, TranscriptItem>();
   const logs: { level: string; message: string }[] = [];
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id,
     session: () => meta,
     settings: () => defaultSettings(),
     runtime: opts.runtime ?? (opts.harness === 'claude'
       ? { resolve: () => ({ path: process.execPath, source: 'system' }) }
-      : { resolve: () => null, resource: () => '/tmp/resource' }) as never,
+      : { resolve: () => null, resource: () => '/tmp/resource' }),
     sessionDir: nextSessionDir(),
     permissionMode: () => meta.config.permissionMode,
     effort: () => undefined,
@@ -256,11 +257,12 @@ function makeAdapterCtx(opts: { harness: HarnessId; ref?: HarnessRef; permission
     },
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
     log: (level: string, message: string) => logs.push({ level, message }),
-    readJson,
+    // The spy is typed loosely so tests can script any persisted shape; narrow it to the generic.
+    readJson: readJson as HarnessContext['readJson'],
     writeJson,
     mcpServers: async () => [],
     ownedMcpIds: () => []
-  } as unknown as HarnessContext;
+  });
   return { ctx, meta, events, items, logs, readJson, writeJson };
 }
 

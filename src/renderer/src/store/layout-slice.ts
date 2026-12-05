@@ -3,14 +3,15 @@
  */
 import { parseGitHubPullRequestUrl } from '../../../shared/github-pull-request';
 import type { GitPullRequestDetail } from '../../../shared/types';
-import { invoke, invokeErrorMessage } from '../api';
+import { invoke, invokeErrorMessage, canInvoke } from '../api';
 import { showOutsideFile } from '../file-open';
 import { workspaceRelativePath } from '../file-refs';
 import * as panes from '../panes';
 import type { FilePreviewTarget } from '../panes';
 import { loadPins, savePins } from '../pins';
 import { applyNav, markPanelBottomOpened, pushHistory } from './helpers';
-import type { Getter, Setter, State, StoreRuntime } from './types';
+import { sessionHasRoutines } from './routines';
+import { DEFAULT_PANEL_TAB, type Getter, type Setter, type State, type StoreRuntime } from './types';
 
 type LayoutSliceKeys =
   | 'activeId'
@@ -79,7 +80,7 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
     analyticsRange: 30,
     sidebarOpen: true,
     panelOpen: true,
-    panelTab: 'changes',
+    panelTab: DEFAULT_PANEL_TAB,
     panelBottomTab: 'mcp',
     panelBottomOpened: [],
     panelFocus: 'top',
@@ -186,7 +187,9 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
     setPanelTab(tab) {
       // MCP moved to the lower half; asking for that tab opens the half instead of an empty top pane.
       if (tab === 'mcp') get().setPanelBottomTab('mcp');
-      else set({ panelTab: tab, panelOpen: true, panelFocus: 'top', panelPeek: true });
+      else if (tab !== 'routines' || sessionHasRoutines(get().activeId)) {
+        set({ panelTab: tab, panelOpen: true, panelFocus: 'top', panelPeek: true });
+      }
     },
 
     setGitPanelView(gitPanelView) {
@@ -233,6 +236,18 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
       const target = path.trim();
       const rel = workspaceRelativePath(root, target);
       if (rel === null) {
+        // Outside the session folder: a page opens in the browser, everything else previews here
+        // read-only. Without the desktop channels, revealing it in the file manager stays the limit.
+        if (/\.(?:html?|xhtml)$/i.test(target) && canInvoke('app:openLocalDocument')) {
+          void invoke('app:openLocalDocument', { sessionId, path: target });
+          return;
+        }
+        if (canInvoke('fs:readExternal') && /^(?:[A-Za-z]:[\\/]|\/)/.test(target)) {
+          const file: FilePreviewTarget = { sessionId, path: target, nonce: ++rt.fileNonce, external: true, ...(line && line > 0 ? { line } : {}) };
+          const layout = panes.openFilePreview(st.layout, file);
+          set({ panelTab: 'files', panelFocus: 'top', panelPeek: true, view: 'chat', panelOpen: true, ...(layout !== st.layout ? { layout } : {}) });
+          return;
+        }
         void showOutsideFile(sessionId, root, target, (text, kind) => get().toast(text, kind));
         return;
       }

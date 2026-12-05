@@ -12,10 +12,12 @@ One-way flow: `develop` → `master` → tag → CI build → GitHub Release. `m
 
 Branch rulesets (Settings → Rules → Rulesets):
 
-- **`master requires the full CI tier`** — required status checks, **no bypass**: all four CI jobs
+- **`master requires the full CI tier`** — required status checks, **no bypass**: all four CI checks
   (`typecheck · test · build (ubuntu)`, `e2e, no provider credit (windows)`,
   `Windows ownership and recovery (offline)`, `Windows packaged-app smoke (offline)`) must pass on a
-  PR before it can merge into `master`.
+  PR before it can merge into `master`. The first two pass only when every shard behind them passed
+  (see [TESTING.md](TESTING.md#which-suite-a-change-must-keep-passing)); keep these names when
+  reshaping `ci.yml`, or update the rulesets in the same change.
 - **`develop requires the fast CI gate`** — required status check, **no bypass**:
   `typecheck · test · build (ubuntu)`.
 - **`master require PR and approval`** — PR, approval, no deletion and no force-push; this review

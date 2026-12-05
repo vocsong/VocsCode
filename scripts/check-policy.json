@@ -110,6 +110,13 @@
       ]
     },
     {
+      "id": "oauth-grant-custody",
+      "paths": ["src/main/mcp/oauth.ts", "tests/formal-oauth-grant-custody.test.ts"],
+      "checks": [
+        { "id": "formal.oauth-grant-custody", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/oauth-grant-custody.md" }
+      ]
+    },
+    {
       "id": "analytics-sync",
       "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
       "checks": [
@@ -233,6 +240,13 @@
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [
         { "id": "review.e2e-coverage", "kind": "manual", "required": true, "procedure": "L2: Identify changed user-visible flows. Use the affected-flow row in docs/TESTING.md (or add a suite if no row covers a new flow). Run only the affected no-provider suites with node scripts/e2e-guard.mjs using the same checkout's build. For changes not practical to automate, follow the narrow manual exception in Keeping the suites alive." }
+      ]
+    },
+    {
+      "id": "renderer-css-layers",
+      "paths": ["src/renderer/src/**/*.css", "tests/store-reset-and-layers.test.ts"],
+      "checks": [
+        { "id": "offline.renderer-css-layers", "kind": "suite", "required": true, "command": "node scripts/test-changed-selected.mjs --css-layers" }
       ]
     },
     {

@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { emptyUsage } from '../src/main/models/static-models';
 import { deferred } from '../src/main/util/async';
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
@@ -19,7 +19,7 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 function fixture(observe: { queued(count: number): void; prompt(text: string): void; acknowledge(text: string): void }) {
   const meta = { config: { harness: 'pi', permissionMode: 'ask' }, usage: emptyUsage(), cwd: '.', harnessRef: {}, queued: 0 } as SessionMeta;
   const errors: unknown[] = [];
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     session: () => meta,
     emit: (event: SessionEvent) => { if (event.type === 'error') errors.push(event.message); },
     updateMeta: (patch: Partial<SessionMeta>) => {
@@ -28,7 +28,7 @@ function fixture(observe: { queued(count: number): void; prompt(text: string): v
     },
     updateRef: () => {},
     log: () => {},
-  } as unknown as HarnessContext;
+  });
   const adapter = new PiAdapter(ctx);
   const rpc = adapter as unknown as {
     child: unknown;

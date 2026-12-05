@@ -58,8 +58,11 @@ import {
   type ControlledTurn,
   type ControlledTurnResult,
   type SessionActivity,
-  type SessionManagerDeps
+  type SessionManagerDeps,
+  type SessionSendSource
 } from './session-types';
+import type { Routine } from '../shared/routines';
+import type { RoutineDelivery, RoutineSessionState } from './routines/scheduler';
 
 export { titleFromPrompt };
 export type { ControlledTurnResult, SessionActivity, SessionManagerDeps };
@@ -77,6 +80,14 @@ class ControlledStartRefused extends Error {}
 const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Shared skill turn.';
 
 /** Internal only: never read the payload or authority for a Shared turn from a generic UserInput. */
+type RoutineReceipt = { provenance: Pick<Routine, 'id' | 'name'>; delivery?: RoutineDelivery };
+interface RoutineAdmission {
+  handOff?: () => void;
+  check(): void;
+  record(): void;
+  reportFailure(error: unknown): void;
+}
+
 interface SharedSkillAdmission {
   assertCurrent(): void;
   beforeSend(): Promise<void>;
@@ -622,6 +633,7 @@ export class SessionManager {
     }
     const tWorktree = Date.now();
     await this.deps.store.remove(id);
+    await this.cleanupRoutines(id);
     const tStore = Date.now();
     this.deps.log('info', `[${id}] session deleted (${meta.config.harness}, "${meta.title.slice(0, 60)}")${meta.worktreeBranch ? `; worktree ${meta.worktreeBranch} ${removeWt ? 'removed' : 'kept'}` : ''}`);
     if (tStore - t0 >= 1000) this.deps.log('warn', `slow session delete ${id}: stop ${tStop - t0}ms, worktree ${tWorktree - tStop}ms, store ${tStore - tWorktree}ms`);
@@ -747,6 +759,7 @@ export class SessionManager {
         Object.assign(meta, before);
         throw new Error(removed ? 'Worktree removed; the session archive could not be saved. Its branch is retained.' : 'The session archive could not be saved.', { cause: error });
       }
+      await this.cleanupRoutines(id);
       this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
       this.pushSessions();
       return removed;
@@ -783,7 +796,19 @@ export class SessionManager {
       }
     }
     this.deps.log('info', `[${id}] session ${archived ? 'archived' : 'unarchived'}${archived && removeWt && meta.worktreeBranch ? ` (worktree removed${forceWt ? ', forced' : ''})` : ''}`);
-    return this.patch(id, { archived });
+    // Retry while still archived so a stale routine cannot fire during a successful cleanup.
+    if (!archived && meta.archived) await this.cleanupRoutines(id);
+    const updated = await this.patch(id, { archived });
+    if (archived) await this.cleanupRoutines(id);
+    return updated;
+  }
+
+  private async cleanupRoutines(id: string): Promise<void> {
+    try { await this.deps.routines?.removeForSession(id); }
+    catch (error) {
+      // Deleted and archived sessions remain ineligible even if routine storage is unavailable.
+      this.deps.log('warn', `[${id}] could not remove routines: ${errorMessage(error)}`);
+    }
   }
 
   /**
@@ -822,10 +847,10 @@ export class SessionManager {
   }
 
   /**
-   * Stops or steers one subagent run by sending the extension command straight to the harness.
-   * The command is not a user message: it must not appear in the transcript or start a turn, so it
-   * bypasses `send` and talks to the live adapter. Only harnesses with per-run control accept it —
-   * the Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
+   * Stops or steers one subagent run through the live adapter's acknowledged per-run control.
+   * It is not a user message: it must not reach the parent, appear in the transcript or start a
+   * turn, so it never goes through `send`. Only harnesses with per-run control accept it — the
+   * Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
    */
   async subagentCommand(id: string, runId: string, kind: 'stop' | 'steer', message?: string): Promise<{ ok: boolean; error?: string }> {
     return this.withoutControlled(id, () => this.subagentCommandUncontrolled(id, runId, kind, message));
@@ -839,9 +864,12 @@ export class SessionManager {
     if (kind === 'steer' && !message?.trim()) return { ok: false, error: 'Message cannot be empty' };
     const active = this.active.get(id);
     if (!active) return { ok: false, error: 'Session is not running' };
-    const text = kind === 'stop' ? `/vocs-subagent-stop ${runId}` : `/vocs-subagent-steer ${runId} ${message!.trim()}`;
+    if (!active.adapter.controlSubagent) return { ok: false, error: `Subagent stop/steer is not available for the ${meta.config.harness} harness` };
     try {
-      await active.adapter.send({ text });
+      await active.adapter.controlSubagent(runId, kind, kind === 'steer' ? message!.trim() : undefined);
+      // A stopped child can be parked on an approval card. Deny it here so the child settles, and so
+      // no later "Allow for session" from a card nobody needs can grant the session anything.
+      if (kind === 'stop') this.cancelApprovals(id, active, 'Subagent stopped', (request) => request.subagentRunId === runId);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
@@ -1415,15 +1443,56 @@ export class SessionManager {
     if (lease.writeFailed) throw new Error('Controlled turn persistence failed');
   }
 
-  /**
-   * `source` is host provenance, never supplied by a renderer or model. Goal dispatch is not a user
-   * action: it confers no new authority and must not affect user recency.
-   */
-  private async sendAs(id: string, input: UserInput, source: 'user' | 'goal', originalText = input.text): Promise<void> {
-    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText));
+  routineState(id: string): RoutineSessionState {
+    return this.routineStateDuringDispatch(id, 0);
   }
 
-  private async sendUncontrolled(id: string, input: UserInput, source: 'user' | 'goal', originalText = input.text): Promise<void> {
+  private routineStateDuringDispatch(id: string, ownDispatches: number): RoutineSessionState {
+    const meta = this.get(id);
+    if (!meta || meta.archived) return 'missing';
+    if (meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
+    const active = this.active.get(id);
+    if (meta.status === 'awaiting' || active?.approvals.size || meta.goal?.status === 'active' || meta.nativeGoal ||
+        meta.controlCreation || this.controlled.has(id) || active?.pendingGoalKickoff || active?.goalContinuationTimer || active?.deferredGoalContinuation ||
+        active?.sharedSkillTurn || this.sharedSkillAdmissions.has(id) || active?.compactionInFlight || active?.tearingDown || active?.uncertain ||
+        this.housekeepArchives.has(id) || this.harnessSwitches.has(id) || this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) ||
+        this.retiring.has(id) || this.unprovenDisposals.has(id) || (this.configDispatches.get(id) ?? 0) > ownDispatches) return 'blocked';
+    if (!active) return 'stopped';
+    if (active.starting || active.adapter.busy || active.turnPending || meta.queued || meta.status === 'running' || meta.status === 'starting') {
+      // Codex exec rejects busy sends despite advertising queue support in harness metadata.
+      return active.adapter.id === 'codex-exec' || !HARNESS_BY_ID[meta.config.harness].capabilities.queue ? 'blocked' : 'busy';
+    }
+    return 'idle';
+  }
+
+  async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
+    delivery?.signal.throwIfAborted();
+    const receipt = { provenance: { id: routine.id, name: routine.name }, delivery };
+    this.assertRoutineDispatch(id, mode, 0);
+    await this.sendAs(id, { text: routine.prompt, mode }, 'routine', routine.prompt, receipt);
+  }
+
+  private assertRoutineDispatch(id: string, mode: UserInput['mode'], ownDispatches: number): void {
+    const state = this.routineStateDuringDispatch(id, ownDispatches);
+    if (state === 'missing') throw new Error('Session not found or archived.');
+    if (state === 'unsupported' || state === 'blocked' || (state === 'busy' && mode !== 'queue')) {
+      throw new Error('Session no longer accepts this routine fire.');
+    }
+  }
+
+  private reportRoutineIdle(id: string): void {
+    void this.deps.routines?.onSessionIdle(id).catch((error) => this.deps.log('warn', `[${id}] could not clear pending routines: ${errorMessage(error)}`));
+  }
+
+  /**
+   * `source` is host provenance, never supplied by a renderer or model. A host-authored send is not a user
+   * action: it confers no new authority and must not affect user recency.
+   */
+  private async sendAs(id: string, input: UserInput, source: SessionSendSource, originalText = input.text, routine?: RoutineReceipt): Promise<void> {
+    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText, routine));
+  }
+
+  private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, routine?: RoutineReceipt): Promise<void> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (meta.config.harness === 'antigravity' && source !== 'user') throw new Error('Antigravity sessions are driven by direct user prompts.');
@@ -1437,8 +1506,21 @@ export class SessionManager {
     const userItem: TranscriptItem = {
       id: shortId('u_'), kind: 'user', ts: Date.now(), text: input.text,
       images: input.images, files: files.length ? files : undefined, queuedAs: input.mode,
-      userInput: source === 'user' ? measureUserInput(id, originalText) : undefined
+      userInput: source === 'user' ? measureUserInput(id, originalText) : undefined,
+      ...(routine ? { routine: routine.provenance } : {})
     };
+    if (source === 'routine') {
+      await this.dispatchInput(id, { ...input, transcriptItemId: userItem.id }, undefined, {
+        check: () => {
+          routine?.delivery?.signal.throwIfAborted();
+          this.assertRoutineDispatch(id, input.mode, 2);
+        },
+        handOff: routine?.delivery?.handOff,
+        record: () => this.emit(id, { type: 'item.upsert', item: userItem }),
+        reportFailure: (error) => this.note(id, `Routine "${routine?.provenance.name}" could not be delivered: ${errorMessage(error)}`, 'warn')
+      });
+      return;
+    }
     this.emit(id, { type: 'item.upsert', item: userItem });
     // The sidebar orders rows by the user's own last message: stamp it before the harness even
     // starts, so the row moves up on the send rather than on whatever the turn does next.
@@ -1481,6 +1563,7 @@ export class SessionManager {
     const index = items.findIndex((item) => item.id === userItemId && item.kind === 'user');
     if (index < 0) throw new Error('Message no longer exists in this transcript');
     const previous = items[index] as Extract<TranscriptItem, { kind: 'user' }>;
+    if (previous.routine) throw new Error('Routine fires cannot be edited and resent. Start a new turn from the composer.');
     if (previous.sharedSkill || isSharedSkillCommand(input.text)) {
       throw new Error('Shared skills cannot be edited and resent. Start a new turn from the composer.');
     }
@@ -1518,14 +1601,15 @@ export class SessionManager {
     return this.transcript(id);
   }
 
-  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
+  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
     this.assertNotSwitchingHarness(id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
-    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared));
+    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared, routine));
   }
 
-  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
-    const active = await this.ensureActive(id, shared?.assertCurrent);
+  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
+    const active = await this.ensureActive(id, shared?.assertCurrent ?? routine?.check);
+    routine?.check();
     // Compaction can run without marking an adapter busy. Keep a new turn from reading or
     // mutating its context until that operation has settled.
     if (active.compactionInFlight) await active.compactionInFlight.catch(() => undefined);
@@ -1539,7 +1623,11 @@ export class SessionManager {
       shared.assertCurrent();
     }
     assertCurrent();
+    routine?.check();
+    const queuedBehindClaudeTurn = routine && active.adapter.id === 'claude' && input.mode === 'queue' &&
+      (active.adapter.busy || active.turnPending || this.get(id)?.status === 'running');
     const pending = active.turnPending = Symbol();
+    if (queuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = pending;
     if (shared) {
       // Even if a saved app preamble starts with '/', the prepared text cannot invoke a native command.
       prepared.text = `Vocs Code Shared skill turn\n\n${prepared.text}`;
@@ -1551,8 +1639,12 @@ export class SessionManager {
       if (active.adapter.id === 'pi' && active.adapter.busy && input.mode !== 'queue') {
         this.cancelApprovals(id, active, 'Interrupted');
       }
+      // An adapter can emit its turn before acknowledging the send.
+      routine?.record();
+      routine?.handOff?.();
       await active.adapter.send(prepared);
     } catch (e) {
+      if (active.routineQueuedBehindClaudeTurn === pending) active.routineQueuedBehindClaudeTurn = undefined;
       // A refused send may go idle without a turn item. Retire only its own marker.
       if (active.turnPending === pending && !active.adapter.busy) active.turnPending = undefined;
       if (shared) {
@@ -1561,6 +1653,7 @@ export class SessionManager {
         if (active.sharedSkillTurn && this.active.get(id) === active) active.uncertain = true;
         throw new Error('Could not confirm the Shared skill send. Check the session before trying again; Vocs did not retry.');
       }
+      routine?.reportFailure(e);
       throw e;
     }
     await this.preamble.consume(id, shared ? 'shared-skill' : undefined);
@@ -1603,11 +1696,16 @@ export class SessionManager {
       });
   }
 
-  /** Denies every pending approval and records the decision on its transcript card. */
-  private cancelApprovals(id: string, active: ActiveSession, note: string): void {
-    if (!active.approvals.size) return;
-    this.deps.log('info', `[${id}] denying ${active.approvals.size} pending approval(s): ${note}`);
-    for (const [reqId, d] of [...active.approvals]) {
+  /** Denies pending approvals (every one, or those `which` selects) and records each on its card. */
+  private cancelApprovals(id: string, active: ActiveSession, note: string, which?: (request: ApprovalRequest) => boolean): void {
+    const selected = [...active.approvals].filter(([reqId]) => {
+      if (!which) return true;
+      const item = active.liveItems.get(reqId);
+      return item?.kind === 'approval' && which(item.request);
+    });
+    if (!selected.length) return;
+    this.deps.log('info', `[${id}] denying ${selected.length} pending approval(s): ${note}`);
+    for (const [reqId, d] of selected) {
       const decision: ApprovalDecision = { optionId: 'deny', note };
       active.approvals.delete(reqId);
       d.resolve(decision);
@@ -1657,7 +1755,11 @@ export class SessionManager {
     active.ongoingBySource?.clear();
     const metaClearing = this.get(id);
     if (metaClearing && this.active.get(id) === active) metaClearing.ongoing = this.builderItems.get(id);
-    if (this.active.get(id) === active) this.active.delete(id);
+    if (this.active.get(id) === active) {
+      this.active.delete(id);
+      // This runtime's adapter queue will not survive disposal.
+      this.reportRoutineIdle(id);
+    }
     const retiring = this.retiring.get(id) ?? new Set<ActiveSession>();
     retiring.add(active);
     this.retiring.set(id, retiring);
@@ -2118,6 +2220,9 @@ export class SessionManager {
           // persist above, but every transition must be published immediately.
           this.pushSessions();
           if (event.status === 'idle') {
+            // Several adapters emit intermediate idle while draining their follow-up queue.
+            if (active?.routineQueuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = undefined;
+            else if (!meta.queued && !active?.adapter.busy && !active?.turnPending && !active?.tearingDown) this.reportRoutineIdle(sessionId);
             this.compaction.scheduleAuto(meta.id);
             this.gitState.schedule(meta.id);
             // A goal installed while another turn was in flight belongs to the next turn, not

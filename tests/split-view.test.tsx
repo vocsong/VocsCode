@@ -300,6 +300,22 @@ describe('file reveals with session panes', () => {
   });
 });
 
+it('interrupts the running turn after opening its in-app banner', async () => {
+  useStore.setState({
+    sessions: [{ ...A, status: 'running' }, B],
+    toasts: [{ id: 'approval', kind: 'info', text: '', banner: { sessionId: A.id, title: A.title, body: 'Approval needed', event: 'approval' } }]
+  });
+  render(<App />);
+  const banner = screen.getByRole('button', { name: /Architecture.*Approval needed/ });
+  act(() => banner.focus());
+  await act(async () => { fireEvent.click(banner); });
+  expect(screen.queryByText('Approval needed')).toBeNull();
+
+  invoke.mockClear();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  expect(invoke, 'Escape after opening the banner interrupts the running turn').toHaveBeenCalledWith('sessions:interrupt', { id: A.id });
+});
+
 describe('Escape with the activity tray open', () => {
   it('closes a hover-opened tray without interrupting the running turn', async () => {
     useStore.setState({ sessions: [{ ...A, status: 'running' }, B] } as never);

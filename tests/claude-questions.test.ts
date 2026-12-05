@@ -2,8 +2,9 @@
 import path from 'node:path';
 import type { CanUseTool, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
-import type { ApprovalDecision, PermissionMode, SessionEvent } from '../src/shared/types';
+import type { ApprovalDraft } from '../src/main/harness/types';
+import type { AppSettings, ApprovalDecision, PermissionMode, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { AsyncQueue, deferred } from '../src/main/util/async';
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }));
@@ -27,11 +28,11 @@ async function makeAdapter(decision: ApprovalDecision, mode: PermissionMode = 'a
   const requestApproval = vi.fn(async (_draft: ApprovalDraft) => decision);
   const messages = new AsyncQueue<SDKMessage>();
   queryMock.mockReturnValue({ [Symbol.asyncIterator]: () => messages[Symbol.asyncIterator](), close: () => messages.close() });
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 'claude-questions',
     sessionDir: ROOT,
-    session: () => ({ cwd: ROOT, config: { harness: 'claude', projectRoot: ROOT, permissionMode: mode }, harnessRef: {}, usage: {} }),
-    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, providers: [] }),
+    session: () => ({ cwd: ROOT, config: { harness: 'claude', projectRoot: ROOT, permissionMode: mode }, harnessRef: {}, usage: {} }) as SessionMeta,
+    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, providers: [] }) as unknown as AppSettings,
     runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     permissionMode: () => mode,
     effort: () => undefined,
@@ -42,7 +43,7 @@ async function makeAdapter(decision: ApprovalDecision, mode: PermissionMode = 'a
     updateRef: vi.fn(),
     updateMeta: vi.fn(),
     log: vi.fn()
-  } as unknown as HarnessContext;
+  });
   const adapter = new ClaudeAdapter(ctx);
   adapters.push(adapter);
   await adapter.start();

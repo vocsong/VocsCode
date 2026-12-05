@@ -7,9 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
-import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
-import type { ApprovalDecision, PermissionMode, SessionEvent } from '../src/shared/types';
+import type { ApprovalDraft } from '../src/main/harness/types';
+import type { ApprovalDecision, PermissionMode, SessionEvent, SessionMeta } from '../src/shared/types';
 import { deferred } from '../src/main/util/async';
+import { makeTestHarnessContext } from './support/harness-context';
 
 // A real directory: outside-project checks follow real paths, and an unresolvable project root
 // counts as outside.
@@ -24,16 +25,16 @@ function makeAdapter(mode: PermissionMode, decision: ApprovalDecision = { option
   const events: SessionEvent[] = [];
   const requestApproval = vi.fn(async (_draft: ApprovalDraft) => decision);
   const handlers = new Map<string, ApprovalHandler>();
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     emit: (e: SessionEvent) => events.push(e),
-    session: () => ({ cwd: ROOT, usage: {} }),
+    session: () => ({ cwd: ROOT, usage: {} }) as SessionMeta,
     permissionMode: () => mode,
     requestApproval,
     log: vi.fn(),
     updateMeta: vi.fn(),
     updateRef: vi.fn(),
     sessionDir: ROOT
-  } as unknown as HarnessContext;
+  });
   const adapter = new CodexAppServerAdapter(ctx);
   const rpc = {
     onServerRequest: (method: string, handler: ApprovalHandler) => handlers.set(method, handler),

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CodexOptions } from '@openai/codex-sdk';
-import type { HarnessContext } from '../src/main/harness/types';
 import type { HarnessId, ModelRef, ProviderConfig, SessionEvent, SessionMeta } from '../src/shared/types';
 import { defaultSettings } from '../src/main/settings';
 import { emptyUsage } from '../src/main/models/static-models';
 import { AsyncQueue, deferred } from '../src/main/util/async';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(), flags: vi.fn(), interrupt: vi.fn(), request: vi.fn(), spawn: vi.fn(),
@@ -50,7 +50,7 @@ function fixture(harness: HarnessId, fastMode?: boolean, model = harness === 'cl
     status: 'idle', harnessRef: {}, usage: emptyUsage()
   };
   const events: SessionEvent[] = [];
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id, sessionDir: process.cwd(), session: () => meta, settings: () => settings,
     runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     permissionMode: () => 'ask', effort: () => undefined, getApiKey: async () => 'test-key',
@@ -59,7 +59,7 @@ function fixture(harness: HarnessId, fastMode?: boolean, model = harness === 'cl
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
     updateRef: (patch: object) => Object.assign(meta.harnessRef, patch),
     readJson: async () => null, writeJson: vi.fn(async () => {})
-  } as unknown as HarnessContext;
+  });
   return { ctx, meta, events, settings };
 }
 function track<T extends { dispose(): Promise<void> }>(adapter: T): T { adapters.push(adapter); return adapter; }

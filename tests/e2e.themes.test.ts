@@ -17,7 +17,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
-import { decodePng, type Frame, isolatedEnv, openNewSession, pixelDelta, seedSettings } from './e2e-ui';
+import { decodePng, type Frame, isolatedEnv, newSessionHarness, openNewSession, pixelDelta, seedSettings } from './e2e-ui';
 import { GROUP_ORDER, PALETTES, findPalette, variantFor, type ColorScheme, type PaletteId } from '../src/shared/themes';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
@@ -247,7 +247,7 @@ describe.runIf(enabled)('color themes (e2e)', () => {
     // slots themselves are checked for every variant in tests/themes.test.ts.)
     await win.locator('.settings-title button[title="Back"]').click();
     await openNewSession(win);
-    await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: /^Native loop$/ }) }).click();
+    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
     // No prompt, so nothing is ever sent to a harness and no API key is needed.
     await win.click('button:has-text("Start session")');
     await win.waitForSelector('.header', { timeout: 30_000 });

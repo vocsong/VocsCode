@@ -9,7 +9,8 @@ tells playbooks which verification layers apply.
 ```bash
 npm run dev                    # electron-vite dev server with HMR
 npm run typecheck              # desktop, web, relay, and tests, all strict, then the noUncheckedIndexedAccess ratchet
-npm run lint                   # type-aware oxlint across src, relay/src, tests, and scripts
+npm run lint                   # escape-hatch budget and import graph, then type-aware Oxlint
+npm run lint:static            # just the escape-hatch budget and import graph
 npm run lint:suggest           # diff-scoped advisor: local ratchet debt and determinism hints on touched files
 npm run test:changed           # broad affected-test run for shared or uncertain changes
 npm run test:changed -- --list # see which test files would be selected, without running them
@@ -81,6 +82,19 @@ and untracked edits. Fetch to refresh the base; set `VOCS_CODE_TEST_BASE` to use
 `package.json`, lockfile, `tsconfig*.json`, or Vite/Vitest/Electron-Vite config change **on your
 branch or worktree** falls back to the full offline suite: it can affect tests that don't import it.
 An upstream-only edit no longer triggers that fallback.
+
+Changes to `src/renderer/src/**/*.css` also select `tests/store-reset-and-layers.test.ts` in the
+unfiltered plan, list and run. The suite reads CSS from disk, so Vitest's import graph alone won't
+select it. This addition matches the exact discovered test path, preserves the project's
+exclusions, and excludes the remote-live file before expanding the import graph. Discovery fails
+if the canonical suite is missing or excluded; a run also fails if it has no ordinary passing tests
+(expected failures don't count). Extra arguments other than bare `--list` keep the usual Vitest CLI
+selection and don't add the suite outside the import graph (unless the full-suite fallback applies).
+
+`offline.renderer-css-layers` runs `node scripts/test-changed-selected.mjs --css-layers` to verify
+only the canonical suite, regardless of the diff. This check requires at least one ordinary passing
+case, requires assertions in every executed case, and rejects executed expected-failure cases
+(`it.fails`), which can mask assertion errors. A similarly named suite can't satisfy it.
 
 Use `npm run test:changed -- --plan` to inspect the unfiltered local selection without executing
 suites. Use `npm --silent run test:changed -- --plan` for machine consumers: `--silent` suppresses
@@ -266,19 +280,19 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Analytics dashboard, `src/main/analytics*.ts`, `src/shared/analytics/**` | `tests/analytics*.test.ts(x)` + `e2e.vision`, `e2e.usage` (PR analytics, seeded and offline) |
 | Settings navigation/search, `settings-catalog.ts`, `SettingsPrimitives.tsx`, `components/settings.css` | `tests/settings-navigation.test.tsx`, `tests/branch-prefix-settings-ui.test.tsx`, `tests/context-ui.test.tsx` + `e2e.layout`; update and run the affected section’s E2E below. The layout suite captures isolated light/dark review screenshots in `tests/artifacts/settings-redesign-*.png`; see [Settings UX](SETTINGS.md). |
 | Session search (`SearchModal.tsx`, `src/main/search.ts`) | `tests/search.test.ts`, `tests/search-modal.test.tsx`, `tests/handler-registry.test.ts` + `e2e.files` (switch categories with the same query and jump to a historical transcript match) |
-| Desktop Sound settings and notification tones | `tests/notification-sounds.test.ts`, `tests/session-unseen.test.ts`, `tests/ongoing-activity.test.ts`, `tests/settings-navigation.test.tsx` + `e2e.notification-sounds` (Preview alignment, live cue playback, Off and restart persistence), `e2e.layout` (compact geometry, light/dark Sound screenshots). |
+| Desktop Sound settings, notification tones and in-app banners | `tests/notification-sounds.test.ts`, `tests/notification-banners.test.ts`, banner cases in `tests/a11y.test.tsx`, `tests/session-unseen.test.ts`, `tests/ongoing-activity.test.ts`, `tests/settings-navigation.test.tsx` + `e2e.notification-sounds` (Preview alignment, live cue playback, Off and restart persistence, bottom-right banners in Standard and Zen), `e2e.layout` (compact geometry, light/dark Sound screenshots). |
 | Themes, `styles.css`, terminal colours | `e2e.themes`, `e2e.ui-modes` (Zen restyles the standard tree, so a `styles.css` change can move it) |
 | Text & fonts — `shared/typography.ts`, `TypographySettings.tsx`, `applyTypography` (`theme.ts`), the interface-size zoom in `src/main/index.ts`, the `--content-*` / `--code-size` / `data-width` rules | `tests/typography.test.ts` + `e2e.typography` |
 | Interface modes — `shared/ui-modes.ts`, `ui-zen.css`, `ui-mode.ts`, `applyUiMode` (`theme.ts`), Appearance → Interface, Zen's one-button title-bar menu, the CSS hooks on session rows and work chips (`data-status`, `data-tone`, `data-pinned`, `data-short`) | `tests/ui-modes.test.tsx`, `tests/ui-modes-settings.test.ts`, `tests/zen-panel-rail.test.tsx` (Zen's side-panel rail, peek and pins) + `e2e.ui-modes` (review screenshots `tests/artifacts/ui-modes-*.png`). A change to a component either mode restyles (sidebar, header, transcript, composer, side panel, settings) needs a look in Zen too |
 | Terminal panel, PTY, `terminal/host.ts` | `e2e.terminal` |
 | Which permission tiers a harness may run (`closestPermissionMode`, create/switch/fork/remote create) | `tests/permission-tiers.test.ts`, `tests/control-service.test.ts`, `tests/cursor-harness.test.ts` |
 | Approval cards and structured questions, `harness/permissions.ts` | `tests/approval-card.test.tsx`, `tests/pi-questions.test.ts`, `tests/claude-questions.test.ts`, `tests/codex-approvals.test.ts`, `tests/acp-elicitation.test.ts` + `e2e.transcript` (seeded question layout/state only), `e2e.antigravity-turn` (scripted ACP form elicitation and restart), `e2e.pi-tools` (real question answer/context → Pi, Skip, and restart), `e2e.approval` (live). Pi question transport also requires `VOCS_CODE_PI_INTEGRATION=1 vitest run tests/pi-questions.integration.test.ts` (scripted provider, cancellation/stale reply recovery). |
-| First-time onboarding and setup recovery (`harness-setup.ts`, `OnboardingWizard`, `HarnessSetup`, `OnboardingProvider`, Home/Settings/New Session entry points) | `tests/harness-readiness.test.ts`, `tests/runtime.test.ts`, `tests/harness-setup.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/onboarding-ui.test.tsx`, `tests/handler-registry.test.ts`, `tests/review-fixes.test.ts` + `e2e.models`, `e2e.vision`, `e2e.instructions`, `e2e.session-view`. Retain draft/save failure recovery, unknown sign-in, catalog fallback, stale-response, owner-main-frame dispatch and restart coverage. Use isolated, existing vendor homes and APPDATA directories; no live OAuth or paid prompts in these suites. See [Onboarding](ONBOARDING.md). |
+| First-time onboarding and setup recovery (`harness-setup.ts`, `setup-steps.ts`, `OnboardingWizard`, `HarnessSetup`, `OnboardingProvider`, `components/setup/*`, Settings → Harnesses, Home/Settings/New Session entry points) and the app-installed Pi SDK (`pi/sdk-runtime.ts` selection and `piSdkStatus`, `runtime.ts` `install('pi-sdk')`) | `tests/setup-steps.test.ts`, `tests/harnesses-settings.test.tsx`, `tests/new-session-dialog.test.tsx`, `tests/pi-sdk-runtime.test.ts`, `tests/harness-readiness.test.ts`, `tests/runtime.test.ts`, `tests/harness-setup.test.ts`, `tests/harness-setup-ipc.test.ts`, `tests/onboarding-ui.test.tsx`, `tests/handler-registry.test.ts`, `tests/review-fixes.test.ts` + `e2e.harness-setup`, `e2e.models`, `e2e.vision`, `e2e.instructions`, `e2e.session-view`. Retain draft/save failure recovery, unknown sign-in, catalog fallback, stale-response, owner-main-frame dispatch and restart coverage. Use isolated, existing vendor homes and APPDATA directories; no live OAuth or paid prompts in these suites. See [Onboarding](ONBOARDING.md). |
 | Google Antigravity CLI, interactive usage launcher and ACP session dispatch | `tests/acp-turn-state.test.ts`, `tests/session-resume.test.ts`, `tests/harness-readiness.test.ts`, `tests/harness-setup.test.ts`, `tests/harness-setup-ipc.test.ts` + `e2e.models`, `e2e.antigravity-turn` + live `HARNESS_SMOKE_ONLY=antigravity HARNESS_SMOKE_RESUME=1`. Verify every permission mode at dispatch (Plan denials, one-time grants only), stalled-prompt recovery, and a resumed signed-in Gemini session. The quota launcher is tested offline; it does not send `/usage` to the CLI for the user. |
 | Harness CLI update check (`runtime.ts` `checkUpdates`, Harness logins card) | `tests/harness-updates.test.ts`, `tests/harness-update-ui.test.tsx` + `e2e.vision` |
 | Vox Bot panel, `agents/` pi bridge, `resources/pi/vocs-code-vesta.ts` | `tests/vesta.test.ts` + `e2e.vesta` (opt-in, real pi) |
 | Updater, `main/updater*.ts`, sidebar update button, About updates panel | `tests/updater.test.ts`, `tests/update-ui.test.tsx` + `e2e.update` (opt-in, packaged + mock feed) |
-| pi harness (`harness/pi.ts`), `resources/pi/**` | `tests/pi-steering.test.ts`, `tests/pi-steering-session.test.ts`, `tests/pi-mcp-cancellation.test.ts` + `VOCS_CODE_PI_INTEGRATION=1 vitest run tests/pi-steering.integration.test.ts tests/pi-tool-compatibility.integration.test.ts tests/pi-subagents.integration.test.ts tests/pi-questions.integration.test.ts tests/e2e.pi-tools.test.ts` + live `HARNESS_SMOKE_ONLY=pi`. Steering coverage retains shell/foreground-child cancellation with no late write, successful exactly-once redirection, queued images/FIFO order, rapid steers, natural completion, late dialogs, disposal, and delayed stats. |
+| pi harness (`harness/pi.ts`), `resources/pi/**` | `tests/pi-steering.test.ts`, `tests/pi-steering-session.test.ts`, `tests/pi-mcp-cancellation.test.ts` + `VOCS_CODE_PI_INTEGRATION=1 vitest run tests/pi-steering.integration.test.ts tests/pi-tool-compatibility.integration.test.ts tests/pi-subagents.integration.test.ts tests/pi-subagent-control.integration.test.ts tests/pi-questions.integration.test.ts tests/e2e.pi-tools.test.ts` + live `HARNESS_SMOKE_ONLY=pi`. Steering coverage retains shell/foreground-child cancellation with no late write, successful exactly-once redirection, queued images/FIFO order, rapid steers, natural completion, late dialogs, disposal, and delayed stats. Desktop subagent Stop/Steer must reach the child through its acknowledged control, never as a parent message or interrupt (`tests/subagent-control.test.ts`). |
 | Pi global settings (`main/pi-config.ts`, Settings → Pi) | `tests/pi-config.test.ts`, `tests/pi-settings.test.tsx`, `tests/handler-registry.test.ts` + `e2e.pi-settings`; retain concurrent-write/reload, write-failure recovery, prompt-byte-budget, pending-draft and stale-response regressions. |
 | Subagents panel, right-panel split | `e2e.subagents`, `e2e.layout`, `e2e.files` |
 | Project knowledge and intelligence (`src/main/knowledge/**`, `src/main/intelligence/**`, `resources/mcp/vocs-memory.mjs`, Knowledge panel) | `tests/knowledge*.test.ts`, `tests/search.test.ts`, `tests/passive-learning.test.ts`, `tests/intelligence-*.test.ts`, `tests/intelligence-ui.test.tsx`, `tests/mcp-memory.test.ts`, `tests/handler-registry.test.ts` + `e2e.knowledge`; keep the real stdio-to-loopback boundary, collection isolation, revoked/forgotten records and quit/relaunch. Use ordinary loopback turns to verify topical agent recall as cited history, review-only draft persistence and approval, and no background model requests. Preserve opt-out and prove drafts never enter the digest before review. Knowledge Usage keeps opt-in, exact separate Evidence/MCP counts, owner-only feedback, content-free persistence and reset through restart. |
@@ -297,7 +311,7 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Relay browser client used by the pairing suites (`relay/src/web-client.ts`) | `tests/web-client.test.ts`, `tests/browser-socket.test.ts`, `tests/remote-workerd.test.ts`, `e2e.remote` |
 | Relay Durable Object and frame routing (`relay/src/{worker,hub}.ts`, socket lifecycle/tags/queues) | `test:relay-do`, `tests/remote-workerd.test.ts` + `test:remote-live` against the deployed origin after deploy |
 | CI workflows and test runners (`.github/workflows/`, `scripts/test-*.mjs`, `scripts/e2e-guard*.mjs`, `scripts/pr-test-files.json`) | `tests/ci-workflow.test.ts` and the affected runner tests: `tests/test-changed.test.ts`, `tests/e2e-guard.test.ts`, `tests/test-metrics.test.ts`, `tests/test-inventory.test.ts`. `vitest.relay.config.ts` or relay test config changes also need `npm run test:relay-do`. |
-| Static checks (`.oxlintrc.json`, `scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`, `scripts/lint-suggest.mjs`) or a new layer, import or escape hatch in production code | `npm run lint`, `tests/static-budget.test.ts`, `tests/import-graph.test.ts`, `tests/lint-suggest.test.ts` (see [Static checks](#static-checks)) |
+| Static checks (lint scripts in `package.json`, `.oxlintrc.json`, `scripts/static-budget.{mjs,json}`, `scripts/check-imports.mjs`, `scripts/lint-suggest.mjs`) or a new layer, import or escape hatch in production code | `npm run lint`, `tests/lint-command.test.ts`, `tests/static-budget.test.ts`, `tests/import-graph.test.ts`, `tests/lint-suggest.test.ts` (see [Static checks](#static-checks)) |
 | Split view — panes, the active pane, the divider, drag-to-split, layout restore (`panes.ts`, `components/SessionPanes.tsx`, the `layout`/`activeId` pair in `store.ts`) | `tests/session-panes.test.ts`, `tests/split-view.test.tsx` + `e2e.split`; `e2e.files` checks the editor drawer does not resize the split |
 | Transcript rendering — message rows, work/command collapse groups, tool cards, shell panels (`components/Transcript.tsx`, `transcript-window.ts`) | `tests/tool-group.test.tsx`, `tests/transcript-window.test.ts`, `tests/transcript-virtual.test.tsx` + `e2e.transcript` |
 | Mermaid diagrams in rendered Markdown (`mermaid-diagrams.ts`, the `installMarkdownHandlers` wiring in `markdown.ts`, `.codeblock-diagram` styles, a `mermaid` upgrade) | `tests/mermaid-diagrams.test.ts` (Mermaid is a stand-in there: jsdom has no text layout) + `e2e.transcript` (a real drawing: unclipped labels, palette colors, Code toggle, parse failure, theme switch, no CSP violation) |
@@ -307,11 +321,20 @@ called out (see [Keeping the suites alive](#keeping-the-suites-alive)).
 | Other `src/renderer/**` changes | The regression test and the suite(s) driving the affected flow. Add a suite for a new user-visible flow with no coverage; don't run the full E2E inventory by default. |
 
 `.github/workflows/ci.yml` keeps develop PRs to typecheck, `npm run test:pr`, the relay Durable
-Object suite, and a production build. `test:pr` runs a reviewed fast Vitest allowlist
-(`scripts/pr-test-files.json`) with two isolated Vitest workers. It then runs, serially, every other
+Object suite, and a production build. Typecheck, lint, the relay suite and the build run in one job
+beside the offline tests, which split across three Ubuntu shards; no-provider E2E splits across four
+Windows shards. `scripts/test-shard.mjs` deals the sorted file list round-robin
+(`VOCS_CODE_TEST_SHARD=<index>/<total>` for `test:pr` and `test:e2e:ci`), so each file runs in
+exactly one shard and each shard still runs its files serially. The no-skip checks cover the files a
+shard owns. The `typecheck · test · build (ubuntu)` and `e2e, no provider credit (windows)` jobs
+only aggregate: they keep the required check names and pass only when every part passed. Locally,
+leave the variable unset to run everything. `test:pr` runs a reviewed fast Vitest allowlist
+(`scripts/pr-test-files.json`) with two isolated Vitest workers. This includes the CSS layer suite
+by its exact path, even if the diff doesn't reach it through imports. It then runs, serially, every other
 offline test file the PR reaches through the import graph (`vitest --changed` against the merge base
-with `origin/develop`, the same selection as `test:changed`; the gate checks out full history for
-it). E2E, `*.integration` and live files are left out. Missing, uncollected, failed or skipped tests
+with `origin/develop`; the gate checks out full history for it). Affected extras use exact paths,
+so a case or substring match can't run a file on the wrong shard. E2E, `*.integration` and live
+files are left out. Missing, uncollected, failed or skipped tests
 fail the check, except a case its own file gates with `it.runIf`/`it.skipIf` (or `describe.*`) to
 the other platform or to an opt-in variable (see [Platform-gated tests](#platform-gated-tests)). A
 toolchain change (as for `test:changed`), more than 120 affected files outside the allowlist
@@ -333,15 +356,20 @@ Paid/live tiers remain manual.
 
 ### Static checks
 
-Type-aware linting and zero-dependency AST checks run in every develop PR gate:
+`npm run lint` runs locally and in the CI `static` job after `npm run typecheck`. It runs the
+escape-hatch budget and import graph checks first (`npm run lint:static`), then runs Oxlint only
+if both checks pass. The static checks scan production files on disk even when `test:changed`
+doesn't select their Vitest suites. Arguments after `--` go directly to Oxlint. For machine-readable
+stdout, use `npm --silent run lint -- --format=json`: static reports go to stderr, and if a static
+check fails, lint exits nonzero without running Oxlint or emitting JSON.
 
-- **Type-aware linter**: `npm run lint` (`oxlint --type-aware --report-unused-disable-directives`, configured in `.oxlintrc.json`).
-  - Runs in the CI `gate` job right after `npm run typecheck` and catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
-  - `npm run lint:fix` applies safe auto-fixes.
+- **Type-aware linter**: `oxlint --type-aware --report-unused-disable-directives` scans `src/`, `relay/src/`, `tests/`, and `scripts/` with `.oxlintrc.json`.
+  - Catches async/promise bugs (`no-floating-promises`, `await-thenable`, `only-throw-error`, `prefer-promise-reject-errors`, `return-await`), control-flow/determinism issues (`switch-exhaustiveness-check`, `require-array-sort-compare`, `no-unsafe-finally`, `eqeqeq`), React 19 purity/immutability/hook rules in `src/renderer` and `src/web`, and Vitest focus/poll rules in `tests/`.
+  - `npm run lint:fix` applies safe Oxlint auto-fixes; it doesn't run the static checks.
 - **Diff-scoped lint advisor**: `npm run lint:suggest` (`scripts/lint-suggest.mjs`, tested by `tests/lint-suggest.test.ts`).
   - Advisory (exits 0 by default; `--strict` exits 1, `--quiet` stays silent when clean). Inspects only touched files (or explicit file paths) for local ratchet debt, determinism smells (bare `.sort()`, unpinned `localeCompare`/`toLocale*String`/`Intl`, ambient clock/RNG in `src/shared/`, unsorted `Object.keys`/`Object.entries` near serialization/hashing), React array-index keys, deep relative imports, and budget slack.
   - `.claude/settings.json` wires `scripts/post-edit-lint.mjs` on `PostToolUse` (`Edit|Write`) so agents get immediate single-file lint and determinism feedback during editing.
-- **Escape-hatch budget**: `scripts/static-budget.mjs`, run by `tests/static-budget.test.ts`.
+- **Escape-hatch budget**: `scripts/static-budget.mjs`, also covered by `tests/static-budget.test.ts`.
   - It counts escape hatches in production code (`src/`, `relay/src`, no tests) with the
     TypeScript AST:
     - `as unknown as` casts, non-null assertions, swallowing `.catch(() => undefined | null | …)`
@@ -353,7 +381,7 @@ Type-aware linting and zero-dependency AST checks run in every develop PR gate:
   - A count above its global or per-file ceiling fails and names the offending files.
   - When counts fall, `node scripts/static-budget.mjs --update` lowers both global and per-file
     ceilings, and never raises one. Raising a ceiling is a hand edit with a reason in the PR.
-- **Import graph**: `scripts/check-imports.mjs`, run by `tests/import-graph.test.ts`.
+- **Import graph**: `scripts/check-imports.mjs`, also covered by `tests/import-graph.test.ts`.
   - It resolves imports through the TypeScript resolver and the owning tsconfig. An unresolved
     specifier that matches a `paths` alias is reported as a missing import, not treated as a package.
   - It fails on a runtime import cycle. `import type` does not count; `import { type X }` does,

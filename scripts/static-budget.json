@@ -10,9 +10,9 @@
   ],
   "ceilings": {
     "asUnknownAs": 44,
-    "nonNull": 259,
-    "swallowedCatch": 165,
-    "commentOnlyCatch": 93,
+    "nonNull": 229,
+    "swallowedCatch": 164,
+    "commentOnlyCatch": 92,
     "emptyCatch": 0,
     "any": 0,
     "tsIgnore": 0,
@@ -167,7 +167,7 @@
       "asUnknownAs": 4
     },
     "src/main/harness/native/index.ts": {
-      "nonNull": 2,
+      "nonNull": 1,
       "commentOnlyCatch": 1
     },
     "src/main/harness/native/mcp-tools.ts": {
@@ -291,7 +291,7 @@
     },
     "src/main/pi/discovery.ts": {
       "nonNull": 1,
-      "commentOnlyCatch": 4
+      "commentOnlyCatch": 3
     },
     "src/main/pi/patterns.ts": {
       "nonNull": 3
@@ -346,7 +346,7 @@
       "nonNull": 2
     },
     "src/main/session-manager.ts": {
-      "nonNull": 8,
+      "nonNull": 6,
       "swallowedCatch": 5
     },
     "src/main/session-preamble.ts": {
@@ -359,9 +359,6 @@
       "nonNull": 1,
       "swallowedCatch": 3,
       "commentOnlyCatch": 1
-    },
-    "src/main/skill-pack-bundle.ts": {
-      "nonNull": 1
     },
     "src/main/skill-pack.ts": {
       "nonNull": 4,
@@ -421,10 +418,6 @@
     "src/renderer/src/components/CommandPalette.tsx": {
       "nonNull": 1
     },
-    "src/renderer/src/components/Composer.tsx": {
-      "nonNull": 1,
-      "swallowedCatch": 1
-    },
     "src/renderer/src/components/FileSourceEditor.tsx": {
       "swallowedCatch": 1
     },
@@ -436,9 +429,6 @@
     "src/renderer/src/components/HarnessSetup.tsx": {
       "nonNull": 1
     },
-    "src/renderer/src/components/Header.tsx": {
-      "nonNull": 2
-    },
     "src/renderer/src/components/LocalControlSettings.tsx": {
       "swallowedCatch": 1
     },
@@ -446,7 +436,7 @@
       "nonNull": 3
     },
     "src/renderer/src/components/NewSessionDialog.tsx": {
-      "nonNull": 6,
+      "nonNull": 2,
       "swallowedCatch": 3
     },
     "src/renderer/src/components/OnboardingWizard.tsx": {
@@ -454,7 +444,7 @@
       "swallowedCatch": 2
     },
     "src/renderer/src/components/OngoingActivityStrip.tsx": {
-      "nonNull": 33
+      "nonNull": 17
     },
     "src/renderer/src/components/PiSettings.tsx": {
       "nonNull": 2
@@ -511,9 +501,6 @@
     "src/renderer/src/components/settings/HarnessLoginsCard.tsx": {
       "nonNull": 2
     },
-    "src/renderer/src/components/settings/HarnessesSection.tsx": {
-      "nonNull": 1
-    },
     "src/renderer/src/components/settings/ProvidersSection.tsx": {
       "commentOnlyCatch": 1
     },
@@ -525,9 +512,6 @@
     },
     "src/renderer/src/components/settings/TerminalSection.tsx": {
       "swallowedCatch": 1
-    },
-    "src/renderer/src/components/sidebar/SessionRow.tsx": {
-      "nonNull": 2
     },
     "src/renderer/src/components/sidebar/useSidebarDnd.ts": {
       "nonNull": 1

@@ -20,7 +20,7 @@ import { ANTIGRAVITY_INSTALL_URL, type HarnessSetupStatus } from '../src/shared/
 import type { ModelInfo, ProviderConfig, SessionMeta } from '../src/shared/types';
 import { PUSH_CHANNELS } from '../src/shared/ipc';
 import { FAST_MODE_COST_WARNING } from '../src/shared/fast-mode';
-import { openNewSession, pickModel, seedSettings } from './e2e-ui';
+import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -45,11 +45,6 @@ function session(id: string, harness: SessionMeta['config']['harness'], project:
     usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 },
     queued: 0
   };
-}
-
-/** Opens a harness card in the new-session dialog by its exact name. */
-async function pickHarness(win: Page, name: RegExp): Promise<void> {
-  await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: name }) }).click();
 }
 
 interface ModelRefreshFixture {
@@ -143,10 +138,12 @@ describe.runIf(enabled)('model picker before the first message', () => {
       provider: 'openai', id: `layout-fixture-${i + 1}`, displayName: `Layout fixture ${i + 1}`
     }));
     const viewport = { width: 960, height };
+    const acpFixture = { id: 'fixture-acp', name: 'Fixture ACP agent', description: 'An offline ACP preset', command: 'unused', args: [] };
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
       windowBounds: viewport,
       defaultHarness: 'native',
       defaultUseWorktree: false,
+      acpAgents: [acpFixture],
       providers: [{ id: 'openai', enabled: true, hasApiKey: false, models }]
     }), 'utf8');
 
@@ -157,15 +154,38 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const dialog = win.getByRole('dialog', { name: /^New session/i });
     const picker = dialog.locator('.ns-grid .ns-col-model .model-picker');
     const list = picker.locator('.mp-list');
-    const cards = dialog.locator('.harness-cards .harness-card');
+    const cardGrid = dialog.locator('.harness-cards');
+    const cards = cardGrid.getByRole('button');
     const search = picker.getByRole('textbox', { name: 'Search models', exact: true });
     const start = dialog.getByRole('button', { name: /^Start session/ });
     await search.waitFor({ state: 'visible' });
     await start.waitFor({ state: 'visible' });
     await expect.poll(() => list.locator('.mp-name[title^="openai/layout-fixture-"]').count(), { timeout: 30_000 }).toBe(models.length);
-    // Measure the populated card layout, not the shorter loading spinners.
-    await cards.first().waitFor({ state: 'visible' });
-    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(await cards.count());
+    const expectedGroups = [
+      ['SDK', ['Pi (SDK)', 'Claude Code (SDK)', 'Codex Exec (SDK)', 'Cursor (SDK)']],
+      ['CLI / RPC', ['Pi (CLI / RPC)', 'Codex App Server (CLI / RPC)']],
+      ['ACP', ['Google Antigravity (ACP)', 'ACP Agent (ACP)']],
+      ['Built-in', ['Vocs Code Native (Built-in)']]
+    ] as const;
+    expect(await cardGrid.getByRole('group').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label'))), 'integration type group order').toEqual(expectedGroups.map(([type]) => type));
+    expect(await cards.count()).toBe(9);
+    for (const [type, names] of expectedGroups) {
+      const group = cardGrid.getByRole('group', { name: type, exact: true });
+      expect(await group.getByText(type, { exact: true }).isVisible(), `${type} heading is visible`).toBe(true);
+      expect(await group.getByRole('button').count(), `${type} card count`).toBe(names.length);
+      for (const [index, name] of names.entries()) {
+        const card = group.getByRole('button', { name, exact: true });
+        expect(await group.getByRole('button').nth(index).and(card).isVisible(), `${type} card ${index + 1} is ${name}`).toBe(true);
+      }
+    }
+    // Measure the populated card layout, not the loading spinners. Ready Native has no badge.
+    const native = newSessionHarness(win, 'Vocs Code Native (Built-in)');
+    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(8);
+    expect(await native.locator('.badge').count(), 'ready Native has no redundant status badge').toBe(0);
+    expect(await newSessionHarness(win, 'Pi (SDK)').evaluate((el) => {
+      const id = el.getAttribute('aria-describedby');
+      return id && document.getElementById(id)?.textContent;
+    }), 'Pi SDK status is a description, not part of its name').toMatch(/^(Ready|Needs install|Needs sign-in|Sign-in unconfirmed|No models)$/);
     await win.evaluate(() => document.fonts.ready.then(() => undefined));
     // Typing starts in the first prompt: it has focus on open, scrolled into view in a short dialog.
     const prompt = dialog.getByRole('textbox', { name: 'First prompt (optional)', exact: true });
@@ -189,10 +209,16 @@ describe.runIf(enabled)('model picker before the first message', () => {
       };
       const bodyRect = rect(body);
       const pickerRect = rect(picker);
+      // Sum the card rows (including gaps between rows within a group), not their headings.
+      const cardRowsHeight = [...cards.querySelectorAll('.harness-card-group')].reduce((height, group) => {
+        const rows = [...group.querySelectorAll('.harness-card')].map(rect);
+        return height + Math.max(...rows.map((row) => row.bottom)) - Math.min(...rows.map((row) => row.top));
+      }, 0);
       // A grouping wrapper with display: contents does not clip its children.
       const columnRect = column.getClientRects().length && getComputedStyle(column).overflowY !== 'visible' ? rect(column) : undefined;
       return {
         cards: rect(cards),
+        cardRowsHeight,
         harness: rect(cards.closest('section')!),
         picker: pickerRect,
         list: rect(picker.querySelector('.mp-list')!),
@@ -210,7 +236,9 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const exposedListHeight = Math.min(before.list.bottom, before.modelClipBottom) - exposedListTop;
     // Harness status labels may wrap and change the intrinsic height across machines.
     expect(exposedListHeight, 'model list height exposed on open (CSS px)').toBeGreaterThanOrEqual(125);
-    expect(before.cards.height, 'combined harness card height (CSS px)').toBeLessThanOrEqual(240);
+    expect(before.cardRowsHeight, 'combined harness card row height (CSS px)').toBeLessThanOrEqual(240);
+    // Four 15 px headings, four 4 px heading-to-card gaps, and three 7 px between-group gaps.
+    expect(before.cards.height - before.cardRowsHeight, 'harness group headings and gaps (CSS px)').toBeLessThanOrEqual(100);
     expect(before.list.width, 'model list is wider than the harness grid').toBeGreaterThan(before.cards.width);
     expect(before.list.x).toBeGreaterThanOrEqual(before.cards.x + before.cards.width);
     expect(before.search.top, 'search is not clipped on open').toBeGreaterThanOrEqual(before.modelClipTop - 1);
@@ -249,7 +277,19 @@ describe.runIf(enabled)('model picker before the first message', () => {
     // A keyboard user can skip the catalog rows and start typing without scrolling manually.
     await dialog.getByRole('button', { name: 'Jump to first prompt', exact: true }).press('Enter');
     expect(await prompt.evaluate((el) => el === document.activeElement)).toBe(true);
-    if (size === 'short') expect((await geometry()).body.scrollTop).toBeGreaterThan(0);
+    if (size === 'short') {
+      expect((await geometry()).body.scrollTop).toBeGreaterThan(0);
+      // Selecting the generic ACP card exposes the preset picker without starting an agent.
+      const preset = dialog.getByRole('combobox', { name: /^ACP agent\b/ });
+      expect(await preset.count()).toBe(0);
+      const acp = newSessionHarness(win, 'ACP Agent (ACP)');
+      await acp.click();
+      expect(await acp.getAttribute('aria-pressed')).toBe('true');
+      expect(await preset.getByRole('option', { name: 'DeepSeek Harness (dsh)', exact: true }).count()).toBe(1);
+      await preset.selectOption({ label: acpFixture.name });
+      expect(await preset.inputValue()).toBe(acpFixture.id);
+      expect(await dialog.getByText(acpFixture.description, { exact: true }).isVisible()).toBe(true);
+    }
     await apps[apps.length - 1]!.close();
   }, 180_000);
 
@@ -274,14 +314,12 @@ describe.runIf(enabled)('model picker before the first message', () => {
     await win.locator('.composer').waitFor({ timeout: 60_000 });
     const modelPill = win.locator('.composer').getByRole('button', { name: /^Model:/ });
     const menu = win.locator('.composer .run-controls').getByRole('menu');
-    const more = menu.getByRole('menuitem', { name: 'More models', exact: true });
     await modelPill.click();
     // The checked tier follows the effective effort, not the differing saved preference.
-    await menu.getByRole('group', { name: 'Reasoning Effort', exact: true })
+    await menu.getByRole('group', { name: 'Reasoning effort', exact: true })
       .getByRole('menuitemradio', { name: 'low', exact: true, checked: true }).waitFor({ timeout: 20_000 });
-    await more.click();
-    const picker = menu.locator('.model-picker');
-    const refs = () => picker.locator('.mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0)));
+    const picker = menu.getByRole('group', { name: 'Models', exact: true });
+    const refs = () => picker.locator('.mpc-model .mpc-row-name').evaluateAll((els) => els.map((el) => el.textContent).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0)));
     await expect.poll(refs, { timeout: 20_000 }).toEqual(['openai/gpt-5.4']);
 
     // Reproduce a stale session-owned list without starting Pi or sending a paid prompt. The
@@ -291,9 +329,9 @@ describe.runIf(enabled)('model picker before the first message', () => {
         sessionId, event: { type: 'models', models: [model] }, ts: Date.now(), seq: 1
       });
     }, { channel: PUSH_CHANNELS.sessionEvent, sessionId: existing.id, model: { ...baseline, displayName: 'Session-reported baseline', contextWindow: 128_000 } });
-    await expect.poll(() => picker.locator('.mp-row').innerText(), { timeout: 10_000 }).toContain('Session-reported baseline');
+    await expect.poll(() => picker.locator('.mpc-model .mpc-row').first().getAttribute('title'), { timeout: 10_000 }).toContain('Session-reported baseline');
     const draft = 'Keep this unsent draft while refreshing models';
-    await picker.locator('.mp-search input').press('Escape');
+    await picker.getByRole('textbox', { name: 'Search models', exact: true }).press('Escape');
     await picker.waitFor({ state: 'hidden' });
     await win.locator('.composer textarea').fill(draft);
 
@@ -322,15 +360,13 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await app.evaluate(() => (globalThis as FixtureGlobal).__vocsModelRefreshFixture.discoveries.length)).toBe(beforeDiscovery + 1);
     expect(await win.locator('.composer textarea').inputValue()).toBe(draft);
     await modelPill.click();
-    await more.click();
     await expect.poll(refs, { timeout: 20_000 }).toEqual(['openai/gpt-5.4', 'openai/gpt-6.2']);
-    const reported = picker.locator('.mp-row:has(.mp-name[title="openai/gpt-5.4"])');
-    expect(await reported.innerText()).toContain('Session-reported baseline');
-    expect(await reported.innerText()).toContain('Context 128k');
-    expect(await picker.locator('.mp-name[title="openai/gpt-6.2"]').count()).toBe(1);
-    await menu.getByRole('button', { name: 'Back', exact: true }).click();
-    await menu.getByRole('group', { name: 'Favourite', exact: true })
-      .getByRole('menuitem', { name: /^openai\/gpt-6\.2\b/ }).click();
+    const reported = picker.getByRole('menuitemradio', { name: /^openai\/gpt-5\.4\b/ });
+    expect(await reported.getAttribute('title')).toContain('Session-reported baseline');
+    expect(await reported.getAttribute('title')).toContain('Context 128k');
+    expect(await reported.innerText()).toContain('128k');
+    expect(await picker.getByRole('menuitemradio', { name: /^openai\/gpt-6\.2\b/ }).count()).toBe(1);
+    await picker.getByRole('menuitemradio', { name: /^openai\/gpt-6\.2\b/ }).click();
     await expect.poll(() => modelPill.locator('.pill-text').getAttribute('title'), { timeout: 10_000 }).toBe('openai/gpt-6.2');
     expect(await win.locator('.composer textarea').inputValue()).toBe(draft);
     const persisted = JSON.parse(await fs.readFile(path.join(userData, 'sessions.json'), 'utf8')) as SessionMeta[];
@@ -386,20 +422,17 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await creationToggle.isChecked()).toBe(true);
     await win.getByRole('button', { name: /Start session/ }).click();
 
-    // All three groups are visible together; the shortlist includes the unstarred current model.
+    // Harness, Models and Effort columns are visible together, with Fast mode under the levels.
     const controls = win.locator('.composer .run-controls');
     const modelPill = controls.getByRole('button', { name: /^Model:/ });
     const menu = controls.getByRole('menu');
-    const favourite = menu.getByRole('group', { name: 'Favourite', exact: true });
-    const starred = favourite.getByRole('menuitem', { name: /^openai\/gpt-4\.1(?:\s|$)/ });
-    const more = menu.getByRole('menuitem', { name: 'More models', exact: true });
-    const effort = menu.getByRole('group', { name: 'Reasoning Effort', exact: true });
+    const models = menu.getByRole('group', { name: 'Models', exact: true });
+    const starred = models.getByRole('menuitemradio', { name: 'openai/gpt-4.1', exact: true });
+    const effort = menu.getByRole('group', { name: 'Reasoning effort', exact: true });
     const low = effort.getByRole('menuitemradio', { name: 'low', exact: true });
     const high = effort.getByRole('menuitemradio', { name: 'high', exact: true });
-    const fast = menu.getByRole('group', { name: 'Fast Mode', exact: true });
-    const on = fast.getByRole('menuitemradio', { name: 'On', exact: true });
-    const off = fast.getByRole('menuitemradio', { name: 'Off', exact: true });
-    const requested = fast.getByText('Requested', { exact: true });
+    const fast = menu.getByRole('menuitemcheckbox', { name: /^Fast mode/ });
+    const requested = menu.getByRole('status').filter({ hasText: /^Requested$/ });
     const confirm = win.getByRole('button', { name: 'Enable Fast mode', exact: true });
     const bolt = modelPill.locator('[data-icon="bolt"]');
     const electric = win.locator('.composer-box > svg.fast-mode-electric');
@@ -407,14 +440,20 @@ describe.runIf(enabled)('model picker before the first message', () => {
 
     await modelPill.click({ timeout: 60_000 });
     await starred.waitFor({ timeout: 20_000 });
-    expect(await favourite.getByRole('menuitem', { name: /^openai\/gpt-5\.4(?:\s|$)/ }).isVisible()).toBe(true);
-    expect(await favourite.getByRole('menuitem', { name: /^[^/]+\// }).count()).toBe(2);
-    expect(await effort.getByRole('menuitemradio').count()).toBe(2);
+    // Favourites lead; the rest of the catalog (Native also lists built-in providers) follows by provider.
+    const groups = await models.locator('.mpc-group').allInnerTexts();
+    expect(groups[0]).toBe('Favourites');
+    expect(groups).toContain('openai');
+    // Named and shown by the qualified id; the context column beside it is checked separately.
+    expect(await models.locator('.mpc-group').first().locator('xpath=..').getByRole('menuitemradio').evaluateAll((els) => els.map((el) => [el.getAttribute('aria-label'), el.querySelector('.mpc-row-name')?.textContent]))).toEqual([['openai/gpt-4.1', 'openai/gpt-4.1']]);
+    expect(await models.getByRole('menuitemradio', { name: 'openai/gpt-5.4', exact: true }).getAttribute('aria-checked')).toBe('true');
+    expect(await menu.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { checked: true }).innerText()).toContain('Native');
+    // Native offers every level; the ones GPT 5.4 does not take stay visible but disabled.
+    expect(await effort.getByRole('menuitemradio').count()).toBe(6);
+    expect(await effort.locator('[role="menuitemradio"]:not([disabled])').allInnerTexts()).toEqual(['low', 'high']);
     expect(await low.getAttribute('aria-checked')).toBe('false');
     expect(await high.getAttribute('aria-checked')).toBe('true');
-    expect(await fast.getByRole('menuitemradio').count()).toBe(2);
-    expect(await on.getAttribute('aria-checked')).toBe('true');
-    expect(await off.getAttribute('aria-checked')).toBe('false');
+    expect(await fast.getAttribute('aria-checked')).toBe('true');
     expect(await requested.isVisible()).toBe(true);
     await expect.poll(async () => (await saved())[0]?.config.fastMode, { timeout: 10_000 }).toBe(true);
     expect((await saved())[0].config.effort).toBe('high');
@@ -429,40 +468,46 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(await modelPill.locator('svg.fast-mode-electric').count()).toBe(0);
     await electric.waitFor({ state: 'visible' });
 
-    // More models follows the shortlist; the arrow keys reach both sets of inline radio items.
-    await starred.press('ArrowDown');
-    expect(await more.evaluate((el) => el === document.activeElement)).toBe(true);
+    // The search has focus; arrows walk down a column and across to the next one.
+    const search = models.getByRole('textbox', { name: 'Search models', exact: true });
+    expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
     await win.keyboard.press('ArrowDown');
-    expect(await low.evaluate((el) => el === document.activeElement)).toBe(true);
-    await high.press('ArrowDown');
-    expect(await on.evaluate((el) => el === document.activeElement)).toBe(true);
-    await win.keyboard.press('ArrowDown');
-    expect(await off.evaluate((el) => el === document.activeElement)).toBe(true);
+    expect(await starred.evaluate((el) => el === document.activeElement)).toBe(true);
+    await win.keyboard.press('ArrowRight');
+    expect(await high.evaluate((el) => el === document.activeElement)).toBe(true);
+    await win.keyboard.press('End');
+    expect(await fast.evaluate((el) => el === document.activeElement)).toBe(true);
     await win.keyboard.press('Enter');
-    await expect.poll(() => off.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
-    expect(await on.getAttribute('aria-checked')).toBe('false');
-    expect(await requested.isVisible()).toBe(false);
+    await expect.poll(() => fast.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('false');
+    expect(await requested.count()).toBe(0);
     expect(await confirm.count()).toBe(0);
     expect(await electric.count()).toBe(0);
     expect(await bolt.count()).toBe(0);
     await expect.poll(async () => (await saved())[0]?.config.fastMode, { timeout: 10_000 }).toBe(false);
     expect(await high.getAttribute('aria-checked')).toBe('true');
-    expect(await menu.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), 'all groups fit in the review screenshot').toBe(true);
+    // The panel floats inside the window and every column's content fits without the panel scrolling.
+    const box = await menu.boundingBox();
+    if (!box) throw new Error('Expected the model panel on screen');
+    expect(box.width).toBeGreaterThan(600);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual((await modelPill.boundingBox())!.y);
+    expect(await menu.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), 'the panel itself does not scroll').toBe(true);
     await fs.mkdir(shots, { recursive: true });
-    await menu.screenshot({ path: path.join(shots, 'models-07-inline-model-menu.png'), animations: 'disabled' });
+    await menu.screenshot({ path: path.join(shots, 'models-07-model-panel.png'), animations: 'disabled' });
 
+    // Effort changes keep the panel open, so the next choice is one click away.
     await low.click();
-    await menu.waitFor({ state: 'hidden' });
     await expect.poll(() => modelPill.locator('.pill-effort').innerText(), { timeout: 10_000 }).toBe('low');
-    await modelPill.click();
-    expect(await low.getAttribute('aria-checked')).toBe('true');
+    await expect.poll(() => low.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
     expect(await high.getAttribute('aria-checked')).toBe('false');
 
-    await on.click();
+    await fast.click();
     const warning = win.getByRole('dialog', { name: 'Enable Fast mode?' });
     await warning.waitFor();
     expect(await warning.getByText(FAST_MODE_COST_WARNING, { exact: true }).isVisible()).toBe(true);
-    const [option, dialog] = await Promise.all([on.boundingBox(), warning.boundingBox()]);
+    const [option, dialog] = await Promise.all([fast.boundingBox(), warning.boundingBox()]);
     if (!option || !dialog) throw new Error('Expected the Fast Mode option and warning to be on screen');
     // The composer menu is near the bottom; the warning may flip above the option to fit.
     const gap = Math.max(option.y - dialog.y - dialog.height, dialog.y - option.y - option.height);
@@ -475,14 +520,13 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(dialog.x + dialog.width).toBeLessThanOrEqual(viewport.width);
     expect(dialog.y + dialog.height).toBeLessThanOrEqual(viewport.height);
     await win.screenshot({ path: path.join(shots, 'models-08-fast-confirm.png'), animations: 'disabled' });
-    expect(await on.getAttribute('aria-checked')).toBe('false');
+    expect(await fast.getAttribute('aria-checked')).toBe('false');
     expect(await electric.count()).toBe(0);
     expect((await saved())[0].config.fastMode).toBe(false);
     await confirm.click();
-    await menu.waitFor({ state: 'hidden' });
-    await modelPill.click();
-    await expect.poll(() => on.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
-    expect(await off.getAttribute('aria-checked')).toBe('false');
+    // Answering the confirmation is not a press outside the panel, so it stays open behind it.
+    await expect.poll(() => fast.getAttribute('aria-checked'), { timeout: 10_000 }).toBe('true');
+    expect(await menu.isVisible()).toBe(true);
     await electric.waitFor({ state: 'visible' });
     await requested.waitFor();
     expect(await low.getAttribute('aria-checked')).toBe('true');
@@ -493,6 +537,30 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(stored[0].status).toBe('idle');
     expect(stored[0].usage.turns).toBe(0);
     expect(await win.locator('.transcript .item').count()).toBe(0);
+
+    // In the upper pane of a vertical split the pill sits mid-window: the panel still fits the window,
+    // opening on whichever side has room and never covering the pill — both when the pane splits
+    // under the open panel and when it opens afresh in the upper pane.
+    const upper = win.locator('.pane').first().locator('.composer .run-controls');
+    const upperPill = upper.getByRole('button', { name: /^Model:/ });
+    const upperMenu = upper.getByRole('menu');
+    const fitsBesidePill = async (label: string) => {
+      await expect.poll(async () => {
+        const [panel, pillBox] = await Promise.all([upperMenu.boundingBox(), upperPill.boundingBox()]);
+        if (!panel || !pillBox) return 'missing';
+        return panel.y >= 0 && panel.y + panel.height <= viewport.height && (panel.y + panel.height <= pillBox.y || panel.y >= pillBox.y + pillBox.height) ? 'fits' : `${label}: ${JSON.stringify({ panel, pillBox })}`;
+      }, { timeout: 10_000 }).toBe('fits');
+      expect(await upperMenu.getByRole('textbox', { name: 'Search models', exact: true }).isVisible()).toBe(true);
+    };
+    await win.keyboard.press('Control+Shift+Backslash');
+    await expect.poll(() => win.locator('.pane').count(), { timeout: 10_000 }).toBe(2);
+    await fitsBesidePill('split under the open panel');
+    await win.keyboard.press('Escape');
+    await upperMenu.waitFor({ state: 'hidden' });
+    await upperPill.click();
+    await upperMenu.getByRole('group', { name: 'Models', exact: true }).waitFor();
+    await fitsBesidePill('opened in the upper pane');
+    await win.screenshot({ path: path.join(shots, 'models-09-model-panel-split.png'), animations: 'disabled' });
   }, 180_000);
 
   it('lists models on a session whose harness has not been started', async () => {
@@ -512,52 +580,47 @@ describe.runIf(enabled)('model picker before the first message', () => {
     // Nothing was ever sent, so the harness never spawned: this is the state that used to be empty.
     expect(await win.locator('.transcript .item').count()).toBe(0);
 
-    // The pill opens a short list first; the full catalog is one step in, under More models.
+    // The pill opens the whole catalog in the panel's Models column, beside Harness and Effort.
     const controls = win.locator('.composer .run-controls');
     const modelPill = controls.getByRole('button', { name: /^Model:/ });
     const menu = controls.getByRole('menu');
-    const more = menu.getByRole('menuitem', { name: 'More models', exact: true });
     await modelPill.click();
-    const shortlist = menu.getByRole('group', { name: 'Favourite', exact: true })
-      .getByRole('menuitem', { name: /^[^/]+\// });
-    await shortlist.first().waitFor({ timeout: 20_000 });
-    expect(await menu.getByRole('group', { name: 'Reasoning Effort', exact: true }).isVisible()).toBe(true);
-    await win.screenshot({ path: path.join(shots, 'models-00-model-menu.png') });
-    await more.click();
-    const picker = win.locator('.model-picker');
-    await picker.waitFor({ timeout: 10_000 });
-    await picker.locator('.mp-row').first().waitFor({ timeout: 20_000 });
-    expect(await picker.locator('.mp-row').count()).toBeGreaterThan(1);
+    const picker = menu.getByRole('group', { name: 'Models', exact: true });
+    const rows = picker.getByRole('menuitemradio');
+    await rows.first().waitFor({ timeout: 20_000 });
+    expect(await menu.getByRole('group', { name: 'Reasoning effort', exact: true }).isVisible()).toBe(true);
+    expect(await menu.getByRole('group', { name: 'Harness', exact: true }).isVisible()).toBe(true);
+    expect(await rows.count()).toBeGreaterThan(1);
     const text = await picker.innerText();
     expect(text).not.toContain('No models available');
     expect(text).not.toContain('Loading models');
-    expect(text).toContain('Context ');
-    expect(await picker.locator('.mp-row .menu-item-hint').count()).toBe(await picker.locator('.mp-row').count());
+    // Every row shows its context size (or a dash when unknown) and carries it in its description.
+    expect(await rows.evaluateAll((els) => els.every((el) => {
+      const title = el.getAttribute('title') ?? '';
+      return title.startsWith(el.getAttribute('aria-label') ?? '\0') && title.includes('Context ') && !!el.querySelector('.mpc-hint')?.textContent?.trim();
+    }))).toBe(true);
     await win.screenshot({ path: path.join(shots, 'models-01-fresh-session.png') });
 
     // Picking one sticks even with no process to tell about it.
-    const first = picker.locator('.mp-row .mp-select').first();
+    const first = rows.first();
     // The row is named `provider/id`; the compact model pill preserves that qualified name in its tooltip.
-    const picked = (await first.locator('.mp-name').getAttribute('title')) ?? '';
+    const picked = (await first.getAttribute('aria-label')) ?? '';
     expect(picked).toContain('/');
     await first.click();
     await expect.poll(() => modelPill.locator('.pill-text').getAttribute('title'), { timeout: 10_000 }).toBe(picked);
+    expect(await first.getAttribute('aria-checked')).toBe('true');
 
     // A gateway id that no catalog lists can still be typed and sticks: a bare id is adopted under
     // the provider already in use, and the pill's tooltip retains that qualified name.
-    await modelPill.click();
-    await more.click();
-    const picker2 = win.locator('.model-picker');
-    await picker2.waitFor({ timeout: 10_000 });
-    await picker2.locator('.mp-search input').fill('acme-custom-1');
-    await picker2.getByRole('button', { name: 'Use “acme-custom-1”' }).click();
+    await picker.getByRole('textbox', { name: 'Search models', exact: true }).fill('acme-custom-1');
+    await picker.getByRole('menuitem', { name: 'Use “acme-custom-1”' }).click();
     await expect.poll(() => modelPill.locator('.pill-text').getAttribute('title'), { timeout: 10_000 }).toBe(`${picked.split('/')[0]}/acme-custom-1`);
     expect(await modelPill.locator('.pill-text').innerText()).toBe(`${picked.split('/')[0]}/acme-custom-1`);
   }, 180_000);
 
   it.each([
-    { harness: 'codex', name: /^Codex \(app-server\)$/ },
-    { harness: 'codex-exec', name: /^Codex \(exec SDK\)$/ }
+    { harness: 'codex', name: 'Codex App Server (CLI / RPC)' },
+    { harness: 'codex-exec', name: 'Codex Exec (SDK)' }
   ] as const)('offers and selects the live $harness catalog in New Session', async ({ harness, name }) => {
     const tmp = path.join(os.tmpdir(), `vocs-code-${harness}-live-models-${Date.now()}`);
     const userData = path.join(tmp, 'userData');
@@ -575,7 +638,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const expected = result.models.map((m) => `${m.provider}/${m.id}`).sort();
 
     await openNewSession(win);
-    await pickHarness(win, name);
+    await newSessionHarness(win, name).click();
     const picker = win.locator('.ns-col-model .model-picker');
     await expect.poll(async () => picker.locator('.mp-row .mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))), { timeout: 60_000 }).toEqual(expected);
     // The dialog makes its own discovery request: it must not silently display a fallback either.
@@ -608,7 +671,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
 
     const win = await launch(userData);
     await openNewSession(win);
-    await pickHarness(win, /^Codex \(app-server\)$/);
+    await newSessionHarness(win, 'Codex App Server (CLI / RPC)').click();
     await pickModel(win, 'openrouter/z-ai/glm-4.6');
 
     const picker = win.locator('.ns-col-model .model-picker');
@@ -653,7 +716,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
 
     const win = await launch(userData);
     await openNewSession(win);
-    await pickHarness(win, /^Claude Agent SDK$/);
+    await newSessionHarness(win, 'Claude Code (SDK)').click();
     const picker = win.locator('.ns-col-model .model-picker');
     await picker.locator('.mp-row').first().waitFor({ timeout: 60_000 });
     // The bundled runtime's own catalog (Agent SDK 0.3.285 reports Opus 5.5 as `claude-opus-5-5`;
@@ -722,7 +785,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     expect(without, 'the runtime lists a Claude model that takes none').toBeDefined();
 
     await openNewSession(win);
-    await pickHarness(win, /^Claude Agent SDK$/);
+    await newSessionHarness(win, 'Claude Code (SDK)').click();
     const effort = win.locator('.ns-col-model .field', { has: win.locator('.field-label', { hasText: /^Reasoning effort$/ }) }).locator('select');
     await pickModel(win, `anthropic/${withEffort!.id}`);
     await expect.poll(() => effort.isEnabled(), { timeout: 10_000 }).toBe(true);
@@ -737,9 +800,13 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const controls = win.locator('.composer .run-controls');
     const modelPill = controls.getByRole('button', { name: /^Model:/ });
     await modelPill.click();
-    const effortGroup = controls.getByRole('menu').getByRole('group', { name: 'Reasoning Effort', exact: true });
+    const effortGroup = controls.getByRole('menu').getByRole('group', { name: 'Reasoning effort', exact: true });
     await effortGroup.getByText(/does not support reasoning effort/).waitFor({ timeout: 60_000 });
-    expect(await effortGroup.getByRole('menuitemradio').count()).toBe(0);
+    // Claude's levels stay visible beside the note, every one disabled and none checked.
+    const levels = effortGroup.getByRole('menuitemradio');
+    expect(await levels.count()).toBeGreaterThan(0);
+    expect(await effortGroup.locator('[role="menuitemradio"]:not([disabled])').count()).toBe(0);
+    expect(await effortGroup.getByRole('menuitemradio', { checked: true }).count()).toBe(0);
     expect(await effortGroup.getByRole('menuitem').count()).toBe(0);
     expect(await modelPill.getAttribute('aria-label')).not.toContain('Effort:');
     const sessions = await win.evaluate(() => window.harness.invoke('sessions:list', undefined));
@@ -765,7 +832,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
 
     const win = await launch(userData);
     await openNewSession(win);
-    await pickHarness(win, /^Native loop$/);
+    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
     const effort = win.locator('.ns-col-model .field', { has: win.locator('.field-label', { hasText: /^Reasoning effort$/ }) }).locator('select');
     await pickModel(win, 'deepseek/deepseek-flash');
     // low/high/max are DeepSeek's scalar efforts 50/75/100; minimal and medium/xhigh are only
@@ -828,7 +895,9 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     expect(await guide.count()).toBe(0);
     await win.locator('.main-empty').getByRole('button', { name: 'Settings', exact: true }).click();
     await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Harnesses', exact: true }).click();
-    await win.getByRole('button', { name: 'Set up Codex (app-server)', exact: true }).click();
+    const codexRow = win.getByRole('group', { name: 'Codex App Server (CLI / RPC)', exact: true });
+    await codexRow.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await codexRow.getByRole('button', { name: 'Open setup guide', exact: true }).click();
     await guide.getByRole('heading', { name: 'Connect Codex (app-server)', exact: true }).waitFor();
     await guide.getByRole('button', { name: 'Close', exact: true }).click();
     await apps[apps.length - 1]!.close();
@@ -922,7 +991,7 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
 
       await win.getByRole('button', { name: 'Back to workspace', exact: true }).click();
       await openNewSession(win);
-      await pickHarness(win, /^Google Antigravity$/);
+      await newSessionHarness(win, 'Google Antigravity (ACP)').click();
       // The Gemini models are offered before the session starts, not only after it connects.
       const picker = win.locator('.ns-col-model .model-picker');
       await expect.poll(async () => picker.locator('.mp-row .mp-name').evaluateAll((els) => els.map((el) => el.getAttribute('title')).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))), { timeout: 30_000 })
@@ -1004,27 +1073,38 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       await apps[apps.length - 1]!.close();
       win = await launch(userData);
       await openNewSession(win);
-      expect(await win.locator('.harness-card.active').innerText()).toContain('Native loop');
+      const native = newSessionHarness(win, 'Vocs Code Native (Built-in)');
+      expect(await native.getAttribute('aria-pressed')).toBe('true');
       await expect.poll(() => win.locator('.mp-row.active .mp-name').getAttribute('title'), { timeout: 30_000 }).toBe(`${id}/fixture-chat`);
       // The longest status a card can show must stay inside its own column, not slide under the model picker.
       const cards = win.locator('.harness-card');
-      await expect.poll(() => win.locator('.harness-card .badge').count(), { timeout: 30_000 }).toBe(await cards.count());
-      expect(await win.locator('.ns-grid').evaluate((grid) => {
+      await expect.poll(() => cards.evaluateAll((elements) => elements.map((card) => card.querySelectorAll('.badge').length)),
+        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 0]);
+      expect(await native.locator('.badge').count()).toBe(0);
+      const { overflowing, heightSpread, badgedHeightCount } = await win.locator('.ns-grid').evaluate((grid) => {
         for (const badge of grid.querySelectorAll('.harness-card .badge')) badge.textContent = 'Subscription sign-in detected';
         const col = grid.querySelector('.ns-col')!.getBoundingClientRect();
-        // Every card is one name line over one status line, however long either text is.
+        // Ready Native keeps space for the status line but doesn't show a badge.
         const oneLine = (el: Element | null) => !!el && el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).fontSize) * 1.6;
         const cards = [...grid.querySelectorAll<HTMLElement>('.harness-card')];
-        const heights = new Set(cards.map((card) => Math.round(card.getBoundingClientRect().height)));
-        return cards.filter((card) => {
+        const roundedHeight = (card: HTMLElement) => Math.round(card.getBoundingClientRect().height);
+        const heights = cards.map(roundedHeight);
+        const badgedHeights = new Set(cards.filter((card) => card.querySelector('.badge')).map(roundedHeight));
+        const overflowing = cards.filter((card) => {
           const r = card.getBoundingClientRect();
+          const badge = card.querySelector('.badge');
           return r.left < col.left - 1 || r.right > col.right + 1 || card.scrollWidth > card.clientWidth + 1
-            || !oneLine(card.querySelector('.harness-card-name')) || !oneLine(card.querySelector('.harness-card .badge'));
-        }).length + (heights.size === 1 ? 0 : 100);
-      })).toBe(0);
-      const setupButton = win.getByRole('button', { name: 'Set up / sign in', exact: true });
-      // A ready harness with a catalog hides the setup entry point.
+            || !oneLine(card.querySelector('.harness-card-name')) || (badge !== null && !oneLine(badge));
+        }).map((card) => card.getAttribute('aria-label'));
+        return { overflowing, heightSpread: Math.max(...heights) - Math.min(...heights), badgedHeightCount: badgedHeights.size };
+      });
+      expect(overflowing, 'harness cards fit their column and keep names and badges on one line').toEqual([]);
+      expect(badgedHeightCount, 'badged cards have equal rounded heights').toBe(1);
+      expect(heightSpread, 'ready Native without a badge differs by at most 1 CSS px').toBeLessThanOrEqual(1);
+      const setupButton = win.getByRole('button', { name: 'Add an API key', exact: true });
+      // A ready harness with a catalog keeps its model picker; the setup checklist stays hidden.
       expect(await setupButton.count()).toBe(0);
+      expect(await win.getByRole('region', { name: 'Vocs Code Native setup' }).count()).toBe(0);
       const prompt = win.getByPlaceholder('What should the agent do?');
       await prompt.fill('Keep this unsent draft while I check setup');
       // Settings normalization restores omitted built-ins. Disable those too so the fixture

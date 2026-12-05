@@ -49,10 +49,13 @@ as builder-only.
 
 For parallel architecture proposals, use one of these read-only CLI recipes, not a verifier or
 builder command. Diff reviews use the pinned routes in [vreview](../vreview/SKILL.md#dispatch-and-auth).
+Claude reads its empty MCP config from a file (inline JSON doesn't survive PowerShell 5.1); the
+first line writes it and runs unchanged in Bash and PowerShell:
 
 ```bash
+node -e "require('fs').writeFileSync(process.argv[1], JSON.stringify({ mcpServers: {} }))" "<state folder>/empty-mcp.json"
 codex exec -s read-only -C <worktree> - < brief.md > design.out 2> design.err
-claude -p --permission-mode plan --tools Read,Grep,Glob --strict-mcp-config --mcp-config '{"mcpServers":{}}' < brief.md > design.out 2> design.err
+claude -p --permission-mode plan --tools Read,Grep,Glob --strict-mcp-config --mcp-config "<state folder>/empty-mcp.json" < brief.md > design.out 2> design.err
 pi -p --provider google --no-extensions --tools read,grep,find,ls < brief.md > design.out 2> design.err
 ```
 
@@ -63,8 +66,11 @@ For a `vfeature` builder started by CLI, run in its worktree with the chosen mod
 ```bash
 codex exec -m <model> -c model_reasoning_effort=<level> -s workspace-write -C <worktree> --add-dir <state folder> - < builder-brief.md > build.out 2> build.err
 claude -p --model <model> --effort <level> --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < builder-brief.md > build.out 2> build.err
-pi -p --model <model> --thinking <level> < builder-brief.md > build.out 2> build.err
+pi -p --mode json --model <model> --thinking <level> < builder-brief.md > build.out 2> build.err
 ```
+
+Pi's `--mode json` streams events to the log as it works; without it the log stays empty until
+exit and the builder monitor can't see progress.
 
 Use the harness's own effort levels. If it rejects the configured model or effort, follow
 `vfeature`'s preflight hold; don't drop the flag or substitute a level silently.
@@ -73,12 +79,14 @@ The builder brief names the spec and slice, the files it owns and must not touch
 shared notes file, the state folder's absolute path, and "follow `<absolute path to the v* skills>/vverify/SKILL.md`
 §1–3 and stop; the lead runs §4–5". Include the glossary path in the builder's checkout if present
 and any newly settled terms. Give absolute paths: a builder running in another worktree can't
-resolve `../` paths relative to your skill files.
+resolve `../` paths relative to your skill files. Add: "Don't write `runs.jsonl`; the lead keeps
+the run record."
 
 ## Verifier brief
 
 ```
 You are an independent verifier. Do not edit any source file.
+Don't write runs.jsonl; the lead keeps the run record.
 Worktree: <path>. Base: <base> (<sha>). Head: <sha>.
 Read the glossary in this checkout if present: <glossary path>. Newly settled terms: <terms>.
 Evidence from the builder: <path> — do not trust it; re-run it.

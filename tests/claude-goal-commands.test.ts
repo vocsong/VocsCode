@@ -1,7 +1,7 @@
 /** The Claude adapter reports the slash commands its CLI accepts, which is what lets a session hand
  *  `/goal` to the harness's own goal instead of the app's engine (see src/shared/goal-driver.ts). */
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
-import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { describe, expect, it } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 
@@ -22,11 +22,11 @@ function stubCtx() {
     harnessRef: {},
     usage: { ...ZERO_USAGE }
   };
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] } }) as never,
-    runtime: {} as never,
+    runtime: {},
     sessionDir: '.',
     permissionMode: () => 'ask' as const,
     effort: () => undefined,
@@ -42,7 +42,7 @@ function stubCtx() {
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
   return { ctx, events, meta, patches };
 }
 

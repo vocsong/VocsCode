@@ -24,7 +24,7 @@ const AUTO = 'Preferences save automatically';
 
 const ALL_PAGES = [
   { id: 'general', label: 'General', icon: 'settings', group: 'Workspace', description: 'Your everyday preferences. Make this workspace work for you.', saveHint: AUTO, topics: [
-    { label: 'Notifications', description: 'Notification banners when a turn finishes or needs your approval.', keywords: 'notification alert desktop unfocused background', anchor: 'general-notifications' },
+    { label: 'Desktop notifications', description: 'Native notification banners while the app is unfocused.', keywords: 'notification alert desktop unfocused background', anchor: 'general-notifications' },
     { label: 'External editor', description: 'Choose the command used by Open in editor.', keywords: 'vscode code editor command', anchor: 'general-editor' },
   ] },
   { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'Workspace', description: 'Find your focus with a layout and a theme that feel right.', saveHint: 'Interface and theme changes apply immediately', topics: [
@@ -43,6 +43,7 @@ const ALL_PAGES = [
   { id: 'sound', label: 'Sound', icon: 'bell', group: 'Workspace', description: 'Choose your microphone and the sounds Vocs Code plays.', saveHint: AUTO, desktopOnly: true, topics: [
     { label: 'Microphone input', description: 'Choose the desktop recording device used for dictation.', keywords: 'mic audio capture headset system default', anchor: 'sound-microphone' },
     { label: 'Notification sounds', description: 'Choose and preview desktop sounds for finished turns, failed turns, questions and approvals.', keywords: 'audio cue mute tone chime bell pop pulse turn finished turn failed question asked approval needed', anchor: 'sound-notifications' },
+    { label: 'In-app banners', description: 'Show a banner in Vocs Code for each selected session event.', keywords: 'notifications show banner turn finished turn failed question asked approval needed', anchor: 'sound-notifications' },
   ] },
   { id: 'voice', label: 'Voice', icon: 'mic', group: 'Workspace', description: 'Turn spoken ideas into text, locally or with a cloud provider.', saveHint: AUTO, topics: [
     { label: 'Dictation engine & language', description: 'Choose where speech is transcribed and which language to expect.', keywords: 'speech language cloud local', anchor: 'voice-engine' },
