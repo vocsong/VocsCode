@@ -11,7 +11,8 @@ const { which, runCapture } = vi.hoisted(() => ({ which: vi.fn(), runCapture: vi
 
 vi.mock('../src/main/runtime', () => ({ which, runCapture }));
 
-import { gitCreateGitHubRepo, gitGithubIdentity, gitInit, gitInitialCommit, gitPush, gitSetIdentity, gitSetRemote, gitSetupStatus, isRemoteUrl } from '../src/main/git';
+import * as gitApi from '../src/main/git';
+import { gitCommit, gitCreateGitHubRepo, gitGithubIdentity, gitInit, gitPush, gitSetIdentity, gitSetRemote, gitSetupStatus, isRemoteUrl } from '../src/main/git';
 import { defaultSettings, normalizeSettings } from '../src/main/settings';
 
 const GIT = '/usr/bin/git';
@@ -177,33 +178,37 @@ describe('gitInit', () => {
   });
 });
 
-describe('gitInitialCommit', () => {
+describe('gitCommit in initial mode', () => {
+  it('does not expose a separate initial commit helper', () => {
+    expect(gitApi).not.toHaveProperty('gitInitialCommit');
+  });
+
   it('refuses outside a repository and on a repo that already has commits', async () => {
     gitReply(['rev-parse', '--show-toplevel'], { code: 128 });
-    expect(await gitInitialCommit('/project', 'Initial commit')).toEqual({ ok: false, output: 'Not a git repository' });
+    expect(await gitCommit('/project', 'Initial commit', undefined, { initial: true })).toEqual({ ok: false, output: 'Not a git repository' });
     gitReply(['rev-parse', '--show-toplevel'], { code: 0, stdout: 'C:/project' });
     gitReply(['rev-parse', '--verify', '--quiet', 'HEAD'], { code: 0, stdout: 'abc' });
-    expect(await gitInitialCommit('C:/project', 'Initial commit')).toEqual({ ok: false, output: 'This repository already has commits.' });
+    expect(await gitCommit('C:/project', 'Initial commit', undefined, { initial: true })).toEqual({ ok: false, output: 'This repository already has commits.' });
+    expect(runCapture).not.toHaveBeenCalledWith(GIT, ['add', '-A'], expect.anything());
   });
 
   it('commits staged files normally', async () => {
     gitReply(['rev-parse', '--show-toplevel'], { code: 0, stdout: 'C:/project' });
     gitReply(['rev-parse', '--verify', '--quiet', 'HEAD'], { code: 128 });
     gitReply(['add', '-A'], { code: 0 });
-    gitReply(['diff', '--cached', '--name-only'], { code: 0, stdout: 'README.md\n' });
-    gitReply(['commit', '-m', 'Initial commit'], { code: 0, stdout: '[main (root-commit) abc] Initial commit' });
-    const r = await gitInitialCommit('C:/project', 'Initial commit');
-    expect(r.ok).toBe(true);
-    expect(runCapture).not.toHaveBeenCalledWith(GIT, ['commit', '--allow-empty', '-m', 'Initial commit'], expect.anything());
+    const output = '[main (root-commit) abc] Initial commit\n 1 file changed\n create mode 100644 README.md';
+    gitReply(['commit', '--allow-empty', '-m', 'Initial commit'], { code: 0, stdout: output });
+    expect(await gitCommit('C:/project', 'Initial commit', undefined, { initial: true })).toEqual({ ok: true, output });
+    expect(runCapture).toHaveBeenNthCalledWith(3, GIT, ['add', '-A'], expect.anything());
+    expect(runCapture).toHaveBeenNthCalledWith(4, GIT, ['commit', '--allow-empty', '-m', 'Initial commit'], expect.anything());
   });
 
   it('allows an empty commit so an empty folder can still be pushed', async () => {
     gitReply(['rev-parse', '--show-toplevel'], { code: 0, stdout: 'C:/project' });
     gitReply(['rev-parse', '--verify', '--quiet', 'HEAD'], { code: 128 });
     gitReply(['add', '-A'], { code: 0 });
-    gitReply(['diff', '--cached', '--name-only'], { code: 0, stdout: '' });
     gitReply(['commit', '--allow-empty', '-m', 'Initial commit'], { code: 0, stdout: '[main (root-commit) abc] Initial commit' });
-    expect((await gitInitialCommit('C:/project', 'Initial commit')).ok).toBe(true);
+    expect((await gitCommit('C:/project', 'Initial commit', undefined, { initial: true })).ok).toBe(true);
   });
 });
 

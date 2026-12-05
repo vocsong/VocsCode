@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHandlerRegistry, type DesktopBridge, type HandlerRegistry, type HandlerDeps } from '../src/main/handlers';
 import { FILE_PREVIEW_MAX_BYTES, PUSH_CHANNELS } from '../src/shared/ipc';
@@ -30,11 +31,13 @@ import type { SubscriptionLimits } from '../src/shared/subscription-usage';
 import type { SearchIndex } from '../src/main/search';
 import type { TerminalManager } from '../src/main/terminal';
 import { discoverChatImports } from '../src/main/chat-import';
-import { listHarnessModels } from '../src/main/harness/registry';
+import { createAdapter, listHarnessModels } from '../src/main/harness/registry';
+import { SharedSkillsStore } from '../src/main/shared-skills';
+import type { BotProfile, BotResult, BotTemplate } from '../src/shared/bots';
 import type { ChatImportPreview } from '../src/shared/chat-import';
 
 vi.mock('../src/main/chat-import', () => ({ discoverChatImports: vi.fn() }));
-vi.mock('../src/main/harness/registry', async (original) => ({ ...await original<typeof import('../src/main/harness/registry')>(), listHarnessModels: vi.fn() }));
+vi.mock('../src/main/harness/registry', async (original) => ({ ...await original<typeof import('../src/main/harness/registry')>(), listHarnessModels: vi.fn(), createAdapter: vi.fn() }));
 vi.mock('../src/main/harness-setup', async (original) => ({ ...await original<typeof import('../src/main/harness-setup')>(), openAntigravityUsage: vi.fn(), openHarnessLogin: vi.fn(), readHarnessSetup: vi.fn() }));
 vi.mock('../src/main/harness/codex-quota', () => ({ readCodexSubscriptionQuota: vi.fn() }));
 
@@ -163,6 +166,119 @@ async function fileResolveRig() {
   deps.sessions.get = (id) => id === meta.id ? meta : id === other.id ? other : undefined;
   return { registry, cwd, projectRoot, sibling };
 }
+
+it('opens private bot management without enabling chat or job execution', async () => {
+  const { registry, deps, pushes } = stubDeps();
+  const home = tmpDir('bots');
+  deps.desktop.userDataPath = () => home;
+  const invoke = (channel: string, input?: unknown) => registry.invoke(`bots:${channel}`, input, 'desktop');
+  // Named replay assertion: on the base, the ordinary registry exists but does not offer management.
+  expect(registry.channels()).toContain('bots:status');
+  expect(await invoke('status')).toEqual({ enabled: false });
+  await expect(invoke('snapshot')).resolves.toMatchObject({ ok: false, error: { code: 'preview_off' } });
+  expect(await fs.readdir(home)).toEqual([]);
+  const channels = registry.channels().filter((channel) => channel.startsWith('bots:'));
+  for (const channel of channels) {
+    expect(isRemoteChannel(channel)).toBe(false);
+    expect(agentChannels()).not.toContain(channel);
+    for (const actor of ['user', 'agent'] as const) {
+      await expect(registry.invoke(channel, { enabled: true, actor: 'desktop' }, actor)).rejects.toThrow(/desktop owner/);
+    }
+  }
+  expect(await fs.readdir(home)).toEqual([]);
+  const create = vi.spyOn(deps.sessions, 'create');
+  const send = vi.spyOn(deps.sessions, 'send');
+  const resolve = vi.spyOn(deps.runtime, 'resolve');
+  const availability = vi.spyOn(deps.runtime, 'availability');
+  const secret = vi.spyOn(deps.secrets, 'get');
+  const list = vi.spyOn(deps.sessions, 'list');
+  await expect(invoke('setPreview', { enabled: true })).resolves.toEqual({ ok: true, value: { enabled: true } });
+  const profile = { name: 'Reviewer', instructions: 'Review carefully.', skills: [], harness: 'unavailable', model: 'saved-model', hostOverrideId: 'another-host' };
+  for (const extra of [{ ownerId: 'forged' }, { origin: 'desktop' }, { capability: { qualified: true } }, { instructions: 'x'.repeat(16001) }]) {
+    await expect(invoke('create', { ...profile, ...extra })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  }
+  const saved = await invoke('create', profile);
+  expect(saved).toMatchObject({ ok: true, value: { current: profile } });
+  const { value: { id: botId } } = saved as { value: { id: string } };
+  const draft = { botId, expectedVersion: 1, brief: 'Review a fixture', projectId: 'fixture', grants: [], hostOverrideId: 'job-host' };
+  const preflight = { status: 'blocked', draft, selection: { hostId: 'job-host', hostSource: 'job', harness: 'unavailable', model: 'saved-model', billingRoute: 'unknown' }, reasons: ['host_unavailable', 'runner_unqualified'] };
+  await expect(invoke('start', { draft: { ...draft, origin: 'desktop', ownerId: botId }, actionId: 'forged' })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  await expect(invoke('chat', { botId, expectedVersion: 1, text: 'fixture', billingRoute: 'subscription' })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  await expect(invoke('preflight', draft)).resolves.toEqual({ ok: true, value: preflight });
+  await expect(invoke('start', { draft, actionId: 'click-1' })).resolves.toEqual({ ok: true, value: { status: 'blocked', preflight } });
+  await expect(invoke('chat', { botId, expectedVersion: 1, text: 'Think this through' })).resolves.toMatchObject({ ok: true, value: { status: 'blocked', text: 'Think this through' } });
+  await expect(invoke('snapshot')).resolves.toMatchObject({ ok: true, value: { capabilities: { execution: 'blocked', runners: [] }, conversations: [] } });
+  for (const spy of [create, send, resolve, availability, secret, list, createAdapter, listHarnessModels, readHarnessSetup]) expect(spy).not.toHaveBeenCalled();
+  expect(await fs.readdir(home)).toEqual(['bots.json']);
+  expect(pushes).toEqual([]);
+});
+
+it('keeps reviewed skill pins, immutable revisions and explicit preferences across registry restarts', async () => {
+  const home = tmpDir('bots-restart');
+  const skills = new SharedSkillsStore(path.join(home, 'shared-skills.json'), path.join(home, 'skills'));
+  const skill = await skills.create({ name: 'review-checklist', description: 'Synthetic review checklist' });
+  function open() {
+    const { registry, deps } = stubDeps({ sharedSkills: skills });
+    deps.desktop.userDataPath = () => home;
+    return (channel: string, input?: unknown) => registry.invoke(`bots:${channel}`, input, 'desktop');
+  }
+  const first = open();
+  await first('setPreview', { enabled: true });
+  const template = await first('template', { id: 'review' }) as BotResult<BotTemplate>;
+  expect(template.ok).toBe(true);
+  if (!template.ok) throw new Error('Template missing');
+  const profile = { ...template.value.profile, skills: [{ name: skill.name, revision: skill.revision }] };
+  await expect(first('catalog')).resolves.toMatchObject({ ok: true, value: { skills: [] } });
+  await expect(first('create', profile)).resolves.toMatchObject({ ok: false, error: { code: 'skill_unavailable' } });
+  await skills.review({ name: skill.name, revision: skill.revision, enabled: true });
+  await expect(first('catalog')).resolves.toMatchObject({ ok: true, value: { skills: profile.skills } });
+  const created = await first('create', profile) as BotResult<BotProfile>;
+  expect(created.ok).toBe(true);
+  if (!created.ok) throw new Error('Profile missing');
+  const { id: botId, ownerId } = created.value;
+  const second = open();
+  const edit = { botId, expectedVersion: 1, profile: { ...profile, name: 'Updated' } };
+  const writes = await Promise.all([first('edit', edit), second('edit', edit)]);
+  expect(writes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ok: true, value: expect.objectContaining({ current: expect.objectContaining({ version: 2 }) }) }),
+    expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'version_conflict' }) })
+  ]));
+  await expect(second('memoryEdit', { botId, expectedVersion: 0, text: 'Personal canary' })).resolves.toMatchObject({ ok: true, value: { version: 1, text: 'Personal canary' } });
+  await expect(first('forget', { botId, expectedVersion: 0 })).resolves.toMatchObject({ ok: false, error: { code: 'version_conflict' } });
+  const restarted = open();
+  await expect(restarted('snapshot')).resolves.toMatchObject({ ok: true, value: { owner: { id: ownerId }, profiles: [{ preferences: { text: 'Personal canary' } }] } });
+  await expect(restarted('archive', { botId, expectedVersion: 2 })).resolves.toMatchObject({ ok: true, value: { current: { archived: true, version: 3 } } });
+  await expect(first('chat', { botId, expectedVersion: 3, text: 'fixture' })).resolves.toMatchObject({ ok: true, value: { status: 'blocked', reasons: ['archived', 'selection_required', 'runner_unqualified'] } });
+  await expect(restarted('forget', { botId, expectedVersion: 1 })).resolves.toMatchObject({ ok: true, value: { text: null, version: 2 } });
+  await restarted('setPreview', { enabled: false });
+  await expect(first('edit', edit)).resolves.toMatchObject({ ok: false, error: { code: 'preview_off' } });
+  await second('setPreview', { enabled: true });
+  await expect(open()('snapshot')).resolves.toMatchObject({ ok: true, value: { owner: { id: ownerId }, profiles: [{ id: botId, revisions: [
+    { name: 'Review Bot', version: 1, archived: false, skills: profile.skills },
+    { name: 'Updated', version: 2, archived: false }, { name: 'Updated', version: 3, archived: true }
+  ], preferences: { text: null, version: 2 } }] } });
+  expect(await fs.readFile(path.join(home, 'bots.json'), 'utf8')).not.toMatch(/Personal canary|"fixture"/);
+});
+
+it('fails closed on forged persisted capability fields before any bot write', async () => {
+  const { registry, deps } = stubDeps();
+  const home = tmpDir('bots-forged-disk');
+  deps.desktop.userDataPath = () => home;
+  const invoke = (channel: string, input?: unknown) => registry.invoke(`bots:${channel}`, input, 'desktop');
+  await expect(invoke('setPreview', { enabled: true })).resolves.toMatchObject({ ok: true });
+  const file = path.join(home, 'bots.json');
+  const raw = await fs.readFile(file, 'utf8');
+  const forged = raw.replace(/^{/, '{"capabilities":{"execution":"qualified"},');
+  await fs.writeFile(file, forged);
+  await expect(invoke('status')).resolves.toMatchObject({ enabled: false, error: { code: 'store_unavailable' } });
+  await expect(invoke('setPreview', { enabled: true })).resolves.toMatchObject({ ok: false, error: { code: 'store_unavailable' } });
+  const botId = randomUUID();
+  await expect(invoke('chat', { botId, expectedVersion: 1, text: 'fixture' })).resolves.toMatchObject({ ok: false, error: { code: 'store_unavailable' } });
+  const draft = { botId, expectedVersion: 1, brief: 'fixture', projectId: 'repo', grants: [], hostOverrideId: null };
+  await expect(invoke('start', { draft, actionId: 'fixture-action' })).resolves.toMatchObject({ ok: false, error: { code: 'store_unavailable' } });
+  expect(await fs.readFile(file, 'utf8')).toBe(forged);
+  await expect(registry.invoke('sessions:list', undefined, 'desktop')).resolves.toMatchObject([{ id: 's_test' }]);
+});
 
 describe('handler registry', () => {
   it('keeps the Shared catalog and invocation local without expanding ordinary remote prompts', async () => {

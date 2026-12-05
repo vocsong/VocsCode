@@ -6,6 +6,7 @@ import path from 'node:path';
 import { imageMimeType, type WorkspaceImage } from '../shared/image-files';
 import type { FsEntry } from '../shared/types';
 import { FILE_PREVIEW_MAX_BYTES, type IpcResponse, type WorkspaceFileResolution } from '../shared/ipc';
+import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from './bots/private-files';
 import { isWithin as isPathWithin } from './util/paths';
 
 const DEFAULT_MAX_BYTES = 400_000;
@@ -57,7 +58,7 @@ const RESOLVE_MAX_ENTRIES = 50_000;
 const RESOLVE_MAX_MATCHES = 100;
 
 /** Resolve shortened chat references without guessing across directories, roots, or partial scans. */
-export async function resolveWorkspaceFile(root: string, target: string): Promise<WorkspaceFileResolution> {
+export async function resolveWorkspaceFile(root: string, target: string, policy?: BotPrivateFiles): Promise<WorkspaceFileResolution> {
   const relative = validateWorkspaceFileTarget(target);
   const lexicalRoot = path.resolve(root);
   const realRoot = await realpathOrNotFound(lexicalRoot, () => `${lexicalRoot} no longer exists`);
@@ -67,6 +68,7 @@ export async function resolveWorkspaceFile(root: string, target: string): Promis
   // below an escaping directory link is a refusal, not permission to search somewhere else.
   let exact = realRoot;
   let absent = false;
+  if (await policy?.blocks(path.join(realRoot, relative))) return { status: 'missing' };
   const parts = relative.split('/');
   for (let i = 0; i < parts.length; i++) {
     exact = path.join(exact, parts[i]!);
@@ -117,7 +119,7 @@ export async function resolveWorkspaceFile(root: string, target: string): Promis
           if (!RESOLVE_SKIP_DIRS.has(entry.name)) pending.push(name);
         } else if (entry.isFile()) {
           const comparable = process.platform === 'win32' ? name.toLowerCase() : name;
-          if (comparable === suffix || comparable.endsWith(`/${suffix}`)) {
+          if ((comparable === suffix || comparable.endsWith(`/${suffix}`)) && !(await policy?.blocks(path.join(realRoot, name)))) {
             candidates.push(name);
             if (candidates.length >= RESOLVE_MAX_MATCHES) return { status: 'incomplete' };
           }
@@ -141,14 +143,17 @@ export async function resolveWorkspaceFile(root: string, target: string): Promis
   return candidates.length ? { status: 'ambiguous', paths: candidates } : { status: 'missing' };
 }
 
-export async function listWorkspaceFiles(root: string, relPath?: string): Promise<FsEntry[]> {
+export async function listWorkspaceFiles(root: string, relPath?: string, policy?: BotPrivateFiles): Promise<FsEntry[]> {
   const resolved = await resolveInWorkspace(root, relPath);
-  if (!resolved) return [];
+  if (!resolved || await policy?.blocks(resolved.realTarget)) return [];
 
+  const checkAll = policy && (await policy.namespaceWithin(resolved.realTarget) || await policy.aliasState() === 'uncertain');
   const entries = await fs.readdir(resolved.realTarget, { withFileTypes: true });
   const out: FsEntry[] = [];
   for (const entry of entries) {
     const realPath = path.join(resolved.realTarget, entry.name);
+    // Directory entries can themselves be symlinks, even when the store has no hard links.
+    if ((checkAll || (!entry.isFile() && !entry.isDirectory())) && await policy?.blocks(realPath)) continue;
     let size: number | undefined;
     if (entry.isFile()) {
       try {
@@ -185,18 +190,18 @@ function isText(bytes: Buffer): boolean {
 /** `binary` is set, with empty content, when a complete file is not UTF-8 text. */
 export async function readWorkspaceFile(
   root: string, target: string, maxBytes?: number,
-  canWriteTarget?: (target: string) => Promise<boolean>
+  canWriteTarget?: (target: string) => Promise<boolean>, policy?: BotPrivateFiles
 ): Promise<IpcResponse<'fs:read'>> {
   const placeholder = { content: '', truncated: false, readOnly: true };
   const resolved = await resolveInWorkspace(root, target);
-  if (!resolved || !(await fs.lstat(resolved.realTarget)).isFile()) return placeholder;
+  if (!resolved || await policy?.blocks(resolved.realTarget) || !(await fs.lstat(resolved.realTarget)).isFile()) return placeholder;
 
   const requestedMax = maxBytes ?? DEFAULT_MAX_BYTES;
   const limit = Math.min(Math.max(0, Math.trunc(requestedMax)), MAX_BYTES);
   const handle = await fs.open(resolved.realTarget, constants.O_RDONLY | SAFE_OPEN_FLAGS);
   try {
     const initial = await handle.stat();
-    if (!initial.isFile()) return placeholder;
+    if (!initial.isFile() || (policy && await policy.blocks(resolved.realTarget, await handle.stat({ bigint: true })))) return placeholder;
     const bytes = await readPrefix(handle, Math.min(initial.size, limit));
     const final = await handle.stat();
     const truncated = final.size > bytes.length;
@@ -217,7 +222,8 @@ export async function readWorkspaceFile(
  * network, device and relative forms (`localAbsolutePath` at the IPC boundary); nothing here
  * writes, launches, or re-reads a path the renderer composed after a click.
  */
-export async function readLocalFile(absolute: string, maxBytes?: number): Promise<IpcResponse<'fs:readExternal'>> {
+export async function readLocalFile(absolute: string, maxBytes?: number, policy?: BotPrivateFiles): Promise<IpcResponse<'fs:readExternal'>> {
+  if (await policy?.blocks(absolute)) throw new Error(PRIVATE_FILE_ERROR);
   const initial = await fs.lstat(absolute);
   if (!initial.isFile()) throw new Error('Only a regular file can be previewed.');
   const requested = typeof maxBytes === 'number' && Number.isFinite(maxBytes) ? maxBytes : DEFAULT_MAX_BYTES;
@@ -226,6 +232,7 @@ export async function readLocalFile(absolute: string, maxBytes?: number): Promis
   try {
     const opened = await handle.stat();
     if (!opened.isFile()) throw new Error('Only a regular file can be previewed.');
+    if (policy && await policy.blocks(absolute, await handle.stat({ bigint: true }))) throw new Error(PRIVATE_FILE_ERROR);
     const bytes = await readPrefix(handle, Math.min(opened.size, limit));
     const truncated = (await handle.stat()).size > bytes.length;
     // Same rule as a workspace preview: a complete non-UTF-8 file is binary, a cut one is text.
@@ -239,15 +246,18 @@ export async function readLocalFile(absolute: string, maxBytes?: number): Promis
 }
 
 /** The workspace image caps and MIME allowlist, applied to a picture outside the session folder. */
-export async function readLocalImage(absolute: string): Promise<WorkspaceImage | null> {
-  const mimeType = imageMimeType(absolute);
-  if (!mimeType) return null;
+export async function readLocalImage(absolute: string, policy?: BotPrivateFiles): Promise<WorkspaceImage | null> {
+  return readImage(absolute, imageMimeType(absolute), policy);
+}
+
+async function readImage(absolute: string, mimeType: ReturnType<typeof imageMimeType>, policy?: BotPrivateFiles): Promise<WorkspaceImage | null> {
+  if (!mimeType || await policy?.blocks(absolute)) return null;
   // Open first and stat the handle, so a leaf swapped for a link or a FIFO after the check cannot
   // change what is read (the same reason the text read below pins a descriptor).
   const handle = await fs.open(absolute, constants.O_RDONLY | SAFE_OPEN_FLAGS);
   try {
     const stat = await handle.stat();
-    if (!stat.isFile()) return null;
+    if (!stat.isFile() || (policy && await policy.blocks(absolute, await handle.stat({ bigint: true })))) return null;
     if (stat.size > MAX_IMAGE_BYTES) return { mimeType, data: '', size: stat.size, tooLarge: true };
     const bytes = await handle.readFile();
     return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false };
@@ -277,12 +287,13 @@ const SAFE_OPEN_FLAGS = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW 
 const savingFiles = new Set<string>();
 
 /** Compare and update a pinned file descriptor: never create a file or reopen the path to write. */
-export async function writeWorkspaceText(root: string, target: string, content: string, expectedContent: string): Promise<void> {
+export async function writeWorkspaceText(root: string, target: string, content: string, expectedContent: string, policy?: BotPrivateFiles): Promise<void> {
   const relative = validateWorkspaceFileTarget(target);
   const next = encodePreviewText(content);
   const expected = encodePreviewText(expectedContent);
   const resolved = await resolveInWorkspace(root, relative);
   if (!resolved) throw new Error('Path outside workspace or workspace location changed.');
+  if (await policy?.blocks(resolved.realTarget)) throw new Error(PRIVATE_FILE_ERROR);
   const original = await fs.lstat(resolved.realTarget, { bigint: true });
   assertWritableTextFile(original);
   const key = `${original.dev}:${original.ino}`;
@@ -296,6 +307,7 @@ export async function writeWorkspaceText(root: string, target: string, content: 
       const initial = await handle.stat({ bigint: true });
       assertWritableTextFile(initial);
       if (!sameFile(original, initial)) throw conflict();
+      if (await policy?.blocks(resolved.realTarget, initial)) throw new Error(PRIVATE_FILE_ERROR);
       const bytes = await readPrefix(handle, FILE_PREVIEW_MAX_BYTES + 1);
       if (bytes.length > FILE_PREVIEW_MAX_BYTES) throw new Error('File is too large to edit in the preview.');
       if (!isText(bytes)) throw new Error('Only valid UTF-8 text files without binary content can be saved.');
@@ -325,13 +337,10 @@ export async function writeWorkspaceText(root: string, target: string, content: 
 
 /** Reads a workspace image as base64 for the Files panel. Null when the path escapes the
  *  workspace or is not an image type; `data` is empty when the file is over the size cap. */
-export async function readWorkspaceImage(root: string, target: string): Promise<WorkspaceImage | null> {
+export async function readWorkspaceImage(root: string, target: string, policy?: BotPrivateFiles): Promise<WorkspaceImage | null> {
   const mimeType = imageMimeType(target);
   if (!mimeType) return null;
   const resolved = await resolveInWorkspace(root, target);
   if (!resolved) return null;
-  const size = (await fs.stat(resolved.realTarget)).size;
-  if (size > MAX_IMAGE_BYTES) return { mimeType, data: '', size, tooLarge: true };
-  const bytes = await fs.readFile(resolved.realTarget);
-  return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false };
+  return readImage(resolved.realTarget, mimeType, policy);
 }

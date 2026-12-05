@@ -118,19 +118,6 @@ export async function gitInit(cwd: string): Promise<{ ok: boolean; error?: strin
   return { ok: true };
 }
 
-/** First commit in a fresh repository; an empty folder gets an empty commit so it can be pushed. */
-export async function gitInitialCommit(cwd: string, message: string): Promise<{ ok: boolean; output: string }> {
-  const root = await gitRoot(cwd);
-  if (!root) return { ok: false, output: 'Not a git repository' };
-  const head = await git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
-  if (head.code === 0) return { ok: false, output: 'This repository already has commits.' };
-  await git(cwd, ['add', '-A']);
-  const staged = await git(cwd, ['diff', '--cached', '--name-only']);
-  const empty = staged.stdout.trim() ? [] : ['--allow-empty'];
-  const r = await git(cwd, ['commit', ...empty, '-m', message.trim() || 'Initial commit']);
-  return { ok: r.code === 0, output: (r.stdout + r.stderr).trim() || (r.code === 0 ? 'Created the initial commit.' : 'git commit failed') };
-}
-
 /** Points `origin` at the pasted repository URL, replacing an existing origin. */
 export async function gitSetRemote(cwd: string, url: string): Promise<{ ok: boolean; error?: string }> {
   const root = await gitRoot(cwd);

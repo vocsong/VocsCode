@@ -435,7 +435,7 @@ describe('resolveWorkspaceFile', () => {
     await put(root, 'nested/current.md');
     await put(sibling, 'project-only.md');
     const get = vi.fn(() => ({ id: 'session', cwd: root, config: { projectRoot: sibling } } as SessionMeta));
-    const registry = createHandlerRegistry({ sessions: { get }, desktop: {}, runtime: {}, log: vi.fn(), push: vi.fn() } as unknown as HandlerDeps);
+    const registry = createHandlerRegistry({ sessions: { get }, desktop: { userDataPath: () => sibling }, runtime: {}, log: vi.fn(), push: vi.fn() } as unknown as HandlerDeps);
     const realpath = vi.spyOn(fs, 'realpath');
     for (const input of [null, [], {}, { sessionId: 'session', path: 4 }, { sessionId: 'session', path: '../file' }, { sessionId: '../bad', path: 'file' }, { sessionId: 'session', path: 'file', cwd: sibling }]) {
       await expect(registry.invoke('fs:resolve', input)).rejects.toThrow();

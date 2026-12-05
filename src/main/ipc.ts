@@ -1,6 +1,7 @@
 /** Binds the transport-agnostic handler registry (handlers.ts) to Electron's ipcMain and pushes events to the renderer window. */
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import { z } from 'zod';
+import { isBotsChannel } from '../shared/bots';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
 import type { KeepAwake } from './keep-awake';
@@ -48,7 +49,7 @@ export interface IpcDeps {
   remote?: RemoteHost;
   control?: HandlerDeps['control'];
   localControl?: HandlerDeps['localControl'];
-  /** Exact trusted renderer document for local-control and Shared Skills actions (fragment ignored). */
+  /** Exact trusted renderer document for local-control, Vocs Bots and Shared Skills actions (fragment ignored). */
   localControlDocument?: string;
   /** Where the desktop window is looking, mirrored to paired browsers; wired in index.ts. */
   desktopFocus?: DesktopFocusTracker;
@@ -170,12 +171,13 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
     const intelligenceOwner = isIntelligenceOwnerRequest(channel, req);
     const subscriptionOwner = channel.startsWith('subscriptions:');
-    if (channel.startsWith('sharedSkills:')) {
+    const botsOwner = isBotsChannel(channel);
+    if (botsOwner || channel.startsWith('sharedSkills:')) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
       if (!contents || event.sender !== contents || !frame || frame !== contents.mainFrame || frame.detached ||
           !deps.localControlDocument || frame.url.split('#', 1)[0] !== deps.localControlDocument) {
-        throw new Error('Shared skills require the local desktop owner in the trusted desktop page.');
+        throw new Error(`${botsOwner ? 'Vocs Bots' : 'Shared skills'} requires the local desktop owner in the trusted desktop page.`);
       }
     }
     if (intelligenceOwner || subscriptionOwner || channel.startsWith('control:') || channel.startsWith('vocsAccount:') || channel.startsWith('housekeep:') || channel.startsWith('skillPack:') || channel === 'harness:login' || channel === 'fs:writeText' || channel === 'desktop:setFocus') {
