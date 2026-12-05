@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BOT_SCHEMA_VERSION, type BotBlockReason, type BotCatalog, type BotChatRequest, type BotChatResult,
-  type BotEditRequest, type BotJobDraft, type BotJobStartRequest, type BotJobStartResult,
+  type BotEditRequest, type BotJobDraft, type BotJobReceipt, type BotJobStartRequest, type BotJobStartResult, type BotUnlaunchedJob,
   type BotMemoryEditRequest, type BotPreferences, type BotPreflight, type BotPreviewStatus,
   type BotProfile, type BotProfileInput, type BotSelection, type BotSnapshot, type BotTemplate, type BotVersionRequest
 } from '../../shared/bots';
@@ -45,8 +45,10 @@ function reviewTemplate(): BotTemplate {
   };
 }
 
-function selections(state: BotState, request: BotVersionRequest, hostOverrideId: string | null) {
-  const revision = matchingRevision(find(state, request.botId), request.expectedVersion);
+function selections(state: BotState, request: BotVersionRequest, hostOverrideId: string | null, historical = false) {
+  const profile = find(state, request.botId);
+  const revision = historical ? profile.revisions[request.expectedVersion - 1] : matchingRevision(profile, request.expectedVersion);
+  if (!revision) throw new BotFault('store_unavailable');
   const selection: BotSelection = {
     hostId: hostOverrideId ?? revision.hostOverrideId ?? state.owner.defaultHostId,
     hostSource: hostOverrideId !== null ? 'job' : revision.hostOverrideId !== null ? 'bot' : 'owner',
@@ -62,12 +64,18 @@ function blockExecution(state: BotState, selection: BotSelection, reasons: BotBl
   reasons.push('runner_unqualified');
 }
 
-function blockedPreflight(state: BotState, draft: BotJobDraft): BlockedPreflight {
-  const { selection, reasons } = selections(state, draft, draft.hostOverrideId);
+function blockedPreflight(state: BotState, draft: BotJobDraft, historical = false): BlockedPreflight {
+  const { selection, reasons } = selections(state, draft, draft.hostOverrideId, historical);
   if (!/[^\s\p{Cf}]/u.test(draft.brief)) reasons.push('brief_required');
   if (!draft.projectId) reasons.push('project_required');
   blockExecution(state, selection, reasons);
   return { status: 'blocked', draft, selection, reasons };
+}
+
+function requestDigest({ botId, expectedVersion, brief, projectId, grants, hostOverrideId }: BotJobDraft): string {
+  const scope = [...grants].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0)
+    .map(({ projectId, access }) => [projectId, access]);
+  return createHash('sha256').update(JSON.stringify([botId, expectedVersion, brief, projectId, scope, hostOverrideId])).digest('hex');
 }
 
 /** Production composition takes private storage and reviewed skills only, never runtime dependencies. */
@@ -172,10 +180,32 @@ export class BotService {
   }
 
   start(request: BotJobStartRequest): Promise<BotJobStartResult> {
-    return this.store.transact((state) => {
-      const preflight = blockedPreflight(enabled(state), request.draft);
-      appendBotAudit(state, { botId: request.draft.botId, jobId: null, kind: 'job_blocked', at: Date.now(), reason: preflight.reasons[0] ?? 'runner_unqualified' });
-      return { status: 'blocked', preflight };
+    const { draft, actionId } = request;
+    const { botId, expectedVersion, projectId, brief } = draft;
+    const digest = requestDigest(draft);
+    return this.store.transactOnce<BotJobStartResult>((state) => {
+      enabled(state);
+      const prior = state.receipts.find((r) => r.ownerId === state.owner.id && r.botId === botId && r.actionId === actionId);
+      if (!prior) return undefined;
+      if (prior.requestDigest !== digest) throw new BotFault('action_conflict');
+      const job = state.jobs.find((job) => job.id === prior.jobId);
+      if (!job) throw new BotFault('store_unavailable');
+      return job.binding === null
+        ? { status: 'blocked', preflight: blockedPreflight(state, draft, true), job, receipt: prior }
+        : { status: 'accepted', job, receipt: prior };
+    }, (state) => {
+      const preflight = blockedPreflight(enabled(state), draft);
+      const ownerId = state.owner.id;
+      const at = Date.now();
+      const job: BotUnlaunchedJob = {
+        id: randomUUID(), ownerId, botId, botVersion: expectedVersion, projectId, brief, grantsVersion: 1,
+        createdAt: at, updatedAt: at, state: 'blocked', binding: null, grants: [], workspaceRef: null, sessionId: null, checkRequired: false
+      };
+      const receipt: BotJobReceipt = { ownerId, botId, actionId, requestDigest: digest, jobId: job.id, sessionId: null, createdAt: at };
+      state.jobs.push(job);
+      state.receipts.push(receipt);
+      appendBotAudit(state, { botId, jobId: job.id, kind: 'job_blocked', at, reason: preflight.reasons[0] ?? 'runner_unqualified' });
+      return { status: 'blocked', preflight, job, receipt };
     });
   }
 

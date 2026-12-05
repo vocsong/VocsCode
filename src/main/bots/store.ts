@@ -182,6 +182,15 @@ export class BotStore {
     return this.ordered(async () => this.update(await this.load(), update));
   }
 
+  /** Look up a durable result under the same lock that would reserve a new one. */
+  transactOnce<T>(lookup: (state: Readonly<BotState>) => T | undefined, reserve: (state: BotState) => T | Promise<T>): Promise<T> {
+    return this.ordered(async () => {
+      const prior = await this.load();
+      const existing = prior ? lookup(prior) : undefined;
+      return existing === undefined ? this.update(prior, reserve) : existing;
+    });
+  }
+
   private async update<T>(prior: BotState | null, update: (state: BotState) => T | Promise<T>): Promise<T> {
     const hostId = prior?.host.id ?? randomUUID();
     const next: BotState = prior ?? {
