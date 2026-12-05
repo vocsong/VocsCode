@@ -103,6 +103,13 @@
       ]
     },
     {
+      "id": "hub-token-rotation",
+      "paths": ["src/main/vocs-hub.ts", "src/main/vocs-account.ts", "tests/formal-hub-token-rotation.test.ts"],
+      "checks": [
+        { "id": "formal.hub-token-rotation", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/hub-token-rotation.md" }
+      ]
+    },
+    {
       "id": "oauth-grant-custody",
       "paths": ["src/main/mcp/oauth.ts", "tests/formal-oauth-grant-custody.test.ts"],
       "checks": [
