@@ -358,11 +358,11 @@ export class SearchIndex {
     }
   }
 
-  /** The set of session ids a query may touch; archived sessions stay out unless opted in. */
   private privateSession(id: string): boolean {
     return isManagedSessionId(id) || isManagedSession(this.deps.store.get(id));
   }
 
+  /** The set of session ids a query may touch; archived sessions stay out unless opted in. */
   private sessionScope(filters?: SearchFilters): Set<string> {
     const f = filters;
     return new Set(

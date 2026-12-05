@@ -242,7 +242,7 @@ export interface BotAuditEvent {
   reason: typeof BOT_AUDIT_REASONS[number] | null;
 }
 
-export type BotErrorCode = 'preview_off' | 'invalid_request' | 'not_found' | 'version_conflict' | 'archived' | 'skill_unavailable' | 'store_unavailable' | 'unsupported_schema' | 'write_failed' | 'action_conflict' | 'session_unavailable' | 'check_required';
+export type BotErrorCode = 'preview_off' | 'invalid_request' | 'not_found' | 'version_conflict' | 'archived' | 'skill_unavailable' | 'store_unavailable' | 'unsupported_schema' | 'write_failed' | 'follow_up_failed' | 'action_conflict' | 'session_unavailable' | 'check_required';
 export interface BotError {
   code: BotErrorCode;
   message: string;

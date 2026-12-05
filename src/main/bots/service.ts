@@ -14,7 +14,7 @@ import type { SharedSkillsStore } from '../shared-skills';
 import type { Logger } from '../log';
 import { productionBotCapabilities } from './runners';
 import { appendBotAudit, BotFault, type BotState, type BotStore } from './store';
-import { BotLifecycle } from './lifecycle';
+import { BotLifecycle, committedFollowUpFailed } from './lifecycle';
 
 type StoredProfile = BotState['profiles'][number];
 type BlockedPreflight = Extract<BotPreflight, { status: 'blocked' }>;
@@ -129,13 +129,12 @@ export class BotService {
       if (!state?.previewEnabled || signal.aborted) return undefined;
       const saved = this.lifecycle.job(state, job.sessionId);
       if (saved.state !== 'running' || saved.stopReason || saved.grantsVersion !== job.grantsVersion ||
-          current(find(state, job.botId)).version !== job.botVersion ||
-          !saved.grants.some((grant) => grant.projectId === projectId && grant.revokedAt === null)) return undefined;
+          (saved.projectId !== projectId && !saved.grants.some((grant) => grant.projectId === projectId && grant.revokedAt === null))) return undefined;
       return this.scripted?.projects?.get(projectId);
     });
   }
 
-  private async admit(run: BotBoundJob | BotConversation, text: string, controller: AbortController) {
+  private async admit(run: BotBoundJob | BotConversation, text: string, controller: AbortController, settled?: (aborted: boolean) => void) {
     const harness = HARNESSES.find(({ id }) => id === run.binding.harness)?.id;
     const runner = this.scripted;
     if (!harness || !runner || !this.sessions) throw new BotFault('store_unavailable');
@@ -148,7 +147,9 @@ export class BotService {
             readProject: (projectId) => this.readProject(run, signal, projectId),
             setAwaitingOwner: (waiting) => this.lifecycle.awaiting(run, waiting)
           };
-          if (!signal.aborted) await runner.run(input, emit, signal);
+          try {
+            if (!signal.aborted) await runner.run(input, emit, signal);
+          } finally { settled?.(signal.aborted); }
         },
         (envelope) => this.publish?.({ runner: 'scripted', envelope }), controller);
     } catch {
@@ -172,14 +173,7 @@ export class BotService {
 
   async stop(sessionId: string) {
     const origin = await this.ownerRun(sessionId);
-    if (origin.jobId) {
-      const job = await this.store.transact((state) => {
-        const job = this.lifecycle.job(enabled(state), sessionId);
-        this.lifecycle.markStops(state, (candidate) => candidate.id === job.id, 'owner_stop');
-        return job;
-      });
-      return { status: await this.lifecycle.observeStop(job) };
-    }
+    if (origin.jobId) return { status: await this.lifecycle.stop(sessionId) };
     const admitting = admittingChats.get(sessionId);
     if (admitting) {
       admitting.abort();
@@ -206,8 +200,11 @@ export class BotService {
       appendBotAudit(state, { botId: job.botId, jobId: job.id, kind: 'grant_revoked', at, reason: 'grant_revoked' });
       return { affected: this.lifecycle.markStops(state, (candidate) => candidate.id === job.id, 'grant_revoked') };
     });
-    await Promise.all(affected.map((job) => this.lifecycle.observeStop(job)));
-    return this.lifecycle.job(enabled(await this.store.read()), sessionId);
+    return Promise.all(affected.map((job) => this.lifecycle.observeStop(job)))
+      .then(() => this.store.inspect((state) => {
+        if (!state) throw new BotFault('store_unavailable');
+        return this.lifecycle.job(state, sessionId);
+      })).catch(committedFollowUpFailed);
   }
 
   async status(): Promise<BotPreviewStatus> {
@@ -217,7 +214,7 @@ export class BotService {
   async setPreview(enabled: boolean): Promise<BotPreviewStatus> {
     const affected = await this.store.setPreview(enabled, (state) =>
       enabled ? [] : this.lifecycle.markStops(state, () => true, 'preview_disabled'));
-    await Promise.all((affected ?? []).map((job) => this.lifecycle.observeStop(job)));
+    await Promise.all((affected ?? []).map((job) => this.lifecycle.observeStop(job))).catch(committedFollowUpFailed);
     return { enabled };
   }
 
@@ -274,8 +271,8 @@ export class BotService {
     return this.revise(request, null);
   }
 
-  private async revise(request: BotVersionRequest, input: BotProfileInput | null): Promise<BotProfile> {
-    const { profile, affected } = await this.store.transact(async (state) => {
+  private revise(request: BotVersionRequest, input: BotProfileInput | null): Promise<BotProfile> {
+    return this.store.transact(async (state) => {
       const profile = find(enabled(state), request.botId);
       const prior = matchingRevision(profile, request.expectedVersion);
       if (prior.archived) throw new BotFault('archived');
@@ -283,10 +280,8 @@ export class BotService {
       const at = Date.now();
       profile.revisions.push({ ...(input ?? prior), version: prior.version + 1, createdAt: at, archived: !input });
       appendBotAudit(state, { botId: profile.id, jobId: null, kind: input ? 'profile_edited' : 'profile_archived', at, reason: null });
-      return { profile: view(profile), affected: this.lifecycle.markStops(state, (job) => job.botId === profile.id, 'profile_changed') };
+      return view(profile);
     });
-    await Promise.all(affected.map((job) => this.lifecycle.observeStop(job)));
-    return profile;
   }
 
   memoryEdit(request: BotMemoryEditRequest): Promise<BotPreferences> {
@@ -348,7 +343,7 @@ export class BotService {
         job.grants = draft.grants.map((selected) => ({ ...selected, id: randomUUID(), jobId: job.id, ownerId,
           issuedBy: ownerId, issuedAt: at, workspaceRef: 'fixture', revokedAt: null }));
         const receipt = { ownerId, botId, actionId, requestDigest: digest, jobId: job.id, sessionId: job.sessionId, createdAt: at };
-        admission = this.lifecycle.reserve(state, job, (queued, controller) => this.admit(queued, brief, controller));
+        admission = this.lifecycle.reserve(state, job, (queued, controller, settled) => this.admit(queued, brief, controller, settled));
         reserved = job.id;
         state.jobs.push(job);
         state.receipts.push(receipt);
@@ -362,15 +357,16 @@ export class BotService {
       return { fresh: true, value: { status: 'blocked', preflight, job, receipt } };
     }).catch((error: unknown) => { this.lifecycle.forgetReservation(reserved); throw error; });
     if (!fresh || value.status !== 'accepted') return value;
-    await this.lifecycle.dispatch();
+    await this.lifecycle.dispatch().catch(committedFollowUpFailed);
     const readJob = () => this.store.inspect((state) => {
       if (!state) throw new BotFault('store_unavailable');
       return this.lifecycle.job(state, value.job.sessionId);
-    });
+    }).catch(committedFollowUpFailed);
     const job = await readJob();
     // A queued reservation cannot wait on an unrelated run holding the host.
     if (job.state === 'queued') return { ...value, job };
-    if (await admission === 'session_unavailable') throw new BotFault('session_unavailable');
+    const admitted = await admission;
+    if (admitted && admitted !== 'ready') throw new BotFault(admitted);
     return { ...value, job: await readJob() };
   }
 

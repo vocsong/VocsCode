@@ -24,17 +24,21 @@ function transition(state: BotState, job: BotBoundJob, next: BotJobState, checkR
   audit(state, job, 'job_transition', next);
 }
 
-type Admission = 'ready' | 'session_unavailable';
+type Admission = 'ready' | 'session_unavailable' | 'follow_up_failed';
 interface Work {
   controller: AbortController;
-  finish: (status: BotJobState) => void;
-  done: Promise<BotJobState>;
+  claiming?: boolean;
+  runnerAborted?: boolean;
+  finish: (status: BotJobState | null) => void;
+  done: Promise<BotJobState | null>;
   settleAdmission: (result: Admission) => void;
-  launch: (job: BotBoundJob, controller: AbortController) => Promise<(() => Promise<void>) | undefined>;
+  launch: (job: BotBoundJob, controller: AbortController, settled: (aborted: boolean) => void) => Promise<(() => Promise<void>) | undefined>;
 }
 // One desktop owns userData. Multiple registries sharing its store must not recover each other's live work.
 const live = new Map<string, Work>();
 const STOP_GRACE_MS = 500;
+
+export function committedFollowUpFailed(): never { throw new BotFault('follow_up_failed'); }
 
 export class BotLifecycle {
   private recovery?: Promise<null>;
@@ -54,7 +58,7 @@ export class BotLifecycle {
   reserve(state: BotState, job: BotBoundJob, launch: Work['launch']) {
     if (state.jobs.some((other) => other.binding?.hostId === job.binding.hostId && other.checkRequired)) throw new BotFault('check_required');
     let finish!: Work['finish'];
-    const done = new Promise<BotJobState>((resolve) => { finish = resolve; });
+    const done = new Promise<BotJobState | null>((resolve) => { finish = resolve; });
     let settleAdmission!: Work['settleAdmission'];
     const admission = new Promise<Admission>((resolve) => { settleAdmission = resolve; });
     live.set(job.id, { controller: new AbortController(), finish, done, launch, settleAdmission });
@@ -65,16 +69,25 @@ export class BotLifecycle {
   forgetReservation(id: string | undefined) { if (id) live.delete(id); }
 
   async dispatch() {
+    let claiming: string | undefined;
     const job = await this.store.transactOnce<BotBoundJob | null>((state) =>
       this.next(state) ? undefined : null, (state) => {
       const job = this.next(state);
-      if (!job) return null;
+      const work = job && live.get(job.id);
+      if (!job || !work) return null;
+      // Fence retries under the store lock, even if the claim cannot be saved.
+      work.claiming = true;
+      claiming = job.id;
       transition(state, job, 'starting');
       return job;
+    }).catch((error: unknown) => {
+      this.forgetReservation(claiming);
+      throw error;
     });
     const work = job && live.get(job.id);
     if (job && work) void this.execute(job, work).catch(() => {
-      work.settleAdmission('session_unavailable');
+      work.settleAdmission('follow_up_failed');
+      work.finish(null);
       // On persistence failure keep the durable lease.
       this.log?.('warn', 'Could not persist Vocs Bots job lifecycle.');
     });
@@ -82,7 +95,7 @@ export class BotLifecycle {
 
   private next(state: Readonly<BotState>) {
     if (!state.previewEnabled) return undefined;
-    return state.jobs.find((job): job is BotBoundJob => bound(job) && job.state === 'queued' && live.has(job.id) &&
+    return state.jobs.find((job): job is BotBoundJob => bound(job) && job.state === 'queued' && live.get(job.id)?.claiming !== true && live.has(job.id) &&
       !state.jobs.some((other) => other.binding?.hostId === job.binding.hostId && holding(other)));
   }
 
@@ -92,7 +105,7 @@ export class BotLifecycle {
     let admitted = false;
     try {
       if (!work.controller.signal.aborted) {
-        const run = await work.launch(job, work.controller).catch((error: unknown) => {
+        const run = await work.launch(job, work.controller, (aborted) => { work.runnerAborted = aborted; }).catch((error: unknown) => {
           if (error instanceof BotFault && error.code === 'session_unavailable') admission = error.code;
           throw error;
         });
@@ -109,7 +122,7 @@ export class BotLifecycle {
       const final = await this.store.transact((state) => {
         const saved = this.job(state, job.sessionId);
         if (!pending(saved)) return saved.state;
-        const stopped = !!saved.stopReason;
+        const stopped = work.runnerAborted ?? (work.controller.signal.aborted || (!admitted && !!saved.stopReason));
         transition(state, saved, stopped ? 'cancelled' : outcome);
         if (stopped) audit(state, saved, 'stop_outcome', 'stop_confirmed');
         return saved.state;
@@ -154,15 +167,32 @@ export class BotLifecycle {
     return affected;
   }
 
+  async stop(sessionId: string) {
+    const target = await this.store.transactOnce<BotBoundJob | 'interrupted' | 'not_running'>((state) => {
+      if (!state.previewEnabled) throw new BotFault('preview_off');
+      const job = this.job(state, sessionId);
+      return pending(job) ? undefined : job.checkRequired ? 'interrupted' : 'not_running';
+    }, (state) => {
+      if (!state.previewEnabled) throw new BotFault('preview_off');
+      return this.markStops(state, (job) => job.sessionId === sessionId, 'owner_stop')[0];
+    });
+    return typeof target === 'string' ? target : this.observeStop(target).catch(committedFollowUpFailed);
+  }
+
   async observeStop(job: BotBoundJob): Promise<'cancelled' | 'interrupted' | 'not_running'> {
     const work = live.get(job.id);
     if (job.state === 'cancelled') {
       work?.settleAdmission('ready');
       live.delete(job.id);
-      await this.dispatch();
+      await this.dispatch().catch(committedFollowUpFailed);
       return 'cancelled';
     }
     if (!pending(job)) return job.checkRequired ? 'interrupted' : 'not_running';
+    if (work && work.runnerAborted !== undefined) {
+      const final = await work.done;
+      if (final === null) committedFollowUpFailed();
+      return final === 'cancelled' || final === 'interrupted' ? final : 'not_running';
+    }
     work?.controller.abort();
     if (work) {
       let cancelTimer: (() => void) | undefined;
@@ -172,7 +202,8 @@ export class BotLifecycle {
       });
       const final = await Promise.race([work.done, timeout]);
       cancelTimer?.();
-      if (final === 'cancelled' || final === 'interrupted') return final;
+      if (final === null) committedFollowUpFailed();
+      if (final !== undefined) return final === 'cancelled' || final === 'interrupted' ? final : 'not_running';
     }
     const status = await this.store.transact((state) => {
       const saved = this.job(state, job.sessionId);
@@ -198,7 +229,7 @@ export class BotLifecycle {
       }
       return job;
     });
-    await this.dispatch();
+    await this.dispatch().catch(committedFollowUpFailed);
     return job;
   }
 }

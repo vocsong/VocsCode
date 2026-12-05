@@ -13,6 +13,7 @@ import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessContext } from '../src/main/harness/types';
 import type { ScriptedBotRunner } from '../src/main/bots/scripted-seam';
 import { BotStore } from '../src/main/bots/store';
+import { recoverBotsAtStartup } from '../src/main/handlers/bots';
 import { SharedSkillsStore } from '../src/main/shared-skills';
 import { scriptedBotRunner } from './support/bots/scripted-runner';
 import * as chatImports from '../src/main/chat-import';
@@ -44,6 +45,20 @@ async function open(root: string, ...composition: unknown[]) {
   const registry = Reflect.apply(createHandlerRegistry, undefined, [{ settings, sessions, log, sharedSkills, push: vi.fn(), desktop: { userDataPath: () => root } }, ...composition]) as ReturnType<typeof createHandlerRegistry>;
   const invoke = (channel: string, request?: unknown) => registry.invoke(channel, request, 'desktop');
   return { store, sessions, invoke, registry, pushEvent, settings, log };
+}
+
+function failBotWrite(at: number) {
+  const rename = fs.rename.bind(fs);
+  const failed = vi.fn();
+  let writes = 0;
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (String(to).endsWith('bots.json') && ++writes === at) {
+      failed();
+      throw Object.assign(new Error('Fixture disk full'), { code: 'ENOSPC' });
+    }
+    return rename(from, to);
+  });
+  return { failed, restore: () => spy.mockRestore() };
 }
 
 const profile = { name: 'Fixture', instructions: 'Synthetic only', skills: [], harness: 'native', model: 'fixture', hostOverrideId: null };
@@ -79,6 +94,7 @@ it('leases one host across distinct Starts, fences stale output and dispatches t
       { state: 'interrupted', checkRequired: true }, { state: 'queued' }
     ], audit: expect.arrayContaining([{ kind: 'stop_outcome', reason: 'stop_unconfirmed', jobId: expect.any(String), at: expect.any(Number), actor: 'owner', ownerId: expect.any(String), botId, sequence: expect.any(Number), policyVersion: 1 }]) } });
     await expect(start('retry')).resolves.toMatchObject({ ok: false, error: { code: 'check_required' } });
+    await expect(invoke('bots:clearCheck', { sessionId })).resolves.toMatchObject({ ok: false, error: { code: 'check_required' } });
     await stale!({ type: 'item.upsert', item: { id: 'stale', kind: 'info', level: 'info', text: 'stale', ts: 1 } });
     release();
     await vi.waitFor(async () => expect(await invoke('bots:clearCheck', { sessionId })).toMatchObject({ ok: true }));
@@ -168,22 +184,36 @@ it.each(['start', 'chat'] as const)('honors Stop during bots:%s session admissio
   } finally { release(); await pending; await stop; }
 });
 
-it('stops an awaiting job before reusing its host under an edited profile', async () => {
-  const run = vi.fn<ScriptedBotRunner['run']>(async (input, _emit, signal) => {
-    if (input.kind !== 'job' || input.text !== 'Fixture job') return;
-    const stopped = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
-    await input.setAwaitingOwner(true);
-    await stopped;
-  });
-  const { invoke } = await open(await rootDir(), { run });
+it.each(['edit', 'archive'] as const)('preserves the running and queued profile snapshots after %s', async (change) => {
+  const gate = Promise.withResolvers<void>();
+  const run = vi.fn<ScriptedBotRunner['run']>(async (input) => { if (input.text === 'Fixture job') await gate.promise; });
+  const { invoke } = await open(await rootDir(), { run, projects: new Map([['extra', 'fixture']]) });
   const botId = await createBot(invoke);
-  await invoke('bots:start', { draft: draft(botId), actionId: 'old-profile' });
-  await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ state: 'awaiting_owner' }] } }));
-  await expect(invoke('bots:edit', { botId, expectedVersion: 1, profile: { ...profile, instructions: 'New pinned instructions' } })).resolves.toMatchObject({ ok: true });
-  await expect(invoke('bots:snapshot')).resolves.toMatchObject({ value: { jobs: [{ state: 'cancelled', botVersion: 1, stopReason: 'profile_changed' }] } });
-  await invoke('bots:start', { draft: { ...draft(botId), expectedVersion: 2, brief: 'New job' }, actionId: 'new-profile' });
-  await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ state: 'cancelled' }, { state: 'completed', botVersion: 2 }] } }));
-  expect(run.mock.calls[1][0].context.instructions).toBe('New pinned instructions');
+  const jobDraft = { ...draft(botId), grants: [{ projectId: 'extra', access: 'read' }] };
+  try {
+    await invoke('bots:start', { draft: jobDraft, actionId: 'running' });
+    await invoke('bots:start', { draft: { ...jobDraft, brief: 'Queued' }, actionId: 'queued' });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await expect(invoke(`bots:${change}`, { botId, expectedVersion: 1,
+      ...(change === 'edit' ? { profile: { ...profile, instructions: 'New instructions' } } : {}) })).resolves.toMatchObject({ ok: true });
+    await expect(invoke('bots:snapshot')).resolves.toMatchObject({ value: { jobs: [
+      { state: 'running', botVersion: 1 }, { state: 'queued', botVersion: 1 }
+    ] } });
+    const [input, , signal] = run.mock.calls[0];
+    expect(signal.aborted).toBe(false);
+    expect(input.context.instructions).toBe(profile.instructions);
+    if (input.kind !== 'job') throw new Error('Expected job');
+    await expect(input.readProject('extra')).resolves.toBe('fixture');
+    if (change === 'archive') {
+      await expect(invoke('bots:start', { draft: { ...jobDraft, expectedVersion: 2 }, actionId: 'future' })).resolves.toMatchObject({ value: { status: 'blocked', preflight: { reasons: expect.arrayContaining(['archived']) } } });
+      await expect(invoke('bots:chat', { botId, expectedVersion: 2, text: 'Future chat' })).resolves.toMatchObject({ value: { status: 'blocked', reasons: expect.arrayContaining(['archived']) } });
+    }
+  } finally { gate.resolve(); }
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  expect(run.mock.calls[1][0].context.instructions).toBe(profile.instructions);
+  await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: expect.arrayContaining([
+    expect.objectContaining({ brief: 'Queued', state: 'completed', botVersion: 1 })
+  ]) } }));
 });
 
 it('revokes fixture read access before the runner acknowledges Stop', async () => {
@@ -198,7 +228,7 @@ it('revokes fixture read access before the runner acknowledges Stop', async () =
     await aborted;
     expect(await input.readProject('shared')).toBeUndefined();
   });
-  const { invoke } = await open(await rootDir(), { run, projects: new Map([['shared', 'shared sentinel'], ['other', 'unrelated sentinel']]) });
+  const { invoke } = await open(await rootDir(), { run, projects: new Map([['synthetic', 'selected sentinel'], ['shared', 'shared sentinel'], ['other', 'unrelated sentinel']]) });
   const botId = await createBot(invoke);
   const start = await invoke('bots:start', { draft: { ...draft(botId), grants: [{ projectId: 'shared', access: 'read' }] }, actionId: 'grant' });
   expect(start).toMatchObject({ ok: true, value: { status: 'accepted', job: { grants: [{ projectId: 'shared', revokedAt: null }] } } });
@@ -206,6 +236,24 @@ it('revokes fixture read access before the runner acknowledges Stop', async () =
   await running;
   await expect(invoke('bots:revokeGrant', { sessionId, grantId: grant.id, expectedVersion: 1 })).resolves.toMatchObject({ ok: true, value: { state: 'cancelled', grantsVersion: 2, grants: [{ revokedAt: expect.any(Number) }] } });
   await expect(run.mock.results[0].value).resolves.toBeUndefined();
+  await expect(invoke('bots:stop', { sessionId })).resolves.toEqual({ ok: true, value: { status: 'not_running' } });
+});
+
+it('reads only the selected fixture project with no extra grant', async () => {
+  const reads = Promise.withResolvers<unknown>();
+  const run: ScriptedBotRunner['run'] = async (input) => {
+    if (input.kind !== 'job') throw new Error('Expected job');
+    reads.resolve(await Promise.all([input.readProject('synthetic'), input.readProject('other')]));
+  };
+  const root = await rootDir();
+  const { invoke } = await open(root, { run, projects: new Map([['synthetic', 'selected sentinel'], ['other', 'unrelated sentinel']]) });
+  const botId = await createBot(invoke);
+  await invoke('bots:start', { draft: draft(botId), actionId: 'selected' });
+  const projects = await reads.promise;
+  await vi.waitFor(async () => expect((await new BotStore(root).read())?.jobs[0].state).toBe('completed'));
+  expect(projects).toEqual(['selected sentinel', undefined]);
+  await expect(invoke('bots:preflight', { ...draft(botId), grants: [{ projectId: 'synthetic', access: 'write' }] }))
+    .resolves.toMatchObject({ value: { status: 'blocked' } });
 });
 
 it('assembles private job context without giving chat project tools or writing preferences', async () => {
@@ -255,7 +303,7 @@ it('admits a scripted conversation and reopens labelled owner history', async ()
     items: [{ text: 'Fixture chat' }, { text: '[Scripted] Synthetic conversation output' }] } });
 });
 
-it('reconciles non-terminal reservations with a real store reopen and never replays them', async () => {
+it.each(['starting', 'queued'] as const)('reconciles a %s reservation on store reopen and never replays it', async (stateAtCrash) => {
   const root = await rootDir();
   const run = vi.fn(async () => undefined);
   const first = await open(root, { run });
@@ -265,15 +313,220 @@ it('reconciles non-terminal reservations with a real store reopen and never repl
   await vi.waitFor(async () => {
     expect((await new BotStore(root).read())?.jobs[0].state).toBe('completed');
   });
-  // The last durable job update on the other side of a simulated crash was starting.
   const authority = new BotStore(root);
-  await authority.transact((state) => { state.jobs[0].state = 'starting'; });
+  await authority.transact((state) => { state.jobs[0].state = stateAtCrash; });
   run.mockClear();
   const reopened = await open(root, { run });
+  const fault = failBotWrite(1);
+  try {
+    const status = vi.fn(async () => await reopened.invoke('bots:status') as { enabled: boolean });
+    await recoverBotsAtStartup(status, reopened.log);
+    await expect(status.mock.results[0].value).resolves.toMatchObject({ enabled: false, error: { code: 'write_failed' } });
+    expect(fault.failed).toHaveBeenCalledOnce();
+    expect((await authority.read())?.jobs[0].state).toBe(stateAtCrash);
+    expect(reopened.log).toHaveBeenCalledWith('warn', 'Vocs Bots recovery unavailable.');
+  } finally { fault.restore(); }
   const replay = await reopened.invoke('bots:start', request);
   expect(replay).toMatchObject({ ok: true, value: { status: 'accepted', job: { state: 'interrupted', checkRequired: true } } });
   expect(run).not.toHaveBeenCalled();
   expect((await new BotStore(root).read())?.audit.at(-1)).toMatchObject({ kind: 'job_reconciled', reason: 'restart' });
+});
+
+it('keeps completed work when Stop commits before the final execute write', async () => {
+  const gate = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  const persist = Promise.withResolvers<void>();
+  const run = vi.fn<ScriptedBotRunner['run']>(async () => { await gate.promise; });
+  const { invoke, sessions } = await open(await rootDir(), { run });
+  const admit = sessions.admitManagedRun.bind(sessions);
+  vi.spyOn(sessions, 'admitManagedRun').mockImplementationOnce(async (...args) => {
+    const execute = await admit(...args);
+    return async () => { await execute?.(); finished.resolve(); await persist.promise; };
+  });
+  const botId = await createBot(invoke);
+  const { value: { job: { sessionId } } } = await invoke('bots:start', { draft: draft(botId), actionId: 'late-stop' }) as { value: { job: { sessionId: string } } };
+  let stop: Promise<unknown> | undefined;
+  try {
+    gate.resolve();
+    await finished.promise;
+    stop = invoke('bots:stop', { sessionId });
+    await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ stopReason: 'owner_stop' }] } }));
+    persist.resolve();
+    await expect(stop).resolves.toEqual({ ok: true, value: { status: 'not_running' } });
+    expect(run.mock.calls[0][2].aborted).toBe(false);
+    await expect(invoke('bots:snapshot')).resolves.toMatchObject({ value: { jobs: [{ state: 'completed' }] } });
+  } finally { gate.resolve(); persist.resolve(); await stop; }
+});
+
+it('reports a saved Start after dispatch fails and never silently launches that reservation', async () => {
+  const root = await rootDir();
+  const run = vi.fn(scriptedBotRunner.run);
+  const { invoke } = await open(root, { run });
+  const botId = await createBot(invoke);
+  const request = { draft: draft(botId), actionId: 'dispatch-failed' };
+  const fault = failBotWrite(2);
+  try {
+    const result = await invoke('bots:start', request);
+    expect(fault.failed).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok: false, error: { code: 'follow_up_failed', message: expect.stringContaining('saved') } });
+  } finally { fault.restore(); }
+  const saved = await new BotStore(root).read();
+  const job = saved!.jobs[0];
+  expect(job.state).toBe('queued');
+  expect(saved!.receipts).toMatchObject([{ actionId: request.actionId, jobId: job.id }]);
+  await expect(invoke('bots:start', request)).resolves.toMatchObject({ value: { status: 'accepted', job: { state: 'queued', id: job.id } } });
+  await invoke('bots:start', { draft: { ...request.draft, brief: 'Different job' }, actionId: 'unrelated' });
+  await vi.waitFor(async () => expect((await new BotStore(root).read())?.jobs[1].state).toBe('completed'));
+  expect(run.mock.calls.map(([input]) => input.text)).toEqual(['Different job']);
+  await expect(invoke('bots:stop', { sessionId: job.sessionId })).resolves.toMatchObject({ value: { status: 'cancelled' } });
+});
+
+it.each(['stop', 'setPreview'] as const)('%s cancels queued work without launching it', async (channel) => {
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const run = vi.fn<ScriptedBotRunner['run']>(async (_input, _emit, signal) => {
+    signal.addEventListener('abort', () => finish.resolve(), { once: true });
+    entered.resolve();
+    await finish.promise;
+  });
+  const root = await rootDir();
+  const { invoke } = await open(root, { run });
+  const botId = await createBot(invoke);
+  try {
+    await invoke('bots:start', { draft: draft(botId), actionId: 'first' });
+    await entered.promise;
+    const { value: { job: { sessionId } } } = await invoke('bots:start', { draft: draft(botId), actionId: 'queued' }) as { value: { job: { sessionId: string } } };
+    if (channel === 'stop') {
+      await expect(invoke('bots:stop', { sessionId })).resolves.toEqual({ ok: true, value: { status: 'cancelled' } });
+      expect((await new BotStore(root).read())?.jobs).toMatchObject([{ state: 'running' }, { state: 'cancelled', stopReason: 'owner_stop' }]);
+    } else {
+      await expect(invoke('bots:setPreview', { enabled: false })).resolves.toEqual({ ok: true, value: { enabled: false } });
+      expect((await new BotStore(root).read())?.jobs).toMatchObject(Array(2).fill({ state: 'cancelled', stopReason: 'preview_disabled' }));
+    }
+  } finally { finish.resolve(); }
+  await vi.waitFor(async () => expect((await new BotStore(root).read())?.jobs[0].state).toMatch(/^(completed|cancelled)$/));
+  expect(run).toHaveBeenCalledOnce();
+});
+
+it.each(['running', 'awaiting', 'final'] as const)('preserves truthful state when the %s write fails', async (step) => {
+  const root = await rootDir();
+  const gate = Promise.withResolvers<void>();
+  const run = vi.fn<ScriptedBotRunner['run']>(async (input) => {
+    await gate.promise;
+    if (step === 'awaiting' && input.kind === 'job') await input.setAwaitingOwner(true);
+  });
+  const { invoke, log } = await open(root, { run });
+  const botId = await createBot(invoke);
+  const fault = failBotWrite(step === 'running' ? 3 : 4);
+  try {
+    const result = await invoke('bots:start', { draft: draft(botId), actionId: step });
+    expect(result).toMatchObject({ ok: true, value: { status: 'accepted', job: { state: step === 'running' ? 'failed' : 'running' } } });
+    gate.resolve();
+    if (step === 'final') await vi.waitFor(() => expect(log).toHaveBeenCalledWith('warn', 'Could not persist Vocs Bots job lifecycle.'));
+    const store = new BotStore(root);
+    await vi.waitFor(async () => expect((await store.read())?.jobs[0].state).toBe(step === 'final' ? 'running' : 'failed'));
+    expect(fault.failed).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledTimes(step === 'running' ? 0 : 1);
+    expect((await store.read())?.audit).not.toContainEqual(expect.objectContaining({ reason: 'awaiting_owner' }));
+    if (step === 'final') {
+      const reopened = await open(root, { run });
+      await expect(reopened.invoke('bots:snapshot')).resolves.toMatchObject({ value: { jobs: [{ state: 'interrupted', checkRequired: true }] } });
+    }
+  } finally { gate.resolve(); fault.restore(); }
+});
+
+it.each(['setPreview', 'revokeGrant'] as const)('%s reports failed follow-up without rolling back the already-saved stop', async (channel) => {
+  const root = await rootDir();
+  const gate = Promise.withResolvers<void>();
+  const run = vi.fn<ScriptedBotRunner['run']>(async () => { await gate.promise; });
+  const { invoke } = await open(root, { run, projects: new Map([['extra', 'fixture']]) });
+  const botId = await createBot(invoke);
+  const { value: { job: { sessionId, grants } } } = await invoke('bots:start', {
+    draft: { ...draft(botId), grants: [{ projectId: 'extra', access: 'read' }] }, actionId: 'stop-write'
+  }) as { value: { job: { sessionId: string; grants: [{ id: string }] } } };
+  const request = channel === 'setPreview' ? { enabled: false } : { sessionId, grantId: grants[0].id, expectedVersion: 1 };
+  const store = new BotStore(root);
+  try {
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    if (channel === 'revokeGrant') {
+      const firstWrite = failBotWrite(1);
+      try {
+        await expect(invoke('bots:revokeGrant', request)).resolves.toMatchObject({ ok: false, error: { code: 'write_failed' } });
+        expect(firstWrite.failed).toHaveBeenCalledOnce();
+        expect((await store.read())?.jobs[0]).toMatchObject({ grantsVersion: 1, grants: [{ revokedAt: null }] });
+        expect(run.mock.calls[0][2].aborted).toBe(false);
+      } finally { firstWrite.restore(); }
+    }
+    const fault = failBotWrite(2);
+    try {
+      await expect(invoke(`bots:${channel}`, request)).resolves.toMatchObject({ ok: false, error: { code: 'follow_up_failed' } });
+      expect(fault.failed).toHaveBeenCalledOnce();
+      const saved = await store.read();
+      if (channel === 'setPreview') expect(saved).toMatchObject({ previewEnabled: false, jobs: [{ stopReason: 'preview_disabled' }] });
+      else expect(saved?.jobs[0]).toMatchObject({ stopReason: 'grant_revoked', grantsVersion: 2, grants: [{ revokedAt: expect.any(Number) }] });
+      expect(run.mock.calls[0][2].aborted).toBe(true);
+    } finally { fault.restore(); }
+  } finally { gate.resolve(); }
+  await vi.waitFor(async () => expect((await store.read())?.jobs[0].state).toBe('cancelled'));
+});
+
+it('keeps a check on failed clear and clears it without replay after recovery', async () => {
+  const root = await rootDir();
+  const run = vi.fn(scriptedBotRunner.run);
+  const { invoke } = await open(root, { run });
+  const botId = await createBot(invoke);
+  const { value: { job: { sessionId } } } = await invoke('bots:start', { draft: draft(botId), actionId: 'clear-write' }) as { value: { job: { sessionId: string } } };
+  const store = new BotStore(root);
+  await vi.waitFor(async () => expect((await store.read())?.jobs[0].state).toBe('completed'));
+  await store.transact((state) => { Object.assign(state.jobs[0], { state: 'interrupted', checkRequired: true }); });
+  const fault = failBotWrite(1);
+  try {
+    await expect(invoke('bots:clearCheck', { sessionId })).resolves.toMatchObject({ ok: false, error: { code: 'write_failed' } });
+    expect(fault.failed).toHaveBeenCalledOnce();
+    expect((await store.read())?.jobs[0].checkRequired).toBe(true);
+  } finally { fault.restore(); }
+  await expect(invoke('bots:clearCheck', { sessionId })).resolves.toMatchObject({ ok: true, value: { checkRequired: false, state: 'interrupted' } });
+  expect(run).toHaveBeenCalledOnce();
+});
+
+it.each(['clearCheck', 'stop'] as const)('%s reports a saved change when the next queued claim fails', async (channel) => {
+  const root = await rootDir();
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const run = vi.fn<ScriptedBotRunner['run']>(async (input) => {
+    if (input.text === 'running') { entered.resolve(); await gate.promise; }
+  });
+  const { invoke } = await open(root, { run });
+  const botId = await createBot(invoke);
+  const start = async (actionId: string) => (await invoke('bots:start', { draft: { ...draft(botId), brief: actionId }, actionId }) as { value: { job: { sessionId: string } } }).value.job.sessionId;
+  const store = new BotStore(root);
+  const completed = await start('finished');
+  await vi.waitFor(async () => expect((await store.read())?.jobs[0].state).toBe('completed'));
+  await start('running');
+  try {
+    await entered.promise;
+    const cancelling = channel === 'stop' ? await start('queued-to-cancel') : null;
+    await start('next-claim');
+    // Model the host release before its dispatch, with an older check for the clear case.
+    await store.transact((state) => {
+      Object.assign(state.jobs[1], { state: 'interrupted', checkRequired: false });
+      if (channel === 'clearCheck') Object.assign(state.jobs[0], { state: 'interrupted', checkRequired: true });
+    });
+    const fault = failBotWrite(2);
+    try {
+      await expect(invoke(`bots:${channel}`, { sessionId: cancelling ?? completed })).resolves.toMatchObject({ ok: false, error: { code: 'follow_up_failed' } });
+      expect(fault.failed).toHaveBeenCalledOnce();
+      const jobs = (await store.read())!.jobs;
+      expect(jobs.at(-1)?.state).toBe('queued');
+      if (channel === 'clearCheck') expect(jobs[0].checkRequired).toBe(false);
+      else expect(jobs[2].state).toBe('cancelled');
+    } finally { fault.restore(); }
+  } finally {
+    gate.resolve();
+    await vi.waitFor(async () => expect(await invoke('bots:start', { draft: { ...draft(botId), brief: 'probe' }, actionId: 'probe' })).toMatchObject({ ok: true }));
+    await vi.waitFor(async () => expect((await store.read())?.jobs.at(-1)?.state).toBe('completed'));
+  }
+  expect(run.mock.calls.map(([input]) => input.text)).toEqual(['finished', 'running', 'probe']);
 });
 
 it('races Start across stores, publishes one session, and observes cancellation', async () => {

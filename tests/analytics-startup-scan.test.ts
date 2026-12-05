@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnalyticsStore } from '../src/main/analytics';
+import { bootstrapSessions } from '../src/main/bootstrap-sessions';
+import { DesktopFocusTracker } from '../src/main/desktop-focus';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from '../src/main/analytics-migrations';
 import { emptyUsage } from '../src/main/models/static-models';
 import { SessionStore } from '../src/main/store';
@@ -46,6 +48,75 @@ function makeUserReceipt(id: string, sessionId: string, tokens: number, ts = T0)
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+describe('desktop bootstrap session boundaries', () => {
+  async function seed() {
+    const root = await makeRoot();
+    const ordinary = makeMeta('ordinary');
+    // Keep workspace fields valid so passing the test requires the privacy boundary, not an empty-path guard.
+    const managed = makeMeta('managed-legacy', {
+      config: { ...ordinary.config, projectRoot: '/private' }, cwd: '/private',
+      managed: { version: 1, botId: 'bot', runner: 'scripted', jobId: 'private' }
+    });
+    await fs.writeFile(path.join(root, 'sessions.json'), JSON.stringify([ordinary, managed]));
+    const store = new SessionStore(root);
+    await store.load();
+    await store.appendTranscript(ordinary.id, makeUserReceipt('visible', ordinary.id, 10));
+    await store.appendTranscript(managed.id, makeUserReceipt('private', managed.id, 100));
+    expect(store.list().map(({ id }) => id)).toEqual([ordinary.id, managed.id]);
+    return { root, ordinary, managed, store, bootstrap: bootstrapSessions(store) };
+  }
+
+  it('loads and reconciles analytics without managed rows or transcripts', async () => {
+    const { root, ordinary, managed, store, bootstrap } = await seed();
+    const log = vi.fn();
+    const read = vi.spyOn(store, 'readTranscript');
+    const analytics = new AnalyticsStore(root, { log });
+    await analytics.load(bootstrap.list(), bootstrap.transcript, [], { transcriptStamp: (id) => store.transcriptStamp(id) });
+    await analytics.whenBackfilled();
+    expect(analytics.summary(0, T0).days.reduce((sum, d) => sum + d.usage.userInputTokens, 0)).toBe(10);
+    await expect(bootstrap.transcript(managed.id)).resolves.toEqual([]);
+    const sweepList = vi.fn(bootstrap.list);
+    await reconcileForkInheritance(analytics, {
+      list: sweepList, readTranscript: bootstrap.transcript,
+      repriceTurns: store.repriceTurns.bind(store), persist: store.persist.bind(store)
+    }, log);
+    expect(sweepList.mock.results[0].value.map(({ id }: SessionMeta) => id)).toEqual([ordinary.id]);
+    expect(read).toHaveBeenCalledWith(ordinary.id);
+    expect(read).not.toHaveBeenCalledWith(managed.id);
+    expect(bootstrap.projectRoots()).toEqual(['/repo']);
+    expect(bootstrap.builderLeads()).toEqual([{ id: ordinary.id, cwd: '/repo' }]);
+  });
+
+  it('selects only ordinary sessions for knowledge, passive learning, graph and intelligence', async () => {
+    const { ordinary, managed, bootstrap } = await seed();
+    expect(bootstrap.knowledgeSessions()).toEqual([{ id: ordinary.id, title: ordinary.title, projectRoot: '/repo' }]);
+    expect(bootstrap.passiveSession(ordinary.id)).toMatchObject({ id: ordinary.id });
+    expect(bootstrap.passiveSession(managed.id)).toBeUndefined();
+    for (const select of [bootstrap.graphSession, bootstrap.intelligenceSession]) {
+      expect(select(ordinary.id)).toMatchObject({ id: ordinary.id });
+      expect(select(managed.id)).toBeNull();
+    }
+  });
+
+  it('filters the SessionManager fan-out and refuses a managed desktop focus target', async () => {
+    const { ordinary, managed, store, bootstrap } = await seed();
+    const eventSink = vi.fn();
+    const pushEvent = bootstrap.pushEvent(eventSink);
+    const event = { ts: T0, seq: 1, event: { type: 'status', status: 'idle' } } as const;
+    pushEvent({ ...event, sessionId: managed.id });
+    pushEvent({ ...event, sessionId: ordinary.id });
+    expect(eventSink.mock.calls).toEqual([[{ ...event, sessionId: ordinary.id }]]);
+    const sessionsSink = vi.fn();
+    bootstrap.pushSessions(sessionsSink)(store.list());
+    expect(sessionsSink).toHaveBeenCalledExactlyOnceWith([store.get(ordinary.id)]);
+    const push = vi.fn();
+    const focus = new DesktopFocusTracker({ hasSession: bootstrap.hasSession, push });
+    focus.setSession(ordinary.id);
+    focus.setSession(managed.id);
+    expect(push.mock.calls.map(([state]) => state.sessionId)).toEqual([ordinary.id, null]);
+  });
 });
 
 describe('stat-gated analytics startup scan', () => {

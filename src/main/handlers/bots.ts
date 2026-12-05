@@ -5,6 +5,16 @@ import { BotService } from '../bots/service';
 import { BotFault, BotStore, botRequest } from '../bots/store';
 import type { SharedSkillsStore } from '../shared-skills';
 import type { HandlerContext } from './context';
+import type { Logger } from '../log';
+
+export async function recoverBotsAtStartup(status: () => Promise<unknown>, log: Logger) {
+  try {
+    const result = await status();
+    if (result && typeof result === 'object' && 'error' in result && result.error) log('warn', 'Vocs Bots recovery unavailable.');
+  } catch {
+    log('warn', 'Vocs Bots recovery unavailable.');
+  }
+}
 
 const messages: Record<BotErrorCode, string> = {
   preview_off: 'Enable the Vocs Bots gated preview to manage bots.',
@@ -16,6 +26,7 @@ const messages: Record<BotErrorCode, string> = {
   skill_unavailable: 'A selected skill revision is not available and reviewed. Reload the Shared Skills catalog.',
   store_unavailable: 'Private bot data could not be read or validated. Bot changes are blocked.',
   unsupported_schema: 'This version of Vocs Code cannot read the private bot data format.',
+  follow_up_failed: 'The change was saved, but a follow-up step failed. Refresh Vocs Bots to check the saved state.',
   write_failed: 'Private bot data could not be saved. No changes were committed.',
   action_conflict: 'This action ID is already in use with a different request.',
   check_required: 'Check the interrupted job before using this host again.'
