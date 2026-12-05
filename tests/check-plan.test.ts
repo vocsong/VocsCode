@@ -92,6 +92,9 @@ it.each([
 
 
   ['src/main/store.ts', ['e2e.instructions', 'formal.session-completion-ownership', 'formal.session-store-persistence', 'formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
+  ['src/main/vocs-hub.ts', ['e2e.vocs-account', 'formal.hub-token-rotation', ...changedTests, ...staticChecks]],
+  ['src/main/vocs-account.ts', ['e2e.vocs-account', 'formal.hub-token-rotation', ...changedTests, ...staticChecks]],
+  ['tests/formal-hub-token-rotation.test.ts', ['formal.hub-token-rotation', ...changedTests, ...staticChecks]],
   ['src/main/mcp/oauth.ts', ['e2e.vocs-account', 'formal.oauth-grant-custody', ...changedTests, ...staticChecks]],
   ['tests/formal-oauth-grant-custody.test.ts', ['formal.oauth-grant-custody', ...changedTests, ...staticChecks]],
   ['src/main/control/journal.ts', ['e2e.remote', 'formal.control-journal-idempotency', ...changedTests, ...staticChecks]],

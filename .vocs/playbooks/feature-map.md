@@ -31,6 +31,7 @@ use the linked commands and coverage rules instead of copying them here.
 | Shared contract, uncertain scope, toolchain | L0 L1 (+L2 if user-visible) | Use steps 2 and 3 in [develop verification](../../docs/TESTING.md#before-marking-a-develop-pr-ready-for-review). |
 | Anything user-visible in the app | + L2 | Use [E2E upkeep and the narrow manual exception](../../docs/TESTING.md#keeping-the-suites-alive). |
 | Session completion ownership (`src/main/session-manager.ts`, `src/main/store.ts`, `src/main/harness/**`, `tests/session-stop.test.ts`) | + L3 | Run the [session completion ownership check](formal/session-completion-ownership.md). |
+| Hub token rotation (`src/main/vocs-hub.ts`, `src/main/vocs-account.ts`, `tests/formal-hub-token-rotation.test.ts`) | + L3 | Run the [Hub token rotation check](formal/hub-token-rotation.md). |
 | OAuth grant custody (`src/main/mcp/oauth.ts`, `tests/formal-oauth-grant-custody.test.ts`) | + L3 | Run the [OAuth grant custody check](formal/oauth-grant-custody.md). |
 | Analytics sync clear ordering (`src/main/remote/analytics-sync.ts`, `tests/formal-analytics-sync.test.ts`) | + L3 | Run the [analytics sync clear-before-upload check](formal/analytics-sync.md). |
 | Analytics sync coalescing (`src/main/remote/analytics-sync.ts`, `tests/formal-analytics-sync.test.ts`) | + L3 | Run the [analytics sync coalescing check](formal/analytics-sync-coalescing.md). |
