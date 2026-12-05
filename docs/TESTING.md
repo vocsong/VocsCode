@@ -218,7 +218,7 @@ remaining opt-in suites only when required:
 # Vox Bot uses a real installed Pi runtime and an offline scripted model. Reuse the desktop build.
 VOCS_CODE_PI_INTEGRATION=1 node scripts/e2e-guard.mjs tests/e2e.vesta.test.ts
 VOCS_CODE_E2E_UI=1 VOCS_CODE_PI_INTEGRATION=1 npx vitest run tests/pi-subagents.integration.test.ts tests/e2e.pi-tools.test.ts
-# Pi main chat: same Pi 0.87.0 npm installation in SDK and CLI modes, fresh profiles, no live auth.
+# Pi main chat: same Pi 1.8.0 npm installation in SDK and CLI modes, fresh profiles, no live auth.
 VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts
 # Run the standalone child tests (including Fast mode and background subagents), no Electron:
 VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-runtime.test.ts tests/pi-sdk-worker.test.ts tests/pi-background-parity.integration.test.ts
@@ -232,7 +232,8 @@ questions, foreground Explore, Steer without a late write, direct streaming Inte
 command submitted from the composer, and denied/approved stdio MCP calls. The same suite covers
 runtime selection, concurrent chats, restart, and an invalid SDK path that leaves CLI working.
 The standalone tests check Fast request fields on the wire against loopback, SDK trust and approvals
-on an extension reload, and a background child that completes and wakes its parent once. These do
+on extension reload, direct and nested native MCP resource approvals against a local stdio server,
+and a background child that completes and wakes its parent once. These do
 not verify service from a live Fast provider or live OAuth. On Windows, use an npm prefix install
 with its `node_modules/.bin/pi.cmd` next to the installed package tree. The CLI wrapper/argument
 audit stays in `e2e.pi-tools`, pinned to Pi 0.85.1.
@@ -493,12 +494,12 @@ handler tests; `e2e.models` drives both user controls and persistence without sp
 
 ### Pi OAuth parity (manual sign-in, two live prompts)
 
-Run this only with approval to use a test account. Start with Pi 0.87.0 and a separate Pi profile;
+Run this only with approval to use a test account. Start with Pi 1.8.0 and a separate Pi profile;
 never copy credentials from your regular profile or include them in logs. The example uses a model
 from the `openai-codex` catalog and does not request paid Fast mode. On macOS or Linux:
 
 ```bash
-pi_bin=/absolute/path/to/pi-0.87.0
+pi_bin=/absolute/path/to/pi-1.8.0
 profile=$(mktemp -d "${TMPDIR:-/tmp}/vocs-pi-oauth-XXXXXXXX")
 profile=$(cd "$profile" && pwd -P)
 printf '%s\n' '{"retry":{"enabled":false}}' > "$profile/settings.json"

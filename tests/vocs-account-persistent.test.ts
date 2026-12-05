@@ -446,6 +446,37 @@ describe('restore and refresh', () => {
     expect(f.events).toEqual([`refresh:${token('e1')}`, `vault:set:${vocsAccountVaultId('staging')}:${token(2)}`, 'catalog:at-2']);
   });
 
+  it('ends a kept sign-in and revokes both tokens when a rotation loses catalog:read', async () => {
+    const f = issuer(); const record = seed(f);
+    const rotate = f.refresh.getMockImplementation()!;
+    f.refresh.mockImplementationOnce(async (params) => {
+      const response = await rotate(params);
+      return Response.json({ ...await response.json(), scope: 'speech:write' });
+    });
+
+    expect(await broker(f).restore()).toMatchObject({ status: 'signed_out', error: ENDED });
+    expect(stored(f) === undefined, 'vault cleared').toBe(true);
+    expect(f.catalog).not.toHaveBeenCalled();
+    expect(f.revoked.includes(token(1)), 'returned rotation revoked').toBe(true);
+    expect(f.revoked.includes(record.refreshToken), 'predecessor revoked').toBe(true);
+    expect(f.live.size).toBe(0);
+  });
+
+  it('revokes a device issued at sign-in when catalog:read was not granted', async () => {
+    const f = issuer();
+    const enroll = f.enrollment.getMockImplementation()!;
+    f.enrollment.mockImplementationOnce(async (params) => {
+      const response = await enroll(params);
+      return Response.json({ ...await response.json(), scope: 'speech:write' });
+    });
+
+    expect((await broker(f).signIn({ persist: true })).status).toBe('signed_out');
+    expect(f.vault.set).not.toHaveBeenCalled();
+    expect(f.catalog).not.toHaveBeenCalled();
+    expect(f.revoked.includes(token('e1')), 'rejected enrollment revoked').toBe(true);
+    expect(f.live.size).toBe(0);
+  });
+
   it('invalid_grant clears the vault and says the sign-in ended', async () => {
     const f = issuer(); seed(f); f.live.clear(); // revoked on the account page
     const state = await broker(f).restore();
