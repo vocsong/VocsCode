@@ -28,7 +28,7 @@ const require = createRequire(import.meta.url);
 const cacheDirName = `vocs-code-update-e2e-${crypto.randomBytes(4).toString('hex')}`;
 
 function invoke<K extends IpcChannel>(win: Page, channel: K, request: IpcRequest<K>): Promise<IpcResponse<K>> {
-  return win.evaluate(({ channel, request }) => window.harness.invoke(channel, request), { channel, request }) as Promise<IpcResponse<K>>;
+  return win.evaluate(({ channel, request }) => window.harness.invoke(channel as IpcChannel, request as IpcRequest<typeof channel>), { channel, request }) as Promise<IpcResponse<K>>;
 }
 
 /** Loopback feed with independently counted metadata and installer requests. */

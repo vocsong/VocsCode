@@ -26,11 +26,15 @@ function createMockSessionMeta(overrides: Partial<SessionMeta> = {}): SessionMet
     status: 'idle',
     createdAt: Date.now(),
     updatedAt: Date.now(),
+    harnessRef: {},
     usage: {
       inputTokens: 0,
       outputTokens: 0,
-      inputCost: 0,
-      outputCost: 0
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      costUsd: 0,
+      turns: 0
     },
     ...overrides
   };

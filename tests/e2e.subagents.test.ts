@@ -34,7 +34,7 @@ afterAll(async () => {
 });
 
 function invoke<K extends IpcChannel>(win: Page, channel: K, request: IpcRequest<K>): Promise<IpcResponse<K>> {
-  return win.evaluate(({ channel, request }) => window.harness.invoke(channel, request), { channel, request }) as Promise<IpcResponse<K>>;
+  return win.evaluate(({ channel, request }) => window.harness.invoke(channel as IpcChannel, request as IpcRequest<typeof channel>), { channel, request }) as Promise<IpcResponse<K>>;
 }
 
 /** Environment shared by both tiers: a temp userData, no inherited provider keys. */
