@@ -34,6 +34,7 @@ import { registerMcpCuaHandlers } from './handlers/mcp-cua';
 import { registerSessionHandlers } from './handlers/sessions';
 import { registerSharedSkillHandlers } from './handlers/shared-skills';
 import { registerSettingsProviderHandlers } from './handlers/settings-providers';
+import { registerBotHandlers } from './handlers/bots';
 
 export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, SaveDialogOptions };
 
@@ -198,6 +199,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   registerSessionHandlers(ctx);
   registerGitFsHandlers(ctx);
   registerKnowledgeTerminalHandlers(ctx);
+  registerBotHandlers(ctx);
 
   return {
     channels: () => Array.from(handlers.keys()),

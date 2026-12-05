@@ -104,6 +104,10 @@ export interface HandlerDeps {
   processes?: Pick<ProcessTracker, 'list' | 'end'>;
   /** Composer dictation; built from userData on first use when absent. */
   dictation?: DictationService;
+  /** Vocs Bots store; created from userData when present. */
+  botStore?: import('../bot-store').BotStore;
+  /** Vocs Bots selector service; present when botStore is present. */
+  botSelector?: import('../bot-selector').BotSelectorService;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Push an async event to the connected client (the window today, remote clients later). */
   push: (channel: string, payload: unknown) => void;
