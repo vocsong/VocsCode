@@ -33,6 +33,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -1131,6 +1132,29 @@ const replyEvent = (event) => (['message_end', 'turn_end'].includes(event?.type)
 const jsonEvents = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('{')).flatMap((line) => {
   try { return [JSON.parse(line)]; } catch { return []; } // Not an event line.
 });
+const replyType = /"type":"(?:message_end|turn_end|assistant|result|item\.completed|turn\.completed)"/;
+
+// Whether any whole log line is a completed reply. Scans the whole log in chunks and stops at the
+// first one, so a later multi-megabyte line can't hide an early reply.
+function logHasReply(log) {
+  const fd = fs.openSync(log, 'r');
+  try {
+    const chunk = Buffer.alloc(1024 * 1024);
+    const decoder = new StringDecoder('utf8');
+    let carry = '';
+    const replied = (lines) => lines.some((line) => replyType.test(line) && jsonEvents(line).some(replyEvent));
+    for (let position = 0; ;) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, position);
+      if (!read) return replied([carry + decoder.end()]);
+      position += read;
+      const lines = (carry + decoder.write(chunk.subarray(0, read))).split('\n');
+      carry = lines.pop() ?? '';
+      if (replied(lines)) return true;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // The harness's own session id from the first session event in its JSON log: Pi session, Claude
 // system init or Codex thread.started. Read on demand, so nothing races a live builder's writes.
@@ -1153,7 +1177,7 @@ function sessionIdOf(log) {
   if (size > sessionHeadBytes) text = text.slice(0, text.lastIndexOf('\n') + 1);
   const id = jsonEvents(text).map(sessionEvent).find(Boolean)?.id;
   if (!validSessionId(id)) return undefined;
-  return jsonEvents(logTail(log) ?? '').some(replyEvent) ? id : undefined;
+  return logHasReply(log) ? id : undefined;
 }
 
 if (process.argv[2] === '_supervise' && process.send) supervise();

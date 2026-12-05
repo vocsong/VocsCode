@@ -436,6 +436,17 @@ it.each([
   expect(result.stderr).toContain('no resumable session id');
 }, 12_000);
 
+it('finds an early reply even when a later log line is longer than any tail read', async () => {
+  // Pi repeats the whole run, tool output included, in one agent_end line that can pass 8 MiB.
+  const huge = `{"type":"agent_end","messages":[{"role":"toolResult","content":[{"type":"text","text":"\${'x'.repeat(9 * 1024 * 1024)}"}]}]}`;
+  start('dead', `process.stdout.write(${JSON.stringify(JSON.stringify(sessions.pi.line))} + '\\n' + ${JSON.stringify(JSON.stringify(reply))} + '\\n');
+    process.stdout.write(\`${huge}\` + '\\n');`);
+  const { pid } = read('dead');
+  await expect.poll(() => gone(pid), { timeout: 10_000 }).toBe(true);
+  expect(statSync(path.join(state, 'logs', 'dead.log')).size).toBeGreaterThan(9 * 1024 * 1024);
+  expect(cli('session', '--id', 'dead')).toBe(sessions.pi.id);
+}, 20_000);
+
 it('never reads a session id from a line the 512 KiB head read stops inside', async () => {
   // The cut lands right after a valid-looking event whose full line ("...}x") is not JSON.
   const fake = JSON.stringify({ type: 'session', id: '22222222-3333-4444-8555-666666666666' });
