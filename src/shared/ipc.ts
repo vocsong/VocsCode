@@ -68,6 +68,7 @@ import type {
   UserInput
 } from './types';
 import type { AgentClientContext, AgentState } from './agent';
+import type { BotProfile, JobProposal } from './bot-types';
 import type { ChatImportPreview, ChatImportSource } from './chat-import';
 import type { ExecutionRecord } from './analytics/records';
 import type { KnowledgeGraph, KnowledgePageDetail, KnowledgeSearchResult, KnowledgeView } from './knowledge';
@@ -576,6 +577,21 @@ export interface IpcContract {
   /** The browser consumed `chars` of streamed output and, with `snapshot`, applied the snapshot of
    *  that seq; past its window it gets a fresh snapshot once it has acknowledged both. */
   'terminal:watchAck': [{ terminalId: string; chars: number; snapshot?: number }, void];
+
+  /** Vocs Bots: list all bot profiles. */
+  'bots:list': [{}, BotProfile[]];
+  /** Vocs Bots: get a specific bot profile. */
+  'bots:get': [{ id: string }, BotProfile | null];
+  /** Vocs Bots: create a bot from a template. */
+  'bots:createFromTemplate': [{ templateId: string }, BotProfile];
+  /** Vocs Bots: update a bot profile. */
+  'bots:update': [{ id: string; patch: Partial<Pick<BotProfile, 'name' | 'role' | 'skills' | 'defaultHarness' | 'defaultModel'>> }, BotProfile];
+  /** Vocs Bots: archive a bot (no new jobs, history preserved). */
+  'bots:archive': [{ id: string }, BotProfile];
+  /** Vocs Bots: restore an archived bot. */
+  'bots:unarchive': [{ id: string }, BotProfile];
+  /** Vocs Bots: list pending job proposals. */
+  'bots:listProposals': [{}, JobProposal[]];
 }
 
 export type IpcChannel = keyof IpcContract;
