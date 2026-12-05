@@ -74,6 +74,17 @@ log stays empty until exit and the builder monitor can't see progress. They also
 settle a builder that exits without writing its status: only a JSON stream shows whether the last
 turn finished, so plain output always settles `failed`.
 
+To resume a previous attempt (`vfeature` re-dispatch), get its session id with
+`builders.mjs session` and pipe the fix brief into the same command with the harness's resume form.
+Codex `exec resume` takes no `-s`, `-C` or `--add-dir`: it runs in the launcher's working
+directory (the worktree), and the sandbox comes from `-c`.
+
+```bash
+codex exec resume --json -m <model> -c model_reasoning_effort=<level> -c 'sandbox_mode="workspace-write"' <session id> - < fix-brief.md > build.out 2> build.err
+claude -p --resume <session id> --output-format stream-json --verbose --model <model> --effort <level> --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < fix-brief.md > build.out 2> build.err
+pi -p --mode json --session <session id> --model <model> --thinking <level> < fix-brief.md > build.out 2> build.err
+```
+
 Use the harness's own effort levels. If it rejects the configured model or effort, follow
 `vfeature`'s preflight hold; don't drop the flag or substitute a level silently.
 

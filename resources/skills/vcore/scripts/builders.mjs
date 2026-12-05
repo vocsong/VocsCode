@@ -26,6 +26,8 @@
  * settles the record from it and copies the facts into exit: unreported for exit 0 after a
  * finished final turn with no live descendants (only the builder can say done), otherwise failed.
  * The file stays until prune removes it with its record.
+ * session --id <id> prints that attempt's harness session id from its JSON log (Pi session, Claude
+ * system init, Codex thread.started) so the lead can resume it; it reads the log and writes nothing.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -58,14 +60,15 @@ const usage = `Usage: node builders.mjs <command> --state <state folder> --run <
   status
   watch [--interval-min auto|N]
   stop --id <id>
+  session --id <id>
   cleanup [--slice <slice>] [--prune-days 14] [--dry-run]
   sweep [--prune-days 14] [--dry-run]`;
 function parse([action, ...args]) {
   const options = {
     start: 'id slice worktree branch base harness model thinking estimate brief log',
-    status: '', watch: 'interval-min', stop: 'id', cleanup: 'prune-days dry-run slice', sweep: 'prune-days dry-run',
+    status: '', watch: 'interval-min', stop: 'id', session: 'id', cleanup: 'prune-days dry-run slice', sweep: 'prune-days dry-run',
   };
-  if (!Object.hasOwn(options, action)) throw new UsageError('Expected start, status, watch, stop, cleanup or sweep.');
+  if (!Object.hasOwn(options, action)) throw new UsageError('Expected start, status, watch, stop, session, cleanup or sweep.');
   const allowed = new Set(`state run ${options[action]}`.trim().split(' '));
   const input = { action };
   while (args.length && args[0] !== '--') {
@@ -75,7 +78,8 @@ function parse([action, ...args]) {
     input[key] = key === 'dry-run' ? true : args.shift();
     if (!input[key] || String(input[key]).startsWith('--')) throw new UsageError(`Missing value for ${flag}`);
   }
-  const required = ['state', 'run', ...(action === 'start' ? options.start.split(' ').filter((key) => key !== 'base') : action === 'stop' ? ['id'] : [])];
+  const required = ['state', 'run', ...(action === 'start' ? options.start.split(' ').filter((key) => key !== 'base') :
+    ['stop', 'session'].includes(action) ? ['id'] : [])];
   for (const key of required) if (!input[key]) throw new UsageError(`Missing --${key}`);
   for (const key of ['run', 'id']) if (input[key] && !validId(input[key])) throw new UsageError(`Invalid --${key}`);
   if (action === 'start' ? args.length < 2 : args.length > 0) throw new UsageError('Only start takes a command after --, and it is required.');
@@ -1100,7 +1104,44 @@ async function main(input) {
     if (pendingStatus(record)) settle(record, 'stopped', 'Stopped by lead', true);
     return console.log(`${record.id}: stopped (or already exited)`);
   }
+  if (input.action === 'session') {
+    currentDir(input.dir);
+    const record = readRecord(path.join(input.dir, `${input.id}.json`));
+    const id = sessionIdOf(record.log);
+    if (!id) throw new Error(`no resumable session id in ${record.log}`);
+    return console.log(id);
+  }
   return cleanup(input);
+}
+
+const sessionHeadBytes = 512 * 1024;
+const validSessionId = (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(id);
+
+// The harness's own session id from the first session event in its JSON log: Pi session, Claude
+// system init or Codex thread.started. Read on demand, so nothing races a live builder's writes.
+// The log is builder-written: only an id that is safe as one CLI argument counts, and a later
+// event never replaces the first.
+function sessionIdOf(log) {
+  let text;
+  const fd = fs.openSync(log, 'r');
+  try {
+    const length = Math.min(fs.fstatSync(fd).size, sessionHeadBytes);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, 0);
+    text = buffer.toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith('{')) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    const id = event?.type === 'session' ? event.id : event?.type === 'system' && event.subtype === 'init' ? event.session_id :
+      event?.type === 'thread.started' ? event.thread_id : undefined;
+    if (id !== undefined) return validSessionId(id) ? id : undefined;
+  }
+  return undefined;
 }
 
 if (process.argv[2] === '_supervise' && process.send) supervise();

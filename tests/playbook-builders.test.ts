@@ -381,6 +381,61 @@ it('recovers when the supervisor cannot write the exit: the next status read sti
   expect(cli('watch')).toBe('all settled');
 }, 20_000);
 
+// The session event each harness's JSON stream prints first, and its closing events (shapes from
+// real runs).
+const sessions = {
+  pi: { line: { type: 'session', version: 3, id: '01a246ef-27e8-725d-91da-49bca7c9bdb1', timestamp: '2026-12-05T16:00:08.168Z', cwd: '/w' },
+    id: '01a246ef-27e8-725d-91da-49bca7c9bdb1', final: [piText('Committed abc1234; checks passed.')] },
+  claude: { line: { type: 'system', subtype: 'init', cwd: '/w', session_id: 'cd82fddc-4722-44bb-abd8-1cdd49ccdaad', tools: ['Read'] },
+    id: 'cd82fddc-4722-44bb-abd8-1cdd49ccdaad',
+    final: [{ type: 'result', subtype: 'success', is_error: false, result: 'Committed abc1234; checks passed.', session_id: 'cd82fddc-4722-44bb-abd8-1cdd49ccdaad' }] },
+  codex: { line: { type: 'thread.started', thread_id: '01a246e4-45dd-76b0-9232-eb3908cf3563' }, id: '01a246e4-45dd-76b0-9232-eb3908cf3563',
+    final: [{ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Committed abc1234; checks passed.' } },
+      { type: 'turn.completed', usage: {} }] }
+};
+
+const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+it.each(Object.entries(sessions))('prints the first %s session id from the log of a builder that wrote its own status', async (_, { line, id, final }) => {
+  // Codex prints stderr noise into the same log before its first event; a later event never wins.
+  const later = { ...line, id: 'later-session', session_id: 'later-session', thread_id: 'later-session' };
+  const lines = ['2026-12-05T15:48:16Z WARN codex_core: starting', line, later, ...final]
+    .map((event) => typeof event === 'string' ? event : JSON.stringify(event));
+  start('done', `for (const line of ${JSON.stringify(lines)}) console.log(line);
+    const fs = require('node:fs'); const file = process.env.VOCS_BUILDER_STATUS;
+    fs.writeFileSync(file + '.tmp', JSON.stringify({...JSON.parse(fs.readFileSync(file)), status: 'done', summary: 'Committed abc1234'}));
+    fs.renameSync(file + '.tmp', file);`);
+  const { pid } = read('done');
+  await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
+  const before = readFileSync(file('done'), 'utf8');
+  expect(cli('session', '--id', 'done')).toBe(id);
+  // Read-only: the record a builder owns while it runs is never rewritten for this.
+  expect(readFileSync(file('done'), 'utf8')).toBe(before);
+}, 12_000);
+
+it.each([
+  { label: 'no session event', lines: ['Working on S1'] },
+  { label: 'an id with shell syntax, even before a valid one', lines: [{ type: 'session', id: 'abc; rm -rf /' }, { type: 'session', id: 'valid-later' }] },
+  { label: 'a flag-like id', lines: [{ type: 'thread.started', thread_id: '--last' }] },
+  { label: 'a 201-character id', lines: [{ type: 'system', subtype: 'init', session_id: 'a'.repeat(201) }] },
+  { label: 'a non-string id', lines: [{ type: 'session', id: 42 }] }
+])('prints no session id from $label', async ({ lines }) => {
+  const output = lines.map((line) => typeof line === 'string' ? line : JSON.stringify(line));
+  start('dead', `for (const line of ${JSON.stringify(output)}) console.log(line);`);
+  const { pid } = read('dead');
+  await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
+  const result = invoke('session', '--id', 'dead');
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe('');
+  expect(result.stderr).toContain('no resumable session id');
+}, 12_000);
+
+it('requires a builder id for session', () => {
+  const result = invoke('session');
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain('Missing --id');
+});
+
 it('counts a new live descendant as activity for a silent log, but still stalls once processes stop changing', async () => {
   const trigger = path.join(root, 'spawn');
   const pidFile = path.join(root, 'worker.pid');
