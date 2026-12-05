@@ -89,11 +89,15 @@ Before cutting the ship branch, confirm the full release tier passed on the late
 
 Publication is owned by `.github/workflows/release.yml` and `scripts/publish-release.mjs`.
 
-- **Build or upload interrupted:** leave the draft hidden, fix the transient problem and re-run failed jobs in the same run. If bundles expired, a new run must rebuild every platform.
+- **Build or upload interrupted:** leave the draft hidden, fix the transient problem and re-run failed jobs in the same run.
+- **Bundles expired:** an authorized replacement run rebuilds every platform. Dispatch from the
+  existing release tag with the same tag as input: `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
+  The event, workflow and verified build must name the same commit for provenance.
 - **Draft missing:** create the empty draft as above, then rerun the publisher's failed job.
 - **Publisher reports an `untagged-…` draft:** with no publisher running for this tag, use
-  `gh release list --json name,tagName,isDraft` to confirm the placeholder is the single intended
-  empty draft. Confirm the release tag still points to the verified commit, then attach it with
+  `gh release list --json name,tagName,isDraft` to identify the single intended draft. Inspect the
+  draft in GitHub Releases to confirm it has no uploaded assets. Confirm the release tag still
+  points to the verified commit, then attach it with
   `gh release edit <draft-tag> --tag vX.Y.Z --verify-tag --draft` and rerun the failed publish job.
   This reattaches an existing tag; it does not create or move the Git tag. If either identity is
   uncertain, stop rather than editing a release.

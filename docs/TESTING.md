@@ -139,6 +139,8 @@ Beyond the ordinary regression test, these areas carry a required test shape:
 `HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=<harness> npm run test:smoke`; the other `HARNESS_SMOKE_*`
 switches are read in `tests/smoke.live.test.ts`.
 
+- For an authorized Pi provider round-trip, also set `HARNESS_SMOKE_PI_LIVE=1`. Without it, the
+  default Pi case is a local readiness check, not evidence of a provider response.
 - Live smoke assertions must require an exact successful response, one completed turn, a final idle
   status, and no error/stopped outcome.
 - If the runtime is unavailable, record the gap and leave the PR open unless it has a valid
