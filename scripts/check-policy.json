@@ -131,6 +131,20 @@
       ]
     },
     {
+      "id": "remote-host-reconnect",
+      "paths": ["src/main/remote/{host,host-pairing}.ts", "tests/formal-remote-host-reconnect.test.ts"],
+      "checks": [
+        { "id": "formal.remote-host-reconnect", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/remote-host-reconnect.md" }
+      ]
+    },
+    {
+      "id": "relay-client-token-retry",
+      "paths": ["src/main/remote/relay-client.ts", "tests/formal-relay-client-token-retry.test.ts"],
+      "checks": [
+        { "id": "formal.relay-client-token-retry", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-client-token-retry.md" }
+      ]
+    },
+    {
       "id": "control-journal-idempotency",
       "paths": ["src/main/control/journal.ts", "src/main/control/service.ts", "tests/formal-control-journal-idempotency.test.ts"],
       "checks": [

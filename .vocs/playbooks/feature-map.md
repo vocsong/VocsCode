@@ -39,6 +39,8 @@ use the linked commands and coverage rules instead of copying them here.
 | Remote terminal streams (`src/main/remote/terminal-streams.ts`, `tests/formal-remote-terminal-streams.test.ts`) | + L3 | Run the [remote terminal streams check](formal/remote-terminal-streams.md). |
 
 | Remote terminal streams (`src/main/remote/terminal-streams.ts`, `src/shared/remote-terminal.ts`, `tests/formal-remote-terminal-streams.test.ts`) | + L3 | Run the [remote terminal streams check](formal/remote-terminal-streams.md). |
+| Remote host reconnect (`src/main/remote/{host,host-pairing}.ts`, `tests/formal-remote-host-reconnect.test.ts`) | + L3 | Run the [remote host reconnect check](formal/remote-host-reconnect.md). |
+| Relay client token retry (`src/main/remote/relay-client.ts`, `tests/formal-relay-client-token-retry.test.ts`) | + L3 | Run the [relay client token retry check](formal/relay-client-token-retry.md). |
 
 | Control journal idempotency (`src/main/control/journal.ts`, `src/main/control/service.ts`, `tests/formal-control-journal-idempotency.test.ts`) | + L3 | Run the [control journal idempotency check](formal/control-journal-idempotency.md). |
 

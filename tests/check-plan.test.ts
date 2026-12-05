@@ -119,6 +119,11 @@ it.each([
 
   ['src/main/remote/terminal-streams.ts', ['e2e.remote', 'formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
   ['src/shared/remote-terminal.ts', ['formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
+
+  ['src/main/remote/host.ts', ['e2e.remote', 'formal.remote-host-reconnect', ...changedTests, ...staticChecks]],
+  ['tests/formal-remote-host-reconnect.test.ts', ['formal.remote-host-reconnect', ...changedTests, ...staticChecks]],
+  ['src/main/remote/relay-client.ts', ['e2e.remote', 'formal.relay-client-token-retry', 'live.deployed-relay', ...changedTests, ...staticChecks]],
+  ['tests/formal-relay-client-token-retry.test.ts', ['formal.relay-client-token-retry', ...changedTests, ...staticChecks]],
   ['src/main/remote/relay-url.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/project.ts', ['e2e.remote', ...changedTests, ...staticChecks]],
   ['src/main/remote/types.ts', ['e2e.remote', ...changedTests, ...staticChecks]],

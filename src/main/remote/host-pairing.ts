@@ -44,7 +44,7 @@ export interface HostPairingDeps {
   generation: () => number;
   relayFetch: (path: string, init?: RequestInit) => Promise<Response>;
   saveCreds: () => Promise<void>;
-  connect: () => Promise<void>;
+  connect: (gen: number) => Promise<void>;
   setStatus: (status: RemoteState['status'], detail?: string) => void;
   setDetail: (detail: string | undefined) => void;
   push: () => void;
@@ -103,6 +103,7 @@ export class HostPairingController {
 
   /** Begins the Connect with Vocs browser flow for an unenrolled desktop. */
   async beginSignIn(relayUrl: string, open: (url: string) => Promise<void>, hostName: string, gen: number): Promise<void> {
+    if (gen !== this.deps.generation()) return;
     const nonce = randomBytes(32).toString('base64url');
     const nonceHash = createHash('sha256').update(nonce).digest('hex');
     this.signingIn = { link: connectLink(relayUrl, nonceHash), checkCode: connectCheckCode(nonceHash) };
@@ -111,6 +112,7 @@ export class HostPairingController {
     this.deps.audit?.record('sign-in-start');
     this.deps.push();
     await open(this.signingIn.link);
+    if (gen !== this.deps.generation()) return;
     void this.awaitSignIn(nonce, nonceHash, gen, hostName);
   }
 
@@ -127,6 +129,7 @@ export class HostPairingController {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ nonce, hostPub: publicOf(creds.identity), name: hostName, platform: `${process.platform} ${process.arch}` })
         });
+        if (gen !== this.deps.generation() || this.deps.getCreds() !== creds) return;
         const body = res.ok ? ((await res.json()) as { status?: string; hostDeviceId?: unknown; sealedToken?: SealedToKey }) : null;
         if (gen !== this.deps.generation() || this.deps.getCreds() !== creds) return;
         if (body?.status === 'registered' && typeof body.hostDeviceId === 'string' && body.sealedToken) {
@@ -135,14 +138,16 @@ export class HostPairingController {
           creds.deviceId = body.hostDeviceId;
           creds.deviceToken = token;
           await this.deps.saveCreds();
-          this.signingIn = undefined;
-          this.deps.setDetail(undefined);
           this.deps.log('info', `remote: this computer was added in the browser (device ${body.hostDeviceId})`);
           this.deps.audit?.record('sign-in-registered', { device: body.hostDeviceId });
-          await this.deps.connect();
+          if (gen !== this.deps.generation() || this.deps.getCreds() !== creds) return;
+          this.signingIn = undefined;
+          this.deps.setDetail(undefined);
+          await this.deps.connect(gen);
           return;
         }
       } catch (e) {
+        if (gen !== this.deps.generation() || this.deps.getCreds() !== creds) return;
         // A network blip or a relay restart: keep waiting for the owner.
         this.deps.log('debug', `remote: sign-in poll failed: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -230,6 +235,7 @@ export class HostPairingController {
   }
 
   async handlePairResult(msg: PairingWireMessage, socket: WebSocket): Promise<void> {
+    const gen = this.deps.generation();
     const response = this.pairingResponse;
     const creds = this.deps.getCreds();
     if (!response?.sent || response.request !== this.pendingRequest || response.socket !== socket ||
@@ -262,11 +268,12 @@ export class HostPairingController {
         creds.deviceToken = msg.hostToken;
       }
       await this.deps.saveCreds();
-      if (this.deps.getCreds() !== creds || this.deps.getSocket() !== socket) return;
+      if (gen !== this.deps.generation() || this.deps.getCreds() !== creds || this.deps.getSocket() !== socket) return;
       if (enrolledNow) {
         // Reconnect under the real device token.
-        this.deps.getSocket()?.close();
-        await this.deps.connect();
+        socket.close();
+        await this.deps.connect(gen);
+        if (gen !== this.deps.generation()) return;
       }
     }
     this.deps.push();
