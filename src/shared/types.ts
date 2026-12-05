@@ -20,6 +20,8 @@ export type * from './remote-types';
 export type * from './app-types';
 export type * from './analytics/summary';
 export type * from './settings-types';
+export type * from './bot-types';
+export { REVIEW_BOT_TEMPLATE } from './bot-types';
 
 /** Ids of the MCP servers this app ships itself. A same-named user entry is not theirs to edit, so it is ignored everywhere. */
 export const MCP_BUILTIN_IDS: readonly string[] = ['gitnexus', 'vocs-memory', 'cua-driver', 'vocs-openrouter'];
