@@ -39,6 +39,17 @@ export interface SessionConfig {
   maxBudgetUsd?: number;
   /** Optional Codex custom model provider (OpenAI-compatible) definition. */
   codexModelProvider?: { id: string; name: string; baseUrl: string; envKey?: string; wireApi?: 'chat' | 'responses' };
+  /**
+   * Chat-safe mode for bot conversations: no workspace reads/writes, shell, extensions, or external
+   * tools beyond inference and the constrained job proposal interface. When set, the session must not
+   * be started in an ordinary unrestricted mode.
+   */
+  chatSafe?: boolean;
+  /**
+   * The bot this session belongs to, if it's a bot conversation or job.
+   * Sessions with this field are managed through the Vocs Bots feature.
+   */
+  botId?: string;
 }
 
 export interface GoalState {
