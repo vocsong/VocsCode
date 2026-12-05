@@ -2,6 +2,7 @@ import path from 'node:path';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
+import { assertOrdinarySession, readManagedProvenance } from './managed-session';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import { promises as fs } from 'node:fs';
 
@@ -98,8 +99,23 @@ export class SessionStore {
     return path.join(this.root, id);
   }
 
+  /** Materialize an identity already reserved by the bot store. Publish only after commit. */
+  async admitManaged(meta: SessionMeta): Promise<void> {
+    assertValidSessionId(meta.id);
+    if (!readManagedProvenance(meta)) throw new Error('Invalid managed session provenance');
+    const run = this.writeQueue.then(async () => {
+      if (this.get(meta.id)) throw new Error('Managed session identity already exists');
+      await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
+      this.sessions.unshift(meta);
+    });
+    this.writeQueue = run.catch(() => undefined);
+    await run;
+  }
+
   async upsert(meta: SessionMeta): Promise<void> {
     assertValidSessionId(meta.id);
+    assertOrdinarySession(meta);
+    assertOrdinarySession(this.get(meta.id));
     const idx = this.sessions.findIndex((s) => s.id === meta.id);
     if (idx >= 0) this.sessions[idx] = meta;
     else this.sessions.unshift(meta);
@@ -108,6 +124,8 @@ export class SessionStore {
 
   /** Publish a staged patch only after the index commits. The caller reserves the affected fields. */
   async commitSessionPatch(current: SessionMeta, patch: Partial<SessionMeta>): Promise<void> {
+    assertOrdinarySession(current);
+    if (Object.hasOwn(patch, 'managed') || (patch.id && patch.id !== current.id)) throw new Error('Cannot change session provenance or identity');
     const run = this.writeQueue.then(async () => {
       if (this.get(current.id) !== current) throw new Error('Session changed before the update could be saved');
       const snapshot = this.sessions.map((meta) => (meta === current ? { ...meta, ...patch } : meta));
@@ -121,6 +139,7 @@ export class SessionStore {
   /** Publish an imported session only after its complete transcript and continuation context exist. */
   async importSession(meta: SessionMeta, items: TranscriptItem[], context: string): Promise<void> {
     assertValidSessionId(meta.id);
+    assertOrdinarySession(meta);
     if (this.imports.has(meta.id)) throw new Error('Session already exists');
     this.imports.set(meta.id, 'queued');
     try {

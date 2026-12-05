@@ -14,6 +14,7 @@ import { createClaudeAgent, isPinnedModel, listClaudeAgents, setClaudeAgentModel
 import { configuredHousekeepReviewer, HousekeepService } from '../housekeep';
 import { scanHousekeepInventory } from '../housekeep-inventory';
 import { providerSecrets } from '../secret-ids';
+import { assertOrdinarySession, isManagedSession } from '../managed-session';
 import { errorMessage } from '../util/async';
 import {
   normalizeAgentImages,
@@ -49,13 +50,19 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     reviewer: () => configuredHousekeepReviewer(settings.get(), { getSecret: providerSecrets((id) => secrets.get(id)), log: deps.log })
   });
 
-  handle('sessions:list', () => sessions.list());
+  const ordinaryMeta = (id: string) => {
+    const meta = sessions.get(id);
+    assertOrdinarySession(meta, id);
+    return meta;
+  };
+  const ordinaryList = () => sessions.list().filter((meta) => !isManagedSession(meta));
+  handle('sessions:list', ordinaryList);
 
   const importSourceSchema = z.strictObject({ source: z.enum(['claude', 'codex']) });
   handle('sessions:importList', async (req) => {
     const { source } = importSourceSchema.parse(req);
     const scan = await discoverChatImports(source);
-    const existingSessions = sessions.list();
+    const existingSessions = ordinaryList();
     const folders = deps.settings.get().folders;
     return {
       candidates: scan.sessions.map(({ candidate }) => {
@@ -80,6 +87,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     const { source, ids, repairOnly } = importSourceSchema
       .extend({ ids: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)).min(1).max(200), repairOnly: z.boolean().optional() })
       .parse(req);
+    for (const id of ids) ordinaryMeta(id);
     const scan = await discoverChatImports(source);
     const wanted = new Set(ids);
     const selected = scan.sessions.filter(({ candidate }) => wanted.has(candidate.id));
@@ -97,7 +105,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     scheduleGitnexus(session, 'session-start');
     return session;
   });
-  handle('sessions:get', ({ id }) => sessions.get(id) ?? null);
+  handle('sessions:get', ({ id }) => ordinaryMeta(id) ?? null);
   handle('sessions:transcript', ({ id }) => sessions.transcript(id));
   handle('sessions:transcriptPage', async (req) => {
     const { items, seq } = await sessions.transcriptSnapshot(req.id);
@@ -111,7 +119,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
 
   // Project subagent definitions. The project root is the session's (its main checkout), and the
   // templates come from the bundled pi resources, so both live with everything else pi loads.
-  const projectRootOf = (id: string): string | null => sessions.get(id)?.config.projectRoot ?? null;
+  const projectRootOf = (id: string): string | null => ordinaryMeta(id)?.config.projectRoot ?? null;
   const templateDir = (): string | undefined => {
     try {
       return path.join(runtime.resource('pi', 'agents'));
@@ -174,6 +182,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
 
   handle('sessions:search', (req) => deps.search.search(req));
   handle('sessions:delete', async ({ id, removeWorktree }) => {
+    ordinaryMeta(id);
     // Shells hold their cwd open; take them down before the worktree is removed.
     const t0 = Date.now();
     await terminals.closeForSession(id);
@@ -185,6 +194,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:label', ({ id, label }) => sessions.patch(id, { statusLabel: label?.trim() || undefined }));
   handle('sessions:archive', async ({ id, archived, removeWorktree, forceWorktree }) => {
     z.boolean().parse(archived);
+    ordinaryMeta(id);
     sessionFor(id);
     // Archiving parks the session, so its shells go with it — and a shell holding the worktree's
     // directory open (Windows) must be gone before the worktree is removed.
@@ -281,8 +291,8 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   // shared/agent-manifest.ts — the registry itself serves keychain writes and raw PTY input.
   const vesta = new Vesta({
     getSettings: () => settings.get(),
-    listSessions: () => sessions.list(),
-    getSession: (id) => sessions.get(id),
+    listSessions: ordinaryList,
+    getSession: ordinaryMeta,
     getSecret: providerSecrets((providerId) => secrets.get(providerId)),
     invoke: (channel, req) => invokeChannel(channel, req, 'agent'),
     push: (state) => deps.push(PUSH_CHANNELS.agentState, state),
