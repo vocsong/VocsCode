@@ -1,6 +1,6 @@
 # Cross-harness routines
 
-Status: draft for sign-off · 2026-12-04
+Status: in progress — S1, S2 and S4 merged; S3 and integrated acceptance open · 2026-12-04
 
 PR 885 gave Pi a `schedule` tool, but its timers live inside the Pi process, so they only fire while
 that process runs, and no other harness can use them. This moves routines into Vocs Code itself: the
@@ -128,18 +128,15 @@ Owner of every row: the slice named in the Slices table. The integrated check is
 
 | id | slice | depends on | owns | acceptance | layers |
 | --- | --- | --- | --- | --- | --- |
-| S1 | Routine model, store and scheduler in main, wired into SessionManager, plus IPC and preload API | — | `src/shared/routines.ts` (new), `src/main/routines/**` (new), `src/main/session-manager.ts`, `src/main/session-types.ts`, `src/shared/transcript-types.ts` (`routine` receipt on user items), `src/main/handlers/routines.ts` (new), `src/preload/**` (routines API), `src/main/index.ts` (construct and wire scheduler and IPC only), tests for the above | R-3–R-8, R-10 at the scheduler and SessionManager seams; store tests | L0 L1 L3 |
-| S2 | Prefactor: generalise gateway-backed built-ins so a second token-bearing server needs only a registry entry, with no behaviour change | — | `src/main/harness/pi-launch.ts`, `resources/pi/vocs-code-mcp.ts`, `src/main/harness/claude-gateway-mcp.ts`, `src/main/harness/claude.ts` (gateway split only), `src/main/mcp/index.ts` (secret-key push driven by a registry), their existing tests | All existing memory gateway, Pi MCP and Claude memory MCP tests green with memory as the only entry | L0 L1 L3 |
 | S3 | `vocs-schedule` server and gateway, registration, Claude `disallowedTools`, PR 885 retirement, skill, docs | S1, S2 | `resources/mcp/vocs-schedule.mjs` (new), `src/main/routines/gateway.ts` (new), `src/shared/types.ts` (`MCP_BUILTIN_IDS`), `src/shared/builtin-tools.ts`, `src/main/mcp/index.ts` (builtin def and `projectInfo` branch), registry entries in Pi and Claude gateway lists, `src/main/harness/claude.ts` (`disallowedTools`), `src/main/index.ts` (gateway start and revoke wiring), `electron-builder.yml`, delete `resources/pi/vocs-code-schedule.ts` and `tests/pi-schedule.test.ts`, rewrite `resources/skills/schedule/SKILL.md` harness-neutral, `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/GLOSSARY.md`, the Pi startup, offline-runner and e2e tool tests, and the id-pinning tests | R-1, R-2, R-11–R-13, R-15 | L0 L1 L3, plus live harness |
-| S4 | Renderer: routine label in the transcript, Routines right-panel tab, sidebar clock badge, E2E | S1 | `src/renderer/**` (transcript message views, `RightPanel.tsx`, store tab types, `TitleBar.tsx` tab menu, new Routines tab component, sidebar row), `src/shared/ongoing.ts` only if the badge lives there, component tests, one new E2E | R-3 label, R-9, R-14 | L0 L1 L2 |
 
-Ready first: S1 and S2 in parallel. Then S3 and S4 in parallel. S3 edits `src/main/index.ts` only for
-gateway wiring; S1 has already landed its wiring. S4 doesn't touch main.
+S3 is the only slice left. It edits `src/main/index.ts` only for gateway wiring; S1 has already landed
+its wiring.
 
-- [ ] S1 Routine model, store, scheduler and SessionManager delivery
-- [ ] S2 Gateway-backed built-in prefactor
+- [x] S1 Routine model, store, scheduler and SessionManager delivery (PR 898)
+- [x] S2 Gateway-backed built-in prefactor (PR 893)
 - [ ] S3 `vocs-schedule` MCP server, Claude native timers off, PR 885 retired
-- [ ] S4 Routines UI: transcript label, right-panel tab, sidebar badge
+- [x] S4 Routines UI: transcript label, right-panel tab, sidebar badge (PR 905)
 - [ ] Integrated acceptance on `develop` (lead)
 
 ## Out of scope

@@ -1,3 +1,15 @@
+/**
+ * L3 formal checks for SessionCompactionController: bounded fast-check models, not exhaustive proof.
+ * Exclusivity: at most one compaction runs per session. The threshold and reported usage stay fixed,
+ * so every running compaction also holds the auto-compaction latch: the in-flight guard in
+ * `maybeAutoCompact` is masked and a mutant that removes it survives. A threshold change during a
+ * manual compaction is not modelled.
+ * Window: the recorded auto-compaction window is the newest sent window that has not been rejected.
+ * A pending window is recorded on purpose, so another usage report does not send it again. The model
+ * assumes the engine applies window writes in send order even when replies arrive out of order (for
+ * Claude, the CLI handling `apply_flag_settings` in stdin order), which this repo does not test.
+ * Not covered: real harness protocols, runtime replacement, restarts.
+ */
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, SessionMeta } from '../src/shared/types';

@@ -1,3 +1,12 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): a live transcript snapshot
+ * followed by only the events above its sequence floor gives the same transcript as replaying
+ * every event from the start.
+ * Not covered: the remote transport, edit-and-resend, transcript clear, runtime replacement, and
+ * durable reload after a full restart (a reply can still appear after a note persisted before the
+ * reply's first checkpoint once the in-memory order is gone). Generated cases do not cross the
+ * checkpoint interval.
+ */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

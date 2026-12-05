@@ -1,3 +1,10 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): every accepted input reaches Pi
+ * as a prompt RPC exactly once, FIFO within each mode with pending steers ahead of follow-ups, and
+ * each published `queued` count equals the inputs Pi has not acknowledged. This is not global FIFO.
+ * Not covered: startup, external or runtime-originated prompts, transport errors, the live CLI or
+ * SDK protocol.
+ */
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { PiAdapter } from '../src/main/harness/pi';
