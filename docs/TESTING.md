@@ -164,7 +164,7 @@ PI_CODING_AGENT_DIR="$profile" PI_TELEMETRY=0 "$pi_bin" --offline
 model=replace-with-a-listed-model-id
 env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
   PI_CODING_AGENT_DIR="$profile" PI_OFFLINE=1 PI_TELEMETRY=0 \
-  HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi HARNESS_SMOKE_PI_OAUTH_PARITY=1 \
+  HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi HARNESS_SMOKE_PI_LIVE=1 HARNESS_SMOKE_PI_OAUTH_PARITY=1 \
   HARNESS_SMOKE_PI_BIN="$pi_bin" HARNESS_SMOKE_MODEL="$model" \
   npm run test:smoke -- -t 'Pi OAuth parity:'
 ```

@@ -25,5 +25,6 @@ Use [verification records](VERIFICATION-RECORDS.md) when another session or harn
 The live Shared Skills smoke uses a disposable, synthetic, no-tool skill. It goes through the owner route, asks for a fixed reply, and checks a single completed turn and terminal idle. Only run it with already-configured runtimes and authorization for the provider calls. A failed or unavailable provider is not a pass. The smoke uses a temporary home by default. To test a subscription that needs files on disk, point `HARNESS_SMOKE_SHARED_HOME` at a separately prepared, signed-in test home; do not point it at your normal home or copy credentials into the checkout.
 
 ```bash
-HARNESS_SMOKE=1 HARNESS_SMOKE_SHARED=1 HARNESS_SMOKE_ONLY=codex,claude,pi,antigravity npm run test:smoke -- -t 'Shared skill'
+HARNESS_SMOKE=1 HARNESS_SMOKE_SHARED=1 HARNESS_SMOKE_PI_LIVE=1 \
+  HARNESS_SMOKE_ONLY=codex,claude,pi,antigravity npm run test:smoke -- -t 'Shared skill'
 ```
