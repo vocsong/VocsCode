@@ -7,7 +7,7 @@
  *   bots/<id>/preferences.json         -> Bot personal preferences
  */
 import path from 'node:path';
-import type { BotConversation, BotJob, BotProfile } from '../shared/bot-types';
+import type { BotConversation, BotJob, BotProfile, EvidenceEvent } from '../shared/bot-types';
 import { REVIEW_BOT_TEMPLATE } from '../shared/bot-types';
 import type { Logger } from './log';
 import { ensureDir, readJson, writeJson } from './util/fs';
@@ -203,5 +203,21 @@ export class BotStore {
     await ensureDir(this.botDir(botId));
     const file = path.join(this.botDir(botId), 'preferences.json');
     await writeJson(file, preferences);
+  }
+
+  async loadAuditEvents(botId: string, jobId: string): Promise<EvidenceEvent[]> {
+    assertValidBotId(botId);
+    const file = path.join(this.botDir(botId), 'jobs', jobId, 'audit.json');
+    return readJson<EvidenceEvent[]>(file, []);
+  }
+
+  async appendAuditEvent(botId: string, jobId: string, event: EvidenceEvent): Promise<void> {
+    assertValidBotId(botId);
+    const dir = path.join(this.botDir(botId), 'jobs', jobId);
+    await ensureDir(dir);
+    const file = path.join(dir, 'audit.json');
+    const events = await this.loadAuditEvents(botId, jobId);
+    events.push(event);
+    await writeJson(file, events);
   }
 }

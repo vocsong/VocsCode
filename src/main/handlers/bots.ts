@@ -38,4 +38,12 @@ export function registerBotHandlers(ctx: HandlerContext): void {
   handle('bots:listProposals', async () => {
     return botSelector.listPendingProposals();
   });
+
+  handle('bots:listJobs', async ({ botId }) => {
+    return botStore.loadJobs(botId);
+  });
+
+  handle('bots:auditEvents', async ({ botId, jobId }) => {
+    return botStore.loadAuditEvents(botId, jobId);
+  });
 }

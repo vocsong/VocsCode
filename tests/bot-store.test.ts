@@ -356,4 +356,74 @@ describe('BotStore', () => {
       expect(loaded).toEqual(prefs);
     });
   });
+
+  describe('audit events', () => {
+    it('loads empty audit events for nonexistent job', async () => {
+      const bot = await store.create({
+        name: 'Bot',
+        role: 'Test',
+        skills: [],
+        defaultHarness: 'claude'
+      });
+
+      const events = await store.loadAuditEvents(bot.id, 'nonexistent-job');
+
+      expect(events).toEqual([]);
+    });
+
+    it('appends and loads audit events', async () => {
+      const bot = await store.create({
+        name: 'Bot',
+        role: 'Test',
+        skills: [],
+        defaultHarness: 'claude'
+      });
+      const event: import('../src/shared/bot-types').EvidenceEvent = {
+        id: 'evt-1',
+        jobId: 'job-1',
+        actor: 'owner',
+        kind: 'grant.issued',
+        timestamp: Date.now(),
+        reason: 'test-project: write access'
+      };
+
+      await store.appendAuditEvent(bot.id, 'job-1', event);
+      const events = await store.loadAuditEvents(bot.id, 'job-1');
+
+      expect(events).toHaveLength(1);
+      expect(events[0].id).toBe('evt-1');
+      expect(events[0].kind).toBe('grant.issued');
+    });
+
+    it('appends multiple audit events', async () => {
+      const bot = await store.create({
+        name: 'Bot',
+        role: 'Test',
+        skills: [],
+        defaultHarness: 'claude'
+      });
+      const event1: import('../src/shared/bot-types').EvidenceEvent = {
+        id: 'evt-1',
+        jobId: 'job-1',
+        actor: 'system',
+        kind: 'job.started',
+        timestamp: Date.now()
+      };
+      const event2: import('../src/shared/bot-types').EvidenceEvent = {
+        id: 'evt-2',
+        jobId: 'job-1',
+        actor: 'owner',
+        kind: 'grant.issued',
+        timestamp: Date.now() + 1000,
+        reason: 'test-project grant'
+      };
+
+      await store.appendAuditEvent(bot.id, 'job-1', event1);
+      await store.appendAuditEvent(bot.id, 'job-1', event2);
+      const events = await store.loadAuditEvents(bot.id, 'job-1');
+
+      expect(events).toHaveLength(2);
+      expect(events.map((e) => e.id)).toEqual(['evt-1', 'evt-2']);
+    });
+  });
 });
