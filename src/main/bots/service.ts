@@ -11,6 +11,7 @@ import { newManagedSessionId } from '../managed-session';
 import type { SessionManager } from '../session-manager';
 import type { ScriptedBotInput, ScriptedBotRunner, PublishScriptedEvent } from './scripted-seam';
 import type { SharedSkillsStore } from '../shared-skills';
+import type { Logger } from '../log';
 import { productionBotCapabilities } from './runners';
 import { appendBotAudit, BotFault, type BotState, type BotStore } from './store';
 import { BotLifecycle } from './lifecycle';
@@ -90,8 +91,9 @@ export class BotService {
     private readonly store: BotStore, private readonly skills: Pick<SharedSkillsStore, 'list'> & Partial<Pick<SharedSkillsStore, 'resolve'>>,
     private readonly sessions?: Pick<SessionManager, 'runManaged' | 'managedHistory' | 'requestManagedStop'>,
     private readonly scripted?: ScriptedBotRunner,
-    private readonly publish?: PublishScriptedEvent
-  ) { this.lifecycle = new BotLifecycle(store); }
+    private readonly publish?: PublishScriptedEvent,
+    log?: Logger
+  ) { this.lifecycle = new BotLifecycle(store, log); }
 
   ready() { return this.lifecycle.ready(); }
 
@@ -207,7 +209,10 @@ export class BotService {
   }
 
   async setPreview(enabled: boolean): Promise<BotPreviewStatus> {
-    return this.store.setPreview(enabled);
+    const affected = await this.store.setPreview(enabled, (state) =>
+      enabled ? [] : this.lifecycle.markStops(state, () => true, 'preview_disabled'));
+    await Promise.all((affected ?? []).map((job) => this.lifecycle.observeStop(job)));
+    return { enabled };
   }
 
   async snapshot(): Promise<BotSnapshot> {

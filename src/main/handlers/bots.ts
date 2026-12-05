@@ -40,7 +40,7 @@ function validate<S extends z.ZodType, T>(schema: S, run: (request: z.output<S>)
 
 export function registerBotHandlers({ deps, handle }: HandlerContext, skills: () => SharedSkillsStore, scripted?: ScriptedBotRunner, publish?: PublishScriptedEvent): void {
   let service: BotService | undefined;
-  const bots = () => service ??= new BotService(new BotStore(deps.desktop.userDataPath()), { list: () => skills().list(), resolve: (name) => skills().resolve(name) }, deps.sessions, scripted, publish);
+  const bots = () => service ??= new BotService(new BotStore(deps.desktop.userDataPath()), { list: () => skills().list(), resolve: (name) => skills().resolve(name) }, deps.sessions, scripted, publish, deps.log);
   const validated = <S extends z.ZodType, T>(schema: S, run: (request: z.output<S>) => Promise<T>) => validate(schema, async (request) => {
     await bots().ready();
     return run(request);

@@ -1,5 +1,6 @@
 import { clearTimeout, setTimeout } from 'node:timers';
 import type { BotBoundJob, BotJob, BotJobState, BotStopReason } from '../../shared/bots';
+import type { Logger } from '../log';
 import { appendBotAudit, BotFault, type BotState, type BotStore } from './store';
 
 const transitions: Record<BotJobState, readonly BotJobState[]> = {
@@ -35,7 +36,7 @@ const STOP_GRACE_MS = 500;
 
 export class BotLifecycle {
   private recovery?: Promise<null>;
-  constructor(private readonly store: BotStore) {}
+  constructor(private readonly store: BotStore, private readonly log?: Logger) {}
 
   ready() {
     return this.recovery ??= this.store.reconcile((state) => state.jobs.some((job) => pending(job) && !live.has(job.id)), (state) => {
@@ -67,7 +68,10 @@ export class BotLifecycle {
       return job;
     });
     const work = job && live.get(job.id);
-    if (job && work) void this.execute(job, work).catch(() => { /* On persistence failure keep the durable lease. */ });
+    if (job && work) void this.execute(job, work).catch(() => {
+      // On persistence failure keep the durable lease.
+      this.log?.('warn', 'Could not persist Vocs Bots job lifecycle.');
+    });
   }
 
   private next(state: Readonly<BotState>) {
@@ -141,9 +145,13 @@ export class BotLifecycle {
     if (!pending(job)) return job.checkRequired ? 'interrupted' : 'not_running';
     work?.controller.abort();
     if (work) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const final = await Promise.race([work.done, new Promise<undefined>((resolve) => { timer = setTimeout(resolve, STOP_GRACE_MS); })]);
-      clearTimeout(timer);
+      let cancelTimer: (() => void) | undefined;
+      const timeout = new Promise<undefined>((resolve) => {
+        const timer = setTimeout(resolve, STOP_GRACE_MS);
+        cancelTimer = () => clearTimeout(timer);
+      });
+      const final = await Promise.race([work.done, timeout]);
+      cancelTimer?.();
       if (final === 'cancelled' || final === 'interrupted') return final;
     }
     return this.store.transact((state) => {

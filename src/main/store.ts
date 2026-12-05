@@ -157,7 +157,7 @@ export class SessionStore {
               await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
               this.sessions.unshift(meta);
             });
-            this.writeQueue = publish.catch(() => undefined);
+            this.writeQueue = publish.then(() => undefined, () => undefined);
             await publish;
           } catch (error) {
             await rmrf(dir).catch(() => undefined);
@@ -320,7 +320,8 @@ export class SessionStore {
   }
 
   private observeTranscriptAppend(id: string, { item, afterPersist }: PendingTranscriptItem): void {
-    if (!this.privateSession(id)) this.hooks.onAppend?.(id, item);
+    if (this.privateSession(id)) return;
+    this.hooks.onAppend?.(id, item);
     afterPersist?.();
   }
 

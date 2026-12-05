@@ -175,11 +175,11 @@ export class BotStore {
     return this.ordered(async () => read(await this.load()));
   }
 
-  setPreview(enabled: boolean): Promise<{ enabled: boolean }> {
+  setPreview<T>(enabled: boolean, change: (state: BotState) => T): Promise<T | undefined> {
     return this.ordered(async () => {
       const prior = await this.load();
-      if ((prior?.previewEnabled ?? false) === enabled) return { enabled };
-      return this.update(prior, (state) => { state.previewEnabled = enabled; return { enabled }; });
+      if ((prior?.previewEnabled ?? false) === enabled) return undefined;
+      return this.update(prior, (state) => { state.previewEnabled = enabled; return change(state); });
     });
   }
 

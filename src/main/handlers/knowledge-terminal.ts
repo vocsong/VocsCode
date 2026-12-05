@@ -5,6 +5,7 @@ import { KNOWLEDGE_USAGE_WINDOWS, type KnowledgeUsageLookup } from '../../shared
 import type { IntelligenceContext, IntelligenceService } from '../intelligence/service';
 import type { FinishKnowledgeLookup, KnowledgeUsageSample } from '../intelligence/usage';
 import { usageForEvidence, usageForPacket } from '../intelligence/usage-observation';
+import { assertOrdinarySession } from '../managed-session';
 import { sessionIdSchema, type HandlerContext } from './context';
 
 export function registerKnowledgeTerminalHandlers(ctx: HandlerContext): void {
@@ -279,6 +280,7 @@ export function registerKnowledgeTerminalHandlers(ctx: HandlerContext): void {
   handle('terminal:screen', ({ terminalId, lines }) => terminals.screenText(String(terminalId ?? ''), typeof lines === 'number' ? lines : undefined));
   handle('terminal:shells', () => terminals.shells());
   handle('terminal:create', ({ sessionId, shell, cols, rows }) => {
+    assertOrdinarySession(sessions.get(sessionId), sessionId);
     sessions.assertNotHousekeeping?.(sessionId);
     return terminals.create(sessionId, { shell, cols, rows });
   });

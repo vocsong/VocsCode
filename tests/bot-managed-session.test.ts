@@ -13,6 +13,7 @@ import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessContext } from '../src/main/harness/types';
 import type { ScriptedBotRunner } from '../src/main/bots/scripted-seam';
 import { BotStore } from '../src/main/bots/store';
+import { SharedSkillsStore } from '../src/main/shared-skills';
 import { scriptedBotRunner } from './support/bots/scripted-runner';
 
 const electron = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, input: unknown) => unknown>(), root: '' }));
@@ -37,16 +38,17 @@ async function open(root: string, ...composition: unknown[]) {
   const pushEvent = vi.fn();
   const sessions = new SessionManager({ store, settings, log, pushEvent, pushSessions: vi.fn() } as unknown as ConstructorParameters<typeof SessionManager>[0]);
   // Reflect keeps this regression executable against the pre-admission registry too.
-  const registry = Reflect.apply(createHandlerRegistry, undefined, [{ settings, sessions, log, push: vi.fn(), desktop: { userDataPath: () => root } }, ...composition]) as ReturnType<typeof createHandlerRegistry>;
+  const sharedSkills = new SharedSkillsStore(path.join(root, 'skills-approval.json'), path.join(root, 'skills'));
+  const registry = Reflect.apply(createHandlerRegistry, undefined, [{ settings, sessions, log, sharedSkills, push: vi.fn(), desktop: { userDataPath: () => root } }, ...composition]) as ReturnType<typeof createHandlerRegistry>;
   const invoke = (channel: string, request?: unknown) => registry.invoke(channel, request, 'desktop');
   return { store, sessions, invoke, registry, pushEvent, settings, log };
 }
 
 const profile = { name: 'Fixture', instructions: 'Synthetic only', skills: [], harness: 'native', model: 'fixture', hostOverrideId: null };
 const draft = (botId: string) => ({ botId, expectedVersion: 1, projectId: 'synthetic', brief: 'Fixture job', grants: [], hostOverrideId: null });
-async function createBot(invoke: Awaited<ReturnType<typeof open>>['invoke']) {
+async function createBot(invoke: Awaited<ReturnType<typeof open>>['invoke'], skills: { name: string; revision: string }[] = []) {
   await invoke('bots:setPreview', { enabled: true });
-  const result = await invoke('bots:create', profile) as { ok: true; value: { id: string } };
+  const result = await invoke('bots:create', { ...profile, skills }) as { ok: true; value: { id: string } };
   expect(result.ok).toBe(true);
   return result.value.id;
 }
@@ -85,6 +87,24 @@ it('leases one host across distinct Starts, fences stale output and dispatches t
   } finally { release(); await first; }
 });
 
+it('stops an awaiting job before reusing its host under an edited profile', async () => {
+  const run = vi.fn<ScriptedBotRunner['run']>(async (input, _emit, signal) => {
+    if (input.kind !== 'job' || input.text !== 'Fixture job') return;
+    const stopped = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+    await input.setAwaitingOwner(true);
+    await stopped;
+  });
+  const { invoke } = await open(await rootDir(), { run });
+  const botId = await createBot(invoke);
+  await invoke('bots:start', { draft: draft(botId), actionId: 'old-profile' });
+  await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ state: 'awaiting_owner' }] } }));
+  await expect(invoke('bots:edit', { botId, expectedVersion: 1, profile: { ...profile, instructions: 'New pinned instructions' } })).resolves.toMatchObject({ ok: true });
+  await expect(invoke('bots:snapshot')).resolves.toMatchObject({ value: { jobs: [{ state: 'cancelled', botVersion: 1, stopReason: 'profile_changed' }] } });
+  await invoke('bots:start', { draft: { ...draft(botId), expectedVersion: 2, brief: 'New job' }, actionId: 'new-profile' });
+  await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ state: 'cancelled' }, { state: 'completed', botVersion: 2 }] } }));
+  expect(run.mock.calls[1][0].context.instructions).toBe('New pinned instructions');
+});
+
 it('revokes fixture read access before the runner acknowledges Stop', async () => {
   let entered!: () => void;
   const running = new Promise<void>((resolve) => { entered = resolve; });
@@ -110,14 +130,24 @@ it('revokes fixture read access before the runner acknowledges Stop', async () =
 it('assembles private job context without giving chat project tools or writing preferences', async () => {
   const run = vi.fn(scriptedBotRunner.run);
   const { invoke } = await open(await rootDir(), { run });
-  const botId = await createBot(invoke);
+  const name = 'fixture';
+  const initial = await invoke('sharedSkills:create', { name, description: 'Fixture skill' }) as { revision: string };
+  const { revision } = await invoke('sharedSkills:save', { name, revision: initial.revision, content: '---\nname: fixture\ndescription: Fixture skill\n---\nPinned instructions sentinel\n' }) as { revision: string };
+  await invoke('sharedSkills:review', { name, revision, enabled: true });
+  const botId = await createBot(invoke, [{ name, revision }]);
   await invoke('bots:memoryEdit', { botId, expectedVersion: 0, text: 'Owner preference' });
   await invoke('bots:start', { draft: draft(botId), actionId: 'context' });
   await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ state: 'completed' }] } }));
-  expect(run.mock.calls[0][0]).toMatchObject({ context: { instructions: 'Synthetic only', preferences: 'Owner preference', skills: [] } });
+  expect(run.mock.calls[0][0]).toEqual({ kind: 'job', text: 'Fixture job', readProject: expect.any(Function), setAwaitingOwner: expect.any(Function),
+    context: { instructions: 'Synthetic only', preferences: 'Owner preference', skills: [{ name, revision, content: 'Pinned instructions sentinel\n' }] } });
   await invoke('bots:chat', { botId, expectedVersion: 1, text: 'Fixture chat' });
-  expect(run.mock.calls[1][0]).not.toHaveProperty('readProject');
+  expect(run.mock.calls[1][0]).toEqual({ kind: 'conversation', text: 'Fixture chat', context: run.mock.calls[0][0].context });
+  const changed = await invoke('sharedSkills:save', { name, revision, content: '---\nname: fixture\ndescription: Fixture skill\n---\nDifferent body\n' }) as { revision: string };
+  await invoke('sharedSkills:review', { name, revision: changed.revision, enabled: true });
+  await invoke('bots:start', { draft: draft(botId), actionId: 'changed-skill' });
+  await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ state: 'completed' }, { state: 'blocked' }] } }));
+  expect(run).toHaveBeenCalledTimes(2);
   await expect(invoke('bots:snapshot')).resolves.toMatchObject({ value: { profiles: [{ preferences: { version: 1, text: 'Owner preference' } }] } });
 });
 
@@ -231,7 +261,8 @@ it('gates registered desktop routes on managed provenance both before and after 
     await expect(sessions.deliverRoutine(id, { id: 'fixture', name: 'Fixture', prompt: 'no' }, 'now')).rejects.toThrow(/managed by Vocs Bots/i);
     await expect((sessions as unknown as { ensureActive(id: string): Promise<unknown> }).ensureActive(id)).rejects.toThrow(/managed by Vocs Bots/i);
     expect(() => createAdapter('native', { sessionId: id } as HarnessContext)).toThrow(/managed by Vocs Bots/i);
-    for (const channel of ['bots:history', 'bots:stop']) {
+    await expect(call('terminal:create', { sessionId: id })).rejects.toThrow(/managed by Vocs Bots/i);
+    for (const channel of ['bots:history', 'bots:stop', 'bots:clearCheck', 'bots:revokeGrant']) {
       expect(() => electron.handlers.get(channel)!({ sender: contents, senderFrame: { ...frame } }, { sessionId: id })).toThrow(/trusted desktop page/i);
     }
     return call;

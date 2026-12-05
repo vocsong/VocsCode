@@ -44,6 +44,32 @@ it('excludes managed transcript observers and disk backfill while retaining ordi
   expect(index.recall({ q: 'synthetic', sessionIds: [privateRow.id] }).results).toEqual([]);
 });
 
+it('keeps managed content out of shared pushes and knowledge transcript selection', async () => {
+  const { createSharedPush, ordinaryTranscript } = await import('../src/main/managed-content');
+  const { dir, store } = setup();
+  const ordinary = meta('s_regular');
+  const privateRow = meta('s_legacy_marker', { title: 'private sentinel', managed: { version: 1, runner: 'scripted',
+    botId: '4bb2478e-93ce-4d5a-aee1-98042184f994', jobId: '3760eb16-1848-4659-88b5-5df2ed023182' } });
+  await fs.writeFile(path.join(dir, 'sessions.json'), JSON.stringify([privateRow, ordinary]));
+  await store.load();
+  for (const row of [privateRow, ordinary]) await store.appendTranscript(row.id, user(row.title));
+  const deliver = vi.fn();
+  const push = createSharedPush((id) => store.get(id), deliver);
+  push('push:sessionsChanged', store.list());
+  push('push:sessionEvent', { sessionId: privateRow.id, text: privateRow.title });
+  push('push:desktopFocus', { sessionId: privateRow.id });
+  push('push:botsSessionEvent', { sessionId: privateRow.id });
+  push('push:sessionEvent', { sessionId: ordinary.id, text: ordinary.title });
+  expect(deliver.mock.calls).toEqual([
+    ['push:sessionsChanged', [store.get(ordinary.id)]], ['push:sessionEvent', { sessionId: ordinary.id, text: ordinary.title }]
+  ]);
+  const read = vi.spyOn(store, 'readTranscript');
+  const transcript = (id: string) => ordinaryTranscript((key) => store.get(key), (key) => store.readTranscript(key), id);
+  await expect(transcript(privateRow.id)).resolves.toEqual([]);
+  await expect(transcript(ordinary.id)).resolves.toEqual([user(ordinary.title)]);
+  expect(read.mock.calls).toEqual([[ordinary.id]]);
+});
+
 function tmpDir(): string {
   const d = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-search-'));
   dirs.push(d);
