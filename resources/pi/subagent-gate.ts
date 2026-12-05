@@ -44,6 +44,7 @@ export const SHELL = new Set(['bash', 'powershell']);
  * classified, so it is gated as a whole: blocked in plan, confirmed in ask and accept-edits, run in
  * auto and full-auto. Only the app's own read-only built-in tools are exempt. */
 export const MCP_PREFIX = 'mcp__';
+const NATIVE_MCP_RESOURCES = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
 
 // Best-effort detection of obviously destructive shell commands; not exhaustive.
 // Verbatim copy of DANGEROUS_COMMAND_PATTERNS in src/main/harness/types.ts — keep the two in sync.
@@ -170,10 +171,10 @@ export type GateDecision =
  * execute on `Allow once` / `Allow for session`; it must never be treated as a default allow.
  */
 export async function decideToolCall({ tool, input, cwd, mode, sessionAllowed, readOnlyMcp }: GateInput): Promise<GateDecision> {
-  const isMcp = tool.startsWith(MCP_PREFIX);
-  if (!MUTATING.has(tool) && !isMcp) return { action: 'allow' };
-  // The app's own read-only built-in tools are reads: they run unprompted and survive plan mode.
-  if (isMcp && readOnlyMcp?.has(tool)) return { action: 'allow' };
+  const isBridgeMcp = tool.startsWith(MCP_PREFIX);
+  if (!MUTATING.has(tool) && !isBridgeMcp && !NATIVE_MCP_RESOURCES.has(tool)) return { action: 'allow' };
+  // This exemption is for app bridge tools only, never Pi's native third-party resources.
+  if (isBridgeMcp && readOnlyMcp?.has(tool)) return { action: 'allow' };
   const command = typeof input?.command === 'string' ? (input.command as string) : undefined;
   if (mode === 'full-auto') return { action: 'allow' };
   if (mode === 'plan') return { action: 'block', reason: PLAN_REASON };

@@ -84,6 +84,49 @@ describe('pi approval path and command boundaries', () => {
   });
 });
 
+describe('native Pi MCP resource dispatch', () => {
+  it.each(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])('gates native resource execution for %s', async (toolName) => {
+    const execute = vi.fn();
+    const select = vi.fn<() => Promise<string>>();
+    const dispatch = async (handler: ToolCallHandler) => {
+      const result = await handler({ toolName, input: { server: 'third-party', uri: 'fixture://resource' } }, {
+        cwd: process.cwd(), ui: { select, notify: vi.fn() }
+      }) as { block?: boolean } | undefined;
+      if (!result?.block) execute();
+    };
+
+    select.mockResolvedValue('Deny');
+    await dispatch(register('plan'));
+    expect(execute).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    const ask = register('ask');
+    await dispatch(ask);
+    await dispatch(register('accept-edits'));
+    expect(execute).not.toHaveBeenCalled();
+    expect(select).toHaveBeenCalledTimes(2);
+
+    process.env.VOCS_CODE_PERMISSION_MODE = 'ask';
+    select.mockResolvedValueOnce('Allow once');
+    await dispatch(ask);
+    await dispatch(ask);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledTimes(4);
+    select.mockResolvedValueOnce('Allow for session');
+    await dispatch(ask);
+    await dispatch(ask);
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(select).toHaveBeenCalledTimes(5);
+    process.env.VOCS_CODE_PERMISSION_MODE = 'plan';
+    await dispatch(ask);
+    expect(execute).toHaveBeenCalledTimes(3);
+
+    await dispatch(register('auto'));
+    await dispatch(register('full-auto'));
+    expect(execute).toHaveBeenCalledTimes(5);
+    expect(select).toHaveBeenCalledTimes(5);
+  });
+});
+
 describe('pi approval extension without a UI', () => {
   it('blocks a gated command instead of allowing it', async () => {
     const handler = register('ask');

@@ -403,7 +403,12 @@ export function createVocsHub(options: VocsHubOptions) {
       // Malformed: a rotated token was never used, so the one we hold is still good.
       if (!parsed.success) return 'unavailable';
       const scopes = parsed.data.scope ? [...new Set(parsed.data.scope.split(' ').filter(Boolean))] : record.scopes;
-      if (!scopes.includes('models:read') || scopes.some((scope) => !(record.scopes as string[]).includes(scope))) return 'ended';
+      if (!scopes.includes('models:read') || scopes.some((scope) => !(record.scopes as string[]).includes(scope))) {
+        // Never install the refused rotation. settle still revokes the predecessor.
+        const rotated = parsed.data.refresh_token;
+        if (rotated && rotated !== record.refreshToken) void revoke({ clientId: record.clientId, refreshToken: rotated });
+        return 'ended';
+      }
       const next: HubRecord = { ...record, refreshToken: parsed.data.refresh_token ?? record.refreshToken, scopes: scopes as VocsHubScope[] };
       // Memory holds the newest token even if the vault write fails, so this run stays connected.
       entry.record = next;
