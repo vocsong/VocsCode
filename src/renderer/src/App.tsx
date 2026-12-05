@@ -78,7 +78,7 @@ export function App() {
   }, [booted]);
 
   useEffect(() => {
-    if (view === 'bots' && !botsEnabled) useStore.getState().setView('chat');
+    if (!botsEnabled) useStore.getState().removeViewFromHistory('bots');
   }, [view, botsEnabled]);
 
   useEffect(() => {

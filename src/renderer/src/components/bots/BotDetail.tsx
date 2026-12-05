@@ -59,7 +59,16 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
         <ProfileEditor initial={bot.current} saved={bot.current} catalog={catalog} ownerHost={ownerHost} busy={busy}
           onSave={(profile, expectedVersion) => run(async () => unwrapBot(await invokeBot('bots:edit', { botId: bot.id, expectedVersion, profile })))} />
         {!bot.current.archived && <Button disabled={busy} onClick={async () => {
-          if (!await askConfirm({ title: 'Archive bot?', body: 'This prevents new work and retains history. It does not stop any active job.', confirmLabel: 'Archive bot', danger: true })) return;
+          const activeJobs = jobs.filter(({ state }) => state === 'queued' || state === 'starting' || state === 'running' || state === 'awaiting_owner');
+          if (!await askConfirm({ title: 'Archive bot?', body: <>
+            <p>Archiving prevents new work and retains history. It does not stop any active job.</p>
+            {activeJobs.length > 0 && <>
+              <p>These jobs must be stopped separately if you want them to end:</p>
+              <ul>{activeJobs.map(({ id, state, brief }) => <li key={id} className="bots-summary">
+                {jobStates[state][0]} · {brief} · Job {id}
+              </li>)}</ul>
+            </>}
+          </>, confirmLabel: 'Archive bot', danger: true })) return;
           await run(async () => unwrapBot(await invokeBot('bots:archive', version)));
         }}>Archive bot</Button>}
       </>}

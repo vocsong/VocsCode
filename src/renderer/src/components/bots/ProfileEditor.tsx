@@ -24,7 +24,7 @@ export function ProfileEditor({ initial, catalog, ownerHost, saved, busy, onSave
   const runners = catalog.capabilities.runners.filter((r) => r.hostId === (profile.hostOverrideId ?? ownerHost));
   const harnesses = [...new Set(runners.map((r) => r.harness))];
   const models = [...new Set(runners.filter((r) => r.harness === profile.harness).map((r) => r.model))];
-  return <form className="bots-form" onSubmit={(e) => { e.preventDefault(); if (!busy && !stale && !saved?.archived) void onSave(profile, version).then((ok) => { if (ok) { setDraft(undefined); setBase(undefined); } }); }}>
+  return <form className="bots-form" onSubmit={(e) => e.preventDefault()}>
     {saved && <p className="muted">Saved profile revision {saved.version}{saved.archived ? ' · Archived' : ''}</p>}
     {stale && <div className="bots-card">
       <p role="status">The saved profile changed. Compare it with your draft before retrying.</p>
@@ -58,7 +58,9 @@ export function ProfileEditor({ initial, catalog, ownerHost, saved, busy, onSave
           }} /> {name} · {revision}</label>;
         })}
       </fieldset>
-      <div className="bots-actions"><Button type="submit" variant="primary" disabled={stale || !profile.name.trim() || !profile.instructions.trim()}>Save bot</Button></div>
+      <div className="bots-actions"><Button variant="primary" disabled={stale || !profile.name.trim() || !profile.instructions.trim()} onClick={() => {
+        if (!busy && !saved?.archived) void onSave(profile, version).then((ok) => { if (ok) { setDraft(undefined); setBase(undefined); } });
+      }}>Save bot</Button></div>
     </fieldset>
   </form>;
 }

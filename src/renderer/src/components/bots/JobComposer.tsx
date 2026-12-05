@@ -46,7 +46,8 @@ export function JobComposer({ bot, catalog, ownerHost, busy, visible, run }: {
   const inheritedHost = current.hostOverrideId ?? ownerHost;
   const host = fields.hostOverrideId ?? inheritedHost;
   const available = catalog.capabilities.runners.some((r) => r.hostId === host && r.harness === current.harness && r.model === current.model && r.jobs);
-  return <form className="bots-form" onSubmit={(e) => { e.preventDefault(); if (!busy && !current.archived) void submit(true); }}>
+  // A submit button would be activated implicitly by Enter in a project field.
+  return <form className="bots-form" onSubmit={(e) => e.preventDefault()}>
     <h2>Start job</h2>
     <p className="muted">Checking a draft does not start work. Only an explicit Start job submits it. No live runner is enabled in this preview.</p>
     {needsRebase && <p role="status">The profile changed. Review its defaults and edit the draft or start a new request before submitting.</p>}
@@ -70,7 +71,9 @@ export function JobComposer({ bot, catalog, ownerHost, busy, visible, run }: {
       {!available && <p className="muted">The saved harness and model are not available for jobs on this host.</p>}
       <div className="bots-actions">
         <Button disabled={needsRebase} onClick={() => void submit(false)}>Check job</Button>
-        <Button type="submit" variant="primary" disabled={needsRebase}>Start job</Button>
+        <Button variant="primary" disabled={needsRebase} onClick={(e) => {
+          if (!busy && !current.archived && e.currentTarget.form?.reportValidity()) void submit(true);
+        }}>Start job</Button>
         {action.current && <Button onClick={() => revise({ ...fields })}>New request with these values</Button>}
       </div>
     </fieldset>

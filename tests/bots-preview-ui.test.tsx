@@ -150,6 +150,32 @@ it('retains an unavailable profile and rebases a failed edit only by explicit ch
   expect(invoke).toHaveBeenCalledWith('bots:archive', { botId: 'bot', expectedVersion: 3 });
 });
 
+it('lists only this bot’s active jobs in the archive confirmation', async () => {
+  const snapshot = fixture([saved]);
+  const jobs = [
+    ['queued', 'Waiting for a runner', 'Queued'], ['starting', 'Preparing workspace', 'Starting'],
+    ['running', 'Reviewing changes', 'Running'], ['awaiting_owner', 'Waiting for approval', 'Awaiting owner']
+  ] as const;
+  const binding = { hostId: 'local', harness: 'pi', model: 'fixture', billingRoute: 'unknown', policyVersion: 1, runner: 'scripted' } as const;
+  snapshot.jobs = jobs.map(([state, brief]) => ({ id: `job-${state}`, botId: 'bot', botVersion: 1, ownerId: 'owner', brief, projectId: 'fixture-project',
+    binding, grants: [], grantsVersion: 0, createdAt: 1, updatedAt: 1, workspaceRef: null, sessionId: `session-${state}`, state, checkRequired: false }));
+  const sample = snapshot.jobs[0] as BotBoundJob;
+  snapshot.jobs.push({ ...sample, id: 'finished', state: 'completed', brief: 'Finished yesterday' },
+    { ...sample, id: 'other-job', botId: 'other-bot', brief: 'Another bot’s work' });
+  await detail();
+  fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+  fireEvent.click(button('Archive bot'));
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText(/does not stop/i)).toBeTruthy();
+  const items = dialog.getAllByRole('listitem');
+  expect(items).toHaveLength(4);
+  for (const [state, brief, label] of jobs) {
+    expect(items.some((item) => [brief, label, `job-${state}`].every((part) => item.textContent?.includes(part)))).toBe(true);
+  }
+  expect(invoke).not.toHaveBeenCalledWith('bots:archive', expect.anything());
+  fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+});
+
 it('saves only explicit bot preferences and forgets the exact saved version after confirmation', async () => {
   const snapshot = fixture([saved]);
   const read = invoke.getMockImplementation()!;
@@ -222,6 +248,86 @@ it('keeps blocked chat and job drafts and retries an unchanged Start with the sa
   expect(invoke.mock.calls.filter(([channel]) => channel === 'sessions:create')).toEqual([]);
 });
 
+it('requires explicit button activation to start a job or save a profile', async () => {
+  fixture([saved]);
+  const read = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (channel, request) => {
+    if (channel === 'bots:preflight') return ok(blocked(request));
+    if (channel === 'bots:start') return ok({ status: 'blocked', preflight: blocked(request.draft) });
+    if (channel === 'bots:edit') return ok(saved);
+    return read(channel);
+  });
+  const submitFrom = (name: string) => {
+    const input = screen.getByLabelText(name) as HTMLInputElement;
+    fireEvent(input.form!, new SubmitEvent('submit', { submitter: input, bubbles: true, cancelable: true }));
+  };
+  await detail();
+  change('Job brief', 'Do not start from a field');
+  change('Project ID', 'project-fixture');
+  fireEvent.click(button('Add grant'));
+  change('Grant 1 project ID', 'grant-fixture');
+  await act(async () => { submitFrom('Project ID'); submitFrom('Grant 1 project ID'); });
+  expect(invoke.mock.calls.filter(([channel]) => channel === 'bots:preflight' || channel === 'bots:start')).toEqual([]);
+  await act(async () => { fireEvent.click(button('Start job')); });
+  expect(invoke).toHaveBeenCalledWith('bots:start', expect.objectContaining({ actionId: expect.any(String) }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+  change('Bot name', 'New name');
+  await act(async () => { submitFrom('Bot name'); });
+  expect(invoke).not.toHaveBeenCalledWith('bots:edit', expect.anything());
+  await act(async () => { fireEvent.click(button('Save bot')); });
+  expect(invoke).toHaveBeenCalledWith('bots:edit', expect.anything());
+});
+
+it('keeps drafts, the Start ID, and successful results across failed refreshes', async () => {
+  fixture([saved]);
+  const read = invoke.getMockImplementation()!;
+  let catalogFails = false;
+  let attempts = 0;
+  invoke.mockImplementation(async (channel, request) => {
+    if (channel === 'bots:catalog' && catalogFails) return fault('skill_unavailable', 'Skills unavailable.');
+    if (channel === 'bots:preflight') return ok(blocked(request));
+    if (channel === 'bots:start') return ++attempts === 1 ? fault('write_failed', 'Could not write receipt.')
+      : ok({ status: 'blocked', preflight: blocked(request.draft), receipt: { sessionId: null } });
+    if (channel === 'bots:edit') return fault('version_conflict', 'Version conflict.');
+    return read(channel);
+  });
+  const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }));
+  const value = (name: string) => (screen.getByLabelText(name) as HTMLInputElement).value;
+  await detail();
+  change('Message', 'Unsent message');
+  change('Job brief', 'Unsent brief');
+  change('Project ID', 'fixture-project');
+  fireEvent.click(button('Start job'));
+  await screen.findByText('Could not write receipt.');
+  tab('Memory');
+  change('Preference text', 'Unsaved memory');
+  tab('Settings');
+  change('Bot name', 'Unsaved name');
+  catalogFails = true;
+  fireEvent.click(button('Refresh'));
+  await screen.findByText(/Skills unavailable/);
+  expect(value('Bot name')).toBe('Unsaved name');
+  fireEvent.click(button('Save bot'));
+  await screen.findByText(/Version conflict.*Your draft is unchanged/);
+  expect(value('Bot name')).toBe('Unsaved name');
+  tab('Memory');
+  expect(value('Preference text')).toBe('Unsaved memory');
+  tab('Conversation');
+  expect(value('Message')).toBe('Unsent message');
+  expect(value('Job brief')).toBe('Unsent brief');
+  expect(value('Project ID')).toBe('fixture-project');
+  fireEvent.click(button('Start job'));
+  await screen.findByText('Blocked receipt recorded. No associated session.');
+  expect(screen.getByText(/Skills unavailable/)).toBeTruthy();
+  const starts = invoke.mock.calls.filter(([channel]) => channel === 'bots:start');
+  expect(starts).toHaveLength(2);
+  expect(starts[1]).toEqual(starts[0]);
+  catalogFails = false;
+  fireEvent.click(button('Retry refresh'));
+  await waitFor(() => expect(screen.queryByText(/Skills unavailable/)).toBeNull());
+  expect(value('Message')).toBe('Unsent message');
+});
+
 it('labels scripted results and goes to the associated session and back without losing the draft', async () => {
   const snapshot = fixture([saved]);
   const read = invoke.getMockImplementation()!;
@@ -260,6 +366,48 @@ it('labels scripted results and goes to the associated session and back without 
   expect(screen.getByText('Queued')).toBeTruthy();
   expect(screen.getByText('A session is associated; the receipt does not confirm execution.')).toBeTruthy();
   expect(within(screen.getByRole('tabpanel', { name: 'Jobs' })).getByText('Scripted test output ·')).toBeTruthy();
+});
+
+it.each([
+  ['store_unavailable', /bot store is unavailable/i, /check access to the bot store/i],
+  ['unsupported_schema', /bot store version is not supported/i, /use a compatible version/i]
+])('explains %s after the preview fails closed', async (code, reason, nextStep) => {
+  fixture([saved]);
+  const read = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (channel) => channel === 'bots:edit' ? fault(code, 'Fixture store failure.') : read(channel));
+  await detail();
+  fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+  change('Bot name', 'Cannot save');
+  fireEvent.click(button('Save bot'));
+  await waitFor(() => expect(useStore.getState().view).toBe('chat'));
+  expect(screen.queryByRole('button', { name: 'Vocs Bots' })).toBeNull();
+  const notice = screen.getByText(reason);
+  expect(notice.textContent).toMatch(/Vocs Bots preview is off/);
+  expect(notice.textContent).toMatch(nextStep);
+});
+
+it('backs through sessions A and X after opting out from Settings', async () => {
+  fixture();
+  const read = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (channel) => channel === 'bots:setPreview' ? ok({ enabled: false }) : read(channel));
+  const sessions: SessionMeta[] = ['X', 'A'].map((id) => ({ id, title: id, cwd: 'G:/fixture', status: 'idle', harnessRef: {},
+    config: { harness: 'native', projectRoot: 'G:/fixture', permissionMode: 'ask' },
+    usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }, createdAt: 1, updatedAt: 1
+  }));
+  useStore.setState({ sessions, loadTranscript: vi.fn(async () => undefined) });
+  await useStore.getState().setActive('X');
+  await useStore.getState().setActive('A');
+  await openBots();
+  await screen.findByRole('button', { name: 'Create bot' });
+  fireEvent.click(button('Settings'));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Vocs Bots preview', checked: true }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Vocs Bots' })).toBeNull());
+  const back = () => act(async () => { await useStore.getState().navBack(); });
+  await back();
+  expect(useStore.getState()).toMatchObject({ view: 'chat', activeId: 'A' });
+  await back();
+  expect(useStore.getState()).toMatchObject({ view: 'chat', activeId: 'X' });
+  expect(useStore.getState().history.map(({ view }) => view)).toEqual(['chat', 'chat', 'settings']);
 });
 
 it('clears cached views on opt-out and ignores a late snapshot after re-enabling', async () => {

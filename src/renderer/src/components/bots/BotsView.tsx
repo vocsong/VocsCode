@@ -18,6 +18,7 @@ export function BotsView({ visible }: { visible: boolean }) {
   const [archived, setArchived] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [refreshError, setRefreshError] = useState('');
   const alive = useRef(false);
   const pending = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -25,11 +26,14 @@ export function BotsView({ visible }: { visible: boolean }) {
     try {
       const [snapshot, catalog] = await Promise.all([invokeBot('bots:snapshot', undefined), invokeBot('bots:catalog', undefined)]);
       const next = { snapshot: unwrapBot(snapshot), catalog: unwrapBot(catalog) };
-      if (alive.current && useBotsPreview.getState().status?.enabled) setData(next);
+      if (alive.current && useBotsPreview.getState().status?.enabled) {
+        setData(next);
+        setRefreshError('');
+      }
     } catch (cause) {
-      if (!alive.current) return;
-      setData(undefined);
-      throw cause;
+      if (!alive.current || !useBotsPreview.getState().status?.enabled) return;
+      invalidateBotsPreview(cause);
+      setRefreshError(cause instanceof BotsFault ? cause.message : 'Try refreshing again.');
     }
   };
   const run: BotTask = async (operation, sync = true) => {
@@ -46,7 +50,7 @@ export function BotsView({ visible }: { visible: boolean }) {
       invalidateBotsPreview(cause);
       if (cause instanceof BotsFault && cause.detail.code === 'version_conflict') {
         setError(`${cause.message} Review the latest saved version before retrying. Your draft is unchanged.`);
-        try { await refresh(); } catch (failure) { invalidateBotsPreview(failure); }
+        await refresh();
       } else setError(cause instanceof BotsFault ? cause.message : 'Could not complete the Vocs Bots request. Try again.');
     } finally {
       pending.current = false;
@@ -87,8 +91,9 @@ export function BotsView({ visible }: { visible: boolean }) {
       <p className="muted">Desktop preview · Manage private bot profiles. No live bot chat or jobs yet.</p>
     </header>
     {error && <p role="alert">{error}</p>}
-    {data && <Button disabled={busy} variant="ghost" icon="refresh" onClick={() => void run(refresh, false)}>Refresh</Button>}
-    {!data && (busy || !error ? <p role="status"><Spinner size={16} /> Loading Vocs Bots…</p>
+    {refreshError && <p role="alert">Could not refresh Vocs Bots. {refreshError}{data && ' Showing the last loaded data.'}</p>}
+    {data && <Button disabled={busy} variant="ghost" icon="refresh" onClick={() => void run(refresh, false)}>{refreshError ? 'Retry refresh' : 'Refresh'}</Button>}
+    {!data && (busy || !refreshError ? <p role="status"><Spinner size={16} /> Loading Vocs Bots…</p>
       : <Button onClick={() => void run(refresh, false)}>Retry loading</Button>)}
     {data && <>
       <section aria-label="Bot profiles" hidden={screen !== 'list'}>

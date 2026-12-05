@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { BotError, BotPreviewStatus, BotResult } from '../../shared/bots';
 import type { IpcChannel, IpcRequest } from '../../shared/ipc';
 import { canInvoke, invoke } from './api';
+import { useStore } from './store';
 
 type BotChannel = Extract<IpcChannel, `bots:${string}`>;
 
@@ -29,15 +30,26 @@ export function unwrapBot<T>(result: BotResult<T>): T {
   throw new BotsFault(result.error);
 }
 
+function setPreviewStatus(status: BotPreviewStatus) {
+  if (useBotsPreview.getState().status?.enabled) {
+    if (status.error?.code === 'store_unavailable') {
+      useStore.getState().toast('Vocs Bots preview is off because the bot store is unavailable. Check access to the bot store, then select Check preview status in Settings → General.', 'error');
+    } else if (status.error?.code === 'unsupported_schema') {
+      useStore.getState().toast('Vocs Bots preview is off because the bot store version is not supported. Use a compatible version of Vocs Code before retrying.', 'error');
+    }
+  }
+  useBotsPreview.setState({ status: status.error ? { ...status, enabled: false } : status });
+}
+
 export async function updateBotsPreview(enabled?: boolean) {
   if (!canUseBots() || useBotsPreview.getState().busy) return;
   useBotsPreview.setState({ busy: true });
   try {
     const status = enabled === undefined ? await invoke('bots:status', undefined)
       : unwrapBot(await invoke('bots:setPreview', { enabled }));
-    useBotsPreview.setState({ status: status.error ? { ...status, enabled: false } : status });
+    setPreviewStatus(status);
   } catch (error) {
-    useBotsPreview.setState({ status: { enabled: false, error: error instanceof BotsFault ? error.detail : unavailable } });
+    setPreviewStatus({ enabled: false, error: error instanceof BotsFault ? error.detail : unavailable });
   } finally {
     useBotsPreview.setState({ busy: false });
   }
@@ -52,7 +64,7 @@ export function invalidateBotsPreview(error: unknown) {
   if (!(error instanceof BotsFault)) return;
   if (error.detail.code === 'preview_off') useBotsPreview.setState({ status: { enabled: false } });
   else if (error.detail.code === 'store_unavailable' || error.detail.code === 'unsupported_schema') {
-    useBotsPreview.setState({ status: { enabled: false, error: error.detail } });
+    setPreviewStatus({ enabled: false, error: error.detail });
   }
 }
 

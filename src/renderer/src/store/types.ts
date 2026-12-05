@@ -218,6 +218,7 @@ export interface State {
   setSessions(list: SessionMeta[]): void;
   setView(v: View): void;
   setAnalyticsView(patch: { tab?: AnalyticsTab; range?: AnalyticsRange }): void;
+  removeViewFromHistory(view: Exclude<View, 'chat'>): void;
   navBack(): Promise<void>;
   navForward(): Promise<void>;
   toggleSidebar(): void;
