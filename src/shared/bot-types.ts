@@ -232,6 +232,54 @@ export interface BotTemplate {
   suggestedSkills?: string[];
 }
 
+/**
+ * A job proposal: a draft job request awaiting owner confirmation.
+ * Text returned by a model is not authorization; proposals require explicit owner action.
+ */
+export interface JobProposal {
+  /** Unique identifier for this proposal. */
+  id: string;
+  /** The bot proposing the job. */
+  botId: BotId;
+  /** Bot profile version at proposal time. */
+  botVersion: number;
+  /** The conversation this proposal came from. */
+  conversationId: BotConversationId;
+  /** Brief description of the proposed work. */
+  brief: string;
+  /** Project ID the job would operate on. */
+  projectId: string;
+  /** Requested repository grants. */
+  requestedGrants: Array<{
+    projectId: string;
+    access: RepoAccessLevel;
+    reason: string;
+  }>;
+  /** Requested harness (defaults to bot's default). */
+  harness?: HarnessId;
+  /** Requested model (defaults to bot's default). */
+  model?: ModelRef;
+  /** What's unresolved and needs owner input. */
+  unresolvedItems?: string[];
+  /** Proposal status. */
+  status: 'pending' | 'confirmed' | 'rejected' | 'expired';
+  /** Epoch ms when proposed. */
+  proposedAt: number;
+  /** Epoch ms when status changed from pending. */
+  resolvedAt?: number;
+  /** Job ID if confirmed and created. */
+  jobId?: BotJobId;
+}
+
+/**
+ * Result of validating a job proposal before it can be confirmed.
+ */
+export interface JobProposalValidation {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
 /** Built-in Review Bot template. */
 export const REVIEW_BOT_TEMPLATE: BotTemplate = {
   id: 'review-bot',
