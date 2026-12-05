@@ -183,7 +183,7 @@ it.each([
   { label: 'leading underscore', env: '_lead', session: undefined }
 ])('records Lead attribution with a $label session id and preserves it on settle', async ({ env, session }) => {
   vi.stubEnv('VOCS_CODE_SESSION_ID', env);
-  // A failing harness: exit 0 with a final message would now settle as done.
+  // A failing harness (exit 1 after plain output), so the record settles failed.
   const log = start('dead', `console.log(process.env.VOCS_CODE_SESSION_ID ?? 'no Lead session'); process.exitCode = 1;`);
   function expectAttribution() {
     const record = read('dead');
