@@ -11,11 +11,14 @@ or code identifiers when citing them.
 | **Session** | A Vocs Code unit of work with a conversation and working context. | A **provider resume ID**, which refers to provider-side conversation state. Reopening a session is not proof that the provider resumed its conversation. |
 | **Harness** | The agent runtime a session uses, such as Pi or Codex app-server. | A **model** runs through a harness; a **harness adapter** connects that runtime to Vocs Code. |
 | **Harness adapter** | Vocs Code code that bridges a harness and translates its native events into the normalized `SessionEvent` stream. | The harness itself, or its native event protocol. |
+| **Harness integration type** | How Vocs Code connects to the agent in New Session: **SDK**, **CLI / RPC**, **ACP** (Agent Client Protocol), or **Built-in**. | A product name, sign-in status, or ACP preset. For example, DeepSeek Harness is a preset under ACP Agent. |
+| **Harness readiness** | The **Install → Sign in → Models** check every New Session harness choice gets, shown as one card status (**Ready**, **Needs install**, **Needs sign-in**, …) with at most one next action. New Session and Settings → Harnesses share it. See [Onboarding](ONBOARDING.md#setup-steps-in-new-session-and-settings). | Not paid model access or quota: **Ready** means no setup step is known to be missing. An unconfirmed sign-in is never **Ready**. |
 | **Pi runtime** | The way a Pi chat runs: **Pi CLI (RPC)** or the opt-in **Pi SDK**. Both choices use the `pi` harness. | A runtime choice is not a separate harness or Pi profile. |
 | **Pi profile** | Pi's agent directory and the credentials, models, and settings Pi manages there. | The Pi installation (CLI and SDK), or the Vocs Code session and its working directory. |
 | **Cursor SDK account sign-in** | Desktop browser sign-in that lets the bundled Cursor SDK save an expiring API key. See [Onboarding](ONBOARDING.md#subscription-and-api-routes). | Not a Cursor CLI login, a manually configured API key, or proof of subscription entitlement. |
 | **Project folder** | The folder selected as a session's project. | The session's **working directory** (`cwd`), which can point to a separate checkout. |
 | **Worktree** | A Git checkout with its own working directory, used to isolate work when needed. | A **branch** is a Git ref; a worktree is a checkout. Don't use “worktree” as a synonym for project folder. |
+| **In-app banner** | A temporary notification in the bottom-right of the Vocs Code window; selecting it opens the session. | A native desktop banner is shown by the operating system and controlled separately by **Desktop notifications**. |
 | **Microphone input** | The device Vocs Code records from on the desktop, chosen in **Sound**. | The **dictation engine** in **Voice** transcribes the recording; it does not choose the device. See [Settings](SETTINGS.md#find-the-right-page). |
 
 See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness and worktree rules.
@@ -25,6 +28,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness
 | Preferred term | Meaning | Distinguish from |
 | --- | --- | --- |
 | **Turn** | One unit of harness execution in a session, including the replies and tool activity it produces. | A single message, the whole session, or a queued follow-up that hasn't started. |
+| **Routine** | A scheduled prompt that fires into a session. | A queued follow-up, which waits for the active turn rather than a scheduled time. |
 | **Transcript** | The recorded conversation and activity Vocs Code shows for a session. | The model's current context, which need not contain everything in the transcript. |
 | **Merged PR** | A pull request merged into any branch; this is what “shipped” means in Pull requests analytics. The analytics cover PRs you authored (as the GitHub CLI account) in project repos and their fork parents. | Reaching a release branch or tag is not required. See the [Pull request analytics spec](specs/2026-11-30-pull-request-analytics.md). |
 | **Merge readiness** | The GitHub-reported state of the PR's merge requirements for the observed head commit. | **CI status** summarizes reported checks; passing checks alone don't prove reviews or other merge requirements are satisfied. |

@@ -66,7 +66,7 @@ describe('transcript link destinations', () => {
     const explicit = link('static-models.ts');
     const mention = link('src/hello.ts:300');
     expect([explicit, mention, link('Sources'), link('Workspace'), link('Screenshot'), link('Outside PNG')].map(kind))
-      .toEqual(['file', 'file', 'folder', 'folder', 'image-file', 'explorer']);
+      .toEqual(['file', 'file', 'folder', 'folder', 'image-file', 'external-image']);
     expect(explicit.querySelector('code')?.dataset.linkKind).toBeUndefined();
     expect(host.invoke).not.toHaveBeenCalled();
 
@@ -81,7 +81,9 @@ describe('transcript link destinations', () => {
     await user.click(link('Screenshot'));
     expect(useStore.getState().layout.filePreview?.path).toBe('shots/Screenshot (2).png');
     await user.click(link('Outside PNG'));
-    expect(host.invoke.mock.calls).toEqual([['app:showInFolder', { sessionId: session.id, path: 'G:/elsewhere/shot.png' }]]);
+    // Outside the session folder it still opens here, read-only, rather than only in Explorer.
+    expect(useStore.getState().layout.filePreview).toMatchObject({ path: 'G:/elsewhere/shot.png', external: true });
+    expect(host.invoke.mock.calls).toEqual([]);
   });
 
   it('updates the PR kind with active session and keeps issues, PR subpages and URL labels external', async () => {
@@ -106,7 +108,7 @@ describe('transcript link destinations', () => {
   });
 
   it('leaves web file refs and refused local actions uncolored and out of the tab order', async () => {
-    Object.defineProperty(window.harness, 'can', { value: (channel: string) => channel !== 'app:showInFolder' });
+    Object.defineProperty(window.harness, 'can', { value: (channel: string) => !['app:showInFolder', 'fs:readExternal', 'app:openLocalDocument'].includes(channel) });
     const md = `[Overview](${prUrl}) [Outside](G:/elsewhere/index.ts) \`src/store.ts\` ![Local](${imagePath})`;
     const desktop = mount(md);
     expect(kind(screen.getByText('Outside'))).toBeUndefined();
@@ -124,6 +126,21 @@ describe('transcript link destinations', () => {
     fireEvent.click(screen.getByText('src/store.ts'));
     fireEvent.click(link('Overview'));
     expect(host.invoke.mock.calls).toEqual([['app:openExternal', { url: prUrl }]]);
+  });
+
+  it('turns a folder without a trailing slash into the Files panel and sends HTML to the browser', async () => {
+    const user = userEvent.setup();
+    mount('See `.github/workflows` and [report](docs/report.html)');
+    const folder = link('.github/workflows');
+    const report = link('report');
+    // HTML is never previewed as source: its kind sends it to the browser on click.
+    expect(kind(report)).toBe('html-file');
+    await user.click(report);
+    expect(host.invoke.mock.calls).toEqual([['app:openLocalDocument', { path: 'docs/report.html', sessionId: session.id }]]);
+
+    // A backticked folder is only known to be one once the drawer resolves it.
+    await user.click(folder);
+    expect(useStore.getState().layout.filePreview).toMatchObject({ path: '.github/workflows' });
   });
 
   it('marks only hydrated image buttons, preserving their keyboard preview and image cache on pane changes', async () => {

@@ -5,11 +5,11 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { listPiModels, PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import type { ResolvedServer } from '../src/main/mcp/effective';
 import { installPiAgentOverrides } from '../src/main/pi-agents';
-import type { SessionEvent, SessionMeta } from '../src/shared/types';
+import type { AppSettings, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 // Include the shipped resource in normal strict typechecking without requiring Pi as a desktop dependency.
 import type vocsCodeTools from '../resources/pi/vocs-code-tools';
 export type ShippedToolsFactory = typeof vocsCodeTools;
@@ -65,14 +65,14 @@ async function setup(capabilities: string[], extensionError = false, options: { 
   });
   spawn.shutdownChild.mockImplementation(async (child) => { child.emit('close', 0); });
   const getApiKey = vi.fn(async () => undefined);
-  const ctx = {
-    session: () => meta,
-    settings: () => ({ pi: { extraArgs: ['--no-skills'] } }),
+  const ctx = makeTestHarnessContext({
+    session: () => meta as SessionMeta,
+    settings: () => ({ pi: { extraArgs: ['--no-skills'] } }) as AppSettings,
     runtime: { resolve: () => ({ path: options.piPath ?? '/fake/pi' }), resource: (...segments: string[]) => path.join(root, 'resources', ...segments) },
     sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey, mcpServers: async () => options.mcpServers ?? [], ownedMcpIds: () => [],
     ...(options.appInstructions ? { appInstructions: async () => options.appInstructions } : {}),
     emit: (event: SessionEvent) => events.push(event), log: () => {}, updateRef: () => {}, updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
-  } as unknown as HarnessContext;
+  });
   return { adapter: new PiAdapter(ctx), events, commands, children, root, meta, getApiKey };
 }
 
@@ -80,7 +80,7 @@ it('fails SDK resolution without launching the CLI, changing its profile or read
   vi.stubEnv('ANTHROPIC_API_KEY', undefined);
   const { adapter, commands, getApiKey } = await setup(['approvals', 'tools', 'subagents'], false, { piRuntime: 'sdk' });
   // The fixture has CLI extra arguments. The SDK must ignore them, then fail on the missing SDK.
-  await expect(adapter.send({ text: 'must not reach the wrapper' })).rejects.toThrow(/SDK behind the selected Pi executable.*Set Pi SDK path/);
+  await expect(adapter.send({ text: 'must not reach the wrapper' })).rejects.toThrow(/SDK behind the selected Pi executable.*Install the Pi SDK/);
   expect(spawn.spawnTool).not.toHaveBeenCalled();
   expect(commands).toEqual([]);
   expect(installPiAgentOverrides).not.toHaveBeenCalled();
@@ -133,7 +133,8 @@ describe('Pi command publishing', () => {
         { name: 'skill:pdf', description: 'PDF tools', source: 'skill', sourceInfo: { path: 'y', scope: 'user' } },
         { name: 'goal', description: 'Long-running goal', source: 'extension', sourceInfo: { path: 'z', scope: 'user' } },
         { name: 'vocs-code-fast-mode', source: 'extension' },
-        { name: 'vocs-subagent-stop', source: 'extension' }
+        { name: 'vocs-subagent-stop', source: 'extension' },
+        { name: 'vocs-subagent-control', source: 'extension' }
       ]
     });
     try {
@@ -176,7 +177,9 @@ describe('Pi adapter startup capability boundary', () => {
     expect(args.some((arg) => arg.endsWith('vocs-code-subagents.ts'))).toBe(true);
     expect(installPiAgentOverrides).toHaveBeenCalledOnce();
     const extensions = args.flatMap((arg, index) => arg === '-e' ? [args[index + 1]] : []);
-    expect(extensions.filter((file) => file?.endsWith('builder-wake.ts'))).toEqual([
+    expect(extensions).toEqual([
+      ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
+        .map((name) => path.join(root, 'resources', 'pi', name)),
       path.join(root, 'resources', 'skills', 'vfeature', 'pi', 'builder-wake.ts')
     ]);
     expect(spawn.spawnTool.mock.calls[0][2].env.VOCS_CODE_SUBAGENT_DIR).toContain(path.join('pi', 'subagents'));

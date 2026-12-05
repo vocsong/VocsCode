@@ -85,7 +85,7 @@ import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } fro
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
 export type WorkspaceFileResolution =
-  | { status: 'resolved'; path: string }
+  | { status: 'resolved'; path: string; kind: 'file' | 'directory' }
   | { status: 'ambiguous'; paths: string[] }
   | { status: 'missing' }
   | { status: 'incomplete' };
@@ -221,7 +221,7 @@ export interface IpcContract {
     { harness: HarnessId; piRuntime?: PiRuntime; acpAgent?: string; projectRoot?: string; refresh?: boolean },
     { models: ModelInfo[]; error?: string }
   ];
-  'harness:install': [{ id: 'pi' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
+  'harness:install': [{ id: 'pi' | 'pi-sdk' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
   /** On-demand comparison of the installed harness CLIs against what each npm package publishes. */
   'harness:checkUpdates': [{ ids?: HarnessId[] } | void, Partial<Record<HarnessId, HarnessUpdate>>];
 
@@ -487,6 +487,12 @@ export interface IpcContract {
   'fs:writeText': [{ sessionId: string; path: string; content: string; expectedContent: string }, void];
   /** An image file as base64 for the Files panel preview; null outside the workspace or for a non-image path. */
   'fs:readImage': [{ sessionId: string; path: string }, WorkspaceImage | null];
+  /** Read-only preview of a local file outside the session folder. The path is absolute and the
+   *  main process refuses network, device and relative forms before touching the filesystem. */
+  'fs:readExternal': [{ path: string; maxBytes?: number }, { content: string; truncated: boolean; binary?: boolean; readOnly?: boolean }];
+  'fs:readImageExternal': [{ path: string }, WorkspaceImage | null];
+  /** Open a local HTML file in the default browser, inside or outside the session folder. */
+  'app:openLocalDocument': [{ sessionId: string; path: string }, void];
 
   /** Layer 2 project knowledge for one session's project: pages, proposals and review state. */
   'knowledge:view': [{ sessionId: string }, KnowledgeView];
@@ -583,6 +589,7 @@ export const PUSH_CHANNELS = {
   settingsChanged: 'push:settingsChanged',
   focusSession: 'push:focusSession',
   notificationSound: 'push:notificationSound',
+  notificationBanner: 'push:notificationBanner',
   terminalData: 'push:terminalData',
   terminalsChanged: 'push:terminalsChanged',
   agentState: 'push:agentState',
@@ -601,6 +608,7 @@ export type PushPayloads = {
   'push:focusSession': { sessionId: string };
   /** Desktop-only live cue; no session or transcript content. */
   'push:notificationSound': Exclude<import('./notification-sounds').NotificationSound, 'off'>;
+  'push:notificationBanner': import('./notification-banners').NotificationBannerPayload;
   /** Raw PTY output for one terminal; `seq` orders it against an attach snapshot. */
   'push:terminalData': { terminalId: string; seq: number; data: string };
   'push:terminalsChanged': TerminalInfo[];

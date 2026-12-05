@@ -3,14 +3,21 @@ import { HARNESSES } from '../../../shared/harness-meta';
 import type { PiRuntime } from '../../../shared/types';
 import { basename, sessionHarnessShort, sessionTitleText } from '../../../shared/session-title';
 import type { SessionTitleMeta } from '../../../shared/session-title';
+import { HarnessLogo } from './HarnessLogo';
 import './session-title.css';
 
 export function HarnessPill({ harness, acpAgent, piRuntime }: { harness: string; acpAgent?: string; piRuntime?: PiRuntime }) {
   const label = sessionHarnessShort(harness, piRuntime);
   const name = harness === 'pi' && piRuntime === 'sdk' ? 'Pi SDK' : (HARNESSES.find((h) => h.id === harness)?.name ?? label);
   return (
-    <span className="harness-pill" data-harness={harness} title={harness === 'acp' && acpAgent ? name + ' · ' + acpAgent : name}>
-      {label}
+    <span
+      className="harness-pill"
+      data-harness={harness}
+      data-pi-runtime={harness === 'pi' && piRuntime ? piRuntime : undefined}
+      title={harness === 'acp' && acpAgent ? name + ' · ' + acpAgent : name}
+    >
+      <HarnessLogo harness={harness} piRuntime={piRuntime} />
+      <span className="harness-pill-label">{label}</span>
     </span>
   );
 }

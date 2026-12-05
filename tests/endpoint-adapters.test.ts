@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { claudeProviderEnv, resolveClaudeProviderEnv } from '../src/main/harness/claude';
 import { spawnTool } from '../src/main/harness/spawn';
-import type { HarnessContext } from '../src/main/harness/types';
 import { defaultSettings } from '../src/main/settings';
 import { emptyUsage } from '../src/main/models/static-models';
 import type { ProviderConfig, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 vi.mock('../src/main/harness/spawn', () => ({ spawnTool: vi.fn(), shutdownChild: vi.fn(), killTree: vi.fn(), quoteWin: (x: string) => x, usesWindowsCommandShim: () => false }));
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllEnvs(); });
@@ -30,7 +30,7 @@ describe('configured external harness transport', () => {
     const settings = defaultSettings(); settings.providers.push({ ...provider, kind: 'openai-compatible' });
     const meta: SessionMeta = { id: 's_endpoint', title: 'Endpoint', createdAt: 1, updatedAt: 1, cwd: '.', status: 'idle', usage: emptyUsage(), harnessRef: {}, config: { harness: 'codex', projectRoot: '.', permissionMode: 'ask', model: { provider: 'gateway', model: 'model' }, ...(explicit ? { codexModelProvider: { id: 'gateway', name: 'Gateway', baseUrl: provider.baseUrl! } } : {}) } };
     const key = vi.fn(), resolve = vi.fn(), log = vi.fn();
-    const ctx = { session: () => meta, settings: () => settings, getApiKey: key, runtime: { resolve }, log } as unknown as HarnessContext;
+    const ctx = makeTestHarnessContext({ session: () => meta, settings: () => settings, getApiKey: key, runtime: { resolve }, log });
     await expect(new CodexAppServerAdapter(ctx).start()).rejects.toThrow(/HTTPS/);
     expect(key).not.toHaveBeenCalled(); expect(resolve).not.toHaveBeenCalled(); expect(log).not.toHaveBeenCalled(); expect(spawnTool).not.toHaveBeenCalled();
   });

@@ -65,7 +65,7 @@ overlay layer wins (see vcore). The announce line names the builder and where th
 2. **Brief and launch.** Give the builder the plan or spec and slice, test seams, files it owns and
    must not touch, shared notes for findings, and the glossary and any newly settled terms. Use
    absolute paths and say "follow vverify §1–3 and stop; the lead runs §4–5" (light proof and
-   self-review only for trivial work). Use the isolated subagent for `same-as-lead` where
+   self-review only for trivial work) and "don't write `runs.jsonl`; the lead keeps the run record". Use the isolated subagent for `same-as-lead` where
    available; otherwise create a worktree with
    `git worktree add --no-track -b <branch> <path> <base>` and launch the selected CLI there (see
    `../vverify/independent.md`). Use a fresh id and log path per attempt. At most 3 builders run at
@@ -76,7 +76,8 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    node <skills>/vcore/scripts/builders.mjs start --state <state> --run <run> --id <id> --slice <slice> --worktree <abs-worktree> --branch <branch> --base <base-ref> --harness <harness> --model <model> --thinking <level> --estimate <minutes> --brief <abs-brief> --log <abs-log> -- <command...>
    ```
 
-   For Pi use `pi -p --model <model> --thinking <level>`. On Windows, for a CLI installed as an
+   For Pi use `pi -p --mode json --model <model> --thinking <level>`; without `--mode json` Pi
+   writes nothing until it exits, so the log can't show progress. On Windows, for a CLI installed as an
    npm `.cmd` shim, pass `node <absolute JS entry>` and the CLI flags instead of the shim. Keep
    logs under `<state>/logs/`. Only register branches this run created (including repeat attempts
    on the same branch). The launcher returns the absolute status path; see the JSON below.
@@ -122,9 +123,12 @@ is the launcher's absolute working directory, and `leadSession` is recorded only
 
 Before exiting, the builder must read the latest JSON and atomically replace it, preserving all
 other fields (including `leadSession` and `leadCwd` when present). Set `status` to `done` or
-`failed`, `endedAt` to an ISO timestamp and `summary` to one line. The monitor marks a missing process `failed` if no final status was written. It marks a live
-builder `stalled` after 15 minutes without log growth or after more than twice its estimate. A stall
-is not a stop. The watcher may add `watchReportedStatus`; preserve it as well. The default poll
+`failed`, `endedAt` to an ISO timestamp and `summary` to one line. The monitor marks a missing process `failed` if no final status was written; if descendants
+outlived it, the summary says how many are still running, so stop or clean up that builder. It
+marks a live builder `stalled` after 15 minutes with neither log growth nor a new descendant
+process (`logGrewAt` records the last of either), or after more than twice its estimate. A stall
+is not a stop. `stop` and cleanup take a fresh process snapshot and stop every live descendant,
+deepest first. The watcher may add `watchReportedStatus`; preserve it as well. The default poll
 interval is a quarter of the shortest pending estimate, clamped to 1–5 minutes. Each watch caps its
 wait at twice the largest pending estimate at launch; a timeout does not mean all builders settled.
 

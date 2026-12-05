@@ -10,7 +10,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication } from 'playwright-core';
-import { openNewSession, pickModel, seedSettings } from './e2e-ui';
+import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 
 const wantE2E = process.env.HARNESS_E2E === '1';
 const hasProviderKey = !!(process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY);
@@ -55,7 +55,7 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     await win.waitForSelector('.brand', { timeout: 60_000 });
 
     await openNewSession(win);
-    await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: /^Native loop$/ }) }).click();
+    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
     await pickModel(win, process.env.DEEPSEEK_API_KEY ? 'deepseek/deepseek-v4-flash' : 'openai/gpt-5.4-mini');
     // Permissions is the second select in the model column (effort, permissions).
     await win.locator('.ns-col-model select').nth(1).selectOption('ask');
@@ -83,8 +83,9 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     for (const head of await win.locator('.work-head').all()) await head.click();
     expect(await win.locator('.tool-card').count()).toBe(2);
     expect(await win.locator('.tool-name').allTextContents()).toEqual(['write_file', 'grep']);
+    // Successful cards no longer show a status badge; the rendered state still distinguishes done from errors.
+    expect(await win.locator('.tool-card.tool-done').count()).toBe(2);
     const grep = win.locator('.tool-card').filter({ has: win.locator('.tool-name', { hasText: /^grep$/ }) });
-    expect(await grep.innerText()).toContain('done');
     await grep.getByRole('button').first().click();
     expect(await grep.innerText()).toContain('approved by vocs code');
     await win.getByRole('button', { name: 'Changes', exact: true }).click();

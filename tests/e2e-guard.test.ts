@@ -154,7 +154,7 @@ describe('e2e guard: stale build', () => {
 
   it('exits before starting Vitest when the build is stale, and runs it once rebuilt', () => {
     mkdirSync(file('scripts'));
-    for (const script of ['e2e-guard.mjs', 'e2e-guard-report.mjs', 'e2e-guard-freshness.mjs', 'vitest-bin.mjs']) {
+    for (const script of ['e2e-guard.mjs', 'e2e-guard-report.mjs', 'e2e-guard-freshness.mjs', 'test-shard.mjs', 'vitest-bin.mjs']) {
       copyFileSync(path.join(root, 'scripts', script), file('scripts', script));
     }
     mkdirSync(file('node_modules/vitest'), { recursive: true });
@@ -174,5 +174,49 @@ describe('e2e guard: stale build', () => {
     build(400);
     guard(); // The fake writes no report, so the guard fails afterwards; what matters is that it ran.
     expect(readFileSync(file('vitest-ran'), 'utf8')).toBe('yes');
+  });
+
+  it('runs and validates only its CI shard of the named suites, without passing the shard on', () => {
+    mkdirSync(file('scripts'));
+    for (const script of ['e2e-guard.mjs', 'e2e-guard-report.mjs', 'e2e-guard-freshness.mjs', 'test-shard.mjs', 'vitest-bin.mjs']) {
+      copyFileSync(path.join(root, 'scripts', script), file('scripts', script));
+    }
+    mkdirSync(file('node_modules/vitest'), { recursive: true });
+    writeFileSync(file('node_modules/vitest/package.json'), JSON.stringify({ name: 'vitest', bin: { vitest: 'vitest.mjs' } }));
+    // Fake Vitest: records what it was asked to run and passes every named suite.
+    writeFileSync(file('node_modules/vitest/vitest.mjs'), [
+      "import { writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      'const args = process.argv.slice(2);',
+      "const files = args.filter((arg) => arg.startsWith('tests/'));",
+      `writeFileSync(${JSON.stringify(file('vitest-args.json'))}, JSON.stringify({ files, shard: process.env.VOCS_CODE_TEST_SHARD ?? null }));`,
+      "const out = args.find((arg) => arg.startsWith('--outputFile=')).slice('--outputFile='.length);",
+      "writeFileSync(out, JSON.stringify({ testResults: files.map((name) => ({ name: path.resolve(name), assertionResults: [{ status: 'passed', fullName: 'case' }] })) }));"
+    ].join('\n'));
+    const suites = ['tests/e2e.c.test.ts', 'tests/e2e.a.test.ts', 'tests/e2e.b.test.ts'];
+    const guard = (shard: string) => {
+      rmSync(file('vitest-args.json'), { force: true });
+      const run = spawnSync(process.execPath, [file('scripts/e2e-guard.mjs'), ...suites], {
+        cwd, encoding: 'utf8', timeout: 20_000, env: { ...process.env, [ALLOW_STALE_ENV]: '1', HARNESS_E2E_EXE: '', VOCS_CODE_TEST_SHARD: shard },
+      });
+      const ran = existsSync(file('vitest-args.json')) ? JSON.parse(readFileSync(file('vitest-args.json'), 'utf8')) as { files: string[]; shard: string | null } : undefined;
+      return { status: run.status, output: run.stdout + run.stderr, ran };
+    };
+
+    const one = guard('1/2');
+    expect(one.status, one.output).toBe(0);
+    expect(one.ran).toEqual({ files: ['tests/e2e.a.test.ts', 'tests/e2e.c.test.ts'], shard: null });
+    expect(one.output).toContain('e2e guard: shard 1/2 runs 2 of 3 suite(s)');
+    expect(one.output).toContain('across 2 suite(s)');
+    const two = guard('2/2');
+    expect(two.status, two.output).toBe(0);
+    expect(two.ran).toEqual({ files: ['tests/e2e.b.test.ts'], shard: null });
+    const unsharded = guard('');
+    expect(unsharded.ran?.files).toEqual(suites);
+    // A shard that owns nothing fails before starting Vitest rather than passing green-but-dark.
+    const empty = guard('4/4');
+    expect(empty.status).toBe(2);
+    expect(empty.output).toContain('owns none of the 3 named suite(s)');
+    expect(empty.ran).toBeUndefined();
   });
 });

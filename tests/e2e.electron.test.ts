@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { execSync } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
-import { openNewSession, pickModel, seedSettings } from './e2e-ui';
+import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 
 const enabled = process.env.HARNESS_E2E === '1';
 const harness = process.env.HARNESS_E2E_HARNESS ?? 'native';
@@ -25,18 +25,15 @@ afterAll(async () => {
 });
 
 const CARD_NAMES: Record<string, string> = {
-  native: 'Native loop',
-  codex: 'Codex (app-server)',
-  'codex-exec': 'Codex (exec SDK)',
-  cursor: 'Cursor',
-  pi: 'Pi CLI (RPC)',
-  claude: 'Claude Agent SDK',
-  acp: 'ACP agent (DeepSeek Harness, ...)'
+  native: 'Vocs Code Native (Built-in)',
+  codex: 'Codex App Server (CLI / RPC)',
+  'codex-exec': 'Codex Exec (SDK)',
+  cursor: 'Cursor (SDK)',
+  pi: 'Pi (CLI / RPC)',
+  claude: 'Claude Code (SDK)',
+  antigravity: 'Google Antigravity (ACP)',
+  acp: 'ACP Agent (ACP)'
 };
-
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 describe.runIf(enabled)('electron e2e', () => {
   it(`creates a ${harness} session through the UI and gets a reply`, async () => {
@@ -93,8 +90,7 @@ describe.runIf(enabled)('electron e2e', () => {
 async function runScenario(win: Page): Promise<void> {
   // New session dialog
   await openNewSession(win);
-  const cardName = CARD_NAMES[harness] ?? 'Native loop';
-  await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: new RegExp(`^${escapeRe(cardName)}$`) }) }).click();
+  await newSessionHarness(win, CARD_NAMES[harness] ?? 'Vocs Code Native (Built-in)').click();
   if (harness === 'native') {
     const wanted = process.env.DEEPSEEK_API_KEY ? 'deepseek/deepseek-v4-flash' : process.env.OPENAI_API_KEY ? 'openai/gpt-5.4-mini' : 'anthropic/claude-sonnet-5';
     await pickModel(win, wanted);

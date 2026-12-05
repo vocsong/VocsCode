@@ -128,6 +128,25 @@ export interface HarnessAvailability {
   installHint?: string;
   /** Set when a binary resolved; `bundled` and `settings` are the sources an app install cannot replace. */
   source?: HarnessBinarySource;
+  /** Pi only: the SDK a Pi SDK session would load, from package manifests (no process is started). */
+  piSdk?: PiSdkInstallStatus;
+}
+
+/**
+ * Which Pi SDK install a Pi SDK session would use and whether it is the version this build pins.
+ * `source` follows the launch order: the Settings path, then the app's own install, then Pi on PATH.
+ */
+export interface PiSdkInstallStatus {
+  compatible: boolean;
+  /** The version this build of Vocs Code supports. */
+  required: string;
+  /** The selected install's package version, when its manifest could be read. */
+  version?: string;
+  /** Absent when no install was found at all. */
+  source?: 'settings' | 'app-runtime' | 'pi';
+  path?: string;
+  /** With `source: 'settings'`: the Pi SDK path exactly as saved, so a fix can replace only that value. */
+  configured?: string;
 }
 
 /** One harness CLI's installed-vs-published state, from an on-demand npm registry check. */

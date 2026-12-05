@@ -8,10 +8,10 @@ import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sd
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
-import type { HarnessContext } from '../src/main/harness/types';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, VOCS_MEMORY_SERVER_ID, vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import { LineSplitter } from '../src/main/util/async';
-import type { McpServerDef } from '../src/shared/types';
+import type { AppSettings, McpServerDef, PermissionMode, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 // Keep the real SDK, including its CLI argv builder and SDK MCP routing. Only the launched
 // Claude Code process is simulated, so this test never uses a provider or native Claude config.
@@ -79,17 +79,20 @@ async function setup(defs: McpServerDef[], resume?: string, mode = 'ask') {
   const cli = scriptedCli();
   const log = vi.fn();
   const emit = vi.fn();
+  const requestApproval = vi.fn(() => {
+    throw new Error('The memory bridge must not request interactive approval in this fixture');
+  });
   const ref = { claudeSessionId: resume };
-  const adapter = new ClaudeAdapter({
-    session: () => ({ cwd, usage: {}, harnessRef: ref, config: { harness: 'claude', projectRoot: cwd } }),
-    settings: () => ({ claude: { settingSources: ['project'] }, providers: [] }),
+  const adapter = new ClaudeAdapter(makeTestHarnessContext({
+    session: () => ({ cwd, usage: {}, harnessRef: ref, config: { harness: 'claude', projectRoot: cwd } }) as SessionMeta,
+    settings: () => ({ claude: { settingSources: ['project'] }, providers: [] }) as unknown as AppSettings,
     mcpServers: async () => defs.map((def) => ({ def, missing: [], secretEnvKeys: [], secretHeaderKeys: [] })),
     runtime: { resolve: () => ({ path: process.execPath }) },
-    sessionDir: cwd, permissionMode: () => mode, effort: () => undefined, getApiKey: async () => undefined,
-    emit, log, updateMeta: () => {}
-  } as unknown as HarnessContext);
+    sessionDir: cwd, permissionMode: () => mode as PermissionMode, effort: () => undefined, getApiKey: async () => undefined,
+    emit, log, requestApproval, updateMeta: () => {}
+  }));
   cleanups.push(async () => { await adapter.dispose(); await rm(cwd, { recursive: true, force: true }); });
-  return { adapter, cli, cwd, emit, log };
+  return { adapter, cli, cwd, emit, log, requestApproval };
 }
 
 async function launch(defs: McpServerDef[], resume?: string, mode = 'ask') {
@@ -164,7 +167,7 @@ it('does not send MCP config when there are no injected servers', async () => {
 });
 
 it('trusts the gateway memory bridge read-only tools in Plan only under the source it registered as', async () => {
-  const { adapter } = await launch([memory, other], undefined, 'plan');
+  const { adapter, requestApproval } = await launch([memory, other], undefined, 'plan');
   type Use = (tool: string, input: Record<string, unknown>, opts: { signal: AbortSignal; mcpServer?: { name: string; source: string } }) => Promise<{ behavior: string }>;
   const canUseTool = (adapter as unknown as { canUseTool: Use }).canUseTool;
   const signal = new AbortController().signal;
@@ -172,4 +175,5 @@ it('trusts the gateway memory bridge read-only tools in Plan only under the sour
   await expect(canUseTool('mcp__vocs-memory__knowledge_search', { query: 'x' }, { signal, mcpServer: { name: 'vocs-memory', source: 'sdk' } })).resolves.toMatchObject({ behavior: 'allow' });
   await expect(canUseTool('mcp__vocs-memory__knowledge_search', { query: 'x' }, { signal, mcpServer: { name: 'vocs-memory', source: 'dynamic' } })).resolves.toMatchObject({ behavior: 'deny' });
   await expect(canUseTool('mcp__vocs-memory__knowledge_propose', { title: 'x' }, { signal, mcpServer: { name: 'vocs-memory', source: 'sdk' } })).resolves.toMatchObject({ behavior: 'deny' });
+  expect(requestApproval).not.toHaveBeenCalled();
 });

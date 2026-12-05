@@ -27,6 +27,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright-core';
+import type { Routine } from '../src/shared/routines';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
 
@@ -202,6 +203,12 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
   it('switches Standard → Zen → Standard live, re-laying the window out without losing the session, its draft or the panel', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ui-modes-'));
     const { userData } = await seed(tmp);
+    const routine: Routine = {
+      id: 'r_0000000000000001', sessionId: FIRST, name: 'Review notes', prompt: 'Review the latest notes.',
+      kind: 'every', spec: '15m', createdAt: T, nextRunAt: Date.now() + 900_000,
+      runs: 0, paused: false, pending: false
+    };
+    await fs.writeFile(path.join(userData, 'routines.json'), JSON.stringify({ version: 1, routines: [routine] }));
     const win = await launch(userData);
     expect(await uiMode(win)).toBe('standard');
 
@@ -217,8 +224,17 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     expect(await win.getByRole('button', { name: 'File', exact: true }).count()).toBe(1);
     const titlebarPill = '.titlebar-search .harness-pill[data-harness="claude"]';
     const sidebarPill = `[data-session-id="${FIRST}"] .harness-pill[data-harness="claude"]`;
-    const pillColors = (selector: string) => Promise.all(['color', 'background-color'].map((property) => style(win, selector, property)));
-    const standardPillColors = await pillColors(titlebarPill);
+    const pillLogo = (selector: string) => win.locator(selector).evaluate((el) => {
+      const svg = el.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+      const rect = svg?.getBoundingClientRect();
+      return {
+        logo: svg?.getAttribute('data-logo') ?? null,
+        backgroundColor: getComputedStyle(el).backgroundColor,
+        rendered: !!rect && rect.width > 0 && rect.height > 0
+      };
+    });
+    const standardPillLogo = await pillLogo(titlebarPill);
+    expect(standardPillLogo).toEqual({ logo: 'claude', backgroundColor: 'rgba(0, 0, 0, 0)', rendered: true });
 
     // Settings → Appearance → Interface → Zen.
     await win.click('.sidebar-bottom .sidebar-link:has-text("Settings")');
@@ -274,12 +290,15 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     // Zen: a 52px rail that opens over the conversation on hover, the panel as a floating drawer.
     await park(win);
     await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(52);
+    const routineClock = win.locator(`[data-session-id="${FIRST}"]`).getByRole('button', { name: 'Open routines' });
+    await expect.poll(() => routineClock.isVisible(), { message: 'the Routine clock is visible in Zen' }).toBe(true);
+    await win.getByTestId('panel-top-routines').waitFor();
     expect(await style(win, '.panel', 'position')).toBe('fixed');
     expect(await activeRow(win)).toBe(FIRST);
     expect(await draft(win)).toBe(DRAFT);
     await win.locator(titlebarPill).waitFor();
     expect(await win.locator('.titlebar-search .session-label > span').allTextContents()).toEqual(['Claude', 'project', '|', 'Add rate limiting to the public API']);
-    expect(await pillColors(titlebarPill)).toEqual(standardPillColors);
+    expect(await pillLogo(titlebarPill)).toEqual(standardPillLogo);
     expect(await win.locator('.pane.active .header .session-label').isVisible()).toBe(false);
     // The title bar's words fold into one menu.
     expect(await win.getByRole('button', { name: 'File', exact: true }).count()).toBe(0);
@@ -314,7 +333,7 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(280);
     expect(await rect(win, '.pane.active')).toEqual(paneBefore);
     await win.locator(sidebarPill).waitFor();
-    expect(await pillColors(sidebarPill)).toEqual(standardPillColors);
+    expect(await pillLogo(sidebarPill)).toEqual(standardPillLogo);
     await win.waitForTimeout(300);
     await fs.mkdir(shots, { recursive: true });
     await win.screenshot({ path: path.join(shots, 'ui-modes-zen-rail-open.png') });
@@ -429,19 +448,27 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
       expect(box.width, `roomy ${label} uses more than the old reading column`).toBeGreaterThan(1000);
       expect(box.width, `roomy ${label} still caps its width`).toBeLessThan(1180);
     }
-    const proseLines = () => prose.evaluate((el) => {
+    const proseMeasure = () => prose.evaluate((el) => {
       const range = document.createRange();
       range.selectNodeContents(el);
-      return Array.from(range.getClientRects(), (line) => line.width);
+      const bounds = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const left = bounds.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+      const right = bounds.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+      return { left, right, lines: Array.from(range.getClientRects(), ({ left, right, width }) => ({ left, right, width })) };
     });
-    // Prose wraps at the composer's width in every transcript width, not at a narrower measure.
+    // Measure the paragraph's content box, since padding and borders can hide a narrower text area.
+    // Where a line breaks still varies with glyph widths, by up to a long word.
     for (const width of ['narrow', 'wide', 'normal']) {
       await win.evaluate((w) => document.documentElement.setAttribute('data-width', w), width);
       const box = await readLayout(1600);
       expect(Math.abs(box.row.width - box.composer.width), `${width}: the transcript row matches the composer`).toBeLessThanOrEqual(2);
-      const lines = await proseLines();
+      const { left, right, lines } = await proseMeasure();
+      const measure = right - left;
       expect(lines.length, `${width}: the long paragraph still wraps`).toBeGreaterThan(1);
-      expect(Math.max(...lines), `${width}: prose fills the composer's width`).toBeGreaterThan(box.composer.width - 120);
+      expect(Math.abs(measure - box.composer.width), `${width}: prose wraps at the composer's width`).toBeLessThanOrEqual(2);
+      expect(lines.every((line) => line.left >= left - 1 && line.right <= right + 1), `${width}: no prose line overflows its paragraph`).toBe(true);
+      expect(Math.max(...lines.map((line) => line.width)), `${width}: prose lines run to the paragraph's edge`).toBeGreaterThan(measure * 0.75);
     }
 
     await wide.waitFor();
@@ -758,6 +785,7 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     const rail = await rect(win, '.panel');
     expect(rail.x + rail.width).toBe(1280);
     expect(await win.locator('.panel-rail .panel-tab').count()).toBe(11);
+    expect(await win.getByTestId('panel-top-routines').count()).toBe(0);
     expect(await win.locator('.panel .panel-tabs').count()).toBe(0);
     expect(await win.locator('.pane.active .header-panel-toggle').isVisible()).toBe(false);
     expect(await win.locator('.pane.active .header-changes').isVisible()).toBe(false);

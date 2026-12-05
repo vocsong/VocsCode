@@ -17,8 +17,8 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ClaudeAdapter } from '../src/main/harness/claude';
-import type { HarnessContext } from '../src/main/harness/types';
 import type { SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 
@@ -44,18 +44,18 @@ async function envFor(): Promise<Record<string, string | undefined>> {
     harnessRef: {},
     usage: { ...ZERO_USAGE }
   };
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] }, providers: [] }) as never,
-    runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) } as never,
+    runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     sessionDir: dir,
     permissionMode: () => 'ask' as const,
     effort: () => undefined,
     updateRef: () => {},
     updateMeta: () => {},
     log: () => {}
-  } as unknown as HarnessContext;
+  });
   const adapter = new ClaudeAdapter(ctx);
   return (adapter as unknown as { buildOptions: () => Promise<{ env: Record<string, string | undefined> }> }).buildOptions().then((o) => o.env);
 }

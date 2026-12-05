@@ -44,6 +44,7 @@ import {
   type AgentType
 } from './subagent-agents';
 import { RunStore, addUsage, emptyCall, emptyTotals, type RunItem, type RunStatus, type RunCall, type RunTotals, type UsageLike } from './subagent-runs';
+import { SUBAGENT_CONTROL_COMMAND, SUBAGENT_CONTROL_MARKER, type SubagentControlKind } from './subagent-control';
 import { mcpReadOnlyToolNames, mcpToolNames, registerMcpTools } from './vocs-code-mcp';
 
 /** Tools that must never exist inside a child, whether ours or the third-party extension's. */
@@ -56,6 +57,16 @@ const NOTIFY_MARKER = 'VCODE_SUBAGENT::';
 const COMPLETION_TYPE = 'vocs-code-subagent-done';
 const COMPLETION_DEBOUNCE_MS = 2_000;
 const RESULT_CHARS = 200_000;
+const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+interface SubagentParams {
+  description: string;
+  prompt: string;
+  type?: string;
+  background?: boolean;
+  model?: string;
+  thinkingLevel?: string;
+}
 
 /** What the extension needs from the running Pi runtime. Injectable so the gate and run manager
  * can be exercised offline against a scripted child session instead of a live model. */
@@ -98,7 +109,7 @@ interface CtxLike {
 }
 
 interface ModelRegistryLike {
-  find?(provider: string, modelId: string): unknown;
+  find?(provider: string, modelId: string): ModelLike | undefined;
   getRegisteredProviderIds?(): readonly string[];
   getRegisteredProviderConfig?(providerId: string): unknown;
 }
@@ -127,6 +138,8 @@ interface ChildSession {
   dispose(): void | Promise<void>;
   readonly messages: Array<Record<string, unknown>>;
   readonly model?: ModelLike;
+  readonly thinkingLevel: string;
+  getAvailableThinkingLevels?(): readonly string[];
   readonly modelRuntime?: { registerProvider(id: string, config: unknown): void };
 }
 
@@ -138,6 +151,10 @@ interface ActiveRun {
   mode: 'foreground' | 'background';
   status: RunStatus;
   startedAt: number;
+  provider?: string;
+  model?: string;
+  requestedThinkingLevel?: string;
+  thinkingLevel?: string;
   session: ChildSession | null;
   output: string;
   error?: string;
@@ -148,6 +165,8 @@ interface ActiveRun {
   assistantStartedAt: number;
   toolsThisTurn: string[];
   aborted: boolean;
+  /** Fires once, when `aborted` is first set: releases anything this run is queued behind. */
+  stopping: AbortController;
   interrupted: boolean;
   starting: Promise<void>;
   started: () => void;
@@ -168,6 +187,11 @@ function usageForPi(totals: RunTotals): Record<string, unknown> {
     totalTokens: totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: totals.costUsd },
   };
+}
+
+function configurationOf(run: ActiveRun): string {
+  const model = run.provider && run.model ? `${run.provider}/${run.model}` : run.model ?? 'session model';
+  return `${model}${run.thinkingLevel ? ` · ${run.thinkingLevel} effort` : ''}`;
 }
 
 function textOf(message: Record<string, unknown> | undefined): string {
@@ -269,10 +293,18 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     }
   };
 
+  /** Marks a run stopped (idempotent). Every abort path goes through here. */
+  const abortRun = (run: ActiveRun): void => {
+    run.aborted = true;
+    if (!run.stopping.signal.aborted) run.stopping.abort();
+  };
+
   /** One approval card at a time: four parallel children must not flood the UI. */
   const askApproval = (run: ActiveRun, decision: Extract<GateDecision, { action: 'ask' }>, event: ToolCallEventLike): Promise<ApprovalChoice> => {
     const ctx = parentCtx;
     const ask = async (): Promise<ApprovalChoice> => {
+      // A run stopped while its card waited in the queue never opens one: it has nothing to settle.
+      if (run.aborted) return 'Deny';
       if (!ctx?.ui || typeof ctx.ui.select !== 'function') return 'Deny';
       const payload = JSON.stringify({
         tool: event.toolName,
@@ -283,11 +315,19 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
         agent: run.agent.name,
       });
       const choice = (await ctx.ui.select(APPROVAL_MARKER + payload, APPROVAL_OPTIONS)) as ApprovalChoice | undefined;
+      // A late answer for a stopped run must not run its tool or grant the session anything.
+      if (run.aborted) return 'Deny';
       return choice === 'Allow once' || choice === 'Allow for session' ? choice : 'Deny';
     };
     const queued = approvalChain.then(ask, ask);
     approvalChain = queued.catch(() => undefined);
-    return queued;
+    // Stopping releases this run at once, even queued behind a sibling's open card; the chain
+    // itself keeps its order, so the next run still waits for that card.
+    const stopped = new Promise<ApprovalChoice>((resolve) => {
+      if (run.stopping.signal.aborted) resolve('Deny');
+      else run.stopping.signal.addEventListener('abort', () => resolve('Deny'), { once: true });
+    });
+    return Promise.race([queued, stopped]);
   };
 
   /** The permission gate every child runs with. Identical rules to the parent's, by construction. */
@@ -404,7 +444,10 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
 
   const activeCount = (kind?: 'background' | 'foreground'): number => [...runs.values()].filter((r) => r.status === 'running' && (!kind || r.mode === kind)).length;
 
-  const startRun = async (params: { description: string; prompt: string; type?: string; background?: boolean; model?: string }, ctx: CtxLike, signal: AbortSignal | undefined): Promise<ActiveRun> => {
+  const startRun = async (params: SubagentParams, ctx: CtxLike, signal: AbortSignal | undefined): Promise<ActiveRun> => {
+    if (params.thinkingLevel !== undefined && !THINKING_LEVELS.some((level) => level === params.thinkingLevel)) {
+      throw new Error(`Invalid thinking level "${params.thinkingLevel}". Use ${THINKING_LEVELS.join(', ')} or omit it to inherit the parent level.`);
+    }
     const agent = findAgent(agents, params.type) ?? findAgent(agents, 'general-purpose') ?? BUILTIN_AGENTS[0]!;
     if (params.type && !findAgent(agents, params.type)) {
       const names = agents.map((a) => a.name).join(', ');
@@ -429,6 +472,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       mode: params.background ? 'background' : 'foreground',
       status: 'running',
       startedAt: Date.now(),
+      requestedThinkingLevel: params.thinkingLevel,
       session: null,
       output: '',
       totals: emptyTotals(),
@@ -437,7 +481,8 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       pendingCall: null,
       assistantStartedAt: 0,
       toolsThisTurn: [],
-      aborted: !!signal?.aborted,
+      aborted: false,
+      stopping: new AbortController(),
       interrupted: false,
       starting,
       started,
@@ -446,8 +491,9 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       events: Promise.resolve(),
     };
     runs.set(runId, run);
+    if (signal?.aborted) abortRun(run);
     signal?.addEventListener('abort', () => {
-      run.aborted = true;
+      abortRun(run);
       void run.session?.abort().catch((error) => reportUncertain(run, error));
     }, { once: true });
 
@@ -460,11 +506,13 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
           return '';
         }
       })();
-      let model: unknown;
-      if (params.model) {
+      let model: ModelLike | undefined;
+      if (params.model !== undefined) {
         const slash = params.model.indexOf('/');
-        if (slash > 0) model = ctx.modelRegistry?.find?.(params.model.slice(0, slash), params.model.slice(slash + 1));
-        if (!model) throw new Error(`Model "${params.model}" is not available; use provider/model-id or omit it to inherit the session model.`);
+        if (slash > 0 && slash < params.model.length - 1) model = ctx.modelRegistry?.find?.(params.model.slice(0, slash), params.model.slice(slash + 1));
+        if (!model || `${model.provider}/${model.id}` !== params.model) {
+          throw new Error(`Model "${params.model}" is not available; use an exact provider/model-id or omit it to use the agent pin or session model.`);
+        }
       } else if (agent.model) {
         model = ctx.modelRegistry?.find?.(agent.model.provider, agent.model.model);
         if (!model) throw new Error(`Model "${agent.model.provider}/${agent.model.model}" pinned by agent "${agent.name}" is not available.`);
@@ -472,17 +520,22 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
         model = ctx.model;
       }
 
-      await store?.start({
+      run.provider = model?.provider;
+      run.model = model?.id;
+      const recordConfiguration = () => store?.start({
         runId,
         agent: agent.name,
         description: params.description,
         mode: run.mode,
-        provider: (model as ModelLike | undefined)?.provider,
-        model: (model as ModelLike | undefined)?.id,
+        provider: run.provider,
+        model: run.model,
+        requestedThinkingLevel: run.requestedThinkingLevel,
+        thinkingLevel: run.thinkingLevel,
         cwd,
         startedAt: run.startedAt,
       });
-      notify({ kind: 'start', runId, agent: agent.name, description: params.description, mode: run.mode, provider: (model as ModelLike | undefined)?.provider, model: (model as ModelLike | undefined)?.id, startedAt: run.startedAt, cwd });
+      await recordConfiguration();
+      notify({ kind: 'start', runId, agent: agent.name, description: params.description, mode: run.mode, provider: run.provider, model: run.model, requestedThinkingLevel: run.requestedThinkingLevel, startedAt: run.startedAt, cwd });
 
       // A child gets the session's MCP tools unless its agent definition opts out (`mcp: false`),
       // the same opt-out the app's own templates use for its read-only Explore and Plan agents.
@@ -500,6 +553,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
         appendSystemPromptOverride: () => [],
       });
       await loader.reload();
+      const thinkingLevel = params.thinkingLevel ?? ctx.thinkingLevel;
       const created = await sdk.createAgentSession({
         cwd,
         agentDir,
@@ -508,10 +562,28 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
         tools: [...toolNamesFor(agent), ...childMcpTools],
         excludeTools: [...EXCLUDED_CHILD_TOOLS],
         ...(model ? { model } : {}),
-        ...(ctx.thinkingLevel ? { thinkingLevel: ctx.thinkingLevel } : {}),
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       });
       run.session = created.session;
       registerProviderForChild(ctx, run.session);
+      run.thinkingLevel = run.session.thinkingLevel;
+      const selectedProvider = run.provider;
+      const selectedModel = run.model;
+      run.provider = run.session.model?.provider;
+      run.model = run.session.model?.id;
+      // The SDK clamps unsupported effort during construction. Record the effective selection,
+      // then reject a mismatch before the child's first prompt.
+      await recordConfiguration();
+      notify({ kind: 'configuration', runId, provider: run.provider, model: run.model, requestedThinkingLevel: run.requestedThinkingLevel, thinkingLevel: run.thinkingLevel });
+      const selectionError = selectedModel && (run.model !== selectedModel || run.provider !== selectedProvider)
+        ? `Model "${selectedProvider}/${selectedModel}" was replaced by "${run.model ? configurationOf(run) : 'no model'}"`
+        : params.thinkingLevel !== undefined && run.thinkingLevel !== params.thinkingLevel
+          ? `Requested thinking level "${params.thinkingLevel}" resolved to "${run.thinkingLevel ?? 'unknown'}" for ${run.provider}/${run.model}`
+          : undefined;
+      if (selectionError) {
+        const supported = run.session.getAvailableThinkingLevels?.().join(', ') || 'unknown';
+        throw new Error(`${selectionError}; child not started. Supported levels: ${supported}. Choose a supported level or another model; do not silently substitute.`);
+      }
 
       run.session.subscribe((event) => {
         run.events = run.events.then(() => handleChildEvent(run, event));
@@ -617,8 +689,10 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     description: run.description,
     mode: run.mode,
     status: run.status,
-    model: run.calls.at(-1)?.model ?? undefined,
-    provider: run.calls.at(-1)?.provider ?? undefined,
+    model: run.calls.at(-1)?.model ?? run.model,
+    provider: run.calls.at(-1)?.provider ?? run.provider,
+    requestedThinkingLevel: run.requestedThinkingLevel,
+    thinkingLevel: run.thinkingLevel,
     turns: run.totals.turns,
     toolUses: run.totals.toolUses,
     costUsd: run.totals.costUsd,
@@ -637,6 +711,9 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       promptSnippet: 'Run a self-contained task in a child agent (foreground or background)',
       promptGuidelines: [
         'Use subagent to delegate a self-contained search or multi-step task to a child agent instead of doing everything inline; prefer it over any other delegation tool such as Agent or Task when both are available.',
+        'For subagent requests that specify a model, reasoning effort, or number of agents, honor those choices: pass model and thinkingLevel explicitly to every requested child, issue exactly the requested number of subagent calls, and do not silently substitute models, lower effort, or reduce the count. If a choice is ambiguous or unavailable, report the blocker rather than guess.',
+        'For subagent orchestration, use background: true to keep the main agent free to coordinate, then collect and consolidate every requested result. Respect concurrency limits; do not change settings or switch execution modes to bypass a cap. If simultaneous execution cannot fit, report the limit; use waves only when the request permits them. Leave unspecified choices autonomous.',
+        'Subagent children share the workspace, not the parent conversation: give each a self-contained task and coordinate overlapping edits.',
         'Use subagent_result to read a background run\'s output by id, and subagent_steer to redirect a run that went the wrong way.',
         'Vocs Code subagent runs inherit this session\'s permission mode: a child that needs approval asks through the same approval card, so do not avoid subagents to "avoid prompts".',
       ],
@@ -645,21 +722,22 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
         prompt: Type.String({ description: 'The task for the subagent. Self-contained: it cannot see this conversation.' }),
         type: Type.Optional(Type.String({ description: `Agent type. One of: ${agents.map((a) => a.name).join(', ')}. Defaults to general-purpose.` })),
         background: Type.Optional(Type.Boolean({ description: 'Run detached and report back when finished. Defaults to false (foreground: this turn waits for the result).' })),
-        model: Type.Optional(Type.String({ description: 'Override the model as provider/model-id. Defaults to the agent type\'s pin, else this session\'s model.' })),
+        model: Type.Optional(Type.String({ description: 'Override the model as an exact provider/model-id; unavailable models fail rather than fall back. Defaults to the agent type\'s pin, else this session\'s model.' })),
+        thinkingLevel: Type.Optional(Type.String({ enum: [...THINKING_LEVELS], description: 'Reasoning effort for this child only. Defaults to the parent thinking level. Explicit unsupported levels fail before the child is prompted; putting an effort instruction in prompt does not configure it.' })),
       }),
-      execute: async (_toolCallId: string, params: { description: string; prompt: string; type?: string; background?: boolean; model?: string }, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: CtxLike) => {
+      execute: async (_toolCallId: string, params: SubagentParams, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: CtxLike) => {
         parentCtx = ctx;
         await agentsReady;
         await refreshMode();
         const run = await startRun(params, ctx, signal);
         if (run.mode === 'background') {
           return {
-            content: [{ type: 'text', text: `Started ${run.agent.name} in the background as ${run.id}. It will report back when finished; use subagent_result ${run.id} for its output.` }],
+            content: [{ type: 'text', text: `Started ${run.agent.name} in the background as ${run.id} (${configurationOf(run)}). It will report back when finished; use subagent_result ${run.id} for its output.` }],
             details: runSummary(run),
           };
         }
         await run.execution;
-        const statusLine = `${run.agent.name} ${run.status} — ${run.totals.turns} turn(s), ${run.totals.toolUses} tool call(s), ${(run.totals.durationMs / 1000).toFixed(1)}s${run.totals.costUsd ? `, $${run.totals.costUsd.toFixed(4)}` : ''}`;
+        const statusLine = `${run.agent.name} ${run.status} — ${configurationOf(run)}, ${run.totals.turns} turn(s), ${run.totals.toolUses} tool call(s), ${(run.totals.durationMs / 1000).toFixed(1)}s${run.totals.costUsd ? `, $${run.totals.costUsd.toFixed(4)}` : ''}`;
         const body = run.output || run.error || '(no output)';
         return { content: [{ type: 'text', text: `${body}\n\n[${statusLine}]` }], details: runSummary(run), usage: usageForPi(run.totals) };
       },
@@ -679,7 +757,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
           if (!run) throw new Error(`No subagent run "${params.runId}" in this session. Omit runId to list the runs.`);
           return { content: [{ type: 'text', text: JSON.stringify(runSummary(run), null, 2) }], details: runSummary(run) };
         }
-        const list = [...runs.values()].map((run) => ({ runId: run.id, agent: run.agent.name, status: run.status, description: run.description, mode: run.mode }));
+        const list = [...runs.values()].map((run) => ({ runId: run.id, agent: run.agent.name, status: run.status, description: run.description, mode: run.mode, provider: run.provider, model: run.model, requestedThinkingLevel: run.requestedThinkingLevel, thinkingLevel: run.thinkingLevel }));
         return { content: [{ type: 'text', text: list.length ? JSON.stringify(list, null, 2) : 'No subagent runs in this session.' }], details: { runs: list } };
       },
     });
@@ -702,14 +780,52 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     });
   };
 
+  /** Applies one stop or steer to a live child; throws the reason a child did not take it. */
+  const controlRun = async (runId: string, kind: SubagentControlKind, message?: string): Promise<void> => {
+    const run = runs.get(runId);
+    if (!run || run.status !== 'running' || run.settling || shuttingDown) throw new Error('Subagent is no longer running.');
+    if (kind === 'stop') {
+      // Accepted once the abort is issued; the run's `end` event reports when it actually stopped.
+      // Awaiting the abort here would deadlock a child parked on a tool approval, which cannot
+      // settle until that approval is answered. A child still starting sees `aborted` and never
+      // runs its prompt.
+      abortRun(run);
+      void run.session?.abort().catch((error) => reportUncertain(run, error));
+      return;
+    }
+    if (run.aborted) throw new Error('Subagent is stopping.');
+    if (!run.session) throw new Error('Subagent is still starting.');
+    if (!message?.trim()) throw new Error('Message cannot be empty.');
+    await run.session.steer(message);
+  };
+
   pi.registerCommand?.('vocs-subagent-stop', {
     description: 'Stop a Vocs Code subagent run by id',
     handler: async (args: string) => {
       const runId = args.trim().split(/\s+/)[0] ?? '';
-      const run = runs.get(runId);
-      if (!run || run.status !== 'running') return;
-      run.aborted = true;
-      await run.session?.abort();
+      if (runs.get(runId)?.status === 'running') await controlRun(runId, 'stop');
+    },
+  });
+
+  // Host-only: the desktop's Stop/Steer. The receipt names the exact request so the app reports
+  // what the child did, not merely that a command was written.
+  pi.registerCommand?.(SUBAGENT_CONTROL_COMMAND, {
+    description: 'Apply a Vocs Code desktop subagent control',
+    handler: async (args, ctx) => {
+      let request: Record<string, unknown> | null;
+      try { request = JSON.parse(args) as Record<string, unknown> | null; } catch { return; }
+      const nonce = process.env.VOCS_CODE_PI_NONCE;
+      if (!request || !nonce || request.nonce !== nonce || request.version !== 1 || typeof request.requestId !== 'string' ||
+          typeof request.runId !== 'string' || (request.kind !== 'stop' && request.kind !== 'steer')) return;
+      const identity = { version: 1, nonce, requestId: request.requestId, runId: request.runId, kind: request.kind } as const;
+      let outcome: { ok: true } | { ok: false; error: string };
+      try {
+        await controlRun(identity.runId, identity.kind, typeof request.message === 'string' ? request.message : undefined);
+        outcome = { ok: true };
+      } catch (error) {
+        outcome = { ok: false, error: error instanceof Error ? error.message : 'The subagent did not accept the control.' };
+      }
+      (ctx?.ui ?? parentCtx?.ui)?.notify(SUBAGENT_CONTROL_MARKER + JSON.stringify({ ...identity, ...outcome }), 'info');
     },
   });
 
@@ -718,7 +834,9 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     modeFile = process.env.VOCS_CODE_MODE_FILE;
     // Readiness is emitted synchronously: the host checks it right after get_state, before any
     // await we start here could resolve. Discovery below only refines the tool description.
-    ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, capability: 'subagents', ready: true }), 'info');
+    const ready = { version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, ready: true };
+    ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ ...ready, capability: 'subagents' }), 'info');
+    if (pi.registerCommand) ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ ...ready, capability: 'subagent-control' }), 'info');
     agentsReady = (async () => {
       mode = await readModeFile(modeFile);
       agents = await discoverAgents({ cwd: ctx.cwd ?? process.cwd(), projectRoot, agentDir, templateDir });
@@ -733,9 +851,11 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     completionTimer = null;
     if (pendingCompletions.length) notify({ kind: 'wakeup', pending: false });
     pendingCompletions = [];
-    ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, capability: 'subagents', ready: false }), 'info');
+    for (const capability of ['subagents', 'subagent-control']) {
+      ctx.ui?.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: process.env.VOCS_CODE_PI_NONCE, capability, ready: false }), 'info');
+    }
     const active = [...runs.values()].filter((run) => run.status === 'running');
-    for (const run of active) { run.aborted = true; run.interrupted = true; }
+    for (const run of active) { abortRun(run); run.interrupted = true; }
     shutdown = Promise.all(active.map(async (run) => {
       await run.starting;
       await run.session?.abort();
@@ -752,7 +872,7 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     if (message?.role !== 'assistant' || message.stopReason !== 'aborted') return undefined;
     for (const run of runs.values()) {
       if (run.status !== 'running') continue;
-      run.aborted = true;
+      abortRun(run);
       void run.session?.abort().catch((error) => reportUncertain(run, error));
     }
     return undefined;
