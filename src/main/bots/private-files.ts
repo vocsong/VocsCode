@@ -13,7 +13,7 @@ function pathKey(target: string): string {
   if (process.platform !== 'win32') return absolute;
   const { root } = path.parse(absolute);
   return root.toLowerCase() + absolute.slice(root.length).split(path.sep)
-    .map((part) => part.split(':', 1)[0]!.replace(/[ .]+$/, '').toLowerCase()).join(path.sep);
+    .map((part) => (part.split(':', 1)[0] ?? '').replace(/[ .]+$/, '').toLowerCase()).join(path.sep);
 }
 
 function reserved(name: string): boolean {

@@ -114,8 +114,8 @@ function parseAuthorityJson(text: string): unknown {
   for (const [token, key] of text.matchAll(/("(?:[^"\\]|\\[\s\S])*")(?=[\t\r\n ]*:)|"(?:[^"\\]|\\[\s\S])*"|[{}]/g)) {
     if (key !== undefined) {
       const name = JSON.parse(key) as string;
-      const current = members.at(-1)!;
-      if (current.has(name)) throw new BotFault('store_unavailable');
+      const current = members.at(-1);
+      if (!current || current.has(name)) throw new BotFault('store_unavailable');
       current.add(name);
     } else if (token === '{') members.push(new Set());
     else if (token === '}') members.pop();
