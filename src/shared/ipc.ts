@@ -6,7 +6,7 @@ import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './h
 import type {
   BotCatalog, BotChatRequest, BotChatResult, BotEditRequest, BotJobDraft, BotJobStartRequest, BotJobStartResult,
   BotMemoryEditRequest, BotPreferences, BotPreflight, BotPreviewStatus, BotProfile, BotProfileInput,
-  BotManagedHistory, BotManagedSessionEvent, BotManagedStopResult, BotResult, BotSnapshot, BotTemplate, BotVersionRequest
+  BotBoundJob, BotManagedHistory, BotManagedSessionEvent, BotManagedStopResult, BotRevokeGrantRequest, BotResult, BotSnapshot, BotTemplate, BotVersionRequest
 } from './bots';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
@@ -261,6 +261,8 @@ export interface IpcContract {
   'bots:chat': [BotChatRequest, BotResult<BotChatResult>];
   'bots:history': [{ sessionId: string }, BotResult<BotManagedHistory>];
   'bots:stop': [{ sessionId: string }, BotResult<BotManagedStopResult>];
+  'bots:clearCheck': [{ sessionId: string }, BotResult<BotBoundJob>];
+  'bots:revokeGrant': [BotRevokeGrantRequest, BotResult<BotBoundJob>];
 
   /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
   'sharedSkills:list': [void, SharedSkillInfo[]];

@@ -395,15 +395,16 @@ export class SessionManager {
   async runManaged(
     id: string, managed: ManagedSessionProvenance, harness: HarnessId, model: string, text: string,
     run: (emit: (event: Extract<SessionEvent, { type: 'item.upsert' }>) => Promise<void>, signal: AbortSignal) => Promise<void>,
-    publish: (envelope: SessionEventEnvelope) => void
+    publish: (envelope: SessionEventEnvelope) => void,
+    controller = new AbortController()
   ): Promise<void> {
+    if (controller.signal.aborted) return;
     const at = Date.now();
     await this.deps.store.admitManaged({
       id, managed, title: 'Vocs Bots · Scripted', createdAt: at, updatedAt: at, status: 'idle', queued: 0,
       config: { harness, model: { provider: 'scripted', model }, projectRoot: '', permissionMode: 'ask' },
       cwd: '', harnessRef: {}, usage: emptyUsage()
     });
-    const controller = new AbortController();
     this.managedRuns.set(id, controller);
     const emit = async (event: Extract<SessionEvent, { type: 'item.upsert' }>) => {
       if (this.managedRuns.get(id) !== controller || controller.signal.aborted) return;

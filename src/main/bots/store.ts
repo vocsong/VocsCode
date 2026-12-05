@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { BOT_AUDIT_LIMIT, BOT_SCHEMA_VERSION, type BotAuditEvent, type BotErrorCode } from '../../shared/bots';
+import { BOT_AUDIT_KINDS, BOT_AUDIT_LIMIT, BOT_AUDIT_REASONS, BOT_LIFECYCLE_STATES, BOT_SCHEMA_VERSION, BOT_STOP_REASONS, type BotAuditEvent, type BotErrorCode } from '../../shared/bots';
 import { SHARED_SKILL_NAME } from '../../shared/shared-skills';
 import { writeJson } from '../util/fs';
 import { BOT_STORE_FILENAME } from './private-files';
@@ -45,7 +45,8 @@ export const botRequest = {
   draft,
   start: z.strictObject({ draft, actionId: id }),
   chat: target.extend({ text: nonblank(16_000) }),
-  session: z.strictObject({ sessionId: z.string().regex(/^managed_[A-Za-z0-9-]{36}$/) })
+  session: z.strictObject({ sessionId: z.string().regex(/^managed_[A-Za-z0-9-]{36}$/) }),
+  revokeGrant: z.strictObject({ sessionId: z.string().regex(/^managed_[A-Za-z0-9-]{36}$/), grantId: uuid, expectedVersion: version })
 };
 
 const binding = z.strictObject({ hostId: uuid, harness: id, model, billingRoute: z.enum(['unknown', 'subscription', 'api']), policyVersion: version, runner: z.enum(['scripted', 'qualified']) });
@@ -56,7 +57,7 @@ const jobBase = { brief: nonblank(16_000), grantsVersion: version, createdAt: ti
 const job = z.union([
   run.extend({
     ...jobBase, projectId: id, grants: z.array(grant).max(32), workspaceRef: id.nullable(),
-    state: z.enum(['queued', 'starting', 'running', 'awaiting_owner', 'completed', 'blocked', 'failed', 'cancelled', 'interrupted']), checkRequired: z.boolean()
+    state: z.enum(BOT_LIFECYCLE_STATES), checkRequired: z.boolean(), stopReason: z.enum(BOT_STOP_REASONS).optional()
   }),
   run.extend({
     ...jobBase, brief: plain(16_000), projectId: id.nullable(), binding: z.null(), grants: z.tuple([]),
@@ -66,8 +67,8 @@ const job = z.union([
 const receipt = z.strictObject({ ownerId: uuid, botId: uuid, actionId: id, requestDigest: digest, jobId: uuid, sessionId: id.nullable(), createdAt: time });
 const audit = z.strictObject({
   sequence: version, ownerId: uuid, botId: uuid, jobId: uuid.nullable(), actor: z.literal('owner'),
-  kind: z.enum(['profile_created', 'profile_edited', 'profile_archived', 'memory_edited', 'memory_forgotten', 'chat_blocked', 'job_blocked']),
-  at: time, policyVersion: version, reason: z.enum(['archived', 'brief_required', 'project_required', 'selection_required', 'host_unavailable', 'runner_unqualified']).nullable()
+  kind: z.enum(BOT_AUDIT_KINDS),
+  at: time, policyVersion: version, reason: z.enum(BOT_AUDIT_REASONS).nullable()
 });
 const stateSchema = z.strictObject({
   schemaVersion: z.literal(BOT_SCHEMA_VERSION), previewEnabled: z.boolean(),
@@ -170,6 +171,10 @@ export class BotStore {
     return this.ordered(() => this.load());
   }
 
+  inspect<T>(read: (state: BotState | null) => T): Promise<T> {
+    return this.ordered(async () => read(await this.load()));
+  }
+
   setPreview(enabled: boolean): Promise<{ enabled: boolean }> {
     return this.ordered(async () => {
       const prior = await this.load();
@@ -181,6 +186,14 @@ export class BotStore {
   /** Only trusted main code may write. Reject before commit; no partially published memory state. */
   transact<T>(update: (state: BotState) => T | Promise<T>): Promise<T> {
     return this.ordered(async () => this.update(await this.load(), update));
+  }
+
+  /** Reconcile only an existing store with outstanding work under the same lock as reservations. */
+  reconcile(needed: (state: BotState) => boolean, update: (state: BotState) => null): Promise<null> {
+    return this.ordered(async () => {
+      const state = await this.load();
+      return state && needed(state) ? this.update(state, update) : null;
+    });
   }
 
   /** Look up a durable result under the same lock that would reserve a new one. */

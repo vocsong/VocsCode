@@ -17,7 +17,8 @@ const messages: Record<BotErrorCode, string> = {
   store_unavailable: 'Private bot data could not be read or validated. Bot changes are blocked.',
   unsupported_schema: 'This version of Vocs Code cannot read the private bot data format.',
   write_failed: 'Private bot data could not be saved. No changes were committed.',
-  action_conflict: 'This action ID is already in use with a different request.'
+  action_conflict: 'This action ID is already in use with a different request.',
+  check_required: 'Check the interrupted job before using this host again.'
 };
 
 function failure(error: unknown): BotError {
@@ -25,7 +26,7 @@ function failure(error: unknown): BotError {
   return { code, message: messages[code] };
 }
 
-function validated<S extends z.ZodType, T>(schema: S, run: (request: z.output<S>) => Promise<T>): (raw: unknown) => Promise<BotResult<T>> {
+function validate<S extends z.ZodType, T>(schema: S, run: (request: z.output<S>) => Promise<T>): (raw: unknown) => Promise<BotResult<T>> {
   return async (raw) => {
     try {
       const parsed = schema.safeParse(raw);
@@ -39,7 +40,11 @@ function validated<S extends z.ZodType, T>(schema: S, run: (request: z.output<S>
 
 export function registerBotHandlers({ deps, handle }: HandlerContext, skills: () => SharedSkillsStore, scripted?: ScriptedBotRunner, publish?: PublishScriptedEvent): void {
   let service: BotService | undefined;
-  const bots = () => service ??= new BotService(new BotStore(deps.desktop.userDataPath()), { list: () => skills().list() }, deps.sessions, scripted, publish);
+  const bots = () => service ??= new BotService(new BotStore(deps.desktop.userDataPath()), { list: () => skills().list(), resolve: (name) => skills().resolve(name) }, deps.sessions, scripted, publish);
+  const validated = <S extends z.ZodType, T>(schema: S, run: (request: z.output<S>) => Promise<T>) => validate(schema, async (request) => {
+    await bots().ready();
+    return run(request);
+  });
   const readStatus = validated(botRequest.none, () => bots().status());
   handle('bots:status', async (request) => {
     const result = await readStatus(request);
@@ -59,4 +64,6 @@ export function registerBotHandlers({ deps, handle }: HandlerContext, skills: ()
   handle('bots:chat', validated(botRequest.chat, (input) => bots().chat(input)));
   handle('bots:history', validated(botRequest.session, ({ sessionId }) => bots().history(sessionId)));
   handle('bots:stop', validated(botRequest.session, ({ sessionId }) => bots().stop(sessionId)));
+  handle('bots:clearCheck', validated(botRequest.session, ({ sessionId }) => bots().clearCheck(sessionId)));
+  handle('bots:revokeGrant', validated(botRequest.revokeGrant, (input) => bots().revokeGrant(input)));
 }
