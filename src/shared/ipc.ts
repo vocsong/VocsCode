@@ -68,7 +68,7 @@ import type {
   UserInput
 } from './types';
 import type { AgentClientContext, AgentState } from './agent';
-import type { BotProfile, JobProposal } from './bot-types';
+import type { BotJob, BotProfile, EvidenceEvent, JobProposal } from './bot-types';
 import type { ChatImportPreview, ChatImportSource } from './chat-import';
 import type { ExecutionRecord } from './analytics/records';
 import type { KnowledgeGraph, KnowledgePageDetail, KnowledgeSearchResult, KnowledgeView } from './knowledge';
@@ -592,6 +592,10 @@ export interface IpcContract {
   'bots:unarchive': [{ id: string }, BotProfile];
   /** Vocs Bots: list pending job proposals. */
   'bots:listProposals': [{}, JobProposal[]];
+  /** Vocs Bots: list jobs for a specific bot. */
+  'bots:listJobs': [{ botId: string }, BotJob[]];
+  /** Vocs Bots: get local audit events for a job. */
+  'bots:auditEvents': [{ botId: string; jobId: string }, EvidenceEvent[]];
 }
 
 export type IpcChannel = keyof IpcContract;
