@@ -155,7 +155,7 @@ export function buildGraph(root = REPO_ROOT, files = listFiles(root)) {
         cache.set(key, target);
       }
       Object.assign(edge, target);
-      if (edge.to && (edge.to.startsWith('..') || edge.to.includes('node_modules/'))) { delete edge.to; edge.external = true; }
+      if (edge.to && (/^\.\.(?:\/|$)/.test(edge.to) || edge.to.includes('node_modules/'))) { delete edge.to; edge.external = true; }
       edges.push(edge);
     }
   }

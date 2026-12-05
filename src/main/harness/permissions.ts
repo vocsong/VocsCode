@@ -40,11 +40,12 @@ export function gateAction(
 }
 
 /** True when `target` (absolute or relative to cwd) resolves outside cwd. */
-export function isOutsideWorkspace(cwd: string, target: string | undefined, pathMod: { resolve: (...p: string[]) => string; relative: (a: string, b: string) => string; isAbsolute: (p: string) => boolean }): boolean {
+export function isOutsideWorkspace(cwd: string, target: string | undefined, pathMod: { resolve: (...p: string[]) => string; relative: (a: string, b: string) => string; isAbsolute: (p: string) => boolean; sep: string }): boolean {
   if (!target) return false;
   const abs = pathMod.resolve(cwd, target);
   const rel = pathMod.relative(pathMod.resolve(cwd), abs);
-  return rel.startsWith('..') || pathMod.isAbsolute(rel);
+  // Only a whole `..` segment leaves cwd; `..foo` is an ordinary child name.
+  return rel === '..' || rel.startsWith(`..${pathMod.sep}`) || pathMod.isAbsolute(rel);
 }
 
 /**
