@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -95,16 +95,16 @@ it.each([
   ['src/main/control/journal.ts', ['e2e.remote', 'formal.control-journal-idempotency', ...changedTests, ...staticChecks]],
   ['relay/src/control-host.ts', ['e2e.remote', 'formal.relay-control-rpc', ...changedTests, 'offline.relay-do', ...staticChecks]],
   ['tests/formal-relay-control-rpc.test.ts', ['formal.relay-control-rpc', ...changedTests, ...staticChecks]],
-  ['src/main/session-compaction.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
-  ['tests/formal-compaction-window.test.ts', ['formal.compaction-window', 'formal.compaction-exclusivity', ...changedTests, ...staticChecks]],
+  ['src/main/session-compaction.ts', ['formal.compaction-window',...changedTests, ...staticChecks]],
+  ['tests/formal-compaction-window.test.ts', ['formal.compaction-window',...changedTests, ...staticChecks]],
   ['tests/formal-session-approvals.test.ts', ['formal.session-approvals', ...changedTests, ...staticChecks]],
   ['tests/formal-session-store-persistence.test.ts', ['formal.session-store-persistence', ...changedTests, ...staticChecks]],
 
   ['relay/src/pairing.ts', ['formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
 
 
-  ['relay/src/devices.ts', ['e2e.remote', 'formal.relay-device-auth', 'formal.relay-device-revocation', 'formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
-  ['tests/fake-relay.ts', ['formal.relay-device-auth', 'formal.relay-device-revocation', ...changedTests, ...staticChecks]],
+  ['relay/src/devices.ts', ['e2e.remote', 'formal.relay-device-auth','formal.relay-pairing', ...changedTests, 'offline.relay-do', ...staticChecks]],
+  ['tests/fake-relay.ts', ['formal.relay-device-auth',...changedTests, ...staticChecks]],
 
 
   ['src/main/util/fs.ts', ['formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
@@ -114,8 +114,8 @@ it.each([
   ['src/renderer/public/probe.css', rendererChecks],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
-  ['src/main/remote/analytics-sync.ts', ['e2e.remote', 'e2e.web-dashboard', 'formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],
-  ['tests/formal-analytics-sync.test.ts', ['formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],
+  ['src/main/remote/analytics-sync.ts', ['e2e.remote', 'e2e.web-dashboard', 'formal.analytics-sync',...changedTests, ...staticChecks]],
+  ['tests/formal-analytics-sync.test.ts', ['formal.analytics-sync',...changedTests, ...staticChecks]],
 
   ['src/main/remote/terminal-streams.ts', ['e2e.remote', 'formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
   ['src/shared/remote-terminal.ts', ['formal.remote-terminal-streams', ...changedTests, ...staticChecks]],
@@ -137,15 +137,34 @@ it.each([
   });
 });
 
-it.each([
-  ['formal.analytics-sync', '.vocs/playbooks/formal/analytics-sync.md'],
-  ['formal.analytics-sync-coalescing', '.vocs/playbooks/formal/analytics-sync-coalescing.md'],
-])('routes the shared analytics test file to the required %s procedure', (id, procedure) => {
+it('routes a formal test file to its required suite command', () => {
   withRepo(({ write, commit, run }) => {
     write('tests/formal-analytics-sync.test.ts', 'changed\n');
     commit();
-    expect(plan(run()).checks).toContainEqual(expect.objectContaining({ id, kind: 'manual', required: true, procedure }));
+    expect(plan(run()).checks).toContainEqual(expect.objectContaining({
+      id: 'formal.analytics-sync', kind: 'suite', required: true, command: 'npm run test:unit -- tests/formal-analytics-sync.test.ts',
+    }));
   });
+});
+
+it('registers every formal check as a runnable suite and every formal test file in the policy', () => {
+  type Rule = { id: string; paths: string[]; checks: { id: string; kind: string; required: boolean; command?: string }[] };
+  const { rules } = JSON.parse(readPolicy()) as { rules: Rule[] };
+  const formal = rules.flatMap((rule) => rule.checks.filter(({ id }) => id.startsWith('formal.')).map((check) => ({ rule, check })));
+  expect(formal.length).toBeGreaterThan(0);
+  const named = new Set<string>();
+  for (const { rule, check } of formal) {
+    expect(check, check.id).toMatchObject({ kind: 'suite', required: true });
+    const suite = check.command?.match(/^npm run test:unit -- (tests\/[\w.-]+\.test\.ts)$/)?.[1];
+    expect(suite, `${check.id}: ${check.command}`).toBeTypeOf('string');
+    expect(existsSync(path.join(root, suite!)), suite).toBe(true);
+    // Editing the check itself must select it again.
+    expect(rule.paths, check.id).toContain(suite);
+    named.add(suite!);
+  }
+  const files = readdirSync(path.join(root, 'tests')).filter((name) => /^formal-.*\.test\.ts$/.test(name)).map((name) => `tests/${name}`);
+  expect(files.length).toBeGreaterThan(0);
+  expect(files.filter((suite) => !named.has(suite)), 'formal test files with no formal.* policy rule').toEqual([]);
 });
 
 it('selects the pack version command only when present at a pinned commit', () => {
@@ -211,7 +230,7 @@ it('never lets the candidate or the working tree remove a trusted requirement', 
     write(policyPath, 'not even JSON');
     const result = plan(run());
     expect(result).toMatchObject({ policyChanged: true, policySource: 'base' });
-    expect(result.checks).toContainEqual(expect.objectContaining({ id: 'formal.session-completion-ownership', required: true, kind: 'manual' }));
+    expect(result.checks).toContainEqual(expect.objectContaining({ id: 'formal.session-completion-ownership', required: true, kind: 'suite' }));
   });
 });
 
@@ -434,6 +453,8 @@ it('selects the documented flow checks for tracked coverage-map paths', () => {
     'e2e.vision': ['src/renderer/src/attachments.tsx', 'src/main/runtime.ts', 'src/renderer/src/components/analytics/AnalyticsView.tsx'],
     'e2e.models': ['src/renderer/src/capabilities.tsx', 'src/main/harness/antigravity.ts', 'src/renderer/src/components/HarnessSetup.tsx', 'src/renderer/src/components/SessionControls.tsx'],
     'e2e.doctor': ['src/renderer/src/components/composer/slash-commands.ts'],
+    'e2e.harness-setup': ['src/main/harness-setup.ts', 'src/shared/setup-steps.ts', 'src/renderer/src/components/setup/SetupChecklist.tsx', 'src/renderer/src/components/settings/HarnessesSection.tsx'],
+    'e2e.goal': ['src/main/session-goal.ts', 'src/shared/goal-driver.ts', 'src/renderer/src/components/RightPanel.tsx'],
     'e2e.shared-skills': ['src/main/handlers/shared-skills.ts'],
     'e2e.harness-commands': ['src/shared/harness-commands.ts'],
     'e2e.usage': ['src/renderer/src/components/SubscriptionUsage.tsx'],

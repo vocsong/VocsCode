@@ -1,3 +1,14 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): for each watcher the watch
+ * answer precedes any reset, each reset waits for ACKs of the previous snapshot and all sent output,
+ * and data frames rebuild the current source screen without gaps or duplicates, including after a
+ * desktop clear.
+ * Not covered: terminal-emulator clear semantics (the fake replaces the whole screen), repeated
+ * overflow that exhausts snapshot retries, stale or duplicate snapshot ACKs, terminal closure,
+ * resizes, scrollback trimming, failed or oversize sends, the real PTY, browser or relay,
+ * re-watching an active viewer, unwatch before the watch answer, unwatch of viewer `a`, and
+ * `dropClient` or `dropAll` as generated steps.
+ */
 import fc from 'fast-check';
 import { expect, it, vi } from 'vitest';
 import { RemoteTerminalStreams, type TerminalSource } from '../src/main/remote/terminal-streams';

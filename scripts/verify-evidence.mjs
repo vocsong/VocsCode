@@ -1,3 +1,32 @@
+/**
+ * Portable verification records, version 1: compare a recorded result with a current snapshot of
+ * the same checks. Never runs a check and never reads the referenced evidence.
+ *
+ *   node verify-evidence.mjs snapshot <current.json>              print the fingerprinted snapshot
+ *   node verify-evidence.mjs verify <record.json> <current.json>
+ *     exit 0: `PASS: <n> required check(s)` on stdout
+ *     exit 1: a required entry is missing, stale or not PASS; each problem on stderr
+ *     exit 2: usage, malformed JSON/schema, unsupported version or unreadable input, on stderr
+ *
+ * Standalone: Node.js 20+, no packages. tests/verify-evidence.test.ts has a worked example.
+ *
+ * current.json is UTF-8 JSON with exactly { version: 1, task, entries } and each entry exactly
+ * { criterion, required, check, inputs }. task and criterion are non-blank, criteria are unique,
+ * and at least one entry is required. `check` is the exact invocation or procedure, compared as
+ * text. Each entry has at least one input: { path } hashes the raw file bytes (relative paths
+ * resolve from current.json's directory) and { name, value } hashes the exact UTF-8 string.
+ * A snapshot replaces inputs with { id, sha256 }: ids `file:<path>` or `value:<name>`, unique and
+ * sorted by UTF-16 code unit; lowercase hex SHA-256.
+ * record.json is a snapshot plus decisions, holds and next (arrays of non-blank notes that gate
+ * nothing) and, on each entry, status (PASS, FAIL, BLOCKED or NOT RUN) and evidenceRefs (at least
+ * one for PASS or FAIL).
+ * Anything required in either document must exist in both with the same task, required flag, check,
+ * input ids and digests, and a recorded PASS; otherwise it reports MISSING, STALE or its status.
+ * Optional entries do not gate, but a malformed entry or unreadable file is still an input error.
+ *
+ * Library: validateEvidence(record, currentSnapshot) takes parsed JSON, does no I/O and returns
+ * { exitCode, required, problems }.
+ */
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';

@@ -174,32 +174,13 @@ catalog request ordering prevent discarded in-flight results from reviving stale
 
 ## Verification
 
-See the onboarding row in [TESTING.md](TESTING.md). Offline tests cover prerequisite decisions,
-SDK repair, pinned/bundled runtime intent, unknown authentication, fixed launch arguments and
-quoting, desktop dispatch authorization, stale checks, draft/save failures, and modal focus.
+See the onboarding row in [TESTING.md](TESTING.md).
 
-`e2e.harness-setup` drives the New Session checklist for an unusable Pi SDK off the real
-main-process SDK probe: a failed install (npm kept off PATH, so no network), an in-place path change
-that keeps the draft, and the hand-off to the expanded Settings row.
-
-The guarded `e2e.models`, `e2e.vision`, `e2e.instructions` and `e2e.session-view` suites exercise
-clean profiles, real IPC and persistence, first-run choices, Settings/Home recovery, dismissal versus skip/restart,
-import, compact layout, subscription choices without mandatory API keys, and API/local catalog
-failure → retry → model persistence → restart. API tests use only a fake key and a loopback server;
-they assert catalog request counts and no coding session creation. Home recovery also preserves agent/model
-defaults and restores keyboard focus without creating a session. Vendor credential homes and
-Windows APPDATA/LOCALAPPDATA must exist as isolated directories: Codex refuses a nonexistent
-explicit CODEX_HOME. The OpenAI-wire catalog client retries a 503 once before reporting failure.
-
-Screenshots from isolated Electron profiles are generated under `tests/artifacts/onboarding-*.png`.
 Offline launcher tests are not live OAuth certification. Real vendor consent/login, paid access,
 macOS/Linux terminal UX and packaged-installer repair still require separate qualification; do not
 infer those from catalog checks or from a green Windows development-build suite.
 
-## Reviewed screenshots
-
-These are the real development app on the current session-view layout, using isolated fixtures,
-not mockups. The API model in the summary is a loopback fixture, not evidence of paid model access.
+## Screenshots
 
 ![Choose one agent, light theme](images/onboarding-agents.png)
 

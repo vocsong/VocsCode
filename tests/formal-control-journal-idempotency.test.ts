@@ -1,3 +1,12 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): one send intent, identified by
+ * its admission window and idempotency key, executes at most once, and its finished receipt never
+ * changes across retries, restart or pruning.
+ * Not covered: `sessions.create`, execution-phase write failures, real process termination,
+ * multi-process writers, grant changes, capacity limits, harness behaviour. Only the admission race
+ * overlaps two request calls: there is no barrier-controlled live retry at `accepted`, no multiple
+ * retries during one running job, and no arbitrary cross-step overlap.
+ */
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';

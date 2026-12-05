@@ -85,6 +85,13 @@ describe('the retired /app path', () => {
     expect(config).toMatch(/"run_worker_first":\s*\["\/app",\s*"\/app\/\*"\]/);
   });
 
+  it('keeps the workers.dev route off and the control-MCP flags unset in the committed config', async () => {
+    // Turning either on is a deploy-time decision that needs its own human authorization.
+    const config = (await read('relay/wrangler.jsonc')).replace(/^\s*\/\/.*$/gm, '');
+    expect(config).toMatch(/"workers_dev":\s*false/);
+    expect(config).not.toMatch(/CONTROL_[A-Z_]*ENABLED/);
+  });
+
   it('has new desktops open /dashboard directly', () => {
     expect(connectLink('https://code.vocs.io', 'c'.repeat(64))).toBe(`https://code.vocs.io/dashboard?connect=${'c'.repeat(64)}`);
   });

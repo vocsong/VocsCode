@@ -1,3 +1,14 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): every forwarded control request
+ * settles exactly once, by a matching reply on the socket that carried it, timeout, socket close or
+ * supersession, and neither pending-request cap is exceeded.
+ * Known surviving mutants: removing `pending.hostId !== hostId` alone, or `pending.socket !== ws`
+ * alone. The delivering socket's fixed host tag, the current-socket checks and the synchronous
+ * supersession in `opened()` mask each one; the test does not forge host tags or bypass `opened()`.
+ * Not covered: repeated attempts to resolve one promise, auth or HTTP routing, revocation,
+ * malformed frames, caller abort, principal expiry, send failures, discovery fan-out, Durable
+ * Object hibernation and restart.
+ */
 import fc from 'fast-check';
 import { expect, it, vi } from 'vitest';
 import { ControlHostBridge } from '../relay/src/control-host';

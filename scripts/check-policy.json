@@ -11,7 +11,7 @@
       "id": "playbook-content",
       "paths": ["resources/skills/v*/**", ".vocs/playbooks/**", "src/main/skill-pack*.ts", "src/renderer/**/SkillPackControls.tsx"],
       "checks": [
-        { "id": "offline.playbook-skills", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/v-playbooks.test.ts tests/varchitect-report.test.ts tests/skill-pack-ui.test.tsx tests/skill-pack.test.ts tests/skills.test.ts tests/handler-registry.test.ts" }
+        { "id": "offline.playbook-skills", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/v-playbooks.test.ts tests/varchitect-report.test.ts tests/skill-pack-ui.test.tsx tests/skill-pack.test.ts tests/skill-pack-upgrade.test.ts tests/skills.test.ts tests/handler-registry.test.ts tests/playbook-acceptance.test.ts" }
       ]
     },
     {
@@ -62,7 +62,7 @@
       "id": "static-checks",
       "paths": [".oxlintrc.json", "scripts/static-budget.*", "scripts/check-imports.mjs", "scripts/lint-suggest.mjs"],
       "checks": [
-        { "id": "offline.static-checks", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/static-budget.test.ts tests/import-graph.test.ts tests/lint-suggest.test.ts" }
+        { "id": "offline.static-checks", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/static-budget.test.ts tests/import-graph.test.ts tests/lint-suggest.test.ts tests/lint-command.test.ts" }
       ]
     },
     {
@@ -81,7 +81,7 @@
     },
     {
       "id": "windows-runtime-release",
-      "note": "docs/TESTING.md:57 lists Windows ownership/recovery in the Release tier; the Terminal panel coverage row (line 224) calls for e2e.terminal, not a Windows offline gate.",
+      "note": "Windows ownership and recovery belongs to the release tier. The session-and-terminal rule selects e2e.terminal for terminal changes.",
       "paths": ["src/main/terminal.ts", "src/main/harness/spawn.ts"],
       "checks": [
         { "id": "windows.offline", "kind": "suite", "required": false, "command": "node scripts/test-windows-offline.mjs", "needs": ["windows"] }
@@ -99,133 +99,112 @@
       "id": "session-completion-ownership",
       "paths": ["src/main/session-manager.ts", "src/main/store.ts", "src/main/harness/**", "tests/session-stop.test.ts"],
       "checks": [
-        { "id": "formal.session-completion-ownership", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/session-completion-ownership.md" }
+        { "id": "formal.session-completion-ownership", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/session-stop.test.ts" }
       ]
     },
     {
       "id": "analytics-sync",
       "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
       "checks": [
-        { "id": "formal.analytics-sync", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/analytics-sync.md" }
-      ]
-    },
-    {
-      "id": "analytics-sync-coalescing",
-      "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
-      "checks": [
-        { "id": "formal.analytics-sync-coalescing", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/analytics-sync-coalescing.md" }
+        { "id": "formal.analytics-sync", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-analytics-sync.test.ts" }
       ]
     },
     {
       "id": "updater-phases",
       "paths": ["src/main/updater.ts", "src/main/updater-electron.ts", "tests/formal-updater-phases.test.ts"],
       "checks": [
-        { "id": "formal.updater-phases", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/updater-phases.md" }
+        { "id": "formal.updater-phases", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-updater-phases.test.ts" }
       ]
     },
     {
       "id": "remote-terminal-streams",
       "paths": ["src/main/remote/terminal-streams.ts", "src/shared/remote-terminal.ts", "tests/formal-remote-terminal-streams.test.ts"],
       "checks": [
-        { "id": "formal.remote-terminal-streams", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/remote-terminal-streams.md" }
+        { "id": "formal.remote-terminal-streams", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-remote-terminal-streams.test.ts" }
       ]
     },
     {
       "id": "control-journal-idempotency",
       "paths": ["src/main/control/journal.ts", "src/main/control/service.ts", "tests/formal-control-journal-idempotency.test.ts"],
       "checks": [
-        { "id": "formal.control-journal-idempotency", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/control-journal-idempotency.md" }
+        { "id": "formal.control-journal-idempotency", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-control-journal-idempotency.test.ts" }
       ]
     },
     {
       "id": "relay-control-rpc",
       "paths": ["relay/src/control-host.ts", "tests/formal-relay-control-rpc.test.ts"],
       "checks": [
-        { "id": "formal.relay-control-rpc", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-control-rpc.md" }
+        { "id": "formal.relay-control-rpc", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-relay-control-rpc.test.ts" }
       ]
     },
     {
       "id": "compaction-window",
       "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
       "checks": [
-        { "id": "formal.compaction-window", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/compaction-window.md" }
-      ]
-    },
-    {
-      "id": "compaction-exclusivity",
-      "paths": ["src/main/session-compaction.ts", "tests/formal-compaction-window.test.ts"],
-      "checks": [
-        { "id": "formal.compaction-exclusivity", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/compaction-exclusivity.md" }
+        { "id": "formal.compaction-window", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-compaction-window.test.ts" }
       ]
     },
     {
       "id": "codex-turn-admission",
       "paths": ["src/main/harness/codex-app-server.ts", "tests/formal-codex-turn-admission.test.ts", "tests/codex-turn-state.test.ts"],
       "checks": [
-        { "id": "formal.codex-turn-admission", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/codex-turn-admission.md" }
+        { "id": "formal.codex-turn-admission", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-codex-turn-admission.test.ts" }
       ]
     },
     {
       "id": "native-steer-delivery",
       "paths": ["src/main/harness/native/index.ts", "tests/formal-native-steer-delivery.test.ts"],
       "checks": [
-        { "id": "formal.native-steer-delivery", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/native-steer-delivery.md" }
+        { "id": "formal.native-steer-delivery", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-native-steer-delivery.test.ts" }
       ]
     },
     {
       "id": "session-approvals",
       "paths": ["src/main/session-manager.ts", "tests/formal-session-approvals.test.ts"],
       "checks": [
-        { "id": "formal.session-approvals", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/session-approvals.md" }
+        { "id": "formal.session-approvals", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-session-approvals.test.ts" }
       ]
     },
     {
       "id": "session-store-persistence",
       "paths": ["src/main/store.ts", "tests/formal-session-store-persistence.test.ts"],
       "checks": [
-        { "id": "formal.session-store-persistence", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/session-store-persistence.md" }
+        { "id": "formal.session-store-persistence", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-session-store-persistence.test.ts" }
       ]
     },
     {
       "id": "relay-pairing",
       "paths": ["relay/src/pairing.ts", "relay/src/devices.ts", "tests/formal-relay-pairing.test.ts"],
       "checks": [
-        { "id": "formal.relay-pairing", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-pairing.md" }
+        { "id": "formal.relay-pairing", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-relay-pairing.test.ts" }
       ]
     },
     {
       "id": "relay-device-auth",
       "paths": ["relay/src/devices.ts", "tests/formal-relay-device-auth.test.ts", "tests/fake-relay.ts"],
       "checks": [
-        { "id": "formal.relay-device-auth", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-device-auth.md" }
-      ]
-    },
-    {
-      "id": "relay-device-revocation",
-      "paths": ["relay/src/devices.ts", "tests/formal-relay-device-auth.test.ts", "tests/fake-relay.ts"],
-      "checks": [
-        { "id": "formal.relay-device-revocation", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/relay-device-revocation.md" }
+        { "id": "formal.relay-device-auth", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-relay-device-auth.test.ts" }
       ]
     },
     {
       "id": "pi-input-ordering",
       "paths": ["src/main/harness/pi.ts", "tests/formal-pi-input-ordering.test.ts"],
       "checks": [
-        { "id": "formal.pi-input-ordering", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/pi-input-ordering.md" }
+        { "id": "formal.pi-input-ordering", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-pi-input-ordering.test.ts" }
       ]
     },
     {
       "id": "transcript-snapshot-floor",
       "paths": ["src/main/session-{manager,types,stream}.ts", "src/main/store.ts", "src/main/util/fs.ts", "src/renderer/src/store/sessions-slice.ts", "tests/formal-transcript-snapshot-floor.test.ts"],
       "checks": [
-        { "id": "formal.transcript-snapshot-floor", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/transcript-snapshot-floor.md" }
+        { "id": "formal.transcript-snapshot-floor", "kind": "suite", "required": true, "command": "npm run test:unit -- tests/formal-transcript-snapshot-floor.test.ts" }
       ]
     },
     {
       "id": "user-visible-flows",
       "paths": ["src/renderer/**", "src/web/**"],
       "checks": [
-        { "id": "review.e2e-coverage", "kind": "manual", "required": true, "procedure": "L2: Identify changed user-visible flows. Use the affected-flow row in docs/TESTING.md (or add a suite if no row covers a new flow). Run only the affected no-provider suites with node scripts/e2e-guard.mjs using the same checkout's build. For changes not practical to automate, follow the narrow manual exception in Keeping the suites alive." }
+        { "id": "review.e2e-coverage", "kind": "manual", "required": true, "procedure": "L2: Identify changed user-visible flows. Use the required e2e.* checks in the plan and add coverage for any affected flow they miss. Run the affected no-provider suites with node scripts/e2e-guard.mjs using the same checkout's build. For changes not practical to automate, follow the narrow manual exception in docs/TESTING.md#keeping-the-suites-alive." }
       ]
     },
     {
@@ -268,7 +247,7 @@
       "id": "real-pi",
       "paths": ["src/main/harness/{pi,permissions}.ts", "resources/pi/**", "src/renderer/**/ApprovalCard.tsx", "tests/e2e.pi-tools.test.ts", "tests/pi-questions.integration.test.ts"],
       "checks": [
-        { "id": "live.pi-integration", "kind": "live", "required": true, "procedure": "Run the Pi integration files named in the pi harness coverage row of docs/TESTING.md using VOCS_CODE_PI_INTEGRATION=1 VOCS_CODE_E2E_UI=1 npm run test:unit -- <named files> with real Pi and an isolated build.", "needs": ["real-pi", "electron-build"] }
+        { "id": "live.pi-integration", "kind": "live", "required": true, "procedure": "Run the Pi integration files under Opt-in runs in docs/TESTING.md using VOCS_CODE_PI_INTEGRATION=1 VOCS_CODE_E2E_UI=1 npm run test:unit -- <named files> with real Pi and an isolated build.", "needs": ["real-pi", "electron-build"] }
       ]
     },
     {
@@ -310,7 +289,7 @@
       "id": "remote-pairing-sockets-and-mirror",
       "paths": ["relay/src/{worker,hub,web-client}.ts", "src/main/remote/{host-pairing,relay-client,mirror,mirror-transport}.ts", "tests/smoke.remote-live.test.ts"],
       "checks": [
-        { "id": "live.deployed-relay", "kind": "live", "required": true, "procedure": "After deploy, use npm run test:remote-live with REMOTE_LIVE=1 and the authorized account and credential files described in docs/TESTING.md.", "needs": ["deployed-relay", "relay-credentials"] }
+        { "id": "live.deployed-relay", "kind": "live", "required": true, "procedure": "After an authorized deploy, run npm run test:remote-live with REMOTE_LIVE=1. See the inputs in tests/smoke.remote-live.test.ts and the live-run precautions in docs/TESTING.md.", "needs": ["deployed-relay", "relay-credentials"] }
       ]
     },
     {
@@ -353,6 +332,20 @@
       "paths": ["src/renderer/**/{attachments,capabilities,Composer,ComposerAttachments,ModelPicker,ModelMenu}.tsx", "src/main/harness-setup.ts", "src/main/harness/antigravity.ts", "src/renderer/**/{OnboardingWizard,HarnessSetup,OnboardingProvider,Header,SessionControls,TitleBar,Sidebar,Welcome}.tsx", "tests/e2e.models.test.ts"],
       "checks": [
         { "id": "e2e.models", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.models.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "harness-setup",
+      "paths": ["src/{main,shared}/harness-setup.ts", "src/shared/setup-steps.ts", "src/main/pi/sdk-runtime.ts", "src/renderer/**/components/setup/**", "src/renderer/**/{HarnessSetup,NewSessionDialog}.tsx", "src/renderer/**/settings/HarnessesSection.tsx", "tests/e2e.harness-setup.test.ts"],
+      "checks": [
+        { "id": "e2e.harness-setup", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.harness-setup.test.ts", "needs": ["electron-build"] }
+      ]
+    },
+    {
+      "id": "delegated-goal",
+      "paths": ["src/main/session-goal.ts", "src/shared/{goal-driver,harness-commands}.ts", "src/renderer/**/RightPanel.tsx", "tests/e2e.goal.test.ts"],
+      "checks": [
+        { "id": "e2e.goal", "kind": "suite", "required": true, "command": "node scripts/e2e-guard.mjs tests/e2e.goal.test.ts", "needs": ["electron-build"] }
       ]
     },
     {

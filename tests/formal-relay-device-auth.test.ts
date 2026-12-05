@@ -1,3 +1,14 @@
+/**
+ * L3 formal checks for relay device credentials: bounded fast-check models, not exhaustive proof.
+ * Single use: each challenge and socket ticket redeems at most once. Not covered: `revokeAllExcept`,
+ * `verifyAccessToken`, invalid proofs, expiry, credential rotation, pairing and enrollment
+ * (including `withStoreKeyLock`), route dispatch.
+ * Revocation: once `revokeDevice` resolves, no issuance, verification or ticket use for that device
+ * succeeds, and an in-flight admission cannot recreate the record. Not covered: `revokeAllExcept`,
+ * races on the read-only verification path, host cascades, expiry and rotation as properties,
+ * route and socket handling.
+ * Neither check covers workerd storage semantics.
+ */
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
 import {
