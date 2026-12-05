@@ -46,6 +46,30 @@ export class BotPrivateFiles {
     }
   }
 
+  /** A fresh metadata snapshot, not a substitute for checking opened file handles. */
+  async aliasState(): Promise<'missing' | 'alias-free' | 'uncertain'> {
+    try {
+      const names = await fs.readdir(this.root).catch((error: unknown) => {
+        if (missing(error)) return null;
+        throw error;
+      });
+      if (!names) return 'missing';
+      for (const name of names) {
+        const target = path.join(this.root, name);
+        if (!reserved(path.basename(pathKey(target)))) continue;
+        // lstat also rejects reserved symlinks (including dangling ones).
+        const stat = await fs.lstat(target, { bigint: true }).catch((error: unknown) => {
+          if (missing(error)) return null;
+          throw error;
+        });
+        if (stat && (!stat.isFile() || stat.ino === 0n || stat.nlink !== 1n)) return 'uncertain';
+      }
+      return 'alias-free';
+    } catch {
+      return 'uncertain';
+    }
+  }
+
   async blocks(target: string, opened?: BigIntStats): Promise<boolean> {
     if (this.named(target, this.root)) return true;
     try {

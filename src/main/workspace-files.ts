@@ -147,11 +147,13 @@ export async function listWorkspaceFiles(root: string, relPath?: string, policy?
   const resolved = await resolveInWorkspace(root, relPath);
   if (!resolved || await policy?.blocks(resolved.realTarget)) return [];
 
+  const checkAll = policy && (await policy.namespaceWithin(resolved.realTarget) || await policy.aliasState() === 'uncertain');
   const entries = await fs.readdir(resolved.realTarget, { withFileTypes: true });
   const out: FsEntry[] = [];
   for (const entry of entries) {
     const realPath = path.join(resolved.realTarget, entry.name);
-    if (await policy?.blocks(realPath)) continue;
+    // Directory entries can themselves be symlinks, even when the store has no hard links.
+    if ((checkAll || (!entry.isFile() && !entry.isDirectory())) && await policy?.blocks(realPath)) continue;
     let size: number | undefined;
     if (entry.isFile()) {
       try {

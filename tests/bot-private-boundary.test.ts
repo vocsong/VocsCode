@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { BotPrivateFiles } from '../src/main/bots/private-files';
 import { createHandlerRegistry, type HandlerDeps } from '../src/main/handlers';
 
 const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
@@ -22,10 +23,12 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
-async function fixture() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-file-policy-'));
-  dirs.push(root);
-  const userData = path.join(root, 'data');
+async function fixture({ external = false, hardLink = true } = {}) {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-file-policy-'));
+  dirs.push(base);
+  const root = external ? path.join(base, 'repo') : base;
+  if (external) await fs.mkdir(root);
+  const userData = path.join(base, 'data');
   await fs.mkdir(userData);
   const registry = createHandlerRegistry({
     settings: {}, sessions: { get: () => ({ cwd: root }) },
@@ -40,7 +43,7 @@ async function fixture() {
   await fs.writeFile(tempFile, '');
   await fs.truncate(privateFile, 8);
   await fs.truncate(tempFile, 8);
-  await fs.link(tempFile, alias);
+  if (hardLink) await fs.link(tempFile, alias);
   await fs.writeFile(ordinary, 'ordinary');
   // All opens (including aliases or the ordinary control) get a synthetic content boundary.
   // Keep metadata and handle identity real, but never call a byte-reading syscall on these handles.
@@ -111,6 +114,26 @@ it('omits reserved file entries, including through a directory alias, and refuse
   expect(f.deniedBytes).not.toHaveBeenCalled();
 });
 
+it('skips per-tracked-path checks for summary and aggregate diff with an external alias-free store', async () => {
+  const f = await fixture({ external: true, hardLink: false });
+  const blocks = vi.spyOn(BotPrivateFiles.prototype, 'blocks');
+  capture.mockImplementation(async (_bin, args: string[]) => {
+    const stdout = args.includes('--show-toplevel') ? f.root : args[0] === 'rev-parse' ? 'main'
+      : args[0] === 'ls-tree' || args.includes('--cached') ? 'ordinary.png\0' : '';
+    return { stdout, stderr: '', code: 0 };
+  });
+  await expect(f.invoke('git:summary', {})).resolves.toMatchObject({ isRepo: true, branch: 'main', files: [] });
+  await expect(f.invoke('git:diff', {})).resolves.toEqual({ diff: '' });
+  expect(blocks).not.toHaveBeenCalled();
+});
+
+it('skips per-entry listing checks outside an alias-free store', async () => {
+  const f = await fixture({ external: true, hardLink: false });
+  const blocks = vi.spyOn(BotPrivateFiles.prototype, 'blocks');
+  await expect(f.invoke('fs:list', {})).resolves.toMatchObject([{ name: 'ordinary.png', size: 8 }]);
+  expect(blocks).toHaveBeenCalledTimes(1); // The listed directory itself remains checked.
+});
+
 it('checks tracked and deleted private paths before delegating to a Git patch command', async () => {
   const f = await fixture();
   const patch = vi.fn(() => { throw new Error('Protected Git content command attempted'); });
@@ -123,10 +146,35 @@ it('checks tracked and deleted private paths before delegating to a Git patch co
     throw new Error('Unexpected synthetic Git command');
   });
   const denied = { diff: '', error: 'Private file is not available.' };
+  await expect(f.invoke('git:summary', {})).resolves.toMatchObject({ files: [], error: denied.error });
   await expect(f.invoke('git:diff', { path: 'data/bots.json', staged: true })).resolves.toEqual(denied);
   await expect(f.invoke('git:diff', {})).resolves.toEqual(denied);
   await expect(f.invoke('git:diff', { path: 'ordinary.png' })).resolves.toEqual({ diff: 'ordinary patch' });
   expect(patch).not.toHaveBeenCalled();
+  expect(f.deniedBytes).not.toHaveBeenCalled();
+});
+
+it.each(['hard link', 'directory alias'])('denies a tracked %s to a private file outside the repo', async (kind) => {
+  const f = await fixture({ external: true, hardLink: kind === 'hard link' });
+  const tracked = kind === 'hard link' ? 'linked.png' : 'nested/linked-data/bots.json';
+  if (kind === 'hard link') {
+    expect((await fs.stat(f.tempFile)).nlink).toBe(2);
+    await expect(f.invoke('fs:list', {})).resolves.toMatchObject([{ name: 'ordinary.png' }]);
+  } else {
+    const nested = path.join(f.root, 'nested');
+    await fs.mkdir(nested);
+    await fs.symlink(path.dirname(f.privateFile), path.join(nested, 'linked-data'), process.platform === 'win32' ? 'junction' : 'dir');
+  }
+  const contentCommand = vi.fn(() => { throw new Error('Protected Git content command attempted'); });
+  capture.mockImplementation(async (_bin, args: string[]) => {
+    if (args[0] === 'rev-parse') return { stdout: args.includes('--show-toplevel') ? f.root : 'main', stderr: '', code: 0 };
+    if (args[0] === 'ls-files' || args[0] === 'ls-tree') return { stdout: `${tracked}\0`, stderr: '', code: 0 };
+    return contentCommand();
+  });
+  const error = 'Private file is not available.';
+  await expect(f.invoke('git:summary', {})).resolves.toMatchObject({ files: [], error });
+  await expect(f.invoke('git:diff', {})).resolves.toEqual({ diff: '', error });
+  expect(contentCommand).not.toHaveBeenCalled();
   expect(f.deniedBytes).not.toHaveBeenCalled();
 });
 

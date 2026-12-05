@@ -5,7 +5,7 @@ import type { GitFileStatus, GitSummary } from '../../shared/types';
 import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from '../bots/private-files';
 import { isOutsideWorkspace } from '../harness/permissions';
 import { makeFileChange } from '../util/file-changes';
-import { failure, git, gitRoot, readCapped, timedOut } from './exec';
+import { failure, git, gitRoot, logGit, readCapped, timedOut } from './exec';
 
 /** A large diff deserves more headroom than status probes; a timeout still surfaces instead of truncating. */
 const DIFF_TIMEOUT_MS = 60_000;
@@ -27,8 +27,50 @@ function lineCount(text: string): number {
   return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
+// Walk only directories represented in the index or HEAD. Check their Dirents in bulk:
+// Git for Windows can follow a junction in a tracked path, and the policy also hides symlink aliases.
+async function trackedPathsArePlain(root: string, selected?: string): Promise<boolean> {
+  const literal = process.platform === 'win32' ? ':(icase,literal)' : ':(literal)';
+  const tracked = await git(root, ['ls-files', '-z', '--cached', '--with-tree=HEAD',
+    ...(selected ? ['--', `${literal}${selected}`] : [])]);
+  if (tracked.code !== 0 || tracked.truncated) return false;
+  const children = new Map<string, Set<string>>();
+  for (const name of tracked.stdout.split('\0').filter(Boolean)) {
+    let child = name;
+    while (child) {
+      const slash = child.lastIndexOf('/');
+      const parent = slash < 0 ? '' : child.slice(0, slash);
+      const entry = child.slice(slash + 1);
+      const names = children.get(parent) ?? new Set<string>();
+      if (names.has(entry)) break;
+      names.add(entry);
+      children.set(parent, names);
+      child = parent;
+    }
+  }
+  async function check(dir: string): Promise<boolean> {
+    const names = children.get(dir);
+    if (!names) return true;
+    const entries = await fs.readdir(path.join(root, dir), { withFileTypes: true });
+    const plain = new Set(entries.filter((entry) => entry.isDirectory() || entry.isFile()).map((entry) => entry.name));
+    if ([...names].some((name) => !plain.has(name))) return false;
+    const subdirs = [...names].map((name) => dir ? `${dir}/${name}` : name).filter((name) => children.has(name));
+    return (await Promise.all(subdirs.map(check))).every(Boolean);
+  }
+  try {
+    return await check('');
+  } catch (error) {
+    logGit('debug', `Could not verify tracked directory entries (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}); checking paths individually.`);
+    return false;
+  }
+}
+
 // These commands enumerate path metadata, unlike diff --name-only or --numstat.
 async function trackedPathsArePublic(root: string, policy: BotPrivateFiles, selected?: string): Promise<boolean> {
+  if (!await policy.namespaceWithin(root)) {
+    const aliases = await policy.aliasState();
+    if (aliases === 'missing' || (aliases === 'alias-free' && await trackedPathsArePlain(root, selected))) return true;
+  }
   const index = await git(root, ['ls-files', '-z', '--cached']);
   if (index.code !== 0 || index.truncated) return false;
   const head = await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']);
