@@ -30,7 +30,7 @@ import { ownedAdapter } from './process-context';
 import { renderForkContext } from './fork-context';
 import { promptWithFiles, retainMessageFiles } from './message-files';
 import { builtinServerIds, resolveForSession } from './mcp';
-import type { ApprovalDraft, HarnessContext } from './harness/types';
+import type { ApprovalDraft, HarnessContext, HarnessTurnCompletion } from './harness/types';
 import { createWorktree, gitRoot, gitWorktrees, removeWorktree, restoreWorktree, slugify, worktreeAddForBranch, worktreeInfo, type PrRef } from './git';
 import { isValidRunId, listSubagentRuns, readSubagentRun } from './subagents';
 import { subagentSupport, type AgentTypeInfo, type SubagentRun, type SubagentRunSummary } from '../shared/subagents';
@@ -913,15 +913,18 @@ export class SessionManager {
     if (!firstUpserts?.size) return { items, seq: this.seq };
     // Preserve the disk order of history from before this runtime. For its live items, use
     // first-upsert order even after a checkpoint lands; disk order reflects first write instead.
+    // Project only the live overlay through the same JSON semantics as JSONL (including nested
+    // undefined optionals), so Electron's structured clone sees the same shape after reopening.
+    const snapshotItem = (item: TranscriptItem): TranscriptItem => JSON.parse(JSON.stringify(item)) as TranscriptItem;
     const ordered: TranscriptItem[] = [];
     for (const item of items) {
       const current = active.liveItems.get(item.id);
-      if (!current || history?.ids.has(item.id)) ordered.push(current ? { ...current } : item);
+      if (!current || history?.ids.has(item.id)) ordered.push(current ? snapshotItem(current) : item);
     }
     for (const id of firstUpserts.keys()) {
       if (history?.ids.has(id)) continue;
       const item = active.liveItems.get(id);
-      if (item) ordered.push({ ...item });
+      if (item) ordered.push(snapshotItem(item));
     }
     return { items: ordered, seq: this.seq };
   }
@@ -972,7 +975,12 @@ export class SessionManager {
         return servers;
       },
       ownedMcpIds: () => builtinServerIds(),
-      emit: (event) => { if (current()) this.emit(id, event, runtime?.()); },
+      emit: (event, completion) => {
+        if (!current()) return;
+        const owner = runtime?.();
+        // A retiring runtime may finish its transcript bookkeeping, but no longer owns Goal.
+        this.emit(id, event, owner, owner?.tearingDown ? undefined : completion);
+      },
       requestApproval: (draft) => current() ? this.requestApproval(id, draft) : Promise.resolve({ optionId: 'deny', note: 'Session runtime is no longer current' }),
       updateRef: (patch: Partial<HarnessRef>) => {
         if (!current()) return;
@@ -2085,7 +2093,7 @@ export class SessionManager {
   }
 
   /** Central event sink: persists transcript, updates meta, forwards to renderer, drives goals. */
-  private emit(sessionId: string, event: SessionEvent, runtime?: ActiveSession): void {
+  private emit(sessionId: string, event: SessionEvent, runtime?: ActiveSession, completion?: HarnessTurnCompletion): void {
     if (runtime) this.observeControlled(sessionId, runtime, event);
     // Harness-reported catalogs gain only known provider metadata, then pass through user corrections.
     if (event.type === 'models') {
@@ -2135,7 +2143,7 @@ export class SessionManager {
           else active.checkpoints?.delete(item.id);
         }
         if (item.kind === 'turn' && active) active.turnPending = undefined;
-        if (item.kind === 'turn' && meta) this.onTurnFinished(meta, item);
+        if (item.kind === 'turn' && meta) this.onTurnFinished(meta, item, completion);
         if (item.kind === 'user' && meta) this.deps.analytics.recordUserMessage(meta, item);
         if (item.kind === 'tool') {
           // Keep the model from the start of the call: a model switch before its terminal upsert
@@ -2336,7 +2344,7 @@ export class SessionManager {
     this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)).catch((e) => this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`));
   }
 
-  private onTurnFinished(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>): void {
+  private onTurnFinished(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>, completion?: HarnessTurnCompletion): void {
     this.deps.analytics.recordTurn(meta, turn);
     // One line per turn is the timeline a slow or expensive session is diagnosed from.
     this.deps.log(
@@ -2346,11 +2354,12 @@ export class SessionManager {
     const active = this.active.get(meta.id);
     // Capture the answer and turn ownership synchronously, before another turn can change either.
     const text = active?.lastAssistantText ?? '';
+    const goalReply = completion?.goalReply ?? text;
     if (active) active.lastAssistantText = '';
     const skipFollowup = this.controlled.has(meta.id) || !!active?.sharedSkillTurn;
     const scan = this.deps.scanTurnBuilders;
     if (!scan || !active || meta.archived || this.controlled.has(meta.id) || turn.status === 'interrupted') {
-      this.finishTurnNotice(meta, turn, active, text, skipFollowup);
+      this.finishTurnNotice(meta, turn, active, text, goalReply, skipFollowup);
       return;
     }
 
@@ -2375,12 +2384,12 @@ export class SessionManager {
         const current = this.get(meta.id);
         if (!current || current.archived || current.cwd !== cwd || this.active.get(meta.id) !== active || active.tearingDown || active.turnPending) return;
         if (!signal.aborted && items) this.replaceBuilderItems(meta.id, items);
-        this.finishTurnNotice(current, turn, active, text, skipFollowup);
+        this.finishTurnNotice(current, turn, active, text, goalReply, skipFollowup);
       });
   }
 
   private finishTurnNotice(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>, active: ActiveSession | undefined,
-    text: string, skipFollowup: boolean): void {
+    text: string, goalReply: string, skipFollowup: boolean): void {
     const ongoingActive = !!active && hasOngoingWork(meta);
     // If autonomous background work (subagents, background tasks, hooks) is still running when this
     // parent turn finishes, defer the "done · not viewed" badge and desktop notification until that
@@ -2410,7 +2419,7 @@ export class SessionManager {
     if (skipFollowup) return;
     if (active && turn.status === 'completed') {
       this.scheduleLlmTitle(meta.id, { turnReply: text });
-      this.goals.onTurnCompleted(meta, active, text, ongoingActive);
+      this.goals.onTurnCompleted(meta, active, goalReply, ongoingActive);
     }
   }
 

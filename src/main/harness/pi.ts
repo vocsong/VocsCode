@@ -32,16 +32,36 @@ function toolPath(input: Record<string, unknown> | undefined): string | undefine
   return typeof input?.path === 'string' ? input.path : typeof input?.file_path === 'string' ? input.file_path : undefined;
 }
 
+type PiContentBlock = { type: string; id?: string; text?: string; thinking?: string };
+type PiTextDelta = 'text_delta' | 'thinking_delta';
+type PiAssistantItem = Extract<TranscriptItem, { kind: 'assistant' }>;
+type PiSegmentStart = number | { toolId: string; from: number; crossedOpenSlot?: boolean };
+
+function piContentText(content: PiContentBlock[]): string {
+  return content.flatMap((block) => block?.type === 'text' && block.text ? [block.text] : []).join('');
+}
+
 export class PiAdapter implements HarnessAdapter {
   readonly id = 'pi' as const;
   private child: ChildProcess | null = null;
   private pending = new Map<string, Deferred<unknown>>();
   private _busy = false;
-  private currentAssistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
+  private currentAssistant: PiAssistantItem | null = null;
+  private assistantModel: string | undefined;
+  // An unknown tool position is distinct from an indexed boundary with an unfinished prefix.
+  private assistantContentStart: PiSegmentStart | undefined;
+  private readonly closedSegments: { start: PiSegmentStart; toolId: string; index?: number; openedAt?: number; item: PiAssistantItem | null }[] = [];
+  private lengthTail?: { content: PiContentBlock[]; from: number; model?: string };
+  private readonly completedBlocks = new Map<number, PiContentBlock>();
+  // An indexed delta after an open call belongs to a later row, not currentAssistant.
+  private readonly openToolSlots = new Map<number, string | undefined>();
+  private readonly heldDeltas = new Map<number, { type: PiTextDelta; delta: string }>();
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private declinedTools = new Set<string>();
   private readonly builderWatches = new Map<string, OngoingItem>();
   private turnStartedAt = 0;
+  // null invalidates reply selection until the next admitted turn.
+  private goalReply: string | null = '';
   private readonly usage: PiUsageAndFastMode;
   private readonly subagents: PiSubagentTracker;
   /** stopReason/errorMessage of the last assistant message — pi reports turn failures here, not as events. */
@@ -287,7 +307,10 @@ export class PiAdapter implements HarnessAdapter {
         this.idleReported = false;
         this._busy = true;
         this.subagents.clearWakeup();
-        if (!this.turnStartedAt) this.usage.beginTurn();
+        if (!this.turnStartedAt) {
+          this.goalReply = '';
+          this.usage.beginTurn();
+        }
         this.turnStartedAt = this.turnStartedAt || Date.now();
         this.ctx.emit({ type: 'status', status: 'running' });
         return;
@@ -297,8 +320,11 @@ export class PiAdapter implements HarnessAdapter {
       case 'agent_settled': {
         if (this.settling) return;
         this.settling = true;
-        const finishing = this.finishTurn();
+        // Install the barrier before finalization can emit an event and re-enter the adapter.
+        const settlement = deferred<void>();
+        const finishing = settlement.promise;
         this.turnFinishing = finishing;
+        void this.finishTurn().then(settlement.resolve, settlement.reject);
         void finishing.finally(() => {
           if (this.turnFinishing !== finishing) return;
           this.turnFinishing = null;
@@ -316,8 +342,10 @@ export class PiAdapter implements HarnessAdapter {
         const msg = ev.message as { role?: string; provider?: string; model?: string };
         if (msg?.role === 'assistant') {
           this.usage.onAssistantStart(msg.provider, msg.model);
-          this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true, model: msg.model };
-          this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
+          this.settleAssistant();
+          this.assistantModel = msg.model;
+          this.clearContentBlocks();
+          this.assistantContentStart = 0;
         }
         return;
       }
@@ -325,26 +353,46 @@ export class PiAdapter implements HarnessAdapter {
         // The RPC stream carries the provider's latest usage alongside each content delta. Turn it
         // into a per-message delta so the session totals can move while the model is still working.
         this.usage.reportUsage(ev.usage);
-        const ame = ev.assistantMessageEvent as { type: string; delta?: string; toolCall?: { id: string; name: string; arguments: Record<string, unknown> } } | undefined;
+        const ame = ev.assistantMessageEvent as { type: string; id?: string; partial?: { content?: PiContentBlock[] }; delta?: string; content?: string; contentIndex?: number; toolCall?: { id: string; name: string; arguments: Record<string, unknown> } } | undefined;
         if (!ame) return;
-        // Tool-call start/delta events can arrive after startTool has closed the text bubble. Only
-        // text/thinking deltas may create a bubble; an empty one would be filled with the whole
-        // message by message_end and repeat text already shown before the tool call.
-        if (ame.type === 'text_delta' && ame.delta) {
-          const a = this.ensureAssistant();
-          a.text += ame.delta;
-          this.ctx.emit({ type: 'item.delta', id: a.id, textDelta: ame.delta });
-        } else if (ame.type === 'thinking_delta' && ame.delta) {
-          const a = this.ensureAssistant();
-          a.thinking = (a.thinking ?? '') + ame.delta;
-          this.ctx.emit({ type: 'item.delta', id: a.id, thinkingDelta: ame.delta });
+        // Pi 0.87's JSON RPC serializer omits message_update.message in both lanes. Keep the
+        // indexed end events so we can settle completed blocks even on that compact wire.
+        const cursor = this.assistantContentStart;
+        if (cursor === undefined) return;
+        const { contentIndex: index } = ame;
+        const from = typeof cursor === 'number' ? cursor : cursor.from;
+        const settledBlock = index !== undefined && index >= 0 && index < from;
+        if ((ame.type === 'text_delta' || ame.type === 'thinking_delta') && ame.delta && !settledBlock) {
+          if (index !== undefined && Number.isSafeInteger(index) && index >= from &&
+            ((typeof cursor !== 'number' && cursor.crossedOpenSlot) ||
+              index >= this.assistantDeltaLimit(from) || this.heldDeltas.has(index))) {
+            const held = this.heldDeltas.get(index);
+            this.heldDeltas.set(index, { type: ame.type, delta: (held?.type === ame.type ? held.delta : '') + ame.delta });
+          } else this.streamAssistantDelta(ame.type, ame.delta);
+        } else if ((ame.type === 'toolcall_start' || ame.type === 'toolcall_delta') &&
+          index !== undefined && Number.isSafeInteger(index) && index >= from) {
+          const msg = ev.message as { role?: string; content?: PiContentBlock[] } | undefined;
+          const content = msg?.role === 'assistant' && Array.isArray(msg.content) ? msg.content : ame.partial?.content;
+          const block = content?.[index];
+          const id = ame.id || block?.id || undefined;
+          const openId = this.openToolSlots.get(index);
+          if ((ame.type === 'toolcall_start' || this.openToolSlots.has(index)) && !openId &&
+            (!content || (block?.type === 'toolCall' && (block.id || undefined) === id)) &&
+            (!id || !this.toolItems.has(id))) this.openToolSlots.set(index, id);
+        } else if ((ame.type === 'text_end' || ame.type === 'thinking_end') &&
+          index !== undefined && Number.isSafeInteger(index) && index >= from && typeof ame.content === 'string') {
+          this.completedBlocks.set(index, ame.type === 'text_end'
+            ? { type: 'text', text: ame.content }
+            : { type: 'thinking', thinking: ame.content });
         } else if (ame.type === 'toolcall_end' && ame.toolCall) {
-          this.startTool(ame.toolCall.id, ame.toolCall.name, ame.toolCall.arguments);
+          const msg = ev.message as { role?: string; content?: PiContentBlock[] } | undefined;
+          const content = msg?.role === 'assistant' && Array.isArray(msg.content) ? msg.content : undefined;
+          this.startTool(ame.toolCall.id, ame.toolCall.name, ame.toolCall.arguments, { content, index: ame.contentIndex });
         }
         return;
       }
       case 'message_end': {
-        const msg = ev.message as { role?: string; customType?: string; details?: unknown; display?: boolean; content?: string | { type: string; text?: string; thinking?: string }[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
+        const msg = ev.message as { role?: string; customType?: string; details?: unknown; display?: boolean; content?: string | PiContentBlock[]; model?: string; stopReason?: string; errorMessage?: string; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } } };
         if (msg?.role === 'custom') {
           // pi-subagents reports each finished background run as a custom message; without this the
           // run's spend and tool uses were dropped on the floor.
@@ -356,24 +404,17 @@ export class PiAdapter implements HarnessAdapter {
           this.usage.onAssistantEnd(msg.usage);
           this.lastStopReason = msg.stopReason ?? null;
           this.lastErrorMessage = msg.errorMessage ?? null;
-        }
-        if (msg?.role === 'assistant' && this.currentAssistant) {
-          const a = this.currentAssistant;
-          const content = Array.isArray(msg.content) ? msg.content : [];
-          const text = content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
-          const thinking = content.filter((c) => c.type === 'thinking').map((c) => c.thinking ?? '').join('\n');
-          a.text = text || a.text;
-          a.thinking = thinking || a.thinking;
-          a.streaming = false;
-          a.model = msg.model ?? a.model;
-          this.ctx.emit({ type: 'item.upsert', item: { ...a } });
-          this.currentAssistant = null;
+          if (this.assistantContentStart !== undefined) {
+            this.finishAssistantMessage(this.assistantContentStart, Array.isArray(msg.content) ? msg.content : [], msg.model, msg.stopReason);
+          }
+          if (msg.stopReason === 'aborted' && this.goalReply !== null) this.goalReply = '';
         }
         return;
       }
       case 'tool_execution_start': {
         const e = ev as { toolCallId: string; toolName: string; args: Record<string, unknown> };
         this.startTool(e.toolCallId, e.toolName, e.args);
+        this.releaseLengthTail(e.toolCallId);
         return;
       }
       case 'tool_execution_update': {
@@ -456,28 +497,317 @@ export class PiAdapter implements HarnessAdapter {
     }
   }
 
-  private ensureAssistant(): Extract<TranscriptItem, { kind: 'assistant' }> {
+  private newAssistant(): PiAssistantItem {
+    return { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true, model: this.assistantModel };
+  }
+
+  private ensureAssistant(): PiAssistantItem {
     if (!this.currentAssistant) {
-      this.currentAssistant = { id: shortId('a_'), kind: 'assistant', ts: Date.now(), text: '', thinking: '', streaming: true };
+      this.currentAssistant = this.newAssistant();
       this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
     }
     return this.currentAssistant;
   }
 
-  private startTool(id: string, name: string, args: Record<string, unknown>): void {
+  private streamAssistantDelta(type: PiTextDelta, delta: string): void {
+    const item = this.ensureAssistant();
+    if (type === 'text_delta') {
+      item.text += delta;
+      this.ctx.emit({ type: 'item.delta', id: item.id, textDelta: delta });
+    } else {
+      item.thinking = (item.thinking ?? '') + delta;
+      this.ctx.emit({ type: 'item.delta', id: item.id, thinkingDelta: delta });
+    }
+  }
+
+  private firstOpenToolSlot(exceptId?: string, exceptIndex?: number): number {
+    let first = Infinity;
+    for (const [index, id] of this.openToolSlots) {
+      if (exceptId !== undefined && (id === exceptId || (id === undefined && index === exceptIndex))) continue;
+      first = Math.min(first, index);
+    }
+    return first;
+  }
+
+  private assistantDeltaLimit(from: number): number {
+    let limit = this.firstOpenToolSlot();
+    for (const { index } of this.closedSegments) {
+      if (index !== undefined && index >= from) limit = Math.min(limit, index);
+    }
+    return limit;
+  }
+
+  private releaseHeldDeltas(start: number, limit = this.assistantDeltaLimit(start)): string {
+    let text = '';
+    for (const [index, { type, delta }] of [...this.heldDeltas].sort(([a], [b]) => a - b)) {
+      if (index < limit) {
+        this.heldDeltas.delete(index);
+        if (index >= start) {
+          this.streamAssistantDelta(type, delta);
+          if (type === 'text_delta') text += delta;
+        }
+      }
+    }
+    return text;
+  }
+
+  private clearContentBlocks(): void {
+    this.openToolSlots.clear();
+    this.heldDeltas.clear();
+    this.completedBlocks.clear();
+    this.closedSegments.length = 0;
+    this.lengthTail = undefined;
+    this.assistantContentStart = undefined;
+  }
+
+  private settleAssistant(): void {
+    const item = this.currentAssistant;
+    if (!item) return;
+    this.currentAssistant = null;
+    this.rememberGoalReply(item.text);
+    this.ctx.emit({ type: 'item.upsert', item: { ...item, streaming: false } });
+  }
+
+  private rememberGoalReply(text: string | undefined): void {
+    if (text && this.goalReply !== null) this.goalReply = text;
+  }
+
+  private assistantStartIn(cursor: PiSegmentStart, content: PiContentBlock[], before = content.length): number | undefined {
+    if (typeof cursor === 'number') return cursor;
+    const index = content.findIndex((block, i) => i >= cursor.from && i < before &&
+      block?.type === 'toolCall' && block.id === cursor.toolId);
+    return index < 0 ? undefined : index + 1;
+  }
+
+  private completedContent(start: number, end = Infinity): PiContentBlock[] {
+    return [...this.completedBlocks].filter(([index]) => index >= start && index < end)
+      .sort(([a], [b]) => a - b).map(([, block]) => block);
+  }
+
+  private settleAssistantContent(content: PiContentBlock[], model?: string, row = this.currentAssistant, text = piContentText(content)): PiAssistantItem | null {
+    const thinking = content.flatMap((block) => block?.type === 'thinking' && block.thinking ? [block.thinking] : []).join('\n');
+    const item = row ?? (text || thinking ? this.newAssistant() : null);
+    if (!item) return null;
+    const next = { ...item, text: text || item.text, thinking: thinking || item.thinking, model: model ?? item.model, streaming: false };
+    if (row && row === this.currentAssistant) this.currentAssistant = null;
+    if (item.streaming || next.text !== item.text || next.thinking !== item.thinking || next.model !== item.model) {
+      this.ctx.emit({ type: 'item.upsert', item: next });
+    }
+    return next;
+  }
+
+  private finishAssistantMessage(cursor: PiSegmentStart, content: PiContentBlock[], model?: string, stopReason?: string): void {
+    // Verify fallbacks by ID, and never restore content across a call without a published row.
+    for (const [index, id] of this.openToolSlots) {
+      const block = content[index];
+      if (block?.type !== 'toolCall' || !block.id || !this.toolItems.has(block.id)) continue;
+      // An indexed close already identifies its own slot; a shifted tool cannot
+      // resolve an unrelated anonymous call that occupies the new index.
+      if (id === block.id || (!id && this.closedSegments.some((closed) => closed.toolId === block.id && closed.index === undefined))) {
+        this.openToolSlots.delete(index);
+      }
+    }
+    const pending = content.findIndex((block) => block?.type === 'toolCall' && (!block.id || !this.toolItems.has(block.id)));
+    const updateLimit = this.firstOpenToolSlot();
+    const snapshotLimit = pending < 0 ? Infinity : pending;
+    const positions = new Map<string, number>();
+    const segmentEnds = new Map<number, number>();
+    let segmentStart = 0;
+    for (const [index, block] of content.entries()) {
+      if (block?.type !== 'toolCall') continue;
+      if (block.id) positions.set(block.id, index);
+      segmentEnds.set(segmentStart, index);
+      segmentStart = index + 1;
+    }
+    segmentEnds.set(segmentStart, content.length);
+    const updateFrom = typeof cursor === 'number' ? cursor : undefined;
+    const lastTool = this.closedSegments.at(-1);
+    const lastPosition = lastTool && positions.get(lastTool.toolId);
+    // A snapshot ID proves a source position, not an update slot.
+    const from = lastPosition === undefined ? this.assistantStartIn(cursor, content) : lastPosition + 1;
+    const shifted = from !== updateFrom;
+    // An open call can be absent from a partial closing snapshot. When coordinates moved,
+    // only reuse the update cache for text beyond the last anchored tool, not snapshot prose.
+    const omittedOpen = [...this.openToolSlots.values()].some((id) => !id || !positions.has(id));
+    let limit = Math.min(updateLimit, snapshotLimit);
+    if (shifted && from !== undefined && updateFrom !== undefined) {
+      limit = omittedOpen ? Math.min(snapshotLimit, updateLimit < updateFrom ? 0 : from) : snapshotLimit;
+    }
+
+    // Correct existing rows in place. New rows share this final boundary, so defer
+    // their first upserts until all recoverable segments can be emitted in source order.
+    const owned = new Set<number>();
+    // A correction preserves the transcript position, but the source slot determines answer recency.
+    let latestSlot = -1;
+    let latestText: string | undefined;
+    const consider = (slot: number, text: string | undefined) => {
+      if (slot >= latestSlot && text) {
+        latestSlot = slot;
+        latestText = text;
+      }
+    };
+    const recovered = new Map<number, () => string | undefined>();
+    for (const { start, toolId, item } of this.closedSegments) {
+      const to = positions.get(toolId);
+      if (to === undefined) {
+        // An empty snapshot can omit already-published prefixes, but the open-tool barrier still applies.
+        const from = typeof start === 'number' ? start : start.from;
+        if (!content.length && from < limit) consider(from, item?.text);
+        continue;
+      }
+      const from = this.assistantStartIn(start, content, to);
+      const segmentEnd = from === undefined ? undefined : segmentEnds.get(from);
+      if (from !== undefined && segmentEnd !== undefined && from < to && from < limit && !owned.has(from)) {
+        const blocks = content.slice(from, Math.min(segmentEnd, limit));
+        if (item) consider(from, this.settleAssistantContent(blocks, undefined, item)?.text);
+        else recovered.set(from, () => this.settleAssistantContent(blocks, undefined, null)?.text);
+        owned.add(from);
+      }
+    }
+    // An unindexed close cannot place the tail before an omitted open slot.
+    // Keep the existing prefix bound; only the snapshot tail has lost its anchor.
+    const sourceTailLimit = omittedOpen && updateFrom === undefined ? Math.min(limit, from ?? Infinity) : limit;
+    const tailLimit = from === undefined ? sourceTailLimit : Math.min(sourceTailLimit, segmentEnds.get(from) ?? sourceTailLimit);
+    // Cache keys use update coordinates. An omitted update tool cannot establish
+    // where a different, snapshot-only tool belongs in those coordinates.
+    const pendingId = pending < 0 ? undefined : content[pending]?.id;
+    const pendingInUpdates = pendingId
+      ? [...this.openToolSlots].find(([, id]) => id === pendingId)?.[0]
+      : undefined;
+    const shiftedCacheLimit = pending < 0 || pendingInUpdates !== undefined
+      ? Math.min(updateLimit, pendingInUpdates ?? Infinity)
+      : 0;
+    const tailUpdateInterval = (sourceStart: number, hasSource: boolean) => {
+      // Match both ends in update coordinates. A close without an index may
+      // still have a known start slot from the same tool's opening update.
+      const start = updateFrom ?? (lastTool?.openedAt !== undefined ? lastTool.openedAt + 1 : undefined);
+      const nextTool = content[segmentEnds.get(sourceStart) ?? content.length];
+      if (start !== undefined && lastPosition !== undefined && nextTool?.id &&
+          pendingInUpdates !== undefined && sourceStart <= snapshotLimit) {
+        const next = nextTool.id === pendingId ? pendingInUpdates :
+          this.closedSegments.find(({ toolId }) => toolId === nextTool.id)?.index;
+        if (next !== undefined) {
+          const end = Math.min(next, pendingInUpdates, this.assistantDeltaLimit(start));
+          if (start < end) return { start, end, completedEnd: end };
+        }
+      }
+      // Keep the existing empty-slice recovery; a forward snapshot match is
+      // sufficient here only when there is no unresolved barrier.
+      const fallback = updateFrom ?? (limit === Infinity ? this.assistantStartIn(cursor, content) : undefined);
+      if (hasSource || fallback === undefined || (sourceStart !== fallback &&
+          !(fallback < shiftedCacheLimit && sourceStart <= snapshotLimit && (omittedOpen || sourceStart === content.length)))) return;
+      const end = Math.min(sourceStart === fallback ? limit : shiftedCacheLimit, this.assistantDeltaLimit(fallback));
+      return { start: fallback, end, completedEnd: content.length && sourceStart === fallback ? tailLimit : end };
+    };
+    const settleTail = () => {
+      const anchored = from !== undefined && !owned.has(from);
+      let tail = anchored ? content.slice(from, tailLimit) : [];
+      let text = piContentText(tail);
+      let releasedText = '';
+      const interval = anchored && !text ? tailUpdateInterval(from, tail.length > 0) : undefined;
+      if (interval) {
+        // This can allocate a row, so release deltas at the tail's turn in the ordered pass.
+        releasedText = this.releaseHeldDeltas(interval.start, interval.end);
+        const completed = this.completedContent(interval.start, interval.completedEnd);
+        text = piContentText(completed);
+        if (!tail.length) tail = completed;
+      }
+      const item = this.settleAssistantContent(tail, model, this.currentAssistant, text);
+      // Retaining a streamed row for presentation does not prove its prose belongs
+      // before a tool in different coordinates. Only bounded source/update text does.
+      if (anchored && (text || releasedText)) return text || releasedText;
+      if (anchored && (shifted ? limit === Infinity : from < limit)) return item?.text;
+      if (from === undefined && typeof cursor !== 'number' && !cursor.crossedOpenSlot && limit === Infinity) return item?.text;
+      return undefined;
+    };
+    if (this.currentAssistant) consider(from ?? (typeof cursor === 'number' ? cursor : cursor.from), settleTail());
+    else if (from !== undefined && !owned.has(from)) recovered.set(from, settleTail);
+    // Out-of-order tool ends can leave segments without an owner. Recover them only
+    // when all closed boundaries are verified, without moving published tool rows.
+    if (from !== undefined && this.closedSegments.every(({ toolId }) => positions.has(toolId))) {
+      for (const [start, end] of segmentEnds) {
+        if (start !== from && start < limit && !owned.has(start)) {
+          recovered.set(start, () => this.settleAssistantContent(content.slice(start, Math.min(end, limit)), model, null)?.text);
+        }
+      }
+    }
+    for (const [slot, settle] of [...recovered].sort(([a], [b]) => a - b)) {
+      consider(slot, settle());
+    }
+    // Failed messages still belong in the transcript, but a retry stays in this turn.
+    // Do not replace the last eligible Goal reply with content from the failed attempt.
+    if (stopReason !== 'error' && stopReason !== 'aborted') this.rememberGoalReply(latestText);
+    this.clearContentBlocks();
+    this.assistantModel = undefined;
+    // Pi reports length before emitting the failed call's execution events. Wait for the real
+    // row; aborted/error messages never keep content for a later execution event.
+    if (stopReason === 'length' && pending >= 0 && pending === limit && from !== undefined) {
+      this.lengthTail = { content, from: pending, model };
+    }
+  }
+
+  private releaseLengthTail(id: string): void {
+    const tail = this.lengthTail;
+    if (!tail || !tail.content.some((block, index) => index >= tail.from && block?.type === 'toolCall' && block.id === id)) return;
+    // Each segment waits for its preceding tool. A late tool cannot move ahead of any row
+    // already published, so newly available prose is appended at the first safe point.
+    while (tail.from < tail.content.length) {
+      const tool = tail.content[tail.from];
+      if (!tool?.id || !this.toolItems.has(tool.id)) return;
+      const next = tail.content.findIndex((block, index) => index > tail.from && block?.type === 'toolCall');
+      const item = this.settleAssistantContent(tail.content.slice(tail.from + 1, next < 0 ? undefined : next), tail.model);
+      this.rememberGoalReply(item?.text);
+      tail.from = next < 0 ? tail.content.length : next;
+    }
+    this.lengthTail = undefined;
+  }
+
+  private startTool(id: string, name: string, args: Record<string, unknown>, boundary?: { content: PiContentBlock[] | undefined; index: number | undefined }): void {
     if (this.toolItems.has(id)) return;
+    const cursor = this.assistantContentStart;
+    if (cursor !== undefined) {
+      // Finalize before the tool's first append so live and replay order agree. An execution-start
+      // fallback has no snapshot; don't guess from message_end unless it locates this tool by ID.
+      const from = typeof cursor === 'number' ? cursor : cursor.from;
+      const { content, index } = boundary ?? {};
+      const block = index === undefined ? undefined : content?.[index];
+      const openId = index === undefined ? undefined : this.openToolSlots.get(index);
+      const slot = index !== undefined && Number.isSafeInteger(index) && index >= from &&
+        (!openId || openId === id) && (!content || (block?.type === 'toolCall' && block.id === id)) ? index : undefined;
+      const firstOpen = this.firstOpenToolSlot(id, index);
+      const cut = slot !== undefined && slot < firstOpen ? slot : undefined;
+      let prefix: PiContentBlock[] | undefined;
+      if (cut !== undefined && cut <= this.assistantDeltaLimit(from)) {
+        if (content) {
+          const start = this.assistantStartIn(cursor, content, cut);
+          if (start !== undefined) prefix = content.slice(start, cut);
+        } else if (typeof cursor === 'number') {
+          // Compact updates can prove prefix values only when every preceding slot closed.
+          const completed = this.completedContent(cursor, cut);
+          if (completed.length === cut - cursor) prefix = completed;
+        }
+      }
+      const item = this.settleAssistantContent(prefix ?? []);
+      const openedAt = index === undefined ? [...this.openToolSlots].find(([, openId]) => openId === id)?.[0] : undefined;
+      this.closedSegments.push({ start: cursor, toolId: id, index: slot, openedAt, item });
+      // An indexed end verifies the slot even if preceding text has not finalized yet.
+      if (cut !== undefined) {
+        this.assistantContentStart = cut + 1;
+        for (const key of this.completedBlocks.keys()) if (key <= cut) this.completedBlocks.delete(key);
+      } else {
+        this.assistantContentStart = { toolId: id, from, crossedOpenSlot: slot !== undefined && slot > firstOpen };
+      }
+    }
     const hint = name === 'bash' || name === 'powershell' ? 'execute' : name === 'edit' || name === 'write' ? 'edit' : name === 'read' ? 'read' : name === 'grep' || name === 'find' || name === 'rg' || name === 'glob' || name === 'ls' ? 'search' : SUBAGENT_TOOLS.has(name) ? 'agent' : 'other';
     const summary =
       typeof args?.command === 'string' ? (args.command as string) : typeof args?.description === 'string' ? (args.description as string) : toolPath(args) !== undefined ? toolPath(args) : typeof args?.pattern === 'string' ? (args.pattern as string) : truncate(JSON.stringify(args ?? {}), 200, '…');
     const item: Extract<TranscriptItem, { kind: 'tool' }> = { id, kind: 'tool', ts: Date.now(), name, hint, input: args, summary, status: 'running' };
     this.toolItems.set(id, item);
     this.ctx.emit({ type: 'item.upsert', item });
-    // Close the current text bubble so later text appears after the tool card.
-    if (this.currentAssistant && this.currentAssistant.text) {
-      this.currentAssistant.streaming = false;
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-      this.currentAssistant = null;
+    for (const [index, openId] of this.openToolSlots) {
+      if (openId === id || (openId === undefined && index === boundary?.index)) this.openToolSlots.delete(index);
     }
+    if (typeof this.assistantContentStart === 'number') this.releaseHeldDeltas(this.assistantContentStart);
   }
 
   private handleSubagentEvent(raw: string): void {
@@ -679,17 +1009,18 @@ export class PiAdapter implements HarnessAdapter {
     // turnStartedAt was reset (or before a start was seen) carries no duration at all, since
     // measuring from 0 would report an epoch-long wall time.
     const wallMs = this.turnStartedAt > 0 ? Date.now() - this.turnStartedAt : undefined;
-    if (this.currentAssistant) {
-      this.currentAssistant.streaming = false;
-      this.ctx.emit({ type: 'item.upsert', item: { ...this.currentAssistant } });
-      this.currentAssistant = null;
-    }
+    this.settleAssistant();
+    const goalReply = this.lastStopReason === 'error' ? '' : this.goalReply ?? '';
+    const canPublish = () => this.child === child && !this.transportError && !this.stopping;
+    this.clearContentBlocks();
+    this.assistantModel = undefined;
     try {
       const stats = await withTimeout(
         this.request<{ tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }; cost?: number; contextUsage?: { tokens?: number; contextWindow?: number } | null; sessionFile?: string }>('get_session_stats'),
         10_000,
         'get_session_stats'
       );
+      if (!canPublish()) return;
       if (stats.sessionFile) this.ctx.updateRef({ piSessionFile: stats.sessionFile });
       // A snapshot that overlaps a newer run already includes its deferred samples. Keep this
       // turn's streamed usage; the next non-overlapping cumulative snapshot reconciles both.
@@ -703,7 +1034,7 @@ export class PiAdapter implements HarnessAdapter {
       this.ctx.log('debug', `get_session_stats failed: ${errorMessage(e)}`);
     }
     // Accounting cannot publish a completed turn after a transport error or during teardown.
-    if (this.child !== child || this.transportError || this.stopping) return;
+    if (!canPublish()) return;
     // Subagent spend accrued since the last report, so analytics can put it on the model that ran it.
     const { turnCost, turnUsage } = this.usage.finishTurn(this.subagents.drainPendingCost());
     // pi ends a failed turn with an assistant message (stopReason 'error'), not an error event.
@@ -714,6 +1045,8 @@ export class PiAdapter implements HarnessAdapter {
     const failed = stopReason === 'error' && errorMsg;
     if (failed) this.info(`Turn failed: ${errorMsg}`, 'error');
     this._busy = false;
+    const completion = !failed && stopReason !== 'aborted' ? { goalReply } : undefined;
+    this.goalReply = '';
     this.ctx.emit({
       type: 'item.upsert',
       item: {
@@ -726,7 +1059,7 @@ export class PiAdapter implements HarnessAdapter {
         usage: turnUsage,
         error: failed ? errorMsg : undefined
       }
-    });
+    }, completion);
     this.turnStartedAt = 0;
   }
 
@@ -786,6 +1119,7 @@ export class PiAdapter implements HarnessAdapter {
       }
       if (this._busy) {
         this.steeringInterrupt = true;
+        this.goalReply = null;
         try {
           await withTimeout(this.request('abort'), 15_000, 'Pi steering cancellation');
           await this.turnFinishing;
@@ -819,6 +1153,7 @@ export class PiAdapter implements HarnessAdapter {
     this._busy = true;
     this.settling = false;
     this.turnStartedAt = Date.now();
+    this.goalReply = '';
     // Arm the turn here: send() sets turnStartedAt before pi emits agent_start, so the guard in
     // agent_start never fires for a normal prompt and the turn would never be counted.
     this.usage.beginTurn();
@@ -826,12 +1161,25 @@ export class PiAdapter implements HarnessAdapter {
     try {
       await this.request('prompt', { message: input.text, images: this.images(input) });
     } catch (e) {
-      if (this.child === child && !this.exited && !this.stopping) this._busy = false;
+      if (this.child === child && !this.exited && !this.stopping) {
+        // Preflight refused this turn. A later extension-started run must initialize its own reply.
+        this.turnStartedAt = 0;
+        this.goalReply = null;
+        this._busy = false;
+      }
       throw e;
     }
   }
 
   async interrupt(): Promise<void> {
+    // Pi already settled. Abort could hit a newer extension run, but a controlled caller
+    // must not retire the old turn before its terminal accounting has had a chance to publish.
+    const finishing = this.turnFinishing;
+    if (finishing) {
+      await finishing;
+      return;
+    }
+    this.goalReply = null;
     if (!this.child) return;
     await this.request('abort').catch((e) => this.ctx.log('warn', `abort failed: ${errorMessage(e)}`));
   }
@@ -960,6 +1308,8 @@ export class PiAdapter implements HarnessAdapter {
     this.inputRevision++;
     this.followUps.length = 0;
     this.deferredLines.length = 0;
+    this.goalReply = null;
+    this.clearContentBlocks();
     this.runtimeQueued = 0;
     this.subagents.clearWakeup();
     this.updateQueued();

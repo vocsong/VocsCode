@@ -50,7 +50,8 @@ export interface HarnessContext {
    * app's copy can start.
    */
   ownedMcpIds(): string[];
-  emit(event: SessionEvent): void;
+  /** Completion metadata accompanies only a completed turn upsert and never enters SessionEvent. */
+  emit(event: SessionEvent, completion?: HarnessTurnCompletion): void;
   requestApproval(draft: ApprovalDraft): Promise<ApprovalDecision>;
   updateRef(patch: Partial<HarnessRef>): void;
   updateMeta(
@@ -59,6 +60,11 @@ export interface HarnessContext {
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   readJson<T>(name: string): Promise<T | null>;
   writeJson(name: string, data: unknown): Promise<void>;
+}
+
+export interface HarnessTurnCompletion {
+  /** Empty explicitly means no eligible prose; omitting completion uses the legacy reply. */
+  goalReply: string;
 }
 
 export interface HarnessAdapter {

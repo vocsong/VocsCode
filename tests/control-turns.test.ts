@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PiAdapter } from '../src/main/harness/pi';
 import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { SessionManager, type SessionManagerDeps } from '../src/main/session-manager';
@@ -108,6 +109,96 @@ const control = (operationId = 'operation', beforeDispatch: () => Promise<void> 
 const run = (manager: SessionManager, operationId = 'operation', beforeDispatch?: () => Promise<void>) => manager.runControlled('session', { text: 'Do the task' }, control(operationId, beforeDispatch));
 const pendingTurn = () => { script = async (runtime) => { runtime.begin(); }; };
 const dispatched = async () => { await vi.waitFor(() => expect(runtimes.at(-1)?.adapter.send).toHaveBeenCalledTimes(1)); return runtimes.at(-1)!; };
+
+describe('Pi controlled Interrupt', () => {
+  it.each(['settled', 'active'] as const)('preserves terminal accounting when execution is %s', async (phase) => {
+    const { manager, store, meta, restart, deps } = await fixture();
+    await store.upsert({ ...meta, config: { ...meta.config, harness: 'pi' } });
+    const prompt = deferred<void>();
+    const stats = deferred<() => void>();
+    const aborts: (() => void)[] = [];
+    const disposed = vi.fn();
+    const ready = deferred<(event: object) => void>();
+    vi.mocked(createAdapter).mockImplementationOnce((_id, ctx) => {
+      const pi = new PiAdapter(ctx);
+      // Script only the child/RPC boundary, including successful responses with the original IDs.
+      vi.spyOn(pi, 'start').mockImplementation(async () => {
+        pi['child'] = { exitCode: 0 } as NonNullable<(typeof pi)['child']>;
+        pi['extensionCapabilities'] = new Set(['approvals', 'tools', 'subagents']);
+      });
+      const dispose = pi.dispose.bind(pi);
+      vi.spyOn(pi, 'dispose').mockImplementation(async () => { disposed(); await dispose(); });
+      const feed = (event: object) => pi['handleLine'](JSON.stringify(event));
+      pi['write'] = (cmd) => {
+        const respond = () => feed({ type: 'response', id: cmd.id, command: cmd.type, success: true, data: {} });
+        if (cmd.type === 'get_session_stats') stats.resolve(respond);
+        else if (cmd.type === 'abort') aborts.push(respond);
+        else {
+          respond();
+          if (cmd.type === 'prompt') prompt.resolve();
+        }
+      };
+      ready.resolve(feed);
+      return pi;
+    });
+
+    const result = run(manager);
+    await vi.waitFor(() => expect(createAdapter).toHaveBeenCalledTimes(1));
+    const feed = await ready.promise;
+    await Promise.race([prompt.promise, result.then(() => { throw new Error('Pi retired before the prompt ACK'); })]);
+    feed({ type: 'agent_start' });
+    const settle = (stopReason: 'stop' | 'aborted') => {
+      feed({ type: 'message_start', message: { role: 'assistant' } });
+      feed({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text: 'Old Pi reply' }] } });
+      feed({ type: 'agent_settled' });
+    };
+    if (phase === 'settled') {
+      settle('stop');
+      // A newer extension run is already on the wire; the matching Interrupt must not send it abort.
+      feed({ type: 'agent_start' });
+    }
+    await expect(manager.interruptControlled(meta.id, 'different')).rejects.toThrow('no longer active');
+    expect(aborts).toHaveLength(0);
+    let interruptReturned = false;
+    const interrupt = manager.interruptControlled(meta.id, 'operation').then(() => { interruptReturned = true; });
+    if (phase === 'active') {
+      expect(aborts).toHaveLength(1);
+      settle('aborted');
+    }
+    const releaseStats = await stats.promise;
+    // Drain the interrupt/retirement microtasks, without relying on the RPC timeout.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect.soft(interruptReturned, 'Interrupt must await terminal accounting').toBe(false);
+    expect.soft(disposed, 'no retirement before stats').not.toHaveBeenCalled();
+    expect.soft(aborts, 'abort only active execution').toHaveLength(phase === 'active' ? 1 : 0);
+    if (interruptReturned) {
+      // On the early-return path, let the manager finish fencing the old runtime first.
+      await vi.waitFor(() => expect(disposed).toHaveBeenCalledTimes(1));
+    }
+    releaseStats();
+    // When replaying the legacy abort path, model the earlier stats RPC answering first.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    for (const ack of aborts) ack();
+    await interrupt;
+    const receipt = await result;
+    const rows = await (await restart()).store.readTranscript(meta.id);
+    const turns = rows.filter((item) => item.kind === 'turn');
+    expect.soft(rows.filter((item) => item.kind === 'assistant')).toMatchObject([{ text: 'Old Pi reply' }]);
+    expect.soft(turns, 'exactly one old terminal row on disk').toMatchObject([{
+      id: expect.stringMatching(/^turn_/), status: phase === 'settled' ? 'completed' : 'interrupted',
+    }]);
+    // Pi lacks writer-quiescence proof. The terminal ID, not public success, is the receipt witness.
+    expect.soft(receipt).toMatchObject({ outcome: 'unknown', inputId: 'input_operation', turnId: expect.stringMatching(/^turn_/) });
+    expect.soft(receipt.turnId).toBe(turns[0]?.id);
+    expect.soft(deps.pushEvent).toHaveBeenCalledWith(expect.objectContaining({
+      control: { operationId: 'operation', inputId: receipt.inputId, runtimeId: receipt.runtimeId, turnId: receipt.turnId },
+      event: expect.objectContaining({ type: 'item.upsert', item: expect.objectContaining({ kind: 'turn', id: receipt.turnId }) }),
+    }));
+    await manager.send(meta.id, { text: 'Later desktop turn' });
+    await expect(manager.interruptControlled(meta.id, 'operation')).rejects.toThrow('no longer active');
+    expect(runtimes[0].adapter.interrupt).not.toHaveBeenCalled();
+  });
+});
 
 // These exercise the production manager/store boundary, not a second completion implementation.
 describe('exclusive controlled turns', () => {
