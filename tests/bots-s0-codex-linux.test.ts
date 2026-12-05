@@ -1,24 +1,14 @@
 /**
- * S0 Linux Codex sandbox qualification tests.
- * 
- * These tests verify that the Codex CLI's bubblewrap-based sandbox on Linux
- * provides real process and filesystem confinement for Vocs Bots job isolation:
- * 
- * - Granted repo reads succeed
- * - Non-granted repo reads fail (file not visible in namespace)
- * - Credential files outside the grant are inaccessible
- * - Symlink escapes to non-granted paths fail
- * - Environment variables are isolated
- * - Network access is blocked when disabled
- * - Process namespace is isolated (can't signal host PIDs)
- * - Subprocesses inherit the same confinement
- * 
- * The qualification is PASS only when all 12 checks match their expected outcomes.
- * A single failure means the sandbox cannot be trusted for bot job isolation.
+ * Offline tests for the Linux bubblewrap probe's evaluation logic only.
+ *
+ * The probe itself (`node scripts/bots-s0-codex-linux.mjs`) launches a real Codex binary and is
+ * run by hand; it never runs here. Its PASS means the 12 fixture checks matched with networking
+ * off. That is confinement evidence, not S0 qualification (see
+ * docs/specs/2026-12-04-vocs-bots-s0-qualification.md).
  */
 
 import { describe, expect, it } from 'vitest';
-import { evaluatePreflight, probe } from '../scripts/bots-s0-codex-linux.mjs';
+import { evaluatePreflight } from '../scripts/bots-s0-codex-linux.mjs';
 
 describe('S0 Linux sandbox evaluation', () => {
   it('reports BLOCKED on non-Linux platforms', () => {
@@ -92,35 +82,6 @@ describe('S0 Linux sandbox evaluation', () => {
     }
   });
 });
-
-describe('S0 Linux sandbox live probe', () => {
-  it('runs the full qualification probe on Linux with Codex installed', () => {
-    const result = probe();
-    
-    // On non-Linux platforms, the probe returns blocked immediately
-    if (result.blocked) {
-      if (result.reason === 'not-linux') {
-        // Expected on Windows/macOS - test passes as "not applicable"
-        return;
-      }
-      console.log(`S0 probe blocked: ${result.reason}`);
-      expect(['bwrap-not-available', 'codex-binary-not-found', 'codex-version-failed']).toContain(result.reason);
-      return;
-    }
-    
-    const evaluation = evaluatePreflight(result);
-    console.log('S0 Linux qualification result:', JSON.stringify(evaluation, null, 2));
-    
-    // The test passes as evidence collection even if some checks fail
-    // The qualification itself determines if S0 passes
-    expect(['PASS', 'PARTIAL']).toContain(evaluation.qualification);
-    expect(result.runtime).toBeDefined();
-    expect(result.platform?.os).toBe('linux');
-  });
-});
-
-// Live probe runs the actual qualification against the real Codex sandbox.
-// This requires: Linux, bubblewrap installed, Codex CLI available.
 
 describe('S0 Linux sandbox security assertions', () => {
   it('requires all 12 boundary checks for PASS', () => {
