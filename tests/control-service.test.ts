@@ -11,7 +11,8 @@ import { emptyUsage } from '../src/main/models/static-models';
 import { deferred } from '../src/main/util/async';
 import { writeJson } from '../src/main/util/fs';
 import { CONTROL_SCOPES, type ControllerPrincipal, type ControlOperation, type ControlGrantInput } from '../src/shared/control';
-import type { SessionManager } from '../src/main/session-manager';
+import { SessionManager } from '../src/main/session-manager';
+import { SessionStore } from '../src/main/store';
 import type { SessionMeta } from '../src/shared/types';
 
 const roots: string[] = [];
@@ -90,16 +91,29 @@ async function duringDiscovery(f: Awaited<ReturnType<typeof fixture>>, method: D
 it('hides a managed session in the same enrolled workspace before reads or controls', async () => {
   const f = await fixture();
   const id = `managed_${randomUUID()}`;
-  f.rows.push({ ...f.meta, id, title: 'Managed sentinel' });
-  await expect(f.discover('sessions.list')).resolves.toMatchObject({ items: [{ id: f.meta.id }] });
-  const params = { instanceId: f.state.instanceId, projectId: f.projectId, sessionId: id };
+  await writeJson(path.join(f.root, 'sessions.json'), [f.meta, { ...f.meta, id, title: 'Managed sentinel' }]);
+  const store = new SessionStore(f.root);
+  await store.load();
+  await store.appendTranscript(id, { kind: 'assistant', id: 'answer', ts: 1, text: 'Managed sentinel' });
+  await store.appendTranscript(f.meta.id, { kind: 'assistant', id: 'answer', ts: 1, text: 'hello' });
+  const sessions = new SessionManager({ store } as ConstructorParameters<typeof SessionManager>[0]);
+  // If discovery accidentally admits the row, the real manager's own generic gates are not
+  // evidence that the controller kept it private before touching access or transcript paths.
+  const transcript = vi.spyOn(sessions, 'transcript');
+  const run = vi.spyOn(sessions, 'runControlled');
+  const service = new ControlService({ journal: f.journal, settings: () => f.settings, sessions, guard: f.guard });
+  const { instanceId } = await service.ownerState();
+  const { admissionWindowId } = await service.handle(f.principal, { method: 'windows.create', params: { instanceId } }) as { admissionWindowId: string };
+  const scope = { instanceId, projectId: f.projectId };
+  await expect(service.handle(f.principal, { method: 'sessions.list', params: scope })).resolves.toMatchObject({ items: [{ id: f.meta.id }] });
+  const params = { ...scope, sessionId: id };
   for (const method of ['sessions.get', 'sessions.transcript']) {
-    await expect(f.service.handle(f.principal, { method, params })).rejects.toMatchObject({ code: 'denied' });
+    await expect(service.handle(f.principal, { method, params })).rejects.toMatchObject({ code: 'denied' });
   }
-  await expect(f.service.handle(f.principal, { method: 'sessions.send', params: { ...f.params, sessionId: id } })).rejects.toMatchObject({ code: 'denied' });
-  expect(f.transcript).not.toHaveBeenCalled();
-  expect(f.runControlled).not.toHaveBeenCalled();
-  await expect(f.service.handle(f.principal, { method: 'sessions.transcript', params: { ...params, sessionId: f.meta.id } })).resolves.toMatchObject({ items: [{ text: 'hello' }, { text: 'Owner action required on this computer.' }] });
+  await expect(service.handle(f.principal, { method: 'sessions.send', params: { ...f.params, ...params, admissionWindowId } })).rejects.toMatchObject({ code: 'denied' });
+  expect(transcript).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+  await expect(service.handle(f.principal, { method: 'sessions.transcript', params: { ...params, sessionId: f.meta.id } })).resolves.toMatchObject({ items: [{ text: 'hello' }] });
 });
 
 it('returns the existing discovery metadata without scheduling Git refreshes or writing the control journal', async () => {

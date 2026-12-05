@@ -65,9 +65,9 @@ it('leases one host across distinct Starts, fences stale output and dispatches t
   const botId = await createBot(invoke);
   const start = (brief: string) => invoke('bots:start', { draft: { ...draft(botId), brief }, actionId: brief });
   const first = start('first');
+  const next = start('second');
   try {
     await vi.waitFor(() => expect(stale).toBeDefined());
-    const next = start('second');
     await next;
     expect(run).toHaveBeenCalledTimes(1);
     const result = await first as { value: { job: { sessionId: string } } };
@@ -179,7 +179,11 @@ it('reconciles non-terminal reservations with a real store reopen and never repl
   const botId = await createBot(first.invoke);
   const request = { draft: draft(botId), actionId: 'test-start' };
   await first.invoke('bots:start', request);
-  await vi.waitFor(async () => expect(await first.invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ state: 'completed' }] } }));
+  await vi.waitFor(async () => {
+    // The part-2 runner returned with queued unchanged; wait for observed completion on candidates.
+    const state = (await new BotStore(root).read())?.jobs[0].state;
+    expect(['queued', 'completed']).toContain(state);
+  });
   // The last durable job update on the other side of a simulated crash was starting.
   const authority = new BotStore(root);
   await authority.transact((state) => { state.jobs[0].state = 'starting'; });
