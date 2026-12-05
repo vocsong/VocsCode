@@ -102,8 +102,9 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    previous attempt's session instead of starting cold, so the builder keeps what it already read:
    `node <skills>/vcore/scripts/builders.mjs session --state <state> --run <run> --id <previous id>`
    prints that attempt's harness session id from its JSON log; launch with the harness's resume
-   form from `../vverify/independent.md`. If it prints nothing (exit 1: no JSON log or no safe id),
-   start cold. Resume a harness subagent instead if it supports resuming. Give a resumed builder
+   form from `../vverify/independent.md`. If it prints nothing (exit 1: no JSON log, no completed
+   reply or no valid session id), or the resumed launch fails before it starts working, start cold.
+   Resume a harness subagent instead if it supports resuming. Give a resumed builder
    the exact findings and failing commands with their output, or the question and its answer; a
    cold start also gets the original brief path. Use a fresh builder id and log within the same
    playbook run so earlier attempts stay visible. If the prior attempt is still alive, stop it with

@@ -398,7 +398,8 @@ const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catc
 
 it.each(Object.entries(sessions))('prints the first %s session id from the log of a builder that wrote its own status', async (_, { line, id, final }) => {
   // Codex prints stderr noise into the same log before its first event; a later event never wins.
-  const later = { ...line, id: 'later-session', session_id: 'later-session', thread_id: 'later-session' };
+  const other = '11111111-2222-4333-8444-555555555555';
+  const later = { ...line, id: other, session_id: other, thread_id: other };
   const lines = ['2026-12-05T15:48:16Z WARN codex_core: starting', line, later, ...final]
     .map((event) => typeof event === 'string' ? event : JSON.stringify(event));
   start('done', `for (const line of ${JSON.stringify(lines)}) console.log(line);
@@ -413,12 +414,17 @@ it.each(Object.entries(sessions))('prints the first %s session id from the log o
   expect(readFileSync(file('done'), 'utf8')).toBe(before);
 }, 12_000);
 
+const reply = piText('Committed abc1234.');
+
 it.each([
-  { label: 'no session event', lines: ['Working on S1'] },
-  { label: 'an id with shell syntax, even before a valid one', lines: [{ type: 'session', id: 'abc; rm -rf /' }, { type: 'session', id: 'valid-later' }] },
-  { label: 'a flag-like id', lines: [{ type: 'thread.started', thread_id: '--last' }] },
-  { label: 'a 201-character id', lines: [{ type: 'system', subtype: 'init', session_id: 'a'.repeat(201) }] },
-  { label: 'a non-string id', lines: [{ type: 'session', id: 42 }] }
+  { label: 'no session event', lines: ['Working on S1', reply] },
+  { label: 'an id with shell syntax, even before a valid one', lines: [{ type: 'session', id: 'abc; rm -rf /' }, sessions.pi.line, reply] },
+  { label: 'a first session event without an id', lines: [{ type: 'session' }, sessions.pi.line, reply] },
+  { label: 'a flag-like id', lines: [{ type: 'thread.started', thread_id: '--last' }, reply] },
+  { label: 'a session file path', lines: [{ type: 'session', id: 'fixture.jsonl' }, reply] },
+  { label: 'a non-UUID name', lines: [{ type: 'system', subtype: 'init', session_id: 'a'.repeat(36) }, reply] },
+  { label: 'a non-string id', lines: [{ type: 'session', id: 42 }, reply] },
+  { label: 'a session that never got a reply', lines: [sessions.pi.line, { type: 'message_start', message: { role: 'assistant', content: [] } }] }
 ])('prints no session id from $label', async ({ lines }) => {
   const output = lines.map((line) => typeof line === 'string' ? line : JSON.stringify(line));
   start('dead', `for (const line of ${JSON.stringify(output)}) console.log(line);`);
@@ -428,6 +434,19 @@ it.each([
   expect(result.status).toBe(1);
   expect(result.stdout).toBe('');
   expect(result.stderr).toContain('no resumable session id');
+}, 12_000);
+
+it('never reads a session id from a line the 512 KiB head read stops inside', async () => {
+  // The cut lands right after a valid-looking event whose full line ("...}x") is not JSON.
+  const fake = JSON.stringify({ type: 'session', id: '22222222-3333-4444-8555-666666666666' });
+  start('dead', `const pad = 'p'.repeat(512 * 1024 - ${fake.length} - 1) + '\\n';
+    process.stdout.write(pad + ${JSON.stringify(fake)} + 'x\\n' + ${JSON.stringify(JSON.stringify(sessions.pi.line))} + '\\n' +
+      ${JSON.stringify(JSON.stringify(reply))} + '\\n');`);
+  const { pid } = read('dead');
+  await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
+  const result = invoke('session', '--id', 'dead');
+  expect(result.stdout).not.toContain('22222222-3333-4444-8555-666666666666');
+  expect(result.status).toBe(1);
 }, 12_000);
 
 it('requires a builder id for session', () => {

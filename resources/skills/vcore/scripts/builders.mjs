@@ -484,31 +484,35 @@ function eventMessage(event, turnCompleted) {
 
 const finalTailBytes = 8 * 1024 * 1024;
 
+// A log's last 8 MiB as whole lines, or undefined when it can't be read. One byte before the tail
+// shows whether its first line is whole; a line the read began inside is never returned.
+function logTail(log) {
+  try {
+    const fd = fs.openSync(log, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const start = Math.max(0, size - finalTailBytes - 1);
+      const buffer = Buffer.alloc(size - start);
+      fs.readSync(fd, buffer, 0, buffer.length, start);
+      const text = buffer.toString('utf8');
+      if (start === 0) return text;
+      const cut = text.indexOf('\n');
+      return cut < 0 ? '' : text.slice(cut + 1);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined; // No log to read: callers report it as having no output.
+  }
+}
+
 // The latest JSON message decides, over stderr noise after it. Only the latest turn counts: a
 // message from before a newer turn started, or before newer textless activity, is not final.
 // Output with no message event (plain text included) can't show a clean finish; its most recent
 // plain lines are reported as not final.
 function finalMessage(log) {
-  let text;
-  try {
-    const fd = fs.openSync(log, 'r');
-    try {
-      const size = fs.fstatSync(fd).size;
-      // One byte before the tail shows whether the tail's first line is whole.
-      const start = Math.max(0, size - finalTailBytes - 1);
-      const buffer = Buffer.alloc(size - start);
-      fs.readSync(fd, buffer, 0, buffer.length, start);
-      text = buffer.toString('utf8');
-      if (start > 0) {
-        const cut = text.indexOf('\n');
-        text = cut < 0 ? '' : text.slice(cut + 1); // Never parse a line the read began inside.
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return { message: '', error: false, final: false };
-  }
+  const text = logTail(log);
+  if (text === undefined) return { message: '', error: false, final: false };
   const lines = text.split(/\r?\n/);
   const plain = [];
   let turn; // Codex: whether the latest turn completed.
@@ -1115,33 +1119,41 @@ async function main(input) {
 }
 
 const sessionHeadBytes = 512 * 1024;
-const validSessionId = (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(id);
+// Pi, Claude and Codex all name sessions by UUID. Anything else is refused: Pi treats a .jsonl
+// argument as a session file path, and a leading dash would read as a flag.
+const validSessionId = (id) => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+const sessionEvent = (event) => event?.type === 'session' ? { id: event.id } :
+  event?.type === 'system' && event.subtype === 'init' ? { id: event.session_id } :
+  event?.type === 'thread.started' ? { id: event.thread_id } : undefined;
+// A completed reply: Pi saves its session file only then, so before it there is nothing to resume.
+const replyEvent = (event) => (['message_end', 'turn_end'].includes(event?.type) && event.message?.role === 'assistant') ||
+  ['assistant', 'result', 'item.completed', 'turn.completed'].includes(event?.type);
+const jsonEvents = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('{')).flatMap((line) => {
+  try { return [JSON.parse(line)]; } catch { return []; } // Not an event line.
+});
 
 // The harness's own session id from the first session event in its JSON log: Pi session, Claude
 // system init or Codex thread.started. Read on demand, so nothing races a live builder's writes.
-// The log is builder-written: only an id that is safe as one CLI argument counts, and a later
-// event never replaces the first.
+// The log is builder-written: the first session event decides (a later one never replaces it),
+// only a UUID counts, and only once the log shows a completed reply.
 function sessionIdOf(log) {
   let text;
+  let size;
   const fd = fs.openSync(log, 'r');
   try {
-    const length = Math.min(fs.fstatSync(fd).size, sessionHeadBytes);
+    size = fs.fstatSync(fd).size;
+    const length = Math.min(size, sessionHeadBytes);
     const buffer = Buffer.alloc(length);
     fs.readSync(fd, buffer, 0, length, 0);
     text = buffer.toString('utf8');
   } finally {
     fs.closeSync(fd);
   }
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line.startsWith('{')) continue;
-    let event;
-    try { event = JSON.parse(line); } catch { continue; }
-    const id = event?.type === 'session' ? event.id : event?.type === 'system' && event.subtype === 'init' ? event.session_id :
-      event?.type === 'thread.started' ? event.thread_id : undefined;
-    if (id !== undefined) return validSessionId(id) ? id : undefined;
-  }
-  return undefined;
+  // A head that stops inside a line could cut an invalid line down to valid JSON: drop it.
+  if (size > sessionHeadBytes) text = text.slice(0, text.lastIndexOf('\n') + 1);
+  const id = jsonEvents(text).map(sessionEvent).find(Boolean)?.id;
+  if (!validSessionId(id)) return undefined;
+  return jsonEvents(logTail(log) ?? '').some(replyEvent) ? id : undefined;
 }
 
 if (process.argv[2] === '_supervise' && process.send) supervise();
