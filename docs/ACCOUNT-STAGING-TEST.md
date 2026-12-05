@@ -1,8 +1,7 @@
 # Vocs account + Hub catalog: staging desktop acceptance
 
 Manual acceptance on a real PC against the staging realm. Production is the default realm; launch
-with `VOCS_CODE_ACCOUNT_REALM=staging` ([OPERATIONS.md](OPERATIONS.md)). The rest of the flow is
-covered by the suites in the Vocs account row of [TESTING.md](TESTING.md).
+with `VOCS_CODE_ACCOUNT_REALM=staging` ([OPERATIONS.md](OPERATIONS.md)). See the offline coverage in [TESTING.md](TESTING.md#which-suite-a-change-must-keep-passing).
 
 ## Conduct
 
@@ -20,6 +19,10 @@ Open **Settings → Connections → Vocs account**, then **Sign in to staging**.
 | Explicitly start sign-in | System browser opens the pinned staging issuer, not an embedded login form. Consent names Vocs Code and catalog-only access. |
 | Complete sign-in and consent | Loopback completes; safe account/catalog status appears. No raw credential reaches renderer-visible state. |
 | **Connect OpenRouter**, start a new session, ask for the OpenRouter model list | The session has `vocs-openrouter` tools and `openrouter_models` answers. Do not run speech: it needs separate approval on the Hub. |
+| Revoke the test connection on the staging Hub dashboard, then use `openrouter_models` after the cached access token expires | On renewal, Vocs Code says “Disconnected on mcp.vocs.io — connect again” and clears the saved Hub grant. |
+| Revoke the kept test sign-in's device under **Account & security**, then refresh or restart | Vocs Code says “Your sign-in ended. Sign in again.” and clears the saved sign-in. |
+
+Run the revocation cases only with staging authorization, on the connection and device created for this run. Offline tests with simulated refusals do not prove that revocation propagates from either staging service.
 
 ## If sign-in is refused
 
