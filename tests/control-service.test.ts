@@ -87,6 +87,21 @@ async function duringDiscovery(f: Awaited<ReturnType<typeof fixture>>, method: D
   return result;
 }
 
+it('hides a managed session in the same enrolled workspace before reads or controls', async () => {
+  const f = await fixture();
+  const id = `managed_${randomUUID()}`;
+  f.rows.push({ ...f.meta, id, title: 'Managed sentinel' });
+  await expect(f.discover('sessions.list')).resolves.toMatchObject({ items: [{ id: f.meta.id }] });
+  const params = { instanceId: f.state.instanceId, projectId: f.projectId, sessionId: id };
+  for (const method of ['sessions.get', 'sessions.transcript']) {
+    await expect(f.service.handle(f.principal, { method, params })).rejects.toMatchObject({ code: 'denied' });
+  }
+  await expect(f.service.handle(f.principal, { method: 'sessions.send', params: { ...f.params, sessionId: id } })).rejects.toMatchObject({ code: 'denied' });
+  expect(f.transcript).not.toHaveBeenCalled();
+  expect(f.runControlled).not.toHaveBeenCalled();
+  await expect(f.service.handle(f.principal, { method: 'sessions.transcript', params: { ...params, sessionId: f.meta.id } })).resolves.toMatchObject({ items: [{ text: 'hello' }, { text: 'Owner action required on this computer.' }] });
+});
+
 it('returns the existing discovery metadata without scheduling Git refreshes or writing the control journal', async () => {
   const f = await fixture();
   f.list.mockClear();

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
-import { assertOrdinarySession, readManagedProvenance } from './managed-session';
+import { assertOrdinarySession, isManagedSession, isManagedSessionId, readManagedProvenance } from './managed-session';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import { promises as fs } from 'node:fs';
 
@@ -292,9 +292,13 @@ export class SessionStore {
     });
   }
 
+  private privateSession(id: string): boolean {
+    return isManagedSessionId(id) || isManagedSession(this.get(id));
+  }
+
   private captureTranscriptItem(id: string, item: TranscriptItem): PendingTranscriptItem {
     const snapshot = structuredClone(item);
-    return { item: snapshot, afterPersist: this.hooks.prepareAppend?.(id, snapshot) };
+    return { item: snapshot, afterPersist: this.privateSession(id) ? undefined : this.hooks.prepareAppend?.(id, snapshot) };
   }
 
   private pendingItems(id: string): Map<string, PendingTranscriptItem> {
@@ -316,7 +320,7 @@ export class SessionStore {
   }
 
   private observeTranscriptAppend(id: string, { item, afterPersist }: PendingTranscriptItem): void {
-    this.hooks.onAppend?.(id, item);
+    if (!this.privateSession(id)) this.hooks.onAppend?.(id, item);
     afterPersist?.();
   }
 
@@ -421,7 +425,7 @@ export class SessionStore {
     await this.queueTranscriptWrite(id, async () => {
       await writeText(file, replacement.map((i) => JSON.stringify(i)).join('\n') + (replacement.length ? '\n' : ''));
       this.clearTranscriptWriteState(id);
-      this.hooks.onRewrite?.(id, replacement);
+      if (!this.privateSession(id)) this.hooks.onRewrite?.(id, replacement);
     });
   }
 
@@ -443,7 +447,7 @@ export class SessionStore {
       await writeText(file, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + (suffix ? suffix + '\n' : ''));
       this.pendingTranscript.delete(id);
       for (const entry of pending?.values() ?? []) this.observeTranscriptAppend(id, entry);
-      this.hooks.onRewrite?.(id);
+      if (!this.privateSession(id)) this.hooks.onRewrite?.(id);
     });
   }
 

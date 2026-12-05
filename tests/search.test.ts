@@ -15,6 +15,35 @@ afterAll(async () => {
   await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true })));
 });
 
+it('excludes managed transcript observers and disk backfill while retaining ordinary history', async () => {
+  const { dir, store } = setup();
+  const ordinary = meta('s_regular');
+  const privateRow = meta('managed_4bb2478e-93ce-4d5a-aee1-98042184f994', { title: 'private sentinel' });
+  await fs.writeFile(path.join(dir, 'sessions.json'), JSON.stringify([privateRow, ordinary]));
+  await store.load();
+  const listener = vi.fn();
+  const prepare = vi.fn();
+  const rewrite = vi.fn();
+  store.hooks = { onAppend: listener, prepareAppend: prepare, onRewrite: rewrite };
+  for (const row of [privateRow, ordinary]) {
+    await store.appendTranscript(row.id, user('synthetic searchable'));
+    await store.rewriteTranscript(row.id, [user('synthetic searchable')]);
+  }
+  const reads = vi.spyOn(store, 'readTranscript');
+  const index = new SearchIndex(dir, { store, log: () => undefined });
+  indexes.push(index);
+  const backfill = watchBackfill(index);
+  await index.init();
+  await backfill.mock.results[0].value;
+  expect(reads.mock.calls).toEqual([[ordinary.id]]);
+  expect(listener.mock.calls.map(([id]) => id)).toEqual([ordinary.id]);
+  expect(prepare.mock.calls.map(([id]) => id)).toEqual([ordinary.id]);
+  expect(rewrite.mock.calls.map(([id]) => id)).toEqual([ordinary.id]);
+  expect(index.search({ q: 'synthetic' }).results.map((r) => r.sessionId)).toEqual([ordinary.id]);
+  expect(index.search({ q: 'private sentinel' }).results).toEqual([]);
+  expect(index.recall({ q: 'synthetic', sessionIds: [privateRow.id] }).results).toEqual([]);
+});
+
 function tmpDir(): string {
   const d = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-search-'));
   dirs.push(d);

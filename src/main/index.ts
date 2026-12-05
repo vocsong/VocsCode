@@ -67,6 +67,7 @@ import { windowsLocalPipe } from './control/windows-pipe';
 import type { ControlResourceGuard } from './control/workspace';
 import { RemoteAudit } from './remote/audit';
 import { RemoteMirror } from './remote/mirror';
+import { createSharedPush, managedAt, ordinarySessions, ordinaryTranscript } from './managed-content';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
@@ -182,7 +183,7 @@ async function main(): Promise<void> {
   const appInstructions = new AppInstructions(userData, logTo);
   const analytics = new AnalyticsStore(userData, { log: logTo });
   const providers = settings.get().providers;
-  await analytics.load(store.list(), (id) => store.readTranscript(id), providers, {
+  await analytics.load(ordinarySessions(store.list()), (id) => ordinaryTranscript((key) => store.get(key), (key) => store.readTranscript(key), id), providers, {
     transcriptStamp: (id) => store.transcriptStamp(id)
   });
 
@@ -258,7 +259,7 @@ async function main(): Promise<void> {
   // Layer 2 project knowledge: the wiki store, its background jobs, and the digest every new
   // session may be primed with. The MCP server it feeds is a built-in, materialized per session.
   const transcriptLines = async (sessionId: string): Promise<string[]> => {
-    const items = await store.readTranscript(sessionId);
+    const items = await ordinaryTranscript((id) => store.get(id), (id) => store.readTranscript(id), sessionId);
     const lines: string[] = [];
     for (const item of items.slice(-60)) {
       if (item.kind === 'user') lines.push(`user: ${item.text.slice(0, 500)}`);
@@ -320,7 +321,7 @@ async function main(): Promise<void> {
     registry: projectRegistry,
     memory: memoryStore,
     graph: graphify,
-    sessions: () => store.list().map((s) => ({ id: s.id, title: s.title, projectRoot: s.config.projectRoot, ...(s.archived ? { archived: true } : {}) })),
+    sessions: () => ordinarySessions(store.list()).map((s) => ({ id: s.id, title: s.title, projectRoot: s.config.projectRoot, ...(s.archived ? { archived: true } : {}) })),
     history: (query, sessionIds, limit, opts) => search.recall({ q: query, sessionIds, limit, strict: opts?.strict }),
     transcript: transcriptLines,
     completer: knowledgeCompleter,
@@ -333,7 +334,7 @@ async function main(): Promise<void> {
   const intelligenceCore = intelligence;
   passiveLearning = new PassiveLearning({
     enabled: () => memoryStore.available && settings.get().intelligence?.reflection === 'local',
-    session: (id) => store.get(id),
+    session: (id) => managedAt((key) => store.get(key), id) ? undefined : store.get(id),
     capture: async (ctx, observation, current) => {
       if (await intelligenceCore.captureLocalTurn(ctx, observation, current)) {
         pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: ctx.sessionId });
@@ -344,7 +345,7 @@ async function main(): Promise<void> {
   const graphSettings = () => resolveIntelligenceSettings(settings.get().intelligence).graphify;
   const graphSession = (id: string) => {
     const meta = store.get(id);
-    return meta && !meta.archived && !meta.controlCreation && meta.cwd && meta.config?.projectRoot ? meta : null;
+    return meta && !managedAt((key) => store.get(key), id) && !meta.archived && !meta.controlCreation && meta.cwd && meta.config?.projectRoot ? meta : null;
   };
   const graphScheduler = new GraphScheduler({
     enabled: () => graphSettings().enabled && graphCommand() !== null,
@@ -365,7 +366,7 @@ async function main(): Promise<void> {
     // queues a request. Deleting durable memory is a desktop-owner action.
     session: (sessionId) => {
       const meta = store.get(sessionId);
-      if (!meta || meta.archived) return null;
+      if (!meta || managedAt((key) => store.get(key), sessionId) || meta.archived) return null;
       return {
         sessionId,
         projectRoot: meta.config.projectRoot,
@@ -447,13 +448,15 @@ async function main(): Promise<void> {
     appInstructions: (harness) => appInstructions.effective(harness),
     knowledgeDigest: (scope) => knowledge.digest(scope, { seedIfEmpty: true }),
     pushEvent: (env: SessionEventEnvelope) => {
+      if (managedAt((id) => store.get(id), env.sessionId)) return;
       pushAll(PUSH_CHANNELS.sessionEvent, env);
       remoteMirror?.notify(env.sessionId);
       if (env.event.type === 'status' && (env.event.status === 'idle' || env.event.status === 'stopped')) {
         processesRef?.soon(300);
       }
     },
-    pushSessions: (list: SessionMeta[]) => {
+    pushSessions: (rows: SessionMeta[]) => {
+      const list = ordinarySessions(rows);
       keepAwake.sync(list);
       search.syncMeta(list);
       const liveIds = new Set(list.map((session) => session.id));
@@ -517,17 +520,17 @@ async function main(): Promise<void> {
   const sessionsRef = sessions;
 
   // One push fan-out for the window and web clients alike.
-  const pushAll = (channel: string, payload: unknown) => {
+  const pushAll = createSharedPush((id) => store.get(id), (channel, payload) => {
     pushToRenderer(currentWindow(), channel, payload);
     webServer?.broadcast(channel, payload);
     void remoteHost?.broadcastPush(channel, payload);
-  };
+  });
 
   // Which session the desktop window is on, pushed to paired browsers so they can open the same
   // one. The window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a
   // target that was deleted or archived since it was reported.
   const desktopFocus = new DesktopFocusTracker({
-    hasSession: (id) => !!sessionsRef.get(id),
+    hasSession: (id) => !managedAt((key) => store.get(key), id) && !!sessionsRef.get(id),
     push: (focus) => {
       selectGraphSession(focus.sessionId);
       pushAll(PUSH_CHANNELS.desktopFocus, focus);
@@ -710,6 +713,8 @@ async function main(): Promise<void> {
     log
   });
   registryRef = registry;
+  // Reconcile persisted bot jobs even if the owner never opens the preview after restart.
+  void registry.invoke('bots:status', undefined, 'desktop').catch(() => log('warn', 'Vocs Bots recovery unavailable.'));
 
   // Resume remote access across restarts when it was left enabled; the relay is always relayUrl().
   const remoteConfig = settings.get().remote;
