@@ -1,8 +1,8 @@
 /**
  * Import-graph rules (scripts/check-imports.mjs): no runtime cycles; src/shared stays
  * self-contained and free of Node/Electron at runtime; the renderer and web never reach into main;
- * harness adapters never import electron; the web dashboard reuses only allowlisted renderer
- * modules. The checker is pinned on a throwaway tree before it judges the real one.
+ * harness adapters never import electron and only the listed shell modules in src/main do; the web
+ * dashboard reuses only allowlisted renderer modules. The checker is pinned on a throwaway tree before it judges the real one.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -53,6 +53,7 @@ describe('import rules on a throwaway tree', () => {
       'src/main/harness/adapter.ts': "import { app } from 'electron';\nexport const a = app;\n",
       'src/main/harness/typed.ts': "import type { App } from 'electron';\nexport type T = App;\n",
       'src/main/window.ts': "import { app } from 'electron';\nexport const w = app;\n",
+      'src/main/util/helper.ts': "import { shell } from 'electron';\nexport const h = shell;\n",
       'src/shared/ok.ts': "import type { Stats } from 'node:fs';\nimport { z } from 'zod';\nexport type S = Stats; export const zz = z;\n",
       'src/shared/bad-node.ts': "import { readFileSync } from 'node:fs';\nexport const r = readFileSync;\n",
       'src/shared/bad-builtin.ts': "import path from 'path';\nexport const p = path;\n",
@@ -67,6 +68,7 @@ describe('import rules on a throwaway tree', () => {
     expect(rulesOf(root, ['src/renderer/src/allowed.ts'])).toEqual([
       'src/main/harness/adapter.ts: harness adapters never import electron',
       'src/main/harness/typed.ts: harness adapters never import electron',
+      'src/main/util/helper.ts: only the src/main Electron shell modules import electron',
       'src/renderer/src/bad.ts: src/renderer never imports src/main or src/preload',
       'src/renderer/src/styles.ts: import does not resolve',
       'src/shared/bad-builtin.ts: src/shared never loads node:*, a Node built-in or electron at runtime',

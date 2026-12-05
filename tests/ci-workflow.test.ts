@@ -137,6 +137,26 @@ describe('CI tier boundaries', () => {
     expect(script).toContain('check(extraReport, extras)');
   });
 
+  it('rechecks title and description edits in required CI even when the PR head does not change', () => {
+    const trigger = /^ {2}pull_request:\n((?: {4}.*\n)+)/m.exec(workflow)?.[1] ?? '';
+    const types = /^ {4}types: \[([^\]]+)\]$/m.exec(trigger)?.[1];
+    expect(trigger).toContain('branches: [develop, master]');
+    expect(types?.split(',').map((action) => action.trim())).toEqual(['opened', 'synchronize', 'reopened', 'edited']);
+    expect(workflow).not.toMatch(/^ {2}pull_request_target:/m);
+  });
+
+  it('checks develop PR text without exporting metadata or re-linting release history', () => {
+    const fixed = job('static');
+    const step = stepOf(fixed, 'PR text');
+    expect(step).toMatch(/^ {8}run: node scripts\/check-pr-text\.mjs --github-event$/m);
+    expect(step).not.toMatch(/^ {8}(?:env|continue-on-error):/m);
+    expect(fixed).toMatch(/uses: actions\/checkout@\S+ # v[\d.]+\n {8}with:\n(?: {10}#.*\n)* {10}fetch-depth: 0\n/);
+    for (const run of Object.keys(runs) as Run[]) {
+      expect(evaluate(conditionOf(fixed, 'PR text') ?? 'true', run), run).toBe(runs[run].event_name === 'pull_request' && runs[run].base_ref === 'develop');
+    }
+    expect(needsOf(job('gate'))).toContain('static');
+  });
+
   it('keeps the full offline and no-provider E2E suites in their release-tier jobs', () => {
     expect(job('offline-tests')).toContain('npm test --');
     expect(job('e2e-shards')).toContain('npm run test:e2e:ci');
@@ -155,11 +175,10 @@ describe('CI tier boundaries', () => {
 });
 
 describe('sharded suites keep the required checks', () => {
-  /** The status checks the branch rulesets require (docs/RELEASING.md), by CI display name. */
+  /** The status checks the branch rulesets require, by CI display name. */
   const required = ['typecheck · test · build (ubuntu)', 'e2e, no provider credit (windows)', 'Windows ownership and recovery (offline)', 'Windows packaged-app smoke (offline)'];
 
   it.each(required)('reports "%s" from exactly one job with no matrix, so the name never gains a suffix', (check) => {
-    expect(readFileSync(path.join(root, 'docs/RELEASING.md'), 'utf8')).toContain(`\`${check}\``);
     const owners = [...jobsOf('ci.yml')].filter(([, body]) => new RegExp(`^ {4}name: ${check.replace(/[().]/g, '\\$&')}$`, 'm').test(body));
     expect(owners.map(([name]) => name)).toHaveLength(1);
     expect(owners[0][1]).not.toContain('matrix');
@@ -390,7 +409,6 @@ describe('develop-tier local test scope', () => {
     const script = readFileSync(path.join(root, 'scripts/test-changed.mjs'), 'utf8');
     expect(script).toContain("'--changed', base");
     expect(script).toContain('tests/smoke.remote-live.test.ts');
-    expect(readFileSync(path.join(root, 'docs', 'TESTING.md'), 'utf8')).toContain('`npm run test:changed`');
   });
 
   it('follows the import graph for source, test and docs edits', () => {

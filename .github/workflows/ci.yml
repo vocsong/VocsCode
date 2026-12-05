@@ -11,6 +11,9 @@ name: CI
 on:
   pull_request:
     branches: [develop, master]
+    # Edits need a fresh required result; a rerun reuses the old event on the same head.
+    # They run the normal PR tier, including the full release tier for master PRs.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [develop, master]
   workflow_dispatch:
@@ -29,6 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The PR text check reads the PR's own commits.
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -37,6 +43,10 @@ jobs:
       - run: npm ci --include=dev
         env:
           NODE_ENV: development
+      # Read the event file, and check new integration PRs only. Ship PRs replay existing history.
+      - name: PR text
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        run: node scripts/check-pr-text.mjs --github-event
       - run: npm run typecheck
       - run: npm run lint
       - run: node --test scripts/graphify-runtime.test.mjs

@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-/** The activity tray (docs/superpowers/specs/2026-11-09-session-activity-tray-design.md): what
+/** The activity tray: what
  *  needs you, what is running, what finished since you last looked and what you viewed recently,
  *  across every folder, one hover or click away from the sidebar header. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

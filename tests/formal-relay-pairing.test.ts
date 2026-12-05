@@ -1,3 +1,11 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): a relay pairing consumes a human
+ * decision at most once, a Deny signature never becomes an approval, a denied or expired claim is
+ * never approved, and the per-account browser and desktop caps hold.
+ * Not covered: other signature substitutions or malformed signatures, poll-token theft or
+ * credential decryption, arbitrary await schedules, multiple accounts, desktop decision handling,
+ * HTTP and socket routing, revocation, Durable Object storage semantics.
+ */
 import fc from 'fast-check';
 import { beforeAll, expect, it } from 'vitest';
 import { listDevices, PairError, registerHostDevice, registerWebDevice } from '../relay/src/devices';

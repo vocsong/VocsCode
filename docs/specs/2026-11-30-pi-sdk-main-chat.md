@@ -21,7 +21,7 @@ New Session offers **Pi CLI (RPC)** and **Pi SDK** as neighboring cards in the e
 1. Both cards use the single `pi` harness ID. Save the choice in `SessionConfig.piRuntime` (`'cli'` or `'sdk'`) for that chat. Old or unspecified sessions remain on CLI. There is no global mode preference or silent fallback.
 2. Pi owns the **Pi profile**: the credential store, models and settings under Pi's agent directory (`~/.pi/agent` by default, or `PI_CODING_AGENT_DIR`). Users still sign in or out through the Pi CLI. Vocs Code passes the profile location to Pi, not credentials, and does not copy them into its settings, logs or IPC.
 
-Keep the existing CLI install and update flow unchanged. The SDK requires Pi 0.87.0 and Node.js 22.19 or later. Load it from the selected CLI installation if compatible or the optional **Pi SDK path**. Keep the SDK out of Electron's main process. Reuse Pi's exported `runRpcMode()` for the wire protocol and the existing normalized `SessionEvent` adapter. The SDK process constructs the runtime through Pi's SDK API, not `pi --mode rpc` or the SDK's CLI `main()` entry point.
+Keep the existing CLI install and update flow unchanged. The SDK requires Pi 1.8.0 and Node.js 22.19 or later. Load it from the selected CLI installation if compatible or the optional **Pi SDK path**. Keep the SDK out of Electron's main process. Reuse Pi's exported `runRpcMode()` for the wire protocol and the existing normalized `SessionEvent` adapter. The SDK process constructs the runtime through Pi's SDK API, not `pi --mode rpc` or the SDK's CLI `main()` entry point.
 
 ## Behaviour
 

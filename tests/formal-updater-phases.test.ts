@@ -1,3 +1,13 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): once a newer updater phase
+ * starts, events and promise outcomes from an older request cannot change or publish state;
+ * untagged errors publish a failure only for an update awaiting restart, including during install.
+ * The scripted facade follows electron-updater 6.8.9: in-flight checks and downloads are shared,
+ * check events precede settlement, and install or macOS staging failures arrive as events with no
+ * request promise to reject. The watchdog ends only the app phase, not the transfer.
+ * Not covered: Electron, real feeds and installers, native macOS staging mechanics, shutdown or
+ * session-deferred install behaviour.
+ */
 import { EventEmitter } from 'node:events';
 import fc from 'fast-check';
 import { expect, it, vi } from 'vitest';

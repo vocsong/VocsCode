@@ -1,3 +1,9 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): every approval settles once,
+ * only an explicit Allow grants it, and the session is `awaiting` exactly while approvals are
+ * unsettled.
+ * Not covered: vendor protocols, actual tool execution, overlapping manager calls.
+ */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

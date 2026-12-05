@@ -1,3 +1,10 @@
+/**
+ * L3 formal check (bounded fast-check model): one refresh in flight per current grant; persist
+ * the newest accepted rotation before use, and attempt revocation for unwanted grants.
+ * Covers the real Hub and account brokers with stubbed networking and vault. Not covered:
+ * native OAuth, real networking or keychains, issuer-side revocation, vault write failures, or
+ * every scheduler interleaving.
+ */
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import fc from 'fast-check';
