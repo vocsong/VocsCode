@@ -118,13 +118,15 @@ export class BotJobRunner {
       this.log('info', `job ${jobId} started with session ${sessionMeta.id}`);
       return { success: true, sessionId: sessionMeta.id, sessionMeta };
     } catch (error) {
-      this.log('error', `failed to start job ${jobId}: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      this.log('error', `failed to start job ${jobId}: ${message}`);
       try {
-        await this.jobService.updateJobState(botId, jobId, 'failed', String(error));
-      } catch {
-        // State update failure is secondary
+        await this.jobService.updateJobState(botId, jobId, 'failed', message);
+      } catch (stateError) {
+        const stateMessage = stateError instanceof Error ? stateError.message : String(stateError);
+        this.log('warn', `failed to update job ${jobId} state after start failure: ${stateMessage}`);
       }
-      return { success: false, error: String(error) };
+      return { success: false, error: message };
     }
   }
 
@@ -168,12 +170,13 @@ export class BotJobRunner {
         finalState: 'interrupted'
       };
     } catch (error) {
-      this.log('error', `failed to stop job ${jobId}: ${error}`);
+      const message = error instanceof Error ? error.message : String(error);
+      this.log('error', `failed to stop job ${jobId}: ${message}`);
       return {
         success: false,
         outcomeObserved: false,
         finalState: 'interrupted',
-        error: String(error)
+        error: message
       };
     }
   }
