@@ -11,8 +11,11 @@
 }
 .bots-view[hidden], .bots-view [hidden] { display: none; }
 .bots-view > * { max-width: 760px; margin-inline: auto; }
-.bots-header h1 { margin-block: 12px 4px; }
+.bots-header-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-block: 12px 4px; }
+.bots-header-title h1 { min-inline-size: 0; margin: 0; }
 .bots-view h2 { font-size: 1.1em; }
+.bots-form > h2, .bots-form > h2 + p { margin: 0; }
+.bots-form + .bots-form { margin-block-start: 12px; }
 .bots-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-block: 8px; }
 .bots-form, .bots-fields { display: grid; gap: 12px; min-inline-size: 0; }
 .bots-fields { margin: 0; padding: 0; border: 0; }

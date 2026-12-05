@@ -82,7 +82,14 @@ export function removeViewFromHistory(set: Setter, get: Getter, removed: Exclude
   if (view === removed && activeId !== null && (kept[index]?.view !== 'chat' || kept[index]?.sessionId !== activeId)) {
     kept.splice(++index, 0, { view: 'chat', sessionId: activeId });
   }
-  set({ history: kept, historyIndex: index, view: view === removed ? 'chat' : view });
+  const collapsed: NavEntry[] = [];
+  let collapsedIndex = -1;
+  kept.forEach((entry, i) => {
+    const previous = collapsed.at(-1);
+    if (previous?.view !== entry.view || previous.sessionId !== entry.sessionId) collapsed.push(entry);
+    if (i === index) collapsedIndex = collapsed.length - 1;
+  });
+  set({ history: collapsed, historyIndex: collapsedIndex, view: view === removed ? 'chat' : view });
 }
 
 export async function applyNav(rt: StoreRuntime, set: Setter, get: Getter, entry: NavEntry, index: number): Promise<void> {

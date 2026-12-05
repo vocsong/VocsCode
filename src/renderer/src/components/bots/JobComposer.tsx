@@ -64,10 +64,12 @@ export function JobComposer({ bot, catalog, ownerHost, busy, visible, run }: {
           </select></Field>
           <Button aria-label={`Remove grant ${index + 1}`} onClick={() => revise({ ...fields, grants: fields.grants.filter((_, i) => i !== index) })}>Remove</Button>
         </div>)}
-        <Button disabled={fields.grants.length >= 32} onClick={() => revise({ ...fields, grants: [...fields.grants, { projectId: '', access: 'read' }] })}>Add grant</Button>
+        <div className="bots-actions">
+          <Button size="sm" disabled={fields.grants.length >= 32} onClick={() => revise({ ...fields, grants: [...fields.grants, { projectId: '', access: 'read' }] })}>Add grant</Button>
+        </div>
       </fieldset>
-      <HostField label="Job host" value={fields.hostOverrideId} hosts={catalog.hosts} inherited={`${current.hostOverrideId ? 'Bot override' : 'Owner default'} (${inheritedHost})`} onChange={(hostOverrideId) => revise({ ...fields, hostOverrideId })} />
-      <SelectionSummary selection={freshCheck?.selection ?? { hostId: host, hostSource: fields.hostOverrideId ? 'job' : current.hostOverrideId ? 'bot' : 'owner', harness: current.harness, model: current.model, billingRoute: 'unknown' }} />
+      <HostField label="Job host" value={fields.hostOverrideId} hosts={catalog.hosts} inheritedId={inheritedHost} inheritedSource={current.hostOverrideId ? 'bot' : 'owner'} overrideSource="job" onChange={(hostOverrideId) => revise({ ...fields, hostOverrideId })} />
+      <SelectionSummary hosts={catalog.hosts} selection={freshCheck?.selection ?? { hostId: host, hostSource: fields.hostOverrideId ? 'job' : current.hostOverrideId ? 'bot' : 'owner', harness: current.harness, model: current.model, billingRoute: 'unknown' }} />
       {!available && <p className="muted">The saved harness and model are not available for jobs on this host.</p>}
       <div className="bots-actions">
         <Button disabled={needsRebase} onClick={() => void submit(false)}>Check job</Button>
@@ -80,6 +82,6 @@ export function JobComposer({ bot, catalog, ownerHost, busy, visible, run }: {
     {freshCheck?.status === 'blocked' && <Blocked reasons={freshCheck.reasons} />}
     {freshCheck?.status === 'ready' && <p role="status">Preflight ready. {freshCheck.runner === 'scripted' ? `${scriptedLabel} only. ` : ''}This check does not launch a job.</p>}
     {result?.status === 'blocked' && result.receipt && <p>Blocked receipt recorded. No associated session.</p>}
-    {result?.status === 'accepted' && <div className="bots-card" role="status"><strong>Job accepted</strong><Binding binding={result.job.binding} /><SessionLink sessionId={result.job.sessionId} /></div>}
+    {result?.status === 'accepted' && <div className="bots-card" role="status"><strong>Job accepted</strong><Binding binding={result.job.binding} hosts={catalog.hosts} /><SessionLink sessionId={result.job.sessionId} /></div>}
   </form>;
 }

@@ -110,6 +110,26 @@ async function detail() {
   fireEvent.click(await screen.findByRole('button', { name: saved.current.name }));
 }
 
+it('labels the local host and preserves the source in host choices and summaries', async () => {
+  const snapshot = fixture([{ ...saved, current: { ...saved.current, hostOverrideId: null } }]);
+  snapshot.jobs = [{ id: 'local-job', botId: 'bot', botVersion: 1, ownerId: 'owner', brief: 'Local fixture', projectId: 'fixture-project',
+    binding: { hostId: 'local', harness: 'pi', model: 'fixture', billingRoute: 'unknown', policyVersion: 1, runner: 'scripted' },
+    grants: [], grantsVersion: 0, createdAt: 1, updatedAt: 1, workspaceRef: null, sessionId: 'local-session', state: 'queued', checkRequired: false } satisfies BotBoundJob];
+  await detail();
+  expect(screen.getAllByText('This computer · Owner default', { selector: 'dd' })).toHaveLength(2);
+  const jobHost = within(screen.getByLabelText('Job host'));
+  expect(jobHost.getByRole('option', { name: 'This computer · Owner default', selected: true })).toBeTruthy();
+  expect(jobHost.getByRole('option', { name: 'This computer · Job override' })).toBeTruthy();
+  change('Job host', 'local');
+  expect(screen.getByText('This computer · Job override', { selector: 'dd' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: 'Settings' }));
+  const defaultHost = within(screen.getByLabelText('Default host'));
+  expect(defaultHost.getByRole('option', { name: 'This computer · Owner default', selected: true })).toBeTruthy();
+  expect(defaultHost.getByRole('option', { name: 'This computer · Bot override' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
+  expect(screen.getByText('This computer', { exact: true })).toBeTruthy();
+});
+
 it('retains an unavailable profile and rebases a failed edit only by explicit choice', async () => {
   const snapshot = fixture([saved]);
   const read = invoke.getMockImplementation()!;
@@ -134,7 +154,7 @@ it('retains an unavailable profile and rebases a failed edit only by explicit ch
   fireEvent.keyDown(first, { key: 'End' });
   expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Settings', selected: true }));
   expect(screen.getByRole('option', { name: 'saved/model (unavailable)' })).toBeTruthy();
-  expect(screen.getByRole('option', { name: 'offline (unavailable)' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'Unavailable host · Bot override' }).getAttribute('value')).toBe('offline');
   change('Bot name', 'My edit');
   fireEvent.click(button('Save bot'));
   fireEvent.click(await screen.findByRole('button', { name: 'Keep draft on latest revision' }));
@@ -246,6 +266,17 @@ it('keeps blocked chat and job drafts and retries an unchanged Start with the sa
   expect(requests[0].draft.grants).toEqual([{ projectId: 'fixture-shared', access: 'read' }]);
   expect(useStore.getState().view).toBe('bots');
   expect(invoke.mock.calls.filter(([channel]) => channel === 'sessions:create')).toEqual([]);
+});
+
+it('uses a compact secondary button for adding a grant', async () => {
+  fixture([saved]);
+  await detail();
+  const grant = button('Add grant');
+  expect(grant.classList.contains('btn-default')).toBe(true);
+  expect(grant.classList.contains('btn-sm')).toBe(true);
+  expect(grant.parentElement?.classList.contains('bots-actions')).toBe(true);
+  fireEvent.click(grant);
+  expect(screen.getByLabelText('Grant 1 project ID')).toBeTruthy();
 });
 
 it('requires explicit button activation to start a job or save a profile', async () => {
@@ -399,6 +430,8 @@ it('backs through sessions A and X after opting out from Settings', async () => 
   await useStore.getState().setActive('A');
   await openBots();
   await screen.findByRole('button', { name: 'Create bot' });
+  fireEvent.click(button('Back to workspace'));
+  expect(useStore.getState()).toMatchObject({ view: 'chat', activeId: 'A' });
   fireEvent.click(button('Settings'));
   fireEvent.click(screen.getByRole('checkbox', { name: 'Vocs Bots preview', checked: true }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Vocs Bots' })).toBeNull());
@@ -407,7 +440,9 @@ it('backs through sessions A and X after opting out from Settings', async () => 
   expect(useStore.getState()).toMatchObject({ view: 'chat', activeId: 'A' });
   await back();
   expect(useStore.getState()).toMatchObject({ view: 'chat', activeId: 'X' });
-  expect(useStore.getState().history.map(({ view }) => view)).toEqual(['chat', 'chat', 'settings']);
+  expect(useStore.getState().history).toEqual([
+    { view: 'chat', sessionId: 'X' }, { view: 'chat', sessionId: 'A' }, { view: 'settings', sessionId: 'A' }
+  ]);
 });
 
 it('clears cached views on opt-out and ignores a late snapshot after re-enabling', async () => {

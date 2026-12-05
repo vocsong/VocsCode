@@ -87,12 +87,14 @@ export function BotsView({ visible }: { visible: boolean }) {
       <Button icon="arrowLeft" variant="ghost" onClick={() => screen === 'list' ? useStore.getState().setView('chat') : setScreen('list')}>
         {screen === 'list' ? 'Back to workspace' : 'Back to bots'}
       </Button>
-      <h1 ref={heading} tabIndex={-1}>{screen === 'create' ? 'Create bot' : data?.snapshot.profiles.find(({ id }) => id === screen)?.current.name ?? 'Vocs Bots'}</h1>
+      <div className="bots-header-title">
+        <h1 ref={heading} tabIndex={-1}>{screen === 'create' ? 'Create bot' : data?.snapshot.profiles.find(({ id }) => id === screen)?.current.name ?? 'Vocs Bots'}</h1>
+        {data && <Button disabled={busy} variant="ghost" icon="refresh" onClick={() => void run(refresh, false)}>{refreshError ? 'Retry refresh' : 'Refresh'}</Button>}
+      </div>
       <p className="muted">Desktop preview · Manage private bot profiles. No live bot chat or jobs yet.</p>
     </header>
     {error && <p role="alert">{error}</p>}
     {refreshError && <p role="alert">Could not refresh Vocs Bots. {refreshError}{data && ' Showing the last loaded data.'}</p>}
-    {data && <Button disabled={busy} variant="ghost" icon="refresh" onClick={() => void run(refresh, false)}>{refreshError ? 'Retry refresh' : 'Refresh'}</Button>}
     {!data && (busy || !refreshError ? <p role="status"><Spinner size={16} /> Loading Vocs Bots…</p>
       : <Button onClick={() => void run(refresh, false)}>Retry loading</Button>)}
     {data && <>

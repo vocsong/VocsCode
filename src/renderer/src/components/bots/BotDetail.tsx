@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { BotCatalog, BotChatResult, BotProfile, BotSnapshot } from '../../../../shared/bots';
+import type { BotCatalog, BotChatResult, BotHost, BotProfile, BotSnapshot } from '../../../../shared/bots';
 import { invokeBot, unwrapBot } from '../../bots-preview';
 import { askConfirm, Button, Field } from '../ui';
 import { Binding, Blocked, jobStates, SelectionSummary, SessionLink, type BotTask } from './bot-ui';
@@ -33,7 +33,7 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
     </div>
     {tabs.map((name) => <div key={name} role="tabpanel" tabIndex={0} id={`${id}-${name}-panel`} aria-labelledby={`${id}-${name}`} hidden={name !== tab}>
       {name === 'Conversation' && <>
-        <Conversation bot={bot} snapshot={snapshot} busy={busy} run={run} />
+        <Conversation bot={bot} snapshot={snapshot} hosts={catalog.hosts} busy={busy} run={run} />
         <JobComposer bot={bot} catalog={catalog} ownerHost={ownerHost} busy={busy} visible={visible && tab === name} run={run} />
       </>}
       {name === 'Jobs' && <>
@@ -43,7 +43,7 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
           <p>{jobStates[job.state][1]}</p>
           {job.checkRequired && <p>Check the previous attempt before requesting new work. Its effects may be unknown.</p>}
           <p className="bots-summary">{job.brief}</p><p>Project: {job.projectId ?? 'None'} · Profile revision {job.botVersion}</p>
-          {job.binding && <Binding binding={job.binding} />}
+          {job.binding && <Binding binding={job.binding} hosts={catalog.hosts} />}
           {job.grants.map((grant) => <p key={grant.id}>{grant.projectId} · {grant.access === 'read' ? 'Read only' : 'Read and write'}{grant.revokedAt !== null ? ' · Revoked' : ''}</p>)}
           <SessionLink sessionId={job.sessionId} />
         </li>)}</ul>
@@ -76,7 +76,7 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
   </section>;
 }
 
-function Conversation({ bot, snapshot, busy, run }: { bot: BotProfile; snapshot: BotSnapshot; busy: boolean; run: BotTask }) {
+function Conversation({ bot, snapshot, hosts, busy, run }: { bot: BotProfile; snapshot: BotSnapshot; hosts: BotHost[]; busy: boolean; run: BotTask }) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<BotChatResult>();
   const accepted = result?.status === 'accepted' ? result.conversation : undefined;
@@ -93,13 +93,13 @@ function Conversation({ bot, snapshot, busy, run }: { bot: BotProfile; snapshot:
   }}>
     <h2>Conversation</h2>
     <p className="muted">Chat does not start jobs or save preferences.</p>
-    <SelectionSummary selection={result?.status === 'blocked' ? result.selection : {
+    <SelectionSummary hosts={hosts} selection={result?.status === 'blocked' ? result.selection : {
       hostSource: current.hostOverrideId ? 'bot' : 'owner', hostId: current.hostOverrideId ?? snapshot.owner.defaultHostId,
       harness: current.harness, model: current.model, billingRoute: 'unknown'
     }} />
     {result?.status === 'blocked' && <Blocked reasons={result.reasons} />}
-    {accepted && <div className="bots-card" role="status"><strong>Conversation accepted</strong><Binding binding={accepted.binding} /><SessionLink sessionId={accepted.sessionId} /></div>}
-    {conversations.map((c) => <div className="bots-card" key={c.id}><Binding binding={c.binding} /><SessionLink sessionId={c.sessionId} /></div>)}
+    {accepted && <div className="bots-card" role="status"><strong>Conversation accepted</strong><Binding binding={accepted.binding} hosts={hosts} /><SessionLink sessionId={accepted.sessionId} /></div>}
+    {conversations.map((c) => <div className="bots-card" key={c.id}><Binding binding={c.binding} hosts={hosts} /><SessionLink sessionId={c.sessionId} /></div>)}
     <Field label="Message"><textarea rows={3} maxLength={16000} value={text} readOnly={busy || current.archived} onChange={(e) => { setText(e.target.value); setResult(undefined); }} /></Field>
     <div className="bots-actions"><Button type="submit" disabled={busy || current.archived || !text.trim()}>Send message</Button></div>
   </form>;

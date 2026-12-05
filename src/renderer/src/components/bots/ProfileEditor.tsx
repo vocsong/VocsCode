@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { BotCatalog, BotProfileInput, BotProfileRevision } from '../../../../shared/bots';
 import { Button, Field } from '../ui';
-import { HostField } from './bot-ui';
+import { HostField, hostLabel } from './bot-ui';
 
 function inputOf(value: BotProfileInput): BotProfileInput {
   const { name, instructions, skills, harness, model, hostOverrideId } = value;
@@ -30,7 +30,7 @@ export function ProfileEditor({ initial, catalog, ownerHost, saved, busy, onSave
       <p role="status">The saved profile changed. Compare it with your draft before retrying.</p>
       <details><summary>Latest saved profile</summary>
         <p>{saved.name}</p><pre>{saved.instructions}</pre>
-        <p>Host: {saved.hostOverrideId ?? ownerHost} · Harness: {saved.harness ?? 'Not set'} · Model: {saved.model ?? 'Not set'}</p>
+        <p>Host: {hostLabel(catalog.hosts, saved.hostOverrideId ?? ownerHost, saved.hostOverrideId ? 'bot' : 'owner')} · Harness: {saved.harness ?? 'Not set'} · Model: {saved.model ?? 'Not set'}</p>
         <ul>{saved.skills.map(({ name, revision }) => <li key={name}>{name} · {revision}</li>)}</ul>
       </details>
       <div className="bots-actions">
@@ -41,7 +41,7 @@ export function ProfileEditor({ initial, catalog, ownerHost, saved, busy, onSave
     <fieldset disabled={busy || saved?.archived} className="bots-fields">
       <Field label="Bot name"><input required maxLength={100} value={profile.name} onChange={(e) => patch({ name: e.target.value })} /></Field>
       <Field label="Role and instructions"><textarea required maxLength={16000} rows={4} value={profile.instructions} onChange={(e) => patch({ instructions: e.target.value })} /></Field>
-      <HostField label="Default host" value={profile.hostOverrideId} hosts={catalog.hosts} inherited={`Owner default (${ownerHost})`} onChange={(hostOverrideId) => patch({ hostOverrideId })} />
+      <HostField label="Default host" value={profile.hostOverrideId} hosts={catalog.hosts} inheritedId={ownerHost} inheritedSource="owner" overrideSource="bot" onChange={(hostOverrideId) => patch({ hostOverrideId })} />
       <Selection label="Default harness" value={profile.harness} choices={harnesses} onChange={(harness) => patch({ harness })} />
       <Selection label="Default model" value={profile.model} choices={models} onChange={(model) => patch({ model })} />
       <fieldset className="bots-fields">

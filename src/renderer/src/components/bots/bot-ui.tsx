@@ -31,29 +31,37 @@ export function Blocked({ reasons }: { reasons: BotBlockReason[] }) {
   return <div role="status" className="bots-card"><strong>Blocked</strong><ul>{reasons.map((reason) => <li key={reason}>{reasonText[reason]}</li>)}</ul></div>;
 }
 
-export function HostField({ label, value, hosts, inherited, onChange }: {
-  label: string; value: string | null; hosts: BotHost[]; inherited: string; onChange: (value: string | null) => void;
+type HostSource = BotSelection['hostSource'];
+const hostSources: Record<HostSource, string> = { job: 'Job override', bot: 'Bot override', owner: 'Owner default' };
+
+export function hostLabel(hosts: BotHost[], id: string, source?: HostSource) {
+  const name = hosts.some((host) => host.id === id && host.kind === 'local') ? 'This computer' : 'Unavailable host';
+  return source ? `${name} · ${hostSources[source]}` : name;
+}
+
+export function HostField({ label, value, hosts, inheritedId, inheritedSource, overrideSource, onChange }: {
+  label: string; value: string | null; hosts: BotHost[]; inheritedId: string; inheritedSource: HostSource;
+  overrideSource: 'bot' | 'job'; onChange: (value: string | null) => void;
 }) {
-  return <Field label={label}><select value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
-    <option value="">{inherited}</option>
-    {value && !hosts.some((host) => host.id === value) && <option value={value}>{value} (unavailable)</option>}
-    {hosts.map(({ id }) => <option value={id} key={id}>Local desktop ({id})</option>)}
+  return <Field label={label}><select title={value ?? inheritedId} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+    <option value="">{hostLabel(hosts, inheritedId, inheritedSource)}</option>
+    {value && !hosts.some((host) => host.id === value) && <option value={value}>{hostLabel(hosts, value, overrideSource)}</option>}
+    {hosts.map(({ id }) => <option value={id} key={id}>{hostLabel(hosts, id, overrideSource)}</option>)}
   </select></Field>;
 }
 
-export function SelectionSummary({ selection }: { selection: BotSelection }) {
-  const source = { job: 'Job override', bot: 'Bot override', owner: 'Owner default' }[selection.hostSource];
+export function SelectionSummary({ selection, hosts }: { selection: BotSelection; hosts: BotHost[] }) {
   return <dl className="bots-binding">
-    <dt>Host</dt><dd>{selection.hostId} · {source}</dd>
+    <dt>Host</dt><dd title={selection.hostId}>{hostLabel(hosts, selection.hostId, selection.hostSource)}</dd>
     <dt>Harness</dt><dd>{selection.harness ?? 'Not set'} · Bot default</dd>
     <dt>Model</dt><dd>{selection.model ?? 'Not set'} · Bot default</dd>
     <dt>Billing route</dt><dd>{selection.billingRoute}</dd>
   </dl>;
 }
 
-export function Binding({ binding }: { binding: BotRunBinding }) {
+export function Binding({ binding, hosts }: { binding: BotRunBinding; hosts: BotHost[] }) {
   return <p>{binding.runner === 'scripted' && <strong>{scriptedLabel} · </strong>}
-    {binding.hostId} · {binding.harness} · {binding.model} · Billing route: {binding.billingRoute}</p>;
+    <span title={binding.hostId}>{hostLabel(hosts, binding.hostId)}</span> · {binding.harness} · {binding.model} · Billing route: {binding.billingRoute}</p>;
 }
 
 export function openAssociatedSession(sessionId: string | null) {
