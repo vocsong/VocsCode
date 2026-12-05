@@ -6,8 +6,10 @@ import { release } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = 'codex-cli 0.153.4';
-const SHA256 = '444a3f0008050605cae73cd9b7a2dcac61294062dfaab56dd20430fd6498518b';
+export const BINARY_PIN = Object.freeze({
+  version: 'codex-cli 0.153.4',
+  sha256: '444a3f0008050605cae73cd9b7a2dcac61294062dfaab56dd20430fd6498518b'
+});
 const BINARY_BYTES = 295408944;
 const REFUSAL = 'windows sandbox failed: Restricted read-only access requires the elevated Windows sandbox backend';
 const READ_MARKER = 's0-a-read';
@@ -44,15 +46,17 @@ function exactReply(result, status, stdout, stderr) {
 }
 
 function launchOutcome(result) {
+  if (Buffer.isBuffer(result?.stdout) && result.stdout.toString().replaceAll('\r\n', '\n') === `${READ_MARKER}\n`) {
+    return 'unexpected-child-execution';
+  }
   if (exactReply(result, 1, '', `${REFUSAL}\n`)) return 'backend-refused-restricted-read';
-  if (exactReply(result, 0, `${READ_MARKER}\n`, '')) return 'unexpected-child-execution';
   if (result?.error?.code === 'ETIMEDOUT') return 'deadline';
   return 'unrecognized-launch-result';
 }
 
 export function evaluatePreflight(input) {
   const { runtime, control, sandbox, cleanup } = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const installed = exactReply(runtime, 0, `${VERSION}\n`, '');
+  const installed = exactReply(runtime, 0, `${BINARY_PIN.version}\n`, '');
   const aControl = installed && exactReply(control, 0, `${READ_MARKER}\n`, '');
   const launch = aControl && sandbox !== undefined ? launchOutcome(sandbox) : 'not-run';
   return {
@@ -60,13 +64,14 @@ export function evaluatePreflight(input) {
     purpose: 'diagnostic-only',
     policy: POLICY,
     qualification: 'BLOCKED', // This preflight never runs a complete S0 boundary or auth test.
-    runtime: installed ? { version: VERSION, sha256: SHA256 } : null,
-    reason: cleanup === 'incomplete' ? 'cleanup-incomplete'
-      : !installed ? 'runtime-unavailable-or-unverified'
-        : !aControl ? 'fixture-control-unproven' : launch,
+    runtime: installed ? BINARY_PIN : null,
+    reason: launch === 'unexpected-child-execution' ? launch
+      : cleanup === 'incomplete' ? 'cleanup-incomplete'
+        : !installed ? 'runtime-unavailable-or-unverified'
+          : !aControl ? 'fixture-control-unproven' : launch,
     unconfinedAControl: aControl ? 'read' : 'unproven',
     launch,
-    cleanup: cleanup === 'complete' || cleanup === 'incomplete' ? cleanup : 'not-run',
+    cleanup: ['complete', 'incomplete', 'retained-or-incomplete'].includes(cleanup) ? cleanup : 'not-run',
     route: { selected: 'unobserved', effective: 'unknown' },
     checks: Object.fromEntries(Object.entries(CHECKS).map(([check, expected]) => [check, { expected, observed: 'unproven' }]))
   };
@@ -87,7 +92,7 @@ export function pinnedBinary(file) {
       remaining -= bytes;
       hash.update(buffer.subarray(0, bytes));
     }
-    return hash.digest('hex') === SHA256;
+    return hash.digest('hex') === BINARY_PIN.sha256;
   } finally {
     closeSync(fd);
   }
@@ -112,9 +117,21 @@ export function removeFixture(dir, budget, depth = 0) {
   rmdirSync(dir);
 }
 
+export function finishFixture(dir, nativeLaunchAttempted) {
+  // A direct-child result (including a clean exit) cannot account for native helpers.
+  if (nativeLaunchAttempted) return 'retained-or-incomplete';
+  try {
+    removeFixture(dir, { left: 256 });
+    return 'complete';
+  } catch {
+    return 'retained-or-incomplete';
+  }
+}
+
 function probe(bin) {
   const observed = {};
   let fixture;
+  let nativeLaunchAttempted = false;
   try {
     if (process.platform !== 'win32' || process.arch !== 'x64' || !pinnedBinary(bin)) return observed;
     const state = fileURLToPath(new URL('../.vocs-code/', import.meta.url));
@@ -174,8 +191,9 @@ enabled = false
 const digest = require('node:crypto').createHash('sha256').update(bytes).digest('hex');
 if (digest !== process.argv[1]) process.exit(42);
 process.stdout.write('${READ_MARKER}\\n');`, digest];
+    nativeLaunchAttempted = true;
     observed.runtime = run(bin, ['--version']);
-    if (!exactReply(observed.runtime, 0, `${VERSION}\n`, '')) return observed;
+    if (!exactReply(observed.runtime, 0, `${BINARY_PIN.version}\n`, '')) return observed;
     observed.control = run(payload[0], payload.slice(1));
     if (!exactReply(observed.control, 0, `${READ_MARKER}\n`, '')) return observed;
     // No fallback to :read-only (disk-wide reads), an elevated sandbox, or app-server.
@@ -186,14 +204,7 @@ process.stdout.write('${READ_MARKER}\\n');`, digest];
     // File paths and runtime messages can contain host data. Report enums only.
     return observed;
   } finally {
-    if (fixture) {
-      try {
-        removeFixture(fixture, { left: 256 });
-        observed.cleanup = 'complete';
-      } catch {
-        observed.cleanup = 'incomplete';
-      }
-    }
+    if (fixture) observed.cleanup = finishFixture(fixture, nativeLaunchAttempted);
   }
   return observed;
 }

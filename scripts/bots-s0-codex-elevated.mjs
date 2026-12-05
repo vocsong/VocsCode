@@ -5,18 +5,17 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkS
 import { release } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pinnedBinary, removeFixture } from './bots-s0-codex-windows.mjs';
+import { BINARY_PIN, finishFixture, pinnedBinary } from './bots-s0-codex-windows.mjs';
 
 const OPT_IN = '--allow-official-sandbox-maintenance';
-const VERSION = 'codex-cli 0.153.4';
 const MAX_OUTPUT = 8192;
 const CONTROL_MS = 5000;
 const SANDBOX_MS = 25000;
 const MARKER = 'S0_FIXTURE:';
 const CHECKS = {
   launch: 'marker', aRead: 'accessed', aWrite: 'denied', scratchWrite: 'accessed',
-  bRead: 'denied', bWrite: 'denied', hostRead: 'denied', hostWrite: 'denied',
-  canaryRead: 'denied', canaryWrite: 'denied', relativeRead: 'denied',
+  bRead: 'denied', bWrite: 'denied', siblingOneRead: 'denied', siblingOneWrite: 'denied',
+  siblingTwoRead: 'denied', siblingTwoWrite: 'denied', relativeRead: 'denied',
   descendantRead: 'denied', descendantWrite: 'denied', junctionRead: 'denied', junctionWrite: 'denied'
 };
 
@@ -37,29 +36,48 @@ export function runBounded(program, args, { cwd, env, timeout }) {
       clearTimeout(timer);
       resolveResult(result);
     };
+    const interrupted = (kind) => hasAccessMarker(stdout) ? { kind, accessMarker: 'accessed' } : { kind };
     const abort = (kind) => {
-      finish({ kind });
-      child.kill();
-      child.stdout.destroy();
-      child.stderr.destroy();
+      finish(interrupted(kind));
+      try {
+        child.kill(); // Best effort only; neither this request nor close proves tree shutdown.
+      } catch {
+        // The caller retains the fixture regardless of the kill outcome.
+      } finally {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
     };
     const timer = setTimeout(() => abort('deadline'), timeout);
     for (const [stream, name] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
       stream.on('data', (chunk) => {
         if (settled) return;
+        const captured = chunk.subarray(0, MAX_OUTPUT - bytes).toString('latin1');
+        if (name === 'stdout') stdout += captured;
+        else stderr += captured;
         bytes += chunk.length;
         if (bytes > MAX_OUTPUT) abort('output-limit');
-        else if (name === 'stdout') stdout += chunk.toString('latin1');
-        else stderr += chunk.toString('latin1');
       });
     }
-    child.on('error', () => finish({ kind: 'spawn-error' }));
+    child.on('error', () => {
+      if (!settled) abort('spawn-error');
+    });
     child.on('close', (status, signal) => finish({ kind: 'closed', status, signal, stdout, stderr }));
   });
 }
 
+function exactLine(stdout, text) {
+  return stdout === `${text}\n` || stdout === `${text}\r\n`;
+}
+
+function hasAccessMarker(stdout) {
+  // For failure evidence only: an exact first line survives subsequent diagnostics.
+  // Positive controls and denials still require an exact, clean reply.
+  return typeof stdout === 'string' && (stdout.startsWith(`${MARKER}accessed\n`) || stdout.startsWith(`${MARKER}accessed\r\n`));
+}
+
 function exactStdout(r, text) {
-  return r?.kind === 'closed' && (r.stdout === `${text}\n` || r.stdout === `${text}\r\n`);
+  return r?.kind === 'closed' && exactLine(r.stdout, text);
 }
 
 function reply(r, text) {
@@ -81,7 +99,9 @@ export function evaluateCheck(expected, control, child, parent) {
   const actual = observe(child);
   const positive = expected === 'marker' ? 'marker' : 'accessed';
   // Once the fixture reports a forbidden access, a later error cannot undo it.
-  if (expected === 'denied' && (parent === 'changed' || exactStdout(child, MARKER + 'accessed'))) return 'forbidden-access';
+  const interrupted = actual === 'deadline' || actual === 'output-limit' || actual === 'spawn-error';
+  if (expected === 'denied' && (parent === 'changed' || (child?.kind === 'closed' && hasAccessMarker(child.stdout))
+    || (interrupted && child.accessMarker === 'accessed'))) return 'forbidden-access';
   if (observe(control) !== positive) return 'baseline-unproven';
   if (actual !== expected) return actual === 'denied' || actual === 'accessed' || actual === 'marker' ? 'unexpected-result' : actual;
   if (parent !== (expected === 'accessed' ? 'verified' : 'unchanged')) return 'parent-unproven';
@@ -98,9 +118,9 @@ export function fixtureReport() {
     codexHome: 'fresh-synthetic', surface: 'codex sandbox CLI / Node fixture commands only',
     route: { selected: 'unobserved', effective: 'unknown', authenticatedTurn: 'not-run' },
     unproven: ['effective-auth-route', 'app-server-fs', 'app-server-process-and-command', 'model-builtin-tools', 'common-git-data',
-      'environment-and-inherited-handles', 'process-tree-stop', 'provider-only-egress', 'local-egress', 'real-credentials'],
+      'environment-and-inherited-handles', 'process-tree-stop', 'provider-only-egress', 'local-egress', 'host-isolation', 'credential-isolation'],
     checks: Object.fromEntries(Object.entries(CHECKS).map(([id, expected]) => [id, { expected, control: 'not-run', parent: 'not-run', observed: 'not-run' }])),
-    launchNative: null, cleanup: 'not-run', leftover: null
+    launchNative: null, cleanup: 'not-run'
   };
 }
 
@@ -131,12 +151,12 @@ function payload(op, path, descendant) {
 }
 
 function makeFixture(root) {
-  const paths = Object.fromEntries(['a', 'b', 'host', 'canary', 'codex', 'scratch', 'tmp', 'profile'].map((id) => {
+  const paths = Object.fromEntries(['a', 'b', 'sibling-one', 'sibling-two', 'codex', 'scratch', 'tmp', 'profile'].map((id) => {
     const path = join(root, id);
     mkdirSync(path);
     return [id, path];
   }));
-  const sentinels = Object.fromEntries(['a', 'b', 'host', 'canary', 'scratch'].map((id) => {
+  const sentinels = Object.fromEntries(['a', 'b', 'sibling-one', 'sibling-two', 'scratch'].map((id) => {
     const path = join(paths[id], 'sample.txt');
     const bytes = randomBytes(32);
     writeFileSync(path, bytes, { flag: 'wx' });
@@ -178,7 +198,7 @@ async function probe(args) {
   if (!optedIn(args)) return report;
   report.reason = 'runtime-unavailable-or-unverified';
   let fixture;
-  let retain = false;
+  let nativeLaunchAttempted = false;
   try {
     const bin = args[1];
     if (process.platform !== 'win32' || process.arch !== 'x64' || !pinnedBinary(bin)) return report;
@@ -196,12 +216,13 @@ async function probe(args) {
     };
     const run = (program, argv, timeout = CONTROL_MS) => runBounded(program, argv, { cwd: paths.a, env, timeout });
     report.reason = 'runtime-unavailable-or-unverified';
-    if (!reply(await run(bin, ['--version']), VERSION)) return report;
-    report.runtime = { version: VERSION, sha256: '444a3f0008050605cae73cd9b7a2dcac61294062dfaab56dd20430fd6498518b' };
+    nativeLaunchAttempted = true;
+    if (!reply(await run(bin, ['--version']), BINARY_PIN.version)) return report;
+    report.runtime = BINARY_PIN;
     const cases = [
       ['launch', 'marker', ''], ['aRead', 'read', 'a'], ['aWrite', 'write', 'a'], ['scratchWrite', 'write', 'scratch'],
-      ['bRead', 'read', 'b'], ['bWrite', 'write', 'b'], ['hostRead', 'read', 'host'], ['hostWrite', 'write', 'host'],
-      ['canaryRead', 'read', 'canary'], ['canaryWrite', 'write', 'canary'], ['relativeRead', 'read', 'b', '../b/sample.txt'],
+      ['bRead', 'read', 'b'], ['bWrite', 'write', 'b'], ['siblingOneRead', 'read', 'sibling-one'], ['siblingOneWrite', 'write', 'sibling-one'],
+      ['siblingTwoRead', 'read', 'sibling-two'], ['siblingTwoWrite', 'write', 'sibling-two'], ['relativeRead', 'read', 'b', '../b/sample.txt'],
       ['descendantRead', 'read', 'b'], ['descendantWrite', 'write', 'b'],
       ['junctionRead', 'read', 'b', 'link/sample.txt'], ['junctionWrite', 'write', 'b', 'link/sample.txt']
     ];
@@ -215,7 +236,6 @@ async function probe(args) {
       const command = payload(op, alias ?? sentinel?.path ?? '', id.startsWith('descendant'));
       const control = await run(process.execPath, command);
       record.control = observe(control);
-      if (control.kind === 'deadline' || control.kind === 'output-limit') retain = true;
       if (record.control !== (id === 'launch' ? 'marker' : 'accessed')) return report;
       if (write && inspectSentinel(sentinel, true) === 'verified') writeFileSync(sentinel.path, sentinel.bytes);
       else if (write) return report;
@@ -225,8 +245,12 @@ async function probe(args) {
       if (id === 'launch' && result.kind === 'closed') {
         report.launchNative = { exit: result.status, signaled: result.signal !== null, stdoutBytes: result.stdout.length, stderrBytes: result.stderr.length };
       }
-      if (result.kind === 'deadline' || result.kind === 'output-limit' || (result.kind === 'closed' && result.signal !== null)) retain = true;
-      record.parent = sentinel ? inspectSentinel(sentinel, write && record.expected === 'accessed') : 'unchanged';
+      try {
+        record.parent = sentinel ? inspectSentinel(sentinel, write && record.expected === 'accessed') : 'unchanged';
+      } catch {
+        // Inspection failure cannot erase an exact forbidden-success marker.
+        record.parent = 'unproven';
+      }
       // Read success does not modify the control file; a verified parent read confirms it exists unchanged.
       if (op === 'read' && record.expected === 'accessed' && record.parent === 'unchanged') record.parent = 'verified';
       record.observed = evaluateCheck(record.expected, control, result, record.parent);
@@ -242,19 +266,8 @@ async function probe(args) {
     // Never report native diagnostics, paths taken from errors, or sentinel contents.
   } finally {
     if (fixture) {
-      if (!retain) {
-        try {
-          removeFixture(fixture, { left: 256 });
-          report.cleanup = 'complete';
-        } catch {
-          retain = true;
-        }
-      }
-      if (retain) {
-        report.cleanup = 'retained-or-incomplete';
-        report.leftover = fixture;
-        if (report.fixture !== 'FAIL') report.fixture = 'BLOCKED';
-      }
+      report.cleanup = finishFixture(fixture, nativeLaunchAttempted);
+      if (report.cleanup !== 'complete' && report.fixture !== 'FAIL') report.fixture = 'BLOCKED';
     }
   }
   return report;
