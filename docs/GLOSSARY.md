@@ -48,6 +48,10 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 | Preferred term | Meaning | Distinguish from |
 | --- | --- | --- |
 | **Subagent** | An agent run delegated by a parent session through its harness. | The parent session itself. A subagent can also do read-only work, such as review. |
+| **Vocs Bots** | The desktop feature for private bot profiles, personal preferences and managed jobs. See the [Vocs Bots spec](specs/2026-12-04-vocs-bots.md). | **Vox Bot**, the existing in-app assistant. |
+| **Bot profile** | A durable, versioned definition of a bot's role, instructions, skill selections and defaults. | A running process, provider account or repository. |
+| **Bot job** | One bounded work request with its own managed execution lifecycle. | A draft, bot conversation or ordinary manual session. A blocked receipt is not evidence of execution. |
+| **Gated preview** | The default-off Vocs Bots phase for profile management and blocked-state workflows before live runner qualification. | A live pilot, permission grant or provider qualification. |
 | **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |
 
 ## Remote access and project knowledge
