@@ -92,15 +92,21 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
   };
 
   const sessionFor = (id: unknown): SessionMeta => {
-    const session = workspaceMeta(sessionIdSchema.parse(id));
+    const session = ordinaryMeta(sessionIdSchema.parse(id));
     if (!session) throw new Error('Session not found');
     return session;
   };
 
-  const cwdOf = (sessionId: string): string => sessionFor(sessionId).cwd;
+  const workspaceFor = (id: string): SessionMeta => {
+    const session = workspaceMeta(id);
+    if (!session) throw new Error('Session not found');
+    return session;
+  };
+
+  const cwdOf = (sessionId: string): string => workspaceFor(sessionId).cwd;
 
   const knowledgeScopeOf = (sessionId: string) => {
-    const m = sessionFor(sessionId);
+    const m = workspaceFor(sessionId);
     if (!m.config.projectRoot?.trim()) throw new Error('Session has no project workspace');
     return { projectRoot: m.config.projectRoot, cwd: m.cwd, ...(m.worktreeBranch ? { branch: m.worktreeBranch } : {}) };
   };
@@ -181,6 +187,7 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
     invokeChannel,
     ordinaryMeta,
     workspaceMeta,
+    workspaceFor,
     sessionFor,
     cwdOf,
     knowledgeScopeOf,

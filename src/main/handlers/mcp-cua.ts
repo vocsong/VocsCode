@@ -26,13 +26,13 @@ import { writeText } from '../util/fs';
 import type { HandlerContext } from './context';
 
 export function registerMcpCuaHandlers(ctx: HandlerContext): void {
-  const { deps, handle, onShutdown, sessionFor, workspaceMeta } = ctx;
+  const { deps, handle, onShutdown, workspaceFor, workspaceMeta } = ctx;
   const { settings, secrets } = deps;
 
   // MCP. Every definition coming back from the renderer goes through normalizeMcpServers first,
   // so a malformed (or hostile) entry can never reach a harness or a file on disk.
   const mcpScope = (sessionId: string) => {
-    const m = sessionFor(sessionId);
+    const m = workspaceFor(sessionId);
     if (!m.config.projectRoot?.trim()) throw new Error('Session has no project workspace');
     return { settings: settings.get(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, readOnly: m.config.permissionMode === 'plan' };
   };
@@ -61,7 +61,7 @@ export function registerMcpCuaHandlers(ctx: HandlerContext): void {
     return deps.gitnexusIndexer.index({ cwd: session.config.projectRoot || session.cwd, projectRoot: session.config.projectRoot, reason: 'manual' });
   });
   handle('mcp:inspect', async ({ def, sessionId }) => {
-    const cwd = sessionId === undefined ? undefined : sessionFor(sessionId).cwd;
+    const cwd = sessionId === undefined ? undefined : workspaceFor(sessionId).cwd;
     const [checked] = normalizeMcpServers([def]);
     if (!checked) return { ok: false, error: 'Incomplete server definition', tools: [], durationMs: 0 };
     const resolved = await resolveVars(checked, { env: process.env, secret: (name) => secrets.get(secretKeyFor(name)) });
@@ -71,7 +71,7 @@ export function registerMcpCuaHandlers(ctx: HandlerContext): void {
     return result;
   });
   handle('mcp:import', async ({ servers, to, sessionId }) => {
-    if (sessionId !== undefined) sessionFor(sessionId);
+    if (sessionId !== undefined) workspaceFor(sessionId);
     const incoming = normalizeMcpServers(servers);
     // Sentence punctuation also avoids electron-vite's ESM shim mistaking this literal for an import.
     if (!incoming.length) return { ok: false, error: 'No MCP servers to import.' };

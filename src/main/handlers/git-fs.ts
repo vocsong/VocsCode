@@ -53,7 +53,7 @@ import { isManagedSession } from '../managed-session';
 import { fuzzyMatch, localAbsolutePath, sessionIdSchema, type HandlerContext } from './context';
 
 export function registerGitFsHandlers(ctx: HandlerContext): void {
-  const { deps, handle, cwdOf, ordinaryMeta, sessionFor, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
+  const { deps, handle, cwdOf, ordinaryMeta, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
   const { settings, sessions } = deps;
   const privateFiles = () => new BotPrivateFiles(deps.desktop.userDataPath());
 
@@ -202,7 +202,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:pullRequests', ({ sessionId }) => gitPullRequests(cwdOf(sessionId)));
   handle('git:pullRequest', (input) => {
     const { sessionId, url } = z.strictObject({ sessionId: z.string(), url: z.string() }).parse(input);
-    sessionFor(sessionId);
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
     return gitPullRequest(url);
   });
   handle('git:issues', ({ sessionId }) => gitIssues(cwdOf(sessionId)));

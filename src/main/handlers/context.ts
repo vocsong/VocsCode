@@ -137,6 +137,7 @@ export interface HandlerContext {
   invokeChannel(channel: string, req: unknown, actor?: 'user' | 'agent' | 'desktop'): Promise<unknown>;
   ordinaryMeta(id: string): SessionMeta | undefined;
   workspaceMeta(id: string): SessionMeta | undefined;
+  workspaceFor(id: string): SessionMeta;
   sessionFor(id: unknown): SessionMeta;
   cwdOf(sessionId: string): string;
   knowledgeScopeOf(sessionId: string): KnowledgeScope;
