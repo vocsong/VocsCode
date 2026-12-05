@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -31,6 +31,10 @@ function file(id: string) {
 
 function read(id: string) {
   return JSON.parse(readFileSync(file(id), 'utf8'));
+}
+
+function exitFile(id: string) {
+  return path.join(state, 'builders', run, `${id}.exit`);
 }
 
 function start(id: string, code: string, estimate = '8') {
@@ -200,7 +204,7 @@ const piTurn = (message: object) => ({ type: 'turn_end', message: { role: 'assis
 const piText = (text: string) => piTurn({ content: [{ type: 'text', text }], stopReason: 'stop' });
 
 it.each([
-  { label: 'a Pi final message', exit: 0, error: false, status: 'done', has: 'Committed abc1234; focused tests passed.', lacks: 'Reading the brief',
+  { label: 'a Pi final message', exit: 0, error: false, status: 'unreported', has: 'Committed abc1234; focused tests passed.', lacks: 'Reading the brief',
     output: [piText('Reading the brief.'), { type: 'message_end', message: { role: 'toolResult', content: [{ type: 'text', text: 'ok' }] } },
       piText('Committed abc1234; focused tests passed.'),
       { type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Committed abc1234; focused tests passed.' }], stopReason: 'stop' }], willRetry: false },
@@ -208,11 +212,11 @@ it.each([
   { label: 'a Pi provider error after earlier text', exit: 0, error: true, status: 'failed', has: 'Codex error: The usage limit has been reached', lacks: 'Reading the brief',
     output: [piText('Reading the brief.'), piTurn({ content: [], stopReason: 'error', errorMessage: 'Codex error: The usage limit has been reached' }),
       { type: 'agent_settled' }] },
-  { label: 'a Claude result', exit: 0, error: false, status: 'done', has: 'All checks green on 1a2b3c4.', lacks: 'init',
+  { label: 'a Claude result', exit: 0, error: false, status: 'unreported', has: 'All checks green on 1a2b3c4.', lacks: 'init',
     output: [{ type: 'system', subtype: 'init', session_id: 's1' }, { type: 'result', subtype: 'success', is_error: false, result: 'All checks green on 1a2b3c4.' }] },
   { label: 'a Claude error result', exit: 0, error: true, status: 'failed', has: "You've hit your 5-hour limit", lacks: 'init',
     output: [{ type: 'system', subtype: 'init', session_id: 's1' }, { type: 'result', subtype: 'success', is_error: true, result: "You've hit your 5-hour limit" }] },
-  { label: 'a Codex message followed by stderr noise', exit: 0, error: false, status: 'done', has: 'Committed def5678; no push.', lacks: 'rmcp',
+  { label: 'a Codex message followed by stderr noise', exit: 0, error: false, status: 'unreported', has: 'Committed def5678; no push.', lacks: 'rmcp',
     output: [{ type: 'thread.started', thread_id: 't1' }, { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Committed def5678; no push.' } },
       { type: 'turn.completed', usage: {} }, '2026-12-05T15:48:16Z ERROR rmcp::transport::worker: worker quit with fatal'] },
   { label: 'a Codex turn failure', exit: 1, error: true, status: 'failed', has: 'stream disconnected', lacks: 'thread',
@@ -232,15 +236,25 @@ it.each([
   { label: 'a plain-text provider refusal', exit: 0, error: false, status: 'failed', has: 'Codex error: This content was flagged', lacks: '',
     output: ['Codex error: This content was flagged for possible cybersecurity risk.'] },
   { label: 'a non-zero exit', exit: 3, error: false, status: 'failed', has: 'exited with code 3', lacks: '', output: ['boom: tests failed'] },
+  { label: 'a Codex reply from an earlier turn', exit: 0, error: false, status: 'failed', has: 'Last output: Earlier reply.', lacks: '',
+    output: [{ type: 'thread.started', thread_id: 't1' }, { type: 'turn.started' }, { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Earlier reply.' } },
+      { type: 'turn.completed', usage: {} }, { type: 'turn.started' }, { type: 'turn.completed', usage: {} }] },
+  { label: 'a Pi reply before a textless truncated turn', exit: 0, error: false, status: 'failed', has: 'Last output: Earlier reply.', lacks: '',
+    output: [piText('Earlier reply.'), piTurn({ content: [], stopReason: 'length' })] },
+  { label: 'a diagnostic between JSON bookkeeping events', exit: 1, error: false, status: 'failed', has: 'Last output: provider unavailable', lacks: '',
+    output: [{ type: 'thread.started', thread_id: 't1' }, 'provider unavailable', { type: 'turn.completed', usage: {} }] },
   { label: 'no output', exit: 0, error: false, status: 'failed', has: 'without writing a final status or a final message', lacks: '', output: [] }
 ])('settles a builder that exits without a final status from its exit code and $label', async ({ exit, error, status, has, lacks, output }) => {
   const lines = output.map((line) => typeof line === 'string' ? line : JSON.stringify(line));
   start('dead', `for (const line of ${JSON.stringify(lines)}) console.log(line); process.exitCode = ${exit};`);
-  await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/dead\s+(done|failed)/);
+  await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/dead\s+(unreported|failed)/);
   const record = read('dead');
   expect(record).toMatchObject({ status, endedAt: expect.any(String),
-    exit: { code: exit, signal: null, at: expect.any(String), error, final: status === 'done' || error } });
-  expect(record.summary).toContain(exit === 0 ? 'exited 0 without writing a final status' : `exited with code ${exit}`);
+    exit: { code: exit, signal: null, at: expect.any(String), error, final: status === 'unreported' || error } });
+  // The facts moved into the record; the supervisor's own file is gone.
+  expect(record.exit).not.toHaveProperty('harness');
+  expect(existsSync(exitFile('dead'))).toBe(false);
+  expect(record.summary).toContain(exit === 0 ? 'exited 0' : `exited with code ${exit}`);
   expect(record.summary).toContain(has);
   if (lacks) expect(record.summary).not.toContain(lacks);
   expect(record.summary).not.toMatch(/\n/);
@@ -256,14 +270,28 @@ it('keeps a final status the builder wrote itself and records no exit over it', 
   await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 4000 }).toBe(false);
   expect(read('done')).toMatchObject({ status: 'failed', summary: 'BLOCKED: missing fixture' });
   expect(read('done')).not.toHaveProperty('exit');
+  expect(existsSync(exitFile('done'))).toBe(false);
 }, 12_000);
 
 it('never reads a final message out of the middle of a JSON line longer than the log tail it reads', async () => {
   start('dead', `console.log(JSON.stringify({ type: 'item.completed',
     item: { type: 'command_execution', aggregated_output: 'x'.repeat(9 * 1024 * 1024) } }));`);
-  await expect.poll(() => cli('status'), { timeout: 10_000 }).toMatch(/dead\s+(done|failed)/);
+  await expect.poll(() => cli('status'), { timeout: 10_000 }).toMatch(/dead\s+(unreported|failed)/);
   expect(read('dead')).toMatchObject({ status: 'failed', exit: { code: 0, message: '', final: false } });
   expect(read('dead').summary).toContain('without writing a final status or a final message');
+}, 20_000);
+
+it('keeps a whole final line that starts exactly where the 8 MiB log tail begins', async () => {
+  // prefix line, then the final event and stderr padding filling exactly the last 8 MiB.
+  start('dead', `const final = ${JSON.stringify(JSON.stringify(piText('Committed abc1234.')))};
+    let pad = 8 * 1024 * 1024 - Buffer.byteLength(final) - 1;
+    const parts = ['prefix line\\n', final, '\\n'];
+    while (pad >= 1024) { parts.push('p'.repeat(1023) + '\\n'); pad -= 1024; }
+    if (pad > 0) parts.push('p'.repeat(pad - 1) + '\\n');
+    process.stdout.write(parts.join(''));`);
+  await expect.poll(() => cli('status'), { timeout: 10_000 }).toMatch(/dead\s+(unreported|failed)/);
+  expect(statSync(path.join(state, 'logs', 'dead.log')).size).toBe(12 + 8 * 1024 * 1024);
+  expect(read('dead')).toMatchObject({ status: 'unreported', exit: { code: 0, message: 'Committed abc1234.', final: true } });
 }, 20_000);
 
 it('settles a stalled builder from its exit once it finishes', async () => {
@@ -274,8 +302,22 @@ it('settles a stalled builder from its exit once it finishes', async () => {
   amend('hang', { logGrewAt: new Date(Date.now() - 16 * 60_000).toISOString() });
   expect(cli('status')).toMatch(/hang\s+stalled/);
   writeFileSync(trigger, '');
-  await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/hang\s+done/);
-  expect(read('hang')).toMatchObject({ status: 'done', exit: { code: 0, final: true } });
+  await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/hang\s+unreported/);
+  expect(read('hang')).toMatchObject({ status: 'unreported', exit: { code: 0, final: true } });
+}, 20_000);
+
+it('keeps exit facts that a status write racing the exit would have overwritten in the record', async () => {
+  const trigger = path.join(root, 'finish');
+  start('hang', `const fs = require('node:fs'); const wait = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return;
+    clearInterval(wait); console.log(${JSON.stringify(JSON.stringify(piText('Committed abc1234.')))}); }, 20);`);
+  const stale = readFileSync(file('hang'), 'utf8');
+  writeFileSync(trigger, '');
+  const { pid } = read('hang');
+  await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 8000 }).toBe(false);
+  // A lead write prepared from a copy read before the exit lands after it (the race in review).
+  writeFileSync(file('hang'), JSON.stringify({ ...JSON.parse(stale), status: 'stalled', summary: 'Ran for more than twice its estimate' }));
+  expect(cli('status')).toMatch(/hang\s+unreported/);
+  expect(read('hang')).toMatchObject({ status: 'unreported', exit: { code: 0, final: true, message: 'Committed abc1234.' } });
 }, 20_000);
 
 // Windows keeps the exited harness's PID as the orphan's parent; POSIX reparents it, which no
@@ -304,14 +346,14 @@ it.runIf(process.platform === 'win32')('finds an orphan the harness left behind 
 }, 25_000);
 
 it('recovers when the supervisor cannot write the exit: the next status read still settles the record', async () => {
-  // Fail only the supervisor's replacement of the status file, as a full disk would.
+  // Fail only the supervisor's write of its exit file, as a full disk would.
   const preload = path.join(root, 'enospc-status.cjs');
   writeFileSync(preload, `
     if (process.argv.includes('_supervise')) {
       const fs = require('node:fs');
       const renameSync = fs.renameSync;
       fs.renameSync = (from, to) => {
-        if (String(to) === process.env.VOCS_BUILDER_STATUS) {
+        if (String(to).endsWith('.exit')) {
           throw Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
         }
         return renameSync(from, to);
@@ -324,6 +366,7 @@ it('recovers when the supervisor cannot write the exit: the next status read sti
   const { pid } = read('dead');
   await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 8000 }).toBe(false);
   expect(readFileSync(log, 'utf8')).toContain('Builder exit not recorded: ENOSPC');
+  expect(existsSync(exitFile('dead'))).toBe(false);
   expect(read('dead')).not.toHaveProperty('exit');
   vi.unstubAllEnvs();
   expect(cli('status')).toMatch(/dead\s+failed/);
