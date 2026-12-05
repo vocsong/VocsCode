@@ -223,7 +223,7 @@ function AssistantMessageBody({
       {item.phase === 'plan' && <Badge tone="purple">plan</Badge>}
       {!isWeb && !item.streaming && item.text.trim() !== '' && (
         <button type="button" className="msg-action msg-copy-response" title="Copy response" aria-label="Copy response" onClick={() => void copy()}>
-          <Icon name="copy" size={14} /> Copy response
+          <Icon name="copy" size={14} />
         </button>
       )}
     </div>
