@@ -26,7 +26,7 @@
  * settles the record from it and copies the facts into exit: unreported for exit 0 after a
  * finished final turn with no live descendants (only the builder can say done), otherwise failed.
  * The file stays until prune removes it with its record.
- * session --id <id> prints that attempt's harness session id from its JSON log (Pi session, Claude
+ * resume-id --id <id> prints that attempt's provider resume ID from its JSON log (Pi session, Claude
  * system init, Codex thread.started) so the lead can resume it; it reads the log and writes nothing.
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -61,15 +61,15 @@ const usage = `Usage: node builders.mjs <command> --state <state folder> --run <
   status
   watch [--interval-min auto|N]
   stop --id <id>
-  session --id <id>
+  resume-id --id <id>
   cleanup [--slice <slice>] [--prune-days 14] [--dry-run]
   sweep [--prune-days 14] [--dry-run]`;
 function parse([action, ...args]) {
   const options = {
     start: 'id slice worktree branch base harness model thinking estimate brief log',
-    status: '', watch: 'interval-min', stop: 'id', session: 'id', cleanup: 'prune-days dry-run slice', sweep: 'prune-days dry-run',
+    status: '', watch: 'interval-min', stop: 'id', 'resume-id': 'id', cleanup: 'prune-days dry-run slice', sweep: 'prune-days dry-run',
   };
-  if (!Object.hasOwn(options, action)) throw new UsageError('Expected start, status, watch, stop, session, cleanup or sweep.');
+  if (!Object.hasOwn(options, action)) throw new UsageError('Expected start, status, watch, stop, resume-id, cleanup or sweep.');
   const allowed = new Set(`state run ${options[action]}`.trim().split(' '));
   const input = { action };
   while (args.length && args[0] !== '--') {
@@ -80,7 +80,7 @@ function parse([action, ...args]) {
     if (!input[key] || String(input[key]).startsWith('--')) throw new UsageError(`Missing value for ${flag}`);
   }
   const required = ['state', 'run', ...(action === 'start' ? options.start.split(' ').filter((key) => key !== 'base') :
-    ['stop', 'session'].includes(action) ? ['id'] : [])];
+    ['stop', 'resume-id'].includes(action) ? ['id'] : [])];
   for (const key of required) if (!input[key]) throw new UsageError(`Missing --${key}`);
   for (const key of ['run', 'id']) if (input[key] && !validId(input[key])) throw new UsageError(`Invalid --${key}`);
   if (action === 'start' ? args.length < 2 : args.length > 0) throw new UsageError('Only start takes a command after --, and it is required.');
@@ -1109,64 +1109,66 @@ async function main(input) {
     if (pendingStatus(record)) settle(record, 'stopped', 'Stopped by lead', true);
     return console.log(`${record.id}: stopped (or already exited)`);
   }
-  if (input.action === 'session') {
+  if (input.action === 'resume-id') {
     currentDir(input.dir);
     const record = readRecord(path.join(input.dir, `${input.id}.json`));
-    const id = sessionIdOf(record.log);
-    if (!id) throw new Error(`no resumable session id in ${record.log}`);
+    const id = resumeIdOf(record.log);
+    if (!id) throw new Error(`no provider resume ID in ${record.log}`);
     return console.log(id);
   }
   return cleanup(input);
 }
 
-const sessionHeadBytes = 512 * 1024;
-// Pi, Claude and Codex all name sessions by UUID. Anything else is refused: Pi treats a .jsonl
+const resumeHeadBytes = 512 * 1024;
+// Pi, Claude and Codex all name conversations by UUID. Anything else is refused: Pi treats a .jsonl
 // argument as a session file path, and a leading dash would read as a flag.
-const validSessionId = (id) => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-const sessionEvent = (event) => event?.type === 'session' ? { id: event.id } :
+const validResumeId = (id) => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+const resumeIdEvent = (event) => event?.type === 'session' ? { id: event.id } :
   event?.type === 'system' && event.subtype === 'init' ? { id: event.session_id } :
   event?.type === 'thread.started' ? { id: event.thread_id } : undefined;
-// A completed reply: Pi saves its session file only then, so before it there is nothing to resume.
-const replyEvent = (event) => (['message_end', 'turn_end'].includes(event?.type) && event.message?.role === 'assistant') ||
+// The harness recorded an assistant message (any stop reason, mid-turn included), a Codex item or
+// turn, or a Claude result. By then it has saved the conversation (Pi writes its session file only
+// at its first assistant message); a builder stopped mid-turn is exactly what re-dispatch resumes.
+const recordedEvent = (event) => (['message_end', 'turn_end'].includes(event?.type) && event.message?.role === 'assistant') ||
   ['assistant', 'result', 'item.completed', 'turn.completed'].includes(event?.type);
 const jsonEvents = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('{')).flatMap((line) => {
   try { return [JSON.parse(line)]; } catch { return []; } // Not an event line.
 });
-const replyType = /"type"\s*:\s*"(?:message_end|turn_end|assistant|result|item\.completed|turn\.completed)"/;
+const recordedType = /"type"\s*:\s*"(?:message_end|turn_end|assistant|result|item\.completed|turn\.completed)"/;
 
-// Whether any whole log line is a completed reply. Scans the whole log in chunks and stops at the
-// first one, so a later multi-megabyte line can't hide an early reply.
-function logHasReply(log) {
+// Whether any whole log line shows a recorded message. Scans the whole log in chunks and stops at the
+// first one, so a later multi-megabyte line can't hide an early one.
+function logHasRecordedMessage(log) {
   const fd = fs.openSync(log, 'r');
   try {
     const chunk = Buffer.alloc(1024 * 1024);
     const decoder = new StringDecoder('utf8');
     let carry = '';
-    const replied = (lines) => lines.some((line) => replyType.test(line) && jsonEvents(line).some(replyEvent));
+    const recorded = (lines) => lines.some((line) => recordedType.test(line) && jsonEvents(line).some(recordedEvent));
     for (let position = 0; ;) {
       const read = fs.readSync(fd, chunk, 0, chunk.length, position);
-      if (!read) return replied([carry + decoder.end()]);
+      if (!read) return recorded([carry + decoder.end()]);
       position += read;
       const lines = (carry + decoder.write(chunk.subarray(0, read))).split('\n');
       carry = lines.pop() ?? '';
-      if (replied(lines)) return true;
+      if (recorded(lines)) return true;
     }
   } finally {
     fs.closeSync(fd);
   }
 }
 
-// The harness's own session id from the first session event in its JSON log: Pi session, Claude
+// The provider resume ID from the first session event in a builder's JSON log: Pi session, Claude
 // system init or Codex thread.started. Read on demand, so nothing races a live builder's writes.
 // The log is builder-written: the first session event decides (a later one never replaces it),
-// only a UUID counts, and only once the log shows a completed reply.
-function sessionIdOf(log) {
+// only a UUID counts, and only once the log shows a recorded assistant message.
+function resumeIdOf(log) {
   let text;
   let size;
   const fd = fs.openSync(log, 'r');
   try {
     size = fs.fstatSync(fd).size;
-    const length = Math.min(size, sessionHeadBytes);
+    const length = Math.min(size, resumeHeadBytes);
     const buffer = Buffer.alloc(length);
     fs.readSync(fd, buffer, 0, length, 0);
     text = buffer.toString('utf8');
@@ -1174,10 +1176,10 @@ function sessionIdOf(log) {
     fs.closeSync(fd);
   }
   // A head that stops inside a line could cut an invalid line down to valid JSON: drop it.
-  if (size > sessionHeadBytes) text = text.slice(0, text.lastIndexOf('\n') + 1);
-  const id = jsonEvents(text).map(sessionEvent).find(Boolean)?.id;
-  if (!validSessionId(id)) return undefined;
-  return logHasReply(log) ? id : undefined;
+  if (size > resumeHeadBytes) text = text.slice(0, text.lastIndexOf('\n') + 1);
+  const id = jsonEvents(text).map(resumeIdEvent).find(Boolean)?.id;
+  if (!validResumeId(id)) return undefined;
+  return logHasRecordedMessage(log) ? id : undefined;
 }
 
 if (process.argv[2] === '_supervise' && process.send) supervise();

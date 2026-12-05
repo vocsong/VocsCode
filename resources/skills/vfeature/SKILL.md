@@ -99,11 +99,13 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    "This harness can't wake me. Builders keep running; ask me for status and I'll check."
 4. **Re-dispatch.** After `NOT VERIFIED`, a blocking review finding or a builder question, start
    a fresh run with the same configured builder on the same branch and worktree. Resume the
-   previous attempt's session instead of starting cold, so the builder keeps what it already read:
-   `node <skills>/vcore/scripts/builders.mjs session --state <state> --run <run> --id <previous id>`
-   prints that attempt's harness session id from its JSON log; launch with the harness's resume
-   form from `../vverify/independent.md`. If it prints nothing (exit 1: no JSON log, no completed
-   reply or no valid session id), or the resumed launch fails before it starts working, start cold.
+   previous attempt's conversation instead of starting cold, so the builder keeps what it already
+   read, even when it stopped mid-turn:
+   `node <skills>/vcore/scripts/builders.mjs resume-id --state <state> --run <run> --id <previous id>`
+   prints that attempt's provider resume ID from its JSON log once the log shows a recorded
+   assistant message; launch with the harness's resume form from `../vverify/independent.md`. If it
+   prints nothing (exit 1: no JSON log, no recorded assistant message or no valid ID), or the
+   resumed launch fails before it starts working, start cold.
    Resume a harness subagent instead if it supports resuming. Give a resumed builder
    the exact findings and failing commands with their output, or the question and its answer; a
    cold start also gets the original brief path. Use a fresh builder id and log within the same

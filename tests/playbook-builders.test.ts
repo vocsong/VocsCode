@@ -396,7 +396,7 @@ const sessions = {
 
 const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 
-it.each(Object.entries(sessions))('prints the first %s session id from the log of a builder that wrote its own status', async (_, { line, id, final }) => {
+it.each(Object.entries(sessions))('prints the first %s provider resume ID from the log of a builder that wrote its own status', async (_, { line, id, final }) => {
   // Codex prints stderr noise into the same log before its first event; a later event never wins.
   const other = '11111111-2222-4333-8444-555555555555';
   const later = { ...line, id: other, session_id: other, thread_id: other };
@@ -409,7 +409,7 @@ it.each(Object.entries(sessions))('prints the first %s session id from the log o
   const { pid } = read('done');
   await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
   const before = readFileSync(file('done'), 'utf8');
-  expect(cli('session', '--id', 'done')).toBe(id);
+  expect(cli('resume-id', '--id', 'done')).toBe(id);
   // Read-only: the record a builder owns while it runs is never rewritten for this.
   expect(readFileSync(file('done'), 'utf8')).toBe(before);
 }, 12_000);
@@ -425,15 +425,28 @@ it.each([
   { label: 'a non-UUID name', lines: [{ type: 'system', subtype: 'init', session_id: 'a'.repeat(36) }, reply] },
   { label: 'a non-string id', lines: [{ type: 'session', id: 42 }, reply] },
   { label: 'a session that never got a reply', lines: [sessions.pi.line, { type: 'message_start', message: { role: 'assistant', content: [] } }] }
-])('prints no session id from $label', async ({ lines }) => {
+])('prints no provider resume ID from $label', async ({ lines }) => {
   const output = lines.map((line) => typeof line === 'string' ? line : JSON.stringify(line));
   start('dead', `for (const line of ${JSON.stringify(output)}) console.log(line);`);
   const { pid } = read('dead');
   await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
-  const result = invoke('session', '--id', 'dead');
+  const result = invoke('resume-id', '--id', 'dead');
   expect(result.status).toBe(1);
   expect(result.stdout).toBe('');
-  expect(result.stderr).toContain('no resumable session id');
+  expect(result.stderr).toContain('no provider resume ID');
+}, 12_000);
+
+// A builder stopped mid-turn is the main thing re-dispatch resumes: each harness has saved the
+// conversation once it recorded an assistant message, finished turn or not.
+it.each([
+  { label: 'Pi', lines: [sessions.pi.line, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'bash' }], stopReason: 'toolUse' } }], id: sessions.pi.id },
+  { label: 'Claude', lines: [sessions.claude.line, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Running checks' }] } }], id: sessions.claude.id },
+  { label: 'Codex', lines: [sessions.codex.line, { type: 'turn.started' }, { type: 'item.completed', item: { id: 'item_0', type: 'command_execution', command: 'npm test' } }], id: sessions.codex.id }
+])('prints the $label provider resume ID of an attempt stopped mid-turn', async ({ lines, id }) => {
+  start('dead', `for (const line of ${JSON.stringify(lines.map((line) => JSON.stringify(line)))}) console.log(line);`);
+  const { pid } = read('dead');
+  await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
+  expect(cli('resume-id', '--id', 'dead')).toBe(id);
 }, 12_000);
 
 it('accepts a reply event written with spaces around its type', async () => {
@@ -441,7 +454,7 @@ it('accepts a reply event written with spaces around its type', async () => {
   start('dead', `for (const line of ${JSON.stringify(lines)}) console.log(line);`);
   const { pid } = read('dead');
   await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
-  expect(cli('session', '--id', 'dead')).toBe(sessions.pi.id);
+  expect(cli('resume-id', '--id', 'dead')).toBe(sessions.pi.id);
 }, 12_000);
 
 it('finds an early reply even when a later log line is longer than any tail read', async () => {
@@ -452,10 +465,10 @@ it('finds an early reply even when a later log line is longer than any tail read
   const { pid } = read('dead');
   await expect.poll(() => gone(pid), { timeout: 10_000 }).toBe(true);
   expect(statSync(path.join(state, 'logs', 'dead.log')).size).toBeGreaterThan(9 * 1024 * 1024);
-  expect(cli('session', '--id', 'dead')).toBe(sessions.pi.id);
+  expect(cli('resume-id', '--id', 'dead')).toBe(sessions.pi.id);
 }, 20_000);
 
-it('never reads a session id from a line the 512 KiB head read stops inside', async () => {
+it('never reads a provider resume ID from a line the 512 KiB head read stops inside', async () => {
   // The cut lands right after a valid-looking event whose full line ("...}x") is not JSON.
   const fake = JSON.stringify({ type: 'session', id: '22222222-3333-4444-8555-666666666666' });
   start('dead', `const pad = 'p'.repeat(512 * 1024 - ${fake.length} - 1) + '\\n';
@@ -463,13 +476,13 @@ it('never reads a session id from a line the 512 KiB head read stops inside', as
       ${JSON.stringify(JSON.stringify(reply))} + '\\n');`);
   const { pid } = read('dead');
   await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
-  const result = invoke('session', '--id', 'dead');
+  const result = invoke('resume-id', '--id', 'dead');
   expect(result.stdout).not.toContain('22222222-3333-4444-8555-666666666666');
   expect(result.status).toBe(1);
 }, 12_000);
 
-it('requires a builder id for session', () => {
-  const result = invoke('session');
+it('requires a builder id for resume-id', () => {
+  const result = invoke('resume-id');
   expect(result.status).toBe(2);
   expect(result.stderr).toContain('Missing --id');
 });
