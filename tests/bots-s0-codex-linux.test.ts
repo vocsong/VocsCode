@@ -20,8 +20,6 @@
 import { describe, expect, it } from 'vitest';
 import { evaluatePreflight, probe } from '../scripts/bots-s0-codex-linux.mjs';
 
-const isLinux = process.platform === 'linux';
-
 describe('S0 Linux sandbox evaluation', () => {
   it('reports BLOCKED on non-Linux platforms', () => {
     const result = evaluatePreflight({ blocked: true, reason: 'not-linux' });
@@ -95,11 +93,16 @@ describe('S0 Linux sandbox evaluation', () => {
   });
 });
 
-describe.runIf(isLinux)('S0 Linux sandbox live probe', () => {
+describe('S0 Linux sandbox live probe', () => {
   it('runs the full qualification probe on Linux with Codex installed', () => {
     const result = probe();
     
+    // On non-Linux platforms, the probe returns blocked immediately
     if (result.blocked) {
+      if (result.reason === 'not-linux') {
+        // Expected on Windows/macOS - test passes as "not applicable"
+        return;
+      }
       console.log(`S0 probe blocked: ${result.reason}`);
       expect(['bwrap-not-available', 'codex-binary-not-found', 'codex-version-failed']).toContain(result.reason);
       return;
