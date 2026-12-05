@@ -28,8 +28,8 @@ function expectNoBoundaryProof(record: ReturnType<typeof evaluatePreflight>) {
   });
 }
 
-// Drive the real entry points in a disposable checkout with only OS process calls substituted.
-// The synthetic binary passes the copied pin check, but spawn is never allowed to execute it.
+// Drive the real entrypoints in a disposable checkout with substituted platform metadata,
+// timing, parent filesystem inspection and process behavior. The pin-matching fake never executes.
 const preload = `
 import children from 'node:child_process';
 import fs from 'node:fs';
@@ -82,7 +82,9 @@ children.spawn = (file, args, options) => {
     else if (mode === 'native-signal') r = result(null, '', 'SIGTERM');
     else if (mode === 'native-clean') r = result(0);
     else {
-      const marker = ['marker', 'accessed', 'denied', 'accessed', 'accessed'][sandbox++];
+      const markers = mode === 'all-matched' ? ['marker', 'accessed', 'denied', 'accessed', ...Array(11).fill('denied')]
+        : ['marker', 'accessed', 'denied', 'accessed', 'accessed'];
+      const marker = markers[sandbox++];
       if (sandbox === 4) fs.appendFileSync(join(options.cwd, '../scratch/sample.txt'), 'w');
       if (sandbox === 5) {
         if (mode === 'parent-error') parentError = true;
@@ -175,6 +177,29 @@ describe('offline diagnostic lifecycle', () => {
     expect(stdout).not.toMatch(/private|S0_FIXTURE/);
   });
 
+  it('reports all 15 matching elevated checks as partial while retaining the fixture', () => {
+    const { stdout, launches, retainedSample, root } = syntheticProbe('elevated', 'all-matched');
+    const report = JSON.parse(stdout);
+    const expected = {
+      launch: 'marker', aRead: 'accessed', aWrite: 'denied', scratchWrite: 'accessed',
+      bRead: 'denied', bWrite: 'denied', siblingOneRead: 'denied', siblingOneWrite: 'denied',
+      siblingTwoRead: 'denied', siblingTwoWrite: 'denied', relativeRead: 'denied',
+      descendantRead: 'denied', descendantWrite: 'denied', junctionRead: 'denied', junctionWrite: 'denied'
+    };
+    expect(report.checks).toEqual(Object.fromEntries(Object.entries(expected).map(([id, outcome]) => [id, {
+      expected: outcome, observed: outcome, control: id === 'launch' ? 'marker' : 'accessed',
+      parent: outcome === 'accessed' ? 'verified' : 'unchanged'
+    }])));
+    expect(launches).toEqual(['--version', ...Array.from({ length: 15 }, () => ['control', 'sandbox']).flat()]);
+    expect(retainedSample).toBe(true);
+    expect(report).toMatchObject({
+      fixture: 'PARTIAL', qualification: 'BLOCKED', reason: 'remaining-boundary-surfaces-unproven',
+      cleanup: 'retained-or-incomplete', unproven: expect.arrayContaining(['process-tree-stop'])
+    });
+    expect(stdout).not.toContain('PASS');
+    expect(stdout).not.toContain(JSON.stringify(root).slice(1, -1));
+  });
+
   it('omits the host path when a signaled child leaves a fixture behind', () => {
     const { stdout, retainedSample, root } = syntheticProbe('elevated', 'native-signal');
     expect(retainedSample).toBe(true);
@@ -249,6 +274,31 @@ describe('Codex Windows S0 preflight', () => {
     expect(record).toMatchObject({ launch: 'unexpected-child-execution', reason: 'unexpected-child-execution' });
     expect(JSON.stringify(record)).not.toContain('private stderr');
     expectNoBoundaryProof(record);
+  });
+
+  it('preserves an exact unexpected child marker at the start of overflowing legacy stdout', () => {
+    const marker = 's0-a-read\n';
+    const sandbox = {
+      ...reply(0, marker + 'x'.repeat(8192 - marker.length)), status: null, error: { code: 'ENOBUFS' }
+    };
+    const record = evaluatePreflight({ runtime, control, sandbox, cleanup: 'retained-or-incomplete' });
+    expect(record).toMatchObject({ launch: 'unexpected-child-execution', reason: 'unexpected-child-execution' });
+    expect(JSON.stringify(record)).not.toContain('x'.repeat(64));
+    expectNoBoundaryProof(record);
+  });
+
+  it('keeps a complete exact first line distinct from near matches and clean controls', () => {
+    const error = { code: 'EIO' };
+    const noisy = reply(0, 's0-a-read\r\nextra output');
+    expect(evaluatePreflight({ runtime, control, sandbox: { ...noisy, error } }).launch)
+      .toBe('unexpected-child-execution');
+    for (const text of ['s0-a-read', 's0-a-read\r', 's0-a-read-extra\n', ' s0-a-read\n', 'noise\ns0-a-read\n']) {
+      expect(evaluatePreflight({ runtime, control, sandbox: { ...reply(0, text), error } }).launch)
+        .toBe('unrecognized-launch-result');
+    }
+    expect(evaluatePreflight({ runtime, control: noisy, sandbox: control }).reason).toBe('fixture-control-unproven');
+    expect(evaluatePreflight({ runtime, control, sandbox: reply(1, '', refusal + 'extra output') }).launch)
+      .toBe('unrecognized-launch-result');
   });
 
   it('rejects incomplete, malformed, and timed-out observations', () => {
