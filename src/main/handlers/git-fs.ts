@@ -38,6 +38,8 @@ import {
   removeWorktree,
   type SessionPrQuery
 } from '../git';
+import { gitCanStage } from '../git/working-tree';
+import { BotPrivateFiles, PRIVATE_FILE_ERROR } from '../bots/private-files';
 import { errorMessage } from '../util/async';
 import {
   listWorkspaceFiles,
@@ -54,6 +56,7 @@ import { fuzzyMatch, localAbsolutePath, sessionIdSchema, type HandlerContext } f
 export function registerGitFsHandlers(ctx: HandlerContext): void {
   const { deps, handle, cwdOf, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
   const { settings, sessions } = deps;
+  const privateFiles = () => new BotPrivateFiles(deps.desktop.userDataPath());
 
   // Neither probe takes a session id, so both gate on a folder the app already knows about (or one
   // the local user just picked): a paired browser must not be able to walk the host's disk.
@@ -72,12 +75,12 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     return { ...(current ? { current } : {}), branches: branches.map((b) => b.name) };
   });
 
-  handle('git:summary', ({ sessionId }) => gitSummary(cwdOf(sessionId)));
-  handle('git:diff', ({ sessionId, path: p, staged }) => gitDiff(cwdOf(sessionId), p, staged));
-  handle('git:revert', ({ sessionId, path: p }) => gitRevertFile(cwdOf(sessionId), p));
-  handle('git:stageAll', ({ sessionId }) => gitStageAll(cwdOf(sessionId)));
+  handle('git:summary', ({ sessionId }) => gitSummary(cwdOf(sessionId), privateFiles()));
+  handle('git:diff', ({ sessionId, path: p, staged }) => gitDiff(cwdOf(sessionId), p, staged, privateFiles()));
+  handle('git:revert', ({ sessionId, path: p }) => gitRevertFile(cwdOf(sessionId), p, privateFiles()));
+  handle('git:stageAll', ({ sessionId }) => gitStageAll(cwdOf(sessionId), privateFiles()));
   handle('git:commit', async ({ sessionId, message }) => {
-    const r = await gitCommit(cwdOf(sessionId), message);
+    const r = await gitCommit(cwdOf(sessionId), message, privateFiles());
     if (r.ok) {
       void deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
         kind: 'commit',
@@ -165,7 +168,11 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   // Guided setup for a folder that is not a repository yet (or has no GitHub remote).
   handle('git:setupStatus', ({ sessionId }) => gitSetupStatus(cwdOf(sessionId)));
   handle('git:init', ({ sessionId }) => gitInit(cwdOf(sessionId)));
-  handle('git:initialCommit', ({ sessionId, message }) => gitInitialCommit(cwdOf(sessionId), message));
+  handle('git:initialCommit', async ({ sessionId, message }) => {
+    const cwd = cwdOf(sessionId);
+    if (!await gitCanStage(cwd, privateFiles())) return { ok: false, output: PRIVATE_FILE_ERROR };
+    return gitInitialCommit(cwd, message);
+  });
   handle('git:setRemote', ({ sessionId, url }) => gitSetRemote(cwdOf(sessionId), url));
   handle('git:push', async ({ sessionId }) => {
     const r = await gitPush(cwdOf(sessionId));
@@ -209,13 +216,14 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('fs:resolve', async (input) => {
     const { sessionId, path: target } = z.strictObject({ sessionId: sessionIdSchema, path: z.string() }).parse(input);
     const relative = validateWorkspaceFileTarget(target);
-    return resolveWorkspaceFile(cwdOf(sessionId), relative);
+    return resolveWorkspaceFile(cwdOf(sessionId), relative, privateFiles());
   });
-  handle('fs:list', ({ sessionId, relPath }) => listWorkspaceFiles(cwdOf(sessionId), relPath));
+  handle('fs:list', ({ sessionId, relPath }) => listWorkspaceFiles(cwdOf(sessionId), relPath, privateFiles()));
   const searchFiles = async (root: string, query: string, limit?: number) => {
     const q = query.toLowerCase();
     const max = limit ?? 30;
     const out: string[] = [];
+    const policy = privateFiles();
     const skip = new Set(['node_modules', '.git', 'dist', 'out', 'build', '.next', '.venv', 'venv', 'target', '.vocs-code']);
     const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
       if (out.length >= max || depth > 8) return;
@@ -230,7 +238,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
         const r = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) {
           if (!skip.has(e.name)) await walk(path.join(dir, e.name), r, depth + 1);
-        } else if (!q || fuzzyMatch(r.toLowerCase(), q)) out.push(r);
+        } else if ((!q || fuzzyMatch(r.toLowerCase(), q)) && !(await policy.blocks(path.join(dir, e.name)))) out.push(r);
       }
     };
     await walk(root, '', 0);
@@ -254,19 +262,19 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       } catch {
         return false; // Inspection remains available for a target the preview cannot save.
       }
-    })
+    }, privateFiles())
   );
-  handle('fs:readImage', ({ sessionId, path: p }) => readWorkspaceImage(cwdOf(sessionId), p));
+  handle('fs:readImage', ({ sessionId, path: p }) => readWorkspaceImage(cwdOf(sessionId), p, privateFiles()));
   // A file named outside the session folder is read only on an explicit click, read-only, capped,
   // and never launched. `localAbsolutePath` refuses network, device and relative forms first.
   handle('fs:readExternal', ({ path: p, maxBytes }) => {
     const target = localAbsolutePath(p);
     if (!target) throw new Error('Only a local absolute path can be previewed.');
-    return readLocalFile(target, maxBytes);
+    return readLocalFile(target, maxBytes, privateFiles());
   });
   handle('fs:readImageExternal', ({ path: p }) => {
     const target = localAbsolutePath(p);
-    return target ? readLocalImage(target) : Promise.resolve(null);
+    return target ? readLocalImage(target, privateFiles()) : Promise.resolve(null);
   });
   handle('fs:writeText', async (input) => {
     const text = z.string().max(FILE_PREVIEW_MAX_BYTES, 'Text exceeds the preview size limit.');
@@ -281,6 +289,6 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     const relative = validateWorkspaceFileTarget(target);
     const cwd = cwdOf(sessionId);
     sessions.assertNotHousekeeping?.(sessionId);
-    await writeWorkspaceText(cwd, relative, content, expectedContent);
+    await writeWorkspaceText(cwd, relative, content, expectedContent, privateFiles());
   });
 }

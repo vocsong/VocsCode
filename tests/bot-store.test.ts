@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { BotStore, appendBotAudit } from '../src/main/bots/store';
+import { BotService } from '../src/main/bots/service';
+import { BotStore, appendBotAudit, botRequest } from '../src/main/bots/store';
 import type { BotProfileInput } from '../src/shared/bots';
 
 const dirs: string[] = [];
@@ -17,6 +18,26 @@ async function fixture() {
   dirs.push(dir);
   return { dir, store: new BotStore(dir), file: path.join(dir, 'bots.json') };
 }
+
+it('does not rename for concurrent redundant disables, including after another store instance disables', async () => {
+  const { dir, store } = await fixture();
+  const first = new BotService(store, { list: async () => [] });
+  const second = new BotService(new BotStore(dir), { list: async () => [] });
+  await store.transact(() => undefined);
+  const rename = vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('fixture disk full'), { code: 'ENOSPC' }));
+  expect(await Promise.allSettled([first.setPreview(false), second.setPreview(false)])).toEqual([
+    { status: 'fulfilled', value: { enabled: false } }, { status: 'fulfilled', value: { enabled: false } }
+  ]);
+  expect(rename).not.toHaveBeenCalled();
+  rename.mockRestore();
+  await first.setPreview(true);
+  const count = vi.spyOn(fs, 'rename');
+  await Promise.all([first.setPreview(false), second.setPreview(false)]);
+  expect(count).toHaveBeenCalledTimes(1);
+  expect(await store.read()).toMatchObject({ previewEnabled: false });
+  await Promise.all([first.setPreview(true), second.setPreview(false)]);
+  expect(await store.read()).toMatchObject({ previewEnabled: false });
+});
 
 it('rolls back disk-full failures without losing identity or updating the on-disk flag', async () => {
   const { dir, store, file } = await fixture();
@@ -44,6 +65,42 @@ it.each([
   await expect(store.transact(update)).rejects.toMatchObject({ code });
   expect(update).not.toHaveBeenCalled();
   expect(await fs.readFile(file, 'utf8')).toBe(bytes);
+});
+
+it('rejects escaped-equivalent nested keys before schema checks and accepts punctuation in strings', async () => {
+  const { store, file } = await fixture();
+  const botId = randomUUID();
+  const instructions = 'Use { }, ":", and "id" literally.';
+  await store.transact((state) => {
+    state.profiles.push({ id: botId, ownerId: state.owner.id, revisions: [1, 2].map((version) => ({
+      version, createdAt: version, archived: false, name: 'Scanner fixture', instructions, skills: [], harness: null, model: null, hostOverrideId: null
+    })), preferences: { version: 0, updatedAt: 0, text: null } });
+  });
+  expect((await store.read())?.profiles[0]?.revisions.map((revision) => revision.instructions)).toEqual([instructions, instructions]);
+  const original = await fs.readFile(file, 'utf8');
+  const ambiguous = original.replace('"kind": "local"', String.raw`"kind": "local", "k\u0069nd": "local"`);
+  expect(ambiguous).not.toBe(original);
+  await fs.writeFile(file, ambiguous);
+  const update = vi.fn();
+  await expect(store.read()).rejects.toMatchObject({ code: 'store_unavailable' });
+  await expect(store.transact(update)).rejects.toMatchObject({ code: 'store_unavailable' });
+  expect(update).not.toHaveBeenCalled();
+  expect(await fs.readFile(file, 'utf8')).toBe(ambiguous);
+});
+
+it.each(['claude-opus-4-6[1m]', 'anthropic/claude-opus-4-6[1m]'])('retains the exact persisted binding %s', async (model) => {
+  const { dir, store } = await fixture();
+  const botId = randomUUID();
+  const profile = { name: 'Fixture', instructions: 'Fixture', skills: [], harness: 'claude', model, hostOverrideId: null };
+  expect(botRequest.profile.safeParse({ ...profile, model: `${model}\n` }).success).toBe(false);
+  expect(botRequest.profile.safeParse({ ...profile, harness: 'claude[1m]' }).success).toBe(false);
+  await store.transact((state) => {
+    const ownerId = state.owner.id;
+    state.profiles.push({ id: botId, ownerId, revisions: [{ ...profile, version: 1, createdAt: 1, archived: false }], preferences: { version: 0, text: null, updatedAt: 0 } });
+    state.conversations.push({ id: randomUUID(), botId, botVersion: 1, ownerId, sessionId: 'fixture-session', mode: 'chat-safe',
+      binding: { hostId: state.host.id, harness: 'claude', model, billingRoute: 'unknown', policyVersion: 1, runner: 'scripted' } });
+  });
+  expect((await new BotStore(dir).read())?.conversations[0]?.binding.model).toBe(model);
 });
 
 it('ages out content-free audit entries without discarding a blocked receipt or inventing a run binding', async () => {

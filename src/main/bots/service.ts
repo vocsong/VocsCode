@@ -79,11 +79,7 @@ export class BotService {
   }
 
   async setPreview(enabled: boolean): Promise<BotPreviewStatus> {
-    if (!enabled && !(await this.store.read())) return { enabled: false };
-    return this.store.transact((state) => {
-      state.previewEnabled = enabled;
-      return { enabled };
-    });
+    return this.store.setPreview(enabled);
   }
 
   async snapshot(): Promise<BotSnapshot> {

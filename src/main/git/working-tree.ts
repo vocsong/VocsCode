@@ -2,6 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { GitFileStatus, GitSummary } from '../../shared/types';
+import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from '../bots/private-files';
 import { isOutsideWorkspace } from '../harness/permissions';
 import { makeFileChange } from '../util/file-changes';
 import { failure, git, gitRoot, readCapped, timedOut } from './exec';
@@ -26,13 +27,33 @@ function lineCount(text: string): number {
   return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
-export async function gitSummary(cwd: string): Promise<GitSummary> {
+// These commands enumerate path metadata, unlike diff --name-only or --numstat.
+async function trackedPathsArePublic(root: string, policy: BotPrivateFiles, selected?: string): Promise<boolean> {
+  const index = await git(root, ['ls-files', '-z', '--cached']);
+  if (index.code !== 0 || index.truncated) return false;
+  const head = await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (head.truncated || timedOut(head) || (head.code !== 0 && head.code !== 1)) return false;
+  const tree = head.code === 0 ? await git(root, ['ls-tree', '-rz', '--name-only', 'HEAD']) : null;
+  if (tree && (tree.code !== 0 || tree.truncated)) return false;
+  const comparable = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+  const match = selected && comparable(selected);
+  for (const name of new Set([...index.stdout.split('\0'), ...(tree?.stdout.split('\0') ?? [])])) {
+    if (!name || (match && comparable(name) !== match && !comparable(name).startsWith(`${match}/`))) continue;
+    if (await policy.blocks(path.join(root, name))) return false;
+  }
+  return true;
+}
+
+const safeDiffFlags = ['--no-ext-diff', '--no-textconv', '--no-renames'];
+
+export async function gitSummary(cwd: string, policy?: BotPrivateFiles): Promise<GitSummary> {
   const root = await gitRoot(cwd);
   if (!root) return { isRepo: false, files: [] };
+  if (policy && !(await trackedPathsArePublic(root, policy))) return { isRepo: true, root, files: [], error: PRIVATE_FILE_ERROR };
   const [branch, status, numstat, upstream] = await Promise.all([
     git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']),
     git(cwd, ['status', '--porcelain=v1', '--untracked-files=all', '--no-renames']),
-    git(cwd, ['diff', '--numstat', 'HEAD']),
+    git(cwd, ['diff', ...(policy ? safeDiffFlags : []), '--numstat', 'HEAD']),
     git(cwd, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'])
   ]);
   const base = { isRepo: true as const, root, branch: branch.code === 0 ? branch.stdout.trim() || undefined : undefined };
@@ -55,12 +76,13 @@ export async function gitSummary(cwd: string): Promise<GitSummary> {
     const y = raw[1];
     let p = raw.slice(3).trim();
     if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
+    if (await policy?.blocks(path.join(root, p))) continue;
     const code = (y !== ' ' ? y : x) as GitFileStatus['status'];
     const st: GitFileStatus['status'] = code === '?' ? '?' : (['M', 'A', 'D', 'R', 'U', 'C', 'T'].includes(code) ? code : 'M') as GitFileStatus['status'];
     const c = counts.get(p);
     let additions = c?.additions;
     if (st === '?' && additions === undefined) {
-      const content = await readCapped(path.join(root, p), MAX_UNTRACKED_COUNT_BYTES);
+      const content = await readCapped(path.join(root, p), MAX_UNTRACKED_COUNT_BYTES, policy);
       if (content !== undefined) additions = lineCount(content);
     }
     files.push({ path: p, status: st, staged: x !== ' ' && x !== '?', additions, deletions: c?.deletions });
@@ -78,27 +100,31 @@ export async function gitSummary(cwd: string): Promise<GitSummary> {
   return { ...base, files, ahead, behind, ...(error ? { error } : {}) };
 }
 
-export async function gitDiff(cwd: string, file?: string, staged = false): Promise<{ diff: string; error?: string }> {
+export async function gitDiff(cwd: string, file?: string, staged = false, policy?: BotPrivateFiles): Promise<{ diff: string; error?: string }> {
   const root = await gitRoot(cwd);
   if (!root) return { diff: '' };
   if (file) {
     if (isOutsideWorkspace(root, file, path)) return { diff: 'Path outside workspace' };
     const abs = path.join(root, file);
-    const tracked = await git(cwd, ['ls-files', '--error-unmatch', '--', file]);
+    const selected = path.relative(root, abs).split(path.sep).join('/');
+    if (policy && (!selected || await policy.blocks(abs) || !(await trackedPathsArePublic(root, policy, selected)))) return { diff: '', error: PRIVATE_FILE_ERROR };
+    const target = policy ? `:(literal)${selected}` : file;
+    const tracked = await git(policy ? root : cwd, ['ls-files', '--error-unmatch', '--', target]);
     if (timedOut(tracked)) return { diff: '', error: `git timed out while checking ${file}.` };
     if (tracked.truncated) return { diff: '', error: `git output was truncated while checking ${file}.` };
     if (tracked.code !== 0) {
       // Untracked: synthesize an add diff, size-checked before reading.
-      const content = await readCapped(abs, MAX_SINGLE_FILE_DIFF_BYTES);
+      const content = await readCapped(abs, MAX_SINGLE_FILE_DIFF_BYTES, policy);
       if (content === undefined) return { diff: '', error: `Binary or very large file: ${file}` };
       return { diff: makeFileChange(root, file, null, content, { oldFileName: '/dev/null' }).diff ?? '' };
     }
-    const r = await git(cwd, ['diff', ...(staged ? ['--cached'] : ['HEAD']), '--', file], DIFF_TIMEOUT_MS);
+    const r = await git(policy ? root : cwd, ['diff', ...(policy ? safeDiffFlags : []), ...(staged ? ['--cached'] : ['HEAD']), '--', target], DIFF_TIMEOUT_MS);
     if (timedOut(r)) return { diff: '', error: diffTimeoutMessage() };
     if (r.truncated) return { diff: '', error: `Diff output was truncated; narrow the change or select a smaller file: ${file}` };
     return { diff: r.stdout };
   }
-  const r = await git(cwd, ['diff', ...(staged ? ['--cached'] : ['HEAD'])], DIFF_TIMEOUT_MS);
+  if (policy && !(await trackedPathsArePublic(root, policy))) return { diff: '', error: PRIVATE_FILE_ERROR };
+  const r = await git(cwd, ['diff', ...(policy ? safeDiffFlags : []), ...(staged ? ['--cached'] : ['HEAD'])], DIFF_TIMEOUT_MS);
   if (timedOut(r)) return { diff: '', error: diffTimeoutMessage() };
   if (r.truncated) return { diff: '', error: 'Diff output was truncated; select a file or narrow the change.' };
   const maxDiffBytes = 2_000_000;
@@ -110,12 +136,14 @@ export async function gitDiff(cwd: string, file?: string, staged = false): Promi
   if (outputBytes > maxDiffBytes) return { diff: '', error: budgetError };
   let candidates = 0;
   // Bound both total patch bytes and file reads, not just each untracked file's size.
-  const untracked = await git(cwd, ['ls-files', '--others', '--exclude-standard']);
+  const untracked = await git(policy ? root : cwd, ['ls-files', ...(policy ? ['-z'] : []), '--others', '--exclude-standard']);
   if (timedOut(untracked)) return { diff: out, error: 'The untracked-file list timed out — new files may be missing from this diff.' };
   if (untracked.truncated) return { diff: out, error: 'The untracked-file list was truncated — new files may be missing from this diff.' };
-  for (const f of untracked.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
+  const untrackedPaths = policy ? untracked.stdout.split('\0') : untracked.stdout.split('\n').map((s) => s.trim());
+  for (const f of untrackedPaths.filter(Boolean)) {
+    if (await policy?.blocks(path.join(root, f))) continue;
     if (candidates++ >= maxUntrackedFiles || outputBytes >= maxDiffBytes) return { diff: out, error: budgetError };
-    const content = await readCapped(path.join(root, f), MAX_UNTRACKED_DIFF_BYTES);
+    const content = await readCapped(path.join(root, f), MAX_UNTRACKED_DIFF_BYTES, policy);
     if (content === undefined) continue;
     const patch = makeFileChange(root, f, null, content, { oldFileName: '/dev/null' }).diff ?? '';
     const patchBytes = Buffer.byteLength(patch, 'utf8');
@@ -126,11 +154,15 @@ export async function gitDiff(cwd: string, file?: string, staged = false): Promi
   return { diff: out };
 }
 
-export async function gitRevertFile(cwd: string, file: string): Promise<{ ok: boolean; error?: string }> {
+export async function gitRevertFile(cwd: string, file: string, policy?: BotPrivateFiles): Promise<{ ok: boolean; error?: string }> {
   const root = await gitRoot(cwd);
   if (!root) return { ok: false, error: 'Not a git repository' };
   if (isOutsideWorkspace(root, file, path)) return { ok: false, error: 'Path outside workspace' };
-  const tracked = await git(cwd, ['ls-files', '--error-unmatch', '--', file]);
+  const absolute = path.join(root, file);
+  const selected = path.relative(root, absolute).split(path.sep).join('/');
+  if (policy && (!selected || await policy.blocks(absolute) || !(await trackedPathsArePublic(root, policy, selected)))) return { ok: false, error: PRIVATE_FILE_ERROR };
+  const target = policy ? `:(literal)${selected}` : file;
+  const tracked = await git(policy ? root : cwd, ['ls-files', '--error-unmatch', '--', target]);
   if (tracked.code !== 0) {
     try {
       await fs.rm(path.join(root, file), { force: true });
@@ -139,11 +171,26 @@ export async function gitRevertFile(cwd: string, file: string): Promise<{ ok: bo
       return { ok: false, error: String(e) };
     }
   }
-  const r = await git(cwd, ['checkout', 'HEAD', '--', file]);
+  const r = await git(policy ? root : cwd, ['checkout', 'HEAD', '--', target]);
   return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr || r.stdout };
 }
 
-export async function gitStageAll(cwd: string): Promise<{ ok: boolean; error?: string }> {
+export async function gitCanStage(cwd: string, policy: BotPrivateFiles): Promise<boolean> {
+  const root = await gitRoot(cwd);
+  if (!root) return !await policy.namespaceWithin(cwd);
+  // A Bot save can create a temporary file during a bulk add, so a snapshot of the
+  // current untracked names is not sufficient when the namespace is in this repository.
+  if (await policy.namespaceWithin(root) || !await trackedPathsArePublic(root, policy)) return false;
+  const others = await git(root, ['ls-files', '-z', '--others', '--exclude-standard']);
+  if (others.code !== 0 || others.truncated) return false;
+  for (const name of others.stdout.split('\0')) {
+    if (name && await policy.blocks(path.join(root, name))) return false;
+  }
+  return true;
+}
+
+export async function gitStageAll(cwd: string, policy?: BotPrivateFiles): Promise<{ ok: boolean; error?: string }> {
+  if (policy && !await gitCanStage(cwd, policy)) return { ok: false, error: PRIVATE_FILE_ERROR };
   const r = await git(cwd, ['add', '-A']);
   return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr };
 }
@@ -159,7 +206,8 @@ export async function gitRangeEvidence(cwd: string, base: string, head?: string)
   return { commits, diff: text.length > MAX_PR_DIFF_CHARS ? `${text.slice(0, MAX_PR_DIFF_CHARS)}\n…(truncated)` : text };
 }
 
-export async function gitCommit(cwd: string, message: string): Promise<{ ok: boolean; output: string }> {
+export async function gitCommit(cwd: string, message: string, policy?: BotPrivateFiles): Promise<{ ok: boolean; output: string }> {
+  if (policy && !await gitCanStage(cwd, policy)) return { ok: false, output: PRIVATE_FILE_ERROR };
   await git(cwd, ['add', '-A']);
   const r = await git(cwd, ['commit', '-m', message]);
   return { ok: r.code === 0, output: (r.stdout + r.stderr).trim() };

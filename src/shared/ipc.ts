@@ -245,7 +245,7 @@ export interface IpcContract {
   'skillPack:setEnabled': [{ harness: SkillHarness; enabled: boolean }, SkillPackStatus];
   'skillPack:dismissNotice': [void, SkillPackStatus];
 
-  /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
+  /** Vocs Bots gated preview. These channels require the desktop owner. */
   'bots:status': [void, BotPreviewStatus];
   'bots:setPreview': [{ enabled: boolean }, BotResult<BotPreviewStatus>];
   'bots:snapshot': [void, BotResult<BotSnapshot>];
@@ -259,6 +259,8 @@ export interface IpcContract {
   'bots:preflight': [BotJobDraft, BotResult<BotPreflight>];
   'bots:start': [BotJobStartRequest, BotResult<BotJobStartResult>];
   'bots:chat': [BotChatRequest, BotResult<BotChatResult>];
+
+  /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
   'sharedSkills:list': [void, SharedSkillInfo[]];
   'sharedSkills:read': [{ name: string }, SharedSkillDocument];
   'sharedSkills:create': [{ name: string; description: string }, SharedSkillDocument];

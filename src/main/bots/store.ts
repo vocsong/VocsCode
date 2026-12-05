@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { BOT_AUDIT_LIMIT, BOT_SCHEMA_VERSION, type BotAuditEvent, type BotErrorCode } from '../../shared/bots';
 import { SHARED_SKILL_NAME } from '../../shared/shared-skills';
 import { writeJson } from '../util/fs';
+import { BOT_STORE_FILENAME } from './private-files';
 
 export class BotFault extends Error {
   constructor(readonly code: BotErrorCode) { super(code); }
@@ -18,7 +19,7 @@ const time = z.int().nonnegative();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const plain = (max: number) => z.string().max(max).refine((value) => !/[\p{Cs}\p{Cc}]/u.test(value.replace(/[\t\n\r]/g, '')));
 const nonblank = (max: number) => plain(max).refine((value) => /[^\s\p{Cf}]/u.test(value));
-const model = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_./:@+-]*$/);
+const model = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_./:@+-]*(?:\[\d+m\])?$/);
 const unique = <T>(items: readonly T[], key: (item: T) => string): boolean => new Set(items.map(key)).size === items.length;
 const skill = z.strictObject({ name: z.string().max(64).regex(SHARED_SKILL_NAME), revision: digest });
 const profile = z.strictObject({
@@ -104,6 +105,24 @@ export function appendBotAudit(state: BotState, event: Omit<BotAuditEvent, 'owne
   if (state.audit.length > BOT_AUDIT_LIMIT) state.audit.splice(0, state.audit.length - BOT_AUDIT_LIMIT);
 }
 
+/** JSON.parse handles grammar; walk the valid source before using its last-member-wins result. */
+function parseAuthorityJson(text: string): unknown {
+  const parsed: unknown = JSON.parse(text);
+  const members: Set<string>[] = [];
+  // Consume entire strings, including escapes. Only a member name can precede a colon
+  // in valid JSON. Array nesting doesn't affect which object owns a member.
+  for (const [token, key] of text.matchAll(/("(?:[^"\\]|\\[\s\S])*")(?=[\t\r\n ]*:)|"(?:[^"\\]|\\[\s\S])*"|[{}]/g)) {
+    if (key !== undefined) {
+      const name = JSON.parse(key) as string;
+      const current = members.at(-1)!;
+      if (current.has(name)) throw new BotFault('store_unavailable');
+      current.add(name);
+    } else if (token === '{') members.push(new Set());
+    else if (token === '}') members.pop();
+  }
+  return parsed;
+}
+
 /** One desktop owns userData. Re-read within the per-file queue; never reset an unreadable file. */
 const queues = new Map<string, Promise<void>>();
 export class BotStore {
@@ -111,7 +130,7 @@ export class BotStore {
   private observedFile = false;
 
   constructor(userData: string) {
-    this.file = path.resolve(userData, 'bots.json');
+    this.file = path.resolve(userData, BOT_STORE_FILENAME);
   }
 
   private ordered<T>(work: () => Promise<T>): Promise<T> {
@@ -133,7 +152,7 @@ export class BotStore {
       if (!stat?.isFile() || stat.nlink !== 1 || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))) throw new BotFault('store_unavailable');
       const bytes = await fs.readFile(this.file);
       if (!isUtf8(bytes)) throw new BotFault('store_unavailable');
-      const raw: unknown = JSON.parse(bytes.toString('utf8'));
+      const raw = parseAuthorityJson(bytes.toString('utf8'));
       if (typeof raw === 'object' && raw !== null && 'schemaVersion' in raw && Number.isSafeInteger(raw.schemaVersion) && raw.schemaVersion !== BOT_SCHEMA_VERSION) {
         throw new BotFault('unsupported_schema');
       }
@@ -150,25 +169,34 @@ export class BotStore {
     return this.ordered(() => this.load());
   }
 
-  /** Only trusted main code may write. Reject before commit; no partially published memory state. */
-  transact<T>(update: (state: BotState) => T | Promise<T>): Promise<T> {
+  setPreview(enabled: boolean): Promise<{ enabled: boolean }> {
     return this.ordered(async () => {
       const prior = await this.load();
-      const hostId = prior?.host.id ?? randomUUID();
-      const next: BotState = prior ?? {
-        schemaVersion: BOT_SCHEMA_VERSION, previewEnabled: false, owner: { id: randomUUID(), defaultHostId: hostId },
-        host: { id: hostId, kind: 'local' }, profiles: [], conversations: [], jobs: [], receipts: [], audit: []
-      };
-      const value = await update(next);
-      const parsed = stateSchema.safeParse(next);
-      if (!parsed.success || !consistent(parsed.data)) throw new BotFault('store_unavailable');
-      try {
-        await writeJson(this.file, parsed.data, { mode: 0o600 });
-      } catch {
-        throw new BotFault('write_failed');
-      }
-      this.observedFile = true;
-      return value;
+      if ((prior?.previewEnabled ?? false) === enabled) return { enabled };
+      return this.update(prior, (state) => { state.previewEnabled = enabled; return { enabled }; });
     });
+  }
+
+  /** Only trusted main code may write. Reject before commit; no partially published memory state. */
+  transact<T>(update: (state: BotState) => T | Promise<T>): Promise<T> {
+    return this.ordered(async () => this.update(await this.load(), update));
+  }
+
+  private async update<T>(prior: BotState | null, update: (state: BotState) => T | Promise<T>): Promise<T> {
+    const hostId = prior?.host.id ?? randomUUID();
+    const next: BotState = prior ?? {
+      schemaVersion: BOT_SCHEMA_VERSION, previewEnabled: false, owner: { id: randomUUID(), defaultHostId: hostId },
+      host: { id: hostId, kind: 'local' }, profiles: [], conversations: [], jobs: [], receipts: [], audit: []
+    };
+    const value = await update(next);
+    const parsed = stateSchema.safeParse(next);
+    if (!parsed.success || !consistent(parsed.data)) throw new BotFault('store_unavailable');
+    try {
+      await writeJson(this.file, parsed.data, { mode: 0o600 });
+    } catch {
+      throw new BotFault('write_failed');
+    }
+    this.observedFile = true;
+    return value;
   }
 }
