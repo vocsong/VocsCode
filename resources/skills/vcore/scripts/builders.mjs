@@ -18,6 +18,10 @@
  * optional leadSession, leadCwd and processStartedAt fields when present.
  * Cleanup may record leftover (the worktree path) when Git unregisters a
  * worktree but leaves files behind. This field is for reporting only.
+ * When the harness exits while the record is still running or stalled, the supervisor adds
+ * exit: {code, signal, at, message, error} with the harness's last message (one line) and whether it
+ * was a provider or turn error. The next status read settles the record from it: done for exit 0
+ * with a final message, no error and no live descendants, otherwise failed.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -353,10 +357,121 @@ function supervise() {
   // No shell interpolation: on Windows use an executable or node + a CLI's JS entry, not a .cmd shim.
   process.once('message', ([command, ...args]) => {
     const child = spawn(command, args, { stdio: 'inherit', windowsHide: true });
-    child.once('error', (error) => { console.error(`Builder launch failed: ${error.message}`); process.exitCode = 1; });
-    child.once('exit', (code) => { process.exitCode = code ?? 1; });
+    let finished = false;
+    const finish = (code, signal, launchError) => {
+      if (finished) return;
+      finished = true;
+      process.exitCode = code ?? 1;
+      recordExit(code, signal, launchError);
+    };
+    child.once('error', (error) => {
+      console.error(`Builder launch failed: ${error.message}`);
+      finish(null, null, `Builder launch failed: ${error.message}`);
+    });
+    child.once('exit', (code, signal) => finish(code, signal));
   });
   process.once('disconnect', () => process.removeAllListeners('message'));
+}
+
+// Facts only: the status stays pending so a concurrent stop or cleanup still decides the outcome.
+function recordExit(code, signal, launchError) {
+  const file = process.env.VOCS_BUILDER_STATUS;
+  if (!file) return;
+  try {
+    const record = readRecord(file);
+    if (!pendingStatus(record)) return;
+    const { message, error } = launchError ? { message: oneLine(launchError), error: true } : finalMessage(record.log);
+    update(record, { exit: { code, signal, at: iso(), message, error } });
+  } catch (error) {
+    console.error(`Builder exit not recorded: ${error.message}`);
+  }
+}
+
+const messageLimit = 300;
+const oneLine = (text) => {
+  const flat = String(text).replace(/\s+/g, ' ').trim();
+  return flat.length > messageLimit ? `${flat.slice(0, messageLimit - 1)}…` : flat;
+};
+const tailLine = (text) => {
+  const flat = String(text).replace(/\s+/g, ' ').trim();
+  return flat.length > messageLimit ? `…${flat.slice(1 - messageLimit)}` : flat;
+};
+
+// A harness's last words from one event of its JSON stream (Pi, Claude or Codex), or null.
+function eventMessage(event) {
+  const text = (content) => Array.isArray(content) ? content
+    .filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n').trim() : '';
+  const assistant = (message) => {
+    if (message?.role !== 'assistant') return null;
+    if (['error', 'aborted'].includes(message.stopReason) || typeof message.errorMessage === 'string' && message.errorMessage) {
+      return { text: message.errorMessage || `Turn ${message.stopReason}`, error: true };
+    }
+    const body = text(message.content);
+    return body ? { text: body, error: false } : null;
+  };
+  switch (event?.type) {
+    case 'result': // Claude stream-json; subtype can say success while is_error is true.
+      return typeof event.result === 'string' && event.result.trim() ?
+        { text: event.result, error: event.is_error === true || /^error/.test(event.subtype ?? '') } : null;
+    case 'item.completed': // Codex exec --json
+      return event.item?.type === 'agent_message' && typeof event.item.text === 'string' && event.item.text.trim() ?
+        { text: event.item.text, error: false } : null;
+    case 'turn.failed':
+      return { text: event.error?.message || 'Turn failed', error: true };
+    case 'error':
+      return typeof event.message === 'string' && event.message ? { text: event.message, error: true } : null;
+    case 'agent_end': // Pi repeats the whole run here; the last assistant message is the final one.
+      return Array.isArray(event.messages) ? [...event.messages].reverse().map(assistant).find(Boolean) ?? null : null;
+    default: // Pi message_end and turn_end, Claude assistant messages
+      return assistant(event?.message);
+  }
+}
+
+const finalTailBytes = 8 * 1024 * 1024;
+
+// The last recognised JSON event wins over stderr noise after it; plain output falls back to its tail.
+function finalMessage(log) {
+  let text;
+  try {
+    const fd = fs.openSync(log, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const length = Math.min(size, finalTailBytes);
+      const buffer = Buffer.alloc(length);
+      fs.readSync(fd, buffer, 0, length, size - length);
+      text = buffer.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { message: '', error: false };
+  }
+  const lines = text.split(/\r?\n/);
+  const plain = [];
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index].trim();
+    if (!line) continue;
+    let event;
+    if (line.startsWith('{')) {
+      try { event = JSON.parse(line); } catch { continue; }
+      const found = eventMessage(event);
+      if (found) return { message: oneLine(found.text), error: found.error };
+      continue;
+    }
+    if (plain.join(' ').length < messageLimit) plain.unshift(line);
+  }
+  return { message: tailLine(plain.join('\n')), error: false };
+}
+
+function exitOutcome(exit) {
+  if (!exit || typeof exit !== 'object') return { status: 'failed', summary: 'Process exited without a final status' };
+  const message = typeof exit.message === 'string' ? exit.message : '';
+  if (exit.code === null && !exit.signal) return { status: 'failed', summary: `Builder could not start${message ? `: ${message}` : ''}` };
+  const how = exit.signal ? `was stopped by ${exit.signal}` : exit.code === 0 ? 'exited 0' : `exited with code ${exit.code}`;
+  if (!message) return { status: 'failed', summary: `Builder ${how} without writing a final status or a final message` };
+  const ok = exit.code === 0 && !exit.signal && exit.error !== true;
+  return { status: ok ? 'done' : 'failed',
+    summary: `Builder ${how} without writing a final status. ${exit.error === true ? 'Error' : 'Last message'}: ${message}` };
 }
 
 function settle(record, status, summary, reported = false, fields = {}) {
@@ -367,10 +482,16 @@ function settle(record, status, summary, reported = false, fields = {}) {
 function refresh(record, snapshot) {
   const supervisor = snapshot.find(({ pid }) => pid === record.pid);
   if (supervisor?.startTime !== record.processStartTime) {
+    // The supervisor records the exit (or the builder its status) before it ends, so the copy read
+    // before this snapshot can be stale: re-read it now that the supervisor is known to be gone.
+    const latest = readRecord(record.file);
+    if (latest.status !== record.status || latest.pid !== record.pid || latest.processStartTime !== record.processStartTime) return latest;
+    record = latest;
     // Flag survivors instead of killing them from a status read; stop and cleanup stop them.
     const left = liveTree(snapshot, [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record)]);
-    return settle(record, 'failed', left.length ? `Process exited without a final status; ${left.length} descendant ` +
-      'process(es) still running — stop or clean up this builder' : 'Process exited without a final status',
+    const { status, summary } = exitOutcome(record.exit);
+    return settle(record, left.length ? 'failed' : status, left.length ? `${summary}; ${left.length} descendant ` +
+      'process(es) still running — stop or clean up this builder' : summary,
     false, left.length ? { children: left } : {});
   }
   const known = new Map(recordedChildren(record).map(({ pid, startTime }) => [pid, startTime]));

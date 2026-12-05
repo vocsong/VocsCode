@@ -179,7 +179,8 @@ it.each([
   { label: 'leading underscore', env: '_lead', session: undefined }
 ])('records Lead attribution with a $label session id and preserves it on settle', async ({ env, session }) => {
   vi.stubEnv('VOCS_CODE_SESSION_ID', env);
-  const log = start('dead', `console.log(process.env.VOCS_CODE_SESSION_ID ?? 'no Lead session')`);
+  // A failing harness: exit 0 with a final message would now settle as done.
+  const log = start('dead', `console.log(process.env.VOCS_CODE_SESSION_ID ?? 'no Lead session'); process.exitCode = 1;`);
   function expectAttribution() {
     const record = read('dead');
     if (session === undefined) expect(record).not.toHaveProperty('leadSession');
@@ -194,6 +195,56 @@ it.each([
   expect(read('dead')).toHaveProperty('watchReportedStatus', 'failed');
   expectAttribution();
 }, 10_000);
+
+const piTurn = (message: object) => ({ type: 'turn_end', message: { role: 'assistant', ...message }, toolResults: [] });
+const piText = (text: string) => piTurn({ content: [{ type: 'text', text }], stopReason: 'stop' });
+
+it.each([
+  { label: 'a Pi final message', exit: 0, error: false, status: 'done', has: 'Committed abc1234; focused tests passed.', lacks: 'Reading the brief',
+    output: [piText('Reading the brief.'), { type: 'message_end', message: { role: 'toolResult', content: [{ type: 'text', text: 'ok' }] } },
+      piText('Committed abc1234; focused tests passed.'),
+      { type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Committed abc1234; focused tests passed.' }] }], willRetry: false },
+      { type: 'agent_settled' }] },
+  { label: 'a Pi provider error after earlier text', exit: 0, error: true, status: 'failed', has: 'Codex error: The usage limit has been reached', lacks: 'Reading the brief',
+    output: [piText('Reading the brief.'), piTurn({ content: [], stopReason: 'error', errorMessage: 'Codex error: The usage limit has been reached' }),
+      { type: 'agent_settled' }] },
+  { label: 'a Claude result', exit: 0, error: false, status: 'done', has: 'All checks green on 1a2b3c4.', lacks: 'init',
+    output: [{ type: 'system', subtype: 'init', session_id: 's1' }, { type: 'result', subtype: 'success', is_error: false, result: 'All checks green on 1a2b3c4.' }] },
+  { label: 'a Claude error result', exit: 0, error: true, status: 'failed', has: "You've hit your 5-hour limit", lacks: 'init',
+    output: [{ type: 'system', subtype: 'init', session_id: 's1' }, { type: 'result', subtype: 'success', is_error: true, result: "You've hit your 5-hour limit" }] },
+  { label: 'a Codex message followed by stderr noise', exit: 0, error: false, status: 'done', has: 'Committed def5678; no push.', lacks: 'rmcp',
+    output: [{ type: 'thread.started', thread_id: 't1' }, { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Committed def5678; no push.' } },
+      { type: 'turn.completed', usage: {} }, '2026-12-05T15:48:16Z ERROR rmcp::transport::worker: worker quit with fatal'] },
+  { label: 'a Codex turn failure', exit: 1, error: true, status: 'failed', has: 'stream disconnected', lacks: 'thread',
+    output: [{ type: 'thread.started', thread_id: 't1' }, { type: 'turn.failed', error: { message: 'stream disconnected before completion' } }] },
+  { label: 'plain text', exit: 0, error: false, status: 'done', has: '- **Done** — Committed 9abcdef; no push.', lacks: '',
+    output: ['Working on S1', '- **Done** — Committed 9abcdef; no push.'] },
+  { label: 'a non-zero exit', exit: 3, error: false, status: 'failed', has: 'exited with code 3', lacks: '', output: ['boom: tests failed'] },
+  { label: 'no output', exit: 0, error: false, status: 'failed', has: 'without writing a final status or a final message', lacks: '', output: [] }
+])('settles a builder that exits without a final status from its exit code and $label', async ({ exit, error, status, has, lacks, output }) => {
+  const lines = output.map((line) => typeof line === 'string' ? line : JSON.stringify(line));
+  start('dead', `for (const line of ${JSON.stringify(lines)}) console.log(line); process.exitCode = ${exit};`);
+  await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/dead\s+(done|failed)/);
+  const record = read('dead');
+  expect(record).toMatchObject({ status, endedAt: expect.any(String),
+    exit: { code: exit, signal: null, at: expect.any(String), error } });
+  expect(record.summary).toContain(exit === 0 ? 'exited 0 without writing a final status' : `exited with code ${exit}`);
+  expect(record.summary).toContain(has);
+  if (lacks) expect(record.summary).not.toContain(lacks);
+  expect(record.summary).not.toMatch(/\n/);
+}, 12_000);
+
+it('keeps a final status the builder wrote itself and records no exit over it', async () => {
+  start('done', `const fs = require('node:fs'); const file = process.env.VOCS_BUILDER_STATUS;
+    fs.writeFileSync(file + '.tmp', JSON.stringify({...JSON.parse(fs.readFileSync(file)), status: 'failed', summary: 'BLOCKED: missing fixture'}));
+    fs.renameSync(file + '.tmp', file); console.log('Committed abc1234'); process.exitCode = 0;`);
+  await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/done\s+failed/);
+  // Let the supervisor finish its exit handler before checking it left the record alone.
+  const { pid } = read('done');
+  await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 4000 }).toBe(false);
+  expect(read('done')).toMatchObject({ status: 'failed', summary: 'BLOCKED: missing fixture' });
+  expect(read('done')).not.toHaveProperty('exit');
+}, 12_000);
 
 it('counts a new live descendant as activity for a silent log, but still stalls once processes stop changing', async () => {
   const trigger = path.join(root, 'spawn');
@@ -244,7 +295,8 @@ it('does not stop a reused PID and can still stop the original tree using a lega
   }
   expect(cli('status')).toMatch(/hang\s+running/);
   expect(cli('stop', '--id', 'hang')).toContain('stopped');
-  expect(read('hang').status).toBe('stopped');
+  // The supervisor may see its harness die first; the lead's stop still decides the outcome.
+  expect(read('hang')).toMatchObject({ status: 'stopped', summary: 'Stopped by lead' });
   expect(cli('watch')).toBe('all settled');
 }, 12_000);
 

@@ -13,8 +13,8 @@ export { fileHash } from './skill-pack-hash';
  * app with different packs never undo each other. The hash pin checks the bundle content;
  * scripts/skill-pack-version.mjs checks for a version bump against the merge base.
  */
-export const SKILL_PACK_VERSION = 14;
-export const SKILL_PACK_HASH = 'cbab79c98531ed5ace1e5602aeb22ef2db3f50f3d5a55f285731ffd6caa2db43';
+export const SKILL_PACK_VERSION = 15;
+export const SKILL_PACK_HASH = 'eba2f0305ff1cd9e1b65f5da9e7db569820aa9897f020d69a2427790a7889388';
 
 /** skill name → relative file path (forward slashes) → LF text. */
 export type SkillPackBundle = ReadonlyMap<string, ReadonlyMap<string, string>>;
