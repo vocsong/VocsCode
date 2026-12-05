@@ -224,8 +224,17 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     expect(await win.getByRole('button', { name: 'File', exact: true }).count()).toBe(1);
     const titlebarPill = '.titlebar-search .harness-pill[data-harness="claude"]';
     const sidebarPill = `[data-session-id="${FIRST}"] .harness-pill[data-harness="claude"]`;
-    const pillColors = (selector: string) => Promise.all(['color', 'background-color'].map((property) => style(win, selector, property)));
-    const standardPillColors = await pillColors(titlebarPill);
+    const pillLogo = (selector: string) => win.locator(selector).evaluate((el) => {
+      const svg = el.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+      const rect = svg?.getBoundingClientRect();
+      return {
+        logo: svg?.getAttribute('data-logo') ?? null,
+        backgroundColor: getComputedStyle(el).backgroundColor,
+        rendered: !!rect && rect.width > 0 && rect.height > 0
+      };
+    });
+    const standardPillLogo = await pillLogo(titlebarPill);
+    expect(standardPillLogo).toEqual({ logo: 'claude', backgroundColor: 'rgba(0, 0, 0, 0)', rendered: true });
 
     // Settings → Appearance → Interface → Zen.
     await win.click('.sidebar-bottom .sidebar-link:has-text("Settings")');
@@ -289,7 +298,7 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     expect(await draft(win)).toBe(DRAFT);
     await win.locator(titlebarPill).waitFor();
     expect(await win.locator('.titlebar-search .session-label > span').allTextContents()).toEqual(['Claude', 'project', '|', 'Add rate limiting to the public API']);
-    expect(await pillColors(titlebarPill)).toEqual(standardPillColors);
+    expect(await pillLogo(titlebarPill)).toEqual(standardPillLogo);
     expect(await win.locator('.pane.active .header .session-label').isVisible()).toBe(false);
     // The title bar's words fold into one menu.
     expect(await win.getByRole('button', { name: 'File', exact: true }).count()).toBe(0);
@@ -324,7 +333,7 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
     await expect.poll(() => rect(win, '.sidebar').then((r) => r.width)).toBe(280);
     expect(await rect(win, '.pane.active')).toEqual(paneBefore);
     await win.locator(sidebarPill).waitFor();
-    expect(await pillColors(sidebarPill)).toEqual(standardPillColors);
+    expect(await pillLogo(sidebarPill)).toEqual(standardPillLogo);
     await win.waitForTimeout(300);
     await fs.mkdir(shots, { recursive: true });
     await win.screenshot({ path: path.join(shots, 'ui-modes-zen-rail-open.png') });

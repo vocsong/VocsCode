@@ -503,16 +503,22 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     expect(await win.getByTestId('session-panes').getByTestId('file-pane').count()).toBe(0);
     expect(await win.locator('[data-testid="session-pane"].active').count()).toBe(1);
     expect(await win.getByTestId('session-pane').isVisible()).toBe(true);
-    const pillColors = (label: Locator) => label.locator('.harness-pill[data-harness="native"]').evaluate((el) => {
-      const { color, backgroundColor } = getComputedStyle(el);
-      return { color, backgroundColor };
+    const pillLogo = (label: Locator) => label.locator('.harness-pill[data-harness="native"]').evaluate((el) => {
+      const svg = el.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+      const rect = svg?.getBoundingClientRect();
+      return {
+        logo: svg?.getAttribute('data-logo') ?? null,
+        backgroundColor: getComputedStyle(el).backgroundColor,
+        rendered: !!rect && rect.width > 0 && rect.height > 0
+      };
     });
     const sessionLabel = ['Native', 'project', '|', session.title];
     const previewLabel = filePane.locator('.file-preview-head .session-label');
     await previewLabel.waitFor();
     expect(await previewLabel.locator(':scope > span').allTextContents()).toEqual(sessionLabel);
-    const conversationColors = await pillColors(win.locator('.pane.active .header .session-label'));
-    expect(await pillColors(previewLabel)).toEqual(conversationColors);
+    const conversationLogo = await pillLogo(win.locator('.pane.active .header .session-label'));
+    expect(conversationLogo).toEqual({ logo: 'native', backgroundColor: 'rgba(0, 0, 0, 0)', rendered: true });
+    expect(await pillLogo(previewLabel)).toEqual(conversationLogo);
 
     // Check the painted gutter and syntax colors as the System scheme changes in the open editor.
     const syntaxLine = editor.locator('.cm-line').filter({ hasText: /^export const line300 = "target";$/ });
@@ -694,7 +700,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await resultLabel.waitFor({ timeout: 10_000 });
     expect(await toolResult.count()).toBe(0);
     expect(await resultLabel.locator(':scope > span').allTextContents()).toEqual(sessionLabel);
-    expect(await pillColors(resultLabel)).toEqual(conversationColors);
+    expect(await pillLogo(resultLabel)).toEqual(conversationLogo);
     await result.click();
     const match = win.locator('[data-item-id="history200"]');
     await match.waitFor({ state: 'visible', timeout: 10_000 });
