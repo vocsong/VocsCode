@@ -55,6 +55,12 @@ const fakeBuilder = `
   const file = process.env.VOCS_BUILDER_STATUS;
   const timer = setInterval(() => {
     if (!fs.existsSync(process.argv[1])) return;
+    if (fs.readFileSync(process.argv[1], 'utf8') === 'silent') {
+      // Finish the turn but skip the status write.
+      console.log(JSON.stringify({ type: 'turn_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Committed abc1234.' }], stopReason: 'stop' } }));
+      clearInterval(timer);
+      return;
+    }
     const next = file + '.builder-tmp';
     const record = JSON.parse(fs.readFileSync(file, 'utf8'));
     fs.writeFileSync(next, JSON.stringify({ ...record, status: 'done', endedAt: new Date().toISOString() }));
@@ -74,7 +80,7 @@ async function startBuilder(id: string, estimate = '2', folder = state) {
     '--estimate', estimate, '--brief', brief, '--log', path.join(folder, 'logs', `${id}.log`),
     '--', node, '-e', fakeBuilder, release);
   started.push({ state: folder, id });
-  return () => writeFile(release, 'finish');
+  return (mode: 'finish' | 'silent' = 'finish') => writeFile(release, mode);
 }
 
 function setup() {
@@ -247,6 +253,23 @@ it.each(['shutdown', 'unwatch'] as const)('keeps one quiet watcher and kills it 
   expect(watchSpawn).toHaveBeenCalledTimes(1);
   expect(sendMessage).not.toHaveBeenCalled();
 }, 20_000);
+
+it('reports a builder that finished without writing its status as unreported and keeps watching the rest', async () => {
+  const { watch, sendMessage } = setup();
+  const quiet = await startBuilder('quiet');
+  const other = await startBuilder('other');
+  watch('tool-1', { state, run });
+  await quiet('silent');
+  await wait(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    content: expect.stringContaining('quiet\tunreported\t'),
+  }), followUp));
+  await wait(() => expect(watchSpawn).toHaveBeenCalledTimes(2));
+  await other();
+  await wait(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+  expect(sendMessage).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    content: expect.stringContaining('other\tdone\t'),
+  }), followUp);
+}, 25_000);
 
 it('reports a stall once, silently re-arms after a quiet watch limit, and reports the eventual finish', async () => {
   const { watch, sendMessage } = setup();

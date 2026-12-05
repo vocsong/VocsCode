@@ -251,10 +251,11 @@ it.each([
   const record = read('dead');
   expect(record).toMatchObject({ status, endedAt: expect.any(String),
     exit: { code: exit, signal: null, at: expect.any(String), error, final: status === 'unreported' || error } });
-  // The facts moved into the record; the supervisor's own file is gone.
+  // The facts are copied into the record; the supervisor's own file stays until prune.
   expect(record.exit).not.toHaveProperty('harness');
-  expect(existsSync(exitFile('dead'))).toBe(false);
-  expect(record.summary).toContain(exit === 0 ? 'exited 0' : `exited with code ${exit}`);
+  expect(existsSync(exitFile('dead'))).toBe(true);
+  expect(record.summary).toMatch(exit === 0 ? /^Builder exited 0 (without writing a final status|after finishing its last turn but wrote no final status)/ :
+    new RegExp(`^Builder exited with code ${exit} without writing a final status`));
   expect(record.summary).toContain(has);
   if (lacks) expect(record.summary).not.toContain(lacks);
   expect(record.summary).not.toMatch(/\n/);
@@ -318,11 +319,15 @@ it('keeps exit facts that a status write racing the exit would have overwritten 
   writeFileSync(file('hang'), JSON.stringify({ ...JSON.parse(stale), status: 'stalled', summary: 'Ran for more than twice its estimate' }));
   expect(cli('status')).toMatch(/hang\s+unreported/);
   expect(read('hang')).toMatchObject({ status: 'unreported', exit: { code: 0, final: true, message: 'Committed abc1234.' } });
+  // The same stale write landing after settlement reverts the record; the kept exit file settles it again.
+  writeFileSync(file('hang'), JSON.stringify({ ...JSON.parse(stale), status: 'stalled', summary: 'Ran for more than twice its estimate' }));
+  expect(cli('status')).toMatch(/hang\s+unreported/);
+  expect(read('hang')).toMatchObject({ status: 'unreported', exit: { code: 0, final: true, message: 'Committed abc1234.' } });
 }, 20_000);
 
 // Windows keeps the exited harness's PID as the orphan's parent; POSIX reparents it, which no
 // record can follow (a builder's own done status never checked descendants either).
-it.runIf(process.platform === 'win32')('finds an orphan the harness left behind even when no status read saw it', async () => {
+it.runIf(process.platform === 'win32').each(['status', 'stop'])('finds an orphan the harness left behind when no poll saw it (%s first)', async (first) => {
   const pidFile = path.join(root, 'orphan.pid');
   start('dead', `const { spawn } = require('node:child_process'); const fs = require('node:fs');
     const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true });
@@ -334,8 +339,10 @@ it.runIf(process.platform === 'win32')('finds an orphan the harness left behind 
     orphan = Number(readFileSync(pidFile, 'utf8'));
     const { pid } = read('dead');
     await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 8000 }).toBe(false);
-    expect(cli('status')).toMatch(/dead\s+failed/);
-    expect(read('dead').summary).toMatch(/Last message: Committed abc1234\.; 1 descendant process\(es\) still running/);
+    if (first === 'status') {
+      expect(cli('status')).toMatch(/dead\s+failed/);
+      expect(read('dead').summary).toMatch(/Last message: Committed abc1234\.; 1 descendant process\(es\) still running/);
+    }
     expect(cli('stop', '--id', 'dead')).toContain('stopped');
     await expect.poll(() => { try { process.kill(orphan, 0); return true; } catch { return false; } }, { timeout: 4000 }).toBe(false);
   } finally {

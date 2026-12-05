@@ -22,9 +22,10 @@
  * <id>.exit (it alone writes that file): {code, signal, at, message, error, final, harness} with the
  * harness's last message (one line), whether it was a provider or turn error, whether it closed a
  * finished turn of a JSON event stream, and the harness identity (so orphans it left on Windows,
- * which keep its PID as parent, are still found). The next status read settles the record from
- * it, copies the facts into exit and removes the file: unreported for exit 0 after a finished
- * final turn with no live descendants (only the builder can say done), otherwise failed.
+ * which keep its PID as parent, are still found by status, stop and cleanup). The next status read
+ * settles the record from it and copies the facts into exit: unreported for exit 0 after a
+ * finished final turn with no live descendants (only the builder can say done), otherwise failed.
+ * The file stays until prune removes it with its record.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -384,6 +385,14 @@ function supervise() {
 // write can overwrite them. A status read copies them into the record when it settles.
 const exitFile = (file) => file.replace(/\.json$/i, '.exit');
 
+// Every identity a builder's process tree hangs from: the supervisor, recorded descendants and the
+// harness from the exit file (Windows orphans keep its PID as their parent).
+function processRoots(record, exit = readExit(record.file)) {
+  const harness = exit?.harness;
+  return [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record),
+    ...(validPid(harness?.pid) && typeof harness.startTime === 'string' ? [{ pid: harness.pid, startTime: harness.startTime }] : [])];
+}
+
 function readExit(file) {
   let exit;
   try {
@@ -549,18 +558,16 @@ function refresh(record, snapshot) {
     const latest = readRecord(record.file);
     if (latest.status !== record.status || latest.pid !== record.pid || latest.processStartTime !== record.processStartTime) return latest;
     record = latest;
+    // The exit file stays until prune, so a stale write that later reverts the record to pending
+    // is settled again from the same facts.
     const exit = readExit(record.file);
-    const { harness, ...facts } = exit ?? {};
-    const roots = [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record),
-      ...(validPid(harness?.pid) && typeof harness.startTime === 'string' ? [{ pid: harness.pid, startTime: harness.startTime }] : [])];
+    const { harness: _, ...facts } = exit ?? {};
     // Flag survivors instead of killing them from a status read; stop and cleanup stop them.
-    const left = liveTree(snapshot, roots);
+    const left = liveTree(snapshot, processRoots(record, exit));
     const { status, summary } = exitOutcome(exit);
-    const settled = settle(record, left.length ? 'failed' : status, left.length ? `${summary}; ${left.length} descendant ` +
+    return settle(record, left.length ? 'failed' : status, left.length ? `${summary}; ${left.length} descendant ` +
       'process(es) still running — stop or clean up this builder' : summary,
     false, { ...(exit ? { exit: facts } : {}), ...(left.length ? { children: left } : {}) });
-    if (!pendingStatus(settled)) fs.rmSync(exitFile(record.file), { force: true });
-    return settled;
   }
   const known = new Map(recordedChildren(record).map(({ pid, startTime }) => [pid, startTime]));
   const children = descendants(snapshot, supervisor).filter(({ pid, startTime }) => known.get(pid) !== startTime)
@@ -648,7 +655,7 @@ async function stopRecorded(record, dryRun, recent) {
   let snapshot = recent ?? processSnapshot(undefined, timeout);
   const supervisor = snapshot.find(({ pid }) => pid === record.pid);
   if (supervisor && supervisor.startTime !== record.processStartTime) throw new Error('PID start time differs; process was not stopped');
-  const roots = [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record)];
+  const roots = processRoots(record);
   const stopped = new Map();
   // A fresh snapshot each pass also catches children a parent spawned while its tree was stopping.
   for (let pass = 0; pass < 3; pass++) {
@@ -1059,7 +1066,7 @@ async function cleanup(input) {
         throw new Keep('still has a kept worktree or branch');
       }
       const owned = new Set(run.items.flatMap((record) => [path.basename(record.file), path.basename(exitFile(record.file))]));
-      if (currentDir(run.dir).some((entry) => !owned.has(entry.name))) throw new Keep('contains unrecognized files');
+      if (currentDir(run.dir).some((entry) => !entry.isFile() || !owned.has(entry.name))) throw new Keep('contains unrecognized files');
       if (!dry) {
         for (const record of run.items) {
           fs.unlinkSync(record.file);
