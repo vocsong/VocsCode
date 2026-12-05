@@ -436,6 +436,14 @@ it.each([
   expect(result.stderr).toContain('no resumable session id');
 }, 12_000);
 
+it('accepts a reply event written with spaces around its type', async () => {
+  const lines = [JSON.stringify(sessions.pi.line), '{"type": "message_end", "message": {"role": "assistant"}}'];
+  start('dead', `for (const line of ${JSON.stringify(lines)}) console.log(line);`);
+  const { pid } = read('dead');
+  await expect.poll(() => gone(pid), { timeout: 8000 }).toBe(true);
+  expect(cli('session', '--id', 'dead')).toBe(sessions.pi.id);
+}, 12_000);
+
 it('finds an early reply even when a later log line is longer than any tail read', async () => {
   // Pi repeats the whole run, tool output included, in one agent_end line that can pass 8 MiB.
   const huge = `{"type":"agent_end","messages":[{"role":"toolResult","content":[{"type":"text","text":"\${'x'.repeat(9 * 1024 * 1024)}"}]}]}`;

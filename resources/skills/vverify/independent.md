@@ -79,7 +79,9 @@ To resume a previous attempt (`vfeature` re-dispatch), get its session id with
 Codex `exec resume` takes no `-s`, `-C` or `--add-dir`: it runs in the launcher's working
 directory (the worktree), and the sandbox and the state folder's write access (the cold launch's
 `--add-dir`) come from `-c`, so the builder can still write its status file. The state folder sits
-in single quotes, a TOML literal string, so a Windows path's backslashes stay as they are.
+in single quotes, a TOML literal string, so a Windows path's backslashes stay as they are. If the
+path contains an apostrophe, write it with forward slashes in a TOML basic string instead, as in
+`-c "sandbox_workspace_write.writable_roots=[\"C:/Work/O'Brien/.vocs-code/playbooks\"]"`.
 
 ```bash
 codex exec resume --json -m <model> -c model_reasoning_effort=<level> -c 'sandbox_mode="workspace-write"' -c "sandbox_workspace_write.writable_roots=['<state folder>']" <session id> - < fix-brief.md > build.out 2> build.err

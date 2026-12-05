@@ -1132,7 +1132,7 @@ const replyEvent = (event) => (['message_end', 'turn_end'].includes(event?.type)
 const jsonEvents = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('{')).flatMap((line) => {
   try { return [JSON.parse(line)]; } catch { return []; } // Not an event line.
 });
-const replyType = /"type":"(?:message_end|turn_end|assistant|result|item\.completed|turn\.completed)"/;
+const replyType = /"type"\s*:\s*"(?:message_end|turn_end|assistant|result|item\.completed|turn\.completed)"/;
 
 // Whether any whole log line is a completed reply. Scans the whole log in chunks and stops at the
 // first one, so a later multi-megabyte line can't hide an early reply.
