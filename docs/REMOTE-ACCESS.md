@@ -6,6 +6,8 @@ client was removed in v0.12.0; `code.vocs.io` now serves the analytics dashboard
 ([WEB-DASHBOARD.md](WEB-DASHBOARD.md)), while the desktop host and the relay's pairing, mirror and
 control endpoints remain.
 
+The [retired roadmap](https://github.com/vocsong/VocsCode/blob/f809b44c8daed24772dc195b272b81a44128937b/docs/REMOTE-ACCESS-ROADMAP.md) records earlier rollout decisions and evidence, not current deployment status. For current deployment checks, use the [relay runbook](../relay/README.md).
+
 ## 1. The idea
 
 Two very different products hide behind "reach your agents remotely":

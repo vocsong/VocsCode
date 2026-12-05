@@ -91,6 +91,12 @@ Publication is owned by `.github/workflows/release.yml` and `scripts/publish-rel
 
 - **Build or upload interrupted:** leave the draft hidden, fix the transient problem and re-run failed jobs in the same run. If bundles expired, a new run must rebuild every platform.
 - **Draft missing:** create the empty draft as above, then rerun the publisher's failed job.
+- **Publisher reports an `untagged-…` draft:** with no publisher running for this tag, use
+  `gh release list --json name,tagName,isDraft` to confirm the placeholder is the single intended
+  empty draft. Confirm the release tag still points to the verified commit, then attach it with
+  `gh release edit <draft-tag> --tag vX.Y.Z --verify-tag --draft` and rerun the failed publish job.
+  This reattaches an existing tag; it does not create or move the Git tag. If either identity is
+  uncertain, stop rather than editing a release.
 - **Tag moved / wrong provenance / invalid bundle:** stop. Do not remove or rewrite the provenance marker, re-tag a public version, or bypass the exact-master-CI gate. Fix the source and cut a new version.
 - Keep the hidden `vocs-release-provenance` marker when editing release notes.
 - Do not upload/delete assets or publish a draft manually while the workflow owns it. Tag protection and single-writer discipline remain required.

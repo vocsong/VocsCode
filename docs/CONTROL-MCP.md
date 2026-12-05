@@ -4,6 +4,8 @@ Design decisions, client contract and operator rules for remote MCP control of a
 and schemas: `src/shared/control.ts`. Desktop: `src/main/control/`. Relay:
 `relay/src/control-*.ts`. Suites: `tests/control-*.test.ts`.
 
+See the [original rollout plan](https://github.com/vocsong/VocsCode/blob/f809b44c8daed24772dc195b272b81a44128937b/docs/CONTROL-MCP-PLAN.md) for historical rationale. The owner decisions and activation gates below take precedence.
+
 ## Owner decisions
 
 - Dots connects to a remote HTTPS MCP endpoint, not a local stdio process, and uses OAuth.

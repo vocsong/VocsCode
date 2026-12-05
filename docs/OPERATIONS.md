@@ -14,6 +14,14 @@ Levels: `ERROR` is something that broke a feature or the app (a harness that fai
 
 Never log keys. The redaction filter is a safety net for harness stderr and error messages that echo a request, not a licence to log keys.
 
+## Antigravity turn recovery
+
+If the app reports **Antigravity stopped sending updates without confirming the turn ended** or
+**Antigravity did not acknowledge the interrupt**, it stops the stuck CLI and keeps any reply already
+received. Inspect the workspace before resending: the CLI may have changed files, and Vocs Code does
+not replay queued messages after this recovery. The offline cases are in
+[`tests/acp-turn-state.test.ts`](../tests/acp-turn-state.test.ts).
+
 ## Credential endpoint transport
 
 Policy: `src/shared/endpoint-policy.ts`.
