@@ -103,6 +103,13 @@
       ]
     },
     {
+      "id": "oauth-grant-custody",
+      "paths": ["src/main/mcp/oauth.ts", "tests/formal-oauth-grant-custody.test.ts"],
+      "checks": [
+        { "id": "formal.oauth-grant-custody", "kind": "manual", "required": true, "procedure": ".vocs/playbooks/formal/oauth-grant-custody.md" }
+      ]
+    },
+    {
       "id": "analytics-sync",
       "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
       "checks": [
