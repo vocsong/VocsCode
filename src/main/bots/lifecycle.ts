@@ -174,7 +174,9 @@ export class BotLifecycle {
       return pending(job) ? undefined : job.checkRequired ? 'interrupted' : 'not_running';
     }, (state) => {
       if (!state.previewEnabled) throw new BotFault('preview_off');
-      return this.markStops(state, (job) => job.sessionId === sessionId, 'owner_stop')[0];
+      const [job] = this.markStops(state, (job) => job.sessionId === sessionId, 'owner_stop');
+      if (!job) throw new BotFault('not_found');
+      return job;
     });
     return typeof target === 'string' ? target : this.observeStop(target).catch(committedFollowUpFailed);
   }
