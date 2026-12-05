@@ -381,7 +381,7 @@ it('recovers when the supervisor cannot write the exit: the next status read sti
   expect(cli('watch')).toBe('all settled');
 }, 20_000);
 
-// The session event each harness's JSON stream prints first, and its closing events (shapes from
+// The start event each harness's JSON stream prints first, and its closing events (shapes from
 // real runs).
 const sessions = {
   pi: { line: { type: 'session', version: 3, id: '01a246ef-27e8-725d-91da-49bca7c9bdb1', timestamp: '2026-12-05T16:00:08.168Z', cwd: '/w' },
@@ -417,15 +417,15 @@ it.each(Object.entries(sessions))('prints the first %s provider resume ID from t
 const reply = piText('Committed abc1234.');
 
 it.each([
-  { label: 'no session event', lines: ['Working on S1', reply] },
+  { label: 'no start event', lines: ['Working on S1', reply] },
   { label: 'an id with shell syntax, even before a valid one', lines: [{ type: 'session', id: 'abc; rm -rf /' }, sessions.pi.line, reply] },
-  { label: 'a first session event without an id', lines: [{ type: 'session' }, sessions.pi.line, reply] },
+  { label: 'a first start event without an id', lines: [{ type: 'session' }, sessions.pi.line, reply] },
   { label: 'a flag-like id', lines: [{ type: 'thread.started', thread_id: '--last' }, reply] },
   { label: 'a session file path', lines: [{ type: 'session', id: 'fixture.jsonl' }, reply] },
   { label: 'a non-UUID name', lines: [{ type: 'system', subtype: 'init', session_id: 'a'.repeat(36) }, reply] },
   { label: 'a non-string id', lines: [{ type: 'session', id: 42 }, reply] },
-  { label: 'a Pi session with nothing recorded', lines: [sessions.pi.line, { type: 'message_start', message: { role: 'assistant', content: [] } }] },
-  { label: 'a Claude session with nothing recorded', lines: [sessions.claude.line, { type: 'user', message: { role: 'user', content: 'brief' } }] },
+  { label: 'a Pi conversation with nothing recorded', lines: [sessions.pi.line, { type: 'message_start', message: { role: 'assistant', content: [] } }] },
+  { label: 'a Claude conversation with nothing recorded', lines: [sessions.claude.line, { type: 'user', message: { role: 'user', content: 'brief' } }] },
   { label: 'a Codex thread with nothing recorded', lines: [sessions.codex.line, { type: 'turn.started' }, { type: 'item.started', item: { id: 'item_0', type: 'command_execution' } }] }
 ])('prints no provider resume ID from $label', async ({ lines }) => {
   const output = lines.map((line) => typeof line === 'string' ? line : JSON.stringify(line));
@@ -439,7 +439,7 @@ it.each([
 }, 12_000);
 
 // A builder stopped mid-turn is the main thing re-dispatch resumes: each harness has saved the
-// conversation once it recorded an assistant message, finished turn or not.
+// conversation once it recorded part of it (an assistant message, a result, or a completed item or turn), finished turn or not.
 it.each([
   { label: 'Pi', lines: [sessions.pi.line, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'bash' }], stopReason: 'toolUse' } }], id: sessions.pi.id },
   { label: 'Claude', lines: [sessions.claude.line, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Running checks' }] } }], id: sessions.claude.id },

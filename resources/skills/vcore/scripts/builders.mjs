@@ -1137,7 +1137,7 @@ const jsonEvents = (text) => text.split(/\r?\n/).map((line) => line.trim()).filt
 });
 const recordedType = /"type"\s*:\s*"(?:message_end|turn_end|assistant|result|item\.completed|turn\.completed)"/;
 
-// Whether any whole log line shows a recorded message. Scans the whole log in chunks and stops at the
+// Whether any whole log line shows the harness recorded part of the conversation. Scans the whole log in chunks and stops at the
 // first one, so a later multi-megabyte line can't hide an early one.
 function logHasRecordedMessage(log) {
   const fd = fs.openSync(log, 'r');
@@ -1159,9 +1159,9 @@ function logHasRecordedMessage(log) {
   }
 }
 
-// The provider resume ID from the first session event in a builder's JSON log: Pi session, Claude
+// The provider resume ID from the first start event in a builder's JSON log: Pi session, Claude
 // system init or Codex thread.started. Read on demand, so nothing races a live builder's writes.
-// The log is builder-written: the first session event decides (a later one never replaces it),
+// The log is builder-written: the first start event decides (a later one never replaces it),
 // only a UUID counts, and only once the log shows the harness recorded part of the conversation.
 function resumeIdOf(log) {
   let text;
