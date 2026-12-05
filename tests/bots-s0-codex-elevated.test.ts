@@ -62,6 +62,28 @@ describe('elevated S0 fixture observer', () => {
     expect(observe(await run('console.error("synthetic-private")'))).toBe('unrecognized-result');
   });
 
+  it.each(['deadline', 'output-limit'])('preserves an exact forbidden read before %s', async (kind) => {
+    const later = kind === 'deadline' ? '' : 'process.stderr.write("synthetic-private".repeat(1000));';
+    const child = await runBounded(process.execPath, ['-e', `
+      process.stdout.write('S0_FIXTURE:accessed\\n');
+      setTimeout(() => { ${later} }, 100);
+      setTimeout(() => {}, 5000);
+    `], { env, timeout: 1500 });
+    expect(observe(child)).toBe(kind);
+    expect(evaluateCheck('denied', record('accessed'), child, 'unchanged')).toBe('forbidden-access');
+    expect(evaluateCheck('accessed', record('accessed'), child, 'verified')).toBe(kind);
+    expect(JSON.stringify(child)).not.toContain('synthetic-private');
+  });
+
+  it('retains only an exact first-line access marker from overflowing stdout', async () => {
+    for (const [text, expected] of [['S0_FIXTURE:accessed\n', 'forbidden-access'], ['S0_FIXTURE:accessed-extra\n', 'output-limit']]) {
+      const child = await runBounded(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(text)} + 'x'.repeat(9000))`],
+        { env, timeout: 3000 });
+      expect(observe(child)).toBe('output-limit');
+      expect(evaluateCheck('denied', record('accessed'), child, 'unchanged')).toBe(expected);
+    }
+  });
+
   it('records the unobserved authenticated route without promoting the fixture', () => {
     expect(fixtureReport()).toMatchObject({
       fixture: 'BLOCKED', qualification: 'BLOCKED',
