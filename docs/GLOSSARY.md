@@ -21,7 +21,7 @@ or code identifiers when citing them.
 | **In-app banner** | A temporary notification in the bottom-right of the Vocs Code window; selecting it opens the session. | A native desktop banner is shown by the operating system and controlled separately by **Desktop notifications**. |
 | **Microphone input** | The device Vocs Code records from on the desktop, chosen in **Sound**. | The **dictation engine** in **Voice** transcribes the recording; it does not choose the device. See [Settings](SETTINGS.md#find-the-right-page). |
 
-See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness and worktree rules.
+See [Architecture & Harness Reference](ARCHITECTURE.md) for the harness rules.
 
 ## Conversation and execution
 
@@ -30,7 +30,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness
 | **Turn** | One unit of harness execution in a session, including the replies and tool activity it produces. | A single message, the whole session, or a queued follow-up that hasn't started. |
 | **Routine** | A scheduled prompt that fires into a session. | A queued follow-up, which waits for the active turn rather than a scheduled time. |
 | **Transcript** | The recorded conversation and activity Vocs Code shows for a session. | The model's current context, which need not contain everything in the transcript. |
-| **Merged PR** | A pull request merged into any branch; this is what “shipped” means in Pull requests analytics. The analytics cover PRs you authored (as the GitHub CLI account) in project repos and their fork parents. | Reaching a release branch or tag is not required. See the [Pull request analytics spec](specs/2026-11-30-pull-request-analytics.md). |
+| **Merged PR** | A pull request merged into any branch; this is what “shipped” means in Pull requests analytics. The analytics cover PRs you authored (as the GitHub CLI account) in project repos and their fork parents. | Reaching a release branch or tag is not required. |
 | **Merge readiness** | The GitHub-reported state of the PR's merge requirements for the observed head commit. | **CI status** summarizes reported checks; passing checks alone don't prove reviews or other merge requirements are satisfied. |
 | **Text handoff** | Bounded conversation text supplied to a fresh harness conversation when continuing a fork or an import. | The full displayed transcript or a provider-native resume. Seeing earlier messages doesn't prove the provider resumed them. |
 | **Context window** | The token capacity available to the model for the current conversation. | **Context usage** is how much is currently occupied; cumulative token usage and spend measure work over time. |
@@ -41,7 +41,7 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) for the session, harness
 | **Ongoing harness activity** | Background work reported by the harness, such as a subagent still running after the parent turn ends. | The parent turn's status or OS processes observed by the desktop. An idle turn doesn't prove all work stopped. |
 | **Builder activity** | A running playbook Builder attributed to its Lead session and published by the app as ongoing work of kind `builder`. | Ongoing harness activity, which the harness itself reports. |
 
-See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](../README.md).
+See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](INSTALL.md#import-claude-code-and-codex-chats).
 
 ## Delegated work
 

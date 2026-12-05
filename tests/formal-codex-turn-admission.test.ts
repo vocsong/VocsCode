@@ -1,3 +1,11 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): a Codex app-server thread has
+ * at most one outstanding `turn/start`; inputs admitted meanwhile are steered to that turn or
+ * queued, and each is delivered exactly once.
+ * Not covered: rejected starts, attachment preparation, multi-thread traffic, process death, and
+ * rejected steers. The scripted server accepts every `turn/steer`; a deferred steer that Codex
+ * rejects surfaces only as an error note and is not re-queued.
+ */
 import { setImmediate } from 'node:timers/promises';
 import fc from 'fast-check';
 import { expect, it, vi } from 'vitest';

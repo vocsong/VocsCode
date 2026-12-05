@@ -1,6 +1,6 @@
 # Whole-app performance
 
-Status: approved for implementation · 2026-12-01
+Status: in progress — S0 merged, S1–S11 open · approved for implementation 2026-12-01
 
 Cover all nine findings from the architecture review at `db7d6771`. Remove repeated work on the desktop's hot paths without changing what sessions, transcripts, or paired clients can see. The review counted work in source; it didn't measure latency.
 
@@ -39,7 +39,13 @@ Defaults: No new runtime dependencies, settings, or UI. Keep existing freshness 
 
 ## Prior art
 
-The [Performance audit](../PERFORMANCE-AUDIT.md) already established transcript virtualization, bounded Markdown caching, Git read coalescing and batched metadata writes. Extend the startup-performance, stream-checkpoint, controlled-turn, session-stop, renderer-streaming, transcript-window, remote-live-recovery, Git-read-performance, process-tracker and shutdown tests. Use the [Feature map](../../.vocs/playbooks/feature-map.md) and [testing coverage map](../TESTING.md#which-suite-a-change-must-keep-passing) for final commands and applicability.
+The September 2026 performance audit (PR 223, commit `78e5650b`) already established transcript virtualization, bounded Markdown caching, Git read coalescing and batched metadata writes. Constraints carried over from it:
+
+- Measure cold-start CPU/I/O on representative profiles before moving startup boundaries; lazy hydration must preserve shells and first-use behavior.
+- Evicting completed histories or adapter item maps requires explicit late-event, approval and resume semantics; dropping references opportunistically is unsafe.
+- Local/remote WebSocket push backpressure and full reconnect resynchronization need a coordinated protocol change; disconnecting slow clients or dropping transcript events alone is not safe.
+
+Extend the startup-performance, stream-checkpoint, controlled-turn, session-stop, renderer-streaming, transcript-window, remote-live-recovery, Git-read-performance, process-tracker and shutdown tests. Use the [Feature map](../../.vocs/playbooks/feature-map.md) and [testing coverage map](../TESTING.md#which-suite-a-change-must-keep-passing) for final commands and applicability.
 
 ## Slices
 
@@ -65,7 +71,7 @@ Each row owns its production files and slice-specific new tests; shared coverage
 
 Ready first: S0, then S1; after S1, transport delivery and transcript durability can proceed in parallel. After the page/transport foundations, live-item migration and renderer derivation can proceed in parallel. Checkout/process work feeds boot, and startup and adapter work share the handoff into readiness. Harness preflight and delayed writes can run in parallel after readiness; the preflight merge hold does not block delayed-write work.
 
-- [ ] S0 Pin baseline
+- [x] S0 Pin baseline
 - [ ] S1 Desktop session index
 - [ ] S1R Web delivery
 - [ ] S2 Settled revision persistence
@@ -89,4 +95,4 @@ Ready first: S0, then S1; after S1, transport delivery and transcript durability
 
 ## Open
 
-None beyond spec sign-off. The harness-preflight merge hold remains independent of sign-off.
+None. The harness-preflight merge hold remains.

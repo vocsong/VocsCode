@@ -1,6 +1,6 @@
 # Terminal Reference
 
-Technical details for the built-in terminal (moved out of the README).
+Technical details for the built-in terminal.
 
 The Terminal tab in the side panel is a full terminal, not a command runner. Each tab is a pseudo-terminal (ConPTY on Windows, `forkpty` elsewhere, via a prebuilt `node-pty`) rendered by xterm.js, so interactive programs, prompts, colors, progress bars, `vim`/`less`/REPLs, Ctrl+C and your shell profile all behave as they would in Windows Terminal or iTerm.
 
@@ -16,4 +16,4 @@ The Terminal tab in the side panel is a full terminal, not a command runner. Eac
 
 ## Packaging
 
-`@lydell/node-pty` ships N-API prebuilds per platform as optional dependencies, so no compiler or `electron-rebuild` step is needed; `electron-builder.yml` unpacks it from the asar because the `.node` binaries and ConPTY DLLs must be real files. Never bundle it.
+Never bundle `@lydell/node-pty`: its `.node` binaries and ConPTY DLLs must be real files, which is why `electron-builder.yml` unpacks it from the asar.

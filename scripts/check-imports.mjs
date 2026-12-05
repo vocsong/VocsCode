@@ -11,6 +11,8 @@
  *   - src/renderer and src/web never import src/main or src/preload, or load Node built-ins or
  *     Electron at runtime;
  *   - adapters under src/main/harness never import `electron`;
+ *   - in src/main, only the Electron shell modules in MAIN_ELECTRON_IMPORTERS import `electron`, so
+ *     the rest of the main process stays loadable in plain Node (tests, a future headless host);
  *   - src/web imports from src/renderer only the modules in WEB_RENDERER_ALLOWLIST.
  *
  *   node scripts/check-imports.mjs   exit 1 and list every violation
@@ -41,6 +43,16 @@ export const WEB_RENDERER_ALLOWLIST = [
   'src/renderer/src/components/analytics/ReliabilityTab.tsx',
   'src/renderer/src/components/analytics/SpendTab.tsx',
   'src/renderer/src/components/analytics/TokensTab.tsx',
+];
+
+/** The src/main modules that are the Electron shell. Everything else in src/main stays Electron-free;
+ *  hand a new module what it needs from one of these instead of adding it here. */
+export const MAIN_ELECTRON_IMPORTERS = [
+  'src/main/index.ts',
+  'src/main/ipc.ts',
+  'src/main/secrets.ts',
+  'src/main/window.ts',
+  'src/main/windows-shell-identity.ts',
 ];
 
 const SCOPE = ['src', 'relay/src'];
@@ -166,8 +178,9 @@ const under = (rel, dir) => rel === dir || rel.startsWith(`${dir}/`);
 const bare = (spec) => spec.replace(/^node:/, '');
 
 /** Layer violations, one entry per offending import. */
-export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST) {
+export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST, electronImporters = MAIN_ELECTRON_IMPORTERS) {
   const allowed = new Set(allowlist);
+  const shell = new Set(electronImporters);
   const out = [];
   const flag = (edge, rule) => out.push({ rule, from: edge.from, line: edge.line, spec: edge.spec, to: edge.to });
   for (const edge of edges) {
@@ -183,6 +196,7 @@ export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST) {
       flag(edge, `${layer} never imports src/main or src/preload`);
     }
     if (under(from, 'src/main/harness') && electron) flag(edge, 'harness adapters never import electron');
+    else if (under(from, 'src/main') && electron && !shell.has(from)) flag(edge, 'only the src/main Electron shell modules import electron');
     if (under(from, 'src/web') && to && under(to, 'src/renderer') && !allowed.has(to)) flag(edge, 'src/web imports only allowlisted src/renderer modules');
     if (edge.unresolved) flag(edge, 'import does not resolve');
   }
@@ -257,7 +271,7 @@ export function formatResult(result) {
   const lines = [];
   for (const v of result.violations) lines.push(`${v.from}:${v.line}  ${v.rule}  (imports '${v.spec}'${v.to && v.to !== v.spec ? ` -> ${v.to}` : ''})`);
   for (const c of result.cycles) lines.push(`runtime import cycle: ${c.loop.join(' -> ')}${c.members.length > c.loop.length - 1 ? ` (${c.members.length} files in the cycle)` : ''}`);
-  if (lines.length) lines.push('Break a cycle by moving the shared piece into its own module or by making a type-only edge `import type`. The layer rules are in scripts/check-imports.mjs; the web allowlist is WEB_RENDERER_ALLOWLIST there (extend it only on purpose, in review).');
+  if (lines.length) lines.push('Break a cycle by moving the shared piece into its own module or by making a type-only edge `import type`. The layer rules are in scripts/check-imports.mjs; the web allowlist is WEB_RENDERER_ALLOWLIST and the Electron shell list is MAIN_ELECTRON_IMPORTERS there (extend either only on purpose, in review).');
   return lines.join('\n');
 }
 

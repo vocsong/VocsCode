@@ -1,4 +1,4 @@
-/** What the activity tray lists (docs/superpowers/specs/2026-11-09-session-activity-tray-design.md):
+/** What the activity tray lists:
  *  every unarchived session that needs you, is running, finished since you last looked,
  *  or was viewed recently — each session in one section only, the most urgent one. */
 import type { SessionMeta } from '../../shared/types';

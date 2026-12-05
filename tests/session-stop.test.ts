@@ -2,6 +2,12 @@
  * Stop, disposal and quit for a session's runtime: a Stop never hangs on a runtime that is slow to
  * shut down or still starting, what a disposing runtime reports is still recorded, and a runtime
  * that has been superseded can no longer touch the session.
+ *
+ * The `L3:` case is the formal check for session completion ownership (a bounded fast-check model,
+ * not exhaustive proof): once a replacement runtime starts, no superseded runtime can publish a
+ * completed turn or persist it to the transcript. It does not assert that shutdown completions are
+ * suppressed before replacement. The model does not cover overlapping calls, hung startup or
+ * disposal, process restart, controlled sessions, or vendor protocols.
  */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';

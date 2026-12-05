@@ -1,3 +1,9 @@
+/**
+ * L3 formal check (bounded fast-check model): every issued grant in the modeled sign-in is
+ * handed off or sent for revocation exactly once, never both. Exchange the code at most once.
+ * Uses the real OAuth flow and loopback with a fake issuer. Not covered: issuer-side revocation,
+ * renewal, overlapping sign-ins, or token replies lost or received after the detached deadline.
+ */
 import fc from 'fast-check';
 import { expect, it, vi } from 'vitest';
 import { createNativeMcpOAuth } from '../src/main/mcp/oauth';

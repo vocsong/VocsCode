@@ -1,4 +1,4 @@
-/** "Done · not viewed" (docs/superpowers/specs/2026-11-09-session-activity-tray-design.md): main
+/** "Done · not viewed": main
  *  marks a turn that finished while nobody was looking, keeps the mark until the session is viewed,
  *  and never lets viewing reshuffle the sidebar's ordering. */
 import os from 'node:os';

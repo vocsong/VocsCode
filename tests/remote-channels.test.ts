@@ -95,6 +95,12 @@ describe('remote channel manifest', () => {
     expect(REMOTE_CHANNELS.has('remote:setShareAnalytics')).toBe(false);
   });
 
+  it('never exposes secrets, window control, or native pick/open/show dialogs to a paired browser', () => {
+    // Default-deny surface: these families act on the desktop itself or hand out key material.
+    const denied = [...REMOTE_CHANNELS].filter((channel) => /^(secrets|window):|^app:(pick|open|show)/.test(channel));
+    expect(denied, 'remove these from src/shared/remote-channels.ts; a remote client must not reach them').toEqual([]);
+  });
+
   it('keeps the frame budget equal to the largest frame the relay forwards', () => {
     // The relay drops anything larger without telling either side, so the desktop refuses an
     // oversized response itself instead of leaving the client to time out.

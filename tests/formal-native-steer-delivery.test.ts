@@ -1,3 +1,11 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): every input accepted while the
+ * Native session is busy reaches the model exactly once. Steer and Queue each keep their own
+ * acceptance order, Steer is dispatched first, and an idle session reports `queued: 0`. An
+ * interrupt during follow-up setup leaves that turn's input in history for the next request: it is
+ * neither dropped nor retried as its own turn.
+ * Not covered: real provider or network failures, real tool execution, restart, compaction.
+ */
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';

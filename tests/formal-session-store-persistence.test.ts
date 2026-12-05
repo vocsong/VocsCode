@@ -1,3 +1,9 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): after queued work settles, the
+ * persisted index and transcripts match the live sessions; a failed write keeps the previous good
+ * file and the next successful write converges.
+ * Not covered: cleanup-stage failures, process crashes, several store instances writing at once.
+ */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

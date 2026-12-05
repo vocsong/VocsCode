@@ -79,6 +79,7 @@
   "tests/new-session-dialog.test.tsx",
   "tests/usage-panel.test.tsx",
   "tests/transcript-window.test.ts",
+  "tests/transcript-copy-response.test.tsx",
   "tests/relay-account.test.ts",
   "tests/relay-core.test.ts",
   "tests/relay-routes.test.ts",
@@ -92,5 +93,7 @@
   "tests/static-budget.test.ts",
   "tests/import-graph.test.ts",
   "tests/strict-index-ratchet.test.ts",
-  "tests/lint-suggest.test.ts"
+  "tests/lint-suggest.test.ts",
+  "tests/repo-rules.test.ts",
+  "tests/check-pr-text.test.ts"
 ]
