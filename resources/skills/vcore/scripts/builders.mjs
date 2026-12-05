@@ -19,9 +19,11 @@
  * Cleanup may record leftover (the worktree path) when Git unregisters a
  * worktree but leaves files behind. This field is for reporting only.
  * When the harness exits while the record is still running or stalled, the supervisor adds
- * exit: {code, signal, at, message, error} with the harness's last message (one line) and whether it
- * was a provider or turn error. The next status read settles the record from it: done for exit 0
- * with a final message, no error and no live descendants, otherwise failed.
+ * exit: {code, signal, at, message, error, final} with the harness's last message (one line),
+ * whether it was a provider or turn error, and whether it closed a finished turn of a JSON event
+ * stream. The next status read settles the record from it: done for exit 0 with a final message,
+ * no error and no live descendants, otherwise failed. With the exit the supervisor also records
+ * the harness itself in children, so orphans it left on Windows (old parent PID) are still found.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -358,12 +360,16 @@ function supervise() {
   process.once('message', ([command, ...args]) => {
     const child = spawn(command, args, { stdio: 'inherit', windowsHide: true });
     let finished = false;
+    let harness;
     const finish = (code, signal, launchError) => {
       if (finished) return;
       finished = true;
       process.exitCode = code ?? 1;
-      recordExit(code, signal, launchError);
+      recordExit(code, signal, launchError, harness);
     };
+    // Identify the harness while it lives, but write it only with the exit: a live builder may be
+    // rewriting its own status file.
+    child.once('spawn', () => { harness = harnessIdentity(child.pid); });
     child.once('error', (error) => {
       console.error(`Builder launch failed: ${error.message}`);
       finish(null, null, `Builder launch failed: ${error.message}`);
@@ -373,15 +379,35 @@ function supervise() {
   process.once('disconnect', () => process.removeAllListeners('message'));
 }
 
+// Add facts to a still-pending record, re-read right before the write so a concurrent stall or the
+// builder's own final status is kept. A settled record is never touched.
+function writePending(file, fields) {
+  const { file: _, ...latest } = readRecord(file);
+  if (!pendingStatus(latest)) return;
+  atomicWrite(file, { ...latest, ...(typeof fields === 'function' ? fields(latest) : fields) });
+}
+
+// Windows keeps an exited harness's PID as its orphans' parent, so recording the harness lets a
+// status read find processes it left behind even when no poll saw them.
+function harnessIdentity(pid) {
+  try {
+    const harness = snapshotProcess(pid);
+    return harness?.startTime ? { pid, startTime: harness.startTime } : undefined;
+  } catch (error) {
+    console.error(`Builder harness not identified: ${error.message}`);
+    return undefined;
+  }
+}
+
 // Facts only: the status stays pending so a concurrent stop or cleanup still decides the outcome.
-function recordExit(code, signal, launchError) {
+function recordExit(code, signal, launchError, harness) {
   const file = process.env.VOCS_BUILDER_STATUS;
   if (!file) return;
   try {
-    const record = readRecord(file);
-    if (!pendingStatus(record)) return;
-    const { message, error } = launchError ? { message: oneLine(launchError), error: true } : finalMessage(record.log);
-    update(record, { exit: { code, signal, at: iso(), message, error } });
+    // Parse the log first (the slow part) so the record is read and replaced in one short step.
+    const last = launchError ? { message: oneLine(launchError), error: true, final: true } : finalMessage(readRecord(file).log);
+    writePending(file, (record) => ({ exit: { code, signal, at: iso(), ...last },
+      ...(harness ? { children: mergeChildren(record, [harness]) } : {}) }));
   } catch (error) {
     console.error(`Builder exit not recorded: ${error.message}`);
   }
@@ -397,29 +423,35 @@ const tailLine = (text) => {
   return flat.length > messageLimit ? `…${flat.slice(1 - messageLimit)}` : flat;
 };
 
-// A harness's last words from one event of its JSON stream (Pi, Claude or Codex), or null.
-function eventMessage(event) {
+// What a harness said last, from one event of its JSON stream (Pi, Claude or Codex), or null.
+// final: the event closes a finished turn — Pi stopReason stop, a Claude result, or a Codex agent
+// message whose turn completed. Errors are final too.
+function eventMessage(event, turnCompleted) {
   const text = (content) => Array.isArray(content) ? content
     .filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n').trim() : '';
   const assistant = (message) => {
     if (message?.role !== 'assistant') return null;
-    if (['error', 'aborted'].includes(message.stopReason) || typeof message.errorMessage === 'string' && message.errorMessage) {
-      return { text: message.errorMessage || `Turn ${message.stopReason}`, error: true };
+    if (['error', 'aborted'].includes(message.stopReason) || (typeof message.errorMessage === 'string' && message.errorMessage)) {
+      return { text: message.errorMessage || `Turn ${message.stopReason}`, error: true, final: true };
     }
     const body = text(message.content);
-    return body ? { text: body, error: false } : null;
+    // Claude assistant messages carry no stopReason: they are progress, and the result event decides.
+    return body ? { text: body, error: false, final: message.stopReason === 'stop' } : null;
   };
   switch (event?.type) {
-    case 'result': // Claude stream-json; subtype can say success while is_error is true.
-      return typeof event.result === 'string' && event.result.trim() ?
-        { text: event.result, error: event.is_error === true || /^error/.test(event.subtype ?? '') } : null;
+    case 'result': { // Claude stream-json; subtype can say success while is_error is true.
+      const error = event.is_error === true || /^error/.test(event.subtype ?? '');
+      const errors = Array.isArray(event.errors) ? event.errors.filter((item) => typeof item === 'string' && item).join('; ') : '';
+      const body = typeof event.result === 'string' && event.result.trim() ? event.result : errors || (error ? `Claude ${event.subtype ?? 'error'}` : '');
+      return body ? { text: body, error, final: true } : null;
+    }
     case 'item.completed': // Codex exec --json
       return event.item?.type === 'agent_message' && typeof event.item.text === 'string' && event.item.text.trim() ?
-        { text: event.item.text, error: false } : null;
+        { text: event.item.text, error: false, final: turnCompleted } : null;
     case 'turn.failed':
-      return { text: event.error?.message || 'Turn failed', error: true };
+      return { text: event.error?.message || 'Turn failed', error: true, final: true };
     case 'error':
-      return typeof event.message === 'string' && event.message ? { text: event.message, error: true } : null;
+      return typeof event.message === 'string' && event.message ? { text: event.message, error: true, final: true } : null;
     case 'agent_end': // Pi repeats the whole run here; the last assistant message is the final one.
       return Array.isArray(event.messages) ? [...event.messages].reverse().map(assistant).find(Boolean) ?? null : null;
     default: // Pi message_end and turn_end, Claude assistant messages
@@ -429,9 +461,11 @@ function eventMessage(event) {
 
 const finalTailBytes = 8 * 1024 * 1024;
 
-// The last recognised JSON event wins over stderr noise after it; plain output falls back to its tail.
+// The last recognised JSON event wins over stderr noise after it. Output that never reaches a
+// final event (plain text included) can't show a clean finish, so its tail is reported as not final.
 function finalMessage(log) {
   let text;
+  let partial;
   try {
     const fd = fs.openSync(log, 'r');
     try {
@@ -440,27 +474,35 @@ function finalMessage(log) {
       const buffer = Buffer.alloc(length);
       fs.readSync(fd, buffer, 0, length, size - length);
       text = buffer.toString('utf8');
+      partial = size > length;
     } finally {
       fs.closeSync(fd);
     }
   } catch {
-    return { message: '', error: false };
+    return { message: '', error: false, final: false };
   }
   const lines = text.split(/\r?\n/);
-  const plain = [];
+  if (partial) lines.shift(); // The read began inside a line, possibly a JSON string.
+  const trailing = [];
+  let stream = false;
+  let turn;
   for (let index = lines.length - 1; index >= 0; index--) {
     const line = lines[index].trim();
     if (!line) continue;
-    let event;
     if (line.startsWith('{')) {
+      let event;
       try { event = JSON.parse(line); } catch { continue; }
-      const found = eventMessage(event);
-      if (found) return { message: oneLine(found.text), error: found.error };
+      stream = true;
+      // Codex: only the latest turn counts, and it must have completed.
+      if (event?.type === 'turn.completed') turn ??= 'completed';
+      else if (event?.type === 'turn.started') turn ??= 'started';
+      const found = eventMessage(event, turn === 'completed');
+      if (found) return { message: oneLine(found.text), error: found.error, final: found.final };
       continue;
     }
-    if (plain.join(' ').length < messageLimit) plain.unshift(line);
+    if (!stream && trailing.join(' ').length < messageLimit) trailing.unshift(line);
   }
-  return { message: tailLine(plain.join('\n')), error: false };
+  return { message: tailLine(trailing.join('\n')), error: false, final: false };
 }
 
 function exitOutcome(exit) {
@@ -469,9 +511,12 @@ function exitOutcome(exit) {
   if (exit.code === null && !exit.signal) return { status: 'failed', summary: `Builder could not start${message ? `: ${message}` : ''}` };
   const how = exit.signal ? `was stopped by ${exit.signal}` : exit.code === 0 ? 'exited 0' : `exited with code ${exit.code}`;
   if (!message) return { status: 'failed', summary: `Builder ${how} without writing a final status or a final message` };
-  const ok = exit.code === 0 && !exit.signal && exit.error !== true;
-  return { status: ok ? 'done' : 'failed',
-    summary: `Builder ${how} without writing a final status. ${exit.error === true ? 'Error' : 'Last message'}: ${message}` };
+  if (exit.error === true) return { status: 'failed', summary: `Builder ${how} without writing a final status. Error: ${message}` };
+  if (exit.final !== true) {
+    return { status: 'failed', summary: `Builder ${how} without writing a final status or finishing its last turn. Last output: ${message}` };
+  }
+  return { status: exit.code === 0 && !exit.signal ? 'done' : 'failed',
+    summary: `Builder ${how} without writing a final status. Last message: ${message}` };
 }
 
 function settle(record, status, summary, reported = false, fields = {}) {

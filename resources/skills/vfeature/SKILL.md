@@ -125,11 +125,12 @@ Before exiting, the builder must read the latest JSON and atomically replace it,
 other fields (including `leadSession` and `leadCwd` when present). Set `status` to `done` or
 `failed`, `endedAt` to an ISO timestamp and `summary` to one line. If the builder exits without
 doing so, the supervisor adds `exit` (`code`, `signal`, `at`, the harness's last `message` on one
-line, and `error` for a provider or turn error) and the monitor settles from it: `done` for exit 0
-with a final message and no error, otherwise `failed`. The summary starts with how it exited and
-quotes the last message, so read it before re-dispatching. With no `exit` (the supervisor itself
-was killed) the record is `failed`. If descendants outlived it, the record is `failed` and the
-summary says how many are still running, so stop or clean up that builder. It
+line, `error` for a provider or turn error, and `final` when that message closed a finished turn
+in the JSON stream) and the monitor settles from it: `done` only for exit 0 with a final message
+and no error, otherwise `failed`. Plain (non-JSON) output is never `final`. The summary starts with
+how it exited and quotes the last message, so read it before re-dispatching. With no `exit` (the
+supervisor itself was killed) the record is `failed`. If descendants outlived it, the record is
+`failed` and the summary says how many are still running, so stop or clean up that builder. It
 marks a live builder `stalled` after 15 minutes with neither log growth nor a new descendant
 process (`logGrewAt` records the last of either), or after more than twice its estimate. A stall
 is not a stop. `stop` and cleanup take a fresh process snapshot and stop every live descendant,

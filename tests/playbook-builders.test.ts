@@ -203,7 +203,7 @@ it.each([
   { label: 'a Pi final message', exit: 0, error: false, status: 'done', has: 'Committed abc1234; focused tests passed.', lacks: 'Reading the brief',
     output: [piText('Reading the brief.'), { type: 'message_end', message: { role: 'toolResult', content: [{ type: 'text', text: 'ok' }] } },
       piText('Committed abc1234; focused tests passed.'),
-      { type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Committed abc1234; focused tests passed.' }] }], willRetry: false },
+      { type: 'agent_end', messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Committed abc1234; focused tests passed.' }], stopReason: 'stop' }], willRetry: false },
       { type: 'agent_settled' }] },
   { label: 'a Pi provider error after earlier text', exit: 0, error: true, status: 'failed', has: 'Codex error: The usage limit has been reached', lacks: 'Reading the brief',
     output: [piText('Reading the brief.'), piTurn({ content: [], stopReason: 'error', errorMessage: 'Codex error: The usage limit has been reached' }),
@@ -217,8 +217,20 @@ it.each([
       { type: 'turn.completed', usage: {} }, '2026-12-05T15:48:16Z ERROR rmcp::transport::worker: worker quit with fatal'] },
   { label: 'a Codex turn failure', exit: 1, error: true, status: 'failed', has: 'stream disconnected', lacks: 'thread',
     output: [{ type: 'thread.started', thread_id: 't1' }, { type: 'turn.failed', error: { message: 'stream disconnected before completion' } }] },
-  { label: 'plain text', exit: 0, error: false, status: 'done', has: '- **Done** — Committed 9abcdef; no push.', lacks: '',
+  { label: 'Pi progress text before a tool call', exit: 0, error: false, status: 'failed', has: "I'll run the tests now", lacks: '',
+    output: [piTurn({ content: [{ type: 'text', text: "I'll run the tests now" }], stopReason: 'toolUse' })] },
+  { label: 'a Claude error result that only lists errors', exit: 0, error: true, status: 'failed', has: 'provider unavailable', lacks: 'Running checks',
+    output: [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Running checks' }] } },
+      { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['provider unavailable'] }] },
+  { label: 'Claude progress with no result', exit: 0, error: false, status: 'failed', has: 'Running checks', lacks: '',
+    output: [{ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Running checks' }] } }] },
+  { label: 'a Codex message whose turn never completed', exit: 0, error: false, status: 'failed', has: 'Running the tests next.', lacks: '',
+    output: [{ type: 'thread.started', thread_id: 't1' }, { type: 'turn.started' },
+      { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Running the tests next.' } }] },
+  { label: 'plain text', exit: 0, error: false, status: 'failed', has: '- **Done** — Committed 9abcdef; no push.', lacks: '',
     output: ['Working on S1', '- **Done** — Committed 9abcdef; no push.'] },
+  { label: 'a plain-text provider refusal', exit: 0, error: false, status: 'failed', has: 'Codex error: This content was flagged', lacks: '',
+    output: ['Codex error: This content was flagged for possible cybersecurity risk.'] },
   { label: 'a non-zero exit', exit: 3, error: false, status: 'failed', has: 'exited with code 3', lacks: '', output: ['boom: tests failed'] },
   { label: 'no output', exit: 0, error: false, status: 'failed', has: 'without writing a final status or a final message', lacks: '', output: [] }
 ])('settles a builder that exits without a final status from its exit code and $label', async ({ exit, error, status, has, lacks, output }) => {
@@ -227,7 +239,7 @@ it.each([
   await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/dead\s+(done|failed)/);
   const record = read('dead');
   expect(record).toMatchObject({ status, endedAt: expect.any(String),
-    exit: { code: exit, signal: null, at: expect.any(String), error } });
+    exit: { code: exit, signal: null, at: expect.any(String), error, final: status === 'done' || error } });
   expect(record.summary).toContain(exit === 0 ? 'exited 0 without writing a final status' : `exited with code ${exit}`);
   expect(record.summary).toContain(has);
   if (lacks) expect(record.summary).not.toContain(lacks);
@@ -245,6 +257,79 @@ it('keeps a final status the builder wrote itself and records no exit over it', 
   expect(read('done')).toMatchObject({ status: 'failed', summary: 'BLOCKED: missing fixture' });
   expect(read('done')).not.toHaveProperty('exit');
 }, 12_000);
+
+it('never reads a final message out of the middle of a JSON line longer than the log tail it reads', async () => {
+  start('dead', `console.log(JSON.stringify({ type: 'item.completed',
+    item: { type: 'command_execution', aggregated_output: 'x'.repeat(9 * 1024 * 1024) } }));`);
+  await expect.poll(() => cli('status'), { timeout: 10_000 }).toMatch(/dead\s+(done|failed)/);
+  expect(read('dead')).toMatchObject({ status: 'failed', exit: { code: 0, message: '', final: false } });
+  expect(read('dead').summary).toContain('without writing a final status or a final message');
+}, 20_000);
+
+it('settles a stalled builder from its exit once it finishes', async () => {
+  const trigger = path.join(root, 'finish');
+  start('hang', `const fs = require('node:fs'); const wait = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return;
+    clearInterval(wait); console.log(${JSON.stringify(JSON.stringify(piText('Committed abc1234.')))}); }, 20);`);
+  expect(cli('status')).toMatch(/hang\s+running/);
+  amend('hang', { logGrewAt: new Date(Date.now() - 16 * 60_000).toISOString() });
+  expect(cli('status')).toMatch(/hang\s+stalled/);
+  writeFileSync(trigger, '');
+  await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/hang\s+done/);
+  expect(read('hang')).toMatchObject({ status: 'done', exit: { code: 0, final: true } });
+}, 20_000);
+
+// Windows keeps the exited harness's PID as the orphan's parent; POSIX reparents it, which no
+// record can follow (a builder's own done status never checked descendants either).
+it.runIf(process.platform === 'win32')('finds an orphan the harness left behind even when no status read saw it', async () => {
+  const pidFile = path.join(root, 'orphan.pid');
+  start('dead', `const { spawn } = require('node:child_process'); const fs = require('node:fs');
+    const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true });
+    orphan.unref(); fs.writeFileSync(${JSON.stringify(pidFile)}, String(orphan.pid));
+    setTimeout(() => console.log(${JSON.stringify(JSON.stringify(piText('Committed abc1234.')))}), 2500);`);
+  let orphan = 0;
+  try {
+    await expect.poll(() => existsSync(pidFile), { timeout: 4000 }).toBe(true);
+    orphan = Number(readFileSync(pidFile, 'utf8'));
+    const { pid } = read('dead');
+    await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 8000 }).toBe(false);
+    expect(cli('status')).toMatch(/dead\s+failed/);
+    expect(read('dead').summary).toMatch(/Last message: Committed abc1234\.; 1 descendant process\(es\) still running/);
+    expect(cli('stop', '--id', 'dead')).toContain('stopped');
+    await expect.poll(() => { try { process.kill(orphan, 0); return true; } catch { return false; } }, { timeout: 4000 }).toBe(false);
+  } finally {
+    if (orphan > 1) {
+      try { process.kill(orphan, 'SIGKILL'); } catch { /* already gone */ }
+    }
+  }
+}, 25_000);
+
+it('recovers when the supervisor cannot write the exit: the next status read still settles the record', async () => {
+  // Fail only the supervisor's replacement of the status file, as a full disk would.
+  const preload = path.join(root, 'enospc-status.cjs');
+  writeFileSync(preload, `
+    if (process.argv.includes('_supervise')) {
+      const fs = require('node:fs');
+      const renameSync = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (String(to) === process.env.VOCS_BUILDER_STATUS) {
+          throw Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
+        }
+        return renameSync(from, to);
+      };
+      require('node:module').syncBuiltinESMExports();
+    }
+  `);
+  vi.stubEnv('NODE_OPTIONS', `--require "${preload.replace(/\\/g, '/')}"`);
+  const log = start('dead', `console.log(${JSON.stringify(JSON.stringify(piText('Committed abc1234.')))});`);
+  const { pid } = read('dead');
+  await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 8000 }).toBe(false);
+  expect(readFileSync(log, 'utf8')).toContain('Builder exit not recorded: ENOSPC');
+  expect(read('dead')).not.toHaveProperty('exit');
+  vi.unstubAllEnvs();
+  expect(cli('status')).toMatch(/dead\s+failed/);
+  expect(read('dead')).toMatchObject({ status: 'failed', summary: 'Process exited without a final status' });
+  expect(cli('watch')).toBe('all settled');
+}, 20_000);
 
 it('counts a new live descendant as activity for a silent log, but still stalls once processes stop changing', async () => {
   const trigger = path.join(root, 'spawn');
