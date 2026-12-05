@@ -17,6 +17,7 @@ import { SettingsView } from './components/SettingsView';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { McpView } from './components/McpView';
 import { SkillsView } from './components/SkillsView';
+import { BotsView } from './components/BotsView';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
 import { Button, ConfirmHost, Icon, Spinner } from './components/ui';
@@ -225,6 +226,8 @@ export function App() {
             <SkillsView />
           ) : view === 'mcp' ? (
             <McpView />
+          ) : view === 'bots' ? (
+            <BotsView />
           ) : (
             <SessionPanes empty={<Welcome />} />
           )}

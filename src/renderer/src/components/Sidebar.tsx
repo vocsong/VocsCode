@@ -145,6 +145,9 @@ export function Sidebar() {
       </div>
       <div className="sidebar-nav">
         <div className="sidebar-views">
+          <button type="button" className={`sidebar-link ${view === 'bots' ? 'active' : ''}`} title={tip('Vocs Bots')} onClick={() => setView('bots')}>
+            <Icon name="bot" size={14} /> Bots
+          </button>
           <button type="button" className={`sidebar-link ${view === 'analytics' ? 'active' : ''}`} title={tip('Analytics')} onClick={() => setView('analytics')}>
             <Icon name="chart" size={14} /> Analytics
           </button>
