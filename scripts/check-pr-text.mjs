@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Pull request text rules, checked in CI so they are not prose to remember:
- *   - the title and (on develop) the sole commit subject meet the Conventional Commits rule;
+ * Develop pull request text rules, checked in CI so they are not prose to remember:
+ *   - the title and the sole commit subject meet the Conventional Commits rule;
  *     GitHub defaults to the commit subject for one-commit squashes;
  *   - the description uses the fixed report fields, in order: Task, Done, Files, Verification, PR
  *     (Notes is optional);
@@ -104,7 +104,7 @@ function githubInputs() {
       typeof pr.title !== 'string' || (pr.body !== null && typeof pr.body !== 'string')) {
     throw new Error('GITHUB_EVENT_PATH must contain a pull_request with title, body, author, base and head');
   }
-  return { title: pr.title, body: pr.body, author, base, head, squash: branch === 'develop' }; // master PRs rebase
+  return { title: pr.title, body: pr.body, author, base, head, branch };
 }
 
 function commitsInRange(base, head) {
@@ -128,12 +128,16 @@ function run() {
   } });
   const bodyFile = values['body-file'];
   const inCI = values['github-event'];
-  const { title, body, author, base, head, squash } = inCI ? githubInputs() : {
+  const { title, body, author, base, head, branch } = inCI ? githubInputs() : {
     title: values.title ?? process.env.PR_TITLE,
     body: bodyFile ? readFileSync(bodyFile, 'utf8') : process.env.PR_BODY,
     author: process.env.PR_AUTHOR,
-    base: values.base, head: values.head, squash: true,
+    base: values.base, head: values.head, branch: 'develop',
   };
+  if (branch !== 'develop') {
+    console.log('check-pr-text: applies only to develop PRs; release history is not re-linted.');
+    return 0;
+  }
   if ((base !== undefined || head !== undefined) && !(base && head)) throw new Error('pass both --base and --head to check the PR commit range');
   if (title === undefined && body === undefined && !(base && head)) throw new Error('nothing to check; pass --title/--body-file, set PR_TITLE/PR_BODY, or give --base and --head');
 
@@ -143,7 +147,7 @@ function run() {
   if (base && head) {
     const commits = commitsInRange(base, head);
     if (inCI && !commits.length) throw new Error('the event base..head has no PR commits; check that the event and checkout match');
-    if (squash && commits.length === 1) {
+    if (commits.length === 1) {
       const [{ sha, message }] = commits;
       problems.push(...checkTitle(message.split(/\r?\n/, 1)[0], `sole commit ${sha} subject (amend it; GitHub uses it as the default squash title)`));
     }

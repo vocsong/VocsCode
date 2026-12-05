@@ -145,14 +145,14 @@ describe('CI tier boundaries', () => {
     expect(workflow).not.toMatch(/^ {2}pull_request_target:/m);
   });
 
-  it('checks PR text from the event file without exporting metadata or weakening the required check', () => {
+  it('checks develop PR text without exporting metadata or re-linting release history', () => {
     const fixed = job('static');
     const step = stepOf(fixed, 'PR text');
     expect(step).toMatch(/^ {8}run: node scripts\/check-pr-text\.mjs --github-event$/m);
     expect(step).not.toMatch(/^ {8}(?:env|continue-on-error):/m);
     expect(fixed).toMatch(/uses: actions\/checkout@\S+ # v[\d.]+\n {8}with:\n(?: {10}#.*\n)* {10}fetch-depth: 0\n/);
     for (const run of Object.keys(runs) as Run[]) {
-      expect(evaluate(conditionOf(fixed, 'PR text') ?? 'true', run), run).toBe(runs[run].event_name === 'pull_request');
+      expect(evaluate(conditionOf(fixed, 'PR text') ?? 'true', run), run).toBe(runs[run].event_name === 'pull_request' && runs[run].base_ref === 'develop');
     }
     expect(needsOf(job('gate'))).toContain('static');
   });

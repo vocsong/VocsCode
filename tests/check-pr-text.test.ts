@@ -187,6 +187,12 @@ describe('PR text CLI', () => {
     expect(trailers.stderr).toContain('Co-Authored-By');
     expect(trailers.stderr).toContain('Generated with');
     expect(trailers.stdout + trailers.stderr).not.toMatch(/Unlogged fixture subject|unlogged@example\.invalid/);
+
+    // The ship PR rebases commits already integrated on develop. Do not make the new
+    // rule retroactive and require rewriting that shipped history.
+    const ship = fromEvent(head, 'master');
+    expect(ship.status, ship.stderr).toBe(0);
+    expect(ship.stdout).toContain('develop PRs');
   }));
 
   it('does not pass on partial ranges or missing workflow metadata', () => {

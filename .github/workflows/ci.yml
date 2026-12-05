@@ -43,9 +43,9 @@ jobs:
       - run: npm ci --include=dev
         env:
           NODE_ENV: development
-      # Read the Actions event file so PR text never appears in the shell or step environment.
+      # Read the event file, and check new integration PRs only. Ship PRs replay existing history.
       - name: PR text
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
         run: node scripts/check-pr-text.mjs --github-event
       - run: npm run typecheck
       - run: npm run lint

@@ -142,7 +142,7 @@ it('routes a formal test file to its required suite command', () => {
     write('tests/formal-analytics-sync.test.ts', 'changed\n');
     commit();
     expect(plan(run()).checks).toContainEqual(expect.objectContaining({
-      id: 'formal.analytics-sync', kind: 'suite', required: true, command: 'npm run test:unit -- tests/formal-analytics-sync.test.ts',
+      id: 'formal.analytics-sync', kind: 'suite', required: true, command: 'node scripts/test-formal.mjs tests/formal-analytics-sync.test.ts',
     }));
   });
 });
@@ -150,12 +150,13 @@ it('routes a formal test file to its required suite command', () => {
 it('registers every formal check as a runnable suite and every formal test file in the policy', () => {
   type Rule = { id: string; paths: string[]; checks: { id: string; kind: string; required: boolean; command?: string }[] };
   const { rules } = JSON.parse(readPolicy()) as { rules: Rule[] };
+  expect(existsSync(path.join(root, 'scripts/test-formal.mjs'))).toBe(true);
   const formal = rules.flatMap((rule) => rule.checks.filter(({ id }) => id.startsWith('formal.')).map((check) => ({ rule, check })));
   expect(formal.length).toBeGreaterThan(0);
   const named = new Set<string>();
   for (const { rule, check } of formal) {
     expect(check, check.id).toMatchObject({ kind: 'suite', required: true });
-    const suite = check.command?.match(/^npm run test:unit -- (tests\/[\w.-]+\.test\.ts)$/)?.[1];
+    const suite = check.command?.match(/^node scripts\/test-formal\.mjs (tests\/[\w.-]+\.test\.ts)$/)?.[1];
     expect(suite, `${check.id}: ${check.command}`).toBeTypeOf('string');
     expect(existsSync(path.join(root, suite!)), suite).toBe(true);
     // Editing the check itself must select it again.
@@ -453,7 +454,11 @@ it('selects the documented flow checks for tracked coverage-map paths', () => {
     'e2e.vision': ['src/renderer/src/attachments.tsx', 'src/main/runtime.ts', 'src/renderer/src/components/analytics/AnalyticsView.tsx'],
     'e2e.models': ['src/renderer/src/capabilities.tsx', 'src/main/harness/antigravity.ts', 'src/renderer/src/components/HarnessSetup.tsx', 'src/renderer/src/components/SessionControls.tsx'],
     'e2e.doctor': ['src/renderer/src/components/composer/slash-commands.ts'],
-    'e2e.harness-setup': ['src/main/harness-setup.ts', 'src/shared/setup-steps.ts', 'src/renderer/src/components/setup/SetupChecklist.tsx', 'src/renderer/src/components/settings/HarnessesSection.tsx'],
+    'e2e.harness-setup': [
+      'src/main/harness-setup.ts', 'src/main/runtime.ts', 'src/shared/setup-steps.ts',
+      'src/renderer/src/components/OnboardingProvider.tsx', 'src/renderer/src/components/OnboardingWizard.tsx',
+      'src/renderer/src/components/setup/SetupChecklist.tsx', 'src/renderer/src/components/settings/HarnessesSection.tsx',
+    ],
     'e2e.goal': ['src/main/session-goal.ts', 'src/shared/goal-driver.ts', 'src/renderer/src/components/RightPanel.tsx'],
     'e2e.shared-skills': ['src/main/handlers/shared-skills.ts'],
     'e2e.harness-commands': ['src/shared/harness-commands.ts'],

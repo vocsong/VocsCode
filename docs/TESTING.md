@@ -100,7 +100,7 @@ Opt-in runs:
   `VOCS_CODE_WHISPER_INTEGRATION=1 npx vitest run tests/dictation-whisper.integration.test.ts`
   (add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build).
 - **pi harness (`harness/pi.ts`, `resources/pi/**`):**
-  `VOCS_CODE_PI_INTEGRATION=1 vitest run tests/pi-steering.integration.test.ts tests/pi-tool-compatibility.integration.test.ts tests/pi-subagents.integration.test.ts tests/pi-subagent-control.integration.test.ts tests/pi-questions.integration.test.ts tests/e2e.pi-tools.test.ts`.
+  `VOCS_CODE_PI_INTEGRATION=1 VOCS_CODE_E2E_UI=1 npx vitest run tests/pi-steering.integration.test.ts tests/pi-tool-compatibility.integration.test.ts tests/pi-subagents.integration.test.ts tests/pi-subagent-control.integration.test.ts tests/pi-questions.integration.test.ts tests/e2e.pi-tools.test.ts`.
 - **Pi main chat (SDK and CLI modes):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts`.
   Repeat with `HARNESS_E2E_EXE` pointing to the packaged app to check bundled Pi resources. On

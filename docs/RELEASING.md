@@ -46,6 +46,8 @@ Ship PRs and the release PR are merged with **Rebase and merge**, so their commi
 
 Use [Report tight](../AGENTS.md#report-tight) for ship, release-bot, and sync-back PR descriptions.
 
+Before cutting the ship branch, confirm the full release tier passed on the latest `develop` push. The `develop release-tier failing` issue names the run, red jobs and commit if it didn't. The ship PR runs the full tier again; fix a failure on `develop` and rebuild the ship branch rather than merging red.
+
 1. Cut the ship branch off `master` carrying exactly `develop`'s new commits (not `develop` itself), open the ship PR from it, and rebase-merge it:
 
    ```bash
