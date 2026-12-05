@@ -49,8 +49,9 @@ it('copies only the selected reply as exact raw Markdown', async () => {
 it('finds Copy response in reply text without counting the Copy response buttons', () => {
   const text = 'Copy response is the label I used.';
   const { container } = mount([reply, { id: 'neighbor', kind: 'assistant', ts: 3, text }]);
+  // Icon-only buttons: the name comes from aria-label, with no visible label text.
   expect(screen.getAllByRole('button', copyResponse).map((button) => button.textContent?.trim()))
-    .toEqual(['Copy response', 'Copy response']);
+    .toEqual(['', '']);
 
   const matches = search(container, 'Copy response');
   expect(matches).toHaveLength(1);

@@ -126,8 +126,9 @@ async function copyHistoricalReply(win: Page, mode: 'standard' | 'zen') {
   expect(await copy.evaluate((el) => ({
     rowHovered: el.closest('.msg-assistant')?.matches(':hover'),
     opacity: getComputedStyle(el).opacity,
-    label: el.textContent?.trim()
-  }))).toEqual({ rowHovered: false, opacity: '1', label: 'Copy response' });
+    label: el.textContent?.trim(),
+    width: el.getBoundingClientRect().width
+  }))).toEqual({ rowHovered: false, opacity: '1', label: '', width: 20 });
   await win.screenshot({ path: path.join(shots, `transcript-copy-response-${mode}.png`) });
 
   // Intercept only the write boundary; never alter the real system clipboard.
