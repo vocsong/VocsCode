@@ -70,8 +70,10 @@ export class BotPrivateFiles {
       // Leave Git no literal prefix: even an exclusion can otherwise name an ignored parent.
       const name = `${prefix}${BOT_STORE_FILENAME}`;
       const first = name.charAt(0);
+      // Git folds the filename under icase, but not single-character class members.
+      const members = /^[a-zA-Z]$/.test(first) ? first.toUpperCase() + first.toLowerCase() : (/[!^\\]/.test(first) ? '\\' : '') + first;
       // Git's glob classes match bytes. For non-ASCII names, escape the leading byte instead.
-      const start = /^[\x20-\x7e]$/.test(first) ? `[${/[!^\\]/.test(first) ? '\\' : ''}${first}]` : `\\${first}`;
+      const start = /^[\x20-\x7e]$/.test(first) ? `[${members}]` : `\\${first}`;
       const glob = start + name.slice(1).replace(/[\\*?[\]]/g, (character) => character === '\\' ? '\\\\' : `[${character}]`);
       return [`:(exclude,glob${icase})${glob}`, `:(exclude,glob${icase})${glob}.*.tmp`];
     });

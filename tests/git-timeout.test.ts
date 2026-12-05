@@ -71,7 +71,9 @@ it('returns fixed diagnostics for truncated Git status output', async () => {
     summary: { files: [], error: 'git status output was truncated — the change list is too large to display.' },
     stage: { ok: false, error: 'Could not check changes before staging: git status output was truncated.' }
   });
-  await expect(gitCommit(root, 'Do not commit an unchecked index', policy)).resolves.toEqual({ ok: false, output: 'Private file is not available.' });
+  await expect(gitCommit(root, 'Do not commit an unchecked index', policy)).resolves.toEqual({
+    ok: false, output: 'Could not check changes before staging: git status output was truncated.'
+  });
   expect(runCapture.mock.calls.some(([, args]) => args[0] === 'add' || args[0] === 'commit')).toBe(false);
 });
 

@@ -208,16 +208,19 @@ async function stageAll(cwd: string, policy?: BotPrivateFiles): Promise<StageRes
       const detail = status.truncated ? 'git status output was truncated.' : failure(status);
       return { ok: false, error: `Could not check changes before staging: ${detail}`, refused: true };
     }
-    if (status.truncated && exclusions.length) {
-      // Exclusions cannot remove an existing staged change. Check the namespace separately.
-      const includes = exclusions.map((spec) => spec.replace(':(exclude,', ':('));
-      const staged = await git(root, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--', ...includes]);
-      if (staged.code !== 0 || staged.truncated || staged.stdout.split('\0').some((name) => name && namespace.reserves(path.join(root, name)))) {
-        return privateStagingRefusal();
+    if (status.truncated) {
+      // Without the full change list, continue only if the store cannot have hard-link aliases.
+      const aliases = await policy.aliasState();
+      if (aliases !== 'alias-free' && aliases !== 'missing') return privateStagingRefusal();
+      if (exclusions.length) {
+        // Exclusions cannot remove an existing staged change. Check the namespace separately.
+        const includes = exclusions.map((spec) => spec.replace(':(exclude,', ':('));
+        const staged = await git(root, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--', ...includes]);
+        if (staged.code !== 0 || staged.truncated || staged.stdout.split('\0').some((name) => name && namespace.reserves(path.join(root, name)))) {
+          return privateStagingRefusal();
+        }
       }
     }
-    // Keep staging above the capture cap. A junction or hard-link alias in such a change
-    // set can escape the per-entry check; the direct namespace exclusions still apply.
     for (const entry of status.truncated ? [] : status.stdout.split('\0').filter(Boolean)) {
       const target = path.join(root, entry.slice(3));
       if (namespace.reserves(target)) {
@@ -254,7 +257,7 @@ export async function gitCommit(cwd: string, message: string, policy?: BotPrivat
     if (head.code === 0) return { ok: false, output: 'This repository already has commits.' };
   }
   const stage = await stageAll(cwd, policy);
-  if (!stage.ok && stage.refused) return { ok: false, output: PRIVATE_FILE_ERROR };
+  if (!stage.ok && stage.refused) return { ok: false, output: stage.error };
   // A failed add can leave a usable index. Let Git commit what was already staged.
   const r = await git(cwd, ['commit', ...(initial ? ['--allow-empty'] : []), '-m', initial ? message.trim() || 'Initial commit' : message]);
   return { ok: r.code === 0, output: (r.stdout + r.stderr).trim() || (initial ? (r.code === 0 ? 'Created the initial commit.' : 'git commit failed') : '') };

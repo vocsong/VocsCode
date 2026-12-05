@@ -32,7 +32,7 @@ async function fixture({ external = false, hardLink = true, dataName = 'data', i
   const root = external ? path.join(base, 'repo') : base;
   if (external) await fs.mkdir(root);
   const userData = path.join(base, dataName);
-  if (userData !== root) await fs.mkdir(userData);
+  if (userData !== root) await fs.mkdir(userData, { recursive: true });
   const cwd = nestedSession ? path.join(root, 'nested-session') : root;
   if (nestedSession) await fs.mkdir(cwd);
   const registry = createHandlerRegistry({
@@ -145,12 +145,18 @@ it('limits a single-file diff and revert to the checked literal path from a subf
 
 it.each([
   ['visible', 'data[local]'], ['ignored', 'data[local]'],
-  ['visible', 'data'], ['ignored', 'data'], ['visible', '.']
+  ['visible', 'data'], ['ignored', 'data'], ['visible', '.'],
+  ['visible', 'Data'], ['ignored', 'Data'],
+  ['visible', 'AppData/Roaming/Vocs Code'], ['ignored', 'AppData/Roaming/Vocs Code']
 ])('stages and commits ordinary files with %s userData at %s', async (visibility, dataName) => {
   const f = await fixture({ hardLink: false, dataName });
   const git = realGit(f.root);
   const ignored = visibility === 'ignored';
-  if (ignored) await fs.writeFile(path.join(f.root, '.gitignore'), '/data*/\n');
+  if (ignored) {
+    const [parent] = dataName.split('/');
+    await fs.writeFile(path.join(f.root, '.gitignore'), `/${parent?.replaceAll('[', '\\[')}/\n`);
+    expect(git('check-ignore', '--', `${dataName}/bots.json`).trim()).toBe(`${dataName}/bots.json`);
+  }
   const firstFiles = ignored ? ['.gitignore', 'ordinary.png'] : ['ordinary.png'];
   const initial = await f.invoke('git:initialCommit', { message: 'Initial commit' }, 'desktop');
   const initialFiles = (initial as { ok: boolean }).ok ? git('ls-tree', '--name-only', '-r', 'HEAD').trim().split('\n') : [];
@@ -165,22 +171,44 @@ it.each([
   expect(f.deniedBytes).not.toHaveBeenCalled();
 });
 
-it.each([false, true])('uses exclusions on truncated status and refuses an already staged store path (%s)', async (stagedPrivate) => {
-  const f = await fixture({ hardLink: false });
-  const git = realGit(f.root);
-  if (stagedPrivate) git('add', '--', 'data/bots.json');
+function truncateGitStatus() {
   const realCapture = capture.getMockImplementation();
   capture.mockImplementation(async (...args: unknown[]) => {
     const [, argv] = args as [string, string[]];
     if (argv[0] === 'status') return { stdout: '?? ordinary.png\0?? partial', stderr: '', code: 0, truncated: true };
     return realCapture?.(...args);
   });
+}
+
+it.each([false, true])('uses exclusions on truncated status and refuses an already staged store path (%s)', async (stagedPrivate) => {
+  const f = await fixture({ hardLink: false, dataName: 'Data' });
+  const git = realGit(f.root);
+  if (stagedPrivate) git('add', '--', 'Data/bots.json');
+  truncateGitStatus();
   const blocks = vi.spyOn(BotPrivateFiles.prototype, 'blocks');
   await expect(f.invoke('git:stageAll', {}, 'desktop')).resolves.toEqual(stagedPrivate
     ? { ok: false, error: 'Private file is not available.' }
     : { ok: true });
-  expect(git('ls-files').trim()).toBe(stagedPrivate ? 'data/bots.json' : 'ordinary.png');
+  expect(git('ls-files').trim()).toBe(stagedPrivate ? 'Data/bots.json' : 'ordinary.png');
   expect(blocks).not.toHaveBeenCalled();
+});
+
+it('refuses staging on truncated status when the store has a hard link', async () => {
+  const f = await fixture({ external: true });
+  const git = realGit(f.root);
+  truncateGitStatus();
+  await expect(f.invoke('git:stageAll', {}, 'desktop')).resolves.toEqual({ ok: false, error: 'Private file is not available.' });
+  expect(git('ls-files')).toBe('');
+  expect(capture.mock.calls.some(([, args]) => args[0] === 'add')).toBe(false);
+});
+
+it('allows staging on truncated status when the store directory is missing', async () => {
+  const f = await fixture({ hardLink: false });
+  await fs.rm(path.dirname(f.privateFile), { recursive: true });
+  const git = realGit(f.root);
+  truncateGitStatus();
+  await expect(f.invoke('git:stageAll', {}, 'desktop')).resolves.toEqual({ ok: true });
+  expect(git('ls-files').trim()).toBe('ordinary.png');
 });
 
 it('commits the existing index when Git add fails', async () => {
