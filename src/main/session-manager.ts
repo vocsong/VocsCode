@@ -26,7 +26,8 @@ import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/on
 import { validateQuestionResponse } from '../shared/question-response';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../shared/shared-skills';
 import { createAdapter } from './harness/registry';
-import { assertOrdinarySession, isManagedSession } from './managed-session';
+import { assertOrdinarySession, isManagedSession, readManagedProvenance } from './managed-session';
+import type { ManagedSessionProvenance } from '../shared/session-types';
 import { ownedAdapter } from './process-context';
 import { renderForkContext } from './fork-context';
 import { promptWithFiles, retainMessageFiles } from './message-files';
@@ -102,6 +103,7 @@ type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillRecei
 
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
+  private managedRuns = new Map<string, AbortController>();
   /** Reserved synchronously, including preparation and the terminal persistence barrier. */
   private controlled = new Map<string, ControlledTurn>();
   private controlledCreations = new Map<string, { hash: string; promise: Promise<SessionMeta> }>();
@@ -172,7 +174,7 @@ export class SessionManager {
       log: (level, message) => this.deps.log(level, message)
     });
     this.goals = new SessionGoalController({
-      listSessions: () => this.deps.store.list(),
+      listSessions: () => this.deps.store.list().filter((meta) => !isManagedSession(meta)),
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       isControlled: (id) => this.controlled.has(id),
@@ -290,6 +292,7 @@ export class SessionManager {
 
   /** Appends a persistent info line to a session's transcript (renderer-visible, survives restart). */
   note(id: string, text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
+    assertOrdinarySession(this.get(id), id);
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
   }
 
@@ -386,6 +389,53 @@ export class SessionManager {
     });
     this.importQueue = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  /** The bot store commits the association before calling this path. No ordinary runtime or project is created. */
+  async runManaged(
+    id: string, managed: ManagedSessionProvenance, harness: HarnessId, model: string, text: string,
+    run: (emit: (event: Extract<SessionEvent, { type: 'item.upsert' }>) => Promise<void>, signal: AbortSignal) => Promise<void>,
+    publish: (envelope: SessionEventEnvelope) => void
+  ): Promise<void> {
+    const at = Date.now();
+    await this.deps.store.admitManaged({
+      id, managed, title: 'Vocs Bots · Scripted', createdAt: at, updatedAt: at, status: 'idle', queued: 0,
+      config: { harness, model: { provider: 'scripted', model }, projectRoot: '', permissionMode: 'ask' },
+      cwd: '', harnessRef: {}, usage: emptyUsage()
+    });
+    const controller = new AbortController();
+    this.managedRuns.set(id, controller);
+    const emit = async (event: Extract<SessionEvent, { type: 'item.upsert' }>) => {
+      if (this.managedRuns.get(id) !== controller || controller.signal.aborted) return;
+      await this.deps.store.appendTranscript(id, event.item);
+      if (this.managedRuns.get(id) === controller && !controller.signal.aborted) publish({ sessionId: id, event, ts: Date.now(), seq: ++this.seq });
+    };
+    try {
+      await emit({ type: 'item.upsert', item: { kind: 'user', id: shortId('u_'), text, ts: at } });
+      if (!controller.signal.aborted) await run(emit, controller.signal);
+    } finally {
+      this.managedRuns.delete(id);
+    }
+  }
+
+  private matchingManaged(id: string, expected: ManagedSessionProvenance): SessionMeta | undefined {
+    const meta = this.get(id);
+    return meta && isDeepStrictEqual(readManagedProvenance(meta), expected) ? meta : undefined;
+  }
+
+  async managedHistory(id: string, expected: ManagedSessionProvenance) {
+    const session = this.matchingManaged(id, expected);
+    if (!session) return undefined;
+    const seq = this.seq;
+    return { session, runner: expected.runner, items: await this.deps.store.readTranscript(id), seq };
+  }
+
+  requestManagedStop(id: string, expected: ManagedSessionProvenance): 'requested' | 'not_running' | undefined {
+    if (!this.matchingManaged(id, expected)) return undefined;
+    const controller = this.managedRuns.get(id);
+    if (!controller) return 'not_running';
+    controller.abort();
+    return 'requested';
   }
 
   async create(req: CreateSessionRequest): Promise<SessionMeta> {

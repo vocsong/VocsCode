@@ -11,6 +11,7 @@ import type { IpcChannel, IpcRequest, IpcResponse } from '../shared/ipc';
 import { isBotsChannel } from '../shared/bots';
 import { SharedSkillsStore } from './shared-skills';
 import { registerBotHandlers } from './handlers/bots';
+import type { ScriptedBotRunner, PublishScriptedEvent } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
 import { spawnTool } from './harness/spawn';
@@ -40,7 +41,7 @@ import { registerSettingsProviderHandlers } from './handlers/settings-providers'
 
 export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, SaveDialogOptions };
 
-export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
+export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotRunner, publishScripted?: PublishScriptedEvent): HandlerRegistry {
   const { settings, sessions } = deps;
   const handlers = new Map<IpcChannel, (req: never) => unknown>();
   const shutdownHooks: Array<() => Promise<void> | void> = [];
@@ -200,7 +201,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   let sharedSkills = deps.sharedSkills;
   const skills = () => sharedSkills ??= new SharedSkillsStore(path.join(deps.desktop.userDataPath(), 'shared-skills.json'));
   registerSharedSkillHandlers(ctx, skills);
-  registerBotHandlers(ctx, skills);
+  registerBotHandlers(ctx, skills, scripted, publishScripted);
   registerMcpCuaHandlers(ctx);
   registerSessionHandlers(ctx);
   registerGitFsHandlers(ctx);

@@ -44,7 +44,8 @@ export const botRequest = {
   forget: target.extend({ expectedVersion: time }),
   draft,
   start: z.strictObject({ draft, actionId: id }),
-  chat: target.extend({ text: nonblank(16_000) })
+  chat: target.extend({ text: nonblank(16_000) }),
+  session: z.strictObject({ sessionId: z.string().regex(/^managed_[A-Za-z0-9-]{36}$/) })
 };
 
 const binding = z.strictObject({ hostId: uuid, harness: id, model, billingRoute: z.enum(['unknown', 'subscription', 'api']), policyVersion: version, runner: z.enum(['scripted', 'qualified']) });

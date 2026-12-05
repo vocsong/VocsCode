@@ -3,6 +3,20 @@ export const BOT_SCHEMA_VERSION = 1;
 export const BOT_AUDIT_LIMIT = 10_000;
 export const isBotsChannel = (channel: string): boolean => channel.startsWith('bots:');
 
+export interface BotManagedHistory {
+  session: import('./session-types').SessionMeta;
+  runner: 'scripted';
+  items: import('./transcript-types').TranscriptItem[];
+  seq: number;
+}
+
+export interface BotManagedStopResult { status: 'requested' | 'not_running' }
+
+export interface BotManagedSessionEvent {
+  runner: 'scripted';
+  envelope: import('./session-types').SessionEventEnvelope;
+}
+
 export interface BotOwner {
   id: string;
   defaultHostId: string;
@@ -221,7 +235,7 @@ export interface BotAuditEvent {
   reason: BotBlockReason | null;
 }
 
-export type BotErrorCode = 'preview_off' | 'invalid_request' | 'not_found' | 'version_conflict' | 'archived' | 'skill_unavailable' | 'store_unavailable' | 'unsupported_schema' | 'write_failed' | 'action_conflict';
+export type BotErrorCode = 'preview_off' | 'invalid_request' | 'not_found' | 'version_conflict' | 'archived' | 'skill_unavailable' | 'store_unavailable' | 'unsupported_schema' | 'write_failed' | 'action_conflict' | 'session_unavailable';
 export interface BotError {
   code: BotErrorCode;
   message: string;

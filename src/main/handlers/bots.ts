@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { BotError, BotErrorCode, BotResult } from '../../shared/bots';
+import type { ScriptedBotRunner, PublishScriptedEvent } from '../bots/scripted-seam';
 import { BotService } from '../bots/service';
 import { BotFault, BotStore, botRequest } from '../bots/store';
 import type { SharedSkillsStore } from '../shared-skills';
@@ -8,7 +9,8 @@ import type { HandlerContext } from './context';
 const messages: Record<BotErrorCode, string> = {
   preview_off: 'Enable the Vocs Bots gated preview to manage bots.',
   invalid_request: 'Invalid Vocs Bots request.',
-  not_found: 'Bot profile not found.',
+  not_found: 'Bot profile or managed session not found.',
+  session_unavailable: 'The managed session could not be launched. Its reservation was retained.' ,
   version_conflict: 'This bot changed. Reload it before saving or starting work.',
   archived: 'This bot is archived.',
   skill_unavailable: 'A selected skill revision is not available and reviewed. Reload the Shared Skills catalog.',
@@ -35,9 +37,9 @@ function validated<S extends z.ZodType, T>(schema: S, run: (request: z.output<S>
   };
 }
 
-export function registerBotHandlers({ deps, handle }: HandlerContext, skills: () => SharedSkillsStore): void {
+export function registerBotHandlers({ deps, handle }: HandlerContext, skills: () => SharedSkillsStore, scripted?: ScriptedBotRunner, publish?: PublishScriptedEvent): void {
   let service: BotService | undefined;
-  const bots = () => service ??= new BotService(new BotStore(deps.desktop.userDataPath()), { list: () => skills().list() });
+  const bots = () => service ??= new BotService(new BotStore(deps.desktop.userDataPath()), { list: () => skills().list() }, deps.sessions, scripted, publish);
   const readStatus = validated(botRequest.none, () => bots().status());
   handle('bots:status', async (request) => {
     const result = await readStatus(request);
@@ -55,4 +57,6 @@ export function registerBotHandlers({ deps, handle }: HandlerContext, skills: ()
   handle('bots:preflight', validated(botRequest.draft, (input) => bots().preflight(input)));
   handle('bots:start', validated(botRequest.start, (input) => bots().start(input)));
   handle('bots:chat', validated(botRequest.chat, (input) => bots().chat(input)));
+  handle('bots:history', validated(botRequest.session, ({ sessionId }) => bots().history(sessionId)));
+  handle('bots:stop', validated(botRequest.session, ({ sessionId }) => bots().stop(sessionId)));
 }
