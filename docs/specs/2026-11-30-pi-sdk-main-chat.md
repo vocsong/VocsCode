@@ -2,6 +2,18 @@
 
 Status: approved for implementation · 2026-11-30
 
+Upgrade note (2026-12-04): The supported SDK pin is now 1.8.0. SDK sessions supply all four
+Pi CLI built-in extensions (llama.cpp, codemode, tool search, and MCP); catalog discovery disables
+MCP, codemode, and tool search, retains llama.cpp, and waits for Pi's credential writes before
+exiting. Native MCP resource tools follow the same Vocs Code permission tiers as other third-party
+MCP tools.
+
+For native MCP recovery, use interactive Pi from the selected SDK installation with the same Pi
+profile, session working directory, and any extensions that register the server loaded. Run
+`/mcp login <server>` there to sign in or `/mcp` to see diagnostics, then run
+`/mcp reconnect <server>` in the SDK session after resolving the issue. The SDK does not collect
+native MCP sign-in input in chat or forward raw diagnostics; it shows fixed guidance instead.
+
 New Session offers **Pi CLI (RPC)** and **Pi SDK** as neighboring cards in the existing Harness section. The CLI remains the default; the SDK runs in a separate process only for chats that choose it. Both use the same Pi profile, so trying the SDK does not require signing in again.
 
 ## Settled decisions

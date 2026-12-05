@@ -44,6 +44,7 @@ function fixture(persistedStore?: SessionStore) {
     list: () => [session],
     get: (id: string) => (id === session.id ? session : undefined),
     upsert: vi.fn(async () => undefined),
+    reserveTranscriptPosition: vi.fn(async () => undefined),
     appendTranscript: vi.fn(async (_id: string, item: TranscriptItem) => {
       appended.push(item);
     })

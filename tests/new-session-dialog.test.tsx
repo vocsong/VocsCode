@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AppSettings, PiSdkInstallStatus, SessionMeta } from '../src/shared/types';
@@ -577,7 +578,7 @@ describe('NewSessionDialog', () => {
     const update = vi.fn(async (patch: Partial<AppSettings>) => ({ ...settings, ...patch }));
     useStore.setState({
       settings: { ...settings, pi: { extraArgs: [], sdkPath: 'C:/old/pi' } },
-      availability: { pi: { available: true, authenticated: true, piSdk: { compatible: false, required: '0.87.0', source: 'settings', path: 'C:/old/pi' } } },
+      availability: { pi: { available: true, authenticated: true, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'settings', path: 'C:/old/pi' } } },
       refreshAvailability: vi.fn(async () => undefined),
     } as never);
     invoke.mockImplementation(async (channel: string, req?: Partial<AppSettings>) => {
@@ -604,13 +605,13 @@ describe('NewSessionDialog', () => {
   it('installs the pinned Pi SDK from the checklist and reloads the SDK catalog without a restart', async () => {
     let installed = false;
     const piSdk = (): PiSdkInstallStatus => installed
-      ? { compatible: true, required: '0.87.0', version: '0.87.0', source: 'app-runtime' }
-      : { compatible: false, required: '0.87.0', version: '0.85.1', source: 'pi' };
+      ? { compatible: true, required: PI_SDK_COMPATIBLE_VERSION, version: PI_SDK_COMPATIBLE_VERSION, source: 'app-runtime' }
+      : { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, version: '0.85.1', source: 'pi' };
     const pi = () => ({ available: true, version: '0.85.1', authenticated: true, piSdk: piSdk() });
     useStore.setState({ availability: { pi: pi() }, refreshAvailability: async () => useStore.setState({ availability: { pi: pi() } }) } as never);
     invoke.mockImplementation(async (channel: string, req?: { piRuntime?: string }) => {
       if (channel === 'harness:install') { installed = true; return { ok: true, log: 'added 1 package' }; }
-      if (channel === 'harness:models' && req?.piRuntime === 'sdk') return installed ? { models: [sonnet] } : { models: [], error: 'The selected installation does not provide the supported Pi 0.87.0 SDK.' };
+      if (channel === 'harness:models' && req?.piRuntime === 'sdk') return installed ? { models: [sonnet] } : { models: [], error: `The selected installation does not provide the supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK.` };
       if (channel === 'harness:models') return { models: [sonnet] };
       if (channel === 'git:folderIsRepo') return { isRepo: true };
       return {};
@@ -618,9 +619,9 @@ describe('NewSessionDialog', () => {
     render(<NewSessionDialog />);
     fireEvent.click(screen.getByRole('button', { name: 'Pi (SDK)' }));
     const checklist = await screen.findByRole('region', { name: 'Pi SDK setup' });
-    expect(within(checklist).getByText(/Your Pi is 0\.85\.1; Pi SDK mode needs 0\.87\.0/)).toBeTruthy();
+    expect(within(checklist).getByText(new RegExp(String.raw`Your Pi is 0\.85\.1; Pi SDK mode needs ${PI_SDK_COMPATIBLE_VERSION.replaceAll('.', '\\.')}`))).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Needs install' })).toBeTruthy();
-    fireEvent.click(within(checklist).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+    fireEvent.click(within(checklist).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'pi-sdk' }));
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Pi SDK setup' })).toBeNull());
     expect(await screen.findByPlaceholderText('Search models…')).toBeTruthy();

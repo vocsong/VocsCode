@@ -2129,7 +2129,6 @@ export class SessionManager {
           if (item.kind === 'assistant' && item.text) active.lastAssistantText = item.text;
         }
         const streaming = item.kind === 'assistant' && item.streaming;
-        if (!streaming || !active) this.appendTranscript(sessionId, item);
         if (active && item.kind === 'assistant') {
           if (streaming) this.stream.checkpointStream(sessionId, active, item);
           else active.checkpoints?.delete(item.id);
@@ -2306,22 +2305,32 @@ export class SessionManager {
       default:
         break;
     }
-    this.publish(sessionId, event);
+    this.publish(sessionId, event, true);
   }
 
   /** Stamps a monotonic sequence onto every event this manager pushes and hands the same
    *  timestamped envelope to observers. `transcriptSnapshot` reports the counter these events
    *  count against, which is what makes a snapshot plus a live stream reconcilable for a remote
    *  client. */
-  private publish(sessionId: string, event: SessionEvent): void {
+  private publish(sessionId: string, event: SessionEvent, persistUpsert = false): void {
     const lease = this.controlled.get(sessionId);
     const control = lease?.dispatched ? { operationId: lease.operationId, inputId: lease.inputId, runtimeId: lease.runtimeId, ...(lease.turnId ? { turnId: lease.turnId } : {}) } : undefined;
     const env: SessionEventEnvelope = { sessionId, event, ts: Date.now(), seq: ++this.seq, ...(control ? { control } : {}) };
     if (event.type === 'item.upsert') {
+      const { item } = event;
       const active = this.active.get(sessionId);
-      if (active?.liveItems.has(event.item.id)) {
+      let first = false;
+      if (active?.liveItems.has(item.id)) {
         const firstUpserts = (active.firstUpsertSeq ??= new Map());
-        if (!firstUpserts.has(event.item.id)) firstUpserts.set(event.item.id, env.seq);
+        first = !firstUpserts.has(item.id);
+        if (first) firstUpserts.set(item.id, env.seq);
+      }
+      // Register before delivery can reenter emit, but after Goal/turn handling can publish
+      // its own rows. The stream settlement path has already written and only publishes.
+      if (persistUpsert) {
+        if (active && item.kind === 'assistant' && item.streaming) {
+          if (first) void this.deps.store.reserveTranscriptPosition(sessionId, item).catch((e) => this.deps.log('warn', `[${sessionId}] transcript reservation failed (${item.id}): ${errorMessage(e)}`));
+        } else this.appendTranscript(sessionId, item);
       }
     }
     this.deps.pushEvent(env);

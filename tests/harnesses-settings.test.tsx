@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 /** Settings → Harnesses lists New Session's choices with one next action, and keeps every runtime option. */
+import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AppSettings, HarnessAvailability } from '../src/shared/types';
@@ -15,7 +16,7 @@ const settings = {
 } as unknown as AppSettings;
 const pi = (compatible: boolean): HarnessAvailability => ({
   available: true, version: '0.85.1', authenticated: true,
-  piSdk: compatible ? { compatible, required: '0.87.0', version: '0.87.0', source: 'app-runtime', path: '/runtime/pi-sdk' } : { compatible, required: '0.87.0', version: '0.80.0', source: 'settings', path: '/old/pi', configured: '/old/pi' }
+  piSdk: compatible ? { compatible, required: PI_SDK_COMPATIBLE_VERSION, version: PI_SDK_COMPATIBLE_VERSION, source: 'app-runtime', path: '/runtime/pi-sdk' } : { compatible, required: PI_SDK_COMPATIBLE_VERSION, version: '0.80.0', source: 'settings', path: '/old/pi', configured: '/old/pi' }
 });
 
 beforeEach(() => {
@@ -38,8 +39,8 @@ it('shows what each New Session choice still needs, with its one next action', (
   ]);
   const sdk = screen.getByRole('group', { name: 'Pi (SDK)' });
   expect(within(sdk).getByText('Needs install')).toBeTruthy();
-  expect(within(sdk).getByText(/The Pi SDK path in Settings is version 0\.80\.0; this mode needs 0\.87\.0/)).toBeTruthy();
-  expect(within(sdk).getByRole('button', { name: 'Install Pi SDK 0.87.0' })).toBeTruthy();
+  expect(within(sdk).getByText(new RegExp(String.raw`The Pi SDK path in Settings is version 0\.80\.0; this mode needs ${PI_SDK_COMPATIBLE_VERSION.replaceAll('.', '\\.')}`))).toBeTruthy();
+  expect(within(sdk).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` })).toBeTruthy();
   expect(within(screen.getByRole('group', { name: 'Claude Code (SDK)' })).getByText('Ready')).toBeTruthy();
   expect(within(screen.getByRole('group', { name: 'Codex App Server (CLI / RPC)' })).getByRole('button', { name: 'Install Codex App Server' })).toBeTruthy();
   // The CLI card's own install is fine; only the SDK card asks for the pinned SDK.
@@ -55,7 +56,7 @@ it('installs the pinned SDK, clears the stale Settings path and rechecks', async
     return undefined;
   });
   render(<HarnessesSection settings={settings} update={vi.fn()} />);
-  fireEvent.click(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+  fireEvent.click(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` }));
   await waitFor(() => expect(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByText('Ready')).toBeTruthy());
   expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'pi-sdk' });
   expect(invoke).toHaveBeenCalledWith('settings:update', { pi: { extraArgs: [], sdkPath: '' } });
@@ -98,10 +99,10 @@ it('opens with the requested row expanded when New Session sends the user here',
 it('keeps a Pi SDK path the user typed while the install ran, and reloads a catalog New Session had loaded', async () => {
   let finish: (v: { ok: boolean; log: string }) => void = () => undefined;
   const refreshModelCatalog = vi.fn(async () => ({ models: [], loading: false }));
-  useStore.setState({ refreshAvailability: vi.fn(async () => undefined), refreshModelCatalog, modelCatalog: { 'pi-sdk': { models: [], loading: false, error: 'The selected installation does not provide the supported Pi 0.87.0 SDK.' } } } as never);
+  useStore.setState({ refreshAvailability: vi.fn(async () => undefined), refreshModelCatalog, modelCatalog: { 'pi-sdk': { models: [], loading: false, error: `The selected installation does not provide the supported Pi ${PI_SDK_COMPATIBLE_VERSION} SDK.` } } } as never);
   invoke.mockImplementation(async (channel: string) => channel === 'harness:install' ? new Promise((resolve) => { finish = resolve; }) : undefined);
   render(<HarnessesSection settings={settings} update={vi.fn()} />);
-  fireEvent.click(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+  fireEvent.click(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'pi-sdk' }));
   // Meanwhile the user points Settings at a different installation.
   useStore.setState({ settings: { ...settings, pi: { extraArgs: [], sdkPath: '/new/pi' } } } as never);
@@ -120,7 +121,7 @@ it('reports an install whose stale path could not be cleared, and still rechecks
   });
   render(<HarnessesSection settings={settings} update={vi.fn()} />);
   const sdk = screen.getByRole('group', { name: 'Pi (SDK)' });
-  fireEvent.click(within(sdk).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+  fireEvent.click(within(sdk).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` }));
   expect((await within(sdk).findByRole('alert')).textContent).toMatch(/Installed, but the old Pi SDK path in Settings couldn’t be cleared.*disk full.*Clear it under Advanced/);
   expect(refreshAvailability).toHaveBeenCalled();
   // Recovery: once the write goes through, the same action clears the path and the alert.
@@ -129,7 +130,7 @@ it('reports an install whose stale path could not be cleared, and still rechecks
     if (channel === 'settings:update') return { ...settings, ...req };
     return undefined;
   });
-  fireEvent.click(within(sdk).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+  fireEvent.click(within(sdk).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` }));
   await waitFor(() => expect(within(sdk).queryByRole('alert')).toBeNull());
   expect(invoke).toHaveBeenLastCalledWith('settings:update', { pi: { extraArgs: [], sdkPath: '' } });
   expect(useStore.getState().settings?.pi.sdkPath).toBe('');
@@ -145,7 +146,7 @@ it('reloads a catalog New Session loaded even when the fix itself invalidated it
     return undefined;
   });
   render(<HarnessesSection settings={settings} update={vi.fn()} />);
-  fireEvent.click(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: 'Install Pi SDK 0.87.0' }));
+  fireEvent.click(within(screen.getByRole('group', { name: 'Pi (SDK)' })).getByRole('button', { name: `Install Pi SDK ${PI_SDK_COMPATIBLE_VERSION}` }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'pi-sdk' }));
   // Clearing the Pi SDK path invalidates the shared entry (host-slice) before the fix settles.
   useStore.setState({ modelCatalog: {} } as never);

@@ -1,4 +1,5 @@
 /** Real Electron and a pinned Pi installation, against isolated offline providers. */
+import { PI_SDK_COMPATIBLE_VERSION } from '../resources/pi/sdk-version.mjs';
 import { createServer } from 'node:http';
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -21,12 +22,12 @@ function invoke<K extends IpcChannel>(win: Page, channel: K, request: IpcRequest
 }
 
 async function installedPi() {
-  if (!packageDir) throw new Error('Set VOCS_CODE_PI_SDK_PACKAGE_DIR to the installed Pi 0.87.0 npm package');
+  if (!packageDir) throw new Error(`Set VOCS_CODE_PI_SDK_PACKAGE_DIR to the installed Pi ${PI_SDK_COMPATIBLE_VERSION} npm package`);
   const installed = await fs.realpath(packageDir);
   const manifest = JSON.parse(await fs.readFile(path.join(installed, 'package.json'), 'utf8')) as {
     name: string; version: string; bin: { pi: string };
   };
-  expect(manifest).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: '0.87.0' });
+  expect(manifest).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: PI_SDK_COMPATIBLE_VERSION });
   const entry = path.join(installed, manifest.bin.pi);
   const binary = process.platform === 'win32' ? path.resolve(installed, '../../.bin/pi.cmd') : entry;
   await fs.access(binary);
@@ -315,7 +316,7 @@ export default (pi) => pi.on('before_provider_headers', (event) => {
   }
 }, 150_000);
 
-it.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('runs main-chat behavior in Pi 0.87.0 %s mode', async (mode) => {
+it.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)(`runs main-chat behavior in Pi ${PI_SDK_COMPATIBLE_VERSION} %s mode`, async (mode) => {
   expect(process.env.VOCS_CODE_E2E_UI).toBe('1');
   const { binary, entry, installed } = await installedPi();
   const tmp = await makeTempRoot(`vocs-pi-parity-${mode}-`);
@@ -330,7 +331,7 @@ it.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)('runs main-chat beha
   try {
     await Promise.all([extensions, userData, project].map((dir) => fs.mkdir(dir, { recursive: true })));
     // Global discovery works for both modes, without passing CLI-only -e/--provider flags to SDK.
-    // Pi 0.87.0 auto-discovers .js extensions, but not the shared fixture's .mjs filename.
+    // Pi auto-discovers .js extensions, but not the shared fixture's .mjs filename.
     await fs.copyFile(path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), path.join(extensions, 'pi-scripted-provider.js'));
     // The global fixture both identifies the serving process and registers a real Pi command.
     await fs.writeFile(path.join(extensions, 'parity.js'), `
