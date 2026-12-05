@@ -203,7 +203,7 @@ export type BotJobStartResult =
 
 export type BotChatResult =
   | { status: 'blocked'; text: string; selection: BotSelection; reasons: BotBlockReason[] }
-  | { status: 'accepted'; conversation: BotConversation };
+  | { status: 'accepted'; conversation: BotConversation; state: 'running' | 'cancelled' };
 
 export interface BotRunnerCapability {
   hostId: string;

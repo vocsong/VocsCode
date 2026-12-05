@@ -18,6 +18,8 @@ import { BotLifecycle } from './lifecycle';
 
 type StoredProfile = BotState['profiles'][number];
 type BlockedPreflight = Extract<BotPreflight, { status: 'blocked' }>;
+// A durable conversation can be visible to another registry before its session is admitted.
+const admittingChats = new Map<string, AbortController>();
 function current(profile: StoredProfile) {
   const revision = profile.revisions.at(-1);
   if (!revision) throw new BotFault('store_unavailable');
@@ -89,10 +91,10 @@ export class BotService {
   private readonly lifecycle: BotLifecycle;
   constructor(
     private readonly store: BotStore, private readonly skills: Pick<SharedSkillsStore, 'list'> & Partial<Pick<SharedSkillsStore, 'resolve'>>,
-    private readonly sessions?: Pick<SessionManager, 'runManaged' | 'managedHistory' | 'requestManagedStop'>,
+    private readonly sessions?: Pick<SessionManager, 'admitManagedRun' | 'managedHistory' | 'requestManagedStop'>,
     private readonly scripted?: ScriptedBotRunner,
     private readonly publish?: PublishScriptedEvent,
-    log?: Logger
+    private readonly log?: Logger
   ) { this.lifecycle = new BotLifecycle(store, log); }
 
   ready() { return this.lifecycle.ready(); }
@@ -133,15 +135,14 @@ export class BotService {
     });
   }
 
-  private async launch(run: BotBoundJob | BotConversation, text: string, controller?: AbortController): Promise<void> {
+  private async admit(run: BotBoundJob | BotConversation, text: string, controller: AbortController) {
     const harness = HARNESSES.find(({ id }) => id === run.binding.harness)?.id;
     const runner = this.scripted;
     if (!harness || !runner || !this.sessions) throw new BotFault('store_unavailable');
     const context = await this.context(run);
     try {
-      await this.sessions.runManaged(run.sessionId, this.origin(run), harness, run.binding.model, text,
+      return await this.sessions.admitManagedRun(run.sessionId, this.origin(run), harness, run.binding.model, text,
         async (emit, signal) => {
-          if (!('mode' in run) && !await this.lifecycle.running(run)) return;
           const input: ScriptedBotInput = 'mode' in run ? { kind: 'conversation', text, context } : {
             kind: 'job', text, context,
             readProject: (projectId) => this.readProject(run, signal, projectId),
@@ -178,6 +179,11 @@ export class BotService {
         return job;
       });
       return { status: await this.lifecycle.observeStop(job) };
+    }
+    const admitting = admittingChats.get(sessionId);
+    if (admitting) {
+      admitting.abort();
+      return { status: 'requested' as const };
     }
     const status = this.sessions?.requestManagedStop(sessionId, origin);
     if (!status) throw new BotFault('not_found');
@@ -319,6 +325,7 @@ export class BotService {
     const { botId, expectedVersion, projectId, brief } = draft;
     const digest = requestDigest(draft);
     let reserved: string | undefined;
+    let admission: ReturnType<BotLifecycle['reserve']> | undefined;
     const { value, fresh } = await this.store.transactOnce<{ value: BotJobStartResult; fresh: boolean }>((state) => {
       enabled(state);
       const prior = state.receipts.find((r) => r.ownerId === state.owner.id && r.botId === botId && r.actionId === actionId);
@@ -341,7 +348,7 @@ export class BotService {
         job.grants = draft.grants.map((selected) => ({ ...selected, id: randomUUID(), jobId: job.id, ownerId,
           issuedBy: ownerId, issuedAt: at, workspaceRef: 'fixture', revokedAt: null }));
         const receipt = { ownerId, botId, actionId, requestDigest: digest, jobId: job.id, sessionId: job.sessionId, createdAt: at };
-        this.lifecycle.reserve(state, job, (queued, controller) => this.launch(queued, brief, controller));
+        admission = this.lifecycle.reserve(state, job, (queued, controller) => this.admit(queued, brief, controller));
         reserved = job.id;
         state.jobs.push(job);
         state.receipts.push(receipt);
@@ -354,12 +361,23 @@ export class BotService {
       appendBotAudit(state, { botId, jobId: job.id, kind: 'job_blocked', at, reason: preflight.reasons[0] ?? 'runner_unqualified' });
       return { fresh: true, value: { status: 'blocked', preflight, job, receipt } };
     }).catch((error: unknown) => { this.lifecycle.forgetReservation(reserved); throw error; });
-    if (fresh && value.status === 'accepted') await this.lifecycle.dispatch();
-    return value;
+    if (!fresh || value.status !== 'accepted') return value;
+    await this.lifecycle.dispatch();
+    const readJob = () => this.store.inspect((state) => {
+      if (!state) throw new BotFault('store_unavailable');
+      return this.lifecycle.job(state, value.job.sessionId);
+    });
+    const job = await readJob();
+    // A queued reservation cannot wait on an unrelated run holding the host.
+    if (job.state === 'queued') return { ...value, job };
+    if (await admission === 'session_unavailable') throw new BotFault('session_unavailable');
+    return { ...value, job: await readJob() };
   }
 
   async chat(request: BotChatRequest): Promise<BotChatResult> {
-    const result = await this.store.transact<BotChatResult>((state) => {
+    const controller = new AbortController();
+    let reserved: string | undefined;
+    const result = await this.store.transact<Extract<BotChatResult, { status: 'blocked' }> | BotConversation>((state) => {
       const { selection, reasons } = selections(enabled(state), request, null);
       blockExecution(state, selection, reasons);
       const binding = reasons.length === 1 ? this.binding(selection) : undefined;
@@ -367,12 +385,23 @@ export class BotService {
         const conversation: BotConversation = { id: randomUUID(), botId: request.botId, botVersion: request.expectedVersion,
           ownerId: state.owner.id, sessionId: newManagedSessionId(randomUUID()), mode: 'chat-safe', binding };
         state.conversations.push(conversation);
-        return { status: 'accepted', conversation };
+        reserved = conversation.sessionId;
+        admittingChats.set(reserved, controller);
+        return conversation;
       }
       appendBotAudit(state, { botId: request.botId, jobId: null, kind: 'chat_blocked', at: Date.now(), reason: reasons[0] ?? 'runner_unqualified' });
       return { status: 'blocked', text: request.text, selection, reasons };
+    }).catch((error: unknown) => {
+      if (reserved) admittingChats.delete(reserved);
+      throw error;
     });
-    if (result.status === 'accepted') await this.launch(result.conversation, request.text);
-    return result;
+    if ('status' in result) return result;
+    try {
+      const run = await this.admit(result, request.text, controller);
+      if (!run) throw new BotFault('session_unavailable');
+      const state = controller.signal.aborted ? 'cancelled' : 'running';
+      void run().catch(() => this.log?.('warn', 'Vocs Bots scripted conversation failed after admission.'));
+      return { status: 'accepted', conversation: result, state };
+    } finally { admittingChats.delete(result.sessionId); }
   }
 }

@@ -14,7 +14,7 @@ import { createClaudeAgent, isPinnedModel, listClaudeAgents, setClaudeAgentModel
 import { configuredHousekeepReviewer, HousekeepService } from '../housekeep';
 import { scanHousekeepInventory } from '../housekeep-inventory';
 import { providerSecrets } from '../secret-ids';
-import { assertOrdinarySession, isManagedSession } from '../managed-session';
+import { isManagedSession } from '../managed-session';
 import { errorMessage } from '../util/async';
 import {
   normalizeAgentImages,
@@ -24,7 +24,7 @@ import {
 } from './context';
 
 export function registerSessionHandlers(ctx: HandlerContext): void {
-  const { deps, handle, invokeChannel, sessionFor, scheduleGitnexus, isHousekeepWriting, onShutdown } = ctx;
+  const { deps, handle, invokeChannel, ordinaryMeta, sessionFor, scheduleGitnexus, isHousekeepWriting, onShutdown } = ctx;
   const { settings, secrets, sessions, terminals, runtime } = deps;
 
   const housekeep = new HousekeepService({
@@ -50,11 +50,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     reviewer: () => configuredHousekeepReviewer(settings.get(), { getSecret: providerSecrets((id) => secrets.get(id)), log: deps.log })
   });
 
-  const ordinaryMeta = (id: string) => {
-    const meta = sessions.get(id);
-    assertOrdinarySession(meta, id);
-    return meta;
-  };
   const ordinaryList = () => sessions.list().filter((meta) => !isManagedSession(meta));
   handle('sessions:list', ordinaryList);
 
@@ -87,7 +82,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
     const { source, ids, repairOnly } = importSourceSchema
       .extend({ ids: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)).min(1).max(200), repairOnly: z.boolean().optional() })
       .parse(req);
-    for (const id of ids) ordinaryMeta(id);
     const scan = await discoverChatImports(source);
     const wanted = new Set(ids);
     const selected = scan.sessions.filter(({ candidate }) => wanted.has(candidate.id));
@@ -155,7 +149,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   // Claude Code's own agent definitions. Same project root, different format and different rules:
   // a definition replaces the built-in it is named after, so the app only ever edits an existing one.
   const claudeSessionModel = (id: string): string | null => {
-    const meta = sessions.get(id);
+    const meta = ordinaryMeta(id);
     return meta?.config.model?.model ?? meta?.activeModel?.model ?? null;
   };
   handle('claude-agents:list', async ({ id }) => {
@@ -194,7 +188,6 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:label', ({ id, label }) => sessions.patch(id, { statusLabel: label?.trim() || undefined }));
   handle('sessions:archive', async ({ id, archived, removeWorktree, forceWorktree }) => {
     z.boolean().parse(archived);
-    ordinaryMeta(id);
     sessionFor(id);
     // Archiving parks the session, so its shells go with it — and a shell holding the worktree's
     // directory open (Windows) must be gone before the worktree is removed.
@@ -251,7 +244,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:clearTranscript', ({ id }) => sessions.clearTranscript(id));
   handle('sessions:export', async ({ id }) => {
     const md = await sessions.exportMarkdown(id);
-    const meta = sessions.get(id);
+    const meta = ordinaryMeta(id);
     const res = await deps.desktop.showSaveDialog({
       defaultPath: path.join(deps.desktop.documentsPath(), `${(meta?.title ?? 'session').replace(/[^\w.-]+/g, '_')}.md`),
       filters: [{ name: 'Markdown', extensions: ['md'] }]

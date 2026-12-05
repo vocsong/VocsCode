@@ -15,6 +15,8 @@ import type { ScriptedBotRunner } from '../src/main/bots/scripted-seam';
 import { BotStore } from '../src/main/bots/store';
 import { SharedSkillsStore } from '../src/main/shared-skills';
 import { scriptedBotRunner } from './support/bots/scripted-runner';
+import * as chatImports from '../src/main/chat-import';
+import { createHash } from 'node:crypto';
 
 const electron = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, input: unknown) => unknown>(), root: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => electron.root }, BrowserWindow: {}, dialog: {}, shell: {}, ipcMain: {
@@ -87,6 +89,85 @@ it('leases one host across distinct Starts, fences stale output and dispatches t
   } finally { release(); await first; }
 });
 
+it.each(['start', 'chat'] as const)('returns from bots:%s after admission while the runner is still waiting', async (channel) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const stopped = vi.fn();
+  const run = vi.fn<ScriptedBotRunner['run']>(async (_input, _emit, signal) => { await gate; stopped(signal.aborted); });
+  const { invoke, store } = await open(await rootDir(), { run });
+  const botId = await createBot(invoke);
+  const response = vi.fn();
+  const pending = invoke(`bots:${channel}`, channel === 'start' ? { draft: draft(botId), actionId: 'admission' } :
+    { botId, expectedVersion: 1, text: 'Fixture chat' }).then((result) => { response(result); return result; });
+  try {
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(response).toHaveBeenCalledOnce(), { timeout: 300 });
+    const { value } = await pending as { value: { job?: { id: string; sessionId: string }; conversation?: { id: string; sessionId: string } } };
+    expect(value).toMatchObject(channel === 'start' ? { job: { state: 'running' } } : { state: 'running' });
+    const { id, sessionId } = (value.job ?? value.conversation)!;
+    expect(store.get(sessionId)?.managed).toMatchObject(channel === 'start' ? { jobId: id } : { conversationId: id });
+    const stop = invoke('bots:stop', { sessionId });
+    await vi.waitFor(() => expect(run.mock.calls[0][2].aborted).toBe(true));
+    expect(stopped).not.toHaveBeenCalled();
+    release();
+    await expect(stop).resolves.toMatchObject({ ok: true, value: { status: channel === 'start' ? 'cancelled' : 'requested' } });
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(true));
+    if (channel === 'chat') await vi.waitFor(async () => expect(await invoke('bots:stop', { sessionId })).toMatchObject({ value: { status: 'not_running' } }));
+  } finally {
+    release();
+    await pending;
+    if (channel === 'start') await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [
+      { state: expect.stringMatching(/^(completed|cancelled|failed)$/) }
+    ] } }));
+  }
+});
+
+it.each(['start', 'chat'] as const)('distinguishes failed admission and failed execution for bots:%s', async (channel) => {
+  const run = vi.fn<ScriptedBotRunner['run']>(async () => { throw new Error('private runner error'); });
+  const { invoke, store, log } = await open(await rootDir(), { run });
+  const launch = vi.spyOn(store, 'admitManaged').mockRejectedValueOnce(new Error('private admission error'));
+  const botId = await createBot(invoke);
+  const send = (actionId: string) => invoke(`bots:${channel}`, channel === 'start' ? { draft: draft(botId), actionId } :
+    { botId, expectedVersion: 1, text: 'Fixture chat' });
+  await expect(send('no-session')).resolves.toMatchObject({ ok: false, error: { code: 'session_unavailable' } });
+  expect(store.get(launch.mock.calls[0][0].id)).toBeUndefined();
+  expect(run).not.toHaveBeenCalled();
+  const accepted = await send('runner-error');
+  expect(accepted).toMatchObject({ ok: true, value: { status: 'accepted' } });
+  const sessionId = launch.mock.calls[1][0].id;
+  if (channel === 'start') {
+    await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [
+      { state: 'failed' }, { state: 'failed', sessionId, checkRequired: false }
+    ] } }));
+  } else await vi.waitFor(() => expect(log).toHaveBeenCalledWith('warn', 'Vocs Bots scripted conversation failed after admission.'));
+  await expect(invoke('bots:history', { sessionId })).resolves.toMatchObject({ ok: true, value: { items: [{ kind: 'user' }] } });
+});
+
+it.each(['start', 'chat'] as const)('honors Stop during bots:%s session admission', async (channel) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const run = vi.fn(scriptedBotRunner.run);
+  const { store, invoke } = await open(await rootDir(), { run });
+  const admitManaged = store.admitManaged.bind(store);
+  const admission = vi.spyOn(store, 'admitManaged').mockImplementationOnce(async (row) => { await gate; await admitManaged(row); });
+  const botId = await createBot(invoke);
+  const pending = invoke(`bots:${channel}`, channel === 'start' ? { draft: draft(botId), actionId: 'stop-during-admission' } :
+    { botId, expectedVersion: 1, text: 'Fixture chat' });
+  let stop: Promise<unknown> | undefined;
+  try {
+    await vi.waitFor(() => expect(admission).toHaveBeenCalledOnce());
+    const { id: sessionId } = admission.mock.calls[0][0];
+    expect(store.get(sessionId)).toBeUndefined();
+    stop = invoke('bots:stop', { sessionId });
+    if (channel === 'chat') await expect(stop).resolves.toMatchObject({ ok: true, value: { status: 'requested' } });
+    else await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({ value: { jobs: [{ stopReason: 'owner_stop' }] } }));
+    release();
+    await expect(pending).resolves.toMatchObject({ ok: true, value: channel === 'start' ? { job: { state: 'cancelled' } } : { state: 'cancelled' } });
+    if (channel === 'start') await expect(stop).resolves.toMatchObject({ ok: true, value: { status: 'cancelled' } });
+    expect(run).not.toHaveBeenCalled();
+  } finally { release(); await pending; await stop; }
+});
+
 it('stops an awaiting job before reusing its host under an edited profile', async () => {
   const run = vi.fn<ScriptedBotRunner['run']>(async (input, _emit, signal) => {
     if (input.kind !== 'job' || input.text !== 'Fixture job') return;
@@ -142,6 +223,7 @@ it('assembles private job context without giving chat project tools or writing p
   expect(run.mock.calls[0][0]).toEqual({ kind: 'job', text: 'Fixture job', readProject: expect.any(Function), setAwaitingOwner: expect.any(Function),
     context: { instructions: 'Synthetic only', preferences: 'Owner preference', skills: [{ name, revision, content: 'Pinned instructions sentinel\n' }] } });
   await invoke('bots:chat', { botId, expectedVersion: 1, text: 'Fixture chat' });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
   expect(run.mock.calls[1][0]).toEqual({ kind: 'conversation', text: 'Fixture chat', context: run.mock.calls[0][0].context });
   const changed = await invoke('sharedSkills:save', { name, revision, content: '---\nname: fixture\ndescription: Fixture skill\n---\nDifferent body\n' }) as { revision: string };
   await invoke('sharedSkills:review', { name, revision: changed.revision, enabled: true });
@@ -160,6 +242,7 @@ it('admits a scripted conversation and reopens labelled owner history', async ()
   const result = await invoke('bots:chat', { botId, expectedVersion: 1, text: 'Fixture chat' });
   expect(result).toMatchObject({ ok: true, value: { status: 'accepted', conversation: { botId, binding: { runner: 'scripted' } } } });
   const { id: conversationId, sessionId } = (result as { value: { conversation: { id: string; sessionId: string } } }).value.conversation;
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
   expect(run).toHaveBeenCalledOnce();
   expect(pushEvent).not.toHaveBeenCalled();
   expect(publish).toHaveBeenLastCalledWith({ runner: 'scripted', envelope: { sessionId, ts: expect.any(Number), seq: 2,
@@ -180,9 +263,7 @@ it('reconciles non-terminal reservations with a real store reopen and never repl
   const request = { draft: draft(botId), actionId: 'test-start' };
   await first.invoke('bots:start', request);
   await vi.waitFor(async () => {
-    // The part-2 runner returned with queued unchanged; wait for observed completion on candidates.
-    const state = (await new BotStore(root).read())?.jobs[0].state;
-    expect(['queued', 'completed']).toContain(state);
+    expect((await new BotStore(root).read())?.jobs[0].state).toBe('completed');
   });
   // The last durable job update on the other side of a simulated crash was starting.
   const authority = new BotStore(root);
@@ -257,7 +338,6 @@ it('gates registered desktop routes on managed provenance both before and after 
       ['subagents:steer', { runId: 'fixture', message: 'no' }], ['agents:list'], ['claude-agents:list']
     ];
     for (const [channel, input] of routes) await expect(call(channel, { id, ...input }), channel).rejects.toThrow(/managed by Vocs Bots/i);
-    for (const repairOnly of [true, false]) await expect(call('sessions:import', { source: 'claude', ids: [id], repairOnly })).rejects.toThrow(/managed by Vocs Bots/i);
     await expect(call('sessions:pinOrder', { ids: [id] })).rejects.toThrow(/managed by Vocs Bots/i);
     await expect(call('approvals:respond', { sessionId: id, requestId: 'fixture', decision: 'allow' })).rejects.toThrow(/managed by Vocs Bots/i);
     await expect(call('sessions:list')).resolves.toEqual([]);
@@ -278,6 +358,29 @@ it('gates registered desktop routes on managed provenance both before and after 
   await first.invoke('bots:setPreview', { enabled: false });
   const restored = await assertGated(await open(root));
   await expect(restored('bots:history', { sessionId: id })).resolves.toMatchObject({ ok: false, error: { code: 'preview_off' } });
+});
+
+it.each([true, false])('gates actual managed chat-import collisions (repairOnly=%s)', async (repairOnly) => {
+  const root = await rootDir();
+  const sourceSessionId = 'synthetic-conversation';
+  const candidate = { id: `claude-${createHash('sha256').update(sourceSessionId).digest('hex').slice(0, 32)}`,
+    source: 'claude' as const, sourceSessionId, title: 'Fixture', projectRoot: root, createdAt: 1, updatedAt: 2, messageCount: 1 };
+  // Candidate IDs are not session IDs. A marker on a legacy/corrupt row with this ID must not
+  // short-circuit discovery; importChats must refuse the actual source identity collision.
+  const row = { id: candidate.id, importedFrom: { source: candidate.source, sessionId: sourceSessionId },
+    title: 'Managed fixture', status: 'idle', cwd: '', config: { projectRoot: root }, managed: { version: 1 } };
+  await fs.writeFile(path.join(root, 'sessions.json'), JSON.stringify([row]));
+  const { sessions, store, invoke } = await open(root);
+  const scan = vi.spyOn(chatImports, 'discoverChatImports').mockResolvedValue({ sessions: [{ candidate, items: [] }],
+    skippedFiles: 0, skippedReasons: {}, scanErrors: 0, malformedLines: 0, truncated: false });
+  const dispatchImport = vi.spyOn(sessions, 'importChats');
+  const persist = vi.spyOn(store, 'importSession');
+  try {
+    await expect(invoke('sessions:import', { source: candidate.source, ids: [candidate.id], repairOnly })).rejects.toThrow(/managed by Vocs Bots/i);
+    expect(dispatchImport).toHaveBeenCalledOnce();
+    expect(persist).not.toHaveBeenCalled();
+    expect(store.list()).toMatchObject([row]);
+  } finally { scan.mockRestore(); }
 });
 
 it('refuses generic history for a reserved identity with missing provenance after restart', async () => {

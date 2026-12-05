@@ -49,17 +49,19 @@ import {
   validateWorkspaceFileTarget,
   writeWorkspaceText
 } from '../workspace-files';
+import { isManagedSession } from '../managed-session';
 import { fuzzyMatch, localAbsolutePath, sessionIdSchema, type HandlerContext } from './context';
 
 export function registerGitFsHandlers(ctx: HandlerContext): void {
-  const { deps, handle, cwdOf, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
+  const { deps, handle, cwdOf, ordinaryMeta, sessionFor, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
   const { settings, sessions } = deps;
   const privateFiles = () => new BotPrivateFiles(deps.desktop.userDataPath());
 
   // Neither probe takes a session id, so both gate on a folder the app already knows about (or one
   // the local user just picked): a paired browser must not be able to walk the host's disk.
   const knownFolder = (projectRoot: string) =>
-    pickedFolders.has(projectRoot) || settings.get().folders.includes(projectRoot) || sessions.list().some((s) => s.config.projectRoot === projectRoot);
+    !!projectRoot?.trim() && (pickedFolders.has(projectRoot) || settings.get().folders.includes(projectRoot) ||
+      sessions.list({ refreshGit: false }).some((s) => !isManagedSession(s) && s.config.projectRoot === projectRoot));
 
   handle('git:folderBranch', ({ projectRoot }) => (knownFolder(projectRoot) ? gitFolderBranch(projectRoot) : {}));
   // The new-session dialog disables worktree isolation for a folder that has no repository, because
@@ -87,7 +89,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
         detail: r.output.slice(-600),
         at: new Date().toISOString()
       });
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'commit');
     }
     return r;
@@ -99,7 +101,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   // not be attributed to this one; transcript PR references, the other sessions' branch names
   // and the activity window keep the fallback honest.
   const prQueryOf = async (sessionId: string): Promise<SessionPrQuery> => {
-    const m = sessions.get(sessionId);
+    const m = ordinaryMeta(sessionId);
     if (!m) return {};
     return {
       prRefs: await sessions.sessionPrRefs(sessionId),
@@ -118,7 +120,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     else deps.log('warn', `[${sessionId}] PR creation failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
     if (r.ok) sessions.refreshGitState(sessionId);
     if (r.ok) {
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'pull-request');
       // PR reflection: the commits and a bounded patch are reflected over the whole wiki, then
       // ingested automatically. Gathering evidence is best-effort; the PR itself already succeeded.
@@ -146,7 +148,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     else deps.log('warn', `[${sessionId}] PR merge failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
     if (r.ok) {
       sessions.refreshGitState(sessionId);
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'merge');
       void deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
         kind: 'merge',
@@ -200,7 +202,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:pullRequests', ({ sessionId }) => gitPullRequests(cwdOf(sessionId)));
   handle('git:pullRequest', (input) => {
     const { sessionId, url } = z.strictObject({ sessionId: z.string(), url: z.string() }).parse(input);
-    if (!sessions.get(sessionId)) throw new Error('Session not found');
+    sessionFor(sessionId);
     return gitPullRequest(url);
   });
   handle('git:issues', ({ sessionId }) => gitIssues(cwdOf(sessionId)));

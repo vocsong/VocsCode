@@ -392,12 +392,12 @@ export class SessionManager {
   }
 
   /** The bot store commits the association before calling this path. No ordinary runtime or project is created. */
-  async runManaged(
+  async admitManagedRun(
     id: string, managed: ManagedSessionProvenance, harness: HarnessId, model: string, text: string,
     run: (emit: (event: Extract<SessionEvent, { type: 'item.upsert' }>) => Promise<void>, signal: AbortSignal) => Promise<void>,
     publish: (envelope: SessionEventEnvelope) => void,
     controller = new AbortController()
-  ): Promise<void> {
+  ): Promise<(() => Promise<void>) | undefined> {
     if (controller.signal.aborted) return;
     const at = Date.now();
     await this.deps.store.admitManaged({
@@ -405,18 +405,21 @@ export class SessionManager {
       config: { harness, model: { provider: 'scripted', model }, projectRoot: '', permissionMode: 'ask' },
       cwd: '', harnessRef: {}, usage: emptyUsage()
     });
-    this.managedRuns.set(id, controller);
-    const emit = async (event: Extract<SessionEvent, { type: 'item.upsert' }>) => {
-      if (this.managedRuns.get(id) !== controller || controller.signal.aborted) return;
-      await this.deps.store.appendTranscript(id, event.item);
-      if (this.managedRuns.get(id) === controller && !controller.signal.aborted) publish({ sessionId: id, event, ts: Date.now(), seq: ++this.seq });
+    return async () => {
+      if (controller.signal.aborted) return;
+      this.managedRuns.set(id, controller);
+      const emit = async (event: Extract<SessionEvent, { type: 'item.upsert' }>) => {
+        if (this.managedRuns.get(id) !== controller || controller.signal.aborted) return;
+        await this.deps.store.appendTranscript(id, event.item);
+        if (this.managedRuns.get(id) === controller && !controller.signal.aborted) publish({ sessionId: id, event, ts: Date.now(), seq: ++this.seq });
+      };
+      try {
+        await emit({ type: 'item.upsert', item: { kind: 'user', id: shortId('u_'), text, ts: at } });
+        if (!controller.signal.aborted) await run(emit, controller.signal);
+      } finally {
+        this.managedRuns.delete(id);
+      }
     };
-    try {
-      await emit({ type: 'item.upsert', item: { kind: 'user', id: shortId('u_'), text, ts: at } });
-      if (!controller.signal.aborted) await run(emit, controller.signal);
-    } finally {
-      this.managedRuns.delete(id);
-    }
   }
 
   private matchingManaged(id: string, expected: ManagedSessionProvenance): SessionMeta | undefined {
