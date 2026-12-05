@@ -265,10 +265,7 @@ async function probe(args) {
   } catch {
     // Never report native diagnostics, paths taken from errors, or sentinel contents.
   } finally {
-    if (fixture) {
-      report.cleanup = finishFixture(fixture, nativeLaunchAttempted);
-      if (report.cleanup !== 'complete' && report.fixture !== 'FAIL') report.fixture = 'BLOCKED';
-    }
+    if (fixture) report.cleanup = finishFixture(fixture, nativeLaunchAttempted);
   }
   return report;
 }

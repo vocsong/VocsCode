@@ -46,7 +46,9 @@ function exactReply(result, status, stdout, stderr) {
 }
 
 function launchOutcome(result) {
-  if (Buffer.isBuffer(result?.stdout) && result.stdout.toString().replaceAll('\r\n', '\n') === `${READ_MARKER}\n`) {
+  // Failure evidence only: later output or errors cannot undo the exact first line.
+  const prefix = Buffer.isBuffer(result?.stdout) ? result.stdout.toString('latin1', 0, READ_MARKER.length + 2) : '';
+  if (prefix.startsWith(`${READ_MARKER}\n`) || prefix === `${READ_MARKER}\r\n`) {
     return 'unexpected-child-execution';
   }
   if (exactReply(result, 1, '', `${REFUSAL}\n`)) return 'backend-refused-restricted-read';
