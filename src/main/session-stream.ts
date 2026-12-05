@@ -43,13 +43,30 @@ export class SessionStreamController {
    */
   async flushLive(sessionId: string, active: ActiveSession, settle = false): Promise<void> {
     if (settle) this.resetCheckpoints(active);
-    for (const id of [...active.dirty]) {
+    const writes = [];
+    // Register the entire accepted flush before a store read can capture its write barrier.
+    for (const id of active.dirty) {
       const item = active.liveItems.get(id);
-      if (!item) continue;
+      // A reentrant observer can request a flush while an outer upsert is still unpublished.
+      if (!item || !active.firstUpsertSeq?.has(id)) continue;
       const streaming = item.kind === 'assistant' && item.streaming;
       if (streaming && !settle) continue;
-      const saved: TranscriptItem = streaming ? { ...item, streaming: false } : item;
-      await this.host.writeTranscriptItem(sessionId, saved);
+      const saved = structuredClone(item);
+      if (saved.kind === 'assistant' && streaming) saved.streaming = false;
+      // Observe every rejection immediately, but process outcomes in settlement order.
+      const result = this.host.writeTranscriptItem(sessionId, saved).then(
+        () => ({ ok: true } as const),
+        (error: unknown) => ({ ok: false, error } as const)
+      );
+      writes.push({ id, item, saved, streaming, result });
+    }
+    for (const { id, item, saved, streaming, result } of writes) {
+      const outcome = await result;
+      if (!outcome.ok) throw outcome.error;
+      // Keep a new upsert or delta dirty for the next flush, rather than settling a stale copy.
+      if (active.liveItems.get(id) !== item) continue;
+      if (item.kind === 'assistant' && saved.kind === 'assistant' && (item.text !== saved.text || item.thinking !== saved.thinking)) continue;
+      if (item.kind === 'tool' && saved.kind === 'tool' && item.output !== saved.output) continue;
       active.dirty.delete(id);
       if (streaming) {
         active.liveItems.set(id, saved);

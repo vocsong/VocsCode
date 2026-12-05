@@ -5,6 +5,8 @@ import type { Logger } from './log';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import { promises as fs } from 'node:fs';
 
+type PendingTranscriptItem = { item: TranscriptItem; afterPersist?: () => void };
+
 const SESSION_ID_RE = /^[A-Za-z0-9_-]+$/;
 
 function isValidSessionId(id: unknown): id is string {
@@ -31,6 +33,9 @@ export class SessionStore {
   private pendingIndexWrite: Promise<void> | null = null;
   /** Per-session transcript write chain: reads and rewrites wait for in-flight appends to land first. */
   private transcriptWrites = new Map<string, Promise<void>>();
+  /** First positions not yet written, including the failed prefix of an earlier append. */
+  private pendingTranscript = new Map<string, Map<string, PendingTranscriptItem>>();
+  private damagedTranscriptTail = new Map<string, Error>();
   private imports = new Map<string, 'queued' | 'running'>();
   /** Imports and removals own a directory until publication or cleanup has completely finished. */
   private sessionLifecycles = new Map<string, Promise<void>>();
@@ -124,21 +129,24 @@ export class SessionStore {
         // A preceding removal may still own this ID; check existence only after it finishes.
         if (this.get(meta.id)) throw new Error('Session already exists');
         const dir = this.sessionDir(meta.id);
-        try {
-          await writeText(path.join(dir, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
-          await writeText(path.join(dir, 'fork-context.md'), context);
-          // Do not expose the new metadata to concurrent snapshots until its index write succeeds.
-          const publish = this.writeQueue.then(async () => {
-            await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
-            this.sessions.unshift(meta);
-          });
-          this.writeQueue = publish.catch(() => undefined);
-          await publish;
-        } catch (error) {
-          await rmrf(dir).catch(() => undefined);
-          throw error;
-        }
-        this.hooks.onRewrite?.(meta.id);
+        await this.queueTranscriptWrite(meta.id, async () => {
+          try {
+            await writeText(path.join(dir, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+            await writeText(path.join(dir, 'fork-context.md'), context);
+            // Do not expose the new metadata to concurrent snapshots until its index write succeeds.
+            const publish = this.writeQueue.then(async () => {
+              await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
+              this.sessions.unshift(meta);
+            });
+            this.writeQueue = publish.catch(() => undefined);
+            await publish;
+          } catch (error) {
+            await rmrf(dir).catch(() => undefined);
+            throw error;
+          }
+          this.clearTranscriptWriteState(meta.id);
+          this.hooks.onRewrite?.(meta.id);
+        });
       });
     } finally {
       this.imports.delete(meta.id);
@@ -163,6 +171,7 @@ export class SessionStore {
     assertValidSessionId(id);
     const file = path.join(this.sessionDir(id), 'transcript.jsonl');
     return this.queueTranscriptWrite(id, async () => {
+      this.assertTranscriptTail(id);
       if (!(await exists(file))) return 0;
       const lines = (await fs.readFile(file, 'utf8')).split('\n');
       let changed = 0;
@@ -203,10 +212,11 @@ export class SessionStore {
         if (original && this.imports.get(id) !== 'queued' && !this.get(id)) this.sessions.splice(position, 0, original);
         throw error;
       }
-      await (this.transcriptWrites.get(id) ?? Promise.resolve()).catch(() => undefined);
-      this.transcriptWrites.delete(id);
-      await rmrf(this.sessionDir(id));
-      this.hooks.onRemove?.(id);
+      await this.queueTranscriptWrite(id, async () => {
+        await rmrf(this.sessionDir(id));
+        this.clearTranscriptWriteState(id);
+        this.hooks.onRemove?.(id);
+      });
     });
   }
 
@@ -244,12 +254,84 @@ export class SessionStore {
     return run;
   }
 
+  /** Register a streaming row's first position without writing a checkpoint or promising durability. */
+  async reserveTranscriptPosition(id: string, item: TranscriptItem): Promise<void> {
+    assertValidSessionId(id);
+    const entry = this.captureTranscriptItem(id, item);
+    await this.queueTranscriptWrite(id, async () => {
+      const pending = this.pendingItems(id);
+      if (!pending.has(entry.item.id)) pending.set(entry.item.id, entry);
+    });
+  }
+
   async appendTranscript(id: string, item: TranscriptItem): Promise<void> {
-    const afterPersist = this.hooks.prepareAppend?.(id, item);
-    const run = this.queueTranscriptWrite(id, () => appendLine(path.join(this.sessionDir(id), 'transcript.jsonl'), JSON.stringify(item)));
-    await run;
+    const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+    const entry = this.captureTranscriptItem(id, item);
+    await this.queueTranscriptWrite(id, async () => {
+      this.pendingItems(id).set(entry.item.id, entry);
+      await this.appendPendingPrefix(id, file, entry.item.id);
+    });
+  }
+
+  private captureTranscriptItem(id: string, item: TranscriptItem): PendingTranscriptItem {
+    const snapshot = structuredClone(item);
+    return { item: snapshot, afterPersist: this.hooks.prepareAppend?.(id, snapshot) };
+  }
+
+  private pendingItems(id: string): Map<string, PendingTranscriptItem> {
+    let pending = this.pendingTranscript.get(id);
+    if (!pending) this.pendingTranscript.set(id, pending = new Map());
+    return pending;
+  }
+
+  private async appendPendingPrefix(id: string, file: string, through: string): Promise<void> {
+    this.assertTranscriptTail(id);
+    const pending = this.pendingItems(id);
+    for (const [key, entry] of pending) {
+      await this.appendTranscriptRow(id, file, JSON.stringify(entry.item));
+      pending.delete(key);
+      if (!pending.size) this.pendingTranscript.delete(id);
+      this.observeTranscriptAppend(id, entry);
+      if (key === through) break;
+    }
+  }
+
+  private observeTranscriptAppend(id: string, { item, afterPersist }: PendingTranscriptItem): void {
     this.hooks.onAppend?.(id, item);
     afterPersist?.();
+  }
+
+  private async appendTranscriptRow(id: string, file: string, line: string): Promise<void> {
+    const tail = await fs.stat(file).then(s => s.size, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    try {
+      await appendLine(file, line);
+    } catch (error) {
+      // appendFile can reject after writing part of the row. Restore just this write's tail
+      // under the same queue so the next append cannot concatenate a retry onto broken JSON.
+      try {
+        await fs.truncate(file, tail ?? 0);
+      } catch (restore: unknown) {
+        if (tail !== null || (restore as NodeJS.ErrnoException).code !== 'ENOENT') {
+          const damaged = new Error('Transcript append tail could not be restored', { cause: restore });
+          this.damagedTranscriptTail.set(id, damaged);
+          throw damaged;
+        }
+      }
+      throw error;
+    }
+  }
+
+  private assertTranscriptTail(id: string): void {
+    const failure = this.damagedTranscriptTail.get(id);
+    if (failure) throw failure;
+  }
+
+  private clearTranscriptWriteState(id: string): void {
+    this.pendingTranscript.delete(id);
+    this.damagedTranscriptTail.delete(id);
   }
 
   /** Capture the existing JSONL prefix before any later appends, without reading the history. */
@@ -316,8 +398,12 @@ export class SessionStore {
     const file = path.join(this.sessionDir(id), 'transcript.jsonl');
     // Behind the append chain: a pending append flushing after the rewrite would resurrect a cleared item.
     // Atomic (temp file, fsync, rename): a crash or failed write mid-rewrite keeps the old transcript.
-    await this.queueTranscriptWrite(id, () => writeText(file, items.map((i) => JSON.stringify(i)).join('\n') + (items.length ? '\n' : '')));
-    this.hooks.onRewrite?.(id, items);
+    const replacement = structuredClone(items);
+    await this.queueTranscriptWrite(id, async () => {
+      await writeText(file, replacement.map((i) => JSON.stringify(i)).join('\n') + (replacement.length ? '\n' : ''));
+      this.clearTranscriptWriteState(id);
+      this.hooks.onRewrite?.(id, replacement);
+    });
   }
 
   /** Controller barrier: an atomic, fsynced whole-file snapshot behind ordinary appenders.
@@ -325,15 +411,21 @@ export class SessionStore {
    * This is not a transaction with sessions.json or the controller's separate receipt journal. */
   async commitTranscript(id: string, items: TranscriptItem[]): Promise<void> {
     const file = path.join(this.sessionDir(id), 'transcript.jsonl');
-    const suffix = items.map((item) => JSON.stringify(item)).join('\n');
+    const snapshot = structuredClone(items);
     await this.queueTranscriptWrite(id, async () => {
+      this.assertTranscriptTail(id);
       const previous = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return '';
         throw error;
       });
+      const pending = this.pendingTranscript.get(id);
+      const prefix = [...(pending?.values() ?? [])].map(({ item }) => item);
+      const suffix = [...prefix, ...snapshot].map((item) => JSON.stringify(item)).join('\n');
       await writeText(file, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + (suffix ? suffix + '\n' : ''));
+      this.pendingTranscript.delete(id);
+      for (const entry of pending?.values() ?? []) this.observeTranscriptAppend(id, entry);
+      this.hooks.onRewrite?.(id);
     });
-    this.hooks.onRewrite?.(id);
   }
 
   transcriptWritePending(id: string): boolean {
