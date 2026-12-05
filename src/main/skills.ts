@@ -1,6 +1,7 @@
 /** Harness skill discovery and management. A skill is a folder with a SKILL.md (name/description frontmatter). No Electron imports. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { FRONTMATTER_DIALECTS, splitFrontmatter } from '../shared/frontmatter';
 import type { SkillHarness, SkillInfo, SkillRootInfo } from '../shared/types';
 import { claudeConfigDir, codexHome, piAgentDir, userHome } from './harness-homes';
 import { errorMessage } from './util/async';
@@ -39,10 +40,10 @@ export function skillRoots(home = homeDir()): SkillRootSpec[] {
  * block scalars (`|`, `>`) are joined; lists and nested blocks are ignored.
  */
 export function parseFrontmatter(raw: string): Record<string, string> {
-  const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---(?:[ \t]*\r?\n|$)/.exec(raw.replace(/^\uFEFF/, ''));
-  if (!m) return {};
+  const block = splitFrontmatter(raw, FRONTMATTER_DIALECTS.skill);
+  if (!block) return {};
   const out: Record<string, string> = {};
-  const lines = m[1].split(/\r?\n/);
+  const lines = block.frontmatter.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(lines[i]);
     if (!kv) continue;
