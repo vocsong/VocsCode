@@ -28,7 +28,8 @@
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck:test": "tsc --noEmit -p tsconfig.test.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web && npm run typecheck:test && npm run typecheck:relay && npm run typecheck:relay-test && npm run typecheck:strict-index",
-    "lint": "oxlint --type-aware --report-unused-disable-directives src relay/src tests scripts",
+    "lint": "npm run lint:static 1>&2 && oxlint --type-aware --report-unused-disable-directives src relay/src tests scripts",
+    "lint:static": "node scripts/static-budget.mjs && node scripts/check-imports.mjs",
     "lint:fix": "oxlint --type-aware --fix src relay/src tests scripts",
     "lint:suggest": "node scripts/lint-suggest.mjs",
     "test": "vitest run --exclude tests/smoke.remote-live.test.ts",
@@ -42,7 +43,7 @@
     "test:e2e:terminal": "vitest run tests/e2e.terminal.test.ts",
     "test:e2e:models": "vitest run tests/e2e.models.test.ts",
     "test:e2e:themes": "vitest run tests/e2e.themes.test.ts",
-    "test:e2e:ci": "node scripts/e2e-guard.mjs tests/e2e.vision.test.ts tests/e2e.themes.test.ts tests/e2e.notification-sounds.test.ts tests/e2e.models.test.ts tests/e2e.antigravity-turn.test.ts tests/e2e.terminal.test.ts tests/e2e.files.test.ts tests/e2e.pi-settings.test.ts tests/e2e.instructions.test.ts tests/e2e.git.test.ts tests/e2e.knowledge.test.ts tests/e2e.remote.test.ts tests/e2e.web-dashboard.test.ts tests/e2e.usage.test.ts tests/e2e.goal.test.ts tests/e2e.doctor.test.ts tests/e2e.harness-commands.test.ts tests/e2e.shared-skills.test.ts tests/e2e.context-menu.test.ts tests/e2e.transcript.test.ts tests/e2e.session-view.test.ts tests/e2e.layout.test.ts tests/e2e.vocs-account.test.ts tests/e2e.split.test.ts tests/e2e.subagents.test.ts tests/e2e.processes.test.ts tests/e2e.dictation.test.ts tests/e2e.ui-modes.test.ts tests/e2e.typography.test.ts",
+    "test:e2e:ci": "node scripts/e2e-guard.mjs tests/e2e.vision.test.ts tests/e2e.harness-setup.test.ts tests/e2e.themes.test.ts tests/e2e.notification-sounds.test.ts tests/e2e.models.test.ts tests/e2e.antigravity-turn.test.ts tests/e2e.terminal.test.ts tests/e2e.files.test.ts tests/e2e.pi-settings.test.ts tests/e2e.instructions.test.ts tests/e2e.git.test.ts tests/e2e.knowledge.test.ts tests/e2e.remote.test.ts tests/e2e.web-dashboard.test.ts tests/e2e.usage.test.ts tests/e2e.goal.test.ts tests/e2e.doctor.test.ts tests/e2e.harness-commands.test.ts tests/e2e.shared-skills.test.ts tests/e2e.context-menu.test.ts tests/e2e.transcript.test.ts tests/e2e.session-view.test.ts tests/e2e.layout.test.ts tests/e2e.vocs-account.test.ts tests/e2e.split.test.ts tests/e2e.subagents.test.ts tests/e2e.processes.test.ts tests/e2e.dictation.test.ts tests/e2e.ui-modes.test.ts tests/e2e.typography.test.ts",
     "test:smoke": "vitest run tests/smoke.live.test.ts",
     "test:remote-live": "node -e \"if (process.env.REMOTE_LIVE !== '1') { console.error('Set REMOTE_LIVE=1 to authorize the remote live smoke.'); process.exit(1) }\" && vitest run tests/smoke.remote-live.test.ts",
     "test:relay-do": "vitest run --config vitest.relay.config.ts",
@@ -73,13 +74,13 @@
     "@xterm/headless": "^6.0.0",
     "@xterm/xterm": "^6.0.0",
     "diff": "^9.0.0",
-    "dompurify": "^3.4.18",
+    "dompurify": "^3.5.0",
     "electron-updater": "^6.8.9",
     "marked": "^18.0.14",
     "openai": "^7.22.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "ws": "^8.21.3",
+    "ws": "^8.23.0",
     "zod": "^4.6.7",
     "zustand": "^5.0.15"
   },
@@ -94,7 +95,7 @@
     "@types/react-dom": "^19.2.7",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^5.2.0",
-    "electron": "^44.2.0",
+    "electron": "^44.9.1",
     "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",
     "fast-check": "^4.11.0",
@@ -105,8 +106,28 @@
     "oxlint-tsgolint": "^7.0.2009",
     "playwright-core": "^1.63.0",
     "typescript": "~5.9.3",
-    "vite": "^7.3.6",
-    "vitest": "^4.1.11",
+    "vite": "^7.3.7",
+    "vitest": "^4.1.12",
     "wrangler": "4.124.0"
+  },
+  "overrides": {
+    "@cloudflare/vitest-pool-workers@^0.22.0": {
+      "zod": "$zod"
+    },
+    "@electron/universal@2": {
+      "minimatch@9": "^11.0.8"
+    },
+    "app-builder-lib@26": {
+      "minimatch@10": "^11.0.8",
+      "tar@7": "^8.0.2"
+    },
+    "miniflare@5.20260815.0-alpha": {
+      "sharp": "~0.35.5",
+      "undici": "^7.30.1",
+      "ws@8.21.0": "^8.23.0"
+    },
+    "node-gyp@12": {
+      "tar@7": "^8.0.2"
+    }
   }
 }

@@ -95,6 +95,11 @@ export interface HarnessAdapter {
   listModels?(): Promise<ModelInfo[]>;
   /** The subagent types this engine can delegate to, when it can name them at all. */
   listAgents?(): Promise<AgentTypeInfo[]>;
+  /**
+   * Stops or steers one running subagent without sending the parent a message, interrupting it or
+   * starting a turn. Resolves only once the engine confirms the child took it; rejects otherwise.
+   */
+  controlSubagent?(runId: string, kind: 'stop' | 'steer', message?: string): Promise<void>;
   dispose(): Promise<void>;
 }
 

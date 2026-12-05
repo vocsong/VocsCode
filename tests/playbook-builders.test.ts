@@ -195,8 +195,34 @@ it.each([
   expectAttribution();
 }, 10_000);
 
+it('counts a new live descendant as activity for a silent log, but still stalls once processes stop changing', async () => {
+  const trigger = path.join(root, 'spawn');
+  const pidFile = path.join(root, 'worker.pid');
+  const log = start('hang', `const { spawn } = require('node:child_process'); const fs = require('node:fs');
+    const wait = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return; clearInterval(wait);
+      const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(worker.pid)); setInterval(() => {}, 1000); }, 20);`, '60');
+  // First poll records the harness itself; from here on the process tree is the baseline.
+  expect(cli('status')).toMatch(/hang\s+running/);
+  const quiet = new Date(Date.now() - 16 * 60_000);
+  amend('hang', { logGrewAt: quiet.toISOString() });
+  utimesSync(log, quiet, quiet);
+  writeFileSync(trigger, '');
+  await expect.poll(() => existsSync(pidFile), { timeout: 4000 }).toBe(true);
+  expect(cli('status')).toMatch(/hang\s+running/);
+  expect(readFileSync(log, 'utf8')).toBe('');
+  expect(Date.parse(read('hang').logGrewAt)).toBeGreaterThan(quiet.getTime() + 15 * 60_000);
+  expect(read('hang').children).toContainEqual({ pid: Number(readFileSync(pidFile, 'utf8')), startTime: expect.any(String) });
+
+  amend('hang', { logGrewAt: quiet.toISOString() });
+  expect(cli('status')).toMatch(/hang\s+stalled/);
+  expect(read('hang').summary).toContain('15 minutes');
+}, 15_000);
+
 it.each(['quiet', 'estimate'])('stalls a live builder at the %s threshold', (reason) => {
   const log = start('hang', 'setInterval(() => {}, 1000)');
+  // Record the harness process first, so the stall check sees no new descendants.
+  expect(cli('status')).toMatch(/hang\s+running/);
   const old = new Date(Date.now() - (reason === 'quiet' ? 15 : 17) * 60_000 - 5000);
   amend('hang', { startedAt: old.toISOString(), ...(reason === 'quiet' ? { logGrewAt: old.toISOString(), estimateMinutes: 30 } : {}) });
   utimesSync(log, old, old);
@@ -276,6 +302,8 @@ it.each(['done', 'failed'])('reports stalled once and tracks the live builder un
         fs.renameSync(file + '.tmp', file);
       }
     }, 10);`);
+  // Record the harness process first, so the stall check sees no new descendants.
+  expect(cli('status')).toMatch(/hang\s+running/);
   amend('hang', { logGrewAt: new Date(Date.now() - 16 * 60_000).toISOString() });
   expect(cli('watch')).toMatch(/hang\s+stalled/);
   const watcher = spawn(process.execPath, [script, 'watch', '--state', state, '--run', run, '--interval-min', '0.002']);
@@ -332,6 +360,8 @@ it.each(['stop', 'cleanup'])('%s stops only recorded children with matching star
     expect(read('dead').children).toEqual(expect.arrayContaining(children.map((pid) => ({ pid, startTime: expect.any(String) }))));
     writeFileSync(trigger, '');
     await expect.poll(() => cli('status'), { timeout: 8000 }).toMatch(/dead\s+failed/);
+    // The dead supervisor left live descendants behind: the record says so rather than looking finished.
+    expect(read('dead').summary).toMatch(/2 descendant process\(es\) still running/);
     amend('dead', { children: read('dead').children.map((child: { pid: number; startTime: string }) =>
       child.pid === reused ? { ...child, startTime: `${child.startTime}-old` } : child) });
     expect(alive(matching)).toBe(true);
@@ -346,6 +376,42 @@ it.each(['stop', 'cleanup'])('%s stops only recorded children with matching star
     for (const child of children) if (child > 1 && alive(child)) process.kill(child, 'SIGKILL');
   }
 }, 30_000);
+
+it('stop kills descendants spawned since the last poll, deepest first, so nothing in the tree survives', async () => {
+  const trigger = path.join(root, 'spawn');
+  const pidFile = path.join(root, 'tree.json');
+  // Harness → child → grandchild; neither descendant exists at the last poll. Detached, so they
+  // outlive their parents (Node otherwise ties non-detached Windows children to the parent's job).
+  start('hang', `const { spawn } = require('node:child_process'); const fs = require('node:fs');
+    const grandchild = "require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio:'ignore', detached:true, windowsHide:true}).pid";
+    const wait = setInterval(() => { if (!fs.existsSync(${JSON.stringify(trigger)})) return; clearInterval(wait);
+      const child = spawn(process.execPath, ['-e', 'console.log(' + grandchild + '); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true, windowsHide: true });
+      child.stdout.once('data', (data) => fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([child.pid, Number(String(data).trim())])));
+      setInterval(() => {}, 1000); }, 20);`, '60');
+  const alive = (pid: number) => {
+    try { process.kill(pid, 0); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+      throw error;
+    }
+    if (process.platform === 'win32') return true;
+    const stat = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' });
+    return stat.status === 0 && !stat.stdout.trim().startsWith('Z');
+  };
+  let tree: number[] = [];
+  try {
+    expect(cli('status')).toMatch(/hang\s+running/);
+    const recorded = read('hang').children.map((child: { pid: number }) => child.pid);
+    writeFileSync(trigger, '');
+    await expect.poll(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').length > 0, { timeout: 5000 }).toBe(true);
+    tree = JSON.parse(readFileSync(pidFile, 'utf8'));
+    expect(tree.every((pid) => pid > 1 && !recorded.includes(pid) && alive(pid))).toBe(true);
+    const supervisor = read('hang').pid;
+    expect(cli('stop', '--id', 'hang')).toContain('stopped');
+    for (const pid of [supervisor, ...recorded, ...tree]) expect(alive(pid), `PID ${pid} survived`).toBe(false);
+  } finally {
+    for (const pid of tree) if (pid > 1 && alive(pid)) process.kill(pid, 'SIGKILL');
+  }
+}, 20_000);
 
 it.each([['--help'], ['cleanup', '--help']])('prints usage without requiring state or run: %s', (...args) => {
   const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true });

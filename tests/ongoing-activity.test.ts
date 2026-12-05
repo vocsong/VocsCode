@@ -21,6 +21,7 @@ import { emptyUsage } from '../src/main/models/static-models';
 import { SessionManager } from '../src/main/session-manager';
 import { defaultSettings, SettingsStore } from '../src/main/settings';
 import { SessionStore } from '../src/main/store';
+import { makeTestHarnessContext } from './support/harness-context';
 
 vi.mock('../src/main/harness/registry', () => ({ createAdapter: vi.fn(), listHarnessModels: vi.fn() }));
 
@@ -155,17 +156,17 @@ describe('classifySessionOngoingProcesses', () => {
 describe('ClaudeAdapter ongoing signals', () => {
   function claudeFixture() {
     const events: SessionEvent[] = [];
-    const ctx = {
-      session: () => ({ id: 's_claude', cwd: process.cwd(), config: { harness: 'claude', projectRoot: process.cwd(), permissionMode: 'auto' }, harnessRef: {}, usage: emptyUsage() }),
+    // No sessionDir override: the factory's empty default is falsy, like the null this mock used.
+    const ctx = makeTestHarnessContext({
+      session: () => ({ id: 's_claude', cwd: process.cwd(), config: { harness: 'claude', projectRoot: process.cwd(), permissionMode: 'auto' }, harnessRef: {}, usage: emptyUsage() }) as SessionMeta,
       settings: () => defaultSettings(),
       permissionMode: () => 'auto',
       effort: () => undefined,
       emit: (e: SessionEvent) => events.push(e),
       updateMeta: vi.fn(),
       updateRef: vi.fn(),
-      log: vi.fn(),
-      sessionDir: null
-    } as unknown as HarnessContext;
+      log: vi.fn()
+    });
     const adapter = new ClaudeAdapter(ctx);
     const handle = (msg: Record<string, unknown>) => (adapter as unknown as { handle: (m: unknown, q: unknown) => void }).handle(msg, {});
     return { adapter, events, handle };
@@ -219,8 +220,8 @@ describe('ClaudeAdapter ongoing signals', () => {
 describe('PiAdapter wakeup signal', () => {
   it('emits and clears wakeup ongoing state across the background subagent completion debounce', () => {
     const events: SessionEvent[] = [];
-    const ctx = {
-      session: () => ({ id: 's_pi', cwd: process.cwd(), config: { harness: 'pi', projectRoot: process.cwd(), permissionMode: 'auto' }, harnessRef: {}, usage: emptyUsage() }),
+    const ctx = makeTestHarnessContext({
+      session: () => ({ id: 's_pi', cwd: process.cwd(), config: { harness: 'pi', projectRoot: process.cwd(), permissionMode: 'auto' }, harnessRef: {}, usage: emptyUsage() }) as SessionMeta,
       settings: () => defaultSettings(),
       permissionMode: () => 'auto',
       effort: () => undefined,
@@ -228,7 +229,7 @@ describe('PiAdapter wakeup signal', () => {
       updateMeta: vi.fn(),
       updateRef: vi.fn(),
       log: vi.fn()
-    } as unknown as HarnessContext;
+    });
     const adapter = new PiAdapter(ctx);
     const handleSubagentEvent = (raw: string) => (adapter as unknown as { handleSubagentEvent: (s: string) => void }).handleSubagentEvent(raw);
     const handleLine = (line: string) => (adapter as unknown as { handleLine: (s: string) => void }).handleLine(line);
@@ -246,14 +247,14 @@ describe('PiAdapter wakeup signal', () => {
 describe('CodexAppServerAdapter child thread ongoing tracking', () => {
   it('tracks active child threads without changing parent status', () => {
     const events: SessionEvent[] = [];
-    const ctx = {
+    const ctx = makeTestHarnessContext({
       emit: (e: SessionEvent) => events.push(e),
-      session: () => ({ cwd: process.cwd(), usage: emptyUsage() }),
+      session: () => ({ cwd: process.cwd(), usage: emptyUsage() }) as SessionMeta,
       permissionMode: () => 'auto',
       updateMeta: vi.fn(),
       updateRef: vi.fn(),
       log: vi.fn()
-    } as unknown as HarnessContext;
+    });
     const adapter = new CodexAppServerAdapter(ctx);
     const notifications = new Map<string, (params: unknown) => void>();
     const rpc = { onNotification: (m: string, h: (p: unknown) => void) => notifications.set(m, h), onServerRequest: vi.fn(), close: vi.fn() };

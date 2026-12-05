@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { prepareToolArguments, TOOL_GUIDELINES, type CompatibleTool } from '../resources/pi/tool-arguments';
 import { createSearchToolDefinitions, type PiToolDefinition } from '../resources/pi/search-tools';
 import { PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
-import type { SessionEvent, TranscriptItem } from '../src/shared/types';
+import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const FILE_TOOLS: CompatibleTool[] = ['read', 'write', 'edit'];
 
@@ -94,9 +94,9 @@ describe('Pi search tool aliases', () => {
 
 function host() {
   const events: SessionEvent[] = [];
-  const ctx = {
-    session: () => ({ usage: {} }), emit: (event: SessionEvent) => events.push(event), log: () => {},
-  } as unknown as HarnessContext;
+  const ctx = makeTestHarnessContext({
+    session: () => ({ usage: {} }) as SessionMeta, emit: (event: SessionEvent) => events.push(event), log: () => {},
+  });
   const adapter = new PiAdapter(ctx);
   const access = adapter as unknown as { handleLine(line: string): void; assertExtensionsReady(): void; extensionNonce: string };
   access.extensionNonce = 'current-process';
@@ -137,6 +137,22 @@ describe('Pi subagent activity bridge', () => {
     expect(completions[0]).toMatchObject({ agentId: 'agent_1', agentType: 'Explore', status: 'completed', toolUses: 3, costUsd: 0.25, tokens: 1250, durationMs: 4000, model: { provider: 'anthropic', model: 'claude-sonnet-4-5' } });
     // Foreground spend reaches analytics through the session totals; repeating it here would double it.
     expect(completions[0]!.usage).toBeUndefined();
+  });
+
+  it('refreshes the panel from a configuration notification before any child model call finishes', () => {
+    const { notify, events } = host();
+    notify('VCODE_SUBAGENT::', start('agent_config'));
+    notify('VCODE_SUBAGENT::', { kind: 'configuration', runId: 'agent_config', provider: 'other', model: 'reasoner', thinkingLevel: 'medium', nonce: 'retired-process' });
+    expect(events.filter((event) => event.type === 'subagent.run')).toHaveLength(1);
+    notify('VCODE_SUBAGENT::', { kind: 'configuration', runId: 'agent_config', provider: 'other', model: 'reasoner', thinkingLevel: 'medium' });
+    const runs = events.filter((event): event is Extract<SessionEvent, { type: 'subagent.run' }> => event.type === 'subagent.run');
+    expect(runs).toHaveLength(2);
+    expect(runs[1].run).toMatchObject({ runId: 'agent_config', provider: 'other', model: 'reasoner', status: 'running', turns: 0, toolUses: 0, costUsd: 0 });
+    expect(events.filter((event) => event.type === 'subagent')).toHaveLength(0);
+    notify('VCODE_SUBAGENT::', { kind: 'end', runId: 'agent_config', status: 'completed' });
+    notify('VCODE_SUBAGENT::', { kind: 'configuration', runId: 'agent_config', model: 'late' });
+    expect(events.filter((event) => event.type === 'subagent.run')).toHaveLength(3);
+    expect(events.filter((event) => event.type === 'subagent')).toHaveLength(1);
   });
 
   it('carries a background run\'s spend, which the session totals never saw', () => {

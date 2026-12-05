@@ -4,7 +4,6 @@ import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-reques
 import type { TranscriptItem } from '../../../../shared/types';
 import { invoke, isWeb } from '../../api';
 import { useCanInvoke, useTranscriptCapabilities } from '../../capabilities';
-import { fileManagerName } from '../../file-open';
 import { useStore } from '../../store';
 import { useMarkdownImages } from '../../use-markdown-images';
 import { useStreamingMarkdown } from '../../use-streaming-markdown';
@@ -72,7 +71,8 @@ export function UserMessage({ item, sessionId, canEdit = true, onImageExpand }: 
       <div className="msg-bubble">
         {item.queuedAs && item.queuedAs !== 'now' && <Badge tone="blue">{item.queuedAs}</Badge>}
         {item.sharedSkill && <Badge tone="neutral" title={`Shared skill revision ${item.sharedSkill.revision}`}>Shared skill: {item.sharedSkill.name}</Badge>}
-        {editing ? (
+        {item.routine && <Badge tone="neutral">Routine · {item.routine.name}</Badge>}
+        {editing && !item.routine ? (
           <div className="msg-edit">
             <textarea aria-label="Edit message" value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.max(2, Math.min(8, draft.split('\n').length))} autoFocus />
             <div className="msg-edit-actions">
@@ -112,7 +112,7 @@ export function UserMessage({ item, sessionId, canEdit = true, onImageExpand }: 
       <div className="msg-user-meta">
         <Stamp ts={item.ts} />
         <button type="button" className="msg-action" title="Copy message" aria-label="Copy message" onClick={() => void copy()}><Icon name="copy" size={14} /></button>
-        {sessionId && canEdit && !item.sharedSkill && <button type="button" className="msg-action" title="Edit and rerun message" aria-label="Edit and rerun message" onClick={() => setEditing(true)} disabled={rerunning}><Icon name="edit" size={14} /></button>}
+        {sessionId && canEdit && !item.sharedSkill && !item.routine && <button type="button" className="msg-action" title="Edit and rerun message" aria-label="Edit and rerun message" onClick={() => setEditing(true)} disabled={rerunning}><Icon name="edit" size={14} /></button>}
       </div>
     </div>
   );
@@ -152,7 +152,12 @@ function AssistantMessageBody({
   // React must leave the hydrated DOM alone when only the active pane or link capability changes.
   const markup = useMemo(() => ({ __html: html }), [html]);
   const { openFile } = useTranscriptCapabilities();
+  const toast = useStore((s) => s.toast);
   const canRevealOutside = useCanInvoke('app:showInFolder');
+  const canReadOutside = useCanInvoke('fs:readExternal');
+  const canOpenDocument = useCanInvoke('app:openLocalDocument');
+  // Any way out of the session folder is enough to colour the reference; the click picks one.
+  const canOpenOutside = canRevealOutside || canReadOutside || canOpenDocument;
   const root = !isWeb && openFile && cwd !== undefined ? cwd : undefined;
   const body = useMarkdownImages(html, sessionId, cwd, onImageExpand);
   useLayoutEffect(() => {
@@ -161,7 +166,7 @@ function AssistantMessageBody({
     for (const el of body.current?.querySelectorAll<HTMLElement>('a[href], [data-file]') ?? []) {
       const path = el.getAttribute('data-file');
       const href = el.getAttribute('href');
-      const kind = path && root !== undefined ? transcriptFileKind(path, root, canRevealOutside)
+      const kind = path && root !== undefined ? transcriptFileKind(path, root, canOpenOutside)
         : path === null && href && /^https?:\/\//i.test(href) ? (canOpenPr && parseGitHubPullRequestUrl(href) ? 'pr' : 'external')
         : undefined;
       if (kind) el.dataset.linkKind = kind;
@@ -171,8 +176,8 @@ function AssistantMessageBody({
           el.setAttribute('role', 'link');
           el.tabIndex = 0;
           const line = el.getAttribute('data-line');
-          el.title = kind === 'explorer' ? `Show ${path} in ${fileManagerName()}`
-            : kind === 'folder' ? `Show ${path} in the Files panel`
+          el.title = kind === 'folder' ? `Show ${path} in the Files panel`
+            : kind === 'html-file' ? `Open ${path} in the browser`
             : `Preview ${path}${line ? ` at line ${line}` : ''}`;
         } else {
           el.removeAttribute('role');
@@ -181,7 +186,7 @@ function AssistantMessageBody({
         }
       }
     }
-  }, [body, markup, cwd, root, canOpenPr, canRevealOutside]);
+  }, [body, markup, cwd, root, canOpenPr, canOpenOutside]);
   // A deep-search jump into a row that is only reasoning matched that reasoning: show it.
   const jumpHere = useStore((s) => !!s.searchJump && s.searchJump.sessionId === sessionId && s.searchJump.itemId === item.id);
   const proseless = !item.text;
@@ -193,6 +198,14 @@ function AssistantMessageBody({
   // own: open while it streams with no prose yet, one collapsed toggle once it is done.
   const thinkingLive = !item.text && !!item.thinking && !!item.streaming;
   const expanded = open ?? thinkingLive;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(item.text);
+      toast('Response copied', 'success');
+    } catch {
+      toast('Could not copy response', 'error');
+    }
+  };
   return (
     <div className={`msg msg-assistant ${item.phase === 'plan' ? 'msg-plan' : ''}`}>
       {/* One time per row, floated into the right-hand column the step times share, so it costs no
@@ -208,6 +221,11 @@ function AssistantMessageBody({
       )}
       {item.text && <div key={`${sessionId}:${cwd}`} ref={body} className={`md ${item.streaming ? 'streaming' : ''}`} dangerouslySetInnerHTML={markup} />}
       {item.phase === 'plan' && <Badge tone="purple">plan</Badge>}
+      {!isWeb && !item.streaming && item.text.trim() !== '' && (
+        <button type="button" className="msg-action msg-copy-response" title="Copy response" aria-label="Copy response" onClick={() => void copy()}>
+          <Icon name="copy" size={14} /> Copy response
+        </button>
+      )}
     </div>
   );
 }

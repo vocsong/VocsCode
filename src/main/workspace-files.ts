@@ -88,7 +88,11 @@ export async function resolveWorkspaceFile(root: string, target: string): Promis
     }
     if (!isWithin(realRoot, exact)) throw new Error('Path outside workspace');
     if (symlink) stat = await fs.stat(exact);
-    if (i === parts.length - 1) return stat.isFile() ? { status: 'resolved', path: relative } : { status: 'missing' };
+    if (i === parts.length - 1) {
+      // A folder named in a reply (`src/main`, `.github/workflows`) opens as a folder, not a miss.
+      if (stat.isFile()) return { status: 'resolved', path: relative, kind: 'file' };
+      return stat.isDirectory() ? { status: 'resolved', path: relative, kind: 'directory' } : { status: 'missing' };
+    }
   }
   if (!absent) return { status: 'missing' };
 
@@ -133,7 +137,7 @@ export async function resolveWorkspaceFile(root: string, target: string): Promis
     }
   }
   candidates.sort();
-  if (candidates.length === 1) return { status: 'resolved', path: candidates[0]! };
+  if (candidates.length === 1) return { status: 'resolved', path: candidates[0]!, kind: 'file' };
   return candidates.length ? { status: 'ambiguous', paths: candidates } : { status: 'missing' };
 }
 
@@ -203,6 +207,50 @@ export async function readWorkspaceFile(
     const readOnly = !truncated && (final.nlink !== 1 || final.size > FILE_PREVIEW_MAX_BYTES ||
       (canWriteTarget !== undefined && !(await canWriteTarget(resolved.realTarget))));
     return { content: bytes.toString('utf8'), truncated, ...(readOnly ? { readOnly: true } : {}) };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * One read-only preview of a file outside the session folder. The caller has already refused
+ * network, device and relative forms (`localAbsolutePath` at the IPC boundary); nothing here
+ * writes, launches, or re-reads a path the renderer composed after a click.
+ */
+export async function readLocalFile(absolute: string, maxBytes?: number): Promise<IpcResponse<'fs:readExternal'>> {
+  const initial = await fs.lstat(absolute);
+  if (!initial.isFile()) throw new Error('Only a regular file can be previewed.');
+  const requested = typeof maxBytes === 'number' && Number.isFinite(maxBytes) ? maxBytes : DEFAULT_MAX_BYTES;
+  const limit = Math.min(Math.max(0, Math.trunc(requested)), MAX_BYTES);
+  const handle = await fs.open(absolute, constants.O_RDONLY | SAFE_OPEN_FLAGS);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile()) throw new Error('Only a regular file can be previewed.');
+    const bytes = await readPrefix(handle, Math.min(opened.size, limit));
+    const truncated = (await handle.stat()).size > bytes.length;
+    // Same rule as a workspace preview: a complete non-UTF-8 file is binary, a cut one is text.
+    if (truncated ? bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0) : !isText(bytes)) {
+      return { content: '', truncated: false, binary: true };
+    }
+    return { content: bytes.toString('utf8'), truncated, readOnly: true };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The workspace image caps and MIME allowlist, applied to a picture outside the session folder. */
+export async function readLocalImage(absolute: string): Promise<WorkspaceImage | null> {
+  const mimeType = imageMimeType(absolute);
+  if (!mimeType) return null;
+  // Open first and stat the handle, so a leaf swapped for a link or a FIFO after the check cannot
+  // change what is read (the same reason the text read below pins a descriptor).
+  const handle = await fs.open(absolute, constants.O_RDONLY | SAFE_OPEN_FLAGS);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) return null;
+    if (stat.size > MAX_IMAGE_BYTES) return { mimeType, data: '', size: stat.size, tooLarge: true };
+    const bytes = await handle.readFile();
+    return { mimeType, data: bytes.toString('base64'), size: bytes.length, tooLarge: false };
   } finally {
     await handle.close();
   }

@@ -236,6 +236,13 @@
       ]
     },
     {
+      "id": "renderer-css-layers",
+      "paths": ["src/renderer/src/**/*.css", "tests/store-reset-and-layers.test.ts"],
+      "checks": [
+        { "id": "offline.renderer-css-layers", "kind": "suite", "required": true, "command": "node scripts/test-changed-selected.mjs --css-layers" }
+      ]
+    },
+    {
       "id": "themes-and-modes",
       "paths": ["src/renderer/**/styles.css", "src/renderer/**/styles/**", "src/renderer/**/theme.ts", "src/shared/themes.ts", "tests/e2e.themes.test.ts"],
       "checks": [

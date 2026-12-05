@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { resolveNotificationBanners } from '@shared/notification-banners';
 import { NOTIFICATION_SOUND_EVENTS, SOUND_CHOICES, resolveNotificationSounds, type NotificationSound, type NotificationSoundEvent } from '../../../../shared/notification-sounds';
 import type { AppSettings } from '../../../../shared/types';
 import { microphoneError } from '../../dictation';
@@ -8,25 +9,26 @@ import { SettingsGroup } from '../SettingsPrimitives';
 import { Button, Field, Toggle } from '../ui';
 
 type UpdateSettings = (patch: Partial<AppSettings>) => Promise<AppSettings | void>;
-type SoundSettings = NonNullable<AppSettings['notificationSounds']>;
+type NotificationSettings = Pick<AppSettings, 'notificationSounds' | 'notificationBanners'>;
 
-function NotificationSoundControls({ settings, update }: { settings: AppSettings; update: UpdateSettings }) {
-  const [saved, setSaved] = useState<SoundSettings>();
+function NotificationControls({ settings, update }: { settings: AppSettings; update: UpdateSettings }) {
+  const [saved, setSaved] = useState<NotificationSettings>();
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const previewRequest = useRef(0);
   const [previewError, setPreviewError] = useState('');
-  const sounds = saved ?? resolveNotificationSounds(settings.notificationSounds);
+  const sounds = resolveNotificationSounds(saved?.notificationSounds ?? settings.notificationSounds);
+  const banners = resolveNotificationBanners(saved?.notificationBanners ?? settings.notificationBanners);
 
-  const save = async (next: SoundSettings) => {
+  const save = async (patch: NotificationSettings) => {
     // The host replaces the whole object. Start the next edit from the confirmed response,
     // not from a potentially delayed settings push or a failed optimistic update.
     if (saving.current) return;
     saving.current = true;
     setPending(true);
     try {
-      const result = await update({ notificationSounds: next });
-      if (result?.notificationSounds) setSaved(result.notificationSounds);
+      const result = await update(patch);
+      if (result) setSaved({ notificationSounds: result.notificationSounds, notificationBanners: result.notificationBanners });
     } finally {
       saving.current = false;
       setPending(false);
@@ -44,7 +46,10 @@ function NotificationSoundControls({ settings, update }: { settings: AppSettings
   };
 
   return <div>
-    <Toggle checked={sounds.enabled} disabled={pending} onChange={(enabled) => void save({ ...sounds, enabled })} label="Notification sounds" />
+    <div className="notification-toggles">
+      <Toggle checked={sounds.enabled} disabled={pending} onChange={(enabled) => void save({ notificationSounds: { ...sounds, enabled } })} label="Notification sounds" />
+      <Toggle checked={banners.enabled} disabled={pending} onChange={(enabled) => void save({ notificationBanners: { ...banners, enabled } })} label="In-app banners" />
+    </div>
     {(Object.keys(NOTIFICATION_SOUND_EVENTS) as NotificationSoundEvent[]).map((event) => {
       const label = NOTIFICATION_SOUND_EVENTS[event];
       const sound = sounds.events[event];
@@ -54,12 +59,14 @@ function NotificationSoundControls({ settings, update }: { settings: AppSettings
         <div className="sound-tone-controls">
           <select id={selectId} value={sound} disabled={pending} onChange={(e) => {
             const selected = e.currentTarget.value as NotificationSound;
-            void save({ ...sounds, events: { ...sounds.events, [event]: selected } });
+            void save({ notificationSounds: { ...sounds, events: { ...sounds.events, [event]: selected } } });
           }}>
             {Object.entries(SOUND_CHOICES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
           <Button size="sm" disabled={sound === 'off'} aria-label={`Preview sound for ${label}`} onClick={() => void preview(sound, label)}>Preview</Button>
         </div>
+        <Toggle checked={banners.events[event]} disabled={pending || !banners.enabled} label="Banner" ariaLabel={`Show banner for ${label}`}
+          onChange={(show) => void save({ notificationBanners: { ...banners, events: { ...banners.events, [event]: show } } })} />
       </div>;
     })}
     <div role="alert" className="field-hint">{previewError}</div>
@@ -152,8 +159,8 @@ export function SoundSection({ settings, update }: { settings: AppSettings; upda
     <SettingsGroup id="sound-microphone" title="Microphone" icon="mic" description="Used for recordings across Vocs Code on this desktop. Changes apply to the next recording.">
       <MicrophonePicker />
     </SettingsGroup>
-    <SettingsGroup id="sound-notifications" title="Notification tones" icon="bell" description="Choose a tone for each event. Desktop banners are controlled separately in General.">
-      <NotificationSoundControls settings={settings} update={update} />
+    <SettingsGroup id="sound-notifications" title="Notifications" icon="bell" description="Choose a tone and an in-app banner for each event. Desktop banners are controlled separately in General.">
+      <NotificationControls settings={settings} update={update} />
     </SettingsGroup>
   </div>;
 }

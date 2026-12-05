@@ -111,7 +111,9 @@ it.each([
 
   ['src/main/util/fs.ts', ['formal.transcript-snapshot-floor', ...changedTests, ...staticChecks]],
   ['src/renderer/src/store/sessions-slice.ts', ['formal.transcript-snapshot-floor', ...rendererChecks]],
-  ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', ...rendererChecks]],
+  ['src/renderer/src/styles.css', ['e2e.themes', 'e2e.ui-modes', 'offline.renderer-css-layers', ...rendererChecks]],
+  ['src/renderer/src/components/nested/probe.css', ['offline.renderer-css-layers', ...rendererChecks]],
+  ['src/renderer/public/probe.css', rendererChecks],
   ['src/renderer/src/components/settings/RemoteSection.tsx', ['e2e.remote', ...rendererChecks]],
   ['src/renderer/src/components/settings/AboutSection.tsx', ['live.packaged-update', ...rendererChecks]],
   ['src/main/remote/analytics-sync.ts', ['e2e.remote', 'e2e.web-dashboard', 'formal.analytics-sync', 'formal.analytics-sync-coalescing', ...changedTests, ...staticChecks]],
@@ -359,6 +361,28 @@ it.each(['scripts/check-plan.mjs', 'scripts/test-changed-scope.mjs', 'vitest.con
     write('src/main/feature.ts', 'changed');
     commit();
     expect(plan(run())).toMatchObject({ plannerChanged: true, offlineSuites: null, offlineSuitesUnavailable: expect.stringMatching(/planner/i) });
+  });
+});
+
+it('keeps the trusted policy floor and withholds discovery when the exact selector changes, with or without CSS', () => {
+  withRepo(({ write, commit, run }) => {
+    const selector = 'scripts/test-changed-selected.mjs';
+    write(selector, 'throw new Error("do not run the candidate selector");');
+    commit();
+    const only = plan(run());
+    expect(only).toMatchObject({ plannerChanged: true, trusted: true, changed: [selector], offlineSuites: null });
+    expect(only.checks.map(({ id }) => id)).toEqual(['offline.full', 'offline.test-infrastructure', ...staticChecks]);
+
+    write('src/renderer/src/styles.css', '/* CSS change */');
+    commit();
+    const mixed = plan(run());
+    expect(mixed).toMatchObject({ plannerChanged: true, offlineSuites: null, offlineSuitesUnavailable: expect.stringMatching(/planner/i) });
+    expect(mixed.checks).toContainEqual(expect.objectContaining({
+      id: 'offline.changed-tests', required: true, offlineSuitesUnavailable: mixed.offlineSuitesUnavailable,
+    }));
+    expect(mixed.checks).toContainEqual(expect.objectContaining({
+      id: 'offline.renderer-css-layers', required: true, command: `node ${selector} --css-layers`,
+    }));
   });
 });
 

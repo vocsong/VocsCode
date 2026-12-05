@@ -41,13 +41,15 @@ import {
 import { errorMessage } from '../util/async';
 import {
   listWorkspaceFiles,
+  readLocalFile,
+  readLocalImage,
   readWorkspaceFile,
   readWorkspaceImage,
   resolveWorkspaceFile,
   validateWorkspaceFileTarget,
   writeWorkspaceText
 } from '../workspace-files';
-import { fuzzyMatch, sessionIdSchema, type HandlerContext } from './context';
+import { fuzzyMatch, localAbsolutePath, sessionIdSchema, type HandlerContext } from './context';
 
 export function registerGitFsHandlers(ctx: HandlerContext): void {
   const { deps, handle, cwdOf, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
@@ -255,6 +257,17 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     })
   );
   handle('fs:readImage', ({ sessionId, path: p }) => readWorkspaceImage(cwdOf(sessionId), p));
+  // A file named outside the session folder is read only on an explicit click, read-only, capped,
+  // and never launched. `localAbsolutePath` refuses network, device and relative forms first.
+  handle('fs:readExternal', ({ path: p, maxBytes }) => {
+    const target = localAbsolutePath(p);
+    if (!target) throw new Error('Only a local absolute path can be previewed.');
+    return readLocalFile(target, maxBytes);
+  });
+  handle('fs:readImageExternal', ({ path: p }) => {
+    const target = localAbsolutePath(p);
+    return target ? readLocalImage(target) : Promise.resolve(null);
+  });
   handle('fs:writeText', async (input) => {
     const text = z.string().max(FILE_PREVIEW_MAX_BYTES, 'Text exceeds the preview size limit.');
     const { sessionId, path: target, content, expectedContent } = z
