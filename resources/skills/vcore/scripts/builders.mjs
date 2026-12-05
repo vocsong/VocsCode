@@ -1126,9 +1126,10 @@ const validResumeId = (id) => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4
 const resumeIdEvent = (event) => event?.type === 'session' ? { id: event.id } :
   event?.type === 'system' && event.subtype === 'init' ? { id: event.session_id } :
   event?.type === 'thread.started' ? { id: event.thread_id } : undefined;
-// The harness recorded an assistant message (any stop reason, mid-turn included), a Codex item or
-// turn, or a Claude result. By then it has saved the conversation (Pi writes its session file only
-// at its first assistant message); a builder stopped mid-turn is exactly what re-dispatch resumes.
+// The harness recorded part of the conversation: a Pi assistant message (any stop reason, mid-turn
+// included), a Claude assistant message or result, or a completed Codex item or turn. By then it
+// has saved the conversation (Pi writes its session file only at its first assistant message); a
+// builder stopped mid-turn is exactly what re-dispatch resumes.
 const recordedEvent = (event) => (['message_end', 'turn_end'].includes(event?.type) && event.message?.role === 'assistant') ||
   ['assistant', 'result', 'item.completed', 'turn.completed'].includes(event?.type);
 const jsonEvents = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('{')).flatMap((line) => {
@@ -1161,7 +1162,7 @@ function logHasRecordedMessage(log) {
 // The provider resume ID from the first session event in a builder's JSON log: Pi session, Claude
 // system init or Codex thread.started. Read on demand, so nothing races a live builder's writes.
 // The log is builder-written: the first session event decides (a later one never replaces it),
-// only a UUID counts, and only once the log shows a recorded assistant message.
+// only a UUID counts, and only once the log shows the harness recorded part of the conversation.
 function resumeIdOf(log) {
   let text;
   let size;

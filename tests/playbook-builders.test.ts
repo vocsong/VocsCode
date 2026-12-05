@@ -424,7 +424,9 @@ it.each([
   { label: 'a session file path', lines: [{ type: 'session', id: 'fixture.jsonl' }, reply] },
   { label: 'a non-UUID name', lines: [{ type: 'system', subtype: 'init', session_id: 'a'.repeat(36) }, reply] },
   { label: 'a non-string id', lines: [{ type: 'session', id: 42 }, reply] },
-  { label: 'a session that never got a reply', lines: [sessions.pi.line, { type: 'message_start', message: { role: 'assistant', content: [] } }] }
+  { label: 'a Pi session with nothing recorded', lines: [sessions.pi.line, { type: 'message_start', message: { role: 'assistant', content: [] } }] },
+  { label: 'a Claude session with nothing recorded', lines: [sessions.claude.line, { type: 'user', message: { role: 'user', content: 'brief' } }] },
+  { label: 'a Codex thread with nothing recorded', lines: [sessions.codex.line, { type: 'turn.started' }, { type: 'item.started', item: { id: 'item_0', type: 'command_execution' } }] }
 ])('prints no provider resume ID from $label', async ({ lines }) => {
   const output = lines.map((line) => typeof line === 'string' ? line : JSON.stringify(line));
   start('dead', `for (const line of ${JSON.stringify(output)}) console.log(line);`);
