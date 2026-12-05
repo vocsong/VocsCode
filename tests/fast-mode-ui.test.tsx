@@ -113,8 +113,9 @@ describe('new-session Fast mode request', () => {
   });
 });
 
-function fastOption(name: 'On' | 'Off') {
-  return within(screen.getByRole('group', { name: 'Fast Mode' })).getByRole<HTMLButtonElement>('menuitemradio', { name });
+/** The model panel's one Fast mode switch, under the effort levels. */
+function fastSwitch() {
+  return screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Fast mode' });
 }
 
 describe('composer Fast mode request', () => {
@@ -187,34 +188,33 @@ describe('composer Fast mode request', () => {
     const electric = () => container.querySelector('.composer-box > svg.fast-mode-electric');
     const pill = screen.getByTitle('Model');
     fireEvent.click(pill);
-    const on = fastOption('On');
-    const off = fastOption('Off');
-    fireEvent.click(off);
-    expect(off.getAttribute('aria-checked')).toBe('true');
+    const fast = fastSwitch();
+    expect(fast.getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(on);
+    fireEvent.click(fast);
     expect(await screen.findByText(FAST_MODE_COST_WARNING)).toBeTruthy();
     expect(invoke).not.toHaveBeenCalledWith('sessions:setFastMode', expect.anything());
     const confirm = screen.getByRole('button', { name: 'Enable Fast mode' });
     expect(document.activeElement).toBe(confirm);
     fireEvent.keyDown(confirm, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(confirm); // The menu cannot steal focus from the warning.
+    // A press inside the confirmation is not a press outside the panel: it stays open behind it.
+    fireEvent.mouseDown(confirm);
     fireEvent.click(confirm);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('sessions:setFastMode', { id: 's_fast', enabled: true }));
-    expect(on.disabled && off.disabled).toBe(true);
-    expect(on.getAttribute('aria-checked')).toBe('false');
-    expect(off.getAttribute('aria-checked')).toBe('true');
+    expect(fastSwitch()).toBe(fast);
+    expect(fast.disabled).toBe(true);
+    expect(fast.getAttribute('aria-checked')).toBe('false');
     expect(pill.querySelector('[data-icon="bolt"]')).toBeNull();
     expect(electric()).toBeNull();
     await act(async () => resolve(session({ config: { ...session().config, fastMode: true }, fastModeStatus: { state: 'requested' } })));
-    expect(on.getAttribute('aria-checked')).toBe('true');
-    expect(off.getAttribute('aria-checked')).toBe('false');
+    expect(fast.getAttribute('aria-checked')).toBe('true');
     expect(pill.querySelector('[data-icon="bolt"]')).not.toBeNull();
     expect(pill.querySelector('svg.fast-mode-electric')).toBeNull();
     expect(electric()?.getAttribute('aria-hidden')).toBe('true');
     expect(pill.getAttribute('aria-label')).toContain('Fast requested');
     expect(screen.getByRole('status').textContent).toBe('Requested');
-    expect(on.disabled || off.disabled).toBe(false);
+    expect(fast.disabled).toBe(false);
     expect(useStore.getState().sessions[0].config.effort).toBe('high');
     expect(invoke).not.toHaveBeenCalledWith('sessions:setEffort', expect.anything());
   });
@@ -223,51 +223,50 @@ describe('composer Fast mode request', () => {
     invoke.mockRejectedValue(new Error('account refused'));
     render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    const on = fastOption('On');
-    fireEvent.click(within(on).getByText('On'));
+    const fast = fastSwitch();
+    fireEvent.click(within(fast).getByText('Fast mode'));
     const dialog = await screen.findByRole('dialog', { name: 'Enable Fast mode?' });
-    expect(on.hasAttribute('data-dialog-anchor')).toBe(true);
+    expect(fast.hasAttribute('data-dialog-anchor')).toBe(true);
     fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Enable Fast mode?' })).toBeNull());
-    expect(fastOption('On')).toBe(on); // Escape closes only the confirmation, not the menu behind it.
-    expect(on.disabled).toBe(false);
-    expect(on.hasAttribute('data-dialog-anchor')).toBe(false);
+    expect(fastSwitch()).toBe(fast); // Escape closes only the confirmation, not the menu behind it.
+    expect(fast.disabled).toBe(false);
+    expect(fast.hasAttribute('data-dialog-anchor')).toBe(false);
     expect(invoke).not.toHaveBeenCalledWith('sessions:setFastMode', expect.anything());
-    fireEvent.click(on);
+    fireEvent.click(fast);
     fireEvent.click(await screen.findByRole('button', { name: 'Enable Fast mode' }));
     expect((await screen.findByRole('alert')).textContent).toContain('account refused');
     expect(useStore.getState().toasts.map((t) => t.text)).toContain('Fast mode change failed: account refused');
-    expect(on.getAttribute('aria-checked')).toBe('false');
-    expect(fastOption('Off').getAttribute('aria-checked')).toBe('true');
-    expect(on.disabled).toBe(false);
+    expect(fast.getAttribute('aria-checked')).toBe('false');
+    expect(fast.disabled).toBe(false);
   });
 
-  it('reports a failed request even after the model menu closes for confirmation', async () => {
+  it('reports a failed request even after the model menu closes during confirmation', async () => {
     invoke.mockImplementation((channel: string) => channel === 'sessions:setFastMode' ? Promise.reject(new Error('request failed')) : Promise.resolve({}));
     render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    fireEvent.click(fastOption('On'));
+    fireEvent.click(fastSwitch());
     fireEvent.click(screen.getByRole('button', { name: 'Enable Fast mode' }));
     fireEvent.mouseDown(document.body);
     await waitFor(() => expect(useStore.getState().toasts.map((t) => t.text)).toContain('Fast mode change failed: request failed'));
-    expect(screen.queryByRole('group', { name: 'Fast Mode' })).toBeNull();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Fast mode' })).toBeNull();
   });
 
   it.each([['requested', 'Requested'], ['on', 'Active'], ['unavailable', 'Unavailable'], ['cooldown', 'Cooldown']] as const)('shows effective %s status, including runtime detail', (state, label) => {
     seed(session({ config: { ...session().config, fastMode: true }, fastModeStatus: { state, detail: 'runtime detail' } }));
     render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    const status = within(screen.getByRole('group', { name: 'Fast Mode' })).getByRole('status');
+    const status = screen.getByRole('status');
     expect(status.textContent).toBe(label);
     expect(status.getAttribute('title')).toBe('runtime detail');
-    expect(fastOption('On').getAttribute('aria-checked')).toBe('true');
+    expect(fastSwitch().getAttribute('aria-checked')).toBe('true');
   });
 
   it.each(['running', 'starting', 'awaiting'] as const)('disables changes while %s', (status) => {
     seed(session({ status }));
     render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    expect(fastOption('On').disabled && fastOption('Off').disabled).toBe(true);
+    expect(fastSwitch().disabled).toBe(true);
     expect(screen.getByText('Stop the session before changing Fast mode.')).toBeTruthy();
   });
 
@@ -275,13 +274,13 @@ describe('composer Fast mode request', () => {
     seed(session({ activeModel: { provider: 'openai', model: 'gpt-4.1-custom' } }));
     const view = render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    expect(fastOption('On').disabled).toBe(true);
+    expect(fastSwitch().disabled).toBe(true);
     view.unmount();
     seed();
     useStore.setState({ settings: { ...settings, providers: [{ id: 'openai', baseUrl: 'https://gateway.example/v1', enabled: true } as never] } });
     render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    expect(fastOption('On').disabled).toBe(true);
+    expect(fastSwitch().disabled).toBe(true);
     expect(screen.getByText(/custom endpoints/)).toBeTruthy();
   });
 
@@ -290,11 +289,11 @@ describe('composer Fast mode request', () => {
     seed(session({ config: { ...meta.config, harness: 'cursor', fastMode: true }, fastModeStatus: { state: 'unavailable' } }));
     render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    expect(fastOption('On').disabled).toBe(true);
-    const off = fastOption('Off');
-    expect(off.disabled).toBe(false);
-    fireEvent.click(off);
-    await waitFor(() => expect(off.getAttribute('aria-checked')).toBe('true'));
+    const fast = fastSwitch();
+    expect(fast.getAttribute('aria-checked')).toBe('true');
+    expect(fast.disabled).toBe(false);
+    fireEvent.click(fast);
+    await waitFor(() => expect(fast.getAttribute('aria-checked')).toBe('false'));
     expect(invoke).toHaveBeenCalledWith('sessions:setFastMode', { id: 's_fast', enabled: false });
     expect(screen.queryByText('Enable Fast mode?')).toBeNull();
   });
@@ -303,11 +302,11 @@ describe('composer Fast mode request', () => {
     gate.allowed = false;
     const view = render(<LiveControls />);
     fireEvent.click(screen.getByTitle('Model'));
-    expect(fastOption('On').disabled && fastOption('Off').disabled).toBe(true);
+    expect(fastSwitch().disabled).toBe(true);
     view.unmount();
     // The composer carries the session's run controls.
     render(<Composer session={session()} />);
     fireEvent.click(screen.getByTitle('Model'));
-    expect(screen.getByRole('group', { name: 'Fast Mode' })).toBeTruthy();
+    expect(fastSwitch()).toBeTruthy();
   });
 });

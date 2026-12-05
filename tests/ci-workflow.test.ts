@@ -55,8 +55,8 @@ function conditionOf(body: string, step?: string): string | undefined {
 }
 
 describe('CI tier boundaries', () => {
-  it.each(Object.keys(runs) as Run[])('%s takes exactly one test tier in the gate job', (run) => {
-    const gate = job('gate');
+  it.each(Object.keys(runs) as Run[])('%s takes exactly one test tier in the offline test shards', (run) => {
+    const gate = job('offline-tests');
     const focused = evaluate(conditionOf(gate, 'Focused develop regression suite')!, run);
     const full = evaluate(conditionOf(gate, 'Full offline suite')!, run);
     expect(full).toBe(releaseTierRuns.includes(run));
@@ -65,7 +65,7 @@ describe('CI tier boundaries', () => {
     expect(evaluate(conditionOf(gate, 'Summarize full test timings')!, run)).toBe(full);
   });
 
-  it.each(['e2e', 'windows-offline', 'packaged-smoke'])('runs release-tier job %s on develop pushes, master and dispatch, never on a develop PR', (name) => {
+  it.each(['e2e-shards', 'e2e', 'windows-offline', 'packaged-smoke'])('runs release-tier job %s on develop pushes, master and dispatch, never on a develop PR', (name) => {
     const condition = conditionOf(job(name))!;
     for (const run of Object.keys(runs) as Run[]) expect(evaluate(condition, run), `${name} on ${run}`).toBe(releaseTierRuns.includes(run));
   });
@@ -108,12 +108,13 @@ describe('CI tier boundaries', () => {
   });
 
   it('keeps the develop gate on typecheck, build, and a bounded allowlist with no-skip evidence', () => {
-    const gate = job('gate');
-    expect(gate).toContain('npm run typecheck');
-    expect(gate).toContain('npm run lint');
+    const gate = job('offline-tests');
+    const fixed = job('static');
+    expect(fixed).toContain('npm run typecheck');
+    expect(fixed).toContain('npm run lint');
     expect(gate).toContain('npm run test:pr');
     expect(readFileSync(path.join(root, 'scripts/test-pr.mjs'), 'utf8')).toContain('test-report-check.mjs');
-    expect(gate).toContain('npm run build');
+    expect(fixed).toContain('npm run build');
     expect(prFiles.length).toBeGreaterThanOrEqual(10);
     expect(new Set(prFiles).size).toBe(prFiles.length);
     expect(prFiles.every((file) => file.startsWith('tests/') && !file.startsWith('tests/e2e.'))).toBe(true);
@@ -126,7 +127,7 @@ describe('CI tier boundaries', () => {
   });
 
   it('adds the diff\'s affected tests to the develop PR gate, with history to find the merge base', () => {
-    const gate = job('gate');
+    const gate = job('offline-tests');
     expect(gate).toMatch(/uses: actions\/checkout@\S+ # v[\d.]+\n {8}with:\n(?: {10}#.*\n)* {10}fetch-depth: 0\n/);
     const script = readFileSync(path.join(root, 'scripts/test-pr.mjs'), 'utf8');
     expect(script).toContain("'--changed', base");
@@ -137,8 +138,8 @@ describe('CI tier boundaries', () => {
   });
 
   it('keeps the full offline and no-provider E2E suites in their release-tier jobs', () => {
-    expect(job('gate')).toContain('npm test --');
-    expect(job('e2e')).toContain('npm run test:e2e:ci');
+    expect(job('offline-tests')).toContain('npm test --');
+    expect(job('e2e-shards')).toContain('npm run test:e2e:ci');
   });
 
   it('runs every offline file with a Windows-only case in the Windows offline job, found from the gates', () => {
@@ -150,6 +151,55 @@ describe('CI tier boundaries', () => {
     const runner = readFileSync(path.join(root, 'scripts/test-windows-offline.mjs'), 'utf8');
     expect(runner).toContain('windowsOfflineFiles(root)');
     expect(runner).toContain("'test-report-check.mjs'");
+  });
+});
+
+describe('sharded suites keep the required checks', () => {
+  /** The status checks the branch rulesets require (docs/RELEASING.md), by CI display name. */
+  const required = ['typecheck · test · build (ubuntu)', 'e2e, no provider credit (windows)', 'Windows ownership and recovery (offline)', 'Windows packaged-app smoke (offline)'];
+
+  it.each(required)('reports "%s" from exactly one job with no matrix, so the name never gains a suffix', (check) => {
+    expect(readFileSync(path.join(root, 'docs/RELEASING.md'), 'utf8')).toContain(`\`${check}\``);
+    const owners = [...jobsOf('ci.yml')].filter(([, body]) => new RegExp(`^ {4}name: ${check.replace(/[().]/g, '\\$&')}$`, 'm').test(body));
+    expect(owners.map(([name]) => name)).toHaveLength(1);
+    expect(owners[0][1]).not.toContain('matrix');
+  });
+
+  it.each([
+    ['gate', ['static', 'offline-tests']],
+    ['e2e', ['e2e-shards']]
+  ])('%s passes only when every job it stands for passed, and never skips because one failed', (name, parts) => {
+    const body = job(name);
+    expect(needsOf(body)).toEqual(parts);
+    // A skipped required check counts as passing, so the aggregate must run after a failed need.
+    expect(conditionOf(body)).toMatch(/^"?always\(\)/);
+    expect(body).toContain("RESULTS: ${{ join(needs.*.result, ' ') }}");
+    expect(body).toContain('[ -n "$RESULTS" ] || exit 1');
+    expect(body).toContain('for result in $RESULTS; do [ "$result" = success ] || exit 1; done');
+    expect(body).not.toContain('continue-on-error');
+  });
+
+  it.each([
+    ['offline-tests', 3],
+    ['e2e-shards', 4]
+  ])('%s runs every one of its %i shards to the end, each named, reported and uploaded separately', (name, total) => {
+    const body = job(name);
+    expect(body).toContain(`shard: [${Array.from({ length: total }, (_, i) => i + 1).join(', ')}]`);
+    expect(body).toContain('fail-fast: false');
+    expect(body).toContain(`\${{ matrix.shard }}/${total})`);
+    // Every shard spec in the job names the same total, and artifacts never collide across shards.
+    for (const spec of body.match(/\$\{\{ matrix\.shard \}\}\/\d+/g) ?? []) expect(spec).toBe(`\${{ matrix.shard }}/${total}`);
+    for (const artifact of body.match(/^ {10}name: .+$/gm) ?? []) expect(artifact).toContain('${{ matrix.shard }}');
+    // The shard reaches only the runner step, never the whole job, so spawned test children don't inherit it.
+    expect(body).not.toMatch(/^ {4}env:/m);
+  });
+
+  it('hands every test runner step its shard, so no shard runs its whole tier', () => {
+    const offline = job('offline-tests');
+    expect(stepOf(offline, 'Focused develop regression suite')).toMatch(/run: npm run test:pr\n {8}env:\n(?: {10}.*\n)* {10}VOCS_CODE_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/3\n/);
+    expect(stepOf(offline, 'Full offline suite')).toContain('files=$(node scripts/test-shard.mjs offline "${{ matrix.shard }}/3")\n          npm test -- $files ');
+    const e2e = job('e2e-shards').split(/^ {6}- /m).find((step) => step.startsWith('run: npm run test:e2e:ci\n'));
+    expect(e2e).toMatch(/ {10}VOCS_CODE_TEST_SHARD: \$\{\{ matrix\.shard \}\}\/4\n/);
   });
 });
 
@@ -368,7 +418,7 @@ describe('develop release-tier signal', () => {
       const condition = conditionOf(body);
       return !condition || evaluate(condition, 'a push to develop');
     });
-    expect(releaseJobs.map(([name]) => name)).toEqual(['gate', 'e2e', 'packaged-smoke', 'windows-offline']);
+    expect(releaseJobs.map(([name]) => name)).toEqual(['static', 'offline-tests', 'gate', 'e2e-shards', 'e2e', 'packaged-smoke', 'windows-offline']);
   });
 
   it('reports only develop pushes that finished, never PR or cancelled runs', () => {

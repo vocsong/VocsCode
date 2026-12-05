@@ -171,7 +171,9 @@ export function FastModeElectric() {
     return () => resize.disconnect();
   }, [uiMode]);
 
-  React.useEffect(() => {
+  // Repaint in the same commit as the viewBox and rim rect so a resize can't display old strikes
+  // against the new geometry while waiting for passive effects.
+  React.useLayoutEffect(() => {
     const svg = ref.current;
     const rim = rimRef.current;
     if (!svg || !geometry || !rim || typeof rim.getTotalLength !== 'function') return;

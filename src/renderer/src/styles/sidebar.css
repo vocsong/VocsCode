@@ -580,6 +580,17 @@
   gap: 4px;
 }
 /* Status pill and last-updated time close the meta line. */
+.session-routine-clock {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+}
+.session-routine-clock:hover {
+  color: var(--accent);
+}
 .session-side {
   display: inline-flex;
   align-items: center;

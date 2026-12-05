@@ -11,6 +11,7 @@ import type { HarnessRef, SessionEvent, SessionMeta, TranscriptItem } from '../s
 import type { HarnessContext } from '../src/main/harness/types';
 import { emptyUsage } from '../src/main/models/static-models';
 import { CodexExecAdapter } from '../src/main/harness/codex-exec';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
@@ -111,11 +112,11 @@ function makeCtx(overrides: Partial<SessionMeta> = {}): { ctx: HarnessContext; m
   const events: SessionEvent[] = [];
   const items = new Map<string, TranscriptItem>();
   const logs: { level: string; message: string }[] = [];
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id,
     session: () => meta,
     settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] }, providers: [] }) as never,
-    runtime: { resolve: () => null } as never,
+    runtime: { resolve: () => null },
     sessionDir: '/tmp/s1',
     permissionMode: () => meta.config.permissionMode,
     effort: () => undefined,
@@ -141,7 +142,7 @@ function makeCtx(overrides: Partial<SessionMeta> = {}): { ctx: HarnessContext; m
     writeJson: async () => undefined,
     mcpServers: async () => [],
     ownedMcpIds: () => []
-  } as unknown as HarnessContext;
+  });
   return { ctx, meta, events, items, logs };
 }
 

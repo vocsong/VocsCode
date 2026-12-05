@@ -8,6 +8,7 @@
  *  "pid":123,"processStartTime":"opaque OS token","processStartedAt":1796146496000,"startedAt":"ISO timestamp",
  *  "estimateMinutes":8,"status":"running","log":"/abs/log","endedAt":null,"summary":"",
  *  "logBytes":0,"logGrewAt":"ISO timestamp","children":[{"pid":456,"startTime":"opaque OS token"}]}
+ * logGrewAt is the last observed activity: log growth or a new descendant process.
  * Status is running | done | failed | stalled | stopped. The command receives
  * VOCS_BUILDER_STATUS (absolute path). On completion, read the latest JSON and
  * atomically replace it, preserving other fields, setting status to done or failed,
@@ -164,7 +165,7 @@ function processIdentity(pid) {
   return snapshotProcess(pid)?.startTime ?? null;
 }
 
-function descendants(snapshot, supervisor) {
+function descendants(snapshot, supervisor, skip = new Set()) {
   const byParent = new Map();
   for (const child of snapshot) {
     if (!validPid(child.pid)) continue;
@@ -178,13 +179,50 @@ function descendants(snapshot, supervisor) {
     const parent = pending.pop();
     for (const child of byParent.get(parent.pid) ?? []) {
       // Windows keeps the old parent PID even after it exits and the PID is reused.
-      if (seen.has(child.pid) || !(child.started >= parent.started)) continue;
+      if (seen.has(child.pid) || skip.has(child.pid) || !(child.started >= parent.started)) continue;
       seen.add(child.pid);
       pending.push(child);
-      children.push({ pid: child.pid, startTime: child.startTime });
+      children.push(child);
     }
   }
   return children;
+}
+
+// The comparable start value behind an identity token, or undefined if it can't be compared here.
+function startedOf(token) {
+  const ticks = /^windows:(\d+)$/.exec(token);
+  if (ticks) return BigInt(ticks[1]);
+  const linux = /^linux:([^:]+):(\d+)$/.exec(token);
+  if (linux) {
+    try { return linux[1] === bootId() ? BigInt(linux[2]) : undefined; } catch { return undefined; }
+  }
+  const posix = token.startsWith('posix:') ? Date.parse(token.slice(6)) : NaN;
+  return Number.isFinite(posix) ? posix : undefined;
+}
+
+// Live processes in the trees under the given identities, deepest first. An identity whose PID now
+// belongs to a different process is never stopped or walked through. One that has exited still
+// anchors descendants Windows reports under its old PID (they started after it).
+function liveTree(snapshot, roots) {
+  const live = new Map(snapshot.map((entry) => [entry.pid, entry]));
+  const reused = new Set(roots.filter(({ pid, startTime }) => live.has(pid) && live.get(pid).startTime !== startTime)
+    .map(({ pid }) => pid));
+  const found = new Map();
+  for (const { pid, startTime } of roots) {
+    if (reused.has(pid)) continue;
+    const current = live.get(pid);
+    if (current) found.set(pid, current);
+    const anchor = current ?? { pid, started: startedOf(startTime) };
+    if (anchor.started === undefined) continue;
+    for (const child of descendants(snapshot, anchor, reused)) found.set(child.pid, child);
+  }
+  const depth = (entry) => {
+    let level = 0;
+    for (let parent = found.get(entry.parent); parent && level < found.size; parent = found.get(parent.parent)) level++;
+    return level;
+  };
+  return [...found.values()].map((entry) => [depth(entry), entry]).sort(([a], [b]) => b - a)
+    .map(([, { pid, startTime }]) => ({ pid, startTime }));
 }
 
 const recordedChildren = (record) => Array.isArray(record.children) ? record.children.filter((child) =>
@@ -321,16 +359,23 @@ function supervise() {
   process.once('disconnect', () => process.removeAllListeners('message'));
 }
 
-function settle(record, status, summary, reported = false) {
-  return update(record, { status, endedAt: status === 'stalled' ? null : iso(), summary,
+function settle(record, status, summary, reported = false, fields = {}) {
+  return update(record, { ...fields, status, endedAt: status === 'stalled' ? null : iso(), summary,
     ...(reported ? { watchReportedStatus: status } : {}) });
 }
 
 function refresh(record, snapshot) {
   const supervisor = snapshot.find(({ pid }) => pid === record.pid);
-  if (supervisor?.startTime !== record.processStartTime) return settle(record, 'failed', 'Process exited without a final status');
+  if (supervisor?.startTime !== record.processStartTime) {
+    // Flag survivors instead of killing them from a status read; stop and cleanup stop them.
+    const left = liveTree(snapshot, [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record)]);
+    return settle(record, 'failed', left.length ? `Process exited without a final status; ${left.length} descendant ` +
+      'process(es) still running — stop or clean up this builder' : 'Process exited without a final status',
+    false, left.length ? { children: left } : {});
+  }
   const known = new Map(recordedChildren(record).map(({ pid, startTime }) => [pid, startTime]));
-  const children = descendants(snapshot, supervisor).filter(({ pid, startTime }) => known.get(pid) !== startTime);
+  const children = descendants(snapshot, supervisor).filter(({ pid, startTime }) => known.get(pid) !== startTime)
+    .map(({ pid, startTime }) => ({ pid, startTime }));
   if (children.length) {
     const scanned = record;
     record = update(record, { children });
@@ -343,9 +388,11 @@ function refresh(record, snapshot) {
   const log = fs.statSync(record.log, { throwIfNoEntry: false });
   const bytes = log?.size ?? 0;
   if (bytes > (record.logBytes ?? 0)) lastGrowth = Math.max(lastGrowth, Math.min(now, log.mtimeMs));
+  // A harness that writes its log only at exit still starts tests and builds as it works.
+  if (children.length) lastGrowth = now;
   if (now - started > 2 * record.estimateMinutes * minute) return settle(record, 'stalled', 'Ran for more than twice its estimate');
-  if (now - lastGrowth >= 15 * minute) return settle(record, 'stalled', 'Log has not grown for 15 minutes');
-  if (bytes !== record.logBytes) return update(record, { logBytes: bytes, logGrewAt: iso(lastGrowth) });
+  if (now - lastGrowth >= 15 * minute) return settle(record, 'stalled', 'No log growth or new process for 15 minutes');
+  if (bytes !== record.logBytes || children.length) return update(record, { logBytes: bytes, logGrewAt: iso(lastGrowth) });
   return readRecord(record.file);
 }
 
@@ -404,35 +451,46 @@ async function watch(input) {
   }
 }
 
-async function stopRecorded(record, dryRun) {
-  const identity = processIdentity(record.pid);
-  if (identity && identity !== record.processStartTime) throw new Error('PID start time differs; process was not stopped');
-  const stopped = [];
-  const entries = [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record)];
-  for (const { pid, startTime } of entries) {
-    const current = pid === record.pid ? identity : processIdentity(pid);
-    if (current !== startTime) continue;
-    try {
-      if (!dryRun) process.kill(pid, 'SIGKILL');
-      stopped.push({ pid, startTime });
-    } catch (error) {
-      if (error.code !== 'ESRCH') throw error;
+const stopTimeout = 30_000;
+
+// Cleanup shares one recent snapshot across settled records; a running builder always gets a fresh one.
+async function stopRecorded(record, dryRun, recent) {
+  const timeout = stopTimeout;
+  let snapshot = recent ?? processSnapshot(undefined, timeout);
+  const supervisor = snapshot.find(({ pid }) => pid === record.pid);
+  if (supervisor && supervisor.startTime !== record.processStartTime) throw new Error('PID start time differs; process was not stopped');
+  const roots = [{ pid: record.pid, startTime: record.processStartTime }, ...recordedChildren(record)];
+  const stopped = new Map();
+  // A fresh snapshot each pass also catches children a parent spawned while its tree was stopping.
+  for (let pass = 0; pass < 3; pass++) {
+    const targets = liveTree(snapshot, [...roots, ...stopped.values()])
+      .filter(({ pid, startTime }) => stopped.get(pid)?.startTime !== startTime);
+    if (!targets.length) break;
+    if (dryRun) return true;
+    for (const target of targets) {
+      try {
+        process.kill(target.pid, 'SIGKILL');
+        stopped.set(target.pid, target);
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
     }
-  }
-  if (!dryRun && stopped.length) {
     // A successful kill request does not guarantee handles have been released yet.
     const deadline = performance.now() + 10_000;
-    let pending = stopped;
-    while (pending.length) {
-      const remaining = Math.ceil(deadline - performance.now());
-      if (remaining <= 0) throw new Error(`PID(s) ${pending.map(({ pid }) => pid).join(', ')} did not exit`);
-      const snapshot = processSnapshot(pending.length === 1 ? pending[0].pid : undefined, remaining);
-      const live = new Map(snapshot.map(({ pid, startTime }) => [pid, startTime]));
-      pending = pending.filter(({ pid, startTime }) => live.get(pid) === startTime);
-      if (pending.length) await sleep(100);
+    for (;;) {
+      snapshot = processSnapshot(undefined, timeout);
+      const left = stillLive(snapshot, stopped);
+      if (!left.length) break;
+      if (performance.now() >= deadline) throw new Error(`PID(s) ${left.map(({ pid }) => pid).join(', ')} did not exit`);
+      await sleep(100);
     }
   }
-  return stopped.length > 0;
+  return stopped.size > 0;
+}
+
+function stillLive(snapshot, stopped) {
+  const live = new Map(snapshot.map(({ pid, startTime }) => [pid, startTime]));
+  return [...stopped.values()].filter(({ pid, startTime }) => live.get(pid) === startTime);
 }
 
 function exists(file) {
@@ -516,15 +574,27 @@ function mergedHeads(main, { branch, base }, cache) {
   const key = JSON.stringify([branch, base]);
   if (!cache.has(key)) {
     try {
-      const fullBase = gitText(main, 'rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', base) || base;
-      const baseName = fullBase.replace(/^refs\/(?:heads\/|remotes\/[^/]+\/)/, '');
+      const fullBase = gitText(main, 'rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', base);
+      const baseName = (fullBase || base).replace(/^refs\/(?:heads\/|remotes\/[^/]+\/)/, '');
+      // A commit base has no branch name: accept a PR into a branch that contains that commit.
+      const baseCommit = fullBase ? '' : commitAt(main, base);
+      const remotes = baseCommit ? gitChecked(main, 'remote').split(/\r?\n/).filter(Boolean) : [];
+      const intoBase = (name) => {
+        if (!baseCommit) return name === baseName;
+        if (typeof name !== 'string' || !name || git(main, 'check-ref-format', `refs/heads/${name}`).status !== 0) return false;
+        return [`refs/heads/${name}`, ...remotes.map((remote) => `refs/remotes/${remote}/${name}`)].some((ref) => {
+          const tip = commitAt(main, ref);
+          return !!tip && ancestor(main, baseCommit, tip);
+        });
+      };
       const prs = ghList(main, ['pr', 'list', '--head', branch, '--state', 'merged', '--json',
         'headRefOid,mergedAt,baseRefName,headRepositoryOwner,isCrossRepository']);
       if (prs.some((pr) => typeof pr?.headRefOid !== 'string')) {
         throw new Keep('gh returned invalid merged PR data');
       }
-      cache.set(key, new Set(prs.filter((pr) => pr.baseRefName === baseName && pr.isCrossRepository === false &&
-        typeof pr.headRepositoryOwner?.login === 'string' && pr.headRepositoryOwner.login).map((pr) => pr.headRefOid)));
+      cache.set(key, new Set(prs.filter((pr) => pr.isCrossRepository === false &&
+        typeof pr.headRepositoryOwner?.login === 'string' && pr.headRepositoryOwner.login && intoBase(pr.baseRefName))
+        .map((pr) => pr.headRefOid)));
     } catch (error) {
       if (!(error instanceof Keep)) throw error;
       console.log(`${branch}: ${error.message}; using ancestry only for merge detection`);
@@ -662,8 +732,9 @@ function runHistory(state, runs) {
       const { run, outcome, ts } = JSON.parse(line);
       if (!validId(run)) continue;
       const key = runKey(runs, run);
-      if (outcome === 'started') history.set(key, { start: Date.parse(ts) || undefined, ended: false });
-      else if (endOutcomes.has(outcome) && history.has(key)) history.get(key).ended = true;
+      if (outcome === 'started') history.set(key, { start: Date.parse(ts) || undefined, ended: false, held: false });
+      // The latest end line wins: a held PR may still need its worktree for follow-up fixes.
+      else if (endOutcomes.has(outcome) && history.has(key)) Object.assign(history.get(key), { ended: outcome !== 'held', held: outcome === 'held' });
     } catch (error) { console.error(`Skipping invalid run record: ${error.name}`); }
   }
   return history;
@@ -702,6 +773,10 @@ async function cleanup(input) {
   const selected = sweep ? runs.filter((run) => {
     if (run === current || run.start >= (current?.start ?? history.get(currentKey)?.start ?? Date.now())) return false;
     const lifecycle = history.get(run.key);
+    if (lifecycle?.held) {
+      keep('run', run.id, 'run is held; its open PR may still need these worktrees');
+      return false;
+    }
     if (lifecycle?.ended) return true;
     try {
       if (lifecycle || run.items.some((record) => pendingStatus(record) && processIdentity(record.pid) === record.processStartTime)) {
@@ -717,9 +792,12 @@ async function cleanup(input) {
   const items = selected.flatMap((run) => run.items).filter((record) => !input.slice || record.slice === input.slice);
   const others = runs.flatMap((run) => run.items).filter((record) => !items.includes(record));
   const blocked = [];
+  let shared;
   for (const record of items) {
     try {
-      const killed = await stopRecorded(record, dry);
+      const recent = pendingStatus(record) ? undefined : (shared ??= processSnapshot(undefined, stopTimeout));
+      const killed = await stopRecorded(record, dry, recent);
+      if (killed) shared = undefined;
       if (killed) console.log(`${dry ? 'Would stop' : 'Stopped'} ${record.id} (PID ${record.pid})`);
       if (!dry && ['running', 'stalled'].includes(record.status)) settle(record, 'stopped', 'Stopped by cleanup');
     } catch (error) { blocked.push(record); issue('process', record.id, error); }

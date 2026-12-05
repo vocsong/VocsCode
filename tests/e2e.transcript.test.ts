@@ -1,8 +1,9 @@
 /**
  * Electron end-to-end for the transcript's layers of collapse: every assistant message stays on
  * screen, the steps between two messages sit behind a "Worked …" header, thinking stays behind its
- * own toggle, and commands render as compact rows that expand into a shell panel. The session and
- * transcript are seeded on disk, so no harness and no provider key are involved. Requires
+ * own toggle, and commands render as compact rows that expand into a shell panel. Completed replies
+ * can be copied as raw Markdown. The session and transcript are seeded on disk, so no harness and
+ * no provider key are involved. Requires
  * `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
 import os from 'node:os';
@@ -11,6 +12,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
+import type { Routine } from '../src/shared/routines';
 import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, RUNNER_WINDOW, seedSettings } from './e2e-ui';
 
@@ -26,6 +28,7 @@ afterAll(async () => {
 
 const SID = 's_transcript_e2e';
 const T = Date.now() - 600_000;
+const FINAL_MARKDOWN = '\n## Done\n\n- **Task** — resolved the `npm run update` Electron EBUSY failure.\n- **Files** — no tracked source files changed.\n';
 
 /** A finished turn that worked in two stretches around a message, then a turn with a reply and a background follow-up. */
 function transcript(): TranscriptItem[] {
@@ -78,7 +81,7 @@ function transcript(): TranscriptItem[] {
       id: 'f1',
       kind: 'assistant',
       ts: T + 7,
-      text: '## Done\n\n- **Task** — resolved the `npm run update` Electron EBUSY failure.\n- **Files** — no tracked source files changed.',
+      text: FINAL_MARKDOWN,
       phase: 'final'
     },
     { id: 'turn1', kind: 'turn', ts: T + 8, status: 'completed', durationMs: 197_000, costUsd: 0.04, usage: { inputTokens: 4200, outputTokens: 900 } },
@@ -112,6 +115,36 @@ async function completionTimes(win: Page) {
   return actual;
 }
 
+async function copyHistoricalReply(win: Page, mode: 'standard' | 'zen') {
+  await expect.poll(() => win.locator('html').getAttribute('data-ui')).toBe(mode);
+  const copy = win.locator('[data-item-id="f1"]').getByRole('button', { name: 'Copy response', exact: true });
+  await copy.scrollIntoViewIfNeeded({ timeout: 10_000 });
+  expect(await win.getByRole('button', { name: 'Copy response', exact: true }).count()).toBe(5);
+
+  // Visibility alone would accept an opacity: 0 hover-only button. Check it before pointing at it.
+  await win.mouse.move(1, 1);
+  expect(await copy.evaluate((el) => ({
+    rowHovered: el.closest('.msg-assistant')?.matches(':hover'),
+    opacity: getComputedStyle(el).opacity,
+    label: el.textContent?.trim()
+  }))).toEqual({ rowHovered: false, opacity: '1', label: 'Copy response' });
+  await win.screenshot({ path: path.join(shots, `transcript-copy-response-${mode}.png`) });
+
+  // Intercept only the write boundary; never alter the real system clipboard.
+  const writes = await win.evaluateHandle(() => {
+    const copied: string[] = [];
+    navigator.clipboard.writeText = async (text) => { copied.push(text); };
+    return copied;
+  });
+  try {
+    await copy.click();
+    await expect.poll(() => writes.evaluate((copied) => copied), { timeout: 10_000 }).toEqual([FINAL_MARKDOWN]);
+    await win.getByRole('status').getByText('Response copied', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  } finally {
+    await writes.dispose();
+  }
+}
+
 describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
   it('keeps every message visible, expands work and commands, and preserves completion times after restart', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-transcript-'));
@@ -119,7 +152,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     const project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project, { recursive: true });
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard' }));
 
     const session: SessionMeta = {
       id: SID,
@@ -152,8 +185,8 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     // Collapsed: every message and the worked headers are on screen, the steps themselves are not.
     const work = win.locator('.work-head');
     await work.first().waitFor({ timeout: 30_000 });
-    const messages = win.locator('.msg-assistant .md');
-    const replies = await messages.allInnerTexts();
+    const messages = win.locator('.msg-assistant');
+    const replies = await messages.locator('.md').allInnerTexts();
     expect(replies).toEqual([
       expect.stringContaining('find the exact processes first'),
       expect.stringContaining('A blanket kill would be unsafe'),
@@ -190,6 +223,8 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       expect(gap).toBeGreaterThanOrEqual(0);
       expect(gap).toBeLessThanOrEqual(12);
     }
+
+    await copyHistoricalReply(win, 'standard');
 
     // Expanded by the user: each stretch shows its own command rows, and nothing else moves.
     await work.nth(0).click();
@@ -235,6 +270,11 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(await reopened.getByText('A blanket kill would be unsafe', { exact: false }).isVisible()).toBe(true);
     expect(await reopened.locator('.work-head').count()).toBe(3);
     expect(await reopened.locator('.work-body').count()).toBe(0);
+
+    await reopened.keyboard.press('Control+k');
+    await reopened.locator('.palette input').fill('Zen interface');
+    await reopened.locator('.palette-item', { hasText: 'Switch to the Zen interface' }).click();
+    await copyHistoricalReply(reopened, 'zen');
   }, 180_000);
 
   it('shows question details, keeps context separate from the answer, and renders saved decisions', async () => {
@@ -442,6 +482,122 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(landedStandard).toBeGreaterThanOrEqual(0);
     expect(landedStandard).toBeLessThanOrEqual(60);
     await win.screenshot({ path: path.join(shots, 'transcript-08-pinned-standard-jumped.png') });
+  }, 120_000);
+
+  it('labels a saved Routine fire and keeps the Routines tab and sidebar clock in sync', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-routines-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    const sid = 's_routines_e2e';
+    const dir = path.join(userData, 'sessions', sid);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(project);
+    const session: SessionMeta = {
+      id: sid, title: 'Routine notes', createdAt: T, updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      cwd: project, status: 'idle', harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 2 }
+    };
+    const recurring: Routine = {
+      id: 'r_0000000000000001', sessionId: sid, name: 'Review notes', prompt: 'Summarize the latest notes.',
+      kind: 'every', spec: '15m', createdAt: T - 900_000, nextRunAt: Date.now() + 900_000,
+      runs: 1, lastRunAt: T, lastOutcome: { at: T, result: 'sent' }, paused: false, pending: false
+    };
+    const once: Routine = {
+      ...recurring, id: 'r_0000000000000002', name: 'Check reminders', kind: 'in', spec: '45m',
+      nextRunAt: Date.now() + 2_700_000, runs: 0, lastRunAt: undefined, lastOutcome: undefined
+    };
+    const items: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T - 100, text: 'Find my notes.' },
+      { id: 'a1', kind: 'assistant', ts: T - 99, text: 'I found the notes.' },
+      { id: 't1', kind: 'turn', ts: T - 98, status: 'completed' },
+      { id: 'u2', kind: 'user', ts: T, text: recurring.prompt, routine: { id: recurring.id, name: recurring.name } },
+      { id: 'a2', kind: 'assistant', ts: T + 1, text: Array.from({ length: 30 }, (_, i) => `Note ${i + 1}: a point from the review.`).join('\n\n') },
+      { id: 't2', kind: 'turn', ts: T + 2, status: 'completed' }
+    ];
+    let routineApp: ElectronApplication | undefined;
+    try {
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard', windowBounds: RUNNER_WINDOW }));
+      await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+      await fs.writeFile(path.join(userData, 'routines.json'), JSON.stringify({ version: 1, routines: [recurring, once] }));
+      await fs.writeFile(path.join(dir, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+      const packaged = process.env.HARNESS_E2E_EXE;
+      routineApp = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData), timeout: 60_000
+      });
+      const win = await routineApp.firstWindow();
+      await win.waitForSelector('.brand', { timeout: 60_000 });
+      await expectQuietWindow(routineApp);
+      await win.setViewportSize({ width: 1280, height: 860 });
+      const clock = win.getByTestId('session-row').getByRole('button', { name: 'Open routines' });
+      await clock.waitFor({ state: 'visible' });
+      const topTabs = win.locator('.panel-top > .panel-tabs');
+      const titleMenu = win.locator('.menubar');
+      const viewMenu = titleMenu.getByRole('button', { name: 'View', exact: true });
+      const menuRoutines = titleMenu.getByRole('button', { name: 'Routines', exact: true });
+      await viewMenu.click();
+      await menuRoutines.click();
+      const routinesTab = topTabs.getByRole('button', { name: 'Routines', exact: true });
+      await expect.poll(() => routinesTab.getAttribute('class')).toContain('active');
+      await topTabs.getByRole('button', { name: 'Goal', exact: true }).click();
+      await topTabs.getByRole('button', { name: 'Close panel' }).click();
+      await topTabs.waitFor({ state: 'detached' });
+      await clock.click({ button: 'right' });
+      await win.getByTestId('context-menu').getByRole('menuitem', { name: 'Rename' }).waitFor();
+      await win.keyboard.press('Escape');
+      await clock.click();
+      const list = win.getByRole('list', { name: 'Session Routines' });
+      const review = list.getByRole('listitem').filter({ hasText: 'Review notes' });
+      const reminders = list.getByRole('listitem').filter({ hasText: 'Check reminders' });
+      await review.getByText('every 15m · Runs: 1').waitFor();
+      await reminders.getByText('Once · Runs: 0').waitFor();
+      await expect.poll(() => list.getByRole('listitem').count()).toBe(2);
+      await fs.mkdir(shots, { recursive: true });
+      await win.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect((await win.locator('aside.panel').boundingBox())?.width).toBe(420);
+      await topTabs.screenshot({ path: path.join(shots, 'routines-tabstrip-with-routines.png') });
+      await win.locator('aside.panel').screenshot({ path: path.join(shots, 'routines-tab.png') });
+
+      // At the bottom of the long Routine answer, only the actual user's message is pinnable.
+      await expect.poll(() => win.locator('.pinned-prompt').allTextContents(), { timeout: 10_000 }).toEqual([expect.stringContaining('Find my notes.')]);
+      const fire = win.locator('.msg-user').filter({ hasText: recurring.prompt });
+      await fire.getByText('Routine · Review notes', { exact: true }).waitFor({ state: 'visible' });
+      expect(await fire.getByRole('button', { name: 'Edit and rerun message' }).count()).toBe(0);
+      await fire.screenshot({ path: path.join(shots, 'routines-transcript-label.png') });
+
+      await review.getByRole('button', { name: 'Pause' }).click();
+      await review.getByRole('button', { name: 'Resume' }).waitFor();
+      expect(await clock.isVisible()).toBe(true);
+      await reminders.getByRole('button', { name: 'Pause' }).click();
+      await clock.waitFor({ state: 'detached' });
+      await reminders.getByRole('button', { name: 'Resume' }).click();
+      await clock.waitFor({ state: 'visible' });
+      await reminders.getByRole('button', { name: 'Remove' }).click();
+      await win.getByRole('dialog', { name: 'Remove Routine?' }).getByRole('button', { name: 'Remove Routine' }).click();
+      await reminders.waitFor({ state: 'detached' });
+      await clock.waitFor({ state: 'detached' });
+      expect(await list.getByRole('listitem').count()).toBe(1);
+      expect(await review.getByRole('button', { name: 'Resume' }).isVisible()).toBe(true);
+      await review.getByRole('button', { name: 'Remove' }).click();
+      await win.getByRole('dialog', { name: 'Remove Routine?' }).getByRole('button', { name: 'Remove Routine' }).click();
+      await routinesTab.waitFor({ state: 'detached' });
+      await list.waitFor({ state: 'detached' });
+      await expect.poll(() => topTabs.getByRole('button', { name: 'Changes', exact: true }).getAttribute('class')).toContain('active');
+      await viewMenu.click();
+      await titleMenu.getByRole('button', { name: 'Changes', exact: true }).waitFor();
+      expect(await menuRoutines.count()).toBe(0);
+      await win.keyboard.press('Escape');
+      const tabTops = await topTabs.locator('.panel-tab').evaluateAll((tabs) => tabs.map((tab) => tab.getBoundingClientRect().top));
+      expect(tabTops).toHaveLength(6);
+      expect(new Set(tabTops).size).toBe(1);
+      expect((await topTabs.boundingBox())?.height, 'tabs and close button fit on one row at 420px without Routines').toBe(40);
+      await topTabs.screenshot({ path: path.join(shots, 'routines-tabstrip-after.png') });
+    } finally {
+      await routineApp?.close();
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 4 });
+    }
   }, 120_000);
 
   it('draws a mermaid block as a diagram, keeps its source a click away, and leaves a broken one as code', async () => {

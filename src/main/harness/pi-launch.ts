@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { EffortLevel, ModelRef, PermissionMode } from '../../shared/types';
-import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, VOCS_MEMORY_SERVER_ID } from '../mcp/memory';
+import { GATEWAY_SERVERS, isGatewayDefinition } from '../mcp/gateway-servers';
 import { installPiAgentOverrides } from '../pi-agents';
 import { withSessionId } from '../session-env';
 import { errorMessage, withTimeout } from '../util/async';
@@ -100,14 +100,13 @@ export async function preparePiLaunch(
   }
 
   const mcpServers = (await ctx.mcpServers()).map(({ def }) => def);
-  // The bridge consumes the gateway definitions (memory) from the launch environment,
-  // never the file. Also exclude incomplete gateway definitions rather than persisting any part of them.
-  const gatewayServers = mcpServers.filter((server) => server.id === VOCS_MEMORY_SERVER_ID
-    && (server.env?.[MEMORY_GATEWAY_URL_ENV] !== undefined || server.env?.[MEMORY_GATEWAY_TOKEN_ENV] !== undefined));
+  // The bridge consumes gateway definitions from the launch environment, never the file.
+  // Exclude incomplete gateway definitions from the file, too.
+  const gatewayServers = mcpServers.filter((server) => GATEWAY_SERVERS.some((gateway) => isGatewayDefinition(server, gateway)));
   const ephemeral = gatewayServers;
   const persisted = mcpServers.filter((server) => !gatewayServers.includes(server));
   const extensionPaths = [
-    ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts']
+    ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
       .map((name) => ctx.runtime.resource('pi', name)),
     ctx.runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts'),
   ];
@@ -128,7 +127,8 @@ export async function preparePiLaunch(
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
   // Never inherit another session's MCP config or gateway capabilities.
-  const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG', MEMORY_GATEWAY_URL_ENV, MEMORY_GATEWAY_TOKEN_ENV];
+  const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG',
+    ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];
   for (const key of Object.keys(env)) {
     if (reservedEnv.includes(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
   }

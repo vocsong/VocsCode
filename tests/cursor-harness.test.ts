@@ -10,6 +10,7 @@ import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
 import { defaultSettings } from '../src/main/settings';
 import { CURSOR_STATIC_MODELS, emptyUsage } from '../src/main/models/static-models';
 import { CursorAdapter } from '../src/main/harness/cursor';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
@@ -134,11 +135,10 @@ function makeCtx(overrides: Partial<SessionMeta> = {}): { ctx: HarnessContext; m
   };
   const events: SessionEvent[] = [];
   const items = new Map<string, TranscriptItem>();
-  const ctx: HarnessContext = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id,
     session: () => meta,
     settings: appSettings,
-    runtime: null as unknown as HarnessContext['runtime'],
     sessionDir: '/tmp/s1',
     permissionMode: () => meta.config.permissionMode,
     effort: () => meta.config.effort ?? undefined,
@@ -162,7 +162,7 @@ function makeCtx(overrides: Partial<SessionMeta> = {}): { ctx: HarnessContext; m
     log: () => undefined,
     readJson: async () => null,
     writeJson: async () => undefined
-  };
+  });
   return { ctx, meta, events, items };
 }
 

@@ -2,6 +2,11 @@
  * Where a file named in a session is read from, and what happens to one outside it. Shared by the
  * store's `revealFile` (which selects the editor drawer, the Files tab or the system file manager)
  * and the drawer itself (which reads and shows the file).
+ *
+ * A file outside the session folder is never written. On desktop an absolute path opens in the
+ * drawer read-only through `fs:readExternal` / `fs:readImageExternal` (local, bounded, refusing
+ * network and device forms), an HTML page opens in the browser, and a transport without those
+ * channels falls back to showing the file in the system file manager.
  */
 import { canInvoke, invoke, invokeErrorMessage, isMac, platform } from './api';
 
@@ -12,8 +17,9 @@ export function fileManagerName(): string {
 }
 
 /**
- * A file outside the session folder is never read. On the desktop an absolute path is shown in the
- * system file manager instead (nothing is read or launched); anywhere else it is refused.
+ * The last resort for a file outside the session folder: reveal it in the system file manager,
+ * nothing read or launched. Desktop sessions preview these through `revealFile` instead and only
+ * land here when the read channels are unavailable or the path is not absolute.
  */
 export async function showOutsideFile(sessionId: string, root: string, target: string, toast: (text: string, kind: 'info' | 'error') => void): Promise<void> {
   if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(target) || !canInvoke('app:showInFolder')) {

@@ -27,6 +27,8 @@ export interface FilePreviewTarget {
   line?: number;
   /** An exact path (a Files row, a chosen match): read as is, without the shortened-name lookup. */
   exact?: boolean;
+  /** An absolute path outside the session folder, read read-only through `fs:readExternal`. */
+  external?: boolean;
   /** Tells two opens of the same path apart, so clicking a link again reloads the file. */
   nonce: number;
 }

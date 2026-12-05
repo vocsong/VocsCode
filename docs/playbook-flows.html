@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="vocs-skill-pack-version" content="13">
+<meta name="vocs-skill-pack-version" content="14">
 <meta name="vocs-flow-updated" content="2026-12-03">
 <title>Vocs Code · v* playbooks — skills and end-to-end flows</title>
 <style>
@@ -238,7 +238,7 @@
         <li>Findings need evidence (failing command, quoted rule, exact code path). No evidence → dropped.</li>
         <li><b>Gate integrity</b> (lead, always): deleted/skipped tests, removed asserts, raised timeouts, suppressions, retries, edited pins — named to you even if accepted.</li>
         <li><b>Blast radius</b> for contracts, persistence, permissions, concurrency, IPC: name the one fact safety rests on, prove it up the rungs: said → read → walked → tested → reproduced.</li>
-        <li>Round 2+: only evidenced blockers/majors block. <b>3 rounds → escalate</b> to you.</li>
+        <li>Round 2+: the brief asks only whether each prior finding is fixed and whether the fix regressed the changed hunks; a new issue in unchanged code needs a blocker repro, else Notes. Only evidenced blockers/majors block. <b>3 rounds → escalate</b> to you.</li>
       </ul>
     </div>
     <div class="stage" style="--c:var(--ship)">
@@ -269,7 +269,7 @@
           <rect class="s" x="150" y="20" width="120" height="44" rx="8" style="stroke:var(--gate)"/><text x="210" y="40" text-anchor="middle">probe builder</text><text class="lbl" x="210" y="55" text-anchor="middle">1-line, no tools</text>
           <rect class="s" x="300" y="20" width="110" height="44" rx="8"/><text x="355" y="40" text-anchor="middle">start</text><text class="lbl" x="355" y="55" text-anchor="middle">worktree + brief</text>
           <rect class="s" x="450" y="20" width="110" height="44" rx="8" style="stroke:var(--lead)"/><text x="505" y="47" text-anchor="middle">running</text>
-          <rect class="s" x="590" y="120" width="100" height="44" rx="8" style="stroke:var(--ship)"/><text x="640" y="140" text-anchor="middle">stalled</text><text class="lbl" x="640" y="155" text-anchor="middle">15m quiet / 2×est</text>
+          <rect class="s" x="590" y="120" width="100" height="44" rx="8" style="stroke:var(--ship)"/><text x="640" y="140" text-anchor="middle">stalled</text><text class="lbl" x="640" y="155" text-anchor="middle">15m no log/new proc · 2×est</text>
           <rect class="s" x="390" y="140" width="100" height="44" rx="8" style="stroke:var(--proof)"/><text x="440" y="167" text-anchor="middle">done</text>
           <rect class="s" x="250" y="140" width="100" height="44" rx="8" style="stroke:var(--danger)"/><text x="300" y="160" text-anchor="middle">failed</text><text class="lbl" x="300" y="175" text-anchor="middle">or process gone</text>
           <rect class="s" x="390" y="240" width="140" height="44" rx="8" style="stroke:var(--indep)"/><text x="460" y="260" text-anchor="middle">lead: vverify §4–5</text><text class="lbl" x="460" y="275" text-anchor="middle">+ vreview</text>
@@ -304,7 +304,9 @@
       <ul style="font-size:13px;padding-left:18px">
         <li>Builder default: <code>same-as-lead</code>; override with <code>Builder: &lt;harness&gt; · &lt;model&gt; · &lt;thinking&gt;</code> in <code>notes/vfeature.md</code>. Never switched silently.</li>
         <li>Builders commit only on their own branch, never push. A branch with an upstream the lead didn't create is refused.</li>
-        <li>Brief says “follow vverify §1–3 and stop; the lead runs §4–5”.</li>
+        <li>Brief says “follow vverify §1–3 and stop; the lead runs §4–5” and “don't write <code>runs.jsonl</code>”: only the lead keeps the run record.</li>
+        <li>Pi builders run with <code>--mode json</code> so the log streams; a new descendant process also counts as activity.</li>
+        <li><code>stop</code>/cleanup kill every live descendant (fresh snapshot, deepest first). A held run keeps its worktrees through <code>sweep</code>.</li>
         <li><code>status</code> at the start of every turn; each finish/failure/stall reported once.</li>
         <li>Cleanup unlinks junctions before removing worktrees and won't delete a branch other open PRs target.</li>
       </ul>
@@ -340,7 +342,7 @@
     <div class="box">
       <h3 style="margin-top:0">What gets written where</h3>
 <div class="tree"><span class="c">&lt;main checkout&gt;/.vocs-code/playbooks/   ← listed in .git/info/exclude</span>
-├─ runs.jsonl                 <span class="c">start + end line per run, paired by "run" id</span>
+├─ runs.jsonl                 <span class="c">start + end line per run, paired by "run" id; lead only</span>
 ├─ evidence/&lt;branch-key&gt;.md   <span class="c">builder proof: SHAs, commands, exits, logs, fails-before</span>
 ├─ verdicts/&lt;branch-key&gt;.json <span class="c">VERIFIED|INCONCLUSIVE|… keyed to patch-id</span>
 ├─ logs/                      <span class="c">full outputs, review briefs, .diff, .out/.err</span>

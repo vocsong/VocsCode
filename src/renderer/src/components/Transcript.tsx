@@ -78,9 +78,17 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const onImageExpand = useCallback((images: LightboxImage[], index: number) => {
     setLightbox({ images, index });
   }, []);
-  /** Inline file references (`\`src/store.ts\``) preview in the split view beside this session. */
+  /** Inline file references (`\`src/store.ts\``) preview in the split view beside this session.
+   *  An HTML file has no useful source preview: it opens in the browser, the way double-clicking it
+   *  in the file manager would. */
   const openFile = useCallback(
-    (path: string, line?: number) => useStore.getState().revealFile(session.id, path, line),
+    (path: string, line?: number) => {
+      if (/\.(?:html?|xhtml)$/i.test(path)) {
+        void invoke('app:openLocalDocument', { path, sessionId: session.id });
+        return;
+      }
+      useStore.getState().revealFile(session.id, path, line);
+    },
     [session.id]
   );
   const canEdit = caps.editAndResend && session.config.harness === 'native' && session.status === 'idle';
@@ -271,7 +279,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // Your message for the stretch being read floats at the top once it scrolls away. Row offsets
   // cover unmounted rows too, so this works the same with windowing on.
   // App-written rows never become the pinned prompt.
-  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && !c.item.origin ? [i] : [])), [chunks]);
+  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine ? [i] : [])), [chunks]);
   const [pinned, setPinned] = useState(-1);
   const rowBase = useRef(0);
   useLayoutEffect(() => {

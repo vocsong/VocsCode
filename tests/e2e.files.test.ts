@@ -104,6 +104,8 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await fs.writeFile(imagePath, Buffer.from(png, 'base64'));
     await fs.writeFile(absoluteImagePath, Buffer.from(absolutePng, 'base64'));
     await fs.writeFile(path.join(tmp, 'outside.png'), Buffer.from(png, 'base64'));
+    // A non-image outside the folder: the drawer previews it read-only, so it gets its own kind.
+    await fs.writeFile(path.join(tmp, 'outside.txt'), 'outside the session folder');
     await fs.writeFile(path.join(checkout, '.env'), 'DO_NOT_RENDER_THIS_SECRET');
     await fs.writeFile(path.join(checkout, 'README.md'), 'An image preview must not open this file.');
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
@@ -117,7 +119,8 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     const text = [
       '**Relative screenshot**', '![Relative screenshot](tests/artifacts/shot%20with%20spaces.png)',
       '**Absolute screenshot**', `![Absolute screenshot](<${absoluteImagePath.replace(/\\/g, '/')}>)`,
-      '<a class="file-ref" data-file="README.md" role="link" tabindex="0">![Linked screenshot](tests/artifacts/shot%20with%20spaces.png)</a>',
+      // An image inside a markdown link: the image previews, the enclosing link never activates.
+      '[![Linked screenshot](tests/artifacts/shot%20with%20spaces.png)](README.md)',
       '![Missing screenshot](tests/artifacts/missing.png)',
       '![Outside screenshot](../outside.png)',
       '![Not an image](.env)',
@@ -128,6 +131,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
         '[Artifact folder](tests/artifacts/)',
         '[Screenshot file](tests/artifacts/shot%20with%20spaces.png)',
         `[Outside file](<${path.join(tmp, 'outside.png').replace(/\\/g, '/')}>)`,
+        `[Outside text](<${path.join(tmp, 'outside.txt').replace(/\\/g, '/')}>)`,
         '[Send mail](mailto:help@example.com)',
         '[Section anchor](#section)',
       ].join(' · '),
@@ -161,7 +165,8 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     const markdown = message.locator('.md');
     const actions = [
       ['external', 'External site'], ['pr', 'Demo pull request'], ['file', 'Workspace readme'],
-      ['folder', 'Artifact folder'], ['image-file', 'Screenshot file'], ['explorer', 'Outside file'],
+      ['folder', 'Artifact folder'], ['image-file', 'Screenshot file'], ['external-image', 'Outside file'],
+      ['external-file', 'Outside text'],
       ['image-preview', 'Preview Relative screenshot'],
     ] as const;
     const colors = await Promise.all(actions.map(async ([kind, name]) => {
@@ -498,16 +503,22 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     expect(await win.getByTestId('session-panes').getByTestId('file-pane').count()).toBe(0);
     expect(await win.locator('[data-testid="session-pane"].active').count()).toBe(1);
     expect(await win.getByTestId('session-pane').isVisible()).toBe(true);
-    const pillColors = (label: Locator) => label.locator('.harness-pill[data-harness="native"]').evaluate((el) => {
-      const { color, backgroundColor } = getComputedStyle(el);
-      return { color, backgroundColor };
+    const pillLogo = (label: Locator) => label.locator('.harness-pill[data-harness="native"]').evaluate((el) => {
+      const svg = el.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+      const rect = svg?.getBoundingClientRect();
+      return {
+        logo: svg?.getAttribute('data-logo') ?? null,
+        backgroundColor: getComputedStyle(el).backgroundColor,
+        rendered: !!rect && rect.width > 0 && rect.height > 0
+      };
     });
     const sessionLabel = ['Native', 'project', '|', session.title];
     const previewLabel = filePane.locator('.file-preview-head .session-label');
     await previewLabel.waitFor();
     expect(await previewLabel.locator(':scope > span').allTextContents()).toEqual(sessionLabel);
-    const conversationColors = await pillColors(win.locator('.pane.active .header .session-label'));
-    expect(await pillColors(previewLabel)).toEqual(conversationColors);
+    const conversationLogo = await pillLogo(win.locator('.pane.active .header .session-label'));
+    expect(conversationLogo).toEqual({ logo: 'native', backgroundColor: 'rgba(0, 0, 0, 0)', rendered: true });
+    expect(await pillLogo(previewLabel)).toEqual(conversationLogo);
 
     // Check the painted gutter and syntax colors as the System scheme changes in the open editor.
     const syntaxLine = editor.locator('.cm-line').filter({ hasText: /^export const line300 = "target";$/ });
@@ -689,7 +700,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
     await resultLabel.waitFor({ timeout: 10_000 });
     expect(await toolResult.count()).toBe(0);
     expect(await resultLabel.locator(':scope > span').allTextContents()).toEqual(sessionLabel);
-    expect(await pillColors(resultLabel)).toEqual(conversationColors);
+    expect(await pillLogo(resultLabel)).toEqual(conversationLogo);
     await result.click();
     const match = win.locator('[data-item-id="history200"]');
     await match.waitFor({ state: 'visible', timeout: 10_000 });

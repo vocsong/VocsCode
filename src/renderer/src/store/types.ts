@@ -3,6 +3,7 @@
  */
 import type { AgentState } from '../../../shared/agent';
 import type { IpcRequest } from '../../../shared/ipc';
+import type { NotificationBannerPayload } from '@shared/notification-banners';
 import type { ProcessSummary } from '../../../shared/processes';
 import type { SharedSkillReceipt } from '../../../shared/shared-skills';
 import type { TerminalInfo } from '../../../shared/terminal';
@@ -22,7 +23,8 @@ import type {
 import type { DropZone, PaneLayout, PaneOrientation, PaneSide } from '../panes';
 import type { Pins, PinSide } from '../pins';
 
-export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'usage' | 'terminal';
+export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'routines' | 'usage' | 'terminal';
+export const DEFAULT_PANEL_TAB: PanelTab = 'changes';
 /** The Git panel's inner view: the repo, its worktrees, or the two GitHub lists. */
 export type GitPanelView = 'branches' | 'worktrees' | 'prs' | 'issues';
 /** The panel's lower half: live session services rather than workspace views. */
@@ -61,6 +63,7 @@ export interface Toast {
   id: string;
   kind: 'info' | 'success' | 'error';
   text: string;
+  banner?: NotificationBannerPayload;
 }
 
 /** What a host shell asks of the shared store (web shells configure it before mounting). */
@@ -250,6 +253,7 @@ export interface State {
   openVesta(prefill?: string): void;
   toast(text: string, kind?: Toast['kind']): void;
   dismissToast(id: string): void;
+  openNotificationBanner(id: string): void;
   refreshAvailability(): Promise<void>;
   recordHarnessAvailability(harness: HarnessId, availability: HarnessAvailability): void;
   /** Fetches a model catalog only when that lane has no cached or pending entry. */

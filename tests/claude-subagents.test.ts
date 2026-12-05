@@ -13,6 +13,7 @@ import { readSubagentRun, subagentDir } from '../src/main/subagents';
 import type { HarnessContext } from '../src/main/harness/types';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { SubagentRun, SubagentRunStatus } from '../src/shared/subagents';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 
@@ -42,11 +43,11 @@ async function stubCtx(): Promise<Stub> {
     harnessRef: {},
     usage: { ...ZERO_USAGE }
   };
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => ({ claude: { settingSources: [], useProviderKey: false }, pi: { extraArgs: [] }, providers: [] }) as never,
-    runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) } as never,
+    runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     sessionDir: dir,
     permissionMode: () => 'ask' as const,
     effort: () => undefined,
@@ -58,7 +59,7 @@ async function stubCtx(): Promise<Stub> {
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
   return { ctx, events, dir };
 }
 

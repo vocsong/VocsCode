@@ -27,7 +27,7 @@ export function search(root: HTMLElement, query: string): Match[] {
     acceptNode(n) {
       const p = n.parentElement;
       // A drawn Mermaid block keeps its source next to the diagram; only the view on screen counts.
-      if (!p || p.closest(`script, style, textarea, .find-bar, .stamp, .codeblock[data-view='diagram'] > pre, .codeblock[data-view='code'] > .codeblock-diagram`)) return NodeFilter.FILTER_REJECT;
+      if (!p || p.closest(`script, style, textarea, .find-bar, .stamp, .msg-copy-response, .codeblock[data-view='diagram'] > pre, .codeblock[data-view='code'] > .codeblock-diagram`)) return NodeFilter.FILTER_REJECT;
       return n.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     },
   });

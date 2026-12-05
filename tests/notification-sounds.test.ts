@@ -9,6 +9,13 @@ import type { AppSettings } from '../src/shared/types';
 
 const events = { turnCompleted: 'bell', turnFailed: 'pulse', question: 'pop', approval: 'chime' } as const;
 
+it('defaults in-app banners on independently of native banners and tones', () => {
+  const prefs = normalizeSettings({ notifications: false });
+  expect(prefs.notificationBanners).toEqual({
+    enabled: true, events: { turnCompleted: true, turnFailed: true, question: true, approval: true }
+  });
+});
+
 it('sends the configured session cue even with desktop banners disabled', () => {
   const prefs = normalizeSettings({ notifications: false, notificationSounds: { enabled: true, events } });
   const send = vi.fn();

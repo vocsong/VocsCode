@@ -21,7 +21,7 @@ import { promises as fs } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, type TestContext } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright-core';
 import { MCP_BUILTIN_IDS, type ProviderConfig, type SessionMeta, type TranscriptItem } from '../src/shared/types';
 import { HARNESSES } from '../src/shared/harness-meta';
@@ -91,10 +91,14 @@ async function expectSessionLabel(container: Locator, expected: { harness: Sessi
   await pill.waitFor({ timeout: 10_000 });
   const parts = expected.project !== undefined ? [expected.pill, expected.project, '|', expected.name] : [expected.pill, expected.name];
   expect(await label.locator(':scope > span').allTextContents()).toEqual(parts);
-  return pill.evaluate((el) => {
-    const { color, backgroundColor } = getComputedStyle(el);
-    return { color, backgroundColor };
+  const logo = await pill.evaluate((el) => {
+    const svg = el.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+    const { backgroundColor } = getComputedStyle(el);
+    const rect = svg?.getBoundingClientRect();
+    return { logo: svg?.getAttribute('data-logo') ?? null, backgroundColor, rendered: !!rect && rect.width > 0 && rect.height > 0 };
   });
+  expect(logo).toEqual({ logo: expected.harness, backgroundColor: 'rgba(0, 0, 0, 0)', rendered: true });
+  return logo;
 }
 
 async function expectMenuLeft(menu: Locator, target: Locator): Promise<void> {
@@ -364,8 +368,9 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await inventory.getByRole('button', { name: 'Scan worktrees and branches', exact: true }).isEnabled()).toBe(true);
   }, 60_000);
 
-  it('installs the playbook skills into isolated harness homes, announces them once, and switches a harness off and on', async () => {
+  async function skillPackFixture(onTestFinished: TestContext['onTestFinished']) {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-skill-pack-')));
+    onTestFinished(() => fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 }));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
     const skills = { claude: path.join(userData, 'claude', 'skills'), codex: path.join(userData, 'codex', 'skills'), pi: path.join(userData, 'pi', 'skills') };
@@ -375,10 +380,31 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     // The user's own skill that happens to share a bundled name: never overwritten.
     await fs.mkdir(path.join(skills.claude, 'vgrill'), { recursive: true });
     await fs.writeFile(path.join(skills.claude, 'vgrill', 'SKILL.md'), 'my own grill\n');
-    const sync = { VOCS_CODE_SKILL_SYNC: '1' };
+    return { userData, skills, launchSkills: () => launch(userData, desktopEntry, { VOCS_CODE_SKILL_SYNC: '1' }) };
+  }
+
+  it('defaults to Claude with its name clash when Manage opens populated Claude and Codex skill inventories', async ({ onTestFinished }) => {
+    const { launchSkills } = await skillPackFixture(onTestFinished);
+    const win = await launchSkills();
+    const notice = win.getByRole('dialog', { name: 'Playbook skills added', exact: true });
+    await notice.getByRole('button', { name: 'Manage', exact: true }).click();
+    await notice.waitFor({ state: 'hidden' });
+    const panel = win.getByRole('tabpanel', { name: 'Native & built-in', exact: true });
+    for (const name of [/^Claude Agent SDK/, /^Codex/]) {
+      await panel.getByRole('button', { name }).getByText(/^[1-9]\d*$/).waitFor();
+    }
+    // No harness click: assert the winner once the async inventory selects a tab.
+    const selected = panel.locator('.skills-tabs .atab.active');
+    await selected.waitFor();
+    expect(await selected.textContent(), 'Manage defaults to Claude with both inventories populated').toMatch(/^Claude Agent SDK/);
+    await panel.getByTestId('skill-pack-claude').getByText(/1 name clash \(left alone\)/).waitFor();
+  }, 60_000);
+
+  it('installs the playbook skills into isolated harness homes, announces them once, and switches a harness off and on', async ({ onTestFinished }) => {
+    const { userData, skills, launchSkills } = await skillPackFixture(onTestFinished);
     const exists = (p: string) => fs.stat(p).then(() => true, () => false);
 
-    let win = await launch(userData, desktopEntry, sync);
+    let win = await launchSkills();
     const notice = win.getByRole('dialog', { name: 'Playbook skills added', exact: true });
     await notice.waitFor();
     for (const label of ['Claude Agent SDK', 'Codex', 'Pi']) await notice.getByText(label, { exact: false }).first().waitFor();
@@ -389,30 +415,49 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await exists(path.join(skills.pi, 'vcore', 'CREDITS.md'))).toBe(true);
     expect(await fs.readFile(path.join(skills.claude, 'vgrill', 'SKILL.md'), 'utf8')).toBe('my own grill\n');
 
+    // Click Codex on the first paint of the asynchronous inventory, before a stale default-tab
+    // effect can steal the click. A Playwright click after the panel settles misses that race.
+    await win.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const codex = [...document.querySelectorAll<HTMLButtonElement>('.skills-library-panel .skills-tabs button')]
+          .find((button) => button.textContent?.startsWith('Codex'));
+        if (!codex) return;
+        observer.disconnect();
+        codex.click();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
     // Manage → Skills, native library; the notice is gone for good.
     await notice.getByRole('button', { name: 'Manage', exact: true }).click();
     await notice.waitFor({ state: 'hidden' });
     expect(await win.getByRole('tab', { name: 'Native & built-in', exact: true }).getAttribute('aria-selected')).toBe('true');
     await expect.poll(async () => JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')).skillPack?.noticeSeen).toBe(true);
-    await win.getByTestId('skill-pack-claude').getByText(/1 name clash \(left alone\)/).waitFor();
-
-    await win.locator('.skills-tabs .atab', { hasText: 'Codex' }).click();
+    const codexTab = win.getByRole('tabpanel', { name: 'Native & built-in', exact: true }).getByRole('button', { name: /^Codex/ });
+    const claudePack = win.getByTestId('skill-pack-claude');
     const codexPack = win.getByTestId('skill-pack-codex');
+    await codexPack.or(claudePack).waitFor(); // A switch must have loaded whichever tab won.
+    expect(await codexTab.evaluate((tab) => tab.classList.contains('active')), 'the first inventory response keeps the Codex click').toBe(true);
     const codexSwitch = codexPack.getByRole('checkbox', { name: 'Vocs playbooks for Codex', exact: true });
     expect(await codexSwitch.isChecked()).toBe(true);
     await codexPack.locator('label.toggle').click();
     await expect.poll(() => codexSwitch.isChecked()).toBe(false);
     await codexPack.getByText(/Off — Vocs Code keeps no playbook skills here/).waitFor();
+    // The count changes only after the saved switch triggers a second inventory response.
+    await codexTab.getByText('0', { exact: true }).waitFor();
+    expect(await codexTab.evaluate((tab) => tab.classList.contains('active')), 'the late inventory refresh keeps Codex selected').toBe(true);
+    expect(await codexSwitch.isChecked()).toBe(false);
     expect(await exists(path.join(skills.codex, 'vfeature'))).toBe(false);
     expect(JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8')).skillPack.disabled).toEqual(['codex']);
     expect(await exists(path.join(skills.claude, 'vfeature', 'SKILL.md'))).toBe(true);
     await win.screenshot({ path: path.join(shots, 'session-view-08-skill-pack-switch.png') });
 
-    // Switched off survives a restart (startup sync skips Codex) and the notice stays dismissed.
+    // Restart without the early click: Claude still opens by default and shows the name clash.
+    // Startup sync skips the disabled Codex pack and the notice stays dismissed.
     await app?.close();
-    win = await launch(userData, desktopEntry, sync);
+    win = await launchSkills();
     await win.getByRole('button', { name: 'Skills', exact: true }).click();
     await win.getByRole('tab', { name: 'Native & built-in', exact: true }).click();
+    await win.getByTestId('skill-pack-claude').getByText(/1 name clash \(left alone\)/).waitFor();
     await win.locator('.skills-tabs .atab', { hasText: 'Codex' }).click();
     const again = win.getByTestId('skill-pack-codex');
     expect(await again.getByRole('checkbox', { name: 'Vocs playbooks for Codex', exact: true }).isChecked()).toBe(false);
@@ -758,13 +803,25 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     const claudeColors = await expectSessionLabel(claudeRow, { harness: claude.harness, pill: claude.pill, name: claude.name });
     const nativeColors = await expectSessionLabel(nativeRow, { harness: native.harness, pill: native.pill, name: native.name });
     expect(await claudeRow.locator('.session-label-project, .session-label-separator').count()).toBe(0);
-    const palette = await win.locator('.session-row .harness-pill').evaluateAll((pills) => pills.map((pill) => {
-      const { color, backgroundColor } = getComputedStyle(pill);
-      return { harness: pill.getAttribute('data-harness'), color, backgroundColor };
+    const logos = await win.locator('.session-row .harness-pill').evaluateAll((pills) => pills.map((pill) => {
+      const svg = pill.querySelector<SVGSVGElement>(':scope > svg.harness-logo');
+      const { backgroundColor } = getComputedStyle(pill);
+      const pillRect = pill.getBoundingClientRect();
+      const rect = svg?.getBoundingClientRect();
+      const markup = (svg?.innerHTML ?? '').replace(/id="[^"]+"/g, 'id="X"').replace(/url\(#[^)]+\)/g, 'url(#X)');
+      return {
+        harness: pill.getAttribute('data-harness'),
+        logo: svg?.getAttribute('data-logo') ?? null,
+        backgroundColor,
+        slotWidth: Math.round(pillRect.width),
+        rendered: !!rect && rect.width > 0 && rect.height > 0,
+        markup
+      };
     }));
-    expect(palette.map((pill) => pill.harness).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual(HARNESSES.map((harness) => harness.id).sort());
-    expect(new Set(palette.map((pill) => pill.backgroundColor)).size).toBe(HARNESSES.length);
-    expect(new Set(palette.map((pill) => pill.color)).size).toBe(HARNESSES.length);
+    expect(logos.map((pill) => pill.harness).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual(HARNESSES.map((harness) => harness.id).sort());
+    expect(logos.every((pill) => pill.backgroundColor === 'rgba(0, 0, 0, 0)' && pill.rendered && pill.logo === pill.harness)).toBe(true);
+    expect(new Set(logos.map((pill) => pill.slotWidth)).size, 'all harness logos align on one column').toBe(1);
+    expect(new Set(logos.map((pill) => pill.markup)).size).toBe(HARNESSES.length);
 
     // One header row: identity on the left, the working tree's changes and the actions on the right.
     const head = win.locator('.pane.active .header');
@@ -787,6 +844,11 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(await changes.locator('.add').innerText()).toBe('+4'); // +1 in server.ts, +2 and +1 in the new files
     expect(await changes.locator('.del').innerText()).toBe('−0');
     await win.screenshot({ path: path.join(shots, 'session-view-01-default.png') });
+    await win.evaluate(() => window.harness.invoke('settings:update', { theme: 'light' }));
+    await expect.poll(() => win.locator('html').getAttribute('data-scheme')).toBe('light');
+    await win.screenshot({ path: path.join(shots, 'session-view-01-default-light.png') });
+    await win.evaluate(() => window.harness.invoke('settings:update', { theme: 'dark' }));
+    await expect.poll(() => win.locator('html').getAttribute('data-scheme')).toBe('dark');
 
     // The turn's work is one chip with its tally, and the latest plan stays on screen while collapsed.
     const work = win.locator('.work-head');
@@ -822,10 +884,9 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     const menu = composer.getByRole('menu');
     await model.click();
     await expectMenuLeft(menu, model);
+    // The wider model panel still starts at the pill and opens its search for typing.
+    expect(await menu.getByRole('textbox', { name: 'Search models' }).evaluate((el) => el === document.activeElement)).toBe(true);
     await win.screenshot({ path: path.join(shots, 'session-view-08-model-menu.png') });
-    await menu.getByRole('menuitem', { name: 'More models' }).click();
-    await menu.getByRole('textbox', { name: 'Search models' }).waitFor();
-    await expectMenuLeft(menu, model);
     await win.keyboard.press('Escape');
     await menu.waitFor({ state: 'hidden' });
     await permission.click();
@@ -848,6 +909,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.getByPlaceholder('Type a command or session name…').waitFor({ timeout: 10_000 });
     expect(await expectSessionLabel(win.locator('.palette-item', { hasText: claude.name }), claude)).toEqual(claudeColors);
     expect(await expectSessionLabel(win.locator('.palette-item', { hasText: native.name }), native)).toEqual(nativeColors);
+    await win.screenshot({ path: path.join(shots, 'session-view-palette.png') });
     await win.keyboard.press('Escape');
     await expect.poll(() => win.locator('.palette').count()).toBe(0);
 
@@ -1090,11 +1152,15 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
       const readBolts = (animated: boolean) => electric.evaluate(async (el, animated) => {
         const svg = el as SVGSVGElement;
+        // The viewBox follows a ResizeObserver. Wait for its commit, which also repaints the paths
+        // in a layout effect, then take the initial sample without yielding again.
+        const sized = () => svg.viewBox.baseVal.width === svg.clientWidth && svg.viewBox.baseVal.height === svg.clientHeight;
+        const settleBy = performance.now() + 5000;
+        while (!sized() && performance.now() < settleBy) await new Promise((resolve) => setTimeout(resolve, 16));
         const rim = svg.querySelector<SVGRectElement>('rect')!;
         const bounds = rim.getBBox();
         const radius = rim.rx.baseVal.value;
-        const { width, height } = svg.viewBox.baseVal;
-        if (width !== svg.clientWidth || height !== svg.clientHeight || getComputedStyle(rim).visibility !== 'hidden') {
+        if (!sized() || getComputedStyle(rim).visibility !== 'hidden') {
           throw new Error('Fast rim sampler must be hidden and measured in CSS pixels');
         }
         // Where the rim sits against the composer's visible border line, in CSS pixels per side.
@@ -1313,7 +1379,36 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
       for (const width of [780, 520, 440, 320]) {
         // Exercise the real container-query layout, independently of the CI screen's maximum size.
-        await box.evaluate((el, w) => { el.style.width = `${w}px`; el.style.maxWidth = 'none'; }, width);
+        const strokes = await electric.evaluate((el, w) => {
+          const svg = el as SVGSVGElement;
+          const host = svg.parentElement!;
+          const paths = [...svg.querySelectorAll('path:is(.fast-mode-electric-trace, .fast-mode-electric-head)')];
+          const previous = new Set(paths.flatMap((path) => path.getAnimations()));
+          // Sample on the first matching viewBox mutation, not on a later frame after passive effects.
+          return new Promise<{ fresh: number; stale: number }>((resolve, reject) => {
+            const observer = new MutationObserver((records) => {
+              if (!records.some(({ target }) => target === svg) ||
+                svg.viewBox.baseVal.width !== svg.clientWidth || svg.viewBox.baseVal.height !== svg.clientHeight) return;
+              observer.disconnect();
+              clearTimeout(deadline);
+              const running = (path: Element) => path.getAnimations().filter((animation) => animation.playState === 'running');
+              resolve({
+                fresh: paths.filter((path) => records.some(({ target }) => target === path) &&
+                  running(path).some((animation) => !previous.has(animation))).length,
+                stale: paths.filter((path) => running(path).some((animation) => previous.has(animation))).length
+              });
+            });
+            const deadline = setTimeout(() => {
+              observer.disconnect();
+              reject(new Error('Fast rim did not resize with the composer'));
+            }, 5000);
+            observer.observe(svg, { subtree: true, attributeFilter: ['viewBox', 'd'] });
+            host.style.width = `${w}px`;
+            host.style.maxWidth = 'none';
+          });
+        }, width);
+        expect(strokes, `${theme}: all Fast trunks and heads repaint and restart with the ${width}px resize`)
+          .toEqual({ fresh: boltCount * 2, stale: 0 });
         await expect.poll(async () => Math.round((await box.boundingBox())!.width)).toBe(width);
         const steer = footer.getByRole('button', { name: 'Steer', exact: true });
         const sendOptions = footer.getByRole('button', { name: 'Send options', exact: true });
@@ -1345,16 +1440,29 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
         if (theme === 'dark' && width === 320) {
           // Full-width menus must not overflow a split pane just to keep their left edges aligned.
           const menu = footer.getByRole('menu');
-          for (const pill of [modelPill, permission]) {
-            await pill.click();
-            await menu.waitFor();
-            const [popup, row, button] = await Promise.all([menu.boundingBox(), footer.boundingBox(), pill.boundingBox()]);
-            expect(popup!.x).toBeGreaterThanOrEqual(row!.x - 1);
-            expect(popup!.x).toBeLessThan(button!.x);
-            expect(Math.abs((popup!.x + popup!.width) - (row!.x + row!.width))).toBeLessThanOrEqual(1);
-            await win.keyboard.press('Escape');
-            await menu.waitFor({ state: 'hidden' });
-          }
+          await permission.click();
+          await menu.waitFor();
+          const [popup, row, button] = await Promise.all([menu.boundingBox(), footer.boundingBox(), permission.boundingBox()]);
+          expect(popup!.x).toBeGreaterThanOrEqual(row!.x - 1);
+          expect(popup!.x).toBeLessThan(button!.x);
+          expect(Math.abs((popup!.x + popup!.width) - (row!.x + row!.width))).toBeLessThanOrEqual(1);
+          await win.keyboard.press('Escape');
+          await menu.waitFor({ state: 'hidden' });
+
+          // The model panel is deliberately wider than a split pane: it floats above the pill, from
+          // its left edge, and stays inside the window rather than the pane.
+          await modelPill.click();
+          await menu.waitFor();
+          const [panel, pill] = await Promise.all([menu.boundingBox(), modelPill.boundingBox()]);
+          const view = win.viewportSize()!;
+          expect(panel!.width).toBeGreaterThan(row!.width);
+          expect(panel!.x).toBeGreaterThanOrEqual(0);
+          expect(panel!.x + panel!.width).toBeLessThanOrEqual(view.width);
+          expect(panel!.y).toBeGreaterThanOrEqual(0);
+          expect(panel!.y + panel!.height).toBeLessThanOrEqual(pill!.y);
+          if (pill!.x + panel!.width <= view.width - 12) expect(Math.abs(panel!.x - pill!.x)).toBeLessThanOrEqual(1);
+          await win.keyboard.press('Escape');
+          await menu.waitFor({ state: 'hidden' });
         }
 
         await sendOptions.click();
@@ -1717,8 +1825,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.locator('[data-session-id="s_switch_e2e"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'claude', pill: 'Claude', project: 'project', name: 'Continue in same worktree' });
     await win.locator('.pane.active [title="Model"]').click();
-    await win.getByRole('menuitem', { name: /Switch harness/ }).click();
-    await win.getByRole('menuitem', { name: /^Native/ }).click();
+    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Native/ }).click();
 
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Continue in same worktree' });
     const handoffBanner = win.locator('.pane.active [data-testid="composer-handoff-banner"]');
@@ -1730,8 +1837,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.locator('[data-session-id="s_switch_noshare"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'claude', pill: 'Claude', project: 'project', name: 'Skip handoff in same worktree' });
     await win.locator('.pane.active [title="Model"]').click();
-    await win.getByRole('menuitem', { name: /Switch harness/ }).click();
-    await win.getByRole('menuitem', { name: /^Native/ }).click();
+    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Native/ }).click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Skip handoff in same worktree' });
     await handoffBanner.waitFor({ timeout: 10_000 });
     await handoffBanner.getByRole('button', { name: 'Continue without prior chat', exact: true }).click();

@@ -1,25 +1,22 @@
-/** In-process SDK MCP bridges for token-bearing app stdio servers (memory) so tokens stay out of `--mcp-config` argv. */
+/** In-process SDK MCP bridges for credential-bearing app stdio servers so credentials stay out of `--mcp-config` argv. */
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import type { McpServerDef } from '../../shared/types';
-import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, VOCS_MEMORY_SERVER_ID } from '../mcp/memory';
+import { GATEWAY_SERVERS, isGatewayDefinition } from '../mcp/gateway-servers';
+import type { GatewayServer } from '../mcp/gateway-servers';
 
 /**
  * The app's token-bearing stdio servers. The SDK flattens process MCP configs (stdio env included)
  * into `--mcp-config` argv, so these are run by this host and relayed to Claude in-process, where
  * Claude reports them with the source `sdk`.
  */
-export const GATEWAY_BRIDGES = [
-  { id: VOCS_MEMORY_SERVER_ID, urlEnv: MEMORY_GATEWAY_URL_ENV, tokenEnv: MEMORY_GATEWAY_TOKEN_ENV, label: 'memory', title: 'Memory' },
-] as const;
+export const GATEWAY_BRIDGES = GATEWAY_SERVERS;
 
-export type GatewayBridge = (typeof GATEWAY_BRIDGES)[number];
-
-export function gatewayBridgeFor(def: McpServerDef): GatewayBridge | undefined {
-  return GATEWAY_BRIDGES.find((kind) => def.id === kind.id && (def.env?.[kind.urlEnv] !== undefined || def.env?.[kind.tokenEnv] !== undefined));
+export function gatewayBridgeFor(def: McpServerDef): GatewayServer | undefined {
+  return GATEWAY_BRIDGES.find((kind) => isGatewayDefinition(def, kind));
 }
 
 export const GATEWAY_ENV_NAMES = new Set<string>([
-  ...GATEWAY_BRIDGES.flatMap((kind) => [kind.urlEnv, kind.tokenEnv]),
+  ...GATEWAY_BRIDGES.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv]),
   'VOCS_CODE_MCP_EPHEMERAL'
 ]);
 
@@ -35,10 +32,10 @@ export class ClaudeGatewayBridges {
     await Promise.all(this.closers.splice(0).map((close) => close()));
   }
 
-  /** Run an app-owned, token-bearing stdio child (memory) from the SDK host, not from Claude Code. */
-  async open(def: McpServerDef, kind: GatewayBridge, cwd: string, signal: AbortSignal): Promise<McpSdkServerConfigWithInstance | undefined> {
+  /** Run an app-owned, credential-bearing stdio child from the SDK host, not from Claude Code. */
+  async open(def: McpServerDef, kind: GatewayServer, cwd: string, signal: AbortSignal): Promise<McpSdkServerConfigWithInstance | undefined> {
     if (def.builtin !== kind.id || def.transport !== 'stdio' || !def.command
-      || !def.env?.[kind.urlEnv] || !def.env?.[kind.tokenEnv]) return;
+      || !def.env?.[kind.urlEnv] || !def.env?.[kind.credentialEnv]) return;
     let close: (() => Promise<void>) | undefined;
     try {
       const [{ Client }, { StdioClientTransport }, { ListToolsRequestSchema, CallToolRequestSchema, McpError, ErrorCode }] = await Promise.all([

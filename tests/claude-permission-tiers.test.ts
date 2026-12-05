@@ -10,8 +10,9 @@ import path from 'node:path';
 import type { CanUseTool, HookCallback, HookJSONOutput, Options, PermissionResult, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ResolvedServer } from '../src/main/mcp/effective';
-import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
-import type { ApprovalDecision, PermissionMode, SessionEvent } from '../src/shared/types';
+import type { ApprovalDraft } from '../src/main/harness/types';
+import type { AppSettings, ApprovalDecision, PermissionMode, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { AsyncQueue } from '../src/main/util/async';
 import { PLAN_MODE_DENIAL } from '../src/main/harness/permissions';
 
@@ -51,11 +52,11 @@ async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision =
   const messages = new AsyncQueue<SDKMessage>();
   const setPermissionMode = vi.fn(async (_mode: string) => undefined);
   queryMock.mockReturnValue({ [Symbol.asyncIterator]: () => messages[Symbol.asyncIterator](), close: () => messages.close(), setPermissionMode });
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 'claude-tiers',
     sessionDir: ROOT,
-    session: () => ({ cwd: ROOT, config: { harness: 'claude', projectRoot: ROOT, permissionMode: mode }, harnessRef: {}, usage: {} }),
-    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, providers: [] }),
+    session: () => ({ cwd: ROOT, config: { harness: 'claude', projectRoot: ROOT, permissionMode: mode }, harnessRef: {}, usage: {} }) as SessionMeta,
+    settings: () => ({ claude: { settingSources: [], useProviderKey: false }, providers: [] }) as unknown as AppSettings,
     runtime: { resolve: () => ({ path: process.execPath, source: 'system' }) },
     permissionMode: () => mode,
     effort: () => undefined,
@@ -66,7 +67,7 @@ async function makeAdapter(initial: PermissionMode, decision: ApprovalDecision =
     updateRef: vi.fn(),
     updateMeta: vi.fn(),
     log: vi.fn()
-  } as unknown as HarnessContext;
+  });
   const adapter = new ClaudeAdapter(ctx);
   adapters.push(adapter);
   await adapter.start();

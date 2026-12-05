@@ -6,8 +6,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { emptyUsage } from '../src/main/models/static-models';
-import type { HarnessContext } from '../src/main/harness/types';
 import type { SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 interface PendingRequest {
   method: string;
@@ -19,15 +19,15 @@ interface PendingRequest {
 function fixture() {
   const events: SessionEvent[] = [];
   let queuedCount = 0;
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     emit: (e: SessionEvent) => events.push(e),
-    session: () => ({ cwd: process.cwd(), usage: emptyUsage() }),
+    session: () => ({ cwd: process.cwd(), usage: emptyUsage() }) as SessionMeta,
     permissionMode: () => 'auto',
     updateMeta: (patch: Partial<SessionMeta>) => { queuedCount = patch.queued ?? queuedCount; },
     updateRef: vi.fn(),
     log: vi.fn(),
     sessionDir: process.cwd()
-  } as unknown as HarnessContext;
+  });
   const adapter = new CodexAppServerAdapter(ctx);
   const notifications = new Map<string, (params: unknown) => void>();
   const pending: PendingRequest[] = [];
