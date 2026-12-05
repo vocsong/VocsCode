@@ -16,7 +16,6 @@ import {
   gitFolderBranch,
   gitGithubIdentity,
   gitInit,
-  gitInitialCommit,
   gitIssueComments,
   gitIssues,
   gitMergePr,
@@ -38,8 +37,7 @@ import {
   removeWorktree,
   type SessionPrQuery
 } from '../git';
-import { gitCanStage } from '../git/working-tree';
-import { BotPrivateFiles, PRIVATE_FILE_ERROR } from '../bots/private-files';
+import { BotPrivateFiles } from '../bots/private-files';
 import { errorMessage } from '../util/async';
 import {
   listWorkspaceFiles,
@@ -168,11 +166,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   // Guided setup for a folder that is not a repository yet (or has no GitHub remote).
   handle('git:setupStatus', ({ sessionId }) => gitSetupStatus(cwdOf(sessionId)));
   handle('git:init', ({ sessionId }) => gitInit(cwdOf(sessionId)));
-  handle('git:initialCommit', async ({ sessionId, message }) => {
-    const cwd = cwdOf(sessionId);
-    if (!await gitCanStage(cwd, privateFiles())) return { ok: false, output: PRIVATE_FILE_ERROR };
-    return gitInitialCommit(cwd, message);
-  });
+  handle('git:initialCommit', ({ sessionId, message }) => gitCommit(cwdOf(sessionId), message, privateFiles(), { initial: true }));
   handle('git:setRemote', ({ sessionId, url }) => gitSetRemote(cwdOf(sessionId), url));
   handle('git:push', async ({ sessionId }) => {
     const r = await gitPush(cwdOf(sessionId));

@@ -46,6 +46,34 @@ export class BotPrivateFiles {
     }
   }
 
+  /** Git uses root-relative pathspecs; preserve components and let Git fold case on Windows. */
+  async stagingExclusions(directory: string): Promise<{ pathspecs: string[]; reserves: (target: string) => boolean }> {
+    const canonical = async (target: string) => nativePath(target).catch((error: unknown) => {
+      if (!missing(error)) throw error;
+      return target;
+    });
+    const roots = new Set([this.root, await canonical(this.root)]);
+    const directories = new Set([directory, await canonical(directory)]);
+    const relativeRoots = new Set<string>();
+    for (const base of directories) {
+      for (const root of roots) {
+        const relative = path.relative(base, root);
+        if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+        relativeRoots.add(relative);
+      }
+    }
+    const icase = process.platform === 'win32' ? ',icase' : '';
+    const relatives = [...relativeRoots];
+    const pathspecs = relatives.flatMap((relative) => {
+      const prefix = relative ? `${relative.split(path.sep).join('/')}/` : '';
+      // Use singleton character classes for literal glob characters. Git treats a literal
+      // pathspec as an explicit request to add its ignored parent, even on an exclusion.
+      const globPrefix = prefix.replace(/[\\*?[\]]/g, (character) => character === '\\' ? '\\\\' : `[${character}]`);
+      return [`:(exclude,glob${icase})${globPrefix}[b]ots.json`, `:(exclude,glob${icase})${globPrefix}${BOT_STORE_FILENAME}.*.tmp`];
+    });
+    return { pathspecs, reserves: (target) => relatives.some((relative) => this.named(target, path.join(directory, relative))) };
+  }
+
   /** A fresh metadata snapshot, not a substitute for checking opened file handles. */
   async aliasState(): Promise<'missing' | 'alias-free' | 'uncertain'> {
     try {
@@ -92,8 +120,14 @@ export class BotPrivateFiles {
         if (!opened && missing(error)) return null;
         throw error;
       });
-      if (opened && (!current || !sameIdentity(opened, current))) return true;
       const identity = opened ?? current;
+      if (identity?.ino === 0n && (opened || identity.nlink !== 1n)) {
+        // Inodes can be unavailable on some volumes. A different device still rules out
+        // a hard link to the store; require the path and the open handle to agree on it.
+        if (opened && (!current || current.dev !== opened.dev || current.ino !== 0n || current.nlink !== opened.nlink)) return true;
+        return identity.dev === (await fs.stat(root, { bigint: true })).dev;
+      }
+      if (opened && (!current || !sameIdentity(opened, current))) return true;
       if (!identity?.isFile() || identity.nlink === 1n) return false;
       // realpath cannot detect a hard link. Compare metadata against the reserved namespace,
       // using the open descriptor's identity when authorizing bytes. An unstable link count or
