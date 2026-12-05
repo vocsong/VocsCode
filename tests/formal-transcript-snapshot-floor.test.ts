@@ -81,11 +81,14 @@ it('keeps a streaming reply ahead of a later note in live snapshots', async () =
 
     clock.mockReturnValue(3_001);
     ctx.emit({ type: 'item.delta', id: 'A', textDelta: ' middle' }); // Triggers the first checkpoint.
-    expect((await store.readTranscript(id)).slice(-2).map((item) => item.id)).toEqual(['N', 'A']);
+    expect((await store.readTranscript(id)).slice(-2).map((item) => item.id), 'disk follows first publication').toEqual(['A', 'N']);
     ctx.emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'start middle end', streaming: false } });
     ctx.emit({ type: 'item.upsert', item: { id: 'T', kind: 'turn', ts: 3_001, status: 'completed' } });
     const settled = await manager.transcriptSnapshot(id);
     expect(settled.items.map((item) => item.id), 'after checkpoint and final upsert').toEqual([...firstUpserts]);
+    const reopened = new SessionStore(root);
+    await reopened.load();
+    expect(await reopened.readTranscript(id)).toEqual(settled.items);
   } finally {
     clock.mockRestore();
     try {

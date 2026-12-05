@@ -103,6 +103,20 @@
       ]
     },
     {
+      "id": "hub-token-rotation",
+      "paths": ["src/main/vocs-hub.ts", "src/main/vocs-account.ts", "tests/formal-hub-token-rotation.test.ts"],
+      "checks": [
+        { "id": "formal.hub-token-rotation", "kind": "suite", "required": true, "command": "node scripts/test-formal.mjs tests/formal-hub-token-rotation.test.ts" }
+      ]
+    },
+    {
+      "id": "oauth-grant-custody",
+      "paths": ["src/main/mcp/oauth.ts", "tests/formal-oauth-grant-custody.test.ts"],
+      "checks": [
+        { "id": "formal.oauth-grant-custody", "kind": "suite", "required": true, "command": "node scripts/test-formal.mjs tests/formal-oauth-grant-custody.test.ts" }
+      ]
+    },
+    {
       "id": "analytics-sync",
       "paths": ["src/main/remote/analytics-sync.ts", "tests/formal-analytics-sync.test.ts"],
       "checks": [

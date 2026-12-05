@@ -101,11 +101,15 @@ Opt-in runs:
   (add `VOCS_CODE_WHISPER_COMPUTE=gpu` on a Windows NVIDIA machine for the CUDA build).
 - **pi harness (`harness/pi.ts`, `resources/pi/**`):**
   `VOCS_CODE_PI_INTEGRATION=1 VOCS_CODE_E2E_UI=1 npx vitest run tests/pi-steering.integration.test.ts tests/pi-tool-compatibility.integration.test.ts tests/pi-subagents.integration.test.ts tests/pi-subagent-control.integration.test.ts tests/pi-questions.integration.test.ts tests/e2e.pi-tools.test.ts`.
-- **Pi main chat (SDK and CLI modes):**
-  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts`.
+- **Pi main chat (SDK and CLI modes):** use the same Pi 1.8.0 npm installation and isolated profiles, without live authentication.
+  Run `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts`.
   Repeat with `HARNESS_E2E_EXE` pointing to the packaged app to check bundled Pi resources. On
   Windows, use an npm prefix install with its `node_modules/.bin/pi.cmd` next to the installed
-  package tree.
+  package tree. `e2e.pi-tools` still uses Pi 0.85.1 to check CLI wrappers and arguments.
+- **Pi SDK child checks (no Electron):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-runtime.test.ts tests/pi-sdk-worker.test.ts tests/pi-background-parity.integration.test.ts`.
+  These cover Fast request fields, trust on reload, direct and nested native MCP resource approvals,
+  and background child completion against local fixtures, not live Fast service or OAuth.
 - On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
   runs.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
@@ -146,11 +150,12 @@ switches are read in `tests/smoke.live.test.ts`.
 
 ### Pi OAuth parity (manual sign-in, two live prompts)
 
-Run this only with approval to use a test account. Start with Pi 0.87.0 and a separate Pi profile;
-never copy credentials from your regular profile or include them in logs. On macOS or Linux:
+Run this only with approval to use a test account. Start with Pi 1.8.0 and a separate Pi profile;
+never copy credentials from your regular profile or include them in logs. The example uses an
+`openai-codex` model and does not request paid Fast mode. On macOS or Linux:
 
 ```bash
-pi_bin=/absolute/path/to/pi-0.87.0
+pi_bin=/absolute/path/to/pi-1.8.0
 profile=$(mktemp -d "${TMPDIR:-/tmp}/vocs-pi-oauth-XXXXXXXX")
 profile=$(cd "$profile" && pwd -P)
 printf '%s\n' '{"retry":{"enabled":false}}' > "$profile/settings.json"

@@ -37,7 +37,8 @@ asarUnpack:
   - node_modules/@cursor/**
   # node-pty's prebuilt N-API binaries (and ConPTY's DLLs) must be real files, not asar entries.
   - node_modules/@lydell/**
-# Every native dependency ships prebuilt (@lydell/node-pty); nothing needs a compiler at install time.
+# Native dependencies ship prebuilt. Keep npmRebuild and nodeGypRebuild off until node-gyp
+# supports the patched tar 8 reader for streamed header downloads.
 npmRebuild: false
 # Keep updater configuration/metadata even with --publish never in CI. Only the
 # single release publisher exposes the complete set; local builder defaults stay draft.
