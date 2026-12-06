@@ -89,10 +89,13 @@ fn current_sid() -> Result<String, PrivacyError> {
 
 fn private_descriptor() -> Result<LocalAllocation, PrivacyError> {
     let sid = current_sid()?;
-    let sddl: Vec<_> = format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    descriptor_from_sddl(&format!(
+        "O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    ))
+}
+
+fn descriptor_from_sddl(text: &str) -> Result<LocalAllocation, PrivacyError> {
+    let sddl: Vec<_> = text.encode_utf16().chain([0]).collect();
     let mut descriptor = null_mut();
     // SAFETY: sddl is NUL-terminated; descriptor is a valid out pointer.
     if unsafe {
@@ -184,7 +187,7 @@ pub(crate) fn check_drive(root: &Path) -> Result<(), PrivacyError> {
     Ok(())
 }
 
-pub(crate) fn pin_dir(path: &Path, leaf: bool) -> Result<File, PrivacyError> {
+pub(crate) fn pin_dir(path: &Path, leaf: bool) -> Result<(File, RedirectRights), PrivacyError> {
     // No delete sharing: a checked ancestor cannot be replaced while the mailbox is in use.
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
@@ -203,8 +206,8 @@ pub(crate) fn pin_dir(path: &Path, leaf: bool) -> Result<File, PrivacyError> {
     if volume_root {
         check_volume(&file)?;
     }
-    check_privacy(&file, leaf, volume_root)?;
-    Ok(file)
+    let rights = check_privacy(&file, leaf)?;
+    Ok((file, rights))
 }
 
 fn check_volume(file: &File) -> Result<(), PrivacyError> {
@@ -233,17 +236,17 @@ fn check_volume(file: &File) -> Result<(), PrivacyError> {
     Ok(())
 }
 
-fn check_privacy(file: &File, leaf: bool, volume_root: bool) -> Result<(), PrivacyError> {
-    let (mut owner, mut acl, mut descriptor) = (null_mut(), null_mut(), null_mut());
+fn check_privacy(file: &File, leaf: bool) -> Result<RedirectRights, PrivacyError> {
+    let mut descriptor = null_mut();
     // SAFETY: The file is live and all requested out pointers point to writable locals.
     if unsafe {
         GetSecurityInfo(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
             null_mut(),
-            &mut acl,
+            null_mut(),
+            null_mut(),
             null_mut(),
             &mut descriptor,
         )
@@ -251,26 +254,68 @@ fn check_privacy(file: &File, leaf: bool, volume_root: bool) -> Result<(), Priva
     {
         return Err(PrivacyUnavailable);
     }
-    let _allocation = LocalAllocation(descriptor);
-    if owner.is_null() {
+    descriptor_rights(&LocalAllocation(descriptor), &current_sid()?, leaf)
+}
+
+#[derive(Default)]
+pub(crate) struct RedirectRights {
+    add: bool,
+    delete_child: bool,
+    delete: bool,
+}
+
+impl RedirectRights {
+    pub(crate) fn check_child(&self, child: &Self) -> Result<(), PrivacyError> {
+        // Group membership can overlap across ACEs; don't assume different trustees
+        // mean different effective principals.
+        if self.add && (self.delete_child || child.delete) {
+            Err(NotPrivate)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn descriptor_rights(
+    descriptor: &LocalAllocation,
+    current: &str,
+    leaf: bool,
+) -> Result<RedirectRights, PrivacyError> {
+    use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE};
+    let (mut owner, mut acl) = (null_mut(), null_mut());
+    let (mut present, mut defaulted, mut control, mut revision) = (0, 0, 0, 0);
+    // SAFETY: The descriptor is live and each output has writable storage of the proper type.
+    if unsafe {
+        GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut defaulted) == 0
+            || GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted) == 0
+            || GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) == 0
+    } || owner.is_null()
+    {
         return Err(PrivacyUnavailable);
     }
     let owner = sid_text(owner)?;
-    let current = current_sid()?;
-    let trusted = |sid: &str| {
-        sid == current
-            || matches!(sid, "S-1-5-18" | "S-1-5-32-544")
-            || (!leaf && sid == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") // TrustedInstaller
-    };
+    let trusted = |sid: &str| sid == current || matches!(sid, "S-1-5-18" | "S-1-5-32-544");
     if leaf && owner != current {
         return Err(ForeignOwner);
     }
-    if !leaf && !trusted(&owner) {
+    if leaf && (acl.is_null() || control & SE_DACL_PROTECTED == 0) {
         return Err(NotPrivate);
     }
-    if acl.is_null() {
-        return Err(NotPrivate);
+    let all_rights = RedirectRights {
+        add: true,
+        delete_child: true,
+        delete: true,
+    };
+    // A foreign owner can grant itself rights by rewriting the DACL. TrustedInstaller
+    // is the OS servicing principal and owns protected system directories.
+    if acl.is_null()
+        || (!trusted(&owner)
+            && owner != "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+    {
+        return Ok(all_rights);
     }
+    let mut rights = RedirectRights::default();
+    let mut denied = std::collections::HashMap::<String, u32>::new();
     // SAFETY: acl points to the system-provided ACL in the live descriptor.
     for index in 0..u32::from(unsafe { (*acl).AceCount }) {
         let mut raw = null_mut();
@@ -280,32 +325,45 @@ fn check_privacy(file: &File, leaf: bool, volume_root: bool) -> Result<(), Priva
         }
         // SAFETY: GetAce returned a pointer to an ACE that begins with ACE_HEADER.
         let header = unsafe { &*raw.cast::<ACE_HEADER>() };
-        match header.AceType {
-            1 => continue, // ACCESS_DENIED_ACE_TYPE grants nothing.
-            0 if usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>() => (),
-            _ => return Err(NotPrivate), // Do not interpret an unfamiliar grant format.
+        if !leaf && header.AceFlags & INHERIT_ONLY_ACE as u8 != 0 {
+            continue;
         }
-        // SAFETY: The system-provided basic allow ACE stores its SID inline at SidStart.
-        let sid = unsafe { &raw mut (*raw.cast::<ACCESS_ALLOWED_ACE>()).SidStart };
-        let text = sid_text(sid.cast())?;
-        // SAFETY: This was checked to be a basic allow ACE above.
-        let mask = unsafe { (*raw.cast::<ACCESS_ALLOWED_ACE>()).Mask };
-        let dangerous = WRITE_DAC
-            | WRITE_OWNER
-            | FILE_DELETE_CHILD
-            | windows_sys::Win32::Foundation::GENERIC_ALL
-            | if volume_root {
-                0
-            } else {
-                DELETE | FILE_WRITE_ATTRIBUTES | windows_sys::Win32::Foundation::GENERIC_WRITE
-            };
-        if !trusted(&text)
-            && (leaf || (header.AceFlags & INHERIT_ONLY_ACE as u8 == 0 && mask & dangerous != 0))
+        if !matches!(header.AceType, 0 | 1)
+            || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>()
         {
             return Err(NotPrivate);
         }
+        // SAFETY: Basic allow and deny ACEs have the same mask and inline SID layout.
+        let (sid, mut mask) = unsafe {
+            let ace = raw.cast::<ACCESS_ALLOWED_ACE>();
+            ((&raw mut (*ace).SidStart).cast(), (*ace).Mask)
+        };
+        let text = sid_text(sid)?;
+        if trusted(&text) {
+            continue;
+        }
+        if mask & GENERIC_ALL != 0 {
+            mask |= FILE_ALL_ACCESS;
+        }
+        if mask & GENERIC_WRITE != 0 {
+            mask |= FILE_GENERIC_WRITE;
+        }
+        if header.AceType == 1 {
+            if header.AceFlags & INHERITED_ACE as u8 == 0 {
+                *denied.entry(text).or_default() |= mask;
+            }
+            continue;
+        }
+        if leaf {
+            return Err(NotPrivate);
+        }
+        // Only subtract earlier, explicit denies for exactly the same trustee.
+        mask &= !denied.get(&text).copied().unwrap_or_default();
+        rights.add |= mask & (FILE_ADD_SUBDIRECTORY | FILE_ADD_FILE | WRITE_DAC | WRITE_OWNER) != 0;
+        rights.delete_child |= mask & (FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER) != 0;
+        rights.delete |= mask & (DELETE | WRITE_DAC | WRITE_OWNER) != 0;
     }
-    Ok(())
+    Ok(rights)
 }
 
 pub(crate) fn is_reparse(meta: &std::fs::Metadata) -> bool {
@@ -356,5 +414,48 @@ pub(crate) fn publish(from: &Path, to: &Path) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(parent: &str, child: &str) -> Result<(), PrivacyError> {
+        fn rights(aces: &str) -> RedirectRights {
+            let descriptor = descriptor_from_sddl(&format!("O:SYD:P{aces}")).unwrap();
+            descriptor_rights(&descriptor, "S-1-5-21-1-2-3-1234", false).unwrap()
+        }
+        rights(parent).check_child(&rights(child))
+    }
+
+    #[test]
+    fn accepts_add_only() {
+        assert_eq!(pair("(A;;0x4;;;WD)", ""), Ok(()));
+    }
+
+    #[test]
+    fn accepts_delete_only() {
+        assert_eq!(pair("(A;;0x40;;;WD)", "(A;;SD;;;WD)"), Ok(()));
+    }
+
+    #[test]
+    fn rejects_add_and_delete_child() {
+        assert_eq!(pair("(A;;0x44;;;WD)", ""), Err(NotPrivate));
+    }
+
+    #[test]
+    fn rejects_parent_add_with_component_delete() {
+        assert_eq!(pair("(A;;0x2;;;WD)", "(A;;SD;;;WD)"), Err(NotPrivate));
+    }
+
+    #[test]
+    fn ignores_inherit_only_rights_on_the_object() {
+        assert_eq!(pair("(A;CIIO;0x4;;;WD)(A;;0x40;;;WD)", ""), Ok(()));
+    }
+
+    #[test]
+    fn honours_explicit_same_trustee_deny() {
+        assert_eq!(pair("(D;;0x40;;;WD)(A;;0x44;;;WD)", ""), Ok(()));
     }
 }

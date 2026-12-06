@@ -93,4 +93,6 @@ pub trait EngineTransport {
     /// Never wait for a request or for a client to collect its reply.
     fn take(&mut self) -> Result<Option<Frame>, Error>;
     fn reply(&mut self, reply: &Reply) -> Result<(), Error>;
+    /// Take a redacted operational notice, if one is pending.
+    fn next_issue(&mut self) -> Option<Error>;
 }

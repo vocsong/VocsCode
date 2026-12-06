@@ -32,27 +32,48 @@ pub(crate) fn check_dir(metadata: &Metadata, leaf: bool) -> Result<(), PrivacyEr
         if metadata.mode() & 0o077 != 0 {
             return Err(NotPrivate);
         }
-    } else if (owner != 0 && owner != current)
-        || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
+    }
+    Ok(())
+}
+
+pub(crate) fn check_child(parent: &Metadata, child_owner: u32) -> Result<(), PrivacyError> {
+    let current = geteuid().as_raw();
+    let trusted = |uid| uid == current || uid == 0;
+    let mode = parent.mode();
+    if !trusted(parent.uid())
+        || (mode & 0o022 != 0 && (mode & 0o1000 == 0 || !trusted(child_owner)))
     {
-        // Under a trusted sticky parent, only the trusted owner of the next component
-        // (checked on the next iteration) can replace it.
         return Err(NotPrivate);
     }
     Ok(())
 }
 
-pub(crate) fn check_volume(path: &Path, metadata: &Metadata) -> Result<(), PrivacyError> {
-    // Admit only known local filesystems with atomic RENAME_NOREPLACE support.
-    match sys::statfs(path).map_err(|_| PrivacyUnavailable)?.f_type as u32 {
-        0xef53 | 0x5846_5342 => (), // ext family, XFS
-        // NFS, SMB/CIFS, Coda, AFS, Ceph, 9P, and FUSE (including fuseblk and fusectl).
-        0x6969 | 0x517b | 0xff53_4d42 | 0xfe53_4d42 | 0x7375_7245 | 0x5346_414f | 0x00c3_6400
-        | 0x0102_1997 | 0x6573_5546 | 0x6573_5543 | 0x6573_554d => {
-            return Err(NotLocal);
-        }
-        _ => return Err(UnsupportedFilesystem),
+const EXT4_SUPER_MAGIC: u32 = 0xef53;
+const XFS_SUPER_MAGIC: u32 = 0x5846_5342;
+const NFS_SUPER_MAGIC: u32 = 0x6969;
+const SMB_SUPER_MAGIC: u32 = 0x517b;
+const CIFS_SUPER_MAGIC: u32 = 0xff53_4d42;
+const SMB2_SUPER_MAGIC: u32 = 0xfe53_4d42;
+const CODA_SUPER_MAGIC: u32 = 0x7375_7245;
+const AFS_SUPER_MAGIC: u32 = 0x5346_414f;
+const CEPH_SUPER_MAGIC: u32 = 0x00c3_6400;
+const V9FS_MAGIC: u32 = 0x0102_1997;
+const FUSE_SUPER_MAGIC: u32 = 0x6573_5546;
+const FUSE_CTL_SUPER_MAGIC: u32 = 0x6573_5543;
+
+fn check_filesystem(magic: u32) -> Result<(), PrivacyError> {
+    match magic {
+        // Admit only local filesystems qualified for atomic RENAME_NOREPLACE.
+        EXT4_SUPER_MAGIC | XFS_SUPER_MAGIC => Ok(()),
+        NFS_SUPER_MAGIC | SMB_SUPER_MAGIC | CIFS_SUPER_MAGIC | SMB2_SUPER_MAGIC
+        | CODA_SUPER_MAGIC | AFS_SUPER_MAGIC | CEPH_SUPER_MAGIC | V9FS_MAGIC | FUSE_SUPER_MAGIC
+        | FUSE_CTL_SUPER_MAGIC => Err(NotLocal),
+        _ => Err(UnsupportedFilesystem),
     }
+}
+
+pub(crate) fn check_volume(path: &Path, metadata: &Metadata) -> Result<(), PrivacyError> {
+    check_filesystem(sys::statfs(path).map_err(|_| PrivacyUnavailable)?.f_type as u32)?;
     let dev = metadata.dev();
     let block = format!("/sys/dev/block/{}:{}", sys::major(dev), sys::minor(dev));
     check_block(Path::new(&block), 0)
@@ -118,4 +139,45 @@ pub(crate) fn publish(from: &Path, to: &Path) -> io::Result<()> {
 
 pub(crate) fn flush_directory(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writable_parent_requires_sticky_bit_and_a_trusted_child_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = crate::tests::Fixture::new();
+        let current = geteuid().as_raw();
+        let foreign = if current == 65534 { 65533 } else { 65534 };
+        let set_mode = |mode| {
+            fs::set_permissions(&fixture.0, fs::Permissions::from_mode(mode)).unwrap();
+            fs::metadata(&fixture.0).unwrap()
+        };
+        assert_eq!(check_child(&set_mode(0o777), current), Err(NotPrivate));
+        let sticky = set_mode(0o1777);
+        assert_eq!(check_child(&sticky, current), Ok(()));
+        assert_eq!(check_child(&sticky, 0), Ok(()));
+        assert_eq!(check_child(&sticky, foreign), Err(NotPrivate));
+    }
+
+    #[test]
+    fn rejects_network_and_fuse_filesystem_types() {
+        // Linux kernel statfs values, independent of the classifier constants.
+        for magic in [
+            0x6969,
+            0x517b,
+            0xff53_4d42,
+            0xfe53_4d42,
+            0x7375_7245,
+            0x5346_414f,
+            0x00c3_6400,
+            0x0102_1997,
+            0x6573_5546,
+            0x6573_5543,
+        ] {
+            assert_eq!(check_filesystem(magic), Err(NotLocal), "magic {magic:#x}");
+        }
+    }
 }

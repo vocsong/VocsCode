@@ -15,20 +15,16 @@ impl Fixture {
     pub(crate) fn new() -> Self {
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).unwrap();
-        let dir = std::env::temp_dir().join(format!(
+        #[cfg(windows)]
+        let parent =
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("Windows profile directory"));
+        #[cfg(target_os = "linux")]
+        let parent = std::env::temp_dir();
+        let dir = parent.join(format!(
             ".transport-test-{:032x}",
             u128::from_ne_bytes(random)
         ));
-        let result = PrivateDir::create(&dir);
-        #[cfg(windows)]
-        if matches!(&result, Err(crate::PrivacyError::NotPrivate)) {
-            // Some test hosts deliberately grant helper accounts control of the user profile.
-            let drive = std::env::var("SystemDrive").expect("Windows system drive");
-            let fallback = PathBuf::from(format!("{drive}\\")).join(dir.file_name().unwrap());
-            drop(PrivateDir::create(&fallback).expect("private test directory on system volume"));
-            return Self(fallback);
-        }
-        drop(result.expect("private test directory"));
+        drop(PrivateDir::create(&dir).expect("private test directory"));
         Self(dir)
     }
 }
