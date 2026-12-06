@@ -64,6 +64,10 @@ pub(crate) fn reply(id: impl Into<String>, label: &str) -> Reply {
             engine_version: label.into(),
             transport: "fixture".into(),
             capabilities: Vec::new(),
+            target: vocs_engine_protocol::Target {
+                os: "fixture-os".into(),
+                arch: "fixture-arch".into(),
+            },
         },
     }
 }

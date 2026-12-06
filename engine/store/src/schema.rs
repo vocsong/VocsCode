@@ -21,6 +21,7 @@ pub(super) const V1: Migration = Migration {
         ("index", "approvals_pending"),
         ("index", "attempts_reconciled"),
         ("index", "sessions_in_flight"),
+        ("index", "sessions_live_writer"),
         ("table", "approvals"),
         ("table", "attempts"),
         ("table", "events"),

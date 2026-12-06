@@ -118,6 +118,9 @@ impl Request {
     pub fn decode(line: &[u8]) -> Result<Self, ErrorCode> {
         let request: Self = checked_decode(line)?;
         request.intent()?;
+        if request.request_id.chars().take(201).count() > 200 {
+            return Err(ErrorCode::InvalidRequest);
+        }
         Ok(request)
     }
     pub fn intent(&self) -> Result<Option<IntentId>, ErrorCode> {
@@ -170,11 +173,16 @@ pub enum ReplyBody {
         engine_version: String,
         transport: String,
         capabilities: Vec<String>,
+        target: Target,
     },
     Doctor {
         target: String,
         harness: String,
-        readiness: Readiness,
+        #[serde(
+            deserialize_with = "doctor_checks",
+            serialize_with = "encode_doctor_checks"
+        )]
+        checks: [DoctorCheck; 5],
     },
     Session {
         snapshot: Box<SessionView>,
@@ -194,12 +202,69 @@ pub enum ReplyBody {
 #[serde(rename_all = "snake_case")]
 pub enum Readiness {
     Ready,
-    RuntimeMissing,
+    Missing,
     Incompatible,
-    SignInRequired,
+    SignInNeeded,
+    RouteVerified,
     RouteMismatch,
     TargetUnavailable,
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub os: String,
+    pub arch: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckName {
+    StateDirectory,
+    Store,
+    WorkerProgram,
+    Containment,
+    Harness,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorCheck {
+    pub name: CheckName,
+    pub status: Readiness,
+    /// Caller supplies sanitized detail, never account names, private paths or secrets.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub detail: Option<String>,
+}
+
+fn doctor_checks<'de, D: serde::Deserializer<'de>>(de: D) -> Result<[DoctorCheck; 5], D::Error> {
+    let checks = <[DoctorCheck; 5]>::deserialize(de)?;
+    if !ordered_checks(&checks) {
+        return Err(serde::de::Error::custom("invalid doctor check order"));
+    }
+    Ok(checks)
+}
+
+fn encode_doctor_checks<S: serde::Serializer>(
+    checks: &[DoctorCheck; 5],
+    ser: S,
+) -> Result<S::Ok, S::Error> {
+    if !ordered_checks(checks) {
+        return Err(serde::ser::Error::custom("invalid doctor check order"));
+    }
+    checks.serialize(ser)
+}
+
+fn ordered_checks(checks: &[DoctorCheck; 5]) -> bool {
+    use CheckName::*;
+    checks.iter().map(|check| check.name).eq([
+        StateDirectory,
+        Store,
+        WorkerProgram,
+        Containment,
+        Harness,
+    ])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,11 +283,20 @@ pub struct SessionView {
     pub kind: SessionKind,
     pub workspace: Option<String>,
     pub predecessor: Option<String>,
+    pub successor: Option<String>,
+    pub writer: WriterView,
     pub revision: u64,
     pub seq: u64,
     pub controller: Option<String>,
     pub controller_generation: u64,
     pub attempt: Option<AttemptView>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WriterView {
+    Absent {},
+    Live {},
+    Unproven { reason: String },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,7 +367,7 @@ impl EventLine {
     pub fn from_core(
         session: &vocs_engine_core::SessionId,
         event: &vocs_engine_core::Event,
-    ) -> Self {
+    ) -> Result<Self, ErrorCode> {
         use serde_json::json;
         use vocs_engine_core::{Actor, EventKind::*, Phase, Terminal};
         let actor = match &event.actor {
@@ -306,6 +380,15 @@ impl EventLine {
             Actor::Engine => ActorView::Engine { id: () },
         };
         let (kind, data) = match &event.kind {
+            WriterStarted => ("writer.started", json!({})),
+            WriterStopped { proven, reason } => (
+                "writer.stopped",
+                json!({"proven": proven, "reason": reason}),
+            ),
+            WriterReconciled { reason } => (
+                "writer.reconciled",
+                json!({"reason": reason, "writer_stopped": true}),
+            ),
             SessionCreated {
                 kind,
                 workspace,
@@ -341,11 +424,11 @@ impl EventLine {
             ),
             Transcript { attempt, payload } => (
                 "transcript",
-                json!({"attempt_id": attempt.as_str(), "event": opaque_object(payload)}),
+                json!({"attempt_id": attempt.as_str(), "event": opaque_object(payload)?}),
             ),
             ApprovalOpened { attempt, approval } => (
                 "approval.requested",
-                json!({"approval_id": approval.id.as_str(), "attempt_id": attempt.as_str(), "request": opaque_object(&approval.request)}),
+                json!({"approval_id": approval.id.as_str(), "attempt_id": attempt.as_str(), "request": opaque_object(&approval.request)?}),
             ),
             ApprovalDecided {
                 attempt,
@@ -366,13 +449,13 @@ impl EventLine {
                 "attempt.finished",
                 match outcome {
                     Terminal::Completed => {
-                        json!({"attempt_id": attempt.as_str(), "outcome": "completed"})
+                        json!({"attempt_id": attempt.as_str(), "outcome": "completed", "reason": null})
                     }
                     Terminal::Failed { reason } => {
                         json!({"attempt_id": attempt.as_str(), "outcome": "failed", "reason": reason})
                     }
                     Terminal::Cancelled => {
-                        json!({"attempt_id": attempt.as_str(), "outcome": "cancelled"})
+                        json!({"attempt_id": attempt.as_str(), "outcome": "cancelled", "reason": null})
                     }
                 },
             ),
@@ -392,7 +475,10 @@ impl EventLine {
                 json!({"attempt_id": attempt.as_str(), "reason": reason, "writer_stopped": writer_stopped}),
             ),
         };
-        Self {
+        let serde_json::Value::Object(data) = data else {
+            return Err(ErrorCode::InvalidRequest);
+        };
+        Ok(Self {
             v: Version,
             session_id: session.as_str().into(),
             seq: event.seq,
@@ -400,12 +486,11 @@ impl EventLine {
             ts_ms: event.ts_ms,
             actor,
             kind: kind.into(),
-            data: data.as_object().cloned().unwrap_or_default(),
-        }
+            data,
+        })
     }
 }
 
-fn opaque_object(raw: &str) -> Object {
-    // The worker codec admits only objects; older or malformed stored facts still map without failing.
-    serde_json::from_str(raw).unwrap_or_default()
+fn opaque_object(raw: &str) -> Result<Object, ErrorCode> {
+    serde_json::from_str(raw).map_err(|_| ErrorCode::InvalidRequest)
 }
