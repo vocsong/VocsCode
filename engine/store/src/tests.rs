@@ -1024,6 +1024,79 @@ fn failed_commit_poisons_reads_and_writes_until_reopen() {
 }
 
 #[test]
+fn idle_worker_stop_request_is_durable_and_duplicate_intents_have_no_effect() {
+    let file = Db::new();
+    let mut store = file.open();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let id = bot(&mut store, &alice, &mut ids);
+    let turn = submit(&mut store, &alice, &id, &mut ids);
+    let writer = store.writer_started(&id, &mut clock).unwrap();
+    for observation in [
+        Observation::Starting,
+        Observation::Running,
+        Observation::Finished(Terminal::Completed),
+    ] {
+        obs(&mut store, &id, dispatch(&turn), observation, &mut ids);
+    }
+    let stop = || Command::StopWorker {
+        generation: 1,
+        writer,
+    };
+    let first = admit(&mut store, &alice, &id, "worker-stop", stop(), &mut ids).unwrap();
+    assert_eq!(first.effects, [Effect::StopWriter { writer }]);
+    let pending = store.snapshot(auth(&alice), &id).unwrap();
+    assert_eq!(
+        pending.writer,
+        core::WriterState::Live {
+            writer,
+            stop_requested: true
+        }
+    );
+    assert!(matches!(
+        admit(
+            &mut store,
+            &alice,
+            &id,
+            "blocked",
+            Command::Submit {
+                generation: 1,
+                expected_revision: pending.revision,
+                input: "not yet".into(),
+            },
+            &mut ids
+        ),
+        Err(Error::Core(core::Error::InvalidState))
+    ));
+    let again = admit(
+        &mut store,
+        &alice,
+        &id,
+        "worker-stop-again",
+        stop(),
+        &mut ids,
+    )
+    .unwrap();
+    assert!(again.is_new && again.events.is_empty() && again.effects.is_empty());
+    let second = again.receipt.unwrap();
+    assert_eq!(
+        store.operation(auth(&alice), &second.operation_id).unwrap(),
+        second
+    );
+    drop(store);
+    // Crashing after the stop acknowledgement is not proof of termination.
+    let mut store = file.open();
+    let recovered = store.snapshot(auth(&alice), &id).unwrap();
+    assert!(
+        matches!(recovered.writer, core::WriterState::Unproven { writer: n, .. } if n == writer)
+    );
+    assert_eq!(recovered.attempt, pending.attempt);
+    let retry = admit(&mut store, &alice, &id, "worker-stop", stop(), &mut ids).unwrap();
+    assert_eq!(retry.receipt, first.receipt);
+    assert!(!retry.is_new && retry.effects.is_empty() && retry.events.is_empty());
+}
+
+#[test]
 fn completed_job_reserves_workspace_until_writer_stop_is_proven() {
     let file = Db::new();
     let mut store = file.open();

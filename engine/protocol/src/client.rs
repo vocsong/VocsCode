@@ -85,6 +85,12 @@ pub enum Operation {
         controller_generation: u64,
         attempt_id: String,
     },
+    #[serde(rename = "session.stop_worker")]
+    SessionStopWorker {
+        session_id: String,
+        controller_generation: u64,
+        writer: u64,
+    },
     #[serde(rename = "approval.decide")]
     ApprovalDecide {
         session_id: String,
@@ -301,7 +307,7 @@ pub struct SessionView {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WriterView {
     Absent {},
-    Live { writer: u64 },
+    Live { writer: u64, stop_requested: bool },
     Unproven { writer: u64, reason: String },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +393,7 @@ impl EventLine {
         };
         let (kind, data) = match &event.kind {
             WriterStarted { writer } => ("writer.started", json!({"writer": writer})),
+            WriterStopRequested { writer } => ("writer.stop_requested", json!({"writer": writer})),
             WriterStopped {
                 writer,
                 proven,

@@ -204,7 +204,7 @@ impl Store {
                 },
             )?;
             let writer = match session.snapshot().writer {
-                core::WriterState::Live { writer } => Some(writer),
+                core::WriterState::Live { writer, .. } => Some(writer),
                 _ => None,
             };
             facts::persist(&tx, &mut session, &transition.events)?;

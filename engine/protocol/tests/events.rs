@@ -49,6 +49,11 @@ fn core_events_produce_the_client_goldens() {
             include_str!("golden/events/writer.started.json"),
         ),
         (
+            client.clone(),
+            WriterStopRequested { writer: 2 },
+            include_str!("golden/events/writer.stop_requested.json"),
+        ),
+        (
             engine.clone(),
             WriterStopped {
                 writer: 2,

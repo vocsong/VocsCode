@@ -156,14 +156,14 @@ pub struct Attempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriterState {
     Absent,
-    Live { writer: u64 },
+    Live { writer: u64, stop_requested: bool },
     Unproven { writer: u64, reason: String },
 }
 impl WriterState {
     pub fn number(&self) -> Option<u64> {
         match self {
             Self::Absent => None,
-            Self::Live { writer } | Self::Unproven { writer, .. } => Some(*writer),
+            Self::Live { writer, .. } | Self::Unproven { writer, .. } => Some(*writer),
         }
     }
 }
@@ -385,6 +385,9 @@ pub enum Effect {
     RequestStop {
         attempt: AttemptId,
     },
+    StopWriter {
+        writer: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,6 +413,10 @@ pub enum Command {
     Stop {
         generation: u64,
         attempt: AttemptId,
+    },
+    StopWorker {
+        generation: u64,
+        writer: u64,
     },
     DecideApproval {
         approval: ApprovalId,
@@ -479,6 +486,9 @@ pub struct Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventKind {
     WriterStarted {
+        writer: u64,
+    },
+    WriterStopRequested {
         writer: u64,
     },
     WriterStopped {
@@ -631,6 +641,16 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                     controller(s, client, access, generation)?;
                     require(expected_revision == s.revision, Error::RevisionConflict)?;
                     require(s.successor.is_none(), Error::InvalidState)?;
+                    require(
+                        !matches!(
+                            s.writer,
+                            WriterState::Live {
+                                stop_requested: true,
+                                ..
+                            }
+                        ),
+                        Error::InvalidState,
+                    )?;
                     if matches!(s.writer, WriterState::Unproven { .. }) {
                         return Err(Error::RecoveryRequired);
                     }
@@ -680,6 +700,34 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                         Some(Effect::RequestStop {
                             attempt: a.id.clone(),
                         }),
+                    )
+                }
+                Command::StopWorker { generation, writer } => {
+                    controller(s, client, access, generation)?;
+                    require(
+                        writer != 0 && writer <= s.writer_counter,
+                        Error::InvalidRequest,
+                    )?;
+                    require(writer == s.writer_counter, Error::StaleAttempt)?;
+                    let WriterState::Live { stop_requested, .. } = s.writer else {
+                        return Err(Error::InvalidState);
+                    };
+                    require(
+                        s.attempt.as_ref().is_none_or(|a| a.outcome.is_some()),
+                        Error::InvalidState,
+                    )?;
+                    if stop_requested {
+                        receipt.revision = s.revision;
+                        return Ok(Transition {
+                            events: vec![],
+                            receipt: Some(receipt),
+                            effects: vec![],
+                            is_new: true,
+                        });
+                    }
+                    (
+                        EventKind::WriterStopRequested { writer },
+                        Some(Effect::StopWriter { writer }),
                     )
                 }
                 Command::DecideApproval {
@@ -953,7 +1001,16 @@ pub fn apply(session: &mut Session, event: &Event) {
     match &event.kind {
         EventKind::WriterStarted { writer } => {
             s.writer_counter = *writer;
-            s.writer = WriterState::Live { writer: *writer };
+            s.writer = WriterState::Live {
+                writer: *writer,
+                stop_requested: false,
+            };
+        }
+        EventKind::WriterStopRequested { writer } => {
+            s.writer = WriterState::Live {
+                writer: *writer,
+                stop_requested: true,
+            };
         }
         EventKind::WriterReportIgnored { .. } => {}
         EventKind::WriterStopped {
@@ -1020,7 +1077,7 @@ pub fn apply(session: &mut Session, event: &Event) {
         } => {
             s.controller = None;
             s.generation = *generation;
-            if let WriterState::Live { writer } = s.writer {
+            if let WriterState::Live { writer, .. } = s.writer {
                 s.writer = WriterState::Unproven {
                     writer,
                     reason: reason.clone(),

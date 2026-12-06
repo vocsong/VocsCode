@@ -135,12 +135,92 @@ fn successor_of(f: &mut Fixture) -> Result<Creation, Error> {
 }
 
 #[test]
+fn idle_worker_stop_is_admitted_once_and_blocks_submit_until_observed() {
+    let mut f = Fixture::new();
+    f.running();
+    let stop = |generation, writer| Command::StopWorker { generation, writer };
+    assert_eq!(f.owner("busy", stop(1, 1)), Err(Error::InvalidState));
+    f.worker(Observation::Finished(Terminal::Completed))
+        .unwrap();
+    assert_eq!(
+        f.request("alice", VIEWER, "viewer", "viewer", stop(1, 1), None),
+        Err(Error::NotAuthorized)
+    );
+    assert_eq!(
+        f.owner("wrong-generation", stop(0, 1)),
+        Err(Error::StaleController)
+    );
+    for writer in [0, 2] {
+        assert_eq!(
+            f.owner("unissued", stop(1, writer)),
+            Err(Error::InvalidRequest)
+        );
+    }
+    let prior = f.session.snapshot().revision;
+    let admitted = f.owner("stop", stop(1, 1)).unwrap();
+    let [event] = admitted.events.as_slice() else {
+        panic!("expected a stop request")
+    };
+    assert_eq!(event.kind, EventKind::WriterStopRequested { writer: 1 });
+    assert_eq!(event.actor, Actor::Client("alice".into()));
+    assert_eq!(event.revision, prior + 1);
+    assert_eq!(admitted.effects, [Effect::StopWriter { writer: 1 }]);
+    assert_eq!(
+        f.session.snapshot().writer,
+        WriterState::Live {
+            writer: 1,
+            stop_requested: true
+        }
+    );
+    assert_eq!(f.submit("too-early", "next"), Err(Error::InvalidState));
+    let duplicate = f.owner("another-stop", stop(1, 1)).unwrap();
+    assert!(duplicate.is_new && duplicate.events.is_empty() && duplicate.effects.is_empty());
+    assert_eq!(duplicate.receipt.as_ref().unwrap().revision, event.revision);
+    assert_ne!(duplicate.receipt, admitted.receipt);
+    f.step(Input::WriterStopped {
+        writer: 1,
+        proven: true,
+        reason: "exited".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        f.session.snapshot().attempt.as_ref().unwrap().outcome,
+        Some(Outcome::Completed)
+    );
+    assert_eq!(f.owner("absent", stop(1, 1)), Err(Error::InvalidState));
+    let stored = StoredOperation {
+        canonical: "stop".into(),
+        receipt: admitted.receipt.unwrap(),
+    };
+    let retry = f
+        .request("alice", OWNER, "stop", "stop", stop(1, 1), Some(&stored))
+        .unwrap();
+    assert_eq!(retry.receipt, Some(stored.receipt));
+    assert!(!retry.is_new && retry.events.is_empty() && retry.effects.is_empty());
+    f.submit("next", "next").unwrap();
+    f.step(Input::WriterStarted).unwrap();
+    assert_eq!(f.owner("stale", stop(1, 1)), Err(Error::StaleAttempt));
+    f.step(Input::ChannelLost {
+        attempt: &f.attempt(),
+    })
+    .unwrap();
+    f.acquire();
+    assert_eq!(f.owner("uncertain", stop(3, 2)), Err(Error::InvalidState));
+}
+
+#[test]
 fn completed_turn_keeps_live_writer_but_allows_its_next_turn() {
     let mut f = Fixture::new();
     f.running();
     f.worker(Observation::Finished(Terminal::Completed))
         .unwrap();
-    assert_eq!(f.session.snapshot().writer, WriterState::Live { writer: 1 });
+    assert_eq!(
+        f.session.snapshot().writer,
+        WriterState::Live {
+            writer: 1,
+            stop_requested: false
+        }
+    );
     assert!(matches!(successor_of(&mut f), Err(Error::WorkspaceBusy)));
     f.submit("next", "next").unwrap();
     f.worker(Observation::Starting).unwrap();
@@ -252,7 +332,13 @@ fn channel_loss_fences_writer_before_reconcile_and_allows_late_cleanup() {
         let mut expected = before;
         expected.seq += 1;
         assert_eq!(f.session.snapshot(), &expected);
-        assert_eq!(f.session.snapshot().writer, WriterState::Live { writer: 2 });
+        assert_eq!(
+            f.session.snapshot().writer,
+            WriterState::Live {
+                writer: 2,
+                stop_requested: false
+            }
+        );
         f.worker(Observation::Finished(Terminal::Completed))
             .unwrap();
         assert!(blocks_workspace(&f.session));
@@ -272,7 +358,13 @@ fn current_writer_needs_attempt_fence_and_unissued_numbers_are_rejected() {
     assert_eq!(f.step(report(0)), Err(Error::InvalidRequest));
     assert_eq!(f.step(report(2)), Err(Error::InvalidRequest));
     assert_eq!(f.step(report(1)), Err(Error::InvalidState));
-    assert_eq!(f.session.snapshot().writer, WriterState::Live { writer: 1 });
+    assert_eq!(
+        f.session.snapshot().writer,
+        WriterState::Live {
+            writer: 1,
+            stop_requested: false
+        }
+    );
     f.step(Input::ChannelLost {
         attempt: &f.attempt(),
     })
