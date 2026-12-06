@@ -4,6 +4,8 @@
 //! and atomically persist each successful state transition before dispatching effects.
 //! This crate is not an authorization endpoint, journal, or runner.
 
+pub mod journal;
+
 pub const PROTOCOL_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,14 +130,14 @@ pub enum Error {
     StaleAttempt,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Recorded {
     client: u64,
     request: Request,
     receipt: Receipt,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Session {
     pub kind: SessionKind,
     state: State,
