@@ -7,3 +7,6 @@ publish.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }

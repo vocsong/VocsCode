@@ -1,5 +1,4 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command as Process};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,7 +30,7 @@ impl Scratch {
         Self(path)
     }
     fn file(&self) -> PathBuf {
-        self.0.join("test.log")
+        self.0.join("test.sqlite3")
     }
 }
 impl Drop for Scratch {
@@ -40,17 +39,8 @@ impl Drop for Scratch {
     }
 }
 
-fn file(path: &Path) -> File {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .create(true)
-        .open(path)
-        .unwrap()
-}
 fn open(path: &Path) -> Journal {
-    Journal::open(file(path), SessionKind::Job).unwrap()
+    Journal::open(path, SessionKind::Job).unwrap()
 }
 fn request(j: &Journal, intent: u64, command: Command) -> Request {
     Request {
@@ -193,7 +183,7 @@ fn exclusive_writer_does_not_allow_second_open() {
     let dir = Scratch::new();
     let held = open(&dir.file());
     assert!(matches!(
-        Journal::open(file(&dir.file()), SessionKind::Job),
+        Journal::open(&dir.file(), SessionKind::Job),
         Err(JournalError::InUse)
     ));
     drop(held);
@@ -201,30 +191,58 @@ fn exclusive_writer_does_not_allow_second_open() {
 }
 
 #[test]
-fn partial_or_corrupt_history_is_not_truncated_or_used() {
+fn sqlite_rollback_cannot_become_an_admitted_operation() {
     let dir = Scratch::new();
     let path = dir.file();
-    let mut j = open(&path);
-    begin(&mut j);
+    let j = open(&path);
     drop(j);
 
-    let original = fs::read(&path).unwrap();
-    let mut f = file(&path);
-    f.seek(std::io::SeekFrom::End(0)).unwrap();
-    f.write_all(b"Q 10").unwrap();
-    drop(f);
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    let tx = conn.transaction().unwrap();
+    tx.execute("INSERT INTO session_records VALUES (1, 'L')", [])
+        .unwrap();
+    tx.rollback().unwrap();
+    drop(conn);
+    let j = open(&path);
+    assert_eq!(j.session().state(), State::Idle);
+    assert_eq!(j.session().revision(), 0);
+}
+
+#[test]
+fn non_sqlite_file_and_foreign_database_are_not_changed() {
+    let dir = Scratch::new();
+    let path = dir.file();
+    let old_journal = b"vocs-journal-v1 J|some-old-bytes";
+    fs::write(&path, old_journal).unwrap();
     assert!(matches!(
-        Journal::open(file(&path), SessionKind::Job),
+        Journal::open(&path, SessionKind::Job),
         Err(JournalError::Corrupt)
     ));
-    assert_eq!(&fs::read(&path).unwrap()[original.len()..], b"Q 10");
-    let mut altered = original;
-    let n = altered.len();
-    altered[n - 3] = b'!';
-    fs::write(&path, &altered).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), old_journal);
+
+    let foreign = dir.0.join("foreign.sqlite3");
+    let conn = rusqlite::Connection::open(&foreign).unwrap();
+    conn.execute("CREATE TABLE unrelated (x TEXT)", []).unwrap();
+    drop(conn);
+    let snapshot = fs::read(&foreign).unwrap();
     assert!(matches!(
-        Journal::open(file(&path), SessionKind::Job),
+        Journal::open(&foreign, SessionKind::Job),
+        Err(JournalError::UnsupportedSchema)
+    ));
+    assert_eq!(fs::read(&foreign).unwrap(), snapshot);
+}
+
+#[test]
+fn malformed_sqlite_history_is_refused() {
+    let dir = Scratch::new();
+    let path = dir.file();
+    drop(open(&path));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("INSERT INTO session_records VALUES (2, 'W 1')", [])
+        .unwrap();
+    drop(conn);
+    assert!(matches!(
+        Journal::open(&path, SessionKind::Job),
         Err(JournalError::Corrupt)
     ));
-    assert_eq!(fs::read(&path).unwrap(), altered);
 }
