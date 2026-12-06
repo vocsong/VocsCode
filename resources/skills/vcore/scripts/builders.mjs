@@ -26,11 +26,14 @@
  * settles the record from it and copies the facts into exit: unreported for exit 0 after a
  * finished final turn with no live descendants (only the builder can say done), otherwise failed.
  * The file stays until prune removes it with its record.
+ * resume-id --id <id> prints that attempt's provider resume ID from its JSON log (Pi session, Claude
+ * system init, Codex thread.started) so the lead can resume it; it reads the log and writes nothing.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -58,14 +61,15 @@ const usage = `Usage: node builders.mjs <command> --state <state folder> --run <
   status
   watch [--interval-min auto|N]
   stop --id <id>
+  resume-id --id <id>
   cleanup [--slice <slice>] [--prune-days 14] [--dry-run]
   sweep [--prune-days 14] [--dry-run]`;
 function parse([action, ...args]) {
   const options = {
     start: 'id slice worktree branch base harness model thinking estimate brief log',
-    status: '', watch: 'interval-min', stop: 'id', cleanup: 'prune-days dry-run slice', sweep: 'prune-days dry-run',
+    status: '', watch: 'interval-min', stop: 'id', 'resume-id': 'id', cleanup: 'prune-days dry-run slice', sweep: 'prune-days dry-run',
   };
-  if (!Object.hasOwn(options, action)) throw new UsageError('Expected start, status, watch, stop, cleanup or sweep.');
+  if (!Object.hasOwn(options, action)) throw new UsageError('Expected start, status, watch, stop, resume-id, cleanup or sweep.');
   const allowed = new Set(`state run ${options[action]}`.trim().split(' '));
   const input = { action };
   while (args.length && args[0] !== '--') {
@@ -75,7 +79,8 @@ function parse([action, ...args]) {
     input[key] = key === 'dry-run' ? true : args.shift();
     if (!input[key] || String(input[key]).startsWith('--')) throw new UsageError(`Missing value for ${flag}`);
   }
-  const required = ['state', 'run', ...(action === 'start' ? options.start.split(' ').filter((key) => key !== 'base') : action === 'stop' ? ['id'] : [])];
+  const required = ['state', 'run', ...(action === 'start' ? options.start.split(' ').filter((key) => key !== 'base') :
+    ['stop', 'resume-id'].includes(action) ? ['id'] : [])];
   for (const key of required) if (!input[key]) throw new UsageError(`Missing --${key}`);
   for (const key of ['run', 'id']) if (input[key] && !validId(input[key])) throw new UsageError(`Invalid --${key}`);
   if (action === 'start' ? args.length < 2 : args.length > 0) throw new UsageError('Only start takes a command after --, and it is required.');
@@ -480,31 +485,35 @@ function eventMessage(event, turnCompleted) {
 
 const finalTailBytes = 8 * 1024 * 1024;
 
+// A log's last 8 MiB as whole lines, or undefined when it can't be read. One byte before the tail
+// shows whether its first line is whole; a line the read began inside is never returned.
+function logTail(log) {
+  try {
+    const fd = fs.openSync(log, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const start = Math.max(0, size - finalTailBytes - 1);
+      const buffer = Buffer.alloc(size - start);
+      fs.readSync(fd, buffer, 0, buffer.length, start);
+      const text = buffer.toString('utf8');
+      if (start === 0) return text;
+      const cut = text.indexOf('\n');
+      return cut < 0 ? '' : text.slice(cut + 1);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined; // No log to read: callers report it as having no output.
+  }
+}
+
 // The latest JSON message decides, over stderr noise after it. Only the latest turn counts: a
 // message from before a newer turn started, or before newer textless activity, is not final.
 // Output with no message event (plain text included) can't show a clean finish; its most recent
 // plain lines are reported as not final.
 function finalMessage(log) {
-  let text;
-  try {
-    const fd = fs.openSync(log, 'r');
-    try {
-      const size = fs.fstatSync(fd).size;
-      // One byte before the tail shows whether the tail's first line is whole.
-      const start = Math.max(0, size - finalTailBytes - 1);
-      const buffer = Buffer.alloc(size - start);
-      fs.readSync(fd, buffer, 0, buffer.length, start);
-      text = buffer.toString('utf8');
-      if (start > 0) {
-        const cut = text.indexOf('\n');
-        text = cut < 0 ? '' : text.slice(cut + 1); // Never parse a line the read began inside.
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return { message: '', error: false, final: false };
-  }
+  const text = logTail(log);
+  if (text === undefined) return { message: '', error: false, final: false };
   const lines = text.split(/\r?\n/);
   const plain = [];
   let turn; // Codex: whether the latest turn completed.
@@ -1100,7 +1109,78 @@ async function main(input) {
     if (pendingStatus(record)) settle(record, 'stopped', 'Stopped by lead', true);
     return console.log(`${record.id}: stopped (or already exited)`);
   }
+  if (input.action === 'resume-id') {
+    currentDir(input.dir);
+    const record = readRecord(path.join(input.dir, `${input.id}.json`));
+    const id = resumeIdOf(record.log);
+    if (!id) throw new Error(`no provider resume ID in ${record.log}`);
+    return console.log(id);
+  }
   return cleanup(input);
+}
+
+const resumeHeadBytes = 512 * 1024;
+// Pi, Claude and Codex all name conversations by UUID. Anything else is refused: Pi treats a .jsonl
+// argument as a session file path, and a leading dash would read as a flag.
+const validResumeId = (id) => typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+const resumeIdEvent = (event) => event?.type === 'session' ? { id: event.id } :
+  event?.type === 'system' && event.subtype === 'init' ? { id: event.session_id } :
+  event?.type === 'thread.started' ? { id: event.thread_id } : undefined;
+// The harness recorded part of the conversation: a Pi assistant message (any stop reason, mid-turn
+// included), a Claude assistant message or result, or a completed Codex item or turn. By then it
+// has saved the conversation (Pi writes its session file only at its first assistant message); a
+// builder stopped mid-turn is exactly what re-dispatch resumes.
+const recordedEvent = (event) => (['message_end', 'turn_end'].includes(event?.type) && event.message?.role === 'assistant') ||
+  ['assistant', 'result', 'item.completed', 'turn.completed'].includes(event?.type);
+const jsonEvents = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('{')).flatMap((line) => {
+  try { return [JSON.parse(line)]; } catch { return []; } // Not an event line.
+});
+const recordedType = /"type"\s*:\s*"(?:message_end|turn_end|assistant|result|item\.completed|turn\.completed)"/;
+
+// Whether any whole log line shows the harness recorded part of the conversation. Scans the whole log in chunks and stops at the
+// first one, so a later multi-megabyte line can't hide an early one.
+function logHasRecordedMessage(log) {
+  const fd = fs.openSync(log, 'r');
+  try {
+    const chunk = Buffer.alloc(1024 * 1024);
+    const decoder = new StringDecoder('utf8');
+    let carry = '';
+    const recorded = (lines) => lines.some((line) => recordedType.test(line) && jsonEvents(line).some(recordedEvent));
+    for (let position = 0; ;) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, position);
+      if (!read) return recorded([carry + decoder.end()]);
+      position += read;
+      const lines = (carry + decoder.write(chunk.subarray(0, read))).split('\n');
+      carry = lines.pop() ?? '';
+      if (recorded(lines)) return true;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// The provider resume ID from the first start event in a builder's JSON log: Pi session, Claude
+// system init or Codex thread.started. Read on demand, so nothing races a live builder's writes.
+// The log is builder-written: the first start event decides (a later one never replaces it),
+// only a UUID counts, and only once the log shows the harness recorded part of the conversation.
+function resumeIdOf(log) {
+  let text;
+  let size;
+  const fd = fs.openSync(log, 'r');
+  try {
+    size = fs.fstatSync(fd).size;
+    const length = Math.min(size, resumeHeadBytes);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, 0);
+    text = buffer.toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+  // A head that stops inside a line could cut an invalid line down to valid JSON: drop it.
+  if (size > resumeHeadBytes) text = text.slice(0, text.lastIndexOf('\n') + 1);
+  const id = jsonEvents(text).map(resumeIdEvent).find(Boolean)?.id;
+  if (!validResumeId(id)) return undefined;
+  return logHasRecordedMessage(log) ? id : undefined;
 }
 
 if (process.argv[2] === '_supervise' && process.send) supervise();

@@ -98,13 +98,21 @@ overlay layer wins (see vcore). The announce line names the builder and where th
    background notifications or scheduled wakeups. On any other lead harness, tell the owner at dispatch:
    "This harness can't wake me. Builders keep running; ask me for status and I'll check."
 4. **Re-dispatch.** After `NOT VERIFIED`, a blocking review finding or a builder question, start
-   a fresh run with the same configured builder on the same branch and worktree. Resume a harness
-   subagent instead if it supports resuming. In either case, give it the original brief path and
-   the exact findings and failing commands with their output, or the question and its answer, as
-   applicable. Use a fresh builder id within the same playbook run so earlier attempts stay
-   visible. If the prior attempt is still alive, stop it with `builders.mjs stop --id <id>`
-   (also pass `--state <state> --run <run>`) before reusing its worktree. The lead still does not
-   edit the feature code.
+   a fresh run with the same configured builder on the same branch and worktree. Resume the
+   previous attempt's conversation instead of starting cold, so the builder keeps what it already
+   read, even when it stopped mid-turn:
+   `node <skills>/vcore/scripts/builders.mjs resume-id --state <state> --run <run> --id <previous id>`
+   prints that attempt's provider resume ID from its JSON log once the log shows the harness
+   recorded part of the conversation (Pi: an assistant message; Claude: an assistant message or a
+   result; Codex: a completed item or turn); launch with the harness's resume form from
+   `../vverify/independent.md`. If it prints nothing (exit 1: no JSON log, nothing recorded yet or
+   no valid ID), or the resumed launch fails before it starts working, start cold.
+   Resume a harness subagent instead if it supports resuming. Give a resumed builder
+   the exact findings and failing commands with their output, or the question and its answer; a
+   cold start also gets the original brief path. Use a fresh builder id and log within the same
+   playbook run so earlier attempts stay visible. If the prior attempt is still alive, stop it with
+   `builders.mjs stop --id <id>` (also pass `--state <state> --run <run>`) before reusing its
+   worktree or conversation. The lead still does not edit the feature code.
 5. **Cleanup.** After a slice lands, run `node <skills>/vcore/scripts/builders.mjs cleanup --state <state> --run <run> --slice <slice>`
    (also called by vmerge §6). At the end of every run, whatever the outcome, run the same command
    without `--slice`. Report what was kept and why. Use the harness's cleanup tools for native

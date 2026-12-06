@@ -15,6 +15,7 @@ not enforce overlay refreshes.
 
 | Version | Updated | Flow changes |
 | --- | --- | --- |
+| 16 | 2026-12-06 | Re-dispatch resumes the previous attempt's conversation, mid-turn included (`builders.mjs resume-id` prints its provider resume ID from the JSON log once it shows the harness recorded part of the conversation; Pi `--session`, Claude `--resume`, Codex `exec resume`). It starts cold when there is no id or when the resumed launch fails before it starts working. |
 | 15 | 2026-12-06 | A builder that exits without writing its status settles from its recorded exit: new status `unreported` for exit 0 whose last JSON message closed the latest finished turn (read it, then verify or re-dispatch), otherwise `failed`, with the exit and last message in the summary. Claude and Codex builder recipes stream JSON. |
 | 14 | 2026-12-03 | Only the lead writes `runs.jsonl`. Pi builders stream with `--mode json`; new descendant processes count as builder activity; stop kills the whole live tree; held runs keep worktrees through sweep. Review rounds 2+ are scoped to prior findings and the changed hunks. |
 | 13 | 2026-12-03 | No flow change. Builder status records include the supervisor creation timestamp on Windows and Linux. |
