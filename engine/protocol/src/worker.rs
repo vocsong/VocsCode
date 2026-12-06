@@ -1,6 +1,6 @@
 //! Worker messages are framed as one bounded UTF-8 JSON object followed by LF.
 use crate::{
-    Decision, ErrorCode, MAX_LINE_BYTES, Object, SessionKind, TurnInput, Version, checked_decode,
+    Decision, ErrorCode, MAX_LINE_BYTES, Object, SessionKind, TurnInput, VERSION, Version,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -188,7 +188,18 @@ fn decode<M: serde::de::DeserializeOwned>(line: &[u8]) -> Result<M, ErrorCode> {
     if body.contains(&b'\n') || line.len() > MAX_LINE_BYTES {
         return Err(ErrorCode::InvalidRequest);
     }
-    checked_decode::<Line<M>>(body).map(|line| line.message)
+    let fields: Object = serde_json::from_slice(body).map_err(|_| ErrorCode::InvalidRequest)?;
+    let version = fields.get("v").ok_or(ErrorCode::InvalidRequest)?;
+    if version.as_u64() != Some(VERSION) {
+        return Err(ErrorCode::UnsupportedProtocol);
+    }
+    if !fields.keys().take(2).map(String::as_str).eq(["v", "type"]) {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    // Deserialize the original bytes so duplicate keys are still visible to the typed codec.
+    serde_json::from_slice::<Line<M>>(body)
+        .map(|line| line.message)
+        .map_err(|_| ErrorCode::InvalidRequest)
 }
 
 pub fn decode_engine(line: &[u8]) -> Result<EngineMessage, ErrorCode> {
