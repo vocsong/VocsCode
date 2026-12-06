@@ -13,15 +13,16 @@
  * model for one harness, with HARNESS_SMOKE_PI_PROVIDER to override Pi's default provider.
  *
  * Pi offline smoke (no sign-in, no credits):
- *   HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi npm run test:smoke -- -t 'pi offline'
+ *   HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi VOCS_CODE_PI_SDK_PACKAGE_DIR=<pi-coding-agent dir> npm run test:smoke -- -t 'pi offline'
  * This verifies the SDK loads, harness starts, and permission wiring works without spending
- * credits. Run it for PR readiness verification.
+ * credits. Run it for PR readiness verification. Without a compatible SDK it reports skipped.
  *
  * Pi live smoke (requires sign-in and credits — post-merge user verification):
  *   HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi HARNESS_SMOKE_PI_LIVE=1 npm run test:smoke
  * This exercises the full provider round-trip. Run it manually after merging to develop,
  * not as part of PR verification.
  */
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -459,20 +460,22 @@ describe('live harness smoke', () => {
     expect(meta.harnessRef.cursorAgentId).toBeTruthy();
   });
 
-  it.runIf(want('pi'))('pi offline smoke: SDK loads, harness creates, permission wiring works', async () => {
+  it.runIf(want('pi'))('pi offline smoke: SDK loads, harness creates, permission wiring works', async ({ skip }) => {
     const settings = defaultSettings();
+    // The temp runtime dir has no app-managed install, so point at one with VOCS_CODE_PI_SDK_PACKAGE_DIR.
+    const sdkPath = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR || settings.pi?.sdkPath;
     const runtime = new RuntimeResolver({ appRuntimeDir: path.join(tmpRoot, 'runtime'), resourcesDir: path.join(appRoot, 'resources'), appRoot }, () => settings);
-    const status = piSdkStatus(runtime, settings.pi?.sdkPath);
-    if (!status.compatible) {
-      // Skip gracefully when Pi SDK isn't installed (e.g., CI environments).
-      // The status check itself proves sdk-runtime detection works.
-      console.log(`Pi SDK 1.8.0 not found (status: ${JSON.stringify(status)}). Skipping offline smoke.`);
-      return;
-    }
+    const status = piSdkStatus(runtime, sdkPath);
+    // Report a missing SDK as skipped, never as a pass: a skipped run is not readiness evidence.
+    if (!status.compatible) skip(`Pi SDK ${status.required} not found (${JSON.stringify(status)}); set VOCS_CODE_PI_SDK_PACKAGE_DIR`);
     expect(status.path).toBeTruthy();
-    const launch = resolvePiSdkLaunch(runtime, { mode: 'check' }, settings.pi?.sdkPath);
+    const launch = resolvePiSdkLaunch(runtime, { mode: 'check' }, sdkPath);
     expect(path.basename(launch.command).toLowerCase()).toMatch(/^node(?:\.exe)?$/);
-    expect(launch.args.length).toBeGreaterThan(0);
+    // Check mode loads the real SDK and verifies its export contract without reading any profile.
+    const check = spawnSync(launch.command, launch.args, { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    expect(check.error, 'spawning the Pi SDK check').toBeUndefined();
+    expect(check.stderr).toBe('');
+    expect(check.status).toBe(0);
     const { ctx, meta } = await makeCtx('pi', { permissionMode: 'plan' });
     expect(meta.config.permissionMode).toBe('plan');
     expect(ctx.permissionMode()).toBe('plan');

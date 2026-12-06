@@ -29,7 +29,10 @@ async function installedPi() {
   };
   expect(manifest).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: PI_SDK_COMPATIBLE_VERSION });
   const entry = path.join(installed, manifest.bin.pi);
-  const binary = process.platform === 'win32' ? path.resolve(installed, '../../.bin/pi.cmd') : entry;
+  // Windows npm shim: `node_modules/.bin/pi.cmd` (local install) or `<prefix>/pi.cmd` (the app's -g --prefix install).
+  const local = path.resolve(installed, '../../.bin/pi.cmd');
+  const binary = process.platform !== 'win32' ? entry
+    : await fs.access(local).then(() => local, () => path.resolve(installed, '../../../pi.cmd'));
   await fs.access(binary);
   return { binary, entry, installed };
 }
