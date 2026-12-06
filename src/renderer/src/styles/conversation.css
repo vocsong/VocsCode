@@ -1137,11 +1137,16 @@
   display: flow-root;
   padding: 2px 0;
 }
-/* Icon only: the accessible name and tooltip carry "Copy response". */
-.msg-copy-response {
+/* A finished reply's footer: the copy icon, then the reply's time on its right. */
+.msg-foot {
   display: flex;
+  align-items: center;
+  gap: 6px;
   clear: both;
   margin-top: 4px;
+}
+/* Icon only: the accessible name and tooltip carry "Copy response". */
+.msg-copy-response {
   color: var(--fg-muted);
 }
 .msg-plan {
