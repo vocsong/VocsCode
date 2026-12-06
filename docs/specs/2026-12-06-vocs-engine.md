@@ -102,7 +102,7 @@ Every response states a stable result or error code and enough safe detail to ac
 ```json
 {"v":1,"request_id":"rq_17","intent_id":"intent_42","op":"turn.submit","session_id":"s_01","controller_generation":3,"expected_revision":12,"input":{"text":"Run the offline fixture"}}
 {"v":1,"request_id":"rq_17","outcome":"accepted","operation_id":"op_42","session_id":"s_01","revision":13}
-{"v":1,"session_id":"s_01","seq":14,"kind":"approval.requested","data":{"approval_id":"a_09","revision":1,"attempt_id":"r_02"}}
+{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"worker","id":"r_02"},"kind":"approval.requested","data":{"approval_id":"a_09","attempt_id":"r_02","request":{"title":"Write file"}}}
 ```
 
 ### Transport and persistence

@@ -1,7 +1,5 @@
 //! Worker messages are framed as one bounded UTF-8 JSON object followed by LF.
-use crate::{
-    Decision, ErrorCode, MAX_LINE_BYTES, Object, SessionKind, TurnInput, VERSION, Version,
-};
+use crate::{Decision, ErrorCode, Object, SessionKind, TurnInput, VERSION, Version, line_body};
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,8 +15,12 @@ pub enum EngineMessage {
     #[serde(rename = "start")]
     Start(Box<Start>),
     #[serde(rename = "turn")]
-    Turn { input: TurnInput },
+    Turn {
+        attempt_id: String,
+        input: TurnInput,
+    },
     #[serde(rename = "approval.decision")]
+    /// The worker ignores a withdrawn handle; never-issued and already-decided handles are errors.
     ApprovalDecision { handle: String, outcome: Decision },
     #[serde(rename = "stop")]
     Stop {},
@@ -27,7 +29,6 @@ pub enum EngineMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start {
-    pub attempt_id: String,
     pub session: WorkerSession,
     pub harness: Harness,
     pub paths: Paths,
@@ -95,6 +96,7 @@ pub enum WorkerMessage {
     #[serde(rename = "event")]
     Event { event: Object },
     #[serde(rename = "approval.requested")]
+    /// The worker denies bot and typed-input/choice requests locally without emitting a line.
     ApprovalRequested { handle: String, request: Object },
     #[serde(rename = "native_ref")]
     NativeRef {
@@ -103,6 +105,7 @@ pub enum WorkerMessage {
     },
     #[serde(rename = "turn.finished")]
     TurnFinished {
+        attempt_id: String,
         outcome: Finish,
         #[serde(deserialize_with = "nullable")]
         reason: Option<String>,
@@ -172,7 +175,7 @@ impl EngineMessage {
                     .iter()
                     .all(|path| absolute(path))
             }
-            Self::Turn { input } => !input.text.is_empty(),
+            Self::Turn { input, .. } => !input.text.is_empty(),
             _ => true,
         };
         if valid {
@@ -184,10 +187,7 @@ impl EngineMessage {
 }
 
 fn decode<M: serde::de::DeserializeOwned>(line: &[u8]) -> Result<M, ErrorCode> {
-    let body = line.strip_suffix(b"\n").ok_or(ErrorCode::InvalidRequest)?;
-    if body.contains(&b'\n') || line.len() > MAX_LINE_BYTES {
-        return Err(ErrorCode::InvalidRequest);
-    }
+    let body = line_body(line, true)?;
     let fields: Object = serde_json::from_slice(body).map_err(|_| ErrorCode::InvalidRequest)?;
     let version = fields.get("v").ok_or(ErrorCode::InvalidRequest)?;
     if version.as_u64() != Some(VERSION) {
@@ -211,32 +211,69 @@ pub fn decode_worker(line: &[u8]) -> Result<WorkerMessage, ErrorCode> {
     decode(line)
 }
 
-/// Read side guard for the required initial start and prohibition on a second start.
+/// Tracks the shared start/ready/turn ordering of a worker connection.
+/// The worker host owns approval-handle disposition and adapter shutdown.
 #[derive(Debug, Default)]
 pub struct EngineDecoder {
-    started: bool,
+    kind: Option<SessionKind>,
+    ready: bool,
+    active_attempt: Option<String>,
 }
 impl EngineDecoder {
     pub fn decode(&mut self, line: &[u8]) -> Result<EngineMessage, ErrorCode> {
         let msg = decode_engine(line)?;
-        let start = matches!(msg, EngineMessage::Start(_));
-        if self.started == start {
-            return Err(ErrorCode::InvalidRequest);
+        match &msg {
+            EngineMessage::Start(start) if self.kind.is_none() => {
+                self.kind = Some(start.session.kind)
+            }
+            EngineMessage::Turn { attempt_id, .. }
+                if self.ready && self.active_attempt.is_none() =>
+            {
+                self.active_attempt = Some(attempt_id.clone())
+            }
+            EngineMessage::ApprovalDecision { .. } if self.ready => {}
+            EngineMessage::Stop {} if self.kind.is_some() => {}
+            _ => return Err(ErrorCode::InvalidRequest),
         }
-        self.started = true;
         Ok(msg)
+    }
+
+    /// Observe the outbound worker line before accepting any dependent inbound line.
+    pub fn observe(&mut self, message: &WorkerMessage) -> Result<(), ErrorCode> {
+        match message {
+            WorkerMessage::Ready { .. } if self.kind.is_some() && !self.ready => self.ready = true,
+            WorkerMessage::TurnFinished { attempt_id, .. }
+                if self.active_attempt.as_ref() == Some(attempt_id) =>
+            {
+                self.active_attempt = None
+            }
+            WorkerMessage::ApprovalRequested { .. }
+                if self.kind == Some(SessionKind::Job) && self.active_attempt.is_some() => {}
+            WorkerMessage::Ready { .. }
+            | WorkerMessage::TurnFinished { .. }
+            | WorkerMessage::ApprovalRequested { .. } => return Err(ErrorCode::InvalidRequest),
+            _ => {}
+        }
+        Ok(())
     }
 }
 
-pub fn encode<M: Serialize>(message: &M) -> Result<Vec<u8>, ErrorCode> {
+pub fn encode_engine(message: &EngineMessage) -> Result<Vec<u8>, ErrorCode> {
+    message.validate()?;
+    encode(message)
+}
+
+pub fn encode_worker(message: &WorkerMessage) -> Result<Vec<u8>, ErrorCode> {
+    encode(message)
+}
+
+fn encode<M: Serialize>(message: &M) -> Result<Vec<u8>, ErrorCode> {
     let mut bytes = serde_json::to_vec(&Line {
         v: Version,
         message,
     })
     .map_err(|_| ErrorCode::InvalidRequest)?;
-    if bytes.len() >= MAX_LINE_BYTES {
-        return Err(ErrorCode::InvalidRequest);
-    }
     bytes.push(b'\n');
+    line_body(&bytes, true)?;
     Ok(bytes)
 }

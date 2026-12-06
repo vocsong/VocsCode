@@ -1,1 +1,1 @@
-{"v":1,"session_id":"s_01","seq":14,"kind":"approval.requested","data":{"approval_id":"a_09","revision":1,"attempt_id":"r_02"}}
+{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"worker","id":"r_02"},"kind":"approval.requested","data":{"approval_id":"a_09","attempt_id":"r_02","request":{"title":"Write file"}}}

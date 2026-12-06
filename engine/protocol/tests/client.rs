@@ -81,3 +81,56 @@ fn canonical_ignores_only_request_correlation_and_json_spelling() {
     other.body.intent_id = Some("another-intent".into());
     assert_ne!(other.canonical().unwrap(), expected);
 }
+
+#[test]
+fn client_line_limit_counts_the_optional_newline() {
+    let mut line = br#"{"v":1,"request_id":"r","op":"engine.info"}"#.to_vec();
+    line.resize(MAX_LINE_BYTES - 1, b' ');
+    line.push(b'\n');
+    assert!(Request::decode(&line).is_ok());
+    line.insert(line.len() - 1, b' ');
+    assert_eq!(Request::decode(&line), Err(ErrorCode::InvalidRequest));
+    line.pop();
+    assert!(Request::decode(&line).is_ok());
+    line.push(b' ');
+    assert_eq!(Request::decode(&line), Err(ErrorCode::InvalidRequest));
+}
+
+#[test]
+fn stop_attempt_is_part_of_canonical_request() {
+    let request =
+        Request::decode(include_bytes!("golden/client/session.stop.request.json")).unwrap();
+    assert_eq!(
+        request.canonical().unwrap(),
+        r#"{"v":1,"intent_id":"intent_42","op":"session.stop","session_id":"s_01","controller_generation":3,"attempt_id":"r_02"}"#
+    );
+}
+
+#[test]
+fn core_errors_have_stable_wire_codes() {
+    use vocs_engine_core::Error;
+    for (error, wire) in [
+        (Error::UnsupportedProtocol, "UNSUPPORTED_PROTOCOL"),
+        (Error::NotAuthorized, "NOT_AUTHORIZED"),
+        (Error::StaleController, "STALE_CONTROLLER"),
+        (Error::RevisionConflict, "REVISION_CONFLICT"),
+        (Error::IntentPayloadConflict, "INTENT_PAYLOAD_CONFLICT"),
+        (Error::RunnerUnavailable, "RUNNER_UNAVAILABLE"),
+        (Error::SignInRequired, "SIGN_IN_REQUIRED"),
+        (Error::AuthRouteMismatch, "AUTH_ROUTE_MISMATCH"),
+        (Error::AuthRouteUnknown, "AUTH_ROUTE_UNKNOWN"),
+        (Error::RecoveryRequired, "RECOVERY_REQUIRED"),
+        (Error::InvalidState, "INVALID_STATE"),
+        (Error::InvalidApproval, "INVALID_APPROVAL"),
+        (Error::StaleAttempt, "STALE_ATTEMPT"),
+        (Error::NotFound, "NOT_FOUND"),
+        (Error::InvalidRequest, "INVALID_REQUEST"),
+        (Error::LimitExceeded, "LIMIT_EXCEEDED"),
+        (Error::WorkspaceBusy, "WORKSPACE_BUSY"),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::from(error)).unwrap(),
+            format!("\"{wire}\"")
+        );
+    }
+}

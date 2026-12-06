@@ -29,8 +29,10 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let mut ids = Counter::default();
-        let session =
-            Session::create(SessionKind::Job, Some("workspace".into()), None, &mut ids).unwrap();
+        let session = create_for_test(SessionKind::Job, Some("workspace"), None, &mut ids)
+            .unwrap()
+            .session
+            .unwrap();
         Self {
             session,
             ids,
@@ -118,7 +120,10 @@ impl Fixture {
 fn stop_survives_a_worker_approval_arriving_first() {
     let mut f = Fixture::new();
     f.running();
-    let stop = Command::Stop { generation: 1 };
+    let stop = Command::Stop {
+        generation: 1,
+        attempt: f.attempt(),
+    };
     f.worker(Observation::ApprovalRequested {
         handle: "worker-handle".into(),
         request: "{}".into(),
@@ -129,14 +134,45 @@ fn stop_survives_a_worker_approval_arriving_first() {
         first.effects.as_slice(),
         [Effect::RequestStop { .. }]
     ));
+    let repeat = f.owner("other-stop", stop.clone()).unwrap();
     f.worker(Observation::Finished(Terminal::Completed))
         .unwrap();
-    let repeat = f.owner("other-stop", stop).unwrap();
-    assert_eq!(first.receipt, repeat.receipt);
-    assert!(!repeat.is_new && repeat.events.is_empty() && repeat.effects.is_empty());
+    assert_ne!(first.receipt, repeat.receipt);
+    assert!(repeat.is_new && repeat.events.is_empty() && repeat.effects.is_empty());
     let attempt = f.session.snapshot().attempt.as_ref().unwrap();
     assert!(attempt.stop_requested.is_some());
     assert_eq!(attempt.outcome, Some(Outcome::Completed));
+    assert_eq!(
+        f.owner("finished-stop", stop.clone()),
+        Err(Error::InvalidState)
+    );
+    let stored = StoredOperation {
+        canonical: "other-stop".into(),
+        receipt: repeat.receipt.unwrap(),
+    };
+    f.submit("next-turn", "next").unwrap();
+    let retry = f
+        .request(
+            "alice",
+            VIEWER,
+            "other-stop",
+            "other-stop",
+            stop.clone(),
+            Some(&stored),
+        )
+        .unwrap();
+    assert_eq!(retry.receipt, Some(stored.receipt));
+    assert!(!retry.is_new && retry.events.is_empty() && retry.effects.is_empty());
+    assert_eq!(f.owner("old-attempt", stop), Err(Error::StaleAttempt));
+    assert!(
+        f.session
+            .snapshot()
+            .attempt
+            .as_ref()
+            .unwrap()
+            .stop_requested
+            .is_none()
+    );
 }
 
 #[test]
@@ -145,13 +181,14 @@ fn lost_reply_after_handoff_is_readable_but_does_not_dispatch() {
     f.acquire();
     let command = Command::Submit {
         generation: 1,
-        expected_revision: 1,
+        expected_revision: 2,
         input: "hello".into(),
     };
     let admitted = f
         .request("alice", OWNER, "submit", "same", command.clone(), None)
         .unwrap();
     let attempt = f.attempt();
+    assert!(format!("{:?}", admitted.events[0].kind).contains("hello"));
     assert_eq!(
         admitted.effects,
         [Effect::Dispatch {
@@ -173,7 +210,7 @@ fn lost_reply_after_handoff_is_readable_but_does_not_dispatch() {
         .unwrap();
     let transfer = Command::Transfer {
         generation: 1,
-        expected_revision: 3,
+        expected_revision: 4,
         to: "bob".into(),
     };
     assert_eq!(
@@ -336,7 +373,7 @@ fn a_competing_takeover_and_stale_control_revision_cannot_write() {
     f.acquire();
     let take = Command::Acquire {
         generation: 1,
-        expected_revision: 1,
+        expected_revision: 2,
     };
     f.request("bob", OWNER, "take", "take", take.clone(), None)
         .unwrap();
@@ -354,14 +391,14 @@ fn a_competing_takeover_and_stale_control_revision_cannot_write() {
     );
     let stale = Command::Submit {
         generation: 2,
-        expected_revision: 1,
+        expected_revision: 2,
         input: "hello".into(),
     };
     assert_eq!(
         f.request("bob", OWNER, "submit", "submit", stale, None),
         Err(Error::RevisionConflict)
     );
-    f.request("bob", OWNER, "release", "release", release(2), None)
+    f.request("bob", OWNER, "release", "release", release(3), None)
         .unwrap();
     assert!(f.session.snapshot().controller.is_none());
     f.acquire();
@@ -440,16 +477,19 @@ fn dispatch_failure_can_end_admitted_or_starting_without_a_worker() {
         );
         assert_eq!(f.worker(Observation::Running), Err(Error::InvalidState));
         if starting {
-            f.worker(Observation::Starting).unwrap();
+            let started = f.worker(Observation::Starting).unwrap();
+            assert_eq!(started.events[0].actor, Actor::Engine);
             assert_eq!(
                 f.session.snapshot().attempt.as_ref().unwrap().phase,
                 Phase::Starting
             );
         }
-        f.worker(Observation::DispatchFailed {
-            reason: "spawn failed".into(),
-        })
-        .unwrap();
+        let failure = f
+            .worker(Observation::DispatchFailed {
+                reason: "spawn failed".into(),
+            })
+            .unwrap();
+        assert_eq!(failure.events[0].actor, Actor::Engine);
         assert_eq!(
             f.session.snapshot().attempt.as_ref().unwrap().outcome,
             Some(Outcome::Failed {
@@ -466,11 +506,9 @@ fn caps_refuse_new_turns_without_stranding_admitted_work() {
     f.limits = Limits {
         max_operations: 1,
         max_input_bytes: 2,
-        max_intent_chars: 3,
     };
     f.acquire();
     assert_eq!(f.submit("one", "é!"), Err(Error::LimitExceeded));
-    assert_eq!(f.submit("long", "é"), Err(Error::LimitExceeded));
     f.submit("one", "é").unwrap();
     f.worker(Observation::Starting).unwrap();
     f.worker(Observation::Running).unwrap();
@@ -479,8 +517,8 @@ fn caps_refuse_new_turns_without_stranding_admitted_work() {
             "a payload beyond the input cap".into(),
         ))
         .unwrap();
-    assert_eq!(transcript.events[0].seq, 5);
-    assert_eq!(transcript.events[0].revision, 2);
+    assert_eq!(transcript.events[0].seq, 6);
+    assert_eq!(transcript.events[0].revision, 3);
     assert_eq!(transcript.events[0].actor, Actor::Worker(f.attempt()));
     assert_eq!(transcript.events[0].ts_ms, f.now);
     f.worker(Observation::Finished(Terminal::Cancelled))
@@ -494,15 +532,29 @@ fn caps_refuse_new_turns_without_stranding_admitted_work() {
 #[test]
 fn a_job_successor_waits_for_its_writer_and_never_inherits_an_approval() {
     let mut f = Fixture::new();
+    for (kind, workspace) in [(SessionKind::Bot, Some("repo")), (SessionKind::Job, None)] {
+        assert_eq!(
+            create_for_test(kind, workspace, None, &mut f.ids),
+            Err(Error::InvalidRequest)
+        );
+    }
+    let bot = create_for_test(SessionKind::Bot, None, None, &mut f.ids)
+        .unwrap()
+        .session
+        .unwrap();
     assert_eq!(
-        Session::create(SessionKind::Bot, Some("repo".into()), None, &mut f.ids),
+        create_for_test(SessionKind::Job, Some("workspace"), Some(&bot), &mut f.ids),
         Err(Error::InvalidRequest)
     );
     assert_eq!(
-        Session::create(SessionKind::Job, None, None, &mut f.ids),
+        create_for_test(
+            SessionKind::Job,
+            Some("different"),
+            Some(&f.session),
+            &mut f.ids
+        ),
         Err(Error::InvalidRequest)
     );
-    assert!(Session::create(SessionKind::Bot, None, None, &mut f.ids).is_ok());
     f.running();
     let old = f.attempt();
     f.worker(Observation::ApprovalRequested {
@@ -511,9 +563,9 @@ fn a_job_successor_waits_for_its_writer_and_never_inherits_an_approval() {
     })
     .unwrap();
     let successor = |f: &mut Fixture| {
-        Session::create(
+        create_for_test(
             SessionKind::Job,
-            Some("workspace".into()),
+            Some("workspace"),
             Some(&f.session),
             &mut f.ids,
         )
@@ -531,21 +583,23 @@ fn a_job_successor_waits_for_its_writer_and_never_inherits_an_approval() {
         },
     )
     .unwrap();
-    let new = successor(&mut f).unwrap();
+    let created = successor(&mut f).unwrap();
+    let new = created.session.unwrap();
     assert_eq!(
         new.snapshot().predecessor.as_ref(),
         Some(&f.session.snapshot().id)
     );
     assert!(new.snapshot().attempt.is_none());
-    f.submit("next-turn", "hello").unwrap();
-    let current = f.attempt();
+    let superseded = created.predecessor_event.unwrap();
+    assert_eq!(superseded.seq, f.session.snapshot().seq + 1);
+    assert_eq!(superseded.revision, f.session.snapshot().revision + 1);
+    apply(&mut f.session, &superseded);
     assert_eq!(
-        f.step(Input::Worker {
-            attempt: &old,
-            observation: Observation::Starting
-        }),
-        Err(Error::StaleAttempt)
+        f.session.snapshot().successor.as_ref(),
+        Some(&new.snapshot().id)
     );
+    assert_eq!(f.submit("next-turn", "hello"), Err(Error::InvalidState));
+    assert_eq!(successor(&mut f), Err(Error::InvalidState));
     let late = f
         .step(Input::Worker {
             attempt: &old,
@@ -553,8 +607,6 @@ fn a_job_successor_waits_for_its_writer_and_never_inherits_an_approval() {
         })
         .unwrap();
     assert_eq!(late.events[0].actor, Actor::Worker(old));
-    assert_eq!(f.attempt(), current);
-    assert_eq!(f.session.snapshot().attempt.as_ref().unwrap().outcome, None);
 }
 
 #[test]
@@ -577,4 +629,180 @@ fn persisted_events_apply_without_readmission_or_a_clock() {
         }
     }
     assert_eq!(restored, f.session);
+}
+
+#[test]
+fn reconcile_can_confirm_a_writer_stopped_after_initial_uncertainty() {
+    let mut f = Fixture::new();
+    f.running();
+    let reconcile = |generation, reason: &str, writer_stopped| Command::Reconcile {
+        generation,
+        reason: reason.into(),
+        writer_stopped,
+    };
+    assert_eq!(
+        f.owner("running", reconcile(1, "reason", true)),
+        Err(Error::InvalidState)
+    );
+    f.step(Input::ChannelLost {
+        attempt: &f.attempt(),
+    })
+    .unwrap();
+    f.acquire();
+    assert_eq!(
+        f.owner("empty", reconcile(3, "", true)),
+        Err(Error::InvalidRequest)
+    );
+    f.owner("uncertain", reconcile(3, "uncertain", false))
+        .unwrap();
+    assert_eq!(f.submit("blocked", "turn"), Err(Error::RecoveryRequired));
+    let successor = |f: &mut Fixture| {
+        create_for_test(
+            SessionKind::Job,
+            Some("workspace"),
+            Some(&f.session),
+            &mut f.ids,
+        )
+    };
+    assert_eq!(successor(&mut f), Err(Error::WorkspaceBusy));
+    assert_eq!(
+        f.owner("still-uncertain", reconcile(3, "uncertain", false)),
+        Err(Error::InvalidState)
+    );
+    f.owner("confirmed", reconcile(3, "exit observed", true))
+        .unwrap();
+    assert!(matches!(
+        f.session.snapshot().attempt.as_ref().unwrap().outcome,
+        Some(Outcome::Interrupted {
+            writer_stopped: true,
+            ..
+        })
+    ));
+    assert_eq!(
+        f.owner("already-confirmed", reconcile(3, "exit observed", true)),
+        Err(Error::InvalidState)
+    );
+    assert!(successor(&mut f).is_ok());
+    f.submit("next-turn", "turn").unwrap();
+    f.worker(Observation::DispatchFailed {
+        reason: "spawn failed".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        f.owner("finished", reconcile(3, "finished", true)),
+        Err(Error::InvalidState)
+    );
+}
+
+fn create_for_test(
+    kind: SessionKind,
+    workspace: Option<&str>,
+    predecessor: Option<&Session>,
+    ids: &mut Counter,
+) -> Result<Creation, Error> {
+    create(
+        Create {
+            client: &"alice".into(),
+            access: OWNER,
+            intent: &IntentId::new("create").unwrap(),
+            canonical: "create",
+            stored: None,
+            kind,
+            workspace: workspace.map(str::to_owned),
+            predecessor,
+        },
+        Context {
+            ids,
+            now_ms: 1000,
+            limits: Limits::default(),
+        },
+    )
+}
+
+#[test]
+fn creation_records_an_operation_and_retries_without_creating_anything() {
+    let mut ids = Counter::default();
+    let client = "alice".into();
+    let intent = IntentId::new("create").unwrap();
+    let mut req = Create {
+        client: &client,
+        access: OWNER,
+        intent: &intent,
+        canonical: "create",
+        stored: None,
+        kind: SessionKind::Job,
+        workspace: Some("workspace".into()),
+        predecessor: None,
+    };
+    let mut run = |req| {
+        create(
+            req,
+            Context {
+                ids: &mut ids,
+                now_ms: 1000,
+                limits: Limits::default(),
+            },
+        )
+    };
+    let created = run(req.clone()).unwrap();
+    assert!(created.transition.is_new && created.transition.effects.is_empty());
+    assert_eq!(
+        created.transition.events,
+        [Event {
+            seq: 1,
+            revision: 1,
+            actor: Actor::Client(client.clone()),
+            ts_ms: 1000,
+            kind: EventKind::SessionCreated {
+                kind: SessionKind::Job,
+                workspace: Some("workspace".into()),
+                predecessor: None
+            }
+        }]
+    );
+    let stored = StoredOperation {
+        canonical: "create".into(),
+        receipt: created.transition.receipt.unwrap(),
+    };
+    assert_eq!(
+        &stored.receipt.session_id,
+        &created.session.unwrap().snapshot().id
+    );
+    req.stored = Some(&stored);
+    req.access = VIEWER;
+    let retry = run(req.clone()).unwrap();
+    assert!(retry.session.is_none() && retry.predecessor_event.is_none());
+    assert!(!retry.transition.is_new && retry.transition.events.is_empty());
+    assert_eq!(retry.transition.receipt, Some(stored.receipt.clone()));
+    req.canonical = "other";
+    assert_eq!(run(req.clone()), Err(Error::IntentPayloadConflict));
+    req.access = Access::default();
+    assert_eq!(run(req), Err(Error::NotAuthorized));
+}
+
+#[test]
+fn acquire_and_transfer_require_the_current_revision() {
+    let mut f = Fixture::new();
+    assert_eq!(
+        f.owner(
+            "acquire-stale",
+            Command::Acquire {
+                generation: 0,
+                expected_revision: 0
+            }
+        ),
+        Err(Error::RevisionConflict)
+    );
+    f.acquire();
+    assert_eq!(
+        f.owner(
+            "transfer-stale",
+            Command::Transfer {
+                generation: 1,
+                expected_revision: 1,
+                to: "bob".into()
+            }
+        ),
+        Err(Error::RevisionConflict)
+    );
 }

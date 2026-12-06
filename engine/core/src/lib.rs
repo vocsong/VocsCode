@@ -1,5 +1,6 @@
 //! Pure session reducer. Authenticate clients and validate runner evidence outside this crate.
 //! Persist events and receipts atomically before executing any effects.
+//! The store reserves workspaces between unrelated Sessions.
 
 macro_rules! id {
     ($($name:ident),+) => {$(
@@ -54,14 +55,12 @@ pub struct Limits {
     /// Counts admitted turns. Stop, approval and recovery must remain available at the cap.
     pub max_operations: u64,
     pub max_input_bytes: usize,
-    pub max_intent_chars: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
             max_operations: 4096,
             max_input_bytes: 1024 * 1024,
-            max_intent_chars: MAX_INTENT_CHARS,
         }
     }
 }
@@ -160,6 +159,7 @@ pub struct Snapshot {
     pub kind: SessionKind,
     pub workspace: Option<String>,
     pub predecessor: Option<SessionId>,
+    pub successor: Option<SessionId>,
     pub revision: u64,
     pub seq: u64,
     pub controller: Option<ClientId>,
@@ -171,44 +171,123 @@ pub struct Snapshot {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session(Snapshot);
-impl Session {
-    /// A predecessor must be looked up and authorized by the caller before creation.
-    pub fn create(
-        kind: SessionKind,
-        workspace: Option<String>,
-        predecessor: Option<&Session>,
-        ids: &mut dyn Ids,
-    ) -> Result<Self, Error> {
-        match (kind, workspace.as_deref(), predecessor) {
-            (SessionKind::Bot, None, None) => {}
-            (SessionKind::Job, Some(workspace), prior) if !workspace.is_empty() => {
-                if let Some(prior) = prior {
-                    if prior.0.kind != SessionKind::Job
-                        || prior.0.workspace.as_deref() != Some(workspace)
-                    {
-                        return Err(Error::InvalidRequest);
-                    }
-                    if blocks_workspace(prior) {
-                        return Err(Error::WorkspaceBusy);
-                    }
+#[derive(Debug, Clone)]
+pub struct Create<'a> {
+    pub client: &'a ClientId,
+    pub access: Access,
+    pub intent: &'a IntentId,
+    pub canonical: &'a str,
+    pub stored: Option<&'a StoredOperation>,
+    pub kind: SessionKind,
+    pub workspace: Option<String>,
+    pub predecessor: Option<&'a Session>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Creation {
+    pub session: Option<Session>,
+    pub transition: Transition,
+    /// Persist on the predecessor in the same transaction as the new Session and receipt.
+    pub predecessor_event: Option<Event>,
+}
+
+/// The caller looks up and authorizes the predecessor and the stored operation before creation.
+pub fn create(request: Create<'_>, ctx: Context<'_>) -> Result<Creation, Error> {
+    let Create {
+        client,
+        access,
+        intent: _,
+        canonical,
+        stored,
+        kind,
+        workspace,
+        predecessor,
+    } = request;
+    if let Some(transition) = retry(access, canonical, stored)? {
+        return Ok(Creation {
+            session: None,
+            transition,
+            predecessor_event: None,
+        });
+    }
+    require(access.control, Error::NotAuthorized)?;
+    match (kind, workspace.as_deref(), predecessor) {
+        (SessionKind::Bot, None, None) => {}
+        (SessionKind::Job, Some(workspace), prior) if !workspace.is_empty() => {
+            if let Some(prior) = prior {
+                if prior.0.kind != SessionKind::Job
+                    || prior.0.workspace.as_deref() != Some(workspace)
+                {
+                    return Err(Error::InvalidRequest);
+                }
+                require(prior.0.successor.is_none(), Error::InvalidState)?;
+                if blocks_workspace(prior) {
+                    return Err(Error::WorkspaceBusy);
                 }
             }
-            _ => return Err(Error::InvalidRequest),
         }
-        Ok(Self(Snapshot {
-            id: ids.next(IdKind::Session).into(),
+        _ => return Err(Error::InvalidRequest),
+    }
+    let id: SessionId = ctx.ids.next(IdKind::Session).into();
+    let actor = Actor::Client(client.clone());
+    let ts_ms = ctx.now_ms;
+    let predecessor_event = predecessor
+        .map(|prior| -> Result<_, Error> {
+            Ok(Event {
+                seq: next(prior.0.seq)?,
+                revision: next(prior.0.revision)?,
+                actor: actor.clone(),
+                ts_ms,
+                kind: EventKind::Superseded {
+                    successor: id.clone(),
+                },
+            })
+        })
+        .transpose()?;
+    let event = Event {
+        seq: 1,
+        revision: 1,
+        actor,
+        ts_ms,
+        kind: EventKind::SessionCreated {
             kind,
             workspace,
             predecessor: predecessor.map(|prior| prior.0.id.clone()),
-            revision: 0,
-            seq: 0,
-            controller: None,
-            generation: 0,
-            attempt: None,
-            admitted_turns: 0,
-            reconciled: Default::default(),
-        }))
-    }
+        },
+    };
+    let mut session = Session(Snapshot {
+        id: id.clone(),
+        kind,
+        workspace: None,
+        predecessor: None,
+        successor: None,
+        revision: 0,
+        seq: 0,
+        controller: None,
+        generation: 0,
+        attempt: None,
+        admitted_turns: 0,
+        reconciled: Default::default(),
+    });
+    apply(&mut session, &event);
+    Ok(Creation {
+        session: Some(session),
+        predecessor_event,
+        transition: Transition {
+            events: vec![event],
+            receipt: Some(Receipt {
+                operation_id: ctx.ids.next(IdKind::Operation).into(),
+                session_id: id,
+                revision: 1,
+                generation: 0,
+            }),
+            effects: vec![],
+            is_new: true,
+        },
+    })
+}
+
+impl Session {
     pub fn snapshot(&self) -> &Snapshot {
         &self.0
     }
@@ -254,8 +333,10 @@ pub struct StoredOperation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transition {
     pub events: Vec<Event>,
+    /// A client receipt may be present without any event (for example, a second stop intent).
     pub receipt: Option<Receipt>,
     pub effects: Vec<Effect>,
+    /// False only for an exact stored retry; persist every new client receipt even without events.
     pub is_new: bool,
 }
 impl Transition {
@@ -306,6 +387,7 @@ pub enum Command {
     },
     Stop {
         generation: u64,
+        attempt: AttemptId,
     },
     DecideApproval {
         approval: ApprovalId,
@@ -322,9 +404,15 @@ pub enum Command {
 pub enum Observation {
     Starting,
     Running,
-    DispatchFailed { reason: String },
+    DispatchFailed {
+        reason: String,
+    },
     Transcript(String),
-    ApprovalRequested { handle: String, request: String },
+    /// After stop, `decide` returns `InvalidState`; the caller drops the request because the worker already withdrew it.
+    ApprovalRequested {
+        handle: String,
+        request: String,
+    },
     Finished(Terminal),
 }
 pub enum Input<'a> {
@@ -361,12 +449,21 @@ pub struct Event {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventKind {
+    SessionCreated {
+        kind: SessionKind,
+        workspace: Option<String>,
+        predecessor: Option<SessionId>,
+    },
+    Superseded {
+        successor: SessionId,
+    },
     ControlChanged {
         controller: Option<ClientId>,
         generation: u64,
     },
     TurnAdmitted {
         attempt: AttemptId,
+        input: String,
     },
     PhaseChanged {
         attempt: AttemptId,
@@ -415,18 +512,13 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
         Input::Client {
             client,
             access,
-            intent,
+            intent: _,
             canonical,
             command,
             stored,
         } => {
-            require(access.view, Error::NotAuthorized)?;
-            if let Some(stored) = stored {
-                return if stored.canonical == canonical {
-                    Ok(Transition::retry(&stored.receipt))
-                } else {
-                    Err(Error::IntentPayloadConflict)
-                };
+            if let Some(transition) = retry(access, canonical, stored)? {
+                return Ok(transition);
             }
             let revision = next(s.revision)?;
             let mut receipt = Receipt {
@@ -489,6 +581,7 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                 } => {
                     controller(s, client, access, generation)?;
                     require(expected_revision == s.revision, Error::RevisionConflict)?;
+                    require(s.successor.is_none(), Error::InvalidState)?;
                     if blocks_workspace(session) {
                         return Err(if s.attempt.as_ref().is_some_and(|a| a.outcome.is_some()) {
                             Error::RecoveryRequired
@@ -499,25 +592,34 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                     require(!input.is_empty(), Error::InvalidRequest)?;
                     require(
                         s.admitted_turns < ctx.limits.max_operations
-                            && input.len() <= ctx.limits.max_input_bytes
-                            && intent.as_str().chars().count() <= ctx.limits.max_intent_chars,
+                            && input.len() <= ctx.limits.max_input_bytes,
                         Error::LimitExceeded,
                     )?;
                     let attempt: AttemptId = ctx.ids.next(IdKind::Attempt).into();
                     (
                         EventKind::TurnAdmitted {
                             attempt: attempt.clone(),
+                            input: input.clone(),
                         },
                         Some(Effect::Dispatch { attempt, input }),
                     )
                 }
-                Command::Stop { generation } => {
+                Command::Stop {
+                    generation,
+                    attempt,
+                } => {
                     controller(s, client, access, generation)?;
-                    let a = s.attempt.as_ref().ok_or(Error::InvalidState)?;
-                    if let Some(receipt) = &a.stop_requested {
-                        return Ok(Transition::retry(receipt));
-                    }
+                    let a = current(s, &attempt)?;
                     require(a.outcome.is_none(), Error::InvalidState)?;
+                    if a.stop_requested.is_some() {
+                        receipt.revision = s.revision;
+                        return Ok(Transition {
+                            events: vec![],
+                            receipt: Some(receipt),
+                            effects: vec![],
+                            is_new: true,
+                        });
+                    }
                     (
                         EventKind::StopRequested {
                             attempt: a.id.clone(),
@@ -566,7 +668,14 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                     let a = s
                         .attempt
                         .as_ref()
-                        .filter(|a| a.outcome == Some(Outcome::Unknown))
+                        .filter(|a| match a.outcome {
+                            Some(Outcome::Unknown) => true,
+                            Some(Outcome::Interrupted {
+                                writer_stopped: false,
+                                ..
+                            }) => writer_stopped,
+                            _ => false,
+                        })
                         .ok_or(Error::InvalidState)?;
                     require(!reason.trim().is_empty(), Error::InvalidRequest)?;
                     (
@@ -590,7 +699,10 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
             attempt,
             observation,
         } => (
-            Actor::Worker(attempt.clone()),
+            match observation {
+                Observation::Starting | Observation::DispatchFailed { .. } => Actor::Engine,
+                _ => Actor::Worker(attempt.clone()),
+            },
             observe(s, attempt, observation, ctx.ids)?,
             None,
             vec![],
@@ -627,6 +739,20 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
         effects,
         is_new: true,
     })
+}
+
+fn retry(
+    access: Access,
+    canonical: &str,
+    stored: Option<&StoredOperation>,
+) -> Result<Option<Transition>, Error> {
+    require(access.view, Error::NotAuthorized)?;
+    stored
+        .map(|stored| {
+            require(stored.canonical == canonical, Error::IntentPayloadConflict)?;
+            Ok(Transition::retry(&stored.receipt))
+        })
+        .transpose()
 }
 
 fn require(ok: bool, error: Error) -> Result<(), Error> {
@@ -721,6 +847,16 @@ pub fn apply(session: &mut Session, event: &Event) {
     s.seq = event.seq;
     s.revision = event.revision;
     match &event.kind {
+        EventKind::SessionCreated {
+            kind,
+            workspace,
+            predecessor,
+        } => {
+            s.kind = *kind;
+            s.workspace.clone_from(workspace);
+            s.predecessor.clone_from(predecessor);
+        }
+        EventKind::Superseded { successor } => s.successor = Some(successor.clone()),
         EventKind::ControlChanged {
             controller,
             generation,
@@ -728,7 +864,7 @@ pub fn apply(session: &mut Session, event: &Event) {
             s.controller.clone_from(controller);
             s.generation = *generation;
         }
-        EventKind::TurnAdmitted { attempt } => {
+        EventKind::TurnAdmitted { attempt, .. } => {
             s.admitted_turns = s.admitted_turns.saturating_add(1);
             s.attempt = Some(Attempt {
                 id: attempt.clone(),

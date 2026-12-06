@@ -27,10 +27,23 @@ impl<'de> Deserialize<'de> for Version {
     }
 }
 
-fn checked_decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ErrorCode> {
-    if bytes.len() > MAX_LINE_BYTES || bytes.strip_suffix(b"\n").unwrap_or(bytes).contains(&b'\n') {
+fn line_body(bytes: &[u8], require_lf: bool) -> Result<&[u8], ErrorCode> {
+    if bytes.len() > MAX_LINE_BYTES {
         return Err(ErrorCode::InvalidRequest);
     }
+    let body = match bytes.strip_suffix(b"\n") {
+        Some(body) => body,
+        None if !require_lf => bytes,
+        None => return Err(ErrorCode::InvalidRequest),
+    };
+    if body.contains(&b'\n') {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    Ok(body)
+}
+
+fn checked_decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ErrorCode> {
+    let bytes = line_body(bytes, false)?;
     #[derive(Deserialize)]
     struct Header {
         v: serde_json::Value,

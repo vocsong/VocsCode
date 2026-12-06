@@ -1,0 +1,1 @@
+{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"client","id":"client_1"},"kind":"session.created","data":{"kind":"job","workspace":"fixture","predecessor":null}}
