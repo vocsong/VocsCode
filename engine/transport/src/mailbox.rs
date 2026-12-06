@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File, FileTimes, Metadata, TryLockError};
@@ -21,9 +21,13 @@ use crate::{ClientTransport, EngineTransport, Error, Frame, PrivateDir, Transpor
 const PENDING_LIMIT: usize = 64;
 const REPLY_AGE: Duration = Duration::from_secs(60);
 const WAIT_INTERVAL: Duration = Duration::from_millis(10);
+const REPLY_RETRY_BACKOFF: Duration = Duration::from_millis(50);
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> SystemTime;
+    fn monotonic(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 struct WallClock;
@@ -73,6 +77,7 @@ impl FileMailbox {
         Ok(MailboxEngine {
             mailbox: self.clone(),
             pending: None,
+            reply_retry_at: HashMap::new(),
             blocked: HashSet::new(),
             issues: VecDeque::new(),
             clock: Box::new(clock),
@@ -191,6 +196,7 @@ impl FileMailbox {
 pub struct MailboxEngine {
     mailbox: FileMailbox,
     pending: Option<PathBuf>,
+    reply_retry_at: HashMap<PathBuf, Instant>,
     blocked: HashSet<PathBuf>,
     issues: VecDeque<Error>,
     clock: Box<dyn Clock>,
@@ -274,7 +280,12 @@ impl MailboxEngine {
             }
         }
         entries.sort_unstable();
+        let now = self.clock.monotonic();
+        self.reply_retry_at.retain(|_, retry_at| *retry_at > now);
         for (_, path) in entries {
+            if self.reply_retry_at.contains_key(&path) {
+                continue;
+            }
             let name = path.file_name().ok_or(Error::Io)?;
             match stat(&dirs.replies.path().join(name)) {
                 Ok(Some(_)) => {
@@ -318,7 +329,7 @@ impl MailboxEngine {
                             message: REJECTION_MESSAGE.into(),
                         },
                     };
-                    if let Err(error) = self.publish_answer(&path, &rejection, flush_directory) {
+                    if let Err(error) = self.try_publish(path, &rejection, flush_directory) {
                         self.notice(error);
                     }
                 }
@@ -351,10 +362,23 @@ impl MailboxEngine {
         reply: &Reply,
         flush: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<(), Error> {
-        let path = self.pending.clone().ok_or(Error::NoRequestInFlight)?;
-        self.publish_answer(&path, reply, flush)?;
-        self.pending = None;
-        Ok(())
+        let path = self.pending.take().ok_or(Error::NoRequestInFlight)?;
+        self.try_publish(path, reply, flush)
+    }
+
+    fn try_publish(
+        &mut self,
+        path: PathBuf,
+        reply: &Reply,
+        flush: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let result = self.publish_answer(&path, reply, flush);
+        if result.is_err() {
+            // Leave the request on disk. Other requests can be served during its cooldown.
+            self.reply_retry_at
+                .insert(path, self.clock.monotonic() + REPLY_RETRY_BACKOFF);
+        }
+        result
     }
 }
 
@@ -985,6 +1009,60 @@ mod tests {
         assert_eq!(engine.next_issue(), Some(Error::Io));
         assert_eq!(engine.next_issue(), Some(Error::DirectoryFlushFailed));
         assert_eq!(engine.next_issue(), None);
+    }
+
+    #[test]
+    fn failed_reply_redelivers_after_backoff_without_releasing_receiver() {
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        struct RetryClock(Instant, Arc<AtomicU64>);
+        impl Clock for RetryClock {
+            fn now(&self) -> SystemTime {
+                SystemTime::now()
+            }
+            fn monotonic(&self) -> Instant {
+                self.0 + Duration::from_millis(self.1.load(Ordering::Relaxed))
+            }
+        }
+        let millis = Arc::new(AtomicU64::new(0));
+        let mut engine = mailbox
+            .engine_with_clock(RetryClock(Instant::now(), millis.clone()))
+            .unwrap();
+        let submit = |id| {
+            mailbox
+                .submit(&encode(&frame(id)).unwrap(), Instant::now(), TIMEOUT)
+                .unwrap()
+        };
+        let first = submit("retry");
+        let retry = reply("retry", "fixture");
+        let request = fixture.0.join("requests").join(&first);
+        let id = |frame: Frame| {
+            Request::decode(frame.request.get().as_bytes())
+                .unwrap()
+                .request_id
+        };
+        assert_eq!(id(engine.take().unwrap().unwrap()), "retry");
+        for _ in 0..2 {
+            // Force a pre-publication failure, without creating a competing reply file.
+            let large = reply("retry", &"x".repeat(MAX_LINE_BYTES));
+            assert_eq!(engine.reply(&large), Err(Error::FrameTooLarge));
+            assert!(request.is_file());
+            assert!(matches!(mailbox.engine(), Err(Error::EngineAlreadyRunning)));
+            submit("other");
+            assert_eq!(id(engine.take().unwrap().unwrap()), "other");
+            engine.reply(&reply("other", "fixture")).unwrap();
+            millis.fetch_add(49, Ordering::Relaxed);
+            assert!(engine.take().unwrap().is_none());
+            millis.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(id(engine.take().unwrap().unwrap()), "retry");
+        }
+        engine.reply(&retry).unwrap();
+        assert_eq!(
+            mailbox
+                .collect(&first, Some("retry"), Instant::now(), TIMEOUT)
+                .unwrap(),
+            retry
+        );
     }
 
     #[test]
