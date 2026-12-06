@@ -113,6 +113,9 @@ Opt-in runs:
   These cover Fast request fields, trust on reload, direct and nested native MCP resource approvals,
   and background child completion against local fixtures, not live Fast service or OAuth. The
   `pi offline` smoke takes the same variable and reports skipped, not passed, without it.
+- **Vocs Engine Pi worker (no Electron):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/engine-worker.integration.test.ts`.
+  Checks allow, deny and stop at a held write against the scripted Pi 1.8.0 provider and verifies that fake credentials never reach Pi. The auth-store refusal case runs without the SDK.
 - On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
   runs.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
