@@ -16,10 +16,12 @@ pub(super) fn in_flight(db: &Connection) -> Result<Option<SessionId>> {
         .optional()?)
 }
 
-pub(super) fn live_writer(db: &Connection) -> Result<Option<SessionId>> {
+pub(super) fn live_writer(db: &Connection) -> Result<Option<(SessionId, u64)>> {
     Ok(db
-        .prepare_cached("SELECT id FROM sessions WHERE writer='live' ORDER BY id LIMIT 1")?
-        .query_row([], |r| Ok(r.get::<_, String>(0)?.into()))
+        .prepare_cached(
+            "SELECT id,writer_counter FROM sessions WHERE writer='live' ORDER BY id LIMIT 1",
+        )?
+        .query_row([], |r| Ok((r.get::<_, String>(0)?.into(), unsigned(r, 1)?)))
         .optional()?)
 }
 
@@ -33,7 +35,7 @@ pub(super) fn receipt(r: &Row<'_>) -> rusqlite::Result<Receipt> {
 }
 
 pub(super) fn load(db: &Connection, id: &SessionId) -> Result<Session> {
-    let mut stmt = db.prepare_cached("SELECT kind,workspace,predecessor,successor,seq,revision,controller,generation,attempt_id,admitted_turns,in_flight,writer,writer_reason FROM sessions WHERE id=?1")?;
+    let mut stmt = db.prepare_cached("SELECT kind,workspace,predecessor,successor,seq,revision,controller,generation,attempt_id,admitted_turns,in_flight,writer,writer_reason,writer_counter FROM sessions WHERE id=?1")?;
     let mut rows = stmt.query([id.as_str()])?;
     let r = rows.next()?.ok_or(core::Error::NotFound)?;
     let kind = match r.get_ref(0)?.as_str().ok() {
@@ -59,6 +61,7 @@ pub(super) fn load(db: &Connection, id: &SessionId) -> Result<Session> {
     if reconciled.len() as u64 > crate::MAX_TURNS {
         return Err(Error::CorruptFacts);
     }
+    let writer_counter = unsigned(r, 13)?;
     Ok(Snapshot {
         id: id.clone(),
         kind,
@@ -72,10 +75,16 @@ pub(super) fn load(db: &Connection, id: &SessionId) -> Result<Session> {
         attempt,
         writer: match r.get_ref(11)?.as_str().ok() {
             Some("absent") => WriterState::Absent,
-            Some("live") => WriterState::Live,
-            Some("unproven") => WriterState::Unproven { reason: r.get(12)? },
+            Some("live") => WriterState::Live {
+                writer: writer_counter,
+            },
+            Some("unproven") => WriterState::Unproven {
+                writer: writer_counter,
+                reason: r.get(12)?,
+            },
             _ => return Err(Error::CorruptFacts),
         },
+        writer_counter,
         admitted_turns: unsigned(r, 9)?,
         reconciled,
     }
@@ -194,10 +203,10 @@ pub(super) fn persist(db: &Connection, session: &mut Session, events: &[Event]) 
         let attempt = s.attempt.as_ref();
         let (writer, writer_reason) = match &s.writer {
             WriterState::Absent => ("absent", None),
-            WriterState::Live => ("live", None),
-            WriterState::Unproven { reason } => ("unproven", Some(reason.as_str())),
+            WriterState::Live { .. } => ("live", None),
+            WriterState::Unproven { reason, .. } => ("unproven", Some(reason.as_str())),
         };
-        let changed = db.prepare_cached("UPDATE sessions SET writer=?13,writer_reason=?14,successor=?4,seq=?5,revision=?6,controller=?7,generation=?8,attempt_id=?9,admitted_turns=?10,in_flight=?11,updated_ms=?12 WHERE id=?1 AND seq=?2 AND revision=?3")?.execute(params![s.id.as_str(), integer(seq)?, integer(revision)?, s.successor.as_ref().map(SessionId::as_str), integer(s.seq)?, integer(s.revision)?, s.controller.as_ref().map(core::ClientId::as_str), integer(s.generation)?, attempt.map(|a| a.id.as_str()), integer(s.admitted_turns)?, in_flight_attempt(attempt), integer(event.ts_ms)?, writer, writer_reason])?;
+        let changed = db.prepare_cached("UPDATE sessions SET writer=?13,writer_reason=?14,writer_counter=?15,successor=?4,seq=?5,revision=?6,controller=?7,generation=?8,attempt_id=?9,admitted_turns=?10,in_flight=?11,updated_ms=?12 WHERE id=?1 AND seq=?2 AND revision=?3")?.execute(params![s.id.as_str(), integer(seq)?, integer(revision)?, s.successor.as_ref().map(SessionId::as_str), integer(s.seq)?, integer(s.revision)?, s.controller.as_ref().map(core::ClientId::as_str), integer(s.generation)?, attempt.map(|a| a.id.as_str()), integer(s.admitted_turns)?, in_flight_attempt(attempt), integer(event.ts_ms)?, writer, writer_reason, integer(s.writer_counter)?])?;
         if changed != 1 {
             return Err(core::Error::RevisionConflict.into());
         }

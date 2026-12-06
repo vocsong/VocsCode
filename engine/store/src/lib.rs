@@ -203,14 +203,17 @@ impl Store {
                     limits,
                 },
             )?;
-            let had_live_writer = session.snapshot().writer == core::WriterState::Live;
+            let writer = match session.snapshot().writer {
+                core::WriterState::Live { writer } => Some(writer),
+                _ => None,
+            };
             facts::persist(&tx, &mut session, &transition.events)?;
-            if had_live_writer {
-                recover_writer(&tx, &id, clock, limits)?;
+            if let Some(writer) = writer {
+                recover_writer(&tx, &id, writer, clock, limits)?;
             }
         }
-        while let Some(id) = facts::live_writer(&tx)? {
-            recover_writer(&tx, &id, clock, limits)?;
+        while let Some((id, writer)) = facts::live_writer(&tx)? {
+            recover_writer(&tx, &id, writer, clock, limits)?;
         }
         tx.commit().map_err(|_| Error::WriteUncertain)?;
         Ok(Self {
@@ -502,14 +505,25 @@ impl Store {
     }
 
     /// Commit the writer intent before calling the runner.
-    pub fn writer_started(&mut self, id: &SessionId, clock: &mut dyn Clock) -> Result<Transition> {
-        self.writer_observation(id, Input::WriterStarted, clock)
+    pub fn writer_started(&mut self, id: &SessionId, clock: &mut dyn Clock) -> Result<u64> {
+        let transition = self.writer_observation(id, Input::WriterStarted, clock)?;
+        let [
+            core::Event {
+                kind: core::EventKind::WriterStarted { writer },
+                ..
+            },
+        ] = transition.events.as_slice()
+        else {
+            unreachable!("a committed writer intent has one WriterStarted event");
+        };
+        Ok(*writer)
     }
 
-    /// Record observed cleanup independently of the attempt, including after channel loss.
+    /// Record cleanup for the named writer; fence its in-flight attempt first.
     pub fn writer_stopped(
         &mut self,
         id: &SessionId,
+        writer: u64,
         proven: bool,
         reason: String,
         clock: &mut dyn Clock,
@@ -517,7 +531,15 @@ impl Store {
         if reason.len() > MAX_LINE_BYTES {
             return Err(core::Error::InvalidRequest.into());
         }
-        self.writer_observation(id, Input::WriterStopped { proven, reason }, clock)
+        self.writer_observation(
+            id,
+            Input::WriterStopped {
+                writer,
+                proven,
+                reason,
+            },
+            clock,
+        )
     }
 
     fn writer_observation(
@@ -632,6 +654,7 @@ impl Store {
 fn recover_writer(
     db: &Connection,
     id: &SessionId,
+    writer: u64,
     clock: &mut dyn Clock,
     limits: Limits,
 ) -> Result<()> {
@@ -639,6 +662,7 @@ fn recover_writer(
         db,
         id,
         Input::WriterStopped {
+            writer,
             proven: false,
             reason: "engine restarted".into(),
         },

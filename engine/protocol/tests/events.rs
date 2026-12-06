@@ -45,16 +45,26 @@ fn core_events_produce_the_client_goldens() {
     let cases = [
         (
             engine.clone(),
-            WriterStarted,
+            WriterStarted { writer: 2 },
             include_str!("golden/events/writer.started.json"),
         ),
         (
             engine.clone(),
             WriterStopped {
+                writer: 2,
                 proven: false,
                 reason: "engine restarted".into(),
             },
             include_str!("golden/events/writer.stopped.json"),
+        ),
+        (
+            engine.clone(),
+            WriterReportIgnored {
+                writer: 1,
+                proven: true,
+                reason: "old tree exited".into(),
+            },
+            include_str!("golden/events/writer.report_ignored.json"),
         ),
         (
             client.clone(),
@@ -176,6 +186,7 @@ fn core_events_produce_the_client_goldens() {
             ChannelLost {
                 attempt: attempt(),
                 generation: 4,
+                reason: "worker channel lost".into(),
             },
             include_str!("golden/events/attempt.unknown.json"),
         ),

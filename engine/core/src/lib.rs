@@ -156,8 +156,16 @@ pub struct Attempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriterState {
     Absent,
-    Live,
-    Unproven { reason: String },
+    Live { writer: u64 },
+    Unproven { writer: u64, reason: String },
+}
+impl WriterState {
+    pub fn number(&self) -> Option<u64> {
+        match self {
+            Self::Absent => None,
+            Self::Live { writer } | Self::Unproven { writer, .. } => Some(*writer),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -172,6 +180,7 @@ pub struct Snapshot {
     pub generation: u64,
     pub attempt: Option<Attempt>,
     pub writer: WriterState,
+    pub writer_counter: u64,
     pub admitted_turns: u64,
     /// Reconciled attempts still awaiting possible late terminal evidence.
     pub reconciled: std::collections::BTreeSet<AttemptId>,
@@ -274,6 +283,7 @@ pub fn create(request: Create<'_>, ctx: Context<'_>) -> Result<Creation, Error> 
         generation: 0,
         attempt: None,
         writer: WriterState::Absent,
+        writer_counter: 0,
         admitted_turns: 0,
         reconciled: Default::default(),
     });
@@ -431,6 +441,7 @@ pub enum Input<'a> {
     /// Durable intent: the engine is about to start, or has started, the worker.
     WriterStarted,
     WriterStopped {
+        writer: u64,
         proven: bool,
         reason: String,
     },
@@ -467,8 +478,16 @@ pub struct Event {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventKind {
-    WriterStarted,
+    WriterStarted {
+        writer: u64,
+    },
     WriterStopped {
+        writer: u64,
+        proven: bool,
+        reason: String,
+    },
+    WriterReportIgnored {
+        writer: u64,
         proven: bool,
         reason: String,
     },
@@ -519,6 +538,7 @@ pub enum EventKind {
     ChannelLost {
         attempt: AttemptId,
         generation: u64,
+        reason: String,
     },
     Reconciled {
         attempt: AttemptId,
@@ -528,7 +548,10 @@ pub enum EventKind {
 }
 impl EventKind {
     fn changes_revision(&self) -> bool {
-        !matches!(self, Self::PhaseChanged { .. } | Self::Transcript { .. })
+        !matches!(
+            self,
+            Self::PhaseChanged { .. } | Self::Transcript { .. } | Self::WriterReportIgnored { .. }
+        )
     }
 }
 
@@ -746,16 +769,42 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                         .is_some_and(|a| a.phase == Phase::Admitted && a.outcome.is_none()),
                 Error::InvalidState,
             )?;
-            (Actor::Engine, EventKind::WriterStarted, None, vec![])
-        }
-        Input::WriterStopped { proven, reason } => {
-            require(s.writer != WriterState::Absent, Error::InvalidState)?;
             (
                 Actor::Engine,
-                EventKind::WriterStopped { proven, reason },
+                EventKind::WriterStarted {
+                    writer: next(s.writer_counter)?,
+                },
                 None,
                 vec![],
             )
+        }
+        Input::WriterStopped {
+            writer,
+            proven,
+            reason,
+        } => {
+            require(
+                writer != 0 && writer <= s.writer_counter,
+                Error::InvalidRequest,
+            )?;
+            let kind = if s.writer.number() == Some(writer) {
+                require(
+                    s.attempt.as_ref().is_none_or(|a| a.outcome.is_some()),
+                    Error::InvalidState,
+                )?;
+                EventKind::WriterStopped {
+                    writer,
+                    proven,
+                    reason,
+                }
+            } else {
+                EventKind::WriterReportIgnored {
+                    writer,
+                    proven,
+                    reason,
+                }
+            };
+            (Actor::Engine, kind, None, vec![])
         }
         Input::ChannelLost { attempt } => {
             let a = current(s, attempt)?;
@@ -765,6 +814,7 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                 EventKind::ChannelLost {
                     attempt: attempt.clone(),
                     generation: next(s.generation)?,
+                    reason: "worker channel lost".into(),
                 },
                 None,
                 vec![],
@@ -851,7 +901,9 @@ fn observe(
             Ok(EventKind::OutcomeObserved { attempt, outcome })
         }
         _ if a.outcome.is_some() => Err(Error::InvalidState),
-        Observation::Starting if a.phase == Phase::Admitted && s.writer == WriterState::Live => {
+        Observation::Starting
+            if a.phase == Phase::Admitted && matches!(s.writer, WriterState::Live { .. }) =>
+        {
             Ok(EventKind::PhaseChanged {
                 attempt,
                 phase: Phase::Starting,
@@ -899,12 +951,21 @@ pub fn apply(session: &mut Session, event: &Event) {
     s.seq = event.seq;
     s.revision = event.revision;
     match &event.kind {
-        EventKind::WriterStarted => s.writer = WriterState::Live,
-        EventKind::WriterStopped { proven, reason } => {
+        EventKind::WriterStarted { writer } => {
+            s.writer_counter = *writer;
+            s.writer = WriterState::Live { writer: *writer };
+        }
+        EventKind::WriterReportIgnored { .. } => {}
+        EventKind::WriterStopped {
+            writer,
+            proven,
+            reason,
+        } => {
             s.writer = if *proven {
                 WriterState::Absent
             } else {
                 WriterState::Unproven {
+                    writer: *writer,
                     reason: reason.clone(),
                 }
             };
@@ -955,12 +1016,14 @@ pub fn apply(session: &mut Session, event: &Event) {
         EventKind::ChannelLost {
             attempt,
             generation,
+            reason,
         } => {
             s.controller = None;
             s.generation = *generation;
-            if s.writer == WriterState::Live {
+            if let WriterState::Live { writer } = s.writer {
                 s.writer = WriterState::Unproven {
-                    reason: "worker channel lost".into(),
+                    writer,
+                    reason: reason.clone(),
                 };
             }
             patch(s, attempt, |a| finish(a, Outcome::Unknown));

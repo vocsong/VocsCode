@@ -199,7 +199,8 @@ fn child_process_crashes_and_exclusive_writer() {
             _ => panic!("unknown mode"),
         }
         let t = submit(&mut store, &alice, &id, &mut ids);
-        store.writer_started(&id, &mut clock).unwrap();
+        let writer = store.writer_started(&id, &mut clock).unwrap();
+        assert_eq!(writer, 1);
         if mode == "intent" {
             std::process::exit(84);
         }
@@ -217,6 +218,34 @@ fn child_process_crashes_and_exclusive_writer() {
             ] {
                 obs(&mut store, &id, dispatch(&t), observation, &mut ids);
             }
+            store
+                .writer_stopped(&id, writer, true, "first tree exited".into(), &mut clock)
+                .unwrap();
+            let snapshot = store.snapshot(auth(&alice), &id).unwrap();
+            let second = admit(
+                &mut store,
+                &alice,
+                &id,
+                "replacement",
+                Command::Submit {
+                    generation: snapshot.generation,
+                    expected_revision: snapshot.revision,
+                    input: "second".into(),
+                },
+                &mut ids,
+            )
+            .unwrap();
+            assert_eq!(store.writer_started(&id, &mut clock).unwrap(), 2);
+            for observation in [
+                Observation::Starting,
+                Observation::Running,
+                Observation::Finished(Terminal::Completed),
+            ] {
+                obs(&mut store, &id, dispatch(&second), observation, &mut ids);
+            }
+            store
+                .writer_stopped(&id, writer, true, "late first report".into(), &mut clock)
+                .unwrap();
             std::process::exit(85);
         }
         panic!("child missed fail point");
@@ -290,6 +319,7 @@ fn child_process_crashes_and_exclusive_writer() {
                 s.writer,
                 if writer_intent {
                     core::WriterState::Unproven {
+                        writer: 1,
                         reason: "engine restarted".into(),
                     }
                 } else {
@@ -422,6 +452,7 @@ fn crash_recovers_idle_live_writer_and_blocks_dispatch_and_successor() {
     assert_eq!(
         recovered.writer,
         core::WriterState::Unproven {
+            writer: 2,
             reason: "engine restarted".into()
         }
     );
@@ -429,14 +460,14 @@ fn crash_recovers_idle_live_writer_and_blocks_dispatch_and_successor() {
         recovered.attempt.as_ref().unwrap().outcome,
         Some(core::Outcome::Completed)
     );
-    assert_eq!(
-        store
-            .events(auth(&alice), &id, recovered.seq - 1, 2, "r")
-            .unwrap()
-            .events[0]
-            .kind,
-        "writer.stopped"
-    );
+    let events = store
+        .events(auth(&alice), &id, recovered.seq - 2, 2, "r")
+        .unwrap()
+        .events;
+    assert_eq!(events[0].kind, "writer.report_ignored");
+    assert_eq!(events[0].data["writer"], 1);
+    assert_eq!(events[1].kind, "writer.stopped");
+    assert_eq!(events[1].data["writer"], 2);
     assert!(matches!(
         create(
             &mut store,
@@ -474,16 +505,19 @@ fn oversized_stop_reason_does_not_change_writer() {
     let alice = ALICE.into();
     let mut ids = TestIds(0);
     let id = bot(&mut store, &alice, &mut ids);
-    submit(&mut store, &alice, &id, &mut ids);
+    let turn = submit(&mut store, &alice, &id, &mut ids);
     store.writer_started(&id, &mut clock).unwrap();
+    store
+        .channel_lost(&id, dispatch(&turn), &mut clock)
+        .unwrap();
     let before = store.snapshot(auth(&alice), &id).unwrap();
     assert!(matches!(
-        store.writer_stopped(&id, false, "x".repeat(MAX_LINE_BYTES + 1), &mut clock),
+        store.writer_stopped(&id, 1, false, "x".repeat(MAX_LINE_BYTES + 1), &mut clock),
         Err(Error::Core(core::Error::InvalidRequest))
     ));
     assert_eq!(store.snapshot(auth(&alice), &id).unwrap(), before);
     store
-        .writer_stopped(&id, false, "x".repeat(MAX_LINE_BYTES), &mut clock)
+        .writer_stopped(&id, 1, false, "x".repeat(MAX_LINE_BYTES), &mut clock)
         .unwrap();
 }
 
@@ -552,7 +586,7 @@ fn native_reference_survives_reopen_and_is_not_a_client_fact() {
         &mut ids,
     );
     store
-        .writer_stopped(&id, true, "worker exited".into(), &mut clock)
+        .writer_stopped(&id, 1, true, "worker exited".into(), &mut clock)
         .unwrap();
     drop(store);
     let store = file.open();
@@ -603,7 +637,7 @@ fn dead_approval_is_closed_once_and_completed_attempt_is_not_fenced() {
         }
     }
     store
-        .writer_stopped(&completed, true, "exit proven".into(), &mut clock)
+        .writer_stopped(&completed, 1, true, "exit proven".into(), &mut clock)
         .unwrap();
     let done = store.snapshot(auth(&bob), &completed).unwrap();
     for _ in 0..2 {
@@ -1043,7 +1077,7 @@ fn completed_job_reserves_workspace_until_writer_stop_is_proven() {
         Err(Error::Core(core::Error::WorkspaceBusy))
     ));
     store
-        .writer_stopped(&a, true, "exit proven".into(), &mut clock)
+        .writer_stopped(&a, 1, true, "exit proven".into(), &mut clock)
         .unwrap();
     assert!(admit(&mut store, &alice, &b, "other", other(), &mut ids).is_ok());
 }

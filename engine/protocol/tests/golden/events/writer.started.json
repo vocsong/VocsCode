@@ -1,1 +1,1 @@
-{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"engine","id":null},"kind":"writer.started","data":{}}
+{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"engine","id":null},"kind":"writer.started","data":{"writer":2}}
