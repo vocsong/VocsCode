@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use vocs_engine_protocol::{Operation, Reply, ReplyBody, Request, RequestBody, Version};
 
-use crate::{ClientTransport, EngineTransport, Error, Frame, PrivateDir};
+use crate::{ClientTransport, EngineTransport, Error, Frame, PrivateDir, Transport};
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -15,32 +15,48 @@ impl Fixture {
     pub(crate) fn new() -> Self {
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).unwrap();
-        let dir = std::env::current_dir().unwrap().join(format!(
+        let dir = std::env::temp_dir().join(format!(
             ".transport-test-{:032x}",
             u128::from_ne_bytes(random)
         ));
-        drop(PrivateDir::create(&dir).expect("private test directory"));
+        let result = PrivateDir::create(&dir);
+        #[cfg(windows)]
+        if matches!(&result, Err(crate::PrivacyError::NotPrivate)) {
+            // Some test hosts deliberately grant helper accounts control of the user profile.
+            let drive = std::env::var("SystemDrive").expect("Windows system drive");
+            let fallback = PathBuf::from(format!("{drive}\\")).join(dir.file_name().unwrap());
+            drop(PrivateDir::create(&fallback).expect("private test directory on system volume"));
+            return Self(fallback);
+        }
+        drop(result.expect("private test directory"));
         Self(dir)
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).expect("remove private test directory");
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            if std::thread::panicking() {
+                eprintln!("test directory cleanup failed: {error}");
+            } else {
+                panic!("test directory cleanup failed: {error}");
+            }
+        }
     }
 }
 
 pub(crate) fn frame(id: impl Into<String>) -> Frame {
     Frame {
         grant: "fixture-grant".into(),
-        request: Request {
+        request: serde_json::value::to_raw_value(&Request {
             v: Version,
             request_id: id.into(),
             body: RequestBody {
                 intent_id: None,
                 operation: Operation::EngineInfo {},
             },
-        },
+        })
+        .unwrap(),
     }
 }
 
@@ -83,7 +99,7 @@ mod contract {
                     scope.spawn(move || {
                         let id = format!("request-{n}");
                         let expected = reply(&id, &id);
-                        let actual = client.send(&frame(id), TIMEOUT).unwrap();
+                        let actual = client.send(&frame(&id), Some(&id), TIMEOUT).unwrap();
                         assert!(actual == expected, "reply was not for this request");
                     })
                 })
@@ -91,7 +107,8 @@ mod contract {
             for _ in 0..count {
                 let request = until(|| engine.take().unwrap());
                 assert!(request.grant == "fixture-grant", "grant was not preserved");
-                let id = &request.request.request_id;
+                let decoded = Request::decode(request.request.get().as_bytes()).unwrap();
+                let id = &decoded.request_id;
                 engine.reply(&reply(id, id)).unwrap();
             }
             for client in clients {
@@ -104,7 +121,7 @@ mod contract {
         let timeout = Duration::from_millis(40);
         let start = Instant::now();
         assert_eq!(
-            client.send(&frame("absent"), timeout).err(),
+            client.send(&frame("absent"), Some("absent"), timeout).err(),
             Some(Error::TimedOut)
         );
         assert!(start.elapsed() >= timeout);
@@ -112,15 +129,18 @@ mod contract {
 
     pub(super) fn mismatch(client: impl ClientTransport, mut engine: impl EngineTransport) {
         thread::scope(|scope| {
-            let waiter = scope.spawn(move || client.send(&frame("own-id"), TIMEOUT).unwrap());
+            let waiter =
+                scope.spawn(move || client.send(&frame("own-id"), Some("own-id"), TIMEOUT));
             let _ = until(|| engine.take().unwrap());
-            assert_eq!(
-                engine.reply(&reply("other-id", "wrong")),
-                Err(Error::ReplyMismatch)
-            );
-            engine.reply(&reply("own-id", "right")).unwrap();
-            assert!(waiter.join().unwrap() == reply("own-id", "right"));
+            engine.reply(&reply("other-id", "wrong")).unwrap();
+            assert_eq!(waiter.join().unwrap().err(), Some(Error::ReplyMismatch));
         });
+    }
+    pub(super) fn exclusive(first: &impl Transport, second: &impl Transport) {
+        let running = first.engine().unwrap();
+        assert_eq!(second.engine().err(), Some(Error::EngineAlreadyRunning));
+        drop(running);
+        assert!(second.engine().is_ok());
     }
 }
 
@@ -142,6 +162,8 @@ fn file_concurrent_clients() {
     let fixture = Fixture::new();
     let mailbox = file_mailbox(&fixture);
     contract::exchange(mailbox.clone(), mailbox.engine().unwrap(), 24);
+    assert_eq!(fs::read_dir(fixture.0.join("requests")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(fixture.0.join("replies")).unwrap().count(), 0);
 }
 
 #[test]
@@ -162,8 +184,5 @@ fn file_engine_is_exclusive() {
     let fixture = Fixture::new();
     let first = file_mailbox(&fixture);
     let second = file_mailbox(&fixture);
-    let running = first.engine().unwrap();
-    assert_eq!(second.engine().err(), Some(Error::EngineAlreadyRunning));
-    drop(running);
-    assert!(second.engine().is_ok());
+    contract::exclusive(&first, &second);
 }

@@ -1,3 +1,4 @@
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File, FileTimes, Metadata, TryLockError};
@@ -9,13 +10,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use vocs_engine_protocol::{MAX_LINE_BYTES, Reply};
+use vocs_engine_protocol::{ErrorCode, MAX_LINE_BYTES, Reply, ReplyBody, Version};
 
 #[cfg(target_os = "linux")]
 use crate::linux as platform;
 #[cfg(windows)]
 use crate::windows as platform;
-use crate::{ClientTransport, EngineTransport, Error, Frame, PrivateDir};
+use crate::{ClientTransport, EngineTransport, Error, Frame, PrivateDir, Transport};
 
 const PENDING_LIMIT: usize = 64;
 const REPLY_AGE: Duration = Duration::from_secs(60);
@@ -68,17 +69,21 @@ impl FileMailbox {
         if !try_lock(&lock)? {
             return Err(Error::EngineAlreadyRunning);
         }
-        clear_staging(self.dirs.replies.path())?;
-        clear_retired(self.dirs.requests.path())?;
+
         Ok(MailboxEngine {
             mailbox: self.clone(),
             pending: None,
+            blocked: HashSet::new(),
+            issues: VecDeque::new(),
             clock: Box::new(clock),
             _lock: lock,
         })
     }
 
     fn submit(&self, bytes: &[u8], start: Instant, timeout: Duration) -> Result<String, Error> {
+        let dir = self.dirs.requests.path();
+        let name = random_name()?;
+        let stage = Stage::write(dir, bytes)?;
         let lock = lock_file(&self.dirs.root.path().join("publish.lock"))?;
         while !try_lock(&lock)? {
             wait(start, timeout)?;
@@ -86,13 +91,11 @@ impl FileMailbox {
         if start.elapsed() >= timeout {
             return Err(Error::TimedOut);
         }
-        let dir = self.dirs.requests.path();
-        clear_staging(dir)?;
         let mut count = 0;
         let mut modified = None;
         for entry in fs::read_dir(dir).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
-            if retired(&entry.path()) {
+            if retired(&entry.path()) || staging(&entry.path()) {
                 continue;
             }
             let Some(meta) = entry_metadata(&entry)? else {
@@ -117,42 +120,67 @@ impl FileMailbox {
         } else {
             now
         };
-        let name = random_name()?;
         if stat(&self.dirs.replies.path().join(&name))?.is_some() {
             return Err(Error::Io);
         }
-        publish(dir, &name, bytes, stamp)?;
+        stage.rename(&dir.join(&name), stamp)?;
+        drop(lock);
+        let _ = flush_directory(dir); // The rename already made the request visible.
         Ok(name)
     }
 }
 
+impl Transport for FileMailbox {
+    type Engine = MailboxEngine;
+
+    fn engine(&self) -> Result<Self::Engine, Error> {
+        self.engine_with_clock(WallClock)
+    }
+}
+
 impl ClientTransport for FileMailbox {
-    fn send(&self, frame: &Frame, timeout: Duration) -> Result<Reply, Error> {
+    fn send(
+        &self,
+        frame: &Frame,
+        expected_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Reply, Error> {
         let start = Instant::now();
-        let bytes = encode(frame)?;
-        let name = self.submit(&bytes, start, timeout)?;
-        let request = self.dirs.requests.path().join(&name);
+        let name = self.submit(&encode(frame)?, start, timeout)?;
+        self.collect(&name, expected_id, start, timeout)
+    }
+}
+
+const REJECTION_MESSAGE: &str = "Invalid mailbox frame";
+
+impl FileMailbox {
+    fn collect(
+        &self,
+        name: &str,
+        expected_id: Option<&str>,
+        start: Instant,
+        timeout: Duration,
+    ) -> Result<Reply, Error> {
+        let request = self.dirs.requests.path().join(name);
         let reply_path = self.dirs.replies.path().join(name);
         loop {
             if start.elapsed() >= timeout {
                 return Err(Error::TimedOut);
             }
-            // Wait for the request to be retired before collecting the reply. If the
-            // engine crashed just after publication, its successor can retire it.
+            // A recovering engine needs the reply until it retires the request.
             if stat(&request)?.is_none() {
-                let reply = match read_frame::<Reply>(&reply_path) {
-                    Ok(Some(reply)) => Some(Ok(reply)),
-                    Ok(None) => None,
-                    Err(error) => Some(Err(error)),
-                };
-                if let Some(result) = reply {
+                let result = read_frame::<Reply>(&reply_path);
+                if !matches!(result, Ok(None) | Err(Error::Io)) {
                     discard(&reply_path)?;
-                    let reply = result?;
-                    return if reply.request_id == frame.request.request_id {
-                        Ok(reply)
-                    } else {
-                        Err(Error::ReplyMismatch)
-                    };
+                    let reply = result?.ok_or(Error::Io)?;
+                    let rejected = reply.request_id.is_empty()
+                        && matches!(&reply.result,
+                        ReplyBody::Error { code: ErrorCode::InvalidRequest, message }
+                            if message == REJECTION_MESSAGE);
+                    if !rejected && expected_id.is_some_and(|id| reply.request_id != id) {
+                        return Err(Error::ReplyMismatch);
+                    }
+                    return Ok(reply);
                 }
             }
             wait(start, timeout)?;
@@ -162,109 +190,196 @@ impl ClientTransport for FileMailbox {
 
 pub struct MailboxEngine {
     mailbox: FileMailbox,
-    pending: Option<Pending>,
+    pending: Option<PathBuf>,
+    blocked: HashSet<PathBuf>,
+    issues: VecDeque<Error>,
     clock: Box<dyn Clock>,
     _lock: File,
 }
 
-struct Pending {
-    name: String,
-    request_id: String,
-    published: bool,
-}
-
 impl MailboxEngine {
-    /// Also called on an idle `take`. Call periodically even while other engine work is active.
-    pub fn prune_replies(&self) -> Result<(), Error> {
+    /// Redacted operational notices; no name, frame or grant is exposed.
+    pub fn next_issue(&mut self) -> Option<Error> {
+        self.issues.pop_front()
+    }
+
+    fn notice(&mut self, error: Error) {
+        if self.issues.len() < PENDING_LIMIT {
+            self.issues.push_back(error);
+        }
+    }
+
+    fn cleanup(&mut self, path: &Path, remove: impl FnOnce(&Path) -> Result<(), Error>) {
+        if !self.blocked.contains(path) && remove(path).is_err() {
+            self.blocked.insert(path.into());
+            self.notice(Error::CleanupFailed);
+        }
+    }
+
+    /// Also called by `take`; call periodically while other engine work is active.
+    pub fn prune_replies(&mut self) -> Result<(), Error> {
+        let dirs = self.mailbox.dirs.clone();
         let now = self.clock.now();
-        let dirs = &self.mailbox.dirs;
+        self.blocked.retain(|path| !matches!(stat(path), Ok(None)));
         for entry in fs::read_dir(dirs.replies.path()).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            let Some(meta) = entry_metadata(&entry)? else {
+            let Ok(entry) = entry else {
+                self.notice(Error::Io);
                 continue;
             };
-            if now
-                .duration_since(meta.modified().map_err(io_error)?)
-                .is_ok_and(|age| age >= REPLY_AGE)
-                && stat(&dirs.requests.path().join(entry.file_name()))?.is_none()
+            let Ok(Some(meta)) = entry_metadata(&entry) else {
+                continue;
+            };
+            if expired(now, &meta)
+                && matches!(
+                    stat(&dirs.requests.path().join(entry.file_name())),
+                    Ok(None)
+                )
             {
-                discard(&entry.path())?;
+                self.cleanup(&entry.path(), discard);
             }
         }
+        Ok(())
+    }
+
+    fn take_with(
+        &mut self,
+        read: impl Fn(&Path) -> Result<Option<Frame>, Error>,
+    ) -> Result<Option<Frame>, Error> {
+        if self.pending.is_some() {
+            return Err(Error::RequestInFlight);
+        }
+        if let Err(error) = self.prune_replies() {
+            self.notice(error);
+        }
+        let dirs = self.mailbox.dirs.clone();
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(dirs.requests.path()).map_err(io_error)? {
+            let Ok(entry) = entry else {
+                self.notice(Error::Io);
+                continue;
+            };
+            let path = entry.path();
+            let meta = match entry_metadata(&entry) {
+                Ok(Some(meta)) => meta,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.notice(error);
+                    continue;
+                }
+            };
+            if retired(&path) || staging(&path) && expired(SystemTime::now(), &meta) {
+                self.cleanup(&path, discard);
+            } else if !staging(&path) {
+                if let Ok(time) = meta.modified() {
+                    entries.push((time, path));
+                } else {
+                    self.notice(Error::Io);
+                }
+            }
+        }
+        entries.sort_unstable();
+        for (_, path) in entries {
+            if self.blocked.contains(&path) {
+                continue;
+            }
+            let name = path.file_name().ok_or(Error::Io)?;
+            match stat(&dirs.replies.path().join(name)) {
+                Ok(Some(_)) => {
+                    // The reply may have survived a failed directory flush or an engine restart.
+                    if flush_directory(dirs.replies.path()).is_ok() {
+                        self.cleanup(&path, retire);
+                    } else {
+                        self.notice(Error::DirectoryFlushFailed);
+                    }
+                    continue;
+                }
+                Ok(None) => (),
+                Err(error) => {
+                    self.notice(error);
+                    continue;
+                }
+            }
+            let parsed = if mailbox_name(name).is_some() {
+                read(&path)
+            } else {
+                Err(Error::InvalidFrameName)
+            };
+            match parsed {
+                Ok(Some(frame)) => {
+                    self.pending = Some(path);
+                    return Ok(Some(frame));
+                }
+                Ok(None) => (),
+                Err(
+                    Error::FrameTooLarge
+                    | Error::MalformedFrame
+                    | Error::NonUtf8Frame
+                    | Error::NonRegularFrame
+                    | Error::InvalidFrameName,
+                ) => {
+                    let rejection = Reply {
+                        v: Version,
+                        request_id: String::new(),
+                        result: ReplyBody::Error {
+                            code: ErrorCode::InvalidRequest,
+                            message: REJECTION_MESSAGE.into(),
+                        },
+                    };
+                    if let Err(error) = self.publish_answer(&path, &rejection, flush_directory) {
+                        self.notice(error);
+                    }
+                }
+                Err(error) => self.notice(error),
+            }
+        }
+        Ok(None)
+    }
+
+    fn publish_answer(
+        &mut self,
+        path: &Path,
+        reply: &Reply,
+        flush: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let dirs = self.mailbox.dirs.clone();
+        let dir = dirs.replies.path();
+        let name = path.file_name().ok_or(Error::Io)?;
+        Stage::write(dir, &encode(reply)?)?.rename(&dir.join(name), self.clock.now())?;
+        if flush(dir).is_err() {
+            self.notice(Error::DirectoryFlushFailed);
+        } else {
+            self.cleanup(path, retire);
+        }
+        Ok(())
+    }
+
+    fn reply_with(
+        &mut self,
+        reply: &Reply,
+        flush: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        let path = self.pending.clone().ok_or(Error::NoRequestInFlight)?;
+        self.publish_answer(&path, reply, flush)?;
+        self.pending = None;
         Ok(())
     }
 }
 
 impl EngineTransport for MailboxEngine {
     fn take(&mut self) -> Result<Option<Frame>, Error> {
-        if self.pending.is_some() {
-            return Err(Error::RequestInFlight);
-        }
-        let dirs = &self.mailbox.dirs;
-        // Coordinate the queue snapshot with publication, without waiting for a publisher.
-        let lock = lock_file(&dirs.root.path().join("publish.lock"))?;
-        if !try_lock(&lock)? {
-            self.prune_replies()?;
-            return Ok(None);
-        }
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(dirs.requests.path()).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            let path = entry.path();
-            if staging(&path) || retired(&path) {
-                continue;
-            }
-            if let Some(meta) = entry_metadata(&entry)? {
-                entries.push((meta.modified().map_err(io_error)?, entry.file_name(), path));
-            }
-        }
-        drop(lock);
-        entries.sort_unstable();
-        for (_, filename, path) in entries {
-            let Some(name) = mailbox_name(&filename) else {
-                let _ = discard(&path);
-                return Err(Error::InvalidFrameName);
-            };
-            if stat(&dirs.replies.path().join(name))?.is_some() {
-                // A previous engine published the reply but did not retire the request.
-                retire(&path)?;
-                continue;
-            }
-            self.prune_replies()?;
-            let frame = match read_frame::<Frame>(&path) {
-                Ok(Some(frame)) => frame,
-                Ok(None) => continue,
-                Err(error) => {
-                    let _ = discard(&path);
-                    return Err(error);
-                }
-            };
-            self.pending = Some(Pending {
-                name: name.into(),
-                request_id: frame.request.request_id.clone(),
-                published: false,
-            });
-            return Ok(Some(frame));
-        }
-        self.prune_replies()?;
-        Ok(None)
+        self.take_with(read_frame)
     }
 
     fn reply(&mut self, reply: &Reply) -> Result<(), Error> {
-        let pending = self.pending.as_mut().ok_or(Error::NoRequestInFlight)?;
-        if pending.request_id != reply.request_id {
-            return Err(Error::ReplyMismatch);
-        }
-        let dirs = &self.mailbox.dirs;
-        if !pending.published {
-            let bytes = encode(reply)?;
-            publish(dirs.replies.path(), &pending.name, &bytes, self.clock.now())?;
-            pending.published = true;
-        }
-        retire(&dirs.requests.path().join(&pending.name))?;
-        self.pending = None;
-        Ok(())
+        self.reply_with(reply, flush_directory)
     }
+}
+
+fn expired(now: SystemTime, meta: &Metadata) -> bool {
+    meta.modified()
+        .ok()
+        .and_then(|time| now.duration_since(time).ok())
+        .is_some_and(|age| age >= REPLY_AGE)
 }
 
 fn io_error(_: io::Error) -> Error {
@@ -353,29 +468,9 @@ fn staging(path: &Path) -> bool {
     path.extension() == Some(OsStr::new("tmp")) && path.file_stem().and_then(mailbox_name).is_some()
 }
 
-fn clear_staging(dir: &Path) -> Result<(), Error> {
-    for entry in fs::read_dir(dir).map_err(io_error)? {
-        let path = entry.map_err(io_error)?.path();
-        if staging(&path) {
-            discard(&path)?;
-        }
-    }
-    Ok(())
-}
-
 fn retired(path: &Path) -> bool {
     path.extension() == Some(OsStr::new("retired"))
         && path.file_stem().and_then(mailbox_name).is_some()
-}
-
-fn clear_retired(dir: &Path) -> Result<(), Error> {
-    for entry in fs::read_dir(dir).map_err(io_error)? {
-        let path = entry.map_err(io_error)?.path();
-        if retired(&path) {
-            discard(&path)?;
-        }
-    }
-    Ok(())
 }
 
 fn retire(path: &Path) -> Result<(), Error> {
@@ -383,10 +478,13 @@ fn retire(path: &Path) -> Result<(), Error> {
     {
         // A polling client must see either a live request or a missing name,
         // never Windows' transient access-denied state during deletion.
+        if stat(path)?.is_some_and(|meta| !regular(&meta)) {
+            return discard(path);
+        }
         let retired = path.with_extension("retired");
         match platform::publish(path, &retired) {
             Ok(()) => discard(&retired),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => discard(&retired),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(_) => Err(Error::Io),
         }
     }
@@ -410,20 +508,52 @@ fn discard(path: &Path) -> Result<(), Error> {
     }
 }
 
-fn publish(dir: &Path, name: &str, bytes: &[u8], stamp: SystemTime) -> Result<(), Error> {
-    let temporary: PathBuf = dir.join(format!("{name}.tmp"));
-    let mut file = platform::create_file(&temporary).map_err(io_error)?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.set_times(FileTimes::new().set_modified(stamp))?;
-        file.sync_all()?;
-        drop(file);
-        platform::publish(&temporary, &dir.join(name))
-    })();
-    if result.is_err() {
-        let _ = discard(&temporary);
+struct Stage {
+    path: Option<PathBuf>,
+    file: Option<File>,
+}
+
+impl Stage {
+    fn write(dir: &Path, bytes: &[u8]) -> Result<Self, Error> {
+        let path = dir.join(format!("{}.tmp", random_name()?));
+        let file = platform::create_file(&path).map_err(io_error)?;
+        let mut stage = Self {
+            path: Some(path),
+            file: Some(file),
+        };
+        let file = stage.file.as_mut().ok_or(Error::Io)?;
+        file.write_all(bytes).map_err(io_error)?;
+        file.sync_all().map_err(io_error)?;
+        Ok(stage)
     }
-    result.map_err(io_error)
+
+    fn rename(mut self, to: &Path, stamp: SystemTime) -> Result<(), Error> {
+        let file = self.file.take().ok_or(Error::Io)?;
+        file.set_times(FileTimes::new().set_modified(stamp))
+            .map_err(io_error)?;
+        drop(file);
+        platform::publish(self.path.as_deref().ok_or(Error::Io)?, to).map_err(io_error)?;
+        self.path = None;
+        Ok(())
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Some(path) = &self.path {
+            let _ = discard(path);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+use platform::flush_directory;
+
+#[cfg(windows)]
+fn flush_directory(_: &Path) -> io::Result<()> {
+    // MoveFileExW requests write-through.
+    Ok(())
 }
 
 fn read_frame<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
@@ -438,21 +568,22 @@ fn read_frame<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
     };
     frame_size(&file.metadata().map_err(io_error)?)?;
     let mut bytes = Vec::with_capacity(size);
-    (&file)
-        .take(MAX_LINE_BYTES as u64)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
+    read_bounded(&file, &mut bytes)?;
     if bytes.len() != frame_size(&file.metadata().map_err(io_error)?)? {
-        return Err(Error::MalformedFrame);
+        return Err(Error::Io);
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| Error::NonUtf8Frame)?;
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.contains('\n') {
-        return Err(Error::MalformedFrame);
-    }
-    serde_json::from_str(line)
+    serde_json::from_str(text)
         .map(Some)
         .map_err(|_| Error::MalformedFrame)
+}
+
+fn read_bounded(reader: impl Read, bytes: &mut Vec<u8>) -> Result<(), Error> {
+    reader
+        .take(MAX_LINE_BYTES as u64)
+        .read_to_end(bytes)
+        .map_err(io_error)?;
+    Ok(())
 }
 
 fn frame_size(meta: &Metadata) -> Result<usize, Error> {
@@ -499,9 +630,58 @@ mod tests {
     use super::*;
     use crate::tests::{Fixture, TIMEOUT, frame, reply, until};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use vocs_engine_protocol::Request;
 
     fn open(fixture: &Fixture) -> FileMailbox {
         FileMailbox::open(PrivateDir::open(&fixture.0).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn malformed_file_gets_a_wire_reply() {
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        let mut engine = mailbox.engine().unwrap();
+        let name = mailbox
+            .submit(b"{bad json}", Instant::now(), TIMEOUT)
+            .unwrap();
+        let _ = engine.take();
+        let path = fixture.0.join("replies").join(name);
+        let answer = read_frame::<Reply>(&path).unwrap();
+        assert!(
+            answer.is_some(),
+            "a rejected request still needs a wire reply"
+        );
+        let answer = mailbox
+            .collect(
+                path.file_name().unwrap().to_str().unwrap(),
+                Some("client-id"),
+                Instant::now(),
+                TIMEOUT,
+            )
+            .unwrap();
+        assert!(matches!(
+            answer.result,
+            ReplyBody::Error {
+                code: ErrorCode::InvalidRequest,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn held_publisher_lock_does_not_stop_draining() {
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        mailbox
+            .submit(&encode(&frame("ready")).unwrap(), Instant::now(), TIMEOUT)
+            .unwrap();
+        let lock = lock_file(&fixture.0.join("publish.lock")).unwrap();
+        assert!(try_lock(&lock).unwrap());
+        let mut engine = mailbox.engine().unwrap();
+        assert!(
+            engine.take().unwrap().is_some(),
+            "queued request must be drained while publishing is stalled"
+        );
     }
 
     #[test]
@@ -513,23 +693,41 @@ mod tests {
             .0
             .join("requests")
             .join("0123456789abcdef0123456789abcdef");
+        let rejection = |engine: &mut MailboxEngine| {
+            assert!(engine.take().unwrap().is_none());
+            assert!(!path.exists());
+            let response = mailbox
+                .collect(
+                    path.file_name().unwrap().to_str().unwrap(),
+                    None,
+                    Instant::now(),
+                    TIMEOUT,
+                )
+                .unwrap();
+            assert!(matches!(
+                response.result,
+                ReplyBody::Error {
+                    code: ErrorCode::InvalidRequest,
+                    ..
+                }
+            ));
+        };
         File::create(&path)
             .unwrap()
             .set_len(MAX_LINE_BYTES as u64 + 1)
             .unwrap();
-        assert_eq!(engine.take().err(), Some(Error::FrameTooLarge));
+        rejection(&mut engine);
         fs::write(&path, b"{bad json}").unwrap();
-        assert_eq!(engine.take().err(), Some(Error::MalformedFrame));
+        rejection(&mut engine);
         fs::write(&path, [0xff]).unwrap();
-        assert_eq!(engine.take().err(), Some(Error::NonUtf8Frame));
+        rejection(&mut engine);
         fs::create_dir(&path).unwrap();
-        assert_eq!(engine.take().err(), Some(Error::NonRegularFrame));
+        rejection(&mut engine);
         #[cfg(target_os = "linux")]
         {
             rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).unwrap();
-            assert_eq!(engine.take().err(), Some(Error::NonRegularFrame));
+            rejection(&mut engine);
         }
-        assert!(!path.exists());
         mailbox
             .submit(&encode(&frame("healthy")).unwrap(), Instant::now(), TIMEOUT)
             .unwrap();
@@ -546,12 +744,17 @@ mod tests {
             mailbox.submit(&bytes, Instant::now(), TIMEOUT).unwrap();
         }
         assert_eq!(
-            mailbox.send(&frame("overflow"), TIMEOUT).err(),
+            mailbox.send(&frame("overflow"), None, TIMEOUT).err(),
             Some(Error::QueueFull)
         );
         for n in (0..PENDING_LIMIT).rev() {
             let request = engine.take().unwrap().unwrap();
-            assert_eq!(request.request.request_id, n.to_string());
+            assert_eq!(
+                Request::decode(request.request.get().as_bytes())
+                    .unwrap()
+                    .request_id,
+                n.to_string()
+            );
             engine.reply(&reply(n.to_string(), "fixture")).unwrap();
         }
         assert!(engine.take().unwrap().is_none());
@@ -562,8 +765,16 @@ mod tests {
         let fixture = Fixture::new();
         let name = random_name().unwrap();
         let stamp = SystemTime::now();
-        publish(&fixture.0, &name, b"first", stamp).unwrap();
-        assert_eq!(publish(&fixture.0, &name, b"second", stamp), Err(Error::Io));
+        Stage::write(&fixture.0, b"first")
+            .unwrap()
+            .rename(&fixture.0.join(&name), stamp)
+            .unwrap();
+        assert_eq!(
+            Stage::write(&fixture.0, b"second")
+                .unwrap()
+                .rename(&fixture.0.join(&name), stamp),
+            Err(Error::Io)
+        );
         assert_eq!(fs::read(fixture.0.join(name)).unwrap(), b"first");
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
     }
@@ -586,7 +797,12 @@ mod tests {
         let bytes = encode(&frame("gone")).unwrap();
         let name = mailbox.submit(&bytes, Instant::now(), TIMEOUT).unwrap();
         let path = fixture.0.join("replies").join(name);
-        assert!(until(|| engine.take().unwrap()).request.request_id == "gone");
+        assert!(
+            Request::decode(until(|| engine.take().unwrap()).request.get().as_bytes())
+                .unwrap()
+                .request_id
+                == "gone"
+        );
         engine.reply(&reply("gone", "fixture")).unwrap();
         seconds.store(REPLY_AGE.as_secs() - 1, Ordering::Relaxed);
         engine.prune_replies().unwrap();
@@ -594,6 +810,171 @@ mod tests {
         seconds.store(REPLY_AGE.as_secs(), Ordering::Relaxed);
         assert!(engine.take().unwrap().is_none());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn opaque_protocol_requests_reach_engine_without_rewriting() {
+        for (raw, code) in [
+            (
+                r#"{ "v": 2, "request_id": "raw", "op": "engine.info" }"#,
+                ErrorCode::UnsupportedProtocol,
+            ),
+            (
+                r#"{ "v": 1, "request_id": "raw", "op": "future.operation" }"#,
+                ErrorCode::InvalidRequest,
+            ),
+        ] {
+            let fixture = Fixture::new();
+            let mailbox = open(&fixture);
+            let mut engine = mailbox.engine().unwrap();
+            thread::scope(|scope| {
+                let client = scope.spawn(|| {
+                    mailbox
+                        .send(
+                            &Frame {
+                                grant: "fixture".into(),
+                                request: serde_json::value::RawValue::from_string(raw.into())
+                                    .unwrap(),
+                            },
+                            Some("raw"),
+                            TIMEOUT,
+                        )
+                        .unwrap()
+                });
+                let incoming = until(|| engine.take().unwrap());
+                assert!(incoming.request.get() == raw, "opaque request text changed");
+                assert_eq!(
+                    Request::decode(incoming.request.get().as_bytes()).err(),
+                    Some(code)
+                );
+                let response = Reply {
+                    v: Version,
+                    request_id: "raw".into(),
+                    result: ReplyBody::Error {
+                        code,
+                        message: "engine reply".into(),
+                    },
+                };
+                engine.reply(&response).unwrap();
+                assert!(client.join().unwrap() == response);
+            });
+        }
+    }
+
+    #[test]
+    fn unreadable_request_is_retried_without_losing_it_or_blocking_others() {
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        let mut engine = mailbox.engine().unwrap();
+        let submit = |id| {
+            mailbox
+                .submit(&encode(&frame(id)).unwrap(), Instant::now(), TIMEOUT)
+                .unwrap()
+        };
+        let failed = fixture.0.join("requests").join(submit("retry"));
+        submit("healthy");
+        let healthy = engine
+            .take_with(|path| {
+                if path == failed {
+                    Err(Error::Io)
+                } else {
+                    read_frame(path)
+                }
+            })
+            .unwrap()
+            .unwrap();
+        assert!(
+            Request::decode(healthy.request.get().as_bytes())
+                .unwrap()
+                .request_id
+                == "healthy"
+        );
+        assert!(failed.exists());
+        assert_eq!(engine.next_issue(), Some(Error::Io));
+        engine.reply(&reply("healthy", "fixture")).unwrap();
+        let retried = engine.take().unwrap().unwrap();
+        assert!(
+            Request::decode(retried.request.get().as_bytes())
+                .unwrap()
+                .request_id
+                == "retry"
+        );
+    }
+
+    #[test]
+    fn undeletable_entry_is_answered_then_reported_only_once() {
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        let mut engine = mailbox.engine().unwrap();
+        let path = fixture.0.join("requests").join("injected-directory");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("child"), b"untouched").unwrap();
+        assert!(engine.take().unwrap().is_none());
+        assert_eq!(engine.next_issue(), Some(Error::CleanupFailed));
+        let rejection = read_frame::<Reply>(&fixture.0.join("replies").join("injected-directory"))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            rejection.result,
+            ReplyBody::Error {
+                code: ErrorCode::InvalidRequest,
+                ..
+            }
+        ));
+        mailbox
+            .submit(&encode(&frame("healthy")).unwrap(), Instant::now(), TIMEOUT)
+            .unwrap();
+        assert!(engine.take().unwrap().is_some());
+        engine.reply(&reply("healthy", "fixture")).unwrap();
+        assert!(engine.take().unwrap().is_none());
+        assert_eq!(engine.next_issue(), None);
+        assert!(path.join("child").exists());
+    }
+
+    #[test]
+    fn published_reply_survives_post_rename_flush_failure() {
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        let mut engine = mailbox.engine().unwrap();
+        let name = mailbox
+            .submit(&encode(&frame("flush")).unwrap(), Instant::now(), TIMEOUT)
+            .unwrap();
+        assert!(engine.take().unwrap().is_some());
+        let answer = reply("flush", "fixture");
+        engine
+            .reply_with(&answer, |_| Err(io::ErrorKind::Other.into()))
+            .unwrap();
+        assert_eq!(engine.next_issue(), Some(Error::DirectoryFlushFailed));
+        assert!(fixture.0.join("requests").join(&name).exists());
+        assert!(
+            engine.take().unwrap().is_none(),
+            "recover the reply without dispatching again"
+        );
+        assert!(
+            mailbox
+                .collect(&name, Some("flush"), Instant::now(), TIMEOUT)
+                .unwrap()
+                == answer
+        );
+        assert!(engine.take().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_stops_at_limit_after_file_grows() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("growth");
+        fs::write(&path, b"{}").unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(frame_size(&file.metadata().unwrap()), Ok(2));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_LINE_BYTES as u64 + 1024)
+            .unwrap();
+        let mut bytes = Vec::new();
+        read_bounded(&file, &mut bytes).unwrap();
+        assert_eq!(bytes.len(), MAX_LINE_BYTES);
     }
 
     #[test]

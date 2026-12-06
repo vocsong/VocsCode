@@ -42,7 +42,7 @@ impl EventPoller {
         let reply = client.send(
             &Frame {
                 grant: grant.into(),
-                request: Request {
+                request: serde_json::value::to_raw_value(&Request {
                     v: Version,
                     request_id: request_id.clone(),
                     body: RequestBody {
@@ -52,18 +52,20 @@ impl EventPoller {
                             after_seq: self.after_seq,
                         },
                     },
-                },
+                })
+                .map_err(|_| Error::MalformedFrame)?,
             },
+            Some(&request_id),
             timeout,
         )?;
-        if reply.request_id != request_id {
-            return Err(Error::ReplyMismatch);
-        }
         let events = match reply.result {
             ReplyBody::Events { events } => events,
             ReplyBody::Error { code, .. } => return Err(Error::Rejected(code)),
             _ => return Err(Error::UnexpectedReply),
         };
+        if reply.request_id != request_id {
+            return Err(Error::ReplyMismatch);
+        }
         let mut cursor = self.after_seq;
         let mut page = Vec::new();
         for event in events {
@@ -90,13 +92,16 @@ mod tests {
     use std::sync::Mutex;
     use vocs_engine_protocol::{ActorView, Object, Reply};
 
-    struct Source(Mutex<[(u64, Vec<u64>); 2]>);
+    struct Source(Mutex<[(u64, Vec<u64>); 2]>, bool);
     impl ClientTransport for Source {
-        fn send(&self, frame: &Frame, _: Duration) -> Result<Reply, Error> {
+        fn send(&self, frame: &Frame, _: Option<&str>, _: Duration) -> Result<Reply, Error> {
             let Operation::SessionEvents {
                 session_id,
                 after_seq,
-            } = &frame.request.body.operation
+            } = &Request::decode(frame.request.get().as_bytes())
+                .unwrap()
+                .body
+                .operation
             else {
                 panic!("expected event query");
             };
@@ -105,13 +110,19 @@ mod tests {
             assert_eq!(after_seq, cursor);
             Ok(Reply {
                 v: Version,
-                request_id: frame.request.request_id.clone(),
+                request_id: Request::decode(frame.request.get().as_bytes())
+                    .unwrap()
+                    .request_id,
                 result: ReplyBody::Events {
                     events: seqs
                         .drain(..)
                         .map(|seq| EventLine {
                             v: Version,
-                            session_id: session_id.clone(),
+                            session_id: if self.1 {
+                                "other".into()
+                            } else {
+                                session_id.clone()
+                            },
                             seq,
                             revision: 0,
                             ts_ms: 0,
@@ -126,8 +137,38 @@ mod tests {
     }
 
     #[test]
+    fn rejects_another_sessions_events_without_advancing() {
+        let source = Source(Mutex::new([(10, vec![11]), (10, vec![])]), true);
+        let mut poller = EventPoller::new(10, Duration::ZERO);
+        assert_eq!(
+            poller
+                .poll(
+                    &source,
+                    "fixture",
+                    "session",
+                    "one".into(),
+                    Duration::from_secs(1)
+                )
+                .err(),
+            Some(Error::UnexpectedReply)
+        );
+        assert_eq!(poller.cursor(), 10);
+    }
+
+    #[test]
+    fn caps_large_intervals_at_two_seconds() {
+        assert_eq!(
+            EventPoller::new(0, Duration::MAX).interval,
+            Duration::from_secs(2)
+        );
+    }
+
+    #[test]
     fn resumes_deduplicates_and_stops_at_a_gap() {
-        let source = Source(Mutex::new([(10, vec![10, 11, 11, 12]), (12, vec![13, 15])]));
+        let source = Source(
+            Mutex::new([(10, vec![10, 11, 11, 12]), (12, vec![13, 15])]),
+            false,
+        );
         let timeout = Duration::from_secs(1);
         let mut poller = EventPoller::new(10, Duration::ZERO);
         let events = poller

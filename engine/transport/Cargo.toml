@@ -11,7 +11,7 @@ unsafe_code = "deny"
 [dependencies]
 vocs-engine-protocol.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 getrandom.workspace = true
 
 [target.'cfg(windows)'.dependencies]

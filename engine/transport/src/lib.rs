@@ -19,16 +19,18 @@ pub use poll::EventPoller;
 mod tests;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::fmt;
 use std::time::Duration;
-use vocs_engine_protocol::{Reply, Request};
+use vocs_engine_protocol::Reply;
 
 /// Only the client grant belongs here; never send provider secrets.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {
     pub grant: String,
-    pub request: Request,
+    /// Original JSON value. The engine, not the transport, decodes it.
+    pub request: Box<RawValue>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub enum Error {
     NonUtf8Frame,
     NonRegularFrame,
     InvalidFrameName,
+    CleanupFailed,
+    DirectoryFlushFailed,
     ReplyMismatch,
     UnexpectedReply,
     CursorGap,
@@ -68,7 +72,19 @@ impl From<PrivacyError> for Error {
 
 /// Submit one request and wait for its own reply. Timing out does not cancel it.
 pub trait ClientTransport: Send + Sync {
-    fn send(&self, frame: &Frame, timeout: Duration) -> Result<Reply, Error>;
+    /// Correlation is optional and supplied out of band. Transport rejections have no request ID.
+    fn send(
+        &self,
+        frame: &Frame,
+        expected_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Reply, Error>;
+}
+
+/// An endpoint with an exclusive engine acquisition step.
+pub trait Transport: ClientTransport {
+    type Engine: EngineTransport;
+    fn engine(&self) -> Result<Self::Engine, Error>;
 }
 
 /// An exclusive receiver with at most one request in flight. The engine owns grant

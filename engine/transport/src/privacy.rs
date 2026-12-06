@@ -14,6 +14,7 @@ impl std::error::Error for PrivacyError {}
 pub enum PrivacyError {
     Redirected,
     NotLocal,
+    UnsupportedFilesystem,
     ForeignOwner,
     NotPrivate,
     PrivacyUnavailable,
@@ -42,7 +43,7 @@ impl PrivateDir {
 
     fn prepare(path: &Path, create: bool) -> Result<Self, PrivacyError> {
         let bytes = path.as_os_str().as_encoded_bytes();
-        if bytes.starts_with(b"//") || bytes.starts_with(b"\\\\\\\\") {
+        if bytes.starts_with(b"//") || bytes.starts_with(b"\\\\") {
             return Err(NotLocal);
         }
         if !path.is_absolute() {
@@ -190,11 +191,94 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn rejects_foreign_owned_directory() {
+        assert_eq!(
+            PrivateDir::open(Path::new(r"C:\Windows")).err(),
+            Some(ForeignOwner)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_foreign_owned_directory() {
+        if rustix::process::geteuid().is_root() {
+            eprintln!("not exercised: /usr foreign-owner fixture needs a non-root account");
+            return;
+        }
+        assert_eq!(
+            PrivateDir::open(Path::new("/usr")).err(),
+            Some(ForeignOwner)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_tmpfs_by_filesystem_type() {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let path = Path::new("/dev/shm").join(format!("vocs-{:032x}", u128::from_ne_bytes(random)));
+        assert_eq!(PrivateDir::create(&path).err(), Some(UnsupportedFilesystem));
+        assert!(!path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_subst_drive_as_redirected() {
+        use std::process::Command;
+        struct Subst(String);
+        impl Drop for Subst {
+            fn drop(&mut self) {
+                let cleaned = Command::new("subst.exe").args([&self.0, "/D"]).status();
+                if !cleaned.is_ok_and(|status| status.success()) {
+                    eprintln!("could not remove fixture SUBST drive");
+                    assert!(std::thread::panicking(), "SUBST cleanup failed");
+                }
+            }
+        }
+        let fixture = crate::tests::Fixture::new();
+        let drive = (b'D'..=b'Z')
+            .rev()
+            .find_map(|letter| {
+                let drive = format!("{}:", char::from(letter));
+                Command::new("subst.exe")
+                    .arg(&drive)
+                    .arg(&fixture.0)
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .map(|_| Subst(drive))
+            })
+            .expect("a free drive letter for SUBST fixture");
+        let path = PathBuf::from(format!(r"{}\state", drive.0));
+        assert_eq!(PrivateDir::create(&path).err(), Some(Redirected));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_ancestor_with_delete_child_access() {
+        let fixture = crate::tests::Fixture::new();
+        let leaf = fixture.0.join("state");
+        drop(PrivateDir::create(&leaf).unwrap());
+        let status = std::process::Command::new("icacls.exe")
+            .arg(&fixture.0)
+            .args(["/grant", "*S-1-1-0:(DC)"])
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        assert_eq!(PrivateDir::open(&leaf).err(), Some(NotPrivate));
+    }
+
     #[test]
     fn rejects_network_style_path_before_access() {
         assert_eq!(
             PrivateDir::create(Path::new("//invalid.example/share/state")).err(),
             Some(PrivacyError::NotLocal)
+        );
+        assert_eq!(
+            PrivateDir::create(Path::new(r"\\invalid.example\share\state")).err(),
+            Some(NotLocal)
         );
     }
 }
