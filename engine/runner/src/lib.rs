@@ -27,7 +27,7 @@ use vocs_engine_protocol::worker::{EngineMessage, Finish, Start, WorkerMessage, 
 
 const POLL: Duration = Duration::from_millis(10);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkerSpec {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -87,7 +87,6 @@ pub enum OutputEnd {
     Protocol(ErrorCode),
     Oversized,
     Io(String),
-    QueueFull,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,7 +140,7 @@ pub enum Termination {
     Unproven(String),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ExitObservation {
     pub status: Option<ExitStatus>,
     pub tree: Termination,
@@ -186,20 +185,33 @@ pub struct Worker {
     queued_commands: Arc<AtomicUsize>,
     input_closing: Arc<AtomicBool>,
     input_error: Shared<Option<String>>,
-    output: Receiver<WorkerMessage>,
+    output: Option<Receiver<WorkerMessage>>,
+    stdout_closed: Arc<AtomicBool>,
+    cancel_io: Arc<AtomicBool>,
     output_end: Shared<Option<OutputEnd>>,
     end_seen: Option<OutputEnd>,
     ready: Option<WorkerMessage>,
     stderr: Shared<VecDeque<u8>>,
-    io_threads: Vec<JoinHandle<()>>,
+    io_threads: Vec<(&'static str, JoinHandle<()>)>,
     attempt: Option<String>,
     outcome: Option<TurnOutcome>,
-    cleaned: bool,
+    exit: Option<ExitObservation>,
+    #[cfg(test)]
+    observed_empty: Option<bool>,
 }
 
 impl Worker {
     /// Start under containment and wait for ready. The first observation is the ready message.
     pub fn start(spec: WorkerSpec, start: Start, limits: Limits) -> Result<Self, StartError> {
+        Self::start_using(spec, start, limits, platform::spawn)
+    }
+
+    fn start_using(
+        spec: WorkerSpec,
+        start: Start,
+        limits: Limits,
+        spawn: impl FnOnce(&mut Command) -> Result<(Child, platform::Tree, ProcessStart), StartError>,
+    ) -> Result<Self, StartError> {
         if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
             return Err(StartError::InvalidSpec("program and cwd must be absolute"));
         }
@@ -222,32 +234,10 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (child, tree, process_start) = platform::spawn(&mut command)?;
+        let (child, tree, process_start) = spawn(&mut command)?;
         let started = Instant::now();
-        let (output_tx, output) = mpsc::sync_channel(limits.inbound_messages);
-        let (input_tx, input_rx) = mpsc::sync_channel(input_capacity);
-        let mut worker = Self {
-            identity: WorkerIdentity {
-                pid: child.id(),
-                start: process_start,
-            },
-            child,
-            tree,
-            limits,
-            input: Some(input_tx),
-            queued_commands: Arc::default(),
-            input_closing: Arc::default(),
-            input_error: Arc::default(),
-            output,
-            output_end: Arc::default(),
-            end_seen: None,
-            ready: None,
-            stderr: Arc::default(),
-            io_threads: Vec::new(),
-            attempt: None,
-            outcome: None,
-            cleaned: false,
-        };
+        let (mut worker, input_rx, output_tx) =
+            Self::attach(child, tree, process_start, limits, input_capacity);
         let reason = match worker.start_io(input_rx, output_tx) {
             Ok(()) => match worker.enqueue(start, false) {
                 Ok(()) => match worker.recv(
@@ -277,6 +267,44 @@ impl Worker {
         })))
     }
 
+    fn attach(
+        child: Child,
+        tree: platform::Tree,
+        process_start: ProcessStart,
+        limits: Limits,
+        input_capacity: usize,
+    ) -> (Self, Receiver<Input>, SyncSender<WorkerMessage>) {
+        let (output_tx, output) = mpsc::sync_channel(limits.inbound_messages);
+        let (input_tx, input_rx) = mpsc::sync_channel(input_capacity);
+        let worker = Self {
+            identity: WorkerIdentity {
+                pid: child.id(),
+                start: process_start,
+            },
+            child,
+            tree,
+            limits,
+            input: Some(input_tx),
+            queued_commands: Arc::default(),
+            input_closing: Arc::default(),
+            input_error: Arc::default(),
+            output: Some(output),
+            stdout_closed: Arc::default(),
+            cancel_io: Arc::default(),
+            output_end: Arc::default(),
+            end_seen: None,
+            ready: None,
+            stderr: Arc::default(),
+            io_threads: Vec::new(),
+            attempt: None,
+            outcome: None,
+            exit: None,
+            #[cfg(test)]
+            observed_empty: None,
+        };
+        (worker, input_rx, output_tx)
+    }
+
     pub fn identity(&self) -> &WorkerIdentity {
         &self.identity
     }
@@ -296,6 +324,9 @@ impl Worker {
 
     /// Queue a turn or approval decision. Start and stop go through the lifecycle methods.
     pub fn send(&mut self, message: &EngineMessage) -> Result<(), SendError> {
+        if self.input_closed() {
+            return Err(SendError::InputClosed);
+        }
         if matches!(
             message,
             EngineMessage::Start(_) | EngineMessage::Stop { .. }
@@ -325,7 +356,7 @@ impl Worker {
         if self.end_seen.is_some() {
             return None;
         }
-        match self.output.recv_timeout(timeout) {
+        match self.output.as_ref()?.recv_timeout(timeout) {
             Ok(message) => {
                 if let WorkerMessage::TurnFinished {
                     attempt_id,
@@ -354,10 +385,13 @@ impl Worker {
         }
     }
 
-    /// Consume the owned worker after an explicit stop. Pending stdout observations are
-    /// delivered to `observe`; use a prompt, nonblocking callback.
-    pub fn stop(mut self, mut observe: impl FnMut(Observation)) -> StopReport {
-        let requested_at = SystemTime::now();
+    /// Stop without releasing the containment handle. Supply the request timestamp
+    /// and a prompt, nonblocking observation callback.
+    pub fn stop(
+        &mut self,
+        requested_at: SystemTime,
+        mut observe: impl FnMut(Observation),
+    ) -> StopReport {
         let start = Instant::now();
         let stop = encode_engine(&EngineMessage::Stop {}).expect("stop is a fixed protocol line");
         let stop_queued = self.enqueue(stop, true);
@@ -379,15 +413,37 @@ impl Worker {
         StopReport {
             requested_at,
             stop_queued,
-            outcome: self.outcome.take(),
+            outcome: self.outcome.clone(),
             exit,
-            output_end: self.end_seen.take(),
+            output_end: self.end_seen.clone(),
             input_error: self.input_error.lock().unwrap().clone(),
             stderr_tail: self.stderr_tail(),
         }
     }
 
+    /// Observe a spontaneous leader exit and clean up remaining descendants without requesting stop.
+    pub fn observe_exit(
+        &mut self,
+        mut observe: impl FnMut(Observation),
+    ) -> io::Result<Option<ExitObservation>> {
+        if let Some(exit) = &self.exit {
+            return Ok(Some(exit.clone()));
+        }
+        if !self.tree.leader_exited(&mut self.child)? {
+            return Ok(None);
+        }
+        self.close_input();
+        Ok(Some(self.cleanup_observing(&mut observe)))
+    }
+
+    fn input_closed(&self) -> bool {
+        self.input.is_none() || self.input_error.lock().unwrap().is_some()
+    }
+
     fn enqueue(&self, bytes: Vec<u8>, stop: bool) -> Result<(), SendError> {
+        if self.input_closed() {
+            return Err(SendError::InputClosed);
+        }
         let input = self.input.as_ref().ok_or(SendError::InputClosed)?;
         if !stop {
             // Only the owner enqueues, so the writer can only lower this count between
@@ -428,16 +484,23 @@ impl Worker {
     }
 
     fn cleanup_observing(&mut self, observe: &mut impl FnMut(Observation)) -> ExitObservation {
-        let force_requested = !matches!(self.tree.empty(), Ok(true));
+        if let Some(exit) = &self.exit {
+            return exit.clone();
+        }
+        let mut force_requested = false;
         let mut problem = None;
-        if force_requested {
-            // Confirm we still own the waitable leader before sending a numeric PGID signal.
-            if let Err(error) = self
-                .tree
-                .leader_exited(&mut self.child)
-                .and_then(|_| self.tree.terminate())
-            {
-                problem = Some(format!("could not terminate tree: {error}"));
+        match self.tree.needs_force(&mut self.child) {
+            Ok(true) => {
+                force_requested = true;
+                if let Err(error) = self.tree.terminate() {
+                    problem = Some(format!("could not terminate tree: {error}"));
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                problem = Some(format!(
+                    "could not decide whether to terminate tree: {error}"
+                ))
             }
         }
         let start = Instant::now();
@@ -451,35 +514,72 @@ impl Worker {
                     }
                 }
             }
-            let gone = match self.tree.empty() {
-                Ok(empty) => empty && status.is_some(),
+            let empty = match self.tree_empty() {
+                Ok(empty) => empty,
                 Err(error) => {
                     problem.get_or_insert_with(|| format!("could not inspect tree: {error}"));
                     false
                 }
             };
-            if gone
-                && self.end_seen.is_some()
-                && self.io_threads.iter().all(JoinHandle::is_finished)
-            {
+            let stdout_ended =
+                self.end_seen.is_some() && self.stdout_closed.load(Ordering::Acquire);
+            let io_finished = self
+                .io_threads
+                .iter()
+                .all(|(_, handle)| handle.is_finished());
+            if empty && status.is_some() && stdout_ended && io_finished {
                 break Termination::Proven;
             }
-            match remaining(start, self.limits.termination_grace) {
-                Some(remaining) => self.observe_for(remaining.min(POLL), observe),
-                None if gone => break Termination::Proven,
-                None => {
-                    break Termination::Unproven(problem.unwrap_or_else(|| {
-                        "process tree not observed empty before deadline".into()
-                    }));
+            let Some(remaining) = remaining(start, self.limits.termination_grace) else {
+                let mut reasons = Vec::new();
+                if !empty {
+                    reasons.push("process tree not observed empty");
                 }
-            }
+                if status.is_none() {
+                    reasons.push("leader exit not observed");
+                }
+                if !stdout_ended {
+                    reasons.push(
+                        "stdout EOF not observed (a process outside the tree may hold stdout)",
+                    );
+                }
+                for (name, handle) in &self.io_threads {
+                    if !handle.is_finished() {
+                        reasons.push(name);
+                    }
+                }
+                let detail = problem
+                    .map(|problem| format!("; {problem}"))
+                    .unwrap_or_default();
+                break Termination::Unproven(format!(
+                    "{} before deadline{detail}",
+                    reasons.join("; ")
+                ));
+            };
+            self.observe_for(remaining.min(POLL), observe);
         };
-        self.cleaned = true;
-        ExitObservation {
+        // Wake a blocked channel send and cancel pipe polling before joining the threads.
+        self.cancel_io.store(true, Ordering::Release);
+        self.close_input();
+        self.output.take();
+        for (_, handle) in self.io_threads.drain(..) {
+            let _ = handle.join();
+        }
+        let exit = ExitObservation {
             status,
             tree,
             force_requested,
+        };
+        self.exit = Some(exit.clone());
+        exit
+    }
+
+    fn tree_empty(&self) -> io::Result<bool> {
+        #[cfg(test)]
+        if let Some(empty) = self.observed_empty {
+            return Ok(empty);
         }
+        self.tree.empty()
     }
 
     fn start_io(
@@ -487,83 +587,105 @@ impl Worker {
         input: Receiver<Input>,
         output: SyncSender<WorkerMessage>,
     ) -> io::Result<()> {
+        platform::prepare_pipes(&self.child)?;
         let mut stdin = self.child.stdin.take().expect("piped stdin");
+        let cancel = self.cancel_io.clone();
         let closing = self.input_closing.clone();
         let input_error = self.input_error.clone();
         let queued_commands = self.queued_commands.clone();
-        self.io_threads
-            .push(
-                thread::Builder::new()
-                    .name("worker-stdin".into())
-                    .spawn(move || {
-                        while let Ok(frame) = input.recv() {
-                            if !frame.stop {
-                                queued_commands.fetch_sub(1, Ordering::Relaxed);
-                                if closing.load(Ordering::Acquire) {
-                                    continue;
-                                }
-                            }
-                            if let Err(error) = stdin.write_all(&frame.bytes) {
-                                *input_error.lock().unwrap() = Some(error.to_string());
-                                break;
+        self.io_threads.push((
+            "stdin writer still open",
+            thread::Builder::new()
+                .name("worker-stdin".into())
+                .spawn(move || {
+                    while let Ok(frame) = input.recv() {
+                        if !frame.stop {
+                            queued_commands.fetch_sub(1, Ordering::Relaxed);
+                            if closing.load(Ordering::Acquire) {
+                                continue;
                             }
                         }
-                    })?,
-            );
+                        if let Err(error) = write_frame(&mut stdin, &frame.bytes, &cancel) {
+                            *input_error.lock().unwrap() = Some(error.to_string());
+                            break;
+                        }
+                    }
+                })?,
+        ));
 
-        let mut stdout = BufReader::new(self.child.stdout.take().expect("piped stdout"));
-        let output_end = self.output_end.clone();
-        self.io_threads
-            .push(
-                thread::Builder::new()
-                    .name("worker-stdout".into())
-                    .spawn(move || {
-                        let end = loop {
-                            match output::read_message(&mut stdout) {
-                                Ok(message) => match output.try_send(message) {
-                                    Ok(()) => {}
-                                    Err(TrySendError::Full(_)) => break OutputEnd::QueueFull,
-                                    Err(TrySendError::Disconnected(_)) => return,
-                                },
-                                Err(end) => break end,
-                            }
-                        };
-                        *output_end.lock().unwrap() = Some(end);
-                    })?,
-            );
+        let stdout = self.child.stdout.take().expect("piped stdout");
+        self.start_stdout(stdout, output)?;
 
-        let mut stderr = self.child.stderr.take().expect("piped stderr");
+        let pipe = self.child.stderr.take().expect("piped stderr");
+        let cancel = self.cancel_io.clone();
         let tail = self.stderr.clone();
         let capacity = self.limits.stderr_bytes;
-        self.io_threads
-            .push(
-                thread::Builder::new()
-                    .name("worker-stderr".into())
-                    .spawn(move || {
-                        let mut bytes = [0; 4096];
-                        loop {
-                            match stderr.read(&mut bytes) {
-                                Ok(0) => break,
-                                Ok(n) => output::append_tail(
-                                    &mut tail.lock().unwrap(),
-                                    &bytes[..n],
-                                    capacity,
-                                ),
-                                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                                    continue;
-                                }
-                                Err(_) => break,
+        self.io_threads.push((
+            "stderr reader still open",
+            thread::Builder::new()
+                .name("worker-stderr".into())
+                .spawn(move || {
+                    let mut stderr = ReadPipe(pipe, &cancel);
+                    let mut bytes = [0; 4096];
+                    loop {
+                        match stderr.read(&mut bytes) {
+                            Ok(0) => break,
+                            Ok(n) => output::append_tail(
+                                &mut tail.lock().unwrap(),
+                                &bytes[..n],
+                                capacity,
+                            ),
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                                continue;
                             }
+                            Err(_) => break,
                         }
-                    })?,
-            );
+                    }
+                })?,
+        ));
+        Ok(())
+    }
+    fn start_stdout(
+        &mut self,
+        pipe: impl platform::PipeRead + Send + 'static,
+        output: SyncSender<WorkerMessage>,
+    ) -> io::Result<()> {
+        let cancel = self.cancel_io.clone();
+        let stdout_closed = self.stdout_closed.clone();
+        let output_end = self.output_end.clone();
+        self.io_threads.push((
+            "stdout reader still open",
+            thread::Builder::new()
+                .name("worker-stdout".into())
+                .spawn(move || {
+                    let mut stdout = BufReader::new(ReadPipe(pipe, &cancel));
+                    let end = loop {
+                        match output::read_message(&mut stdout) {
+                            Ok(message) => {
+                                if output.send(message).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(end) => break end,
+                        }
+                    };
+                    let eof = end == OutputEnd::Eof;
+                    *output_end.lock().unwrap() = Some(end);
+                    drop(output);
+                    // Report malformed output immediately, but still observe actual pipe EOF.
+                    if eof || io::copy(&mut stdout, &mut io::sink()).is_ok() {
+                        stdout_closed.store(true, Ordering::Release);
+                    }
+                })?,
+        ));
+
         Ok(())
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if !self.cleaned {
+        if self.exit.is_none() {
             self.close_input();
             self.cleanup();
         }
@@ -574,3 +696,45 @@ fn remaining(since: Instant, timeout: Duration) -> Option<Duration> {
     let time = timeout.saturating_sub(since.elapsed());
     (!time.is_zero()).then_some(time)
 }
+
+struct ReadPipe<'a, T>(T, &'a AtomicBool);
+
+impl<T: platform::PipeRead> Read for ReadPipe<'_, T> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            check_cancel(self.1)?;
+            match platform::pipe_read(&mut self.0, bytes) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
+                result => return result,
+            }
+        }
+    }
+}
+
+fn write_frame(mut pipe: impl Write, mut bytes: &[u8], cancel: &AtomicBool) -> io::Result<()> {
+    while !bytes.is_empty() {
+        check_cancel(cancel)?;
+        match pipe.write(bytes) {
+            Ok(0) => thread::sleep(POLL),
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        Err(io::ErrorKind::ConnectionAborted.into())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests;

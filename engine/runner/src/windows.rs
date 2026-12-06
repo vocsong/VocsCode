@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-use std::io;
+use std::io::{self, Read};
 use std::mem::{size_of, size_of_val};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -16,6 +16,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::Pipes::{PIPE_NOWAIT, PeekNamedPipe, SetNamedPipeHandleState};
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, GetProcessIdOfThread, GetProcessTimes, OpenThread, ResumeThread,
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
@@ -26,7 +27,8 @@ use crate::{ProcessStart, StartError};
 struct Handle(OwnedHandle);
 
 impl Handle {
-    fn own(handle: HANDLE) -> io::Result<Self> {
+    /// The caller must transfer an owned handle, or a Win32 failure sentinel.
+    unsafe fn own(handle: HANDLE) -> io::Result<Self> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
             Err(io::Error::last_os_error())
         } else {
@@ -45,7 +47,7 @@ pub(crate) struct Tree(Handle);
 impl Tree {
     fn new() -> io::Result<Self> {
         // SAFETY: null inputs request a new unnamed, non-inheritable job.
-        let job = Handle::own(unsafe { CreateJobObjectW(null(), null()) })?;
+        let job = unsafe { Handle::own(CreateJobObjectW(null(), null())) }?;
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: the job is live, and the input buffer has the size/layout of the selected class.
@@ -62,6 +64,10 @@ impl Tree {
 
     pub(crate) fn leader_exited(&self, child: &mut Child) -> io::Result<bool> {
         Ok(child.try_wait()?.is_some())
+    }
+
+    pub(crate) fn needs_force(&self, _: &mut Child) -> io::Result<bool> {
+        Ok(!self.empty()?)
     }
 
     pub(crate) fn terminate(&self) -> io::Result<()> {
@@ -127,7 +133,7 @@ fn attach_and_resume(child: &Child, job: &Tree) -> io::Result<ProcessStart> {
 fn suspended_thread(pid: u32) -> io::Result<Handle> {
     // std closes the original thread handle; a CREATE_SUSPENDED child has just its initial thread.
     // SAFETY: these arguments request a system-wide thread snapshot with no borrowed pointers.
-    let snapshot = Handle::own(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })?;
+    let snapshot = unsafe { Handle::own(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) }?;
     let mut entry = THREADENTRY32 {
         dwSize: size_of::<THREADENTRY32>() as u32,
         ..THREADENTRY32::default()
@@ -137,13 +143,13 @@ fn suspended_thread(pid: u32) -> io::Result<Handle> {
     while found != 0 {
         if entry.dwSize as usize >= size_of::<THREADENTRY32>() && entry.th32OwnerProcessID == pid {
             // SAFETY: OpenThread takes scalar arguments, and a successful handle is owned here.
-            let thread = Handle::own(unsafe {
-                OpenThread(
+            let thread = unsafe {
+                Handle::own(OpenThread(
                     THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
                     0,
                     entry.th32ThreadID,
-                )
-            })?;
+                ))
+            }?;
             // SAFETY: the opened thread handle is live; check ownership before resuming.
             if unsafe { GetProcessIdOfThread(thread.raw()) } == pid {
                 return Ok(thread);
@@ -162,4 +168,45 @@ fn ok(result: i32) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+pub(crate) fn prepare_pipes(child: &Child) -> io::Result<()> {
+    let input = child.stdin.as_ref().expect("piped stdin").as_raw_handle();
+    let mode = PIPE_NOWAIT;
+    // SAFETY: stdin is an owned pipe handle; mode points to a DWORD; other options are unchanged.
+    ok(unsafe { SetNamedPipeHandleState(input.cast(), &mode, null(), null()) })
+}
+
+pub(crate) trait PipeRead: Read + AsRawHandle {}
+impl<T: Read + AsRawHandle> PipeRead for T {}
+
+pub(crate) fn pipe_read<T: Read + AsRawHandle>(
+    pipe: &mut T,
+    bytes: &mut [u8],
+) -> io::Result<usize> {
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED};
+    let mut available = 0;
+    // SAFETY: pipe is live, and available is the only supplied writable output.
+    let result = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle().cast(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        )
+    };
+    if let Err(error) = ok(result) {
+        return match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) => Ok(0),
+            _ => Err(error),
+        };
+    }
+    if available == 0 {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    // This thread is the pipe's only reader, so the observed bytes cannot be consumed elsewhere.
+    let count = bytes.len().min(available as usize);
+    pipe.read(&mut bytes[..count])
 }
