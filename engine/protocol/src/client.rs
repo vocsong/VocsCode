@@ -83,6 +83,7 @@ pub enum Operation {
     SessionStop {
         session_id: String,
         controller_generation: u64,
+        attempt_id: String,
     },
     #[serde(rename = "approval.decide")]
     ApprovalDecide {
@@ -267,11 +268,144 @@ pub struct EventLine {
     pub v: Version,
     pub session_id: String,
     pub seq: u64,
+    pub revision: u64,
+    pub ts_ms: u64,
+    pub actor: ActorView,
     pub kind: String,
     pub data: Object,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ActorView {
+    Client { id: String },
+    Worker { id: String },
+    Engine { id: () },
+}
+
 impl EventLine {
     pub fn decode(line: &[u8]) -> Result<Self, ErrorCode> {
         checked_decode(line)
     }
+}
+
+impl EventLine {
+    /// Expose persisted facts without exposing the worker's private approval handle.
+    pub fn from_core(
+        session: &vocs_engine_core::SessionId,
+        event: &vocs_engine_core::Event,
+    ) -> Self {
+        use serde_json::json;
+        use vocs_engine_core::{Actor, EventKind::*, Phase, Terminal};
+        let actor = match &event.actor {
+            Actor::Client(id) => ActorView::Client {
+                id: id.as_str().into(),
+            },
+            Actor::Worker(id) => ActorView::Worker {
+                id: id.as_str().into(),
+            },
+            Actor::Engine => ActorView::Engine { id: () },
+        };
+        let (kind, data) = match &event.kind {
+            SessionCreated {
+                kind,
+                workspace,
+                predecessor,
+            } => (
+                "session.created",
+                json!({
+                    "kind": match kind { vocs_engine_core::SessionKind::Bot => SessionKind::Bot, vocs_engine_core::SessionKind::Job => SessionKind::Job },
+                    "workspace": workspace, "predecessor": predecessor.as_ref().map(vocs_engine_core::SessionId::as_str),
+                }),
+            ),
+            Superseded { successor } => (
+                "session.superseded",
+                json!({"successor": successor.as_str()}),
+            ),
+            ControlChanged {
+                controller,
+                generation,
+            } => (
+                "control.changed",
+                json!({"controller": controller.as_ref().map(vocs_engine_core::ClientId::as_str), "generation": generation}),
+            ),
+            TurnAdmitted { attempt, input } => (
+                "turn.admitted",
+                json!({"attempt_id": attempt.as_str(), "input": {"text": input}}),
+            ),
+            PhaseChanged { attempt, phase } => (
+                "attempt.phase",
+                json!({"attempt_id": attempt.as_str(), "phase": match phase {
+                    Phase::Admitted => PhaseView::Admitted, Phase::Starting => PhaseView::Starting,
+                    Phase::Running => PhaseView::Running, Phase::AwaitingApproval => PhaseView::AwaitingApproval,
+                }}),
+            ),
+            Transcript { attempt, payload } => (
+                "transcript",
+                json!({"attempt_id": attempt.as_str(), "event": opaque_object(payload)}),
+            ),
+            ApprovalOpened { attempt, approval } => (
+                "approval.requested",
+                json!({"approval_id": approval.id.as_str(), "attempt_id": attempt.as_str(), "request": opaque_object(&approval.request)}),
+            ),
+            ApprovalDecided {
+                attempt,
+                approval,
+                decision,
+            } => (
+                "approval.decided",
+                json!({"attempt_id": attempt.as_str(), "approval_id": approval.as_str(), "decision": match decision {
+                    vocs_engine_core::Decision::AllowOnce => Decision::AllowOnce,
+                    vocs_engine_core::Decision::Deny => Decision::Deny,
+                }}),
+            ),
+            StopRequested { attempt, receipt } => (
+                "stop.requested",
+                json!({"attempt_id": attempt.as_str(), "operation_id": receipt.operation_id.as_str()}),
+            ),
+            OutcomeObserved { attempt, outcome } => (
+                "attempt.finished",
+                match outcome {
+                    Terminal::Completed => {
+                        json!({"attempt_id": attempt.as_str(), "outcome": "completed"})
+                    }
+                    Terminal::Failed { reason } => {
+                        json!({"attempt_id": attempt.as_str(), "outcome": "failed", "reason": reason})
+                    }
+                    Terminal::Cancelled => {
+                        json!({"attempt_id": attempt.as_str(), "outcome": "cancelled"})
+                    }
+                },
+            ),
+            ChannelLost {
+                attempt,
+                generation,
+            } => (
+                "attempt.unknown",
+                json!({"attempt_id": attempt.as_str(), "generation": generation}),
+            ),
+            Reconciled {
+                attempt,
+                reason,
+                writer_stopped,
+            } => (
+                "attempt.reconciled",
+                json!({"attempt_id": attempt.as_str(), "reason": reason, "writer_stopped": writer_stopped}),
+            ),
+        };
+        Self {
+            v: Version,
+            session_id: session.as_str().into(),
+            seq: event.seq,
+            revision: event.revision,
+            ts_ms: event.ts_ms,
+            actor,
+            kind: kind.into(),
+            data: data.as_object().cloned().unwrap_or_default(),
+        }
+    }
+}
+
+fn opaque_object(raw: &str) -> Object {
+    // The worker codec admits only objects; older or malformed stored facts still map without failing.
+    serde_json::from_str(raw).unwrap_or_default()
 }

@@ -1,3 +1,8 @@
+/**
+ * Run the standalone Rust checks from the repository root:
+ * node scripts/engine-check.mjs static|test
+ * static checks formatting and Clippy; test runs the locked workspace suite.
+ */
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
