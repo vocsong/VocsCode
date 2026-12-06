@@ -20,6 +20,17 @@ fn shared_worker_golden_lines_round_trip() {
 }
 
 #[test]
+fn worker_requires_one_start_before_any_other_message() {
+    let mut decoder = EngineDecoder::default();
+    let start = include_bytes!("golden/worker/01-start.json");
+    let stop = include_bytes!("golden/worker/06-stop.json");
+    assert_eq!(decoder.decode(stop), Err(ErrorCode::InvalidRequest));
+    assert!(matches!(decoder.decode(start), Ok(EngineMessage::Start(_))));
+    assert_eq!(decoder.decode(start), Err(ErrorCode::InvalidRequest));
+    assert_eq!(decoder.decode(stop), Ok(EngineMessage::Stop {}));
+}
+
+#[test]
 fn worker_validation_is_strict() {
     assert_eq!(
         decode_engine(b"{\"v\":2,\"type\":\"stop\"}\n"),
@@ -27,6 +38,7 @@ fn worker_validation_is_strict() {
     );
     let invalid: &[&[u8]] = &[
         b"{\"v\":1,\"type\":\"never\"}\n",
+        b"{\"type\":\"stop\",\"v\":1}\n",
         b"{\"v\":1,\"type\":\"stop\",\"unexpected\":true}\n",
         b"{\"v\":1,\"type\":\"turn\",\"input\":{\"text\":\"hi\",\"extra\":0}}\n",
         b"{\"v\":1,\"type\":\"turn\",\"input\":{\"text\":\"\"}}\n",

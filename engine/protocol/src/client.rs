@@ -176,7 +176,7 @@ pub enum ReplyBody {
         readiness: Readiness,
     },
     Session {
-        snapshot: SessionView,
+        snapshot: Box<SessionView>,
     },
     Events {
         events: Vec<EventLine>,
