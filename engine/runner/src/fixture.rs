@@ -1,16 +1,31 @@
 //! Offline scripts for exercising the worker protocol with real processes.
 
+use serde::Deserialize;
 use serde_json::json;
 use std::ffi::OsString;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
-use vocs_engine_protocol::MAX_LINE_BYTES;
 use vocs_engine_protocol::worker::{
-    Adapter, EngineDecoder, EngineMessage, Finish, Versions, WorkerMessage, encode_worker,
+    Adapter, EngineDecoder, EngineMessage, FatalCode, Finish, Versions, WorkerMessage,
+    decode_engine, encode_worker,
 };
+use vocs_engine_protocol::{Decision, ErrorCode, MAX_LINE_BYTES, Object};
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Script {
+    turns: Vec<ScriptTurn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptTurn {
+    events: Vec<Object>,
+    decision: Option<Decision>,
+}
 
 /// Select a script with one argument: `normal`, `graceful`, `ignore-stop`, `late`,
 /// `abrupt`, `garbage`, `oversized`, `descendant`, `env`, `no-ready`, or `blocked-input`.
@@ -22,20 +37,36 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
         wait();
         return Ok(());
     }
-    if !matches!(
-        script,
-        "normal"
-            | "graceful"
-            | "ignore-stop"
-            | "late"
-            | "abrupt"
-            | "garbage"
-            | "oversized"
-            | "descendant"
-            | "env"
-            | "no-ready"
-            | "blocked-input"
-    ) {
+    let custom = script.starts_with('{');
+    let plan: Script = if custom {
+        serde_json::from_str(script).map_err(io::Error::other)?
+    } else {
+        Script::default()
+    };
+    let mut turns = plan.turns.into_iter();
+    let mut expected_decision = None;
+    let script = if custom { "custom" } else { script };
+    let burst = script
+        .strip_prefix("burst:")
+        .and_then(|count| count.parse::<usize>().ok());
+    if burst.is_none()
+        && !matches!(
+            script,
+            "normal"
+                | "custom"
+                | "eof-marker"
+                | "graceful"
+                | "ignore-stop"
+                | "late"
+                | "abrupt"
+                | "garbage"
+                | "oversized"
+                | "descendant"
+                | "env"
+                | "no-ready"
+                | "blocked-input"
+        )
+    {
         return Err(invalid("unknown fixture script"));
     }
     // Start before reading even the first command; the runner must already own the tree.
@@ -57,10 +88,21 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
     let mut decoder = EngineDecoder::default();
     let mut line = Vec::new();
     let mut active = None;
-    while input.read_until(b'\n', &mut line)? != 0 {
-        let command = decoder
-            .decode(&line)
-            .map_err(|_| invalid("invalid engine command"))?;
+    let mut started = false;
+    let mut pending_approval = None;
+    while (&mut input)
+        .take((MAX_LINE_BYTES + 1) as u64)
+        .read_until(b'\n', &mut line)?
+        != 0
+    {
+        if !started && matches!(decode_engine(&line), Ok(EngineMessage::Stop {})) {
+            line.clear();
+            continue;
+        }
+        let command = match decoder.decode(&line) {
+            Ok(command) => command,
+            Err(code) => return fatal(&mut output, code),
+        };
         line.clear();
         let mut emit = |message| {
             decoder
@@ -73,6 +115,7 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
         };
         match command {
             EngineMessage::Start(_) => {
+                started = true;
                 if script == "no-ready" {
                     wait();
                     return Ok(());
@@ -100,14 +143,38 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
             }
             EngineMessage::Turn { attempt_id, .. } => {
                 emit(WorkerMessage::Event {
-                    event: object(json!({"phase": "running"})),
+                    event: object(json!({"type": "status", "status": "running"})),
                 })?;
                 active = Some(attempt_id);
+                if let Some(count) = burst {
+                    for index in 0..count {
+                        emit(WorkerMessage::Event {
+                            event: object(
+                                json!({"type": "item.delta", "id": "fixture", "textDelta": index.to_string()}),
+                            ),
+                        })?;
+                    }
+                    emit(finished(active.take(), Finish::Completed)?)?;
+                }
                 match script {
-                    "normal" => emit(WorkerMessage::ApprovalRequested {
-                        handle: "fixture-approval".into(),
-                        request: object(json!({"kind": "file_change"})),
-                    })?,
+                    "custom" | "normal" => {
+                        let turn = if custom {
+                            let Some(turn) = turns.next() else { return fatal(&mut output, ErrorCode::InvalidRequest); };
+                            turn
+                        } else { ScriptTurn { events: Vec::new(), decision: Some(Decision::AllowOnce) } };
+                        for event in turn.events { emit(WorkerMessage::Event { event })?; }
+                        if custom && turn.decision.is_none() {
+                            emit(finished(active.take(), Finish::Completed)?)?;
+                        } else {
+                            expected_decision = if custom { turn.decision } else { None };
+                            let handle = format!("fixture-approval-{}", active.as_deref().unwrap());
+                            emit(WorkerMessage::ApprovalRequested {
+                                handle: handle.clone(),
+                                request: object(json!({"kind": "file_change", "title": "Write fixture notes"})),
+                            })?;
+                            pending_approval = Some(handle);
+                        }
+                    }
                     "abrupt" => std::process::exit(23),
                     "garbage" => {
                         output.write_all(b"not-json\n")?;
@@ -118,9 +185,7 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                         return output.flush();
                     }
                     "descendant" => emit(WorkerMessage::Event {
-                        event: object(
-                            json!({"descendant_pid": descendant.as_ref().expect("descendant exists").id()}),
-                        ),
+                        event: log(json!({"descendant_pid": descendant.as_ref().expect("descendant exists").id()}).to_string()),
                     })?,
                     "env" => {
                         let mut names: Vec<OsString> =
@@ -129,25 +194,28 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                         let names: Vec<_> =
                             names.iter().map(|name| name.to_string_lossy()).collect();
                         emit(WorkerMessage::Event {
-                            event: object(
-                                json!({"names": names, "sample": std::env::var("VOCS_FIXTURE_SAMPLE").ok()}),
-                            ),
+                            event: log(json!({"names": names, "sample": std::env::var("VOCS_FIXTURE_SAMPLE").ok()}).to_string()),
                         })?;
                         emit(finished(active.take(), Finish::Completed)?)?;
                     }
                     _ => {}
                 }
             }
-            EngineMessage::ApprovalDecision { handle, outcome }
-                if script == "normal" && handle == "fixture-approval" =>
-            {
+            EngineMessage::ApprovalDecision { handle, outcome } => {
+                if pending_approval.as_deref() != Some(&handle)
+                    || expected_decision.is_some_and(|expected| expected != outcome)
+                {
+                    return fatal(&mut output, ErrorCode::InvalidRequest);
+                }
+                pending_approval = None;
+                let message = match outcome {
+                    Decision::AllowOnce => "allow_once",
+                    Decision::Deny => "deny",
+                };
                 emit(WorkerMessage::Event {
-                    event: object(json!({"decision": outcome})),
+                    event: log(message.into()),
                 })?;
                 emit(finished(active.take(), Finish::Completed)?)?;
-            }
-            EngineMessage::ApprovalDecision { .. } => {
-                return Err(invalid("unexpected approval decision"));
             }
             EngineMessage::Stop {} => {
                 if script == "ignore-stop" {
@@ -160,16 +228,50 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                     } else {
                         Finish::Cancelled
                     };
+                    pending_approval = None;
                     emit(finished(Some(attempt), outcome)?)?;
+                    // This one scenario intentionally exits before its descendant.
+                    if script == "descendant" {
+                        return Ok(());
+                    }
                 }
-                return Ok(());
             }
         }
     }
     if script == "ignore-stop" {
         wait();
     }
+    if script == "eof-marker" {
+        output.write_all(
+            &encode_worker(&WorkerMessage::Event {
+                event: log("fixture stdin closed".into()),
+            })
+            .map_err(|_| invalid("invalid EOF marker"))?,
+        )?;
+        output.flush()?;
+    }
     Ok(())
+}
+
+fn fatal(output: &mut impl Write, error: ErrorCode) -> io::Result<()> {
+    let code = if error == ErrorCode::UnsupportedProtocol {
+        FatalCode::UnsupportedProtocol
+    } else {
+        FatalCode::InvalidMessage
+    };
+    let message = "invalid engine command";
+    let line = encode_worker(&WorkerMessage::Fatal {
+        code,
+        message: message.into(),
+    })
+    .expect("fixed fatal line");
+    output.write_all(&line)?;
+    output.flush()?;
+    Err(io::Error::new(io::ErrorKind::InvalidData, message))
+}
+
+fn log(message: String) -> Object {
+    object(json!({"type": "log", "level": "info", "message": message}))
 }
 
 fn object(value: serde_json::Value) -> vocs_engine_protocol::Object {

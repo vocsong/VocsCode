@@ -31,6 +31,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accepts_a_valid_line_at_the_inclusive_wire_limit() {
+        let mut line = br#"{"v":1,"type":"event","event":{"text":""#.to_vec();
+        let suffix = b"\"}}
+";
+        line.resize(MAX_LINE_BYTES - suffix.len(), b'x');
+        line.extend_from_slice(suffix);
+        assert!(matches!(
+            read_message(&mut &line[..]),
+            Ok(WorkerMessage::Event { .. })
+        ));
+    }
+
+    #[test]
     fn distinguishes_oversized_output_from_invalid_protocol() {
         let mut line = vec![b'x'; MAX_LINE_BYTES];
         line.push(b'\n');
