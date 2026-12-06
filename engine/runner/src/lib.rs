@@ -113,6 +113,7 @@ impl StartError {
 #[derive(Debug)]
 pub enum ReadinessFailure {
     Timeout,
+    StartupLimit,
     BeforeReady(Observation),
     Io(io::Error),
 }
@@ -190,7 +191,7 @@ pub struct Worker {
     cancel_io: Arc<AtomicBool>,
     output_end: Shared<Option<OutputEnd>>,
     end_seen: Option<OutputEnd>,
-    ready: Option<WorkerMessage>,
+    startup: VecDeque<WorkerMessage>,
     stderr: Shared<VecDeque<u8>>,
     io_threads: Vec<(&'static str, JoinHandle<()>)>,
     attempt: Option<String>,
@@ -201,7 +202,8 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Start under containment and wait for ready. The first observation is the ready message.
+    /// Start under containment and wait for ready. On success, `recv` delivers
+    /// buffered startup events and native references in wire order, then ready.
     pub fn start(spec: WorkerSpec, start: Start, limits: Limits) -> Result<Self, StartError> {
         Self::start_using(spec, start, limits, platform::spawn)
     }
@@ -240,18 +242,9 @@ impl Worker {
             Self::attach(child, tree, process_start, limits, input_capacity);
         let reason = match worker.start_io(input_rx, output_tx) {
             Ok(()) => match worker.enqueue(start, false) {
-                Ok(()) => match worker.recv(
-                    worker
-                        .limits
-                        .start_timeout
-                        .saturating_sub(started.elapsed()),
-                ) {
-                    Some(Observation::Message(ready @ WorkerMessage::Ready { .. })) => {
-                        worker.ready = Some(ready);
-                        return Ok(worker);
-                    }
-                    Some(observation) => ReadinessFailure::BeforeReady(observation),
-                    None => ReadinessFailure::Timeout,
+                Ok(()) => match worker.wait_for_ready(started) {
+                    Ok(()) => return Ok(worker),
+                    Err(reason) => reason,
                 },
                 Err(_) => ReadinessFailure::Io(io::Error::other("could not queue start")),
             },
@@ -265,6 +258,32 @@ impl Worker {
             identity: worker.identity.clone(),
             stderr_tail: worker.stderr_tail(),
         })))
+    }
+
+    fn wait_for_ready(&mut self, started: Instant) -> Result<(), ReadinessFailure> {
+        // Buffer the prefix separately from the live queue. Don't replay it on a failed start.
+        let mut startup = VecDeque::new();
+        loop {
+            let time =
+                remaining(started, self.limits.start_timeout).ok_or(ReadinessFailure::Timeout)?;
+            match self.recv(time) {
+                Some(Observation::Message(ready @ WorkerMessage::Ready { .. })) => {
+                    startup.push_back(ready);
+                    self.startup = startup;
+                    return Ok(());
+                }
+                Some(Observation::Message(
+                    message @ (WorkerMessage::Event { .. } | WorkerMessage::NativeRef { .. }),
+                )) => {
+                    if startup.len() == self.limits.inbound_messages {
+                        return Err(ReadinessFailure::StartupLimit);
+                    }
+                    startup.push_back(message);
+                }
+                Some(observation) => return Err(ReadinessFailure::BeforeReady(observation)),
+                None => return Err(ReadinessFailure::Timeout),
+            }
+        }
     }
 
     fn attach(
@@ -293,7 +312,7 @@ impl Worker {
             cancel_io: Arc::default(),
             output_end: Arc::default(),
             end_seen: None,
-            ready: None,
+            startup: VecDeque::new(),
             stderr: Arc::default(),
             io_threads: Vec::new(),
             attempt: None,
@@ -350,8 +369,8 @@ impl Worker {
     /// Observations are in stdout order. The terminal observation is delivered once;
     /// `None` means the timeout elapsed or the terminal observation was already delivered.
     pub fn recv(&mut self, timeout: Duration) -> Option<Observation> {
-        if let Some(ready) = self.ready.take() {
-            return Some(Observation::Message(ready));
+        if let Some(message) = self.startup.pop_front() {
+            return Some(Observation::Message(message));
         }
         if self.end_seen.is_some() {
             return None;

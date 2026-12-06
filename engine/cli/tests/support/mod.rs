@@ -92,13 +92,20 @@ impl Process {
         }
     }
     pub fn stdout(&self) -> String {
-        fs::read_to_string(&self.output).unwrap()
+        String::from_utf8(self.stdout_bytes()).unwrap()
+    }
+    pub fn stdout_bytes(&self) -> Vec<u8> {
+        fs::read(&self.output).unwrap()
     }
     pub fn stderr(&self) -> String {
         fs::read_to_string(&self.err).unwrap()
     }
     pub fn assert_running(&mut self) {
-        assert!(self.child.try_wait().unwrap().is_none());
+        assert!(
+            self.child.try_wait().unwrap().is_none(),
+            "{}",
+            self.stderr()
+        );
     }
 }
 impl Drop for Process {
