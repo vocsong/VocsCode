@@ -370,11 +370,31 @@ fn dead_approval_is_closed_once_and_completed_attempt_is_not_fenced() {
 
 #[test]
 fn foreign_malformed_and_newer_files_are_unchanged() {
-    for kind in ["empty", "malformed", "foreign", "unknown-table", "newer"] {
+    const WAL_FIXTURE: &str = "VOCS_STORE_TEST_WAL";
+    if let Some(path) = std::env::var_os(WAL_FIXTURE) {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE wal_only(x TEXT)",
+        )
+        .unwrap();
+        std::process::exit(84);
+    }
+    for kind in ["malformed", "foreign", "unknown-table", "newer", "wal"] {
         let file = Db::new();
         let path = file.path();
         match kind {
-            "empty" => fs::write(&path, []).unwrap(),
+            "wal" => {
+                drop(file.open());
+                let output = Process::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "tests::foreign_malformed_and_newer_files_are_unchanged",
+                    ])
+                    .env(WAL_FIXTURE, &path)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(84), "{:?}", output);
+            }
             "malformed" => fs::write(&path, b"this is not a SQLite database").unwrap(),
             "foreign" => Connection::open(&path)
                 .unwrap()
@@ -393,18 +413,34 @@ fn foreign_malformed_and_newer_files_are_unchanged() {
             }
             _ => unreachable!(),
         }
-        let before = fs::read(&path).unwrap();
+        let bytes = || {
+            ["profile.sqlite", "profile.sqlite-wal", "profile.sqlite-shm"].map(
+                |name| match fs::read(file.0.join(name)) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => panic!("read fixture: {e}"),
+                },
+            )
+        };
+        let before = bytes();
+        if kind == "wal" {
+            assert_eq!(&before[0].as_ref().unwrap()[18..20], &[2, 2]);
+            assert!(before[1].as_ref().is_some_and(|s| s.len() > 32));
+        }
         let result = Store::open(&path, Limits::default(), &mut clock);
         assert!(
             match kind {
-                "empty" | "malformed" => matches!(result, Err(Error::MalformedDatabase)),
+                "malformed" => matches!(result, Err(Error::MalformedDatabase)),
                 "newer" => matches!(result, Err(Error::NewerSchema(2))),
                 "unknown-table" => matches!(result, Err(Error::UnknownSchema)),
                 _ => matches!(result, Err(Error::ForeignDatabase)),
             },
             "{kind}"
         );
-        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(
+            bytes() == before,
+            "refusing {kind} must not change the database or sidecars"
+        );
     }
 }
 
@@ -642,14 +678,37 @@ fn failed_commit_poisons_reads_and_writes_until_reopen() {
         Ok(())
     });
     assert!(matches!(error, Err(Error::WriteUncertain)));
-    assert!(matches!(
-        store.snapshot(auth(&alice), &id),
-        Err(Error::WriteUncertain)
+    macro_rules! poisoned {
+        ($call:expr) => {
+            assert!(
+                matches!($call, Err(Error::WriteUncertain)),
+                "{}",
+                stringify!($call)
+            );
+        };
+    }
+    let mut ids = TestIds(20);
+    let attempt = "attempt".into();
+    poisoned!(store.snapshot(auth(&alice), &id));
+    poisoned!(store.events(auth(&alice), &id, 0, 1, "r"));
+    poisoned!(store.operation(auth(&alice), &"Operation-2".into()));
+    poisoned!(store.add_grant(auth(&alice), Scope::Session(&id), FULL, &mut clock));
+    poisoned!(store.revoke_grant(auth(&alice), Scope::Session(&id), &mut clock));
+    poisoned!(create(&mut store, &alice, "new", None, None, &mut ids));
+    poisoned!(admit(
+        &mut store,
+        &alice,
+        &id,
+        "submit",
+        Command::Submit {
+            generation: 1,
+            expected_revision: 2,
+            input: "fixture".into()
+        },
+        &mut ids
     ));
-    assert!(matches!(
-        store.revoke_grant(auth(&alice), Scope::Session(&id), &mut clock),
-        Err(Error::WriteUncertain)
-    ));
+    poisoned!(store.observe(&id, &attempt, Observation::Starting, &mut ids, &mut clock));
+    poisoned!(store.channel_lost(&id, &attempt, &mut clock));
     drop(store);
     assert_eq!(file.open().snapshot(auth(&alice), &id).unwrap().seq, 2);
 }
@@ -757,4 +816,548 @@ fn unknown_workspace_writer_blocks_other_jobs_until_reconciled() {
             .reconciled
             .contains(attempt)
     );
+}
+
+#[test]
+fn empty_file_can_finish_initialization() {
+    let file = Db::new();
+    // A first opener can die between creating this inode and committing the schema.
+    fs::write(file.path(), []).unwrap();
+    let store = file.open();
+    assert_eq!(pragma_i64(&store.db, "user_version"), 1);
+    drop(store);
+    assert_eq!(pragma_i64(&file.open().db, "user_version"), 1);
+}
+
+fn pragma_i64(db: &Connection, name: &str) -> i64 {
+    db.pragma_query_value(None, name, |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn open_migrates_reopens_and_rolls_back_failed_steps() {
+    use schema::{Migration, TEST_STEPS, V1};
+    const V2_OBJECTS: &[(&str, &str)] = &[
+        V1.objects[0],
+        V1.objects[1],
+        V1.objects[2],
+        V1.objects[3],
+        V1.objects[4],
+        V1.objects[5],
+        V1.objects[6],
+        V1.objects[7],
+        V1.objects[8],
+        ("table", "v2_facts"),
+        V1.objects[9],
+    ];
+    const SECOND: Migration = Migration {
+        sql: "CREATE TABLE v2_facts (value TEXT NOT NULL) STRICT; INSERT INTO v2_facts VALUES ('second')",
+        objects: V2_OBJECTS,
+    };
+    const V2: &[Migration] = &[V1, SECOND];
+    const BROKEN: &[Migration] = &[
+        V1,
+        SECOND,
+        Migration {
+            sql: "ALTER TABLE v2_facts ADD COLUMN extra TEXT",
+            objects: V2_OBJECTS,
+        },
+        Migration {
+            sql: "INSERT INTO absent_table VALUES ('fail')",
+            objects: V2_OBJECTS,
+        },
+    ];
+    const WRONG_INVENTORY: &[Migration] = &[
+        V1,
+        SECOND,
+        Migration {
+            sql: "CREATE TABLE unexpected (value TEXT) STRICT",
+            objects: V2_OBJECTS,
+        },
+    ];
+    let file = Db::new();
+    drop(file.open());
+    let previous = TEST_STEPS.replace(V2);
+    for _ in 0..2 {
+        let store = file.open();
+        assert_eq!(pragma_i64(&store.db, "user_version"), 2);
+        assert_eq!(
+            store
+                .db
+                .query_row("SELECT value FROM v2_facts", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "second"
+        );
+    }
+    TEST_STEPS.set(previous);
+    let before = fs::read(file.path()).unwrap();
+    assert!(matches!(
+        Store::open(file.path(), Limits::default(), &mut clock),
+        Err(Error::NewerSchema(2))
+    ));
+    assert!(fs::read(file.path()).unwrap() == before);
+    TEST_STEPS.set(WRONG_INVENTORY);
+    assert!(matches!(
+        Store::open(file.path(), Limits::default(), &mut clock),
+        Err(Error::UnknownSchema)
+    ));
+    assert!(fs::read(file.path()).unwrap() == before);
+    TEST_STEPS.set(BROKEN);
+    assert!(matches!(
+        Store::open(file.path(), Limits::default(), &mut clock),
+        Err(Error::Sql(_))
+    ));
+    assert!(fs::read(file.path()).unwrap() == before);
+    TEST_STEPS.set(V2);
+    let store = file.open();
+    assert_eq!(pragma_i64(&store.db, "user_version"), 2);
+    assert!(store.db.prepare("SELECT extra FROM v2_facts").is_err());
+    TEST_STEPS.set(previous);
+}
+
+#[test]
+fn client_events_fit_with_any_valid_correlation_id() {
+    use vocs_engine_protocol::{ActorView, EventLine, Reply, ReplyBody, Version};
+    let file = Db::new();
+    let mut store = file.open();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let id = bot(&mut store, &alice, &mut ids);
+    let correlation = "\0".repeat(200);
+    let reply_bytes = |events| {
+        serde_json::to_vec(&Reply {
+            v: Version,
+            request_id: correlation.clone(),
+            result: ReplyBody::Events { events },
+        })
+        .unwrap()
+        .len()
+            + 1
+    };
+    let base = EventLine {
+        v: Version,
+        session_id: id.as_str().into(),
+        seq: 3,
+        revision: 3,
+        ts_ms: NOW,
+        actor: ActorView::Client { id: ALICE.into() },
+        kind: "turn.admitted".into(),
+        data: serde_json::from_value(
+            serde_json::json!({"attempt_id":"Attempt-5","input":{"text":""}}),
+        )
+        .unwrap(),
+    };
+    let fitting = (MAX_LINE_BYTES - reply_bytes(vec![base])) / 6;
+    let command = |n| Command::Submit {
+        generation: 1,
+        expected_revision: 2,
+        input: "\0".repeat(n),
+    };
+    assert!(
+        matches!(
+            admit(
+                &mut store,
+                &alice,
+                &id,
+                "near edge",
+                command(fitting + 1),
+                &mut ids
+            ),
+            Err(Error::Core(core::Error::LimitExceeded))
+        ),
+        "one extra escaped character must be refused"
+    );
+    assert_eq!(store.snapshot(auth(&alice), &id).unwrap().seq, 2);
+    let t = admit(&mut store, &alice, &id, "fits", command(fitting), &mut ids).unwrap();
+    let attempt = dispatch(&t);
+    let p = store.events(auth(&alice), &id, 2, 1, &correlation).unwrap();
+    assert_eq!(p.events.len(), 1);
+    assert!(reply_bytes(p.events) <= MAX_LINE_BYTES);
+    store.channel_lost(&id, attempt, &mut clock).unwrap();
+    admit(
+        &mut store,
+        &alice,
+        &id,
+        "recover",
+        Command::Acquire {
+            generation: 2,
+            expected_revision: 4,
+        },
+        &mut ids,
+    )
+    .unwrap();
+    let reconcile = |reason| Command::Reconcile {
+        generation: 3,
+        reason,
+        writer_stopped: true,
+    };
+    let too_large = "\0".repeat(1024 * 1024);
+    assert!(matches!(
+        admit(
+            &mut store,
+            &alice,
+            &id,
+            "reconcile",
+            reconcile(too_large),
+            &mut ids
+        ),
+        Err(Error::Core(core::Error::LimitExceeded))
+    ));
+    assert_eq!(
+        store
+            .snapshot(auth(&alice), &id)
+            .unwrap()
+            .attempt
+            .unwrap()
+            .outcome,
+        Some(Outcome::Unknown)
+    );
+    admit(
+        &mut store,
+        &alice,
+        &id,
+        "reconcile",
+        reconcile("fixture writer stopped".into()),
+        &mut ids,
+    )
+    .unwrap();
+    assert_eq!(
+        store
+            .events(auth(&alice), &id, 5, 1, &correlation)
+            .unwrap()
+            .events[0]
+            .kind,
+        "attempt.reconciled"
+    );
+}
+
+#[test]
+fn event_page_rejects_invalid_bounds_and_reports_oversize_observation() {
+    let file = Db::new();
+    let mut store = file.open();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let id = bot(&mut store, &alice, &mut ids);
+    for count in [0, MAX_PAGE_EVENTS + 1] {
+        assert!(matches!(
+            store.events(auth(&alice), &id, 0, count, "r"),
+            Err(Error::Core(core::Error::InvalidRequest))
+        ));
+    }
+    let wide = "\u{1f989}".repeat(200);
+    assert!(store.events(auth(&alice), &id, 0, 1, &wide).is_ok());
+    for invalid in [String::new(), wide + "a"] {
+        assert!(matches!(
+            store.events(auth(&alice), &id, 0, 1, &invalid),
+            Err(Error::Core(core::Error::InvalidRequest))
+        ));
+    }
+    let t = submit(&mut store, &alice, &id, &mut ids);
+    let attempt = dispatch(&t);
+    obs(&mut store, &id, attempt, Observation::Starting, &mut ids);
+    let object = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_LINE_BYTES - 11));
+    assert_eq!(object.len(), MAX_LINE_BYTES);
+    obs(
+        &mut store,
+        &id,
+        attempt,
+        Observation::Transcript(object),
+        &mut ids,
+    );
+    let p = store.events(auth(&alice), &id, 3, 2, "r").unwrap();
+    assert_eq!(p.high_water, 5);
+    assert_eq!(p.events.len(), 1);
+    assert!(matches!(
+        store.events(auth(&alice), &id, 4, 1, "r"),
+        Err(Error::EventDoesNotFit)
+    ));
+}
+
+#[test]
+fn open_refuses_unrepresentable_configured_limits() {
+    for (limits, name) in [
+        (
+            Limits {
+                max_operations: 65_537,
+                ..Limits::default()
+            },
+            "max_operations",
+        ),
+        (
+            Limits {
+                max_input_bytes: 4 * 1024 * 1024 + 1,
+                ..Limits::default()
+            },
+            "max_input_bytes",
+        ),
+    ] {
+        let file = Db::new();
+        let Err(error) = Store::open(file.path(), limits, &mut clock) else {
+            panic!("open silently accepted {name}");
+        };
+        assert!(error.to_string().contains(name));
+        assert!(!file.path().exists());
+    }
+    let file = Db::new();
+    let limits = Limits {
+        max_operations: 65_536,
+        max_input_bytes: 4 * 1024 * 1024,
+    };
+    assert_eq!(
+        Store::open(file.path(), limits, &mut clock).unwrap().limits,
+        limits
+    );
+}
+
+#[test]
+fn create_retry_and_creation_scope_are_separate() {
+    let file = Db::new();
+    let alice = ALICE.into();
+    let bob = BOB.into();
+    let mut ids = TestIds(0);
+    let mut store = file.open();
+    let path = "C:/fixture";
+    for (tag, scope, workspace) in [
+        ("bot", Scope::BotCreate, None),
+        ("job", Scope::WorkspaceCreate(path), Some(path)),
+    ] {
+        for client in [&alice, &bob] {
+            store
+                .add_grant(auth(client), scope, FULL, &mut clock)
+                .unwrap();
+        }
+        let before = create(&mut store, &alice, tag, workspace, None, &mut ids).unwrap();
+        assert!(before.is_new);
+        let receipt = before.receipt.unwrap();
+        assert!(matches!(
+            store.snapshot(auth(&bob), &receipt.session_id),
+            Err(Error::Core(core::Error::NotAuthorized))
+        ));
+        assert!(matches!(
+            store.events(auth(&bob), &receipt.session_id, 0, 1, "r"),
+            Err(Error::Core(core::Error::NotAuthorized))
+        ));
+        assert!(matches!(
+            store.operation(auth(&bob), &receipt.operation_id),
+            Err(Error::Core(core::Error::NotFound))
+        ));
+        store.revoke_grant(auth(&alice), scope, &mut clock).unwrap();
+        drop(store);
+        store = file.open();
+        let retry = create(&mut store, &alice, tag, workspace, None, &mut ids).unwrap();
+        assert!(!retry.is_new && retry.events.is_empty() && retry.effects.is_empty());
+        assert_eq!(retry.receipt, Some(receipt.clone()));
+        assert_eq!(
+            store
+                .snapshot(auth(&alice), &receipt.session_id)
+                .unwrap()
+                .seq,
+            1
+        );
+    }
+    for table in ["sessions", "operations"] {
+        let count: i64 = store
+            .db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+}
+
+#[test]
+fn approval_stop_and_late_evidence_survive_storage() {
+    use vocs_engine_core::Decision;
+    use vocs_engine_protocol::ActorView;
+    let file = Db::new();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let mut store = file.open();
+    let id = bot(&mut store, &alice, &mut ids);
+    let t = submit(&mut store, &alice, &id, &mut ids);
+    let old = dispatch(&t).clone();
+    obs(&mut store, &id, &old, Observation::Starting, &mut ids);
+    obs(&mut store, &id, &old, Observation::Running, &mut ids);
+    obs(
+        &mut store,
+        &id,
+        &old,
+        Observation::ApprovalRequested {
+            handle: "private".into(),
+            request: "{}".into(),
+        },
+        &mut ids,
+    );
+    let approval = store
+        .snapshot(auth(&alice), &id)
+        .unwrap()
+        .attempt
+        .unwrap()
+        .pending_approval
+        .unwrap()
+        .id;
+    let t = admit(
+        &mut store,
+        &alice,
+        &id,
+        "approve",
+        Command::DecideApproval {
+            approval: approval.clone(),
+            attempt: old.clone(),
+            decision: Decision::AllowOnce,
+        },
+        &mut ids,
+    )
+    .unwrap();
+    assert_eq!(
+        t.effects,
+        vec![Effect::DeliverDecision {
+            attempt: old.clone(),
+            handle: "private".into(),
+            decision: Decision::AllowOnce
+        }]
+    );
+    let t = admit(
+        &mut store,
+        &alice,
+        &id,
+        "stop",
+        Command::Stop {
+            generation: 1,
+            attempt: old.clone(),
+        },
+        &mut ids,
+    )
+    .unwrap();
+    let stopped = t.receipt.unwrap();
+    assert_eq!(
+        t.effects,
+        vec![Effect::RequestStop {
+            attempt: old.clone()
+        }]
+    );
+    store.channel_lost(&id, &old, &mut clock).unwrap();
+    drop(store);
+    let mut store = file.open();
+    let facts = store
+        .events(auth(&alice), &id, 0, MAX_PAGE_EVENTS, "r")
+        .unwrap();
+    assert_eq!(
+        facts.events[2].actor,
+        ActorView::Client { id: ALICE.into() }
+    );
+    assert_eq!(
+        facts.events[4].actor,
+        ActorView::Worker {
+            id: old.as_str().into()
+        }
+    );
+    let s = store.snapshot(auth(&alice), &id).unwrap();
+    assert_eq!(s.attempt.unwrap().stop_requested, Some(stopped));
+    assert_eq!(
+        store
+            .db
+            .query_row(
+                "SELECT closed_ms,decision FROM approvals WHERE id=?1",
+                [approval.as_str()],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            )
+            .unwrap(),
+        (NOW as i64, "allow_once".into())
+    );
+    admit(
+        &mut store,
+        &alice,
+        &id,
+        "recover",
+        Command::Acquire {
+            generation: s.generation,
+            expected_revision: s.revision,
+        },
+        &mut ids,
+    )
+    .unwrap();
+    admit(
+        &mut store,
+        &alice,
+        &id,
+        "reconcile",
+        Command::Reconcile {
+            generation: 3,
+            reason: "fixture writer stopped".into(),
+            writer_stopped: true,
+        },
+        &mut ids,
+    )
+    .unwrap();
+    let s = store.snapshot(auth(&alice), &id).unwrap();
+    assert!(s.reconciled.contains(&old));
+    let next = admit(
+        &mut store,
+        &alice,
+        &id,
+        "next turn",
+        Command::Submit {
+            generation: 3,
+            expected_revision: s.revision,
+            input: "next".into(),
+        },
+        &mut ids,
+    )
+    .unwrap();
+    let next = dispatch(&next);
+    obs(
+        &mut store,
+        &id,
+        &old,
+        Observation::Finished(Terminal::Completed),
+        &mut ids,
+    );
+    let s = store.snapshot(auth(&alice), &id).unwrap();
+    assert!(!s.reconciled.contains(&old));
+    assert_eq!(s.attempt.unwrap().id, *next);
+    assert_eq!(
+        store
+            .db
+            .query_row(
+                "SELECT outcome,awaiting_late FROM attempts WHERE id=?1",
+                [old.as_str()],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+        ("completed".into(), 0)
+    );
+}
+
+#[test]
+fn open_sets_sqlite_durability_and_ownership_pragmas() {
+    // FULL is already a bundled SQLite default; start from a different setting to test the assignment.
+    let db = Connection::open_in_memory().unwrap();
+    db.pragma_update(None, "synchronous", "OFF").unwrap();
+    configure(&db).unwrap();
+    assert_eq!(
+        pragma_i64(&db, "synchronous"),
+        2,
+        "explicit synchronous=FULL"
+    );
+    let file = Db::new();
+    let store = file.open();
+    for (name, value) in [
+        ("busy_timeout", 0),
+        ("synchronous", 2),
+        ("trusted_schema", 0),
+        ("foreign_keys", 1),
+        ("application_id", schema::APP_ID),
+        ("user_version", 1),
+    ] {
+        assert_eq!(pragma_i64(&store.db, name), value, "{name}");
+    }
+    for (name, value) in [("locking_mode", "exclusive"), ("journal_mode", "delete")] {
+        assert_eq!(
+            store
+                .db
+                .pragma_query_value(None, name, |r| r.get::<_, String>(0))
+                .unwrap(),
+            value,
+            "{name}"
+        );
+    }
 }
