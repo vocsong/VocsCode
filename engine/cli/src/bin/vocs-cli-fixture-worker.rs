@@ -1,4 +1,7 @@
 //! Offline process fixture for the CLI integration tests.
+#[path = "vocs-cli-fixture-worker/scenarios.rs"]
+mod scenarios;
+
 use std::{
     env,
     fs::{File, OpenOptions},
@@ -23,8 +26,10 @@ fn main() -> io::Result<()> {
     } else {
         None
     };
-    vocs_engine_runner::fixture::run(
-        &env::current_exe()?,
-        script.to_str().ok_or(io::ErrorKind::InvalidInput)?,
-    )
+    let script = script.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    if scenarios::selected(script) {
+        scenarios::run(script)
+    } else {
+        vocs_engine_runner::fixture::run(&env::current_exe()?, script)
+    }
 }

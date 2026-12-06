@@ -293,7 +293,7 @@ No async runtime, argument parser or hashing crate.
 | S1c | Writer fence, private native reference, and readiness replies | S1b | `engine/core/**`, `engine/protocol/**`, `engine/store/**` | Writer recovery and reconciliation; private native reference; wire goldens | L0 L1 |
 | S2a | File-mailbox transport and private state directory | S1a | `engine/transport/**` | Atomic publish and reply; rejects network, redirected, foreign-owned and oversized input (part of ENG-07) | L0 L1 |
 | S3b | Runner: worker supervision and process tree | S1a | `engine/runner/**` | ENG-06 with a disposable descendant | L0 L1 |
-| S2b | Engine process and CLI | S1c, S2a, S3b | `engine/cli/**` | ENG-03 with a fixture worker, ENG-04, ENG-07, ENG-12, ENG-13 | L0 L1 |
+| S2b | Engine process and CLI | S1c, S2a, S3b | `engine/cli/**`, `session.stop_worker` additions in core, protocol and store | ENG-03 with a fixture worker, ENG-04, ENG-07, ENG-12, ENG-13 | L0 L1 |
 | S3c | Offline Pi through the engine | S2b, S3a | CLI wiring, integration tests | ENG-02; ENG-03 with a real disposable write, allow and deny | L0 L1 |
 | S3d | Provider readiness in `runner.doctor` | S3c | worker doctor mode, CLI doctor | ENG-09 | L0 L1 |
 | S4 | Package, clean-host smoke and acceptance report | S3c | packaging script, workflow jobs, `docs/ENGINE.md` | ENG-01 on Windows and Linux runners; ENG-08; the report by case | L0 L1 |

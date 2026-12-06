@@ -351,6 +351,7 @@ pub(super) fn validate_observation(observation: &Observation) -> Result<()> {
         Observation::Transcript(s) => (None, Some(s)),
         Observation::ApprovalRequested { handle, request } => (Some(handle), Some(request)),
         Observation::DispatchFailed { reason }
+        | Observation::ProtocolFailed { reason }
         | Observation::Finished(Terminal::Failed { reason }) => (Some(reason), None),
         _ => return Ok(()),
     };

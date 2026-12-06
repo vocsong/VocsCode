@@ -143,10 +143,13 @@ fn administer(state: &Path, mut flags: Flags, create: bool) -> Result<u8> {
         print(&grant.json())?;
     } else {
         let grant = Grant::read(&PathBuf::from(identity))?;
-        store
+        let revoked = store
             .revoke_grant(grant.auth(), scope, &mut local::now_ms)
             .map_err(Failure::store)?;
-        print(&json!({"outcome":"revoked"}))?;
+        if revoked == 0 {
+            return Err(Failure::protocol(vocs_engine_protocol::ErrorCode::NotFound));
+        }
+        print(&json!({"outcome":"revoked","revoked":revoked}))?;
     }
     Ok(0)
 }
