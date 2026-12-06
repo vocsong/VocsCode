@@ -54,6 +54,18 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 | **Gated preview** | The default-off Vocs Bots phase for profile management and blocked-state workflows before live runner qualification. | A live pilot, permission grant or provider qualification. |
 | **Vox Bot** | The in-app assistant, formerly called Vesta. | **Voxy**, the owner's external Dot; `Vesta` can still appear in code and settings keys. |
 
+## Vocs Engine
+
+| Preferred term | Meaning | Distinguish from |
+| --- | --- | --- |
+| **Vocs Engine** | The opt-in headless runtime that owns the durable record of Engine Sessions and supervises their execution. See the [Vocs Engine spec](specs/2026-12-06-vocs-engine.md). | A harness or a model loop: the engine runs existing harness adapters. Not the desktop app, which keeps owning its own sessions. |
+| **Engine Session** | A Session whose identity, events and lifecycle the Vocs Engine owns. It is a **Bot Session** (a persistent conversation with no direct repository access) or a **Job Session** (one repository-scoped piece of work). | A desktop **Session**, which the Electron app owns and the engine never opens. A **Bot job** is the Vocs Bots request; a Job Session is where the engine runs one. |
+| **Session controller** | The one client currently allowed to submit turns to or stop an Engine Session. Each takeover raises the **controller generation**, and an older generation can no longer write. | The remote controller's **Controller ID** in [Control MCP](CONTROL-MCP.md), which names an OAuth client. Approving is a separate permission from controlling. |
+| **Attempt** | One admitted turn's execution in an Engine Session, from admission to an observed outcome. | An attempt of a **Bot job**, which is a whole retry of the job. |
+| **Runner** | The part of the Vocs Engine that starts, watches and stops a worker on a target machine. | A test runner, or the Vocs Bots runner registry. |
+| **Worker** | The supervised child process in which a harness adapter runs for an Engine Session. | A **Builder** or a **Subagent**, which are agents doing delegated work. |
+| **Intent ID and receipt** | The client's retry key for one request, and the engine's stored answer to it. Repeating the same request returns the same receipt and never runs the work twice. | The same idea as Control MCP's intent key and execution receipt, kept in a separate store. A receipt records admission, not completion. |
+
 ## Remote access and project knowledge
 
 | Preferred term | Meaning | Distinguish from |
