@@ -23,6 +23,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, type TestContext } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Locator, type Page } from 'playwright-core';
+import { EXCLUDED_VSTACK_SKILLS } from '../src/main/skill-pack-hash';
 import { MCP_BUILTIN_IDS, type ProviderConfig, type SessionMeta, type TranscriptItem } from '../src/shared/types';
 import { HARNESSES } from '../src/shared/harness-meta';
 import type { PushPayloads } from '../src/shared/ipc';
@@ -464,7 +465,8 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await exists(path.join(skills.codex, 'vfeature'))).toBe(false);
     expect(await win.getByRole('dialog', { name: 'Playbook skills added', exact: true }).count()).toBe(0);
     await again.locator('label.toggle').click();
-    const packSize = (await fs.readdir(path.join(root, 'resources', 'skills'))).filter((n) => /^v[a-z]+$/.test(n)).length;
+    const packSize = (await fs.readdir(path.join(root, 'node_modules', 'vstack', 'skills')))
+      .filter((n) => /^v[a-z]+$/.test(n) && !EXCLUDED_VSTACK_SKILLS.has(n)).length;
     await again.getByText(`${packSize} of ${packSize} installed`).waitFor();
     expect(await exists(path.join(skills.codex, 'vfeature', 'SKILL.md'))).toBe(true);
   }, 120_000);

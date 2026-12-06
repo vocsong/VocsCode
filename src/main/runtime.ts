@@ -406,7 +406,11 @@ export class RuntimeResolver {
 
   /** Path to a bundled resource (e.g. the pi approvals extension). */
   resource(...segments: string[]): string {
-    return path.join(this.paths.resourcesDir, ...segments);
+    const primary = path.join(this.paths.resourcesDir, ...segments);
+    if (segments[0] === 'skills' && segments[1]?.startsWith('v') && !statSync(primary, { throwIfNoEntry: false })) {
+      return path.join(this.paths.appRoot, 'node_modules', 'vstack', 'skills', ...segments.slice(1));
+    }
+    return primary;
   }
 
   async availability(id: HarnessId): Promise<HarnessAvailability> {

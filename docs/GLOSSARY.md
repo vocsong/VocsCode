@@ -85,13 +85,13 @@ See [Remote access](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
 | **Slice** | An independently reviewable increment of a spec, with its dependencies called out. | A checklist item that only names a technical layer or a file edit isn't a Slice. |
 | **Builder** | A headless or subagent worker that implements one Slice or a small feature's plan in its own worktree for a playbook Lead. | The Lead coordinates the work; verifiers and reviewers check it. |
 | **Lead** | The session running a v* playbook; in `vfeature` it plans the work, dispatches Builders and owns verdicts. | A Builder implements the work rather than coordinating the run. |
-| **Unreported Builder** | A Builder whose harness exited 0 after finishing its last turn but never wrote its own final status; `builders.mjs` records it as `unreported`. See [Builder status JSON](../resources/skills/vfeature/SKILL.md#builder-status-json). | `done`, which only the Builder can report; the Lead reads the last message, then verifies or re-dispatches. Not `failed`, which means a failing or unfinished exit. |
-| **Feature map** | The [repo overlay's map](../.vocs/playbooks/feature-map.md) of areas to required verification layers and commands. | A feature inventory or a glossary. The map answers how to prove the change. |
-| **Repo overlay** | The repo-specific instructions in [`.vocs/playbooks/`](../.vocs/playbooks/) for applying bundled skills. | The always-on rules in `AGENTS.md` apply even when no skill loads. |
+| **Unreported Builder** | A Builder whose harness exited 0 after finishing its last turn but never wrote its own final status; `builders.mjs` records it as `unreported` (see `vfeature/SKILL.md` Builder status JSON in `vstack`). | `done`, which only the Builder can report; the Lead reads the last message, then verifies or re-dispatches. Not `failed`, which means a failing or unfinished exit. |
+| **Feature map** | The [repo overlay's map](../.vstack/feature-map.md) of areas to required verification layers and commands. | A feature inventory or a glossary. The map answers how to prove the change. |
+| **Repo overlay** | The repo-specific instructions and verification policy in [`.vstack/`](../.vstack/) for applying bundled skills. | The always-on rules in `AGENTS.md` apply even when no skill loads. |
 | **Check plan** | The [list of required and optional checks](TESTING.md#playbook-verification-tools) for a pinned base and candidate. | Selection is not evidence. |
 | **Readiness** | A [report](VERIFICATION-RECORDS.md#replay-and-readiness) on whether proof and review still apply to the observed PR head. | Not GitHub merge readiness or permission to merge. |
 | **Integrated acceptance** | A [spec-wide check](TESTING.md#offline-integrated-acceptance) of how the Slices work together. | Not each Slice's verification. |
-| **Merged vs accepted** | Merged records that a Slice landed; accepted means integrated acceptance has a recorded pass. | A merge, or a [rollout gate](../resources/skills/vfeature/SKILL.md#done-means), is not an acceptance pass. |
+| **Merged vs accepted** | Merged records that a Slice landed; accepted means integrated acceptance has a recorded pass. | A merge, or a rollout gate (see `vfeature/SKILL.md` in `vstack`), is not an acceptance pass. |
 | **Report tight** | The fixed [final task report and PR format](../AGENTS.md#report-tight), shared across tasks with or without skills. | Intermediate skill outputs feed the final report; they aren't additional final reports. |
 
 ## Maintenance

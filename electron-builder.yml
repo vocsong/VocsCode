@@ -14,9 +14,12 @@ extraResources:
   - from: resources/skills
     to: skills
     filter:
-      - vfeature/pi/builder-wake.ts
-      - vcore/scripts/builders.mjs
       - schedule/SKILL.md
+  - from: node_modules/vstack/skills
+    to: skills
+    filter:
+      - vfeature/pi/builder-wake.ts
+      - vcore/scripts/*.mjs
   - from: resources/mcp
     to: mcp
   - from: resources/processes

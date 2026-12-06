@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import activate from '../resources/skills/vfeature/pi/builder-wake';
+import activate from '../node_modules/vstack/skills/vfeature/pi/builder-wake';
 
 const { watchSpawn } = vi.hoisted(() => ({ watchSpawn: vi.fn() }));
 vi.mock('node:child_process', async (importOriginal) => {
@@ -14,7 +14,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     actual.spawn(node, [...args, '--interval-min', '0.002'], options)) };
 });
 
-const builders = fileURLToPath(new URL('../resources/skills/vcore/scripts/builders.mjs', import.meta.url));
+const builders = fileURLToPath(new URL('../node_modules/vstack/skills/vcore/scripts/builders.mjs', import.meta.url));
 const cli = (...args: string[]) => promisify(execFile)(node, [builders, ...args], { timeout: 15_000 });
 const run = 'feature-run';
 let root: string;
@@ -178,7 +178,7 @@ it.each(['execPath', 'PATH', 'missing'] as const)('selects Node explicitly with 
 it('rejects relative and mis-suffixed state paths and checks after resolving parent segments', async () => {
   const { watch } = setup();
   for (const folder of ['.vocs-code/playbooks', root, path.join(state, '..', 'other')]) {
-    expect(() => watch('bad state', { state: folder, run })).toThrow('state must be an absolute .vocs-code/playbooks folder path');
+    expect(() => watch('bad state', { state: folder, run })).toThrow('state must be an absolute .vstack-state or .vocs-code/playbooks folder path');
   }
   expect(watchSpawn).not.toHaveBeenCalled();
   await startBuilder('pending');

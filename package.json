@@ -108,6 +108,7 @@
     "typescript": "~5.9.3",
     "vite": "^7.3.7",
     "vitest": "^4.1.12",
+    "vstack": "https://codeload.github.com/vocsong/vstack/tar.gz/5765ccc8663eda887c1912b6abd7cb533e7afe27",
     "wrangler": "4.124.0"
   },
   "overrides": {
