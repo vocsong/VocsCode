@@ -2,7 +2,16 @@
 
 - `core`: dependency-free Session reducer and replayable state snapshots.
 - `protocol`: typed client and worker v1 JSON codecs and golden wire fixtures.
-- `store`, `transport`, `runner`: skeletons for persistence, local messaging and worker supervision.
+- `transport`: local request/reply interface and private file mailbox.
+- `store`, `runner`: skeletons for persistence and worker supervision.
 - `cli`: `vocs-engine` skeleton; only `--version` is implemented.
 
 From the repo root, run `node scripts/engine-check.mjs static` for formatting and Clippy, and `node scripts/engine-check.mjs test` for the Rust tests. Install Rust through rustup; `rust-toolchain.toml` selects the workspace toolchain.
+
+## Transport
+
+The local file mailbox uses an owner-only state directory, with a 4 MiB frame limit, up to 64 pending requests, and a 60-second age limit for uncollected replies. The engine must service the mailbox regularly to prune those replies. Clients poll for Session events with a cursor. The client grant is the only credential allowed in a frame; never put provider secrets in the mailbox or log frames or grants.
+
+The mailbox is for trusted apps running under one OS account. Other apps running as that same user can still see or change owner files. Use no secrets in fixture runs; unattended use requires a separately qualified isolation boundary.
+
+The reference implementation supports fixed NTFS/ReFS volumes on Windows and fixed ext-family/XFS volumes on Linux when the backing devices can be verified. It flushes each staged file before renaming it without replacement. A timeout or crash is not cancellation, and the mailbox does not guarantee exactly-once execution; retry mutating requests through the engine's intent and receipt contract.
