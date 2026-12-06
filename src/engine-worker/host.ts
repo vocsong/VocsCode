@@ -1,0 +1,227 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import type { Readable } from 'node:stream';
+import type { HarnessAdapter, HarnessContext } from '../main/harness/types';
+import { emptyUsage } from '../main/models/static-models';
+import { RuntimeResolver } from '../main/runtime';
+import { defaultSettings } from '../main/settings';
+import { readJson, writeJson } from '../main/util/fs';
+import type { ApprovalDecision, SessionEvent, SessionMeta } from '../shared/types';
+import { MAX_LINE_BYTES, ProtocolError, parseCommand, serializeFrame } from './protocol';
+import type { Command, FatalCode, Outcome, Output, Start } from './protocol';
+
+type Launch = (ctx: HarnessContext, start: Start) => { adapter: HarnessAdapter; harnessVersion: string | null };
+const deny: ApprovalDecision = { optionId: 'deny' };
+
+type Turn = { stopping: boolean; accepted: Promise<void>; result?: { outcome: Outcome; reason: string | null } };
+
+class Host {
+  private adapter?: HarnessAdapter;
+  private startup?: Promise<void>;
+  private turn?: Turn;
+  private ready = false;
+  private closing = false;
+  private failed = false;
+  private readonly approvals = new Map<string, (decision: ApprovalDecision) => void>();
+
+  constructor(private readonly launch: Launch, private readonly write: (line: string) => void,
+    private readonly stopReading: () => void, private readonly startupMessage: (error: unknown) => string) {}
+
+  private publish(frame: Output): void {
+    try { this.write(serializeFrame(frame)); } catch {
+      this.fatal('INTERNAL', 'Could not write worker frame');
+    }
+  }
+
+  fatal(code: FatalCode, message: string): void {
+    if (this.closing) return;
+    this.closing = this.failed = true;
+    this.stopReading();
+    this.finish('failed', 'Worker terminated');
+    this.publish({ type: 'fatal', code, message });
+  }
+
+  private finish(outcome: Outcome, reason: string | null): void {
+    if (!this.turn) return;
+    this.turn = undefined;
+    this.denyPending();
+    this.publish({ type: 'turn.finished', outcome, reason });
+  }
+
+  private denyPending(): void {
+    for (const resolve of this.approvals.values()) resolve(deny);
+    this.approvals.clear();
+  }
+
+  private emit(event: SessionEvent): void {
+    if (this.closing) return;
+    this.publish({ type: 'event', event });
+    if (this.closing) return;
+    if (this.turn && event.type === 'item.upsert' && event.item.kind === 'turn') {
+      const status = event.item.status;
+      this.turn.result = status === 'completed' ? { outcome: 'completed', reason: null }
+        : status === 'interrupted' ? { outcome: 'cancelled', reason: 'Turn interrupted' }
+          : { outcome: 'failed', reason: 'Adapter reported a failed turn' };
+    }
+    if ((event.type === 'error' && event.fatal) || (event.type === 'status' && (event.status === 'stopped' || event.status === 'error'))) {
+      this.fatal('INTERNAL', 'Adapter stopped unexpectedly');
+    } else if (event.type === 'status' && event.status === 'idle' && this.turn?.result) {
+      // Pi emits the terminal transcript item before it settles its input queue.
+      this.finish(this.turn.result.outcome, this.turn.result.reason);
+    }
+  }
+
+  private context(start: Start): HarnessContext {
+    const { session, paths, harness, native_ref } = start;
+    const cwd = session.workspace ?? paths.state;
+    const settings = defaultSettings();
+    settings.pi = { ...settings.pi, sdkPath: harness.sdk };
+    const now = Date.now();
+    const meta: SessionMeta = {
+      id: session.id, title: 'Engine Session', createdAt: now, updatedAt: now, cwd,
+      config: { harness: 'pi', piRuntime: 'sdk', model: harness.model, permissionMode: session.permission_mode, projectRoot: cwd },
+      status: 'idle', usage: emptyUsage(),
+      harnessRef: typeof native_ref?.piSessionFile === 'string' ? { piSessionFile: native_ref.piSessionFile } : {},
+    };
+    const sessionDir = path.join(paths.state, 'sessions');
+    return {
+      sessionId: session.id, session: () => meta, settings: () => settings,
+      runtime: new RuntimeResolver({ resourcesDir: paths.resources, appRoot: path.dirname(paths.resources), appRuntimeDir: paths.state }, () => settings),
+      sessionDir, permissionMode: () => meta.config.permissionMode, effort: () => undefined,
+      getApiKey: async () => undefined, mcpServers: async () => [], ownedMcpIds: () => [],
+      emit: (event) => this.emit(event),
+      updateRef: (patch) => {
+        Object.assign(meta.harnessRef, patch);
+        if (!this.closing) this.publish({ type: 'native_ref', ref: meta.harnessRef });
+      },
+      updateMeta: (patch) => { Object.assign(meta, patch); this.emit({ type: 'meta', patch }); },
+      // Adapter diagnostics can contain prompt/provider data. Forward only host-owned diagnostics.
+      log: () => {},
+      readJson: (name) => readJson(path.join(sessionDir, path.basename(name)), null),
+      writeJson: (name, data) => writeJson(path.join(sessionDir, path.basename(name)), data),
+      requestApproval: (draft) => {
+        if (this.closing || this.turn?.stopping) return Promise.resolve(deny);
+        const handle = `wa_${randomUUID()}`;
+        if (session.kind === 'bot') {
+          this.emit({ type: 'approval.resolved', requestId: handle, decision: { ...deny, note: 'Bot Sessions cannot approve tools' } });
+          return Promise.resolve(deny);
+        }
+        return new Promise((resolve) => {
+          this.approvals.set(handle, resolve);
+          this.publish({ type: 'approval.requested', handle, request: draft });
+        });
+      },
+    };
+  }
+
+  private async start(command: Start): Promise<void> {
+    try {
+      const { adapter, harnessVersion } = this.launch(this.context(command), command);
+      this.adapter = adapter;
+      await adapter.start();
+      if (this.closing) return;
+      this.ready = true;
+      this.publish({ type: 'ready', adapter: { id: 'pi', runtime: 'sdk' },
+        versions: { worker: '0.1.0', node: process.versions.node, harness: harnessVersion } });
+    } catch (error) {
+      this.fatal('ADAPTER_START_FAILED', this.startupMessage(error));
+    }
+  }
+
+  accept(command: Command): void {
+    if (command.type === 'start') {
+      if (this.startup) throw new ProtocolError('Duplicate start');
+      if (command.harness.runtime !== 'sdk') throw new ProtocolError('Only Pi SDK mode is supported', 'UNSUPPORTED');
+      this.startup = this.start(command);
+      return;
+    }
+    if (!this.ready || !this.adapter) throw new ProtocolError('Expected a ready worker');
+    switch (command.type) {
+      case 'turn': {
+        if (this.turn) throw new ProtocolError('A turn is already running');
+        const adapter = this.adapter;
+        const accepted = Promise.resolve().then(() => {
+          if (!this.closing) return adapter.send({ text: command.input.text });
+          return undefined;
+        });
+        const turn: Turn = { stopping: false, accepted };
+        this.turn = turn;
+        void turn.accepted.catch(() => {
+          if (!this.closing && this.turn === turn) this.finish('failed', 'Adapter did not accept the input');
+        });
+        break;
+      }
+      case 'approval.decision': {
+        const resolve = this.approvals.get(command.handle);
+        if (!resolve) throw new ProtocolError('Approval handle is not pending');
+        this.approvals.delete(command.handle);
+        resolve(command.outcome === 'allow_once' ? { optionId: 'allow' } : deny);
+        break;
+      }
+      case 'stop': {
+        const { turn, adapter } = this;
+        if (!turn || turn.stopping) return;
+        turn.stopping = true;
+        // In the same stdin chunk as turn, stop must not overtake Pi's prompt RPC.
+        void turn.accepted.then(() => {
+          if (this.closing || this.turn !== turn) return;
+          const interruption = adapter.interrupt();
+          this.denyPending();
+          return interruption;
+        }, () => undefined).catch(() => this.fatal('INTERNAL', 'Adapter could not interrupt the turn'));
+        break;
+      }
+    }
+  }
+
+  async close(): Promise<number> {
+    this.closing = true;
+    this.denyPending();
+    try {
+      await this.adapter?.dispose();
+      await this.startup;
+      this.finish('cancelled', 'Worker input closed');
+    } catch {
+      if (!this.failed) {
+        this.failed = true;
+        this.finish('failed', 'Adapter disposal failed');
+        this.publish({ type: 'fatal', code: 'INTERNAL', message: 'Adapter disposal failed' });
+      }
+    }
+    return this.failed ? 1 : 0;
+  }
+}
+
+/** Frame bytes before decoding, so fragmented UTF-8, oversize input and unterminated EOF are unambiguous. */
+export async function runWorker(input: Readable, write: (line: string) => void, launch: Launch,
+  startupMessage: (error: unknown) => string = () => 'Adapter failed to start'): Promise<number> {
+  const host = new Host(launch, write, () => input.destroy(), startupMessage);
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let parts: Buffer[] = [];
+  let bytes = 0;
+  try {
+    for await (const chunk of input as AsyncIterable<Buffer>) {
+      let offset = 0;
+      while (offset < chunk.length && !input.destroyed) {
+        const newline = chunk.indexOf(10, offset);
+        const end = newline === -1 ? chunk.length : newline;
+        const part = chunk.subarray(offset, end);
+        bytes += part.length;
+        if (bytes >= MAX_LINE_BYTES) throw new ProtocolError('Command exceeds the line limit');
+        parts.push(part);
+        if (newline === -1) break;
+        let line: string;
+        try { line = decoder.decode(Buffer.concat(parts, bytes)); } catch { throw new ProtocolError('Invalid command UTF-8'); }
+        parts = [];
+        bytes = 0;
+        host.accept(parseCommand(line));
+        offset = end + 1;
+      }
+    }
+    if (bytes) throw new ProtocolError('Unterminated command');
+  } catch (error) {
+    if (error instanceof ProtocolError) host.fatal(error.code, error.message);
+    else host.fatal('INTERNAL', 'Worker input failed');
+  }
+  return host.close();
+}
