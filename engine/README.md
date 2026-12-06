@@ -14,4 +14,6 @@ The local file mailbox uses an owner-only state directory, with a 4 MiB frame li
 
 The mailbox is for trusted apps running under one OS account. Other apps running as that same user can still see or change owner files. Use no secrets in fixture runs; unattended use requires a separately qualified isolation boundary.
 
-The reference implementation supports fixed NTFS/ReFS volumes on Windows and fixed ext-family/XFS volumes on Linux when the backing devices can be verified. It flushes each staged file before renaming it without replacement. A timeout or crash is not cancellation, and the mailbox does not guarantee exactly-once execution; retry mutating requests through the engine's intent and receipt contract.
+The transport passes the original request JSON to the engine for protocol decoding. If the mailbox itself rejects a frame, it sends `INVALID_REQUEST` without a request ID. An incompatible protocol version or operation is for the engine to answer, not the transport.
+
+The reference implementation supports fixed NTFS/ReFS volumes on Windows and fixed ext-family/XFS volumes on Linux when the backing devices can be verified. Unqualified local filesystems are reported separately from network, removable, and FUSE volumes. The mailbox flushes each staged file before renaming it without replacement. A timeout or crash is not cancellation, and the mailbox does not guarantee exactly-once execution; retry mutating requests through the engine's intent and receipt contract.

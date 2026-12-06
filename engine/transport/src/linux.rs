@@ -46,7 +46,12 @@ pub(crate) fn check_volume(path: &Path, metadata: &Metadata) -> Result<(), Priva
     // Admit only known local filesystems with atomic RENAME_NOREPLACE support.
     match sys::statfs(path).map_err(|_| PrivacyUnavailable)?.f_type as u32 {
         0xef53 | 0x5846_5342 => (), // ext family, XFS
-        _ => return Err(NotLocal),
+        // NFS, SMB/CIFS, Coda, AFS, Ceph, 9P, and FUSE (including fuseblk and fusectl).
+        0x6969 | 0x517b | 0xff53_4d42 | 0xfe53_4d42 | 0x7375_7245 | 0x5346_414f | 0x00c3_6400
+        | 0x0102_1997 | 0x6573_5546 | 0x6573_5543 | 0x6573_554d => {
+            return Err(NotLocal);
+        }
+        _ => return Err(UnsupportedFilesystem),
     }
     let dev = metadata.dev();
     let block = format!("/sys/dev/block/{}:{}", sys::major(dev), sys::minor(dev));
@@ -108,6 +113,9 @@ pub(crate) fn open_file(path: &Path, write: bool) -> io::Result<File> {
 }
 
 pub(crate) fn publish(from: &Path, to: &Path) -> io::Result<()> {
-    sys::renameat_with(sys::CWD, from, sys::CWD, to, RenameFlags::NOREPLACE)?;
-    File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+    sys::renameat_with(sys::CWD, from, sys::CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+
+pub(crate) fn flush_directory(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
 }

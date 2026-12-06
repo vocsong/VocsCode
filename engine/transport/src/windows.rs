@@ -159,9 +159,10 @@ pub(crate) fn check_drive(root: &Path) -> Result<(), PrivacyError> {
     let mut drive = wide(root).map_err(|_| PrivacyUnavailable)?;
     // SAFETY: drive is a NUL-terminated DOS root.
     match unsafe { GetDriveTypeW(drive.as_ptr()) } {
-        3 => (), // DRIVE_FIXED
-        0 | 1 => return Err(PrivacyUnavailable),
-        _ => return Err(NotLocal),
+        3 => (),                                // DRIVE_FIXED
+        2 | 4 | 5 => return Err(NotLocal),      // removable, remote, CD-ROM
+        6 => return Err(UnsupportedFilesystem), // RAM disk
+        _ => return Err(PrivacyUnavailable),
     }
     drive[2] = 0;
     let mut target = [0_u16; 4096];
@@ -171,11 +172,14 @@ pub(crate) fn check_drive(root: &Path) -> Result<(), PrivacyError> {
     }
     let device = String::from_utf16_lossy(target.split(|&c| c == 0).next().unwrap_or_default());
     // A SUBST drive can hide ancestors from the reparse check.
+    if device.starts_with(r"\??\") {
+        return Err(Redirected);
+    }
     if !device
         .strip_prefix(r"\Device\HarddiskVolume")
         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(NotLocal);
+        return Err(PrivacyUnavailable);
     }
     Ok(())
 }
@@ -183,7 +187,7 @@ pub(crate) fn check_drive(root: &Path) -> Result<(), PrivacyError> {
 pub(crate) fn pin_dir(path: &Path, leaf: bool) -> Result<File, PrivacyError> {
     // No delete sharing: a checked ancestor cannot be replaced while the mailbox is in use.
     let file = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES | if leaf { READ_CONTROL } else { 0 })
+        .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
@@ -195,10 +199,11 @@ pub(crate) fn pin_dir(path: &Path, leaf: bool) -> Result<File, PrivacyError> {
     if !meta.is_dir() {
         return Err(PrivacyUnavailable);
     }
-    if leaf {
+    let volume_root = path.parent().is_none();
+    if volume_root {
         check_volume(&file)?;
-        check_privacy(&file)?;
     }
+    check_privacy(&file, leaf, volume_root)?;
     Ok(file)
 }
 
@@ -223,12 +228,12 @@ fn check_volume(file: &File) -> Result<(), PrivacyError> {
     }
     let name = String::from_utf16_lossy(fs.split(|&c| c == 0).next().unwrap_or_default());
     if flags & FILE_PERSISTENT_ACLS == 0 || !matches!(name.as_str(), "NTFS" | "ReFS") {
-        return Err(PrivacyUnavailable);
+        return Err(UnsupportedFilesystem);
     }
     Ok(())
 }
 
-fn check_privacy(file: &File) -> Result<(), PrivacyError> {
+fn check_privacy(file: &File, leaf: bool, volume_root: bool) -> Result<(), PrivacyError> {
     let (mut owner, mut acl, mut descriptor) = (null_mut(), null_mut(), null_mut());
     // SAFETY: The file is live and all requested out pointers point to writable locals.
     if unsafe {
@@ -251,8 +256,17 @@ fn check_privacy(file: &File) -> Result<(), PrivacyError> {
         return Err(PrivacyUnavailable);
     }
     let owner = sid_text(owner)?;
-    if owner != current_sid()? {
+    let current = current_sid()?;
+    let trusted = |sid: &str| {
+        sid == current
+            || matches!(sid, "S-1-5-18" | "S-1-5-32-544")
+            || (!leaf && sid == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") // TrustedInstaller
+    };
+    if leaf && owner != current {
         return Err(ForeignOwner);
+    }
+    if !leaf && !trusted(&owner) {
+        return Err(NotPrivate);
     }
     if acl.is_null() {
         return Err(NotPrivate);
@@ -274,7 +288,20 @@ fn check_privacy(file: &File) -> Result<(), PrivacyError> {
         // SAFETY: The system-provided basic allow ACE stores its SID inline at SidStart.
         let sid = unsafe { &raw mut (*raw.cast::<ACCESS_ALLOWED_ACE>()).SidStart };
         let text = sid_text(sid.cast())?;
-        if text != owner && !matches!(text.as_str(), "S-1-5-18" | "S-1-5-32-544") {
+        // SAFETY: This was checked to be a basic allow ACE above.
+        let mask = unsafe { (*raw.cast::<ACCESS_ALLOWED_ACE>()).Mask };
+        let dangerous = WRITE_DAC
+            | WRITE_OWNER
+            | FILE_DELETE_CHILD
+            | windows_sys::Win32::Foundation::GENERIC_ALL
+            | if volume_root {
+                0
+            } else {
+                DELETE | FILE_WRITE_ATTRIBUTES | windows_sys::Win32::Foundation::GENERIC_WRITE
+            };
+        if !trusted(&text)
+            && (leaf || (header.AceFlags & INHERIT_ONLY_ACE as u8 == 0 && mask & dangerous != 0))
+        {
             return Err(NotPrivate);
         }
     }
@@ -301,7 +328,9 @@ pub(crate) fn discard(path: &Path) -> io::Result<()> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let disposition = FILE_DISPOSITION_INFO_EX {
-        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     };
     // SAFETY: The handle and correctly sized disposition buffer are live. POSIX deletion
     // removes the name on close even if a concurrent metadata reader still has it open.
