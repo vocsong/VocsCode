@@ -1,7 +1,7 @@
 # Portable verification records
 
-Schema, commands and exit codes: the header of [`verify-evidence.mjs`](../scripts/verify-evidence.mjs);
-worked example: `tests/verify-evidence.test.ts`.
+Schema, commands and exit codes are owned by `vstack` (`vstack plan`, `vstack verify`, `vstack gate`,
+and `vstack replay`) against [`.vstack/policy.json`](../.vstack/policy.json).
 
 - A match is a freshness and completeness check, not a signature or proof that a check really ran.
   Trust the record producer and review the referenced artifacts separately.
@@ -26,8 +26,8 @@ worked example: `tests/verify-evidence.test.ts`.
 
 ## Replay and readiness
 
-[`regression-replay.mjs --record`](../scripts/regression-replay.mjs) writes a record;
-[`pr-readiness.mjs check`](../scripts/pr-readiness.mjs) consumes one. Usage is in their headers.
+`vstack replay` writes a pinned fails-before / passes-after record; `vstack gate` verifies
+freshness, completeness, and signatures for the observed PR head.
 
 - Review the replay reports for private data before sharing them.
 - A standalone replay record is evidence for that assertion, not a replacement for the PR's

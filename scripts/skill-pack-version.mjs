@@ -7,14 +7,15 @@
  * 1: version decreased or changed pack needs a bump, 2: usage or input error.
  */
 import { execFileSync } from 'node:child_process';
-import { globSync, readFileSync } from 'node:fs';
+import { existsSync, globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hashPack, orderSkills } from '../src/main/skill-pack-hash.ts';
+import { EXCLUDED_VSTACK_SKILLS, hashPack, orderSkills } from '../src/main/skill-pack-hash.ts';
 import { resolveBase } from './test-changed-scope.mjs';
 
 const BUNDLE = 'src/main/skill-pack-bundle.ts';
 const SKILLS = 'resources/skills/';
+const VSTACK_SKILLS = 'node_modules/vstack/skills/';
 const DEFAULT_BASE = 'origin/develop';
 
 /** @param {string} root @param {string[]} args */
@@ -39,22 +40,26 @@ export function checkSkillPackVersion(root, ref) {
 
     const names = git(root, ['ls-tree', '-rz', '--name-only', commit, '--', SKILLS]).split('\0');
     const readBase = (file) => git(root, ['show', `${commit}:${file}`]);
-    const oldPack = readPack(names, readBase);
-    if (oldPack.size === 0) throw new Error(`Base ${commit} has no bundled skill pack.`);
+    const oldPack = readPack(names, readBase, SKILLS);
     let baseSource;
     try {
-      baseSource = readBase(BUNDLE);
+      baseSource = git(root, ['show', `${commit}:${BUNDLE}`]);
     } catch {
+      if (oldPack.size === 0) throw new Error(`Base ${commit} has no bundled skill pack.`);
       throw new Error(`Base ${commit} has no ${BUNDLE}; cannot read its pack version.`);
     }
-    const base = { commit, hash: hashPack(oldPack), version: versionOf(baseSource, `Base ${commit}`) };
+    const baseHash = oldPack.size > 0 ? hashPack(oldPack) : hashOf(baseSource, `Base ${commit}`);
+    const base = { commit, hash: baseHash, version: versionOf(baseSource, `Base ${commit}`) };
 
     const readCandidate = (file) => readFileSync(path.join(root, file), 'utf8');
-    const candidateNames = globSync(`${SKILLS}v*/**/*`, { cwd: root, withFileTypes: true })
+    const candidatePrefix = hasBundledSkills(root, SKILLS) ? SKILLS
+      : hasBundledSkills(root, VSTACK_SKILLS) ? VSTACK_SKILLS
+        : SKILLS;
+    const candidateNames = globSync(`${candidatePrefix}v*/**/*`, { cwd: root, withFileTypes: true })
       .filter((entry) => entry.isFile() || entry.isSymbolicLink())
       .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)).replace(/\\/g, '/'));
     const candidate = {
-      hash: hashPack(readPack(candidateNames, readCandidate)),
+      hash: hashPack(readPack(candidateNames, readCandidate, candidatePrefix)),
       version: versionOf(readCandidate(BUNDLE), 'Candidate')
     };
     const changed = candidate.hash !== base.hash;
@@ -71,6 +76,14 @@ export function checkSkillPackVersion(root, ref) {
   }
 }
 
+/** @param {string} root @param {string} prefix */
+function hasBundledSkills(root, prefix) {
+  const dir = path.join(root, prefix);
+  if (!existsSync(dir)) return false;
+  return globSync('v*/SKILL.md', { cwd: dir, withFileTypes: true })
+    .some((entry) => entry.isFile() && !EXCLUDED_VSTACK_SKILLS.has(path.basename(entry.parentPath)));
+}
+
 /** @param {string} source @param {string} label */
 function versionOf(source, label) {
   const match = source.match(/^export const SKILL_PACK_VERSION\s*=\s*(\d+);\s*$/m);
@@ -79,14 +92,21 @@ function versionOf(source, label) {
   return version;
 }
 
-/** @param {string[]} names @param {(file: string) => string} read */
-function readPack(names, read) {
+/** @param {string} source @param {string} label */
+function hashOf(source, label) {
+  const match = source.match(/^export const SKILL_PACK_HASH\s*=\s*'([a-f0-9]{64})';\s*$/m);
+  if (!match?.[1]) throw new Error(`${label} has no bundled skill pack or valid SKILL_PACK_HASH in ${BUNDLE}.`);
+  return match[1];
+}
+
+/** @param {string[]} names @param {(file: string) => string} read @param {string} prefix */
+function readPack(names, read, prefix) {
   const skills = new Map();
   for (const file of names) {
-    if (!file.startsWith(SKILLS)) continue;
-    const [skill, ...parts] = file.slice(SKILLS.length).split('/');
+    if (!file.startsWith(prefix)) continue;
+    const [skill, ...parts] = file.slice(prefix.length).split('/');
     // Match the app's Vite glob (no dotfiles or node_modules) and skill-name filter.
-    if (!/^v[a-z]+$/.test(skill) || parts.length === 0 || parts.some((p) => p.startsWith('.') || p === 'node_modules')) continue;
+    if (!/^v[a-z]+$/.test(skill) || EXCLUDED_VSTACK_SKILLS.has(skill) || parts.length === 0 || parts.some((p) => p.startsWith('.') || p === 'node_modules')) continue;
     const files = skills.get(skill) ?? new Map();
     files.set(parts.join('/'), read(file));
     skills.set(skill, files);
@@ -99,7 +119,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { diagnostic, ...result } = args.length > 1 || args[0]?.startsWith('-')
     ? { exitCode: 2, diagnostic: 'Usage: node scripts/skill-pack-version.mjs [base-ref]' }
     : checkSkillPackVersion(process.cwd(), args[0]);
-  if (diagnostic) process.stderr.write(`${diagnostic}\n`);
-  process.stdout.write(`${JSON.stringify(result)}\n`);
+  console.log(JSON.stringify(result));
+  if (diagnostic) console.error(diagnostic);
   process.exitCode = result.exitCode;
 }

@@ -29,4 +29,4 @@ In either mode, **Ctrl+click** a sidebar session (**Command+click** on Mac) to o
   `:root[data-ui='zen']`), so a switch changes one attribute and remounts nothing.
 - React reads the mode (`src/renderer/src/ui-mode.ts`) only where the layout needs different markup.
 - A change to a component Zen restyles has to hold in Zen too: the `interface-modes` rule in
-  `scripts/check-policy.json` selects `tests/e2e.ui-modes.test.ts`.
+  `.vstack/policy.json` selects `tests/e2e.ui-modes.test.ts`.

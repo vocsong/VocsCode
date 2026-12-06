@@ -85,17 +85,12 @@ function invoke(cwd: string, runner: string, args: string[] = [], shard = '') {
 }
 
 function runCssPolicy(cwd: string) {
-  const policy = JSON.parse(readFileSync(path.join(scripts, 'check-policy.json'), 'utf8')) as {
-    rules: { checks: { id: string; command: string }[] }[];
+  const policy = JSON.parse(readFileSync(path.join(root, '.vstack', 'policy.json'), 'utf8')) as {
+    checks: { id: string; argv?: string[] }[];
   };
-  const command = policy.rules.flatMap(({ checks }) => checks).find(({ id }) => id === 'offline.renderer-css-layers')?.command;
-  if (!command) throw new Error('Missing offline.renderer-css-layers policy command');
-  const words = command.split(' ');
-  if (words[0] === 'npm') {
-    const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
-    return runNode(cwd, [path.join(vitest, 'vitest.mjs'), ...pkg.scripts[words[2]].split(' ').slice(1), ...words.slice(4)]);
-  }
-  return runNode(cwd, words.slice(1));
+  const argv = policy.checks.find(({ id }) => id === 'offline.renderer-css-layers')?.argv;
+  if (!argv?.length) throw new Error('Missing offline.renderer-css-layers policy check');
+  return runNode(cwd, argv.slice(1));
 }
 
 it('includes exactly the canonical CSS suite in the unfiltered plan, list and run for a CSS-only edit', () => {

@@ -1,0 +1,2759 @@
+{
+  "version": 2,
+  "protected": [
+    ".vstack/**"
+  ],
+  "independence": {
+    "agentReviewMaxLevel": "V2"
+  },
+  "rules": [
+    {
+      "id": "prose",
+      "paths": [
+        "docs/**/*.md",
+        "*.md"
+      ],
+      "level": "V0",
+      "require": [
+        "review.prose"
+      ],
+      "ci": "none",
+      "description": "Ported rule: prose",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'prose'."
+    },
+    {
+      "id": "playbook-content",
+      "paths": [
+        "src/main/skill-pack-bundle.ts",
+        ".vstack/**",
+        "src/main/skill-pack*.ts",
+        "src/renderer/**/SkillPackControls.tsx"
+      ],
+      "level": "V1",
+      "require": [
+        "offline.playbook-skills"
+      ],
+      "ci": "none",
+      "description": "Ported rule: playbook-content",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'playbook-content'."
+    },
+    {
+      "id": "delivered-pack",
+      "paths": [
+        "src/main/skill-pack-bundle.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "skill-pack.version"
+      ],
+      "ci": "none",
+      "description": "Ported rule: delivered-pack",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'delivered-pack'."
+    },
+    {
+      "id": "skill-sync-ui",
+      "paths": [
+        "src/main/skill-pack*.ts",
+        "src/renderer/**/SkillPackControls.tsx",
+        "tests/e2e.session-view.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.skill-sync"
+      ],
+      "ci": "none",
+      "description": "Ported rule: skill-sync-ui",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'skill-sync-ui'."
+    },
+    {
+      "id": "code-and-tooling",
+      "paths": [
+        "src/**",
+        "relay/src/**",
+        "scripts/**",
+        "tests/**/*.ts",
+        "tests/**/*.tsx",
+        "tests/**/*.mjs",
+        "src/main/skill-pack-bundle.ts",
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "tsconfig*",
+        "relay/tsconfig*",
+        "*vite*.config.*",
+        ".github/workflows/**",
+        ".oxlintrc.json"
+      ],
+      "level": "V1",
+      "require": [
+        "static.build",
+        "static.lint",
+        "static.typecheck"
+      ],
+      "ci": "none",
+      "description": "Ported rule: code-and-tooling",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'code-and-tooling'."
+    },
+    {
+      "id": "affected-offline",
+      "paths": [
+        "src/**",
+        "relay/src/**",
+        "relay/public/**",
+        "tests/**",
+        "resources/**",
+        ".vstack/policy.json"
+      ],
+      "level": "V1",
+      "require": [
+        "offline.changed-tests"
+      ],
+      "ci": "none",
+      "description": "Ported rule: affected-offline",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'affected-offline'."
+    },
+    {
+      "id": "toolchain",
+      "paths": [
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "vitest*.config.*",
+        "vite.config.*",
+        "electron.vite.config.*",
+        "tsconfig*",
+        "relay/tsconfig*",
+        "scripts/test-*.mjs"
+      ],
+      "level": "V2",
+      "require": [
+        "offline.full"
+      ],
+      "ci": "suggested",
+      "description": "Ported rule: toolchain",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'toolchain'."
+    },
+    {
+      "id": "test-infrastructure",
+      "paths": [
+        ".github/workflows/**",
+        "scripts/test-*.mjs",
+        "scripts/e2e-guard*.mjs",
+        "scripts/pr-test-files.json"
+      ],
+      "level": "V1",
+      "require": [
+        "offline.test-infrastructure"
+      ],
+      "ci": "none",
+      "description": "Ported rule: test-infrastructure",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'test-infrastructure'."
+    },
+    {
+      "id": "static-checks",
+      "paths": [
+        ".oxlintrc.json",
+        "scripts/static-budget.*",
+        "scripts/check-imports.mjs",
+        "scripts/lint-suggest.mjs"
+      ],
+      "level": "V1",
+      "require": [
+        "offline.static-checks"
+      ],
+      "ci": "none",
+      "description": "Ported rule: static-checks",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'static-checks'."
+    },
+    {
+      "id": "builder-lifecycle",
+      "paths": [
+        "src/main/skill-pack-bundle.ts",
+        "tests/playbook-builders*.test.ts",
+        "tests/pi-builder-wake.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "windows.builder"
+      ],
+      "ci": "none",
+      "description": "Ported rule: builder-lifecycle",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'builder-lifecycle'."
+    },
+    {
+      "id": "windows-runtime",
+      "paths": [
+        "src/main/**/process*.ts",
+        "src/main/runtime.ts",
+        "resources/processes/**",
+        "src/main/control/local.ts",
+        "src/main/**/windows-pipe.*",
+        "scripts/vocs-code.mjs",
+        "src/renderer/**/LocalControlSettings.tsx",
+        "tests/process-snapshot.test.ts",
+        "tests/local-control-windows.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "windows.offline"
+      ],
+      "ci": "none",
+      "description": "Ported rule: windows-runtime",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'windows-runtime'."
+    },
+    {
+      "id": "windows-runtime-release",
+      "paths": [
+        "src/main/terminal.ts",
+        "src/main/harness/spawn.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "windows.offline"
+      ],
+      "ci": "none",
+      "description": "Ported rule: windows-runtime-release",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'windows-runtime-release'."
+    },
+    {
+      "id": "process-panel",
+      "paths": [
+        "src/main/process-tracker.ts",
+        "src/main/process-snapshot.ts",
+        "src/main/process-context.ts",
+        "resources/processes/**",
+        "src/shared/processes.ts",
+        "src/renderer/**/ProcessesTab.tsx",
+        "tests/e2e.processes.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "offline.processes",
+        "e2e.processes"
+      ],
+      "ci": "none",
+      "description": "Ported rule: process-panel",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'process-panel'."
+    },
+    {
+      "id": "session-completion-ownership",
+      "paths": [
+        "src/main/session-manager.ts",
+        "src/main/store.ts",
+        "src/main/harness/**",
+        "tests/session-stop.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.session-completion-ownership"
+      ],
+      "ci": "none",
+      "description": "Ported rule: session-completion-ownership",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'session-completion-ownership'."
+    },
+    {
+      "id": "hub-token-rotation",
+      "paths": [
+        "src/main/vocs-hub.ts",
+        "src/main/vocs-account.ts",
+        "tests/formal-hub-token-rotation.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.hub-token-rotation"
+      ],
+      "ci": "none",
+      "description": "Ported rule: hub-token-rotation",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'hub-token-rotation'."
+    },
+    {
+      "id": "oauth-grant-custody",
+      "paths": [
+        "src/main/mcp/oauth.ts",
+        "tests/formal-oauth-grant-custody.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.oauth-grant-custody"
+      ],
+      "ci": "none",
+      "description": "Ported rule: oauth-grant-custody",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'oauth-grant-custody'."
+    },
+    {
+      "id": "analytics-sync",
+      "paths": [
+        "src/main/remote/analytics-sync.ts",
+        "tests/formal-analytics-sync.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.analytics-sync"
+      ],
+      "ci": "none",
+      "description": "Ported rule: analytics-sync",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'analytics-sync'."
+    },
+    {
+      "id": "updater-phases",
+      "paths": [
+        "src/main/updater.ts",
+        "src/main/updater-electron.ts",
+        "tests/formal-updater-phases.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.updater-phases"
+      ],
+      "ci": "none",
+      "description": "Ported rule: updater-phases",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'updater-phases'."
+    },
+    {
+      "id": "remote-terminal-streams",
+      "paths": [
+        "src/main/remote/terminal-streams.ts",
+        "src/shared/remote-terminal.ts",
+        "tests/formal-remote-terminal-streams.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.remote-terminal-streams"
+      ],
+      "ci": "none",
+      "description": "Ported rule: remote-terminal-streams",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'remote-terminal-streams'."
+    },
+    {
+      "id": "control-journal-idempotency",
+      "paths": [
+        "src/main/control/journal.ts",
+        "src/main/control/service.ts",
+        "tests/formal-control-journal-idempotency.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.control-journal-idempotency"
+      ],
+      "ci": "none",
+      "description": "Ported rule: control-journal-idempotency",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'control-journal-idempotency'."
+    },
+    {
+      "id": "relay-control-rpc",
+      "paths": [
+        "relay/src/control-host.ts",
+        "tests/formal-relay-control-rpc.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.relay-control-rpc"
+      ],
+      "ci": "none",
+      "description": "Ported rule: relay-control-rpc",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'relay-control-rpc'."
+    },
+    {
+      "id": "compaction-window",
+      "paths": [
+        "src/main/session-compaction.ts",
+        "tests/formal-compaction-window.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.compaction-window"
+      ],
+      "ci": "none",
+      "description": "Ported rule: compaction-window",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'compaction-window'."
+    },
+    {
+      "id": "codex-turn-admission",
+      "paths": [
+        "src/main/harness/codex-app-server.ts",
+        "tests/formal-codex-turn-admission.test.ts",
+        "tests/codex-turn-state.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.codex-turn-admission"
+      ],
+      "ci": "none",
+      "description": "Ported rule: codex-turn-admission",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'codex-turn-admission'."
+    },
+    {
+      "id": "native-steer-delivery",
+      "paths": [
+        "src/main/harness/native/index.ts",
+        "tests/formal-native-steer-delivery.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.native-steer-delivery"
+      ],
+      "ci": "none",
+      "description": "Ported rule: native-steer-delivery",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'native-steer-delivery'."
+    },
+    {
+      "id": "session-approvals",
+      "paths": [
+        "src/main/session-manager.ts",
+        "tests/formal-session-approvals.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.session-approvals"
+      ],
+      "ci": "none",
+      "description": "Ported rule: session-approvals",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'session-approvals'."
+    },
+    {
+      "id": "session-store-persistence",
+      "paths": [
+        "src/main/store.ts",
+        "tests/formal-session-store-persistence.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.session-store-persistence"
+      ],
+      "ci": "none",
+      "description": "Ported rule: session-store-persistence",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'session-store-persistence'."
+    },
+    {
+      "id": "relay-pairing",
+      "paths": [
+        "relay/src/pairing.ts",
+        "relay/src/devices.ts",
+        "tests/formal-relay-pairing.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.relay-pairing"
+      ],
+      "ci": "none",
+      "description": "Ported rule: relay-pairing",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'relay-pairing'."
+    },
+    {
+      "id": "relay-device-auth",
+      "paths": [
+        "relay/src/devices.ts",
+        "tests/formal-relay-device-auth.test.ts",
+        "tests/fake-relay.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.relay-device-auth"
+      ],
+      "ci": "none",
+      "description": "Ported rule: relay-device-auth",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'relay-device-auth'."
+    },
+    {
+      "id": "pi-input-ordering",
+      "paths": [
+        "src/main/harness/pi.ts",
+        "tests/formal-pi-input-ordering.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.pi-input-ordering"
+      ],
+      "ci": "none",
+      "description": "Ported rule: pi-input-ordering",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'pi-input-ordering'."
+    },
+    {
+      "id": "transcript-snapshot-floor",
+      "paths": [
+        "src/main/session-manager.ts",
+        "src/main/session-types.ts",
+        "src/main/session-stream.ts",
+        "src/main/store.ts",
+        "src/main/util/fs.ts",
+        "src/renderer/src/store/sessions-slice.ts",
+        "tests/formal-transcript-snapshot-floor.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "formal.transcript-snapshot-floor"
+      ],
+      "ci": "none",
+      "description": "Ported rule: transcript-snapshot-floor",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'transcript-snapshot-floor'."
+    },
+    {
+      "id": "user-visible-flows",
+      "paths": [
+        "src/renderer/**",
+        "src/web/**"
+      ],
+      "level": "V1",
+      "require": [
+        "review.e2e-coverage"
+      ],
+      "ci": "none",
+      "description": "Ported rule: user-visible-flows",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'user-visible-flows'."
+    },
+    {
+      "id": "renderer-css-layers",
+      "paths": [
+        "src/renderer/src/**/*.css",
+        "tests/store-reset-and-layers.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "offline.renderer-css-layers"
+      ],
+      "ci": "none",
+      "description": "Ported rule: renderer-css-layers",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'renderer-css-layers'."
+    },
+    {
+      "id": "themes-and-modes",
+      "paths": [
+        "src/renderer/**/styles.css",
+        "src/renderer/**/styles/**",
+        "src/renderer/**/theme.ts",
+        "src/shared/themes.ts",
+        "tests/e2e.themes.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.themes",
+        "e2e.ui-modes"
+      ],
+      "ci": "none",
+      "description": "Ported rule: themes-and-modes",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'themes-and-modes'."
+    },
+    {
+      "id": "session-and-terminal",
+      "paths": [
+        "src/renderer/**/Sidebar.tsx",
+        "src/renderer/**/NewSessionDialog.tsx",
+        "src/renderer/**/TerminalPanel.tsx",
+        "src/renderer/**/TerminalSection.tsx",
+        "src/renderer/src/terminal/**",
+        "src/main/session-manager.ts",
+        "src/main/terminal.ts",
+        "tests/e2e.terminal.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.terminal"
+      ],
+      "ci": "none",
+      "description": "Ported rule: session-and-terminal",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'session-and-terminal'."
+    },
+    {
+      "id": "visible-session-lifecycle",
+      "paths": [
+        "src/renderer/**/Sidebar.tsx",
+        "src/renderer/**/NewSessionDialog.tsx",
+        "src/main/session-manager.ts",
+        "tests/e2e.electron.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "live.electron"
+      ],
+      "ci": "none",
+      "description": "Ported rule: visible-session-lifecycle",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'visible-session-lifecycle'."
+    },
+    {
+      "id": "harness-adapters",
+      "paths": [
+        "src/main/harness/**",
+        "tests/smoke.live.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "live.harness"
+      ],
+      "ci": "none",
+      "description": "Ported rule: harness-adapters",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'harness-adapters'."
+    },
+    {
+      "id": "real-pi",
+      "paths": [
+        "src/main/harness/pi.ts",
+        "src/main/harness/permissions.ts",
+        "resources/pi/**",
+        "src/renderer/**/ApprovalCard.tsx",
+        "tests/e2e.pi-tools.test.ts",
+        "tests/pi-questions.integration.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "live.pi-integration"
+      ],
+      "ci": "none",
+      "description": "Ported rule: real-pi",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'real-pi'."
+    },
+    {
+      "id": "vox-bot",
+      "paths": [
+        "src/main/agents/**",
+        "src/renderer/**/Vesta.tsx",
+        "resources/pi/vocs-code-vesta.ts",
+        "tests/e2e.vesta.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "live.vox-bot"
+      ],
+      "ci": "none",
+      "description": "Ported rule: vox-bot",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'vox-bot'."
+    },
+    {
+      "id": "packaged-update",
+      "paths": [
+        "src/main/updater*.ts",
+        "src/renderer/**/sidebar/SidebarPickers.tsx",
+        "src/renderer/**/settings/AboutSection.tsx",
+        "tests/e2e.update.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "live.packaged-update"
+      ],
+      "ci": "none",
+      "description": "Ported rule: packaged-update",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'packaged-update'."
+    },
+    {
+      "id": "web-dashboard",
+      "paths": [
+        "src/web/**",
+        "vite.config.web.ts",
+        "relay/public/_headers",
+        "relay/src/legacy-app.ts",
+        "relay/src/analytics.ts",
+        "src/main/remote/analytics-sync.ts",
+        "src/renderer/**/components/analytics/AnalyticsView.tsx",
+        "src/renderer/**/components/analytics/env.tsx",
+        "src/shared/analytics/snapshot.ts",
+        "src/shared/analytics/snapshot-codec.ts",
+        "src/shared/analytics/snapshot-wire.ts",
+        "src/shared/analytics/combine.ts",
+        "src/shared/analytics/usage-summary.ts",
+        "tests/e2e.web-dashboard.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.web-dashboard"
+      ],
+      "ci": "none",
+      "description": "Ported rule: web-dashboard",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'web-dashboard'."
+    },
+    {
+      "id": "relay-offline",
+      "paths": [
+        "relay/src/**",
+        "vitest.relay.config.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "offline.relay-do"
+      ],
+      "ci": "none",
+      "description": "Ported rule: relay-offline",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'relay-offline'."
+    },
+    {
+      "id": "remote-access",
+      "paths": [
+        "src/main/remote/**",
+        "src/main/session-manager.ts",
+        "relay/src/account.ts",
+        "relay/src/core.ts",
+        "relay/src/routes.ts",
+        "relay/src/edge.ts",
+        "relay/src/rate.ts",
+        "relay/src/devices.ts",
+        "relay/src/web-client.ts",
+        "relay/src/control-*.ts",
+        "relay/src/entry.ts",
+        "src/main/control/**",
+        "src/shared/control.ts",
+        "src/shared/qr.ts",
+        "src/renderer/**/settings/RemoteSection.tsx",
+        "src/renderer/**/PairingQr.tsx",
+        "src/renderer/**/ControlSettings.tsx",
+        "src/renderer/**/LocalControlSettings.tsx",
+        "scripts/vocs-code.mjs",
+        "tests/e2e.remote.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.remote"
+      ],
+      "ci": "none",
+      "description": "Ported rule: remote-access",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'remote-access'."
+    },
+    {
+      "id": "remote-pairing-sockets-and-mirror",
+      "paths": [
+        "relay/src/worker.ts",
+        "relay/src/hub.ts",
+        "relay/src/web-client.ts",
+        "src/main/remote/host-pairing.ts",
+        "src/main/remote/relay-client.ts",
+        "src/main/remote/mirror.ts",
+        "src/main/remote/mirror-transport.ts",
+        "tests/smoke.remote-live.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "live.deployed-relay"
+      ],
+      "ci": "none",
+      "description": "Ported rule: remote-pairing-sockets-and-mirror",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'remote-pairing-sockets-and-mirror'."
+    },
+    {
+      "id": "files-and-search",
+      "paths": [
+        "src/main/search.ts",
+        "src/main/workspace-files.ts",
+        "src/renderer/**/file-open.ts",
+        "src/renderer/**/file-refs.ts",
+        "src/renderer/**/file-editor-language.ts",
+        "src/renderer/**/panes.ts",
+        "src/renderer/**/FilePreviewPane.tsx",
+        "src/renderer/**/FileSourceEditor.tsx",
+        "src/renderer/**/ImageLightbox.tsx",
+        "src/renderer/**/RightPanel.tsx",
+        "src/renderer/**/SearchModal.tsx",
+        "src/renderer/**/SessionPanes.tsx",
+        "src/renderer/**/file-editor.css",
+        "tests/e2e.files.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.files"
+      ],
+      "ci": "none",
+      "description": "Ported rule: files-and-search",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'files-and-search'."
+    },
+    {
+      "id": "session-view",
+      "paths": [
+        "src/main/housekeep*.ts",
+        "src/shared/housekeep*.ts",
+        "src/renderer/**/housekeep.ts",
+        "src/renderer/**/Housekeep*.tsx",
+        "src/main/keep-awake.ts",
+        "src/main/session-title.ts",
+        "src/shared/keep-awake.ts",
+        "src/shared/session-title.ts",
+        "src/main/desktop-focus.ts",
+        "src/renderer/**/activity.ts",
+        "src/renderer/**/desktop-focus.ts",
+        "src/renderer/**/ActivityTray.tsx",
+        "src/renderer/**/Header.tsx",
+        "src/renderer/**/Composer.tsx",
+        "src/renderer/**/SessionControls.tsx",
+        "src/renderer/**/TitleBar.tsx",
+        "src/renderer/**/Sidebar.tsx",
+        "src/renderer/**/Welcome.tsx",
+        "src/renderer/**/SessionPanes.tsx",
+        "src/renderer/**/SkillsView.tsx",
+        "src/main/shared-skills.ts",
+        "src/main/harness-setup.ts",
+        "src/main/handlers/shared-skills.ts",
+        "src/renderer/**/OnboardingWizard.tsx",
+        "src/renderer/**/HarnessSetup.tsx",
+        "src/renderer/**/OnboardingProvider.tsx"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.session-view"
+      ],
+      "ci": "none",
+      "description": "Ported rule: session-view",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'session-view'."
+    },
+    {
+      "id": "git-panel-and-pr-links",
+      "paths": [
+        "src/main/git.ts",
+        "src/main/git/**",
+        "src/main/session-git-state.ts",
+        "src/main/session-manager.ts",
+        "src/main/handlers/git-fs.ts",
+        "src/shared/github-pull-request.ts",
+        "src/renderer/**/git-panel-cache.ts",
+        "src/renderer/**/gitReads.ts",
+        "src/renderer/**/components/git/**",
+        "src/renderer/**/RightPanel.tsx",
+        "src/renderer/**/Transcript.tsx",
+        "tests/e2e.git.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.git"
+      ],
+      "ci": "none",
+      "description": "Ported rule: git-panel-and-pr-links",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'git-panel-and-pr-links'."
+    },
+    {
+      "id": "context-menus",
+      "paths": [
+        "src/renderer/**/ContextMenu.tsx",
+        "tests/e2e.context-menu.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.context-menu"
+      ],
+      "ci": "none",
+      "description": "Ported rule: context-menus",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'context-menus'."
+    },
+    {
+      "id": "vision-and-analytics",
+      "paths": [
+        "src/renderer/**/attachments.tsx",
+        "src/renderer/**/capabilities.tsx",
+        "src/renderer/**/Composer.tsx",
+        "src/renderer/**/ComposerAttachments.tsx",
+        "src/renderer/**/ModelPicker.tsx",
+        "src/renderer/**/HarnessLoginsCard.tsx",
+        "src/renderer/**/AnalyticsDashboard.tsx",
+        "src/renderer/**/components/analytics/**",
+        "src/main/analytics*.ts",
+        "src/shared/analytics/**",
+        "src/main/harness-setup.ts",
+        "src/main/runtime.ts",
+        "src/renderer/**/OnboardingWizard.tsx",
+        "src/renderer/**/HarnessSetup.tsx",
+        "src/renderer/**/OnboardingProvider.tsx",
+        "tests/e2e.vision.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.vision"
+      ],
+      "ci": "none",
+      "description": "Ported rule: vision-and-analytics",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'vision-and-analytics'."
+    },
+    {
+      "id": "models-and-onboarding",
+      "paths": [
+        "src/renderer/**/attachments.tsx",
+        "src/renderer/**/capabilities.tsx",
+        "src/renderer/**/Composer.tsx",
+        "src/renderer/**/ComposerAttachments.tsx",
+        "src/renderer/**/ModelPicker.tsx",
+        "src/renderer/**/ModelMenu.tsx",
+        "src/main/harness-setup.ts",
+        "src/main/harness/antigravity.ts",
+        "src/renderer/**/OnboardingWizard.tsx",
+        "src/renderer/**/HarnessSetup.tsx",
+        "src/renderer/**/OnboardingProvider.tsx",
+        "src/renderer/**/Header.tsx",
+        "src/renderer/**/SessionControls.tsx",
+        "src/renderer/**/TitleBar.tsx",
+        "src/renderer/**/Sidebar.tsx",
+        "src/renderer/**/Welcome.tsx",
+        "tests/e2e.models.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.models"
+      ],
+      "ci": "none",
+      "description": "Ported rule: models-and-onboarding",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'models-and-onboarding'."
+    },
+    {
+      "id": "harness-setup",
+      "paths": [
+        "src/main/harness-setup.ts",
+        "src/shared/harness-setup.ts",
+        "src/shared/setup-steps.ts",
+        "src/main/runtime.ts",
+        "src/main/pi/sdk-runtime.ts",
+        "src/renderer/**/components/setup/**",
+        "src/renderer/**/HarnessSetup.tsx",
+        "src/renderer/**/NewSessionDialog.tsx",
+        "src/renderer/**/OnboardingProvider.tsx",
+        "src/renderer/**/OnboardingWizard.tsx",
+        "src/renderer/**/settings/HarnessesSection.tsx",
+        "tests/e2e.harness-setup.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.harness-setup"
+      ],
+      "ci": "none",
+      "description": "Ported rule: harness-setup",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'harness-setup'."
+    },
+    {
+      "id": "delegated-goal",
+      "paths": [
+        "src/main/session-goal.ts",
+        "src/shared/goal-driver.ts",
+        "src/shared/harness-commands.ts",
+        "src/renderer/**/RightPanel.tsx",
+        "tests/e2e.goal.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.goal"
+      ],
+      "ci": "none",
+      "description": "Ported rule: delegated-goal",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'delegated-goal'."
+    },
+    {
+      "id": "doctor",
+      "paths": [
+        "src/main/handlers/app.ts",
+        "src/shared/doctor.ts",
+        "src/renderer/**/composer/slash-commands.ts",
+        "tests/e2e.doctor.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.doctor"
+      ],
+      "ci": "none",
+      "description": "Ported rule: doctor",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'doctor'."
+    },
+    {
+      "id": "shared-skills",
+      "paths": [
+        "src/main/shared-skills.ts",
+        "src/shared/shared-skills.ts",
+        "src/main/handlers/shared-skills.ts",
+        "tests/e2e.shared-skills.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.shared-skills"
+      ],
+      "ci": "none",
+      "description": "Ported rule: shared-skills",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'shared-skills'."
+    },
+    {
+      "id": "harness-commands",
+      "paths": [
+        "src/renderer/**/harness-commands.ts",
+        "src/shared/harness-commands.ts",
+        "src/main/harness/commands.ts",
+        "src/renderer/**/composer/slash-commands.ts",
+        "tests/e2e.harness-commands.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.harness-commands"
+      ],
+      "ci": "none",
+      "description": "Ported rule: harness-commands",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'harness-commands'."
+    },
+    {
+      "id": "usage",
+      "paths": [
+        "src/renderer/**/session-usage.ts",
+        "src/renderer/**/SessionUsage.tsx",
+        "src/renderer/**/SubscriptionUsage.tsx",
+        "src/shared/subscription-usage.ts",
+        "src/shared/usage-rollup.ts",
+        "src/shared/usage-types.ts",
+        "src/main/harness/*-usage.ts",
+        "tests/e2e.usage.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.usage"
+      ],
+      "ci": "none",
+      "description": "Ported rule: usage",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'usage'."
+    },
+    {
+      "id": "layout",
+      "paths": [
+        "src/renderer/**/settings-catalog.ts",
+        "src/renderer/**/settings-nav.ts",
+        "src/renderer/**/components/settings.css",
+        "src/renderer/**/SettingsPrimitives.tsx",
+        "src/renderer/**/SettingsView.tsx",
+        "src/renderer/**/RightPanel.tsx",
+        "src/renderer/**/SoundSection.tsx",
+        "src/renderer/**/VocsAccountSettings.tsx",
+        "tests/e2e.layout.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.layout"
+      ],
+      "ci": "none",
+      "description": "Ported rule: layout",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'layout'."
+    },
+    {
+      "id": "notification-sounds",
+      "paths": [
+        "src/main/session-notification-sound.ts",
+        "src/renderer/**/notification-sounds.ts",
+        "src/shared/notification-sounds.ts",
+        "src/renderer/**/SoundSection.tsx",
+        "tests/e2e.notification-sounds.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.notification-sounds"
+      ],
+      "ci": "none",
+      "description": "Ported rule: notification-sounds",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'notification-sounds'."
+    },
+    {
+      "id": "typography",
+      "paths": [
+        "src/shared/typography.ts",
+        "src/main/index.ts",
+        "src/renderer/**/theme.ts",
+        "src/renderer/**/TypographySettings.tsx",
+        "src/renderer/**/styles/conversation.css",
+        "src/renderer/**/styles/layout.css",
+        "src/renderer/**/styles/tokens.css",
+        "tests/e2e.typography.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.typography"
+      ],
+      "ci": "none",
+      "description": "Ported rule: typography",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'typography'."
+    },
+    {
+      "id": "interface-modes",
+      "paths": [
+        "src/shared/ui-modes.ts",
+        "src/renderer/**/ui-mode.ts",
+        "src/renderer/**/ui-zen.css",
+        "src/renderer/**/AppearanceSection.tsx",
+        "src/renderer/**/Sidebar.tsx",
+        "src/renderer/**/Header.tsx",
+        "src/renderer/**/Transcript.tsx",
+        "src/renderer/**/Composer.tsx",
+        "src/renderer/**/RightPanel.tsx",
+        "src/renderer/**/SettingsView.tsx",
+        "tests/e2e.ui-modes.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.ui-modes"
+      ],
+      "ci": "none",
+      "description": "Ported rule: interface-modes",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'interface-modes'."
+    },
+    {
+      "id": "transcript-rendering",
+      "paths": [
+        "src/renderer/**/Transcript.tsx",
+        "src/renderer/**/ApprovalCard.tsx",
+        "src/renderer/**/transcript-window.ts",
+        "src/renderer/**/mermaid-diagrams.ts",
+        "src/renderer/**/markdown.ts",
+        "src/main/harness/permissions.ts",
+        "tests/e2e.transcript.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.transcript"
+      ],
+      "ci": "none",
+      "description": "Ported rule: transcript-rendering",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'transcript-rendering'."
+    },
+    {
+      "id": "antigravity-and-elicitation",
+      "paths": [
+        "src/main/harness/antigravity.ts",
+        "src/main/harness/permissions.ts",
+        "src/renderer/**/ApprovalCard.tsx",
+        "tests/e2e.antigravity-turn.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.antigravity-turn"
+      ],
+      "ci": "none",
+      "description": "Ported rule: antigravity-and-elicitation",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'antigravity-and-elicitation'."
+    },
+    {
+      "id": "live-approval",
+      "paths": [
+        "src/main/harness/permissions.ts",
+        "src/renderer/**/ApprovalCard.tsx",
+        "tests/e2e.approval.test.ts"
+      ],
+      "level": "V3",
+      "require": [
+        "live.approval"
+      ],
+      "ci": "suggested",
+      "description": "Ported rule: live-approval",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'live-approval'."
+    },
+    {
+      "id": "instructions-and-import",
+      "paths": [
+        "src/main/app-instructions.ts",
+        "src/main/chat-import.ts",
+        "src/shared/app-instructions.ts",
+        "src/shared/chat-import.ts",
+        "src/main/chat-import-identity.ts",
+        "src/main/session-manager.ts",
+        "src/main/store.ts",
+        "src/main/harness-setup.ts",
+        "src/main/harness/system-prompt.ts",
+        "src/renderer/**/InstructionsSection.tsx",
+        "src/renderer/**/ChatImport.tsx",
+        "src/renderer/**/OnboardingWizard.tsx",
+        "src/renderer/**/HarnessSetup.tsx",
+        "src/renderer/**/OnboardingProvider.tsx",
+        "tests/e2e.instructions.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.instructions"
+      ],
+      "ci": "none",
+      "description": "Ported rule: instructions-and-import",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'instructions-and-import'."
+    },
+    {
+      "id": "pi-settings",
+      "paths": [
+        "src/main/pi-config.ts",
+        "src/shared/pi-config-types.ts",
+        "src/renderer/**/PiSettings.tsx",
+        "tests/e2e.pi-settings.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.pi-settings"
+      ],
+      "ci": "none",
+      "description": "Ported rule: pi-settings",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'pi-settings'."
+    },
+    {
+      "id": "subagents",
+      "paths": [
+        "src/main/subagents.ts",
+        "src/shared/subagents.ts",
+        "src/renderer/**/SubagentsTab.tsx",
+        "src/renderer/**/RightPanel.tsx",
+        "tests/e2e.subagents.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.subagents"
+      ],
+      "ci": "none",
+      "description": "Ported rule: subagents",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'subagents'."
+    },
+    {
+      "id": "knowledge",
+      "paths": [
+        "src/main/knowledge/**",
+        "src/main/intelligence/**",
+        "resources/mcp/vocs-memory.mjs",
+        "src/renderer/**/KnowledgeTab.tsx",
+        "src/renderer/**/components/knowledge/**",
+        "tests/e2e.knowledge.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.knowledge"
+      ],
+      "ci": "none",
+      "description": "Ported rule: knowledge",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'knowledge'."
+    },
+    {
+      "id": "vocs-account-and-hub",
+      "paths": [
+        "src/main/vocs-account.ts",
+        "src/main/vocs-account-config.ts",
+        "src/main/vocs-hub.ts",
+        "src/main/secrets.ts",
+        "src/shared/vocs-account.ts",
+        "src/main/mcp/oauth.ts",
+        "src/renderer/**/VocsAccountSettings.tsx",
+        "tests/e2e.vocs-account.test.ts"
+      ],
+      "level": "V3",
+      "require": [
+        "e2e.vocs-account"
+      ],
+      "ci": "suggested",
+      "description": "Ported rule: vocs-account-and-hub",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'vocs-account-and-hub'."
+    },
+    {
+      "id": "split-view",
+      "paths": [
+        "src/renderer/src/panes.ts",
+        "src/renderer/src/store.ts",
+        "src/renderer/**/SessionPanes.tsx",
+        "tests/e2e.split.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.split"
+      ],
+      "ci": "none",
+      "description": "Ported rule: split-view",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'split-view'."
+    },
+    {
+      "id": "dictation",
+      "paths": [
+        "src/main/dictation/**",
+        "src/shared/dictation.ts",
+        "src/renderer/**/dictation.ts",
+        "src/renderer/**/DictationControl.tsx",
+        "src/renderer/**/VoiceSettings.tsx",
+        "src/renderer/**/SoundSection.tsx",
+        "tests/e2e.dictation.test.ts"
+      ],
+      "level": "V1",
+      "require": [
+        "e2e.dictation"
+      ],
+      "ci": "none",
+      "description": "Ported rule: dictation",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'dictation'."
+    },
+    {
+      "id": "knowledge-measurement",
+      "paths": [
+        "src/main/knowledge/**",
+        "src/main/intelligence/**",
+        "scripts/benchmark-knowledge.mjs"
+      ],
+      "level": "V1",
+      "require": [
+        "measurement.knowledge"
+      ],
+      "ci": "none",
+      "description": "Ported rule: knowledge-measurement",
+      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'knowledge-measurement'."
+    },
+    {
+      "id": "security-and-permissions",
+      "paths": [
+        "src/main/harness/permissions.ts",
+        "src/main/secrets.ts",
+        "src/main/mcp/oauth.ts",
+        "src/main/vocs-account.ts",
+        "src/main/vocs-hub.ts",
+        "relay/src/devices.ts",
+        "relay/src/pairing.ts"
+      ],
+      "level": "V3",
+      "require": [
+        "static.build",
+        "static.lint",
+        "static.typecheck",
+        "offline.changed-tests"
+      ],
+      "ci": "suggested",
+      "description": "Permission gating, secrets handling, OAuth, and device pairing",
+      "rationale": "Security-sensitive boundaries require V3 controls and independent review."
+    }
+  ],
+  "fallback": {
+    "id": "default",
+    "level": "V2",
+    "require": [
+      "static.build",
+      "static.lint",
+      "static.typecheck",
+      "offline.full"
+    ],
+    "ci": "none",
+    "description": "Default fallback for unmapped files",
+    "rationale": "Matches legacy fallback by running static checks and the full offline test suite."
+  },
+  "checks": [
+    {
+      "id": "static.build",
+      "kinds": [
+        "build"
+      ],
+      "level": "V0",
+      "source": "run",
+      "argv": [
+        "node",
+        "{npm}",
+        "run",
+        "build"
+      ],
+      "timeoutMs": 300000,
+      "report": "exit",
+      "description": "Build Electron main, preload, renderer, and web dashboard bundles.",
+      "rationale": "Prove production compilation and asset bundling succeed."
+    },
+    {
+      "id": "static.lint",
+      "kinds": [
+        "lint"
+      ],
+      "level": "V0",
+      "source": "run",
+      "argv": [
+        "node",
+        "{npm}",
+        "run",
+        "lint"
+      ],
+      "timeoutMs": 300000,
+      "report": "exit",
+      "description": "Run static-budget, import-graph, and oxlint checks.",
+      "rationale": "Enforce static quality ratchets and zero lint warnings/errors."
+    },
+    {
+      "id": "static.typecheck",
+      "kinds": [
+        "types"
+      ],
+      "level": "V0",
+      "source": "run",
+      "argv": [
+        "node",
+        "{npm}",
+        "run",
+        "typecheck"
+      ],
+      "timeoutMs": 300000,
+      "report": "exit",
+      "description": "Run tsc across all 6 tsconfig projects plus strict-index ratchet.",
+      "rationale": "Catch type regressions across desktop, web, relay, and tests."
+    },
+    {
+      "id": "offline.changed-tests",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V1",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-changed.mjs",
+        "--reporter=junit",
+        "--outputFile={report}"
+      ],
+      "timeoutMs": 900000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run affected offline Vitest suites via import-graph selection.",
+      "rationale": "Prove changed modules and their dependents pass offline tests."
+    },
+    {
+      "id": "offline.full",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V2",
+      "source": "run",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 900000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run the full offline Vitest suite.",
+      "rationale": "Required when toolchain, dependencies, or unmapped files change."
+    },
+    {
+      "id": "skill-pack.version",
+      "kinds": [
+        "lint"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/skill-pack-version.mjs"
+      ],
+      "timeoutMs": 120000,
+      "report": "exit",
+      "description": "Verify SKILL_PACK_VERSION bump and SKILL_PACK_HASH match.",
+      "rationale": "Keep delivered v* skill pack versions monotonically increasing."
+    },
+    {
+      "id": "offline.playbook-skills",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "tests/v-playbooks.test.ts",
+        "tests/varchitect-report.test.ts",
+        "tests/skill-pack-ui.test.tsx",
+        "tests/skill-pack.test.ts",
+        "tests/skill-pack-upgrade.test.ts",
+        "tests/skills.test.ts",
+        "tests/handler-registry.test.ts",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run playbook, skill-pack, and handler-registry offline suites.",
+      "rationale": "Guard bundled v* skills, overlay contract, and skill sync."
+    },
+    {
+      "id": "offline.test-infrastructure",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "tests/ci-workflow.test.ts",
+        "tests/test-changed.test.ts",
+        "tests/e2e-guard.test.ts",
+        "tests/test-metrics.test.ts",
+        "tests/test-inventory.test.ts",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run CI workflow and test-infrastructure offline suites.",
+      "rationale": "Keep sharding, platform gates, and skip-guard invariants intact."
+    },
+    {
+      "id": "offline.static-checks",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "tests/static-budget.test.ts",
+        "tests/import-graph.test.ts",
+        "tests/lint-suggest.test.ts",
+        "tests/lint-command.test.ts",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run static-budget, import-graph, and lint helper suites.",
+      "rationale": "Prove lint and boundary checks catch real violations."
+    },
+    {
+      "id": "offline.renderer-css-layers",
+      "kinds": [
+        "build"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-changed-selected.mjs",
+        "--css-layers"
+      ],
+      "timeoutMs": 120000,
+      "report": "exit",
+      "description": "Run canonical CSS cascade-layer verification suite.",
+      "rationale": "Guard CSS layering outside Vitest JS import graph."
+    },
+    {
+      "id": "offline.processes",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "tests/process-tracker.test.ts",
+        "tests/process-snapshot.test.ts",
+        "tests/process-context.test.ts",
+        "tests/session-process-owner.test.ts",
+        "tests/processes-shared.test.ts",
+        "tests/processes-tab.test.tsx",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run process tracker, ownership, and Processes tab suites.",
+      "rationale": "Guard process lifecycle tracking and UI."
+    },
+    {
+      "id": "offline.relay-do",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "--config",
+        "vitest.relay.config.ts",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run Cloudflare workerd Durable Object relay tests.",
+      "rationale": "Verify relay Durable Objects under real workerd runtime."
+    },
+    {
+      "id": "windows.builder",
+      "kinds": [
+        "unit",
+        "regression"
+      ],
+      "level": "V4",
+      "source": "run",
+      "needs": [
+        "windows"
+      ],
+      "attestedBy": [
+        "runner"
+      ],
+      "argv": [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "tests/playbook-builders.test.ts",
+        "tests/playbook-builders-cleanup.test.ts",
+        "tests/pi-builder-wake.test.ts",
+        "--no-file-parallelism",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Run Windows builder process-tree and Pi wake suites.",
+      "rationale": "Exercise Windows Job Object and path-alias builder cases."
+    },
+    {
+      "id": "windows.offline",
+      "kinds": [
+        "build"
+      ],
+      "level": "V4",
+      "source": "run",
+      "needs": [
+        "windows"
+      ],
+      "attestedBy": [
+        "runner"
+      ],
+      "argv": [
+        "node",
+        "scripts/test-windows-offline.mjs"
+      ],
+      "timeoutMs": 600000,
+      "report": "exit",
+      "description": "Run Windows-gated offline ownership and recovery suites.",
+      "rationale": "Exercise Windows-only process, pipe, ConPTY, and path tests."
+    },
+    {
+      "id": "attested.integration",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V2",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run affected guarded Electron E2E suite(s) via node scripts/e2e-guard.mjs and attest the pass against the candidate SHA.",
+      "description": "Integration / E2E evidence for user-visible and multi-component changes.",
+      "rationale": "V2 changes require integration coverage beyond isolated unit tests."
+    },
+    {
+      "id": "attested.contract",
+      "kinds": [
+        "contract"
+      ],
+      "level": "V2",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Verify IPC/schema/protocol contract compatibility and attest against the candidate SHA.",
+      "description": "Contract verification for security and cross-boundary changes.",
+      "rationale": "V3 changes require explicit contract evidence."
+    },
+    {
+      "id": "attested.negative",
+      "kinds": [
+        "negative"
+      ],
+      "level": "V2",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Verify denied/invalid/failure-injection paths fail closed and attest against the candidate SHA.",
+      "description": "Negative / security failure-mode verification.",
+      "rationale": "V3 changes require negative-path evidence."
+    },
+    {
+      "id": "review.prose",
+      "kinds": [
+        "contract"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "reviewer",
+        "approver"
+      ],
+      "waivable": true,
+      "procedure": "Review docs/prose changes and confirm node scripts/check-doc-links.mjs passes.",
+      "description": "Manual verification / review gate (review.prose).",
+      "rationale": "Preserve explicit review/measurement requirement from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.skill-sync",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.session-view.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.skill-sync).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.processes",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.processes.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.processes).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "formal.session-completion-ownership",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/session-stop.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/session-stop.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.hub-token-rotation",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-hub-token-rotation.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-hub-token-rotation.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.oauth-grant-custody",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-oauth-grant-custody.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-oauth-grant-custody.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.analytics-sync",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-analytics-sync.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-analytics-sync.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.updater-phases",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-updater-phases.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-updater-phases.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.remote-terminal-streams",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-remote-terminal-streams.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-remote-terminal-streams.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.control-journal-idempotency",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-control-journal-idempotency.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-control-journal-idempotency.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.relay-control-rpc",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-relay-control-rpc.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-relay-control-rpc.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.compaction-window",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-compaction-window.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-compaction-window.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.codex-turn-admission",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-codex-turn-admission.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-codex-turn-admission.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.native-steer-delivery",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-native-steer-delivery.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-native-steer-delivery.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.session-approvals",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-session-approvals.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-session-approvals.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.session-store-persistence",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-session-store-persistence.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-session-store-persistence.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.relay-pairing",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-relay-pairing.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-relay-pairing.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.relay-device-auth",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-relay-device-auth.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-relay-device-auth.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.pi-input-ordering",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-pi-input-ordering.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-pi-input-ordering.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "formal.transcript-snapshot-floor",
+      "kinds": [
+        "formal"
+      ],
+      "level": "V4",
+      "source": "run",
+      "argv": [
+        "node",
+        "scripts/test-formal.mjs",
+        "tests/formal-transcript-snapshot-floor.test.ts",
+        "--",
+        "--reporter=junit",
+        "--outputFile={report}",
+        "--configLoader",
+        "runner",
+        "--no-cache"
+      ],
+      "timeoutMs": 300000,
+      "report": "junit",
+      "minTests": 1,
+      "description": "Formal suite: tests/formal-transcript-snapshot-floor.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
+      "rationale": "L3 model-checked invariants with reproducible seed."
+    },
+    {
+      "id": "review.e2e-coverage",
+      "kinds": [
+        "contract"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "reviewer",
+        "approver"
+      ],
+      "waivable": true,
+      "procedure": "Confirm affected user-visible flows have passing E2E coverage per docs/TESTING.md.",
+      "description": "Manual verification / review gate (review.e2e-coverage).",
+      "rationale": "Preserve explicit review/measurement requirement from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.themes",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.themes.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.themes).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.ui-modes",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.ui-modes.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.ui-modes).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.terminal",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.terminal.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.terminal).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "live.electron",
+      "kinds": [
+        "release"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "approver",
+        "reviewer"
+      ],
+      "waivable": true,
+      "procedure": "Run the live harness/provider verification per docs/TESTING.md (or record a head-pinned owner waiver per docs/RELEASING.md).",
+      "description": "Live runtime/provider check (live.electron).",
+      "rationale": "Preserve area-specific live check requirement (owner-waivable on develop)."
+    },
+    {
+      "id": "live.harness",
+      "kinds": [
+        "release"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "approver",
+        "reviewer"
+      ],
+      "waivable": true,
+      "procedure": "Run the live harness/provider verification per docs/TESTING.md (or record a head-pinned owner waiver per docs/RELEASING.md).",
+      "description": "Live runtime/provider check (live.harness).",
+      "rationale": "Preserve area-specific live check requirement (owner-waivable on develop)."
+    },
+    {
+      "id": "live.pi-integration",
+      "kinds": [
+        "release"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "approver",
+        "reviewer"
+      ],
+      "waivable": true,
+      "procedure": "Run the live harness/provider verification per docs/TESTING.md (or record a head-pinned owner waiver per docs/RELEASING.md).",
+      "description": "Live runtime/provider check (live.pi-integration).",
+      "rationale": "Preserve area-specific live check requirement (owner-waivable on develop)."
+    },
+    {
+      "id": "live.vox-bot",
+      "kinds": [
+        "release"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "approver",
+        "reviewer"
+      ],
+      "waivable": true,
+      "procedure": "Run the live harness/provider verification per docs/TESTING.md (or record a head-pinned owner waiver per docs/RELEASING.md).",
+      "description": "Live runtime/provider check (live.vox-bot).",
+      "rationale": "Preserve area-specific live check requirement (owner-waivable on develop)."
+    },
+    {
+      "id": "live.packaged-update",
+      "kinds": [
+        "release"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "approver",
+        "reviewer"
+      ],
+      "waivable": true,
+      "procedure": "Run the live harness/provider verification per docs/TESTING.md (or record a head-pinned owner waiver per docs/RELEASING.md).",
+      "description": "Live runtime/provider check (live.packaged-update).",
+      "rationale": "Preserve area-specific live check requirement (owner-waivable on develop)."
+    },
+    {
+      "id": "e2e.web-dashboard",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.web-dashboard.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.web-dashboard).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.remote",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.remote.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.remote).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "live.deployed-relay",
+      "kinds": [
+        "release"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "approver",
+        "reviewer"
+      ],
+      "waivable": true,
+      "procedure": "Run the live harness/provider verification per docs/TESTING.md (or record a head-pinned owner waiver per docs/RELEASING.md).",
+      "description": "Live runtime/provider check (live.deployed-relay).",
+      "rationale": "Preserve area-specific live check requirement (owner-waivable on develop)."
+    },
+    {
+      "id": "e2e.files",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.files.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.files).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.session-view",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.session-view.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.session-view).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.git",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.git.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.git).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.context-menu",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.context-menu.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.context-menu).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.vision",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.vision.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.vision).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.models",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.models.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.models).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.harness-setup",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.harness-setup.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.harness-setup).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.goal",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.goal.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.goal).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.doctor",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.doctor.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.doctor).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.shared-skills",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.shared-skills.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.shared-skills).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.harness-commands",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.harness-commands.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.harness-commands).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.usage",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.usage.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.usage).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.layout",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.layout.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.layout).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.notification-sounds",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.notification-sounds.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.notification-sounds).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.typography",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.typography.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.typography).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.transcript",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.transcript.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.transcript).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.antigravity-turn",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.antigravity-turn.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.antigravity-turn).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "live.approval",
+      "kinds": [
+        "release"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "approver",
+        "reviewer"
+      ],
+      "waivable": true,
+      "procedure": "Run the live harness/provider verification per docs/TESTING.md (or record a head-pinned owner waiver per docs/RELEASING.md).",
+      "description": "Live runtime/provider check (live.approval).",
+      "rationale": "Preserve area-specific live check requirement (owner-waivable on develop)."
+    },
+    {
+      "id": "e2e.instructions",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.instructions.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.instructions).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.pi-settings",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.pi-settings.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.pi-settings).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.subagents",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.subagents.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.subagents).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.knowledge",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.knowledge.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.knowledge).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.vocs-account",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.vocs-account.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.vocs-account).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.split",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.split.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.split).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "e2e.dictation",
+      "kinds": [
+        "integration"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Run `node scripts/e2e-guard.mjs tests/e2e.dictation.test.ts` against the built app and attest the result.",
+      "description": "Guarded Electron E2E suite (e2e.dictation).",
+      "rationale": "Preserve area-specific E2E coverage from scripts/check-policy.json."
+    },
+    {
+      "id": "measurement.knowledge",
+      "kinds": [
+        "contract"
+      ],
+      "level": "V4",
+      "source": "attested",
+      "attestedBy": [
+        "reviewer",
+        "approver"
+      ],
+      "waivable": true,
+      "procedure": "Run node scripts/benchmark-knowledge.mjs and record measurement evidence per docs/KNOWLEDGE-BENCHMARK.md.",
+      "description": "Manual verification / review gate (measurement.knowledge).",
+      "rationale": "Preserve explicit review/measurement requirement from scripts/check-policy.json."
+    },
+    {
+      "id": "attested.security",
+      "kinds": [
+        "security"
+      ],
+      "level": "V3",
+      "source": "attested",
+      "attestedBy": [
+        "reviewer",
+        "approver"
+      ],
+      "procedure": "Verify permission gating, secrets isolation, and auth/pairing boundaries per docs/TESTING.md and attest against the candidate SHA.",
+      "description": "Security boundary verification for V3 changes.",
+      "rationale": "V3 changes require explicit security control evidence."
+    },
+    {
+      "id": "attested.resilience",
+      "kinds": [
+        "resilience"
+      ],
+      "level": "V3",
+      "source": "attested",
+      "attestedBy": [
+        "runner",
+        "reviewer"
+      ],
+      "procedure": "Verify failure-injection, restart/recovery, and cancellation/timeout resilience per docs/TESTING.md and attest against the candidate SHA.",
+      "description": "Resilience and recovery verification for V3 changes.",
+      "rationale": "V3 changes require explicit resilience control evidence."
+    }
+  ],
+  "keys": []
+}

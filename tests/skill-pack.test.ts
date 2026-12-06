@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeSettings } from '../src/main/settings';
-import { BUNDLED_SKILL_PACK, SKILL_PACK_HASH, bundleHash, type SkillPackBundle } from '../src/main/skill-pack-bundle';
+import { BUNDLED_SKILL_PACK, EXCLUDED_VSTACK_SKILLS, SKILL_PACK_HASH, bundleHash, type SkillPackBundle } from '../src/main/skill-pack-bundle';
 import { SkillPackService, skillSyncAllowed } from '../src/main/skill-pack';
 import { SKILL_PACK_MANIFEST, type SkillPackStatus } from '../src/shared/skill-pack';
 import type { AppSettings, SkillHarness } from '../src/shared/types';
@@ -58,8 +58,8 @@ const present = async (p: string) => fs.stat(p).then(() => true, () => false);
 
 describe('bundled pack', () => {
   it('embeds every v* skill folder with LF text', () => {
-    const folders = readdirSync(path.resolve(__dirname, '..', 'resources', 'skills'), { withFileTypes: true })
-      .filter((e) => e.isDirectory() && /^v[a-z]+$/.test(e.name)).map((e) => e.name).sort();
+    const folders = readdirSync(path.resolve(__dirname, '..', 'node_modules', 'vstack', 'skills'), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && /^v[a-z]+$/.test(e.name) && !EXCLUDED_VSTACK_SKILLS.has(e.name)).map((e) => e.name).sort();
     expect([...BUNDLED_SKILL_PACK.keys()]).toEqual(folders);
     expect(BUNDLED_SKILL_PACK.get('vverify')?.has('benchmark.md')).toBe(true);
     for (const files of BUNDLED_SKILL_PACK.values()) for (const text of files.values()) expect(text).not.toContain('\r');

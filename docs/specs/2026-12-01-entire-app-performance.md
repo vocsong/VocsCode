@@ -45,7 +45,7 @@ The September 2026 performance audit (PR 223, commit `78e5650b`) already establi
 - Evicting completed histories or adapter item maps requires explicit late-event, approval and resume semantics; dropping references opportunistically is unsafe.
 - Local/remote WebSocket push backpressure and full reconnect resynchronization need a coordinated protocol change; disconnecting slow clients or dropping transcript events alone is not safe.
 
-Extend the startup-performance, stream-checkpoint, controlled-turn, session-stop, renderer-streaming, transcript-window, remote-live-recovery, Git-read-performance, process-tracker and shutdown tests. Use the [Feature map](../../.vocs/playbooks/feature-map.md) and [testing coverage map](../TESTING.md#which-suite-a-change-must-keep-passing) for final commands and applicability.
+Extend the startup-performance, stream-checkpoint, controlled-turn, session-stop, renderer-streaming, transcript-window, remote-live-recovery, Git-read-performance, process-tracker and shutdown tests. Use the [Feature map](../../.vstack/feature-map.md) and [testing coverage map](../TESTING.md#which-suite-a-change-must-keep-passing) for final commands and applicability.
 
 ## Slices
 

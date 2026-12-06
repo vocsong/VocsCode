@@ -172,7 +172,7 @@ renameSync(file + '.tmp', file);
         (await window.harness.invoke('terminal:list', undefined)).find((term) => term.sessionId === sid)?.id, sessionId);
       if (!terminalId) throw new Error('BA-9 terminal tab did not open for the Lead');
 
-      const script = path.join(root, 'resources', 'skills', 'vcore', 'scripts', 'builders.mjs');
+      const script = path.join(root, 'node_modules', 'vstack', 'skills', 'vcore', 'scripts', 'builders.mjs');
       const command = [process.execPath, script, 'start', '--state', state, '--run', run, '--id', id,
         '--slice', slice, '--worktree', project, '--branch', branch, '--base', 'main', '--harness', 'native',
         '--model', 'fixture', '--thinking', 'none', '--estimate', '2', '--brief', brief, '--log', log,
