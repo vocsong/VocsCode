@@ -1,0 +1,777 @@
+#![cfg(any(windows, target_os = "linux"))]
+
+mod support;
+
+use serde_json::{Value, json};
+use std::{env, fs, path::PathBuf};
+use support::{Profile, profile_parent, str_field, submit_args, until};
+
+const OWNER: &str = "owner";
+const COMPLETED: &str = r#"{"turns":[{"events":[]}]}"#;
+const START_OF_TURN: &[&str] = &[
+    "session.created",
+    "control.changed",
+    "turn.admitted",
+    "writer.started",
+    "attempt.phase",
+    "attempt.phase",
+    "transcript",
+];
+
+#[test]
+fn init_issues_a_credential_once() {
+    let p = Profile::init();
+    assert!(!p.token(OWNER).is_empty());
+    let repeat = p.invoke(None, &["init"], 2);
+    assert_eq!(repeat["outcome"], "error");
+    p.assert_redacted(&repeat.to_string());
+}
+
+#[test]
+fn lifecycle_locks_owner_commands_and_doctor_redacts_the_profile() {
+    let profile =
+        PathBuf::from(env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap());
+    let parent = if cfg!(windows) {
+        profile_parent()
+    } else {
+        profile.clone()
+    };
+    assert!(parent.starts_with(&profile));
+    let p = Profile::under(parent);
+    let cfg = p.config(COMPLETED);
+    let mut server = p.serve(&cfg);
+    let info = p.rpc(OWNER, &["info"]);
+    assert_eq!(info["v"], 1);
+    assert_eq!(info["target"]["os"], env::consts::OS);
+    assert_eq!(info["target"]["arch"], env::consts::ARCH);
+    assert_eq!(info["transport"], "file_mailbox");
+    let doctor = p.rpc(OWNER, &["doctor"]);
+    let checks = doctor["checks"].as_array().unwrap();
+    let names = checks
+        .iter()
+        .map(|v| str_field(v, "name"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "state_directory",
+            "store",
+            "worker_program",
+            "containment",
+            "harness"
+        ]
+    );
+    assert!(checks[..3].iter().all(|c| c["status"] == "ready"));
+    assert_eq!(checks[4]["status"], "unknown");
+    let stdout = doctor.to_string().to_lowercase();
+    for part in [profile.file_name().unwrap(), p.temp.0.file_name().unwrap()] {
+        assert!(
+            !stdout.contains(&part.to_string_lossy().to_lowercase()),
+            "doctor exposed part of the profile path"
+        );
+    }
+    p.assert_redacted(&stdout);
+    for args in [
+        vec!["serve", "--config", cfg.to_str().unwrap()],
+        vec!["init"],
+        vec![
+            "grant",
+            "create",
+            "--client-id",
+            "viewer",
+            "--view",
+            "--bot",
+        ],
+    ] {
+        let mut second = p.spawn(None, &args);
+        assert_eq!(second.wait().code(), Some(3));
+        assert!(second.stderr().contains("engine is running"));
+        p.assert_redacted(&second.stderr());
+        assert_eq!(
+            serde_json::from_str::<Value>(&second.stdout()).unwrap()["outcome"],
+            "error"
+        );
+    }
+    let id = p.create("bot", None);
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    p.wait_for(&id, "completed turn", |s| {
+        s["attempt"]["outcome"]["kind"] == "completed"
+    });
+    assert_eq!(p.rpc(OWNER, &["doctor"])["checks"][3]["status"], "ready");
+    let [pid] = p.starts().try_into().expect("one worker");
+    assert!(!p.worker_gone(pid));
+    server.process.assert_running();
+    server.stop();
+    let result = p.invoke(Some(OWNER), &["info", "--timeout-ms", "100"], 3);
+    assert_eq!(result["exit_code"], 3);
+}
+
+#[test]
+fn config_rejects_unknown_fields() {
+    let p = Profile::init();
+    let cfg = p.config(COMPLETED);
+    let json: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    for (path, name) in [
+        (None, "unknown-root"),
+        (Some("worker"), "unknown-worker"),
+        (Some("harness"), "unknown-harness"),
+        (Some("limits"), "unknown-limit"),
+    ] {
+        let mut bad = json.clone();
+        if let Some(path) = path {
+            bad[path][name] = Value::Bool(true);
+        } else {
+            bad[name] = Value::Bool(true);
+        }
+        fs::write(&cfg, bad.to_string()).unwrap();
+        p.invoke(None, &["serve", "--config", cfg.to_str().unwrap()], 2);
+    }
+    assert!(p.starts().is_empty());
+}
+
+fn approval_disconnect(decision: &str) {
+    let p = Profile::init();
+    let script = json!({"turns":[{"events":[],"decision":decision}]}).to_string();
+    let server = p.serve(&p.config(&script));
+    let id = p.create("job", Some(&p.workspace()));
+    p.acquire(OWNER, &id, "control");
+    let mut follower = p.spawn(
+        Some(OWNER),
+        &["session", "events", "--session-id", &id, "--follow"],
+    );
+    let accepted = p.submit(&id, "turn");
+    assert_eq!(accepted["outcome"], "accepted");
+    assert!(accepted.get("attempt").is_none());
+    let line = until("approval seen by follower", || {
+        follower.assert_running();
+        follower
+            .stdout()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|v| v["kind"] == "approval.requested")
+    });
+    follower.kill();
+    let [pid] = p.starts().try_into().expect("one worker");
+    assert!(!p.worker_gone(pid));
+    let seq = line["seq"].as_u64().unwrap();
+    let approval = str_field(&line["data"], "approval_id");
+    assert!(!line.to_string().contains("fixture-approval"));
+    let after = p.snapshot(OWNER, &id);
+    assert_eq!(
+        after["attempt"]["pending_approval"]["approval_id"],
+        approval
+    );
+    assert_eq!(
+        after["seq"], seq,
+        "no decision evidence before the client reconnects"
+    );
+    let attempt = str_field(&after["attempt"], "attempt_id");
+    let decide = |request, approval_id, attempt_id| {
+        [
+            "approval",
+            "decide",
+            "--session-id",
+            &id,
+            "--intent-id",
+            request,
+            "--approval-id",
+            approval_id,
+            "--attempt-id",
+            attempt_id,
+            "--decision",
+            decision,
+        ]
+    };
+    p.rejects(
+        OWNER,
+        &decide("stale", approval, "stale-attempt"),
+        "INVALID_APPROVAL",
+    );
+    assert!(p.events(&id, seq).is_empty());
+    let mut reconnect = p.spawn(
+        Some(OWNER),
+        &[
+            "session",
+            "events",
+            "--session-id",
+            &id,
+            "--follow",
+            "--after-seq",
+            &seq.to_string(),
+        ],
+    );
+    let receipt = p.rpc(OWNER, &decide("decision", approval, attempt));
+    assert_eq!(receipt["outcome"], "accepted");
+    let tail: Vec<Value> = until("decision and outcome seen after reconnect", || {
+        reconnect.assert_running();
+        let lines: Vec<Value> = reconnect
+            .stdout()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        lines
+            .iter()
+            .any(|e| e["kind"] == "attempt.finished")
+            .then_some(lines)
+    });
+    assert_eq!(
+        tail.iter()
+            .map(|e| str_field(e, "kind"))
+            .collect::<Vec<_>>(),
+        ["approval.decided", "transcript", "attempt.finished"]
+    );
+    assert_eq!(
+        tail.iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [seq + 1, seq + 2, seq + 3]
+    );
+    assert_eq!(tail[1]["data"]["event"]["message"], decision);
+    assert_eq!(tail[2]["data"]["outcome"], "completed");
+    p.rejects(
+        OWNER,
+        &decide("second-decision", approval, attempt),
+        "INVALID_APPROVAL",
+    );
+    assert_eq!(p.events(&id, seq), tail);
+    let mut before = START_OF_TURN.to_vec();
+    before.extend([
+        "approval.requested",
+        "approval.decided",
+        "transcript",
+        "attempt.finished",
+    ]);
+    assert_eq!(
+        p.events(&id, 0)
+            .iter()
+            .map(|v| str_field(v, "kind"))
+            .collect::<Vec<_>>(),
+        before
+    );
+    reconnect.kill();
+    server.stop();
+}
+
+#[test]
+fn eng03_allow_once_survives_client_death() {
+    approval_disconnect("allow_once");
+}
+#[test]
+fn eng03_deny_survives_client_death() {
+    approval_disconnect("deny");
+}
+
+#[test]
+fn eng04_abandoned_receipt_is_recoverable_after_takeover_and_eng12_grants_are_scoped() {
+    let p = Profile::init();
+    let config = p.config("normal");
+    let server = p.serve(&config);
+    let id = p.create("job", Some(&p.workspace()));
+    let other = p.create("other", None);
+    p.acquire(OWNER, &id, "control");
+    server.stop();
+    p.issue("b", &id, &["--view", "--control", "--approve"]);
+    p.issue("viewer", &id, &["--view"]);
+    let server = p.serve(&config);
+    let pre = p.snapshot(OWNER, &id);
+    let rev = pre["revision"].to_string();
+    let generation = pre["controller_generation"].to_string();
+    let reply_path = p.inject(&json!({"grant":p.token(OWNER),"request":{
+        "v":1,"request_id":"uncollected","intent_id":"lost-reply","op":"turn.submit","session_id":id,
+        "controller_generation":pre["controller_generation"],"expected_revision":pre["revision"],"input":{"text":"offline fixture"}
+    }}));
+    let pending = p.wait_for(&id, "pending approval", |s| {
+        s["attempt"]["pending_approval"].is_object()
+    });
+    let approval = str_field(&pending["attempt"]["pending_approval"], "approval_id");
+    p.acquire("b", &id, "takeover");
+    let duplicate = p.rpc(OWNER, &submit_args(&id, "lost-reply", &generation, &rev));
+    let abandoned: Value = serde_json::from_slice(&fs::read(&reply_path).unwrap()).unwrap();
+    assert_eq!(duplicate["outcome"], "accepted");
+    for name in [
+        "operation_id",
+        "session_id",
+        "revision",
+        "controller_generation",
+    ] {
+        assert_eq!(duplicate[name], abandoned[name]);
+    }
+    p.rejects(
+        OWNER,
+        &submit_args(&id, "new-write", &generation, &rev),
+        "STALE_CONTROLLER",
+    );
+    assert_eq!(
+        p.snapshot("b", &id)["attempt"]["pending_approval"]["approval_id"],
+        approval
+    );
+    assert_eq!(
+        p.snapshot("viewer", &id)["attempt"]["pending_approval"]["approval_id"],
+        approval
+    );
+    for who in ["b", "viewer"] {
+        p.rejects(
+            who,
+            &["session", "get", "--session-id", &other],
+            "NOT_AUTHORIZED",
+        );
+        p.rejects(
+            who,
+            &submit_args(&other, "outside-grant", "0", "1"),
+            "NOT_AUTHORIZED",
+        );
+    }
+    p.rejects(
+        "viewer",
+        &[
+            "approval",
+            "decide",
+            "--session-id",
+            &id,
+            "--intent-id",
+            "unauthorized",
+            "--approval-id",
+            approval,
+            "--attempt-id",
+            str_field(&pending["attempt"], "attempt_id"),
+            "--decision",
+            "allow_once",
+        ],
+        "NOT_AUTHORIZED",
+    );
+    let receipt = p.rpc(
+        "viewer",
+        &[
+            "operation",
+            "get",
+            "--operation-id",
+            str_field(&duplicate, "operation_id"),
+        ],
+    );
+    assert_eq!(receipt["receipt"]["revision"], duplicate["revision"]);
+    assert!(reply_path.exists() && p.starts().len() == 1);
+    assert_eq!(
+        p.events(&id, 0)
+            .iter()
+            .filter(|e| e["kind"] == "turn.admitted")
+            .count(),
+        1
+    );
+    server.stop();
+    p.invoke(
+        None,
+        &[
+            "grant",
+            "revoke",
+            "--grant-file",
+            p.grant("viewer").to_str().unwrap(),
+            "--session-id",
+            &id,
+        ],
+        0,
+    );
+    let server = p.serve(&config);
+    p.rejects(
+        "viewer",
+        &["session", "get", "--session-id", &id],
+        "NOT_AUTHORIZED",
+    );
+    server.stop();
+}
+
+#[test]
+fn eng05_active_crash_is_unknown_and_recovery_does_not_redispatch() {
+    let p = Profile::init();
+    let cfg = p.config("graceful");
+    let server = p.serve(&cfg);
+    let id = p.create("job", Some(&p.workspace()));
+    let control = p.acquire(OWNER, &id, "control");
+    let rev = control["revision"].to_string();
+    let generation = control["controller_generation"].to_string();
+    let accepted = p.rpc(OWNER, &submit_args(&id, "turn", &generation, &rev));
+    let running = p.wait_for(&id, "worker received the turn", |s| {
+        s["seq"].as_u64().unwrap() >= 7
+    });
+    assert_eq!(running["attempt"]["phase"], "running");
+    let starts = p.starts();
+    assert_eq!(starts.len(), 1);
+    assert!(!p.worker_gone(starts[0]));
+    server.crash();
+    let server = p.serve(&cfg);
+    let recovered = p.snapshot(OWNER, &id);
+    assert_eq!(recovered["attempt"]["outcome"]["kind"], "unknown");
+    assert_eq!(recovered["writer"]["kind"], "unproven");
+    let duplicate = p.rpc(OWNER, &submit_args(&id, "turn", &generation, &rev));
+    assert_eq!(accepted["operation_id"], duplicate["operation_id"]);
+    assert_eq!(starts, p.starts());
+    let control = p.acquire(OWNER, &id, "retake");
+    p.rpc(
+        OWNER,
+        &[
+            "session",
+            "reconcile",
+            "--session-id",
+            &id,
+            "--generation",
+            &control["controller_generation"].to_string(),
+            "--intent-id",
+            "reconcile",
+            "--reason",
+            "fixture exit observed",
+            "--writer-stopped",
+        ],
+    );
+    let settled = p.snapshot(OWNER, &id);
+    assert_eq!(settled["attempt"]["outcome"]["kind"], "interrupted");
+    assert_eq!(settled["writer"]["kind"], "absent");
+    p.submit(&id, "explicit-next-turn");
+    p.wait_for(&id, "new writer running", |s| {
+        s["attempt"]["phase"] == "running"
+    });
+    assert_eq!(p.starts().len(), 2);
+    server.stop();
+}
+
+#[test]
+fn idle_crash_fences_the_writer_until_the_owner_reconciles() {
+    let p = Profile::init();
+    let cfg = p.config(COMPLETED);
+    let server = p.serve(&cfg);
+    let id = p.create("job", Some(&p.workspace()));
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    let complete = p.wait_for(&id, "completed turn", |s| {
+        s["attempt"]["outcome"]["kind"] == "completed"
+    });
+    assert_eq!(complete["writer"]["kind"], "live");
+    assert!(!p.worker_gone(p.starts()[0]));
+    server.crash();
+    let server = p.serve(&cfg);
+    let recovered = p.snapshot(OWNER, &id);
+    assert_eq!(recovered["writer"]["kind"], "unproven");
+    assert_eq!(recovered["writer"]["writer"], complete["writer"]["writer"]);
+    assert_eq!(recovered["attempt"], complete["attempt"]);
+    let rev = recovered["revision"].to_string();
+    let generation = recovered["controller_generation"].to_string();
+    p.rejects(
+        OWNER,
+        &submit_args(&id, "blocked", &generation, &rev),
+        "RECOVERY_REQUIRED",
+    );
+    p.rpc(
+        OWNER,
+        &[
+            "session",
+            "reconcile",
+            "--session-id",
+            &id,
+            "--generation",
+            &generation,
+            "--intent-id",
+            "settle",
+            "--reason",
+            "fixture exit observed",
+            "--writer-stopped",
+        ],
+    );
+    assert_eq!(p.snapshot(OWNER, &id)["writer"]["kind"], "absent");
+    assert_eq!(p.starts().len(), 1);
+    server.stop();
+}
+
+#[test]
+fn eng07_bad_frames_receive_codes_and_a_lost_reader_does_not_block_others() {
+    let p = Profile::init();
+    let server = p.serve(&p.config(COMPLETED));
+    let grant = p.token(OWNER);
+    for (request, code) in [
+        (
+            json!({"v":1,"request_id":"bad","op":"wrong"}),
+            "INVALID_REQUEST",
+        ),
+        (
+            json!({"v":9,"request_id":"future","op":"engine.info"}),
+            "UNSUPPORTED_PROTOCOL",
+        ),
+        (
+            json!({"v":1,"request_id":"🦉".repeat(201),"op":"engine.info"}),
+            "INVALID_REQUEST",
+        ),
+        (Value::Null, "INVALID_REQUEST"),
+    ] {
+        let path = p.inject(&json!({"grant":grant,"request":request}));
+        let reply: Value = until("error envelope", || {
+            fs::read(path.as_path())
+                .ok()
+                .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+        });
+        assert_eq!(reply["code"], code);
+        if code == "UNSUPPORTED_PROTOCOL" {
+            assert_eq!(reply["request_id"], "future");
+        }
+    }
+    let id = p.create("job", Some(&p.workspace()));
+    p.rejects(
+        OWNER,
+        &submit_args(&id, "wrong-controller", "0", "1"),
+        "STALE_CONTROLLER",
+    );
+    p.rejects(
+        OWNER,
+        &[
+            "session",
+            "create",
+            "--kind",
+            "job",
+            "--workspace",
+            "not-an-absolute-directory",
+            "--intent-id",
+            "bad-path",
+        ],
+        "INVALID_REQUEST",
+    );
+    assert_eq!(p.rpc(OWNER, &["info"])["outcome"], "info");
+    server.stop();
+}
+
+#[test]
+fn eng13_workspace_handoff_requires_proven_idle_worker_stop() {
+    let p = Profile::init();
+    let cfg = p.config(r#"{"turns":[{"events":[],"decision":"allow_once"}]}"#);
+    let server = p.serve(&cfg);
+    let path = p.workspace();
+    p.rejects(
+        OWNER,
+        &[
+            "session",
+            "create",
+            "--kind",
+            "bot",
+            "--workspace",
+            &path,
+            "--intent-id",
+            "bad-bot",
+        ],
+        "INVALID_REQUEST",
+    );
+    p.rejects(
+        OWNER,
+        &[
+            "session",
+            "create",
+            "--kind",
+            "job",
+            "--intent-id",
+            "bad-job",
+        ],
+        "INVALID_REQUEST",
+    );
+    let id = p.create("job", Some(&path));
+    let next = [
+        "session",
+        "create",
+        "--kind",
+        "job",
+        "--workspace",
+        &path,
+        "--predecessor",
+        &id,
+        "--intent-id",
+        "successor",
+    ];
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    let pending = p.wait_for(&id, "approval", |s| {
+        s["attempt"]["pending_approval"].is_object()
+    });
+    p.rejects(OWNER, &next, "WORKSPACE_BUSY");
+    let attempt = str_field(&pending["attempt"], "attempt_id");
+    p.rpc(
+        OWNER,
+        &[
+            "approval",
+            "decide",
+            "--session-id",
+            &id,
+            "--attempt-id",
+            attempt,
+            "--approval-id",
+            str_field(&pending["attempt"]["pending_approval"], "approval_id"),
+            "--decision",
+            "allow_once",
+            "--intent-id",
+            "decide",
+        ],
+    );
+    let finished = p.wait_for(&id, "finished", |s| {
+        s["attempt"]["outcome"]["kind"] == "completed"
+    });
+    let generation = finished["controller_generation"].to_string();
+    let [pid] = p.starts().try_into().expect("one worker");
+    assert!(!p.worker_gone(pid));
+    p.rejects(OWNER, &next, "WORKSPACE_BUSY");
+    p.rejects(
+        OWNER,
+        &[
+            "session",
+            "stop",
+            "--session-id",
+            &id,
+            "--generation",
+            &generation,
+            "--attempt-id",
+            attempt,
+            "--intent-id",
+            "old-attempt-stop",
+        ],
+        "INVALID_STATE",
+    );
+    let writer = finished["writer"]["writer"].to_string();
+    let stop = [
+        "session",
+        "stop-worker",
+        "--session-id",
+        &id,
+        "--generation",
+        &generation,
+        "--writer",
+        &writer,
+        "--intent-id",
+        "stop-worker",
+    ];
+    let receipt = p.rpc(OWNER, &stop);
+    let stopped = p.wait_for(&id, "writer stop proof", |s| {
+        s["writer"]["kind"] == "absent"
+    });
+    assert_eq!(stopped["attempt"], finished["attempt"]);
+    assert!(p.worker_gone(pid));
+    assert_eq!(p.rpc(OWNER, &stop)["operation_id"], receipt["operation_id"]);
+    let successor = p.rpc(OWNER, &next);
+    let successor = str_field(&successor, "session_id");
+    let view = p.snapshot(OWNER, successor);
+    assert_eq!(view["predecessor"], id);
+    assert!(view["attempt"].is_null());
+    assert_eq!(p.snapshot(OWNER, &id)["successor"], successor);
+    let events = p.events(&id, stopped["seq"].as_u64().unwrap() - 2);
+    assert_eq!(events[0]["kind"], "writer.stop_requested");
+    assert_eq!(events[1]["kind"], "writer.stopped");
+    assert_eq!(events[1]["data"]["proven"], true);
+    server.stop();
+}
+
+#[test]
+fn workers_are_limited_without_blocking_other_sessions_or_inventing_stop_outcomes() {
+    let p = Profile::init();
+    let server = p.serve(&p.config("graceful"));
+    let ids = [
+        p.create("first", None),
+        p.create("second", Some(&p.workspace())),
+        p.create("over-limit", Some(&p.other_workspace())),
+    ];
+    for (i, id) in ids.iter().enumerate() {
+        p.acquire(OWNER, id, &format!("control-{i}"));
+        p.submit(id, &format!("turn-{i}"));
+    }
+    for id in &ids[..2] {
+        p.wait_for(id, "independent worker received a turn", |s| {
+            s["seq"] == 7 && s["attempt"]["outcome"].is_null()
+        });
+    }
+    let rejected = p.wait_for(&ids[2], "immediate dispatch failure at capacity", |s| {
+        s["attempt"]["outcome"]["kind"] == "failed"
+    });
+    assert_eq!(
+        rejected["attempt"]["outcome"]["reason"],
+        "worker limit reached"
+    );
+    assert_eq!(rejected["writer"]["kind"], "absent");
+    assert_eq!(p.starts().len(), 2);
+    let active = p.snapshot(OWNER, &ids[0]);
+    let stop = [
+        "session",
+        "stop",
+        "--session-id",
+        &ids[0],
+        "--intent-id",
+        "stop-attempt",
+        "--generation",
+        "1",
+        "--attempt-id",
+        str_field(&active["attempt"], "attempt_id"),
+    ];
+    assert_eq!(p.rpc(OWNER, &stop)["outcome"], "accepted");
+    let ended = p.wait_for(&ids[0], "first worker stopped", |s| {
+        s["writer"]["kind"] == "absent"
+    });
+    assert_eq!(ended["attempt"]["outcome"]["kind"], "cancelled");
+    assert_eq!(p.snapshot(OWNER, &ids[1])["attempt"]["phase"], "running");
+    let kinds: Vec<_> = p
+        .events(&ids[0], 7)
+        .into_iter()
+        .map(|e| e["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["stop.requested", "attempt.finished", "writer.stopped"]
+    );
+    server.stop();
+}
+
+#[test]
+fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests() {
+    for (script, outcome, reason) in [
+        (
+            "missing",
+            "failed",
+            Some("worker program could not be launched"),
+        ),
+        ("no-ready", "failed", Some("worker readiness timed out")),
+        ("abrupt", "unknown", None),
+        ("garbage", "unknown", None),
+    ] {
+        let p = Profile::init();
+        let server = p.serve(&p.config(script));
+        let id = p.create("bot", None);
+        let control = p.acquire(OWNER, &id, "control");
+        let args = submit_args(&id, "turn", "1", "2");
+        assert_eq!(control["revision"], 2);
+        let original = p.rpc(OWNER, &args);
+        if script == "no-ready" {
+            let snapshot = p.rpc(
+                OWNER,
+                &["session", "get", "--session-id", &id, "--timeout-ms", "900"],
+            );
+            assert_eq!(snapshot["snapshot"]["attempt"]["phase"], "starting");
+            let during = p.rpc(OWNER, &["doctor", "--timeout-ms", "900"]);
+            assert_eq!(during["outcome"], "doctor");
+        }
+        let end = p.wait_for(&id, "failure or channel lost", |s| {
+            s["attempt"]["outcome"]["kind"] == outcome && s["writer"]["kind"] != "live"
+        });
+        if let Some(reason) = reason {
+            assert_eq!(end["attempt"]["outcome"]["reason"], reason);
+        }
+        assert_eq!(
+            p.rpc(OWNER, &args)["operation_id"],
+            original["operation_id"]
+        );
+        assert_eq!(p.starts().len(), usize::from(script != "missing"));
+        let events = p.events(&id, 0);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["kind"] == "turn.admitted")
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["kind"] == "writer.started")
+                .count(),
+            1
+        );
+        server.stop();
+    }
+}
