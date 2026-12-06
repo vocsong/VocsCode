@@ -292,8 +292,8 @@ fn expect_one(changed: usize) -> Result<()> {
 
 fn append(db: &Connection, id: &SessionId, event: &Event) -> Result<()> {
     let line = EventLine::from_core(id, event);
-    if matches!(event.kind, EventKind::TurnAdmitted { .. })
-        && encoded_size(&line)? > event_budget("")?
+    if matches!(line.actor, ActorView::Client { .. })
+        && encoded_size(&line)? > event_budget("")? - 6 * MAX_CORRELATION_CHARS
     {
         return Err(core::Error::LimitExceeded.into());
     }
@@ -339,10 +339,11 @@ fn stored_object(text: &str) -> Result<Object> {
     serde_json::from_str(text).map_err(|_| Error::CorruptFacts)
 }
 
+const MAX_CORRELATION_CHARS: usize = core::MAX_INTENT_CHARS;
+
+// The caller checks the character bound before computing the budget. A JSON character
+// takes at most six bytes (a control character escaped as \u0000).
 fn event_budget(request_id: &str) -> Result<usize> {
-    if request_id.len() > MAX_LINE_BYTES {
-        return Err(core::Error::InvalidRequest.into());
-    }
     let empty = Reply {
         v: Version,
         request_id: request_id.into(),
@@ -355,7 +356,7 @@ fn event_budget(request_id: &str) -> Result<usize> {
                 .len()
                 + 1,
         )
-        .ok_or(Error::EventDoesNotFit)
+        .ok_or(Error::CorruptFacts)
 }
 fn encoded_size(line: &EventLine) -> Result<usize> {
     Ok(serde_json::to_vec(line)
@@ -380,6 +381,11 @@ pub(super) fn page(
         .ok_or(core::Error::NotFound)?;
     if after > high_water {
         return Err(Error::CursorAhead { high_water });
+    }
+    if request_id.is_empty()
+        || request_id.chars().take(MAX_CORRELATION_CHARS + 1).count() > MAX_CORRELATION_CHARS
+    {
+        return Err(core::Error::InvalidRequest.into());
     }
     let mut budget = event_budget(request_id)?;
     let mut events = Vec::new();
@@ -425,7 +431,11 @@ pub(super) fn page(
         let bytes = encoded_size(&line)? + usize::from(!events.is_empty());
         if bytes > budget {
             if events.is_empty() {
-                return Err(Error::EventDoesNotFit);
+                return Err(if matches!(line.actor, ActorView::Client { .. }) {
+                    Error::CorruptFacts
+                } else {
+                    Error::EventDoesNotFit
+                });
             }
             cut_for_bytes = true;
             break;

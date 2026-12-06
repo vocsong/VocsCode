@@ -26,6 +26,7 @@ pub enum Error {
     CorruptFacts,
     CursorAhead { high_water: u64 },
     EventDoesNotFit,
+    InvalidLimit { name: &'static str, maximum: u64 },
     Core(core::Error),
     Io(io::Error),
     Sql(rusqlite::Error),
@@ -129,41 +130,60 @@ const MAX_TURNS: u64 = 65_536;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_WORKSPACE_BYTES: usize = 131_072;
 
+fn configure(db: &Connection) -> Result<()> {
+    db.busy_timeout(Duration::ZERO)?;
+    db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>, limits: Limits, clock: &mut dyn Clock) -> Result<Self> {
         let path = path.as_ref();
-        let limits = Limits {
-            max_operations: limits.max_operations.min(MAX_TURNS),
-            max_input_bytes: limits.max_input_bytes.min(MAX_LINE_BYTES),
-        };
-        // Never initialize a pre-existing zero-byte file, and never let SQLite replace a missing file.
-        let fresh = match OpenOptions::new().write(true).create_new(true).open(path) {
-            Ok(_) => true,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+        let steps = schema::steps();
+        if limits.max_operations > MAX_TURNS {
+            return Err(Error::InvalidLimit {
+                name: "max_operations",
+                maximum: MAX_TURNS,
+            });
+        }
+        if limits.max_input_bytes > MAX_LINE_BYTES {
+            return Err(Error::InvalidLimit {
+                name: "max_input_bytes",
+                maximum: MAX_LINE_BYTES as u64,
+            });
+        }
+        // Never let SQLite replace a missing file. An empty inode from a previous open is reusable.
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
             Err(e) => return Err(Error::Io(e)),
-        };
+        }
         let metadata = path.metadata().map_err(Error::Io)?;
         if !metadata.is_file() {
             return Err(Error::MalformedDatabase);
         }
         #[cfg(unix)]
         let header_guard = schema::HeaderGuard::claim(&metadata)?;
-        if !fresh {
-            schema::inspect_header(path)?;
+        if metadata.len() != 0 {
+            schema::inspect_header(path, steps.len())?;
         }
         let mut db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        db.busy_timeout(Duration::ZERO)?;
-        db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
+        configure(&db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
-        let version = schema::inspect(&tx, fresh)?;
+        // Check again under the writer lock, after any hot-journal rollback.
+        let empty = path.metadata().map_err(Error::Io)?.len() == 0;
+        let version = schema::inspect(&tx, empty, steps)?;
         let journal: String = tx.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if journal != "delete" {
             return Err(Error::ForeignDatabase);
         }
-        schema::migrate(&tx, version, schema::STEPS)?;
+        schema::migrate(&tx, version, steps)?;
+        if version != steps.len() {
+            schema::validate_objects(&tx, &steps[steps.len() - 1])?;
+        }
         while let Some(id) = facts::in_flight(&tx)? {
             let mut session = facts::load(&tx, &id)?;
             let attempt = session
