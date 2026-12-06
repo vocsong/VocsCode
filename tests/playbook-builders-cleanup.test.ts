@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
-const script = path.resolve(__dirname, '../resources/skills/vcore/scripts/builders.mjs');
+const script = path.resolve(__dirname, '../node_modules/vstack/skills/vcore/scripts/builders.mjs');
 const isWin = process.platform === 'win32';
 let root: string;
 let repo: string;

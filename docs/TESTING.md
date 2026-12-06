@@ -2,7 +2,7 @@
 
 Commands are the `package.json` scripts; the tools under `scripts/` carry their usage in their
 headers. The always-on rules are in [`AGENTS.md`](../AGENTS.md); the
-[feature map](../.vocs/playbooks/feature-map.md) tells playbooks which verification layers apply.
+[feature map](../.vstack/feature-map.md) and [policy](../.vstack/policy.json) tell playbooks and `vstack` which verification layers apply.
 
 ## Verification tiers
 
@@ -38,26 +38,27 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 
 ## Playbook verification tools
 
-[Check plan](../scripts/check-plan.mjs) with its [policy](../scripts/check-policy.json),
-[readiness](../scripts/pr-readiness.mjs), [regression replay](../scripts/regression-replay.mjs),
+`vstack` (`vstack plan`, `vstack verify`, `vstack gate`, `vstack replay`) evaluates
+[`.vstack/policy.json`](../.vstack/policy.json), paired with repo-specific checks
 [skill-pack version](../scripts/skill-pack-version.mjs) and
 [Builder lifecycle scope](../scripts/builder-lifecycle-scope.mjs). Hand-off format:
 [portable verification records](VERIFICATION-RECORDS.md).
 
-After a hard kill of a replay, remove only the stranded worktrees under `vocs-regression-*` with
+After a hard kill of a replay, remove only the stranded worktrees created by `vstack replay` with
 `git worktree remove` from the source repo (use `--force` for a dirty replay checkout), then
-`git worktree prune` if a checkout is already gone. Before deleting the temp folder recursively,
-unlink its ancestor `node_modules` junction first (plain `rmdir` without `/s` in `cmd.exe`):
+`git worktree prune` if a checkout is already gone. Before deleting a temp folder recursively on
+Windows, unlink any `node_modules` junction first (plain `rmdir` without `/s` in `cmd.exe`):
 PowerShell 5.1 `Remove-Item -Recurse` follows junctions and could delete the linked dependencies.
 
 ### Offline integrated acceptance
 
-`tests/playbook-acceptance.test.ts`.
+Multi-slice feature specs define an integrated acceptance check (and `vstack`'s own repo owns the
+engine/skill acceptance suite).
 
 ## Which suite a change must keep passing
 
-`node scripts/check-plan.mjs --base <sha> --candidate <sha>` lists the suites a diff requires, from
-[`scripts/check-policy.json`](../scripts/check-policy.json); `npm run test:changed -- --list` lists
+`vstack plan --base <sha> --candidate <sha>` lists the suites a diff requires, from
+[`.vstack/policy.json`](../.vstack/policy.json); `npm run test:changed -- --list` lists
 the affected offline tests; `node scripts/e2e-guard.mjs <suite files>` runs E2E suites. CI jobs and
 check names: see [Verification tiers](#verification-tiers).
 

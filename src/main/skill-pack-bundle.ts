@@ -1,11 +1,12 @@
 /// <reference types="vite/client" />
 /**
- * The bundled v* playbook skills (resources/skills/v*), embedded at build time so packaged and dev
- * runs read the same text without a resources path. Line endings are normalized to LF so a Windows
- * checkout (autocrlf) and a Linux build embed — and hash — the same bytes.
+ * The bundled v* playbook skills from the pinned `vstack` package (node_modules/vstack/skills/v*),
+ * embedded at build time so packaged and dev runs read the same text without a resources path.
+ * Line endings are normalized to LF so a Windows checkout (autocrlf) and a Linux build embed — and
+ * hash — the same bytes.
  */
-import { hashPack, orderSkills } from './skill-pack-hash';
-export { fileHash } from './skill-pack-hash';
+import { EXCLUDED_VSTACK_SKILLS, hashPack, orderSkills } from './skill-pack-hash';
+export { EXCLUDED_VSTACK_SKILLS, fileHash } from './skill-pack-hash';
 
 /**
  * Bump whenever any bundled v* file changes. Sync only replaces an untouched installed copy when
@@ -13,14 +14,14 @@ export { fileHash } from './skill-pack-hash';
  * app with different packs never undo each other. The hash pin checks the bundle content;
  * scripts/skill-pack-version.mjs checks for a version bump against the merge base.
  */
-export const SKILL_PACK_VERSION = 16;
-export const SKILL_PACK_HASH = '8b39526f1e9d375dc2ae6e8394a64899938d3697d496fabe329b79feeab29426';
+export const SKILL_PACK_VERSION = 17;
+export const SKILL_PACK_HASH = '8ef2295b8d3d34a0deeebfcef4ae13c00e4c75362d8c4edbd78bbab50fd8d4b7';
 
 /** skill name → relative file path (forward slashes) → LF text. */
 export type SkillPackBundle = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
-const RAW = import.meta.glob('../../resources/skills/v*/**/*', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-const MARKER = '/resources/skills/';
+const RAW = import.meta.glob('../../node_modules/vstack/skills/v*/**/*', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+const MARKER = '/skills/';
 
 function load(): SkillPackBundle {
   const skills = new Map<string, Map<string, string>>();
@@ -29,7 +30,7 @@ function load(): SkillPackBundle {
     const slash = rest.indexOf('/');
     const name = rest.slice(0, slash);
     const rel = rest.slice(slash + 1);
-    if (!/^v[a-z]+$/.test(name) || !rel) continue;
+    if (!/^v[a-z]+$/.test(name) || EXCLUDED_VSTACK_SKILLS.has(name) || !rel) continue;
     const files = skills.get(name) ?? new Map<string, string>();
     files.set(rel, text.replace(/\r\n/g, '\n'));
     skills.set(name, files);

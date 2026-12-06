@@ -34,7 +34,7 @@ A red check is a recovery step, not a reason by itself to hand the PR back:
 3. For a plausible flake or infrastructure failure on the current head, rerun failed jobs once and keep watching. Record a passing retry in the PR. If it fails again, diagnose it as a real failure; don't keep rerunning unchanged jobs.
 4. Continue without waiting for the user while there's an in-scope fix or allowed retry. Stop for a human hold, a failure outside the PR's scope with no safe fix, or a check that can't be run or observed and isn't covered by a valid waiver. Report the check, what was tried, and the remaining blocker.
 
-When the checks are green and the rules above are satisfied, merge through `scripts/pr-readiness.mjs merge`, or the same head-matched squash by hand, and confirm the PR actually says merged.
+When the checks are green and the rules above are satisfied, merge through `vstack gate` / head-matched `gh pr merge --squash --match-head-commit <sha>` and confirm the PR actually says merged.
 
 ## Conventions that feed the bot
 

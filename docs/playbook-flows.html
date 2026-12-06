@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="vocs-skill-pack-version" content="16">
+<meta name="vocs-skill-pack-version" content="17">
 <meta name="vocs-flow-updated" content="2026-12-06">
 <title>Vocs Code · v* playbooks — skills and end-to-end flows</title>
 <style>
@@ -136,7 +136,7 @@
 <header>
   <h1>Vocs Code · v* playbooks — every skill and how a session flows through them</h1>
   <p><strong id="flow-version"></strong><br>
-  Covers <code>resources/skills/</code> (15 bundled v* skills + the app's <code>housekeep</code>) and the repo overlay in <code>.vocs/playbooks/</code>. This page is refreshed whenever the skill pack version changes (see <a href="PLAYBOOK-FLOWS.md">docs/PLAYBOOK-FLOWS.md</a>). Click any skill in the map for details; pick a scenario tab to watch a conversation travel through user, lead, builder, independent checkers, GitHub and the state files.</p>
+  Covers <code>vstack</code>'s 15 bundled v* skills + the app's <code>housekeep</code>, and the repo overlay in <code>.vstack/</code>. This page is refreshed whenever the skill pack version changes (see <a href="PLAYBOOK-FLOWS.md">docs/PLAYBOOK-FLOWS.md</a>). Click any skill in the map for details; pick a scenario tab to watch a conversation travel through user, lead, builder, independent checkers, GitHub and the state files.</p>
 </header>
 <nav>
   <a href="#skills">1 · Skill map</a>
@@ -168,7 +168,7 @@
     <div class="pstep"><div class="n">02</div><h5>Pick a playbook</h5><p>Auto: the model matches the task against the descriptions of the 8 model-invocable skills. Or by name: <code>/vfeature</code>, <code>/vretro</code>… Questions, reviews and one-line trivia skip playbooks.</p></div>
     <div class="pstep"><div class="n">03</div><h5>Announce + size</h5><p>First line <code>Playbook: &lt;name&gt; · &lt;size&gt; — &lt;reason&gt;</code>. Size is trivial / small / large; when unsure, pick larger. One word from you forces any size.</p></div>
     <div class="pstep"><div class="n">04</div><h5>Find checkouts</h5><p>This checkout (often a worktree) vs. the <b>main checkout</b> (parent of <code>--git-common-dir</code>), where state files survive worktree removal.</p></div>
-    <div class="pstep"><div class="n">05</div><h5>Load overlay</h5><p>Bundled skill → <code>~/.vocs/playbooks/</code> → repo <code>.vocs/playbooks/</code>; later wins. <code>feature-map</code>, <code>standards</code>, <code>merge</code>, <code>formal/*</code>, <code>notes/&lt;skill&gt;</code>, <code>overrides/&lt;skill&gt;</code>. Plus <code>docs/GLOSSARY.md</code>.</p></div>
+    <div class="pstep"><div class="n">05</div><h5>Load overlay</h5><p>Bundled skill → <code>~/.vstack/</code> (legacy <code>~/.vocs/playbooks/</code>) → repo <code>.vstack/</code>; later wins. <code>policy.json</code>, <code>feature-map</code>, <code>standards</code>, <code>merge</code>, <code>formal/*</code>, <code>notes/&lt;skill&gt;</code>, <code>overrides/&lt;skill&gt;</code>. Plus <code>docs/GLOSSARY.md</code>.</p></div>
     <div class="pstep"><div class="n">06</div><h5>Start line</h5><p>Append <code>{"outcome":"started"}</code> to <code>runs.jsonl</code> so even an abandoned run leaves a trace for <b>vretro</b>.</p></div>
   </div>
   <div class="route">
@@ -351,10 +351,11 @@
 <span class="c">repo (committed)</span>
 ├─ docs/specs/&lt;date&gt;-&lt;slug&gt;.md      <span class="c">vspec + vslice checklist</span>
 ├─ docs/GLOSSARY.md                 <span class="c">task owner adds settled terms</span>
-└─ .vocs/playbooks/
+└─ .vstack/
+   ├─ policy.json                              <span class="c">machine-checked verification policy</span>
    ├─ feature-map.md  standards.md  merge.md   <span class="c">vsetup</span>
    ├─ formal/*.md                              <span class="c">vformal</span>
-   └─ notes/ · overrides/   <span class="c">vretro writes here (empty today)</span>
+   └─ notes/ · overrides/   <span class="c">vretro writes here</span>
 
 <span class="c">branch key: % → %25, / → %2F, \ → %5C   e.g. vocscode%2Ffoo</span></div>
     </div>
@@ -385,7 +386,7 @@
     </div>
   </div>
 </section>
-<footer>Generated from <code>resources/skills/*/SKILL.md</code>, their reference files, <code>.vocs/playbooks/*</code>, <code>AGENTS.md</code> and <code>docs/RELEASING.md</code>. See <a href="PLAYBOOK-FLOWS.md">docs/PLAYBOOK-FLOWS.md</a> for the refresh rule.</footer>
+<footer>Generated from <code>vstack</code>'s <code>skills/*/SKILL.md</code>, their reference files, <code>.vstack/*</code>, <code>AGENTS.md</code> and <code>docs/RELEASING.md</code>. See <a href="PLAYBOOK-FLOWS.md">docs/PLAYBOOK-FLOWS.md</a> for the refresh rule.</footer>
 
 <script>
 const version = document.querySelector('meta[name="vocs-skill-pack-version"]').content;
@@ -396,7 +397,7 @@ const E = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g
 /* ======================= DATA: skills ======================= */
 const SK = {
   vfeature:  {col:1, c:'entry',  inv:'auto', blurb:'New behaviour, capability, setting, flow',
-    does:'Sizes the work. Small: plan in chat → one builder. Large: grill → spec → slices → spec sign-off → parallel builders. Lead plans, briefs, monitors, verifies, reviews, merges — never writes the feature code.',
+    does:'Sizes the work. Small or single ready slice: lead plans and implements directly, then verifies, reviews, and merges. Large with 2+ independent ready slices: grill → spec → slices → spec sign-off → parallel builders while lead briefs, monitors, verifies, reviews, and merges.',
     calls:['vgrill','vspec','vslice','vverify','vreview','vmerge','varchitect'], gates:['spec sign-off (large)','builder unavailable'], writes:'docs/specs/*, builders/<run>/*.json, run record'},
   vbugfix:   {col:1, c:'entry',  inv:'auto', blurb:'Broken, flaky, crashing, slow, regressed',
     does:'Red loop on the exact symptom before any theory → minimise → 3–5 falsifiable hypotheses → regression test first → fix root cause and every instance of the pattern → re-run original repro → propose an always-on signal.',
@@ -412,7 +413,7 @@ const SK = {
     calls:['vgrill','vspec','vslice','vrefactor','vfeature'], gates:['candidate pick','grill questions'], writes:'architecture-review-<ts>/report-data.js in %TEMP%; rejected candidates as wiki drafts'},
   vsetup:    {col:1, c:'entry',  inv:'name', blurb:'Build or refresh a repo overlay',
     does:'Healthy checkout → learn the repo (facts) → grill only real gaps (auto vs hold, high-risk areas, L2 stand-ins) → write feature-map / standards / merge → prove the map by running every command → light-path PR.',
-    calls:['vgrill','vverify','vmerge'], gates:['grill questions'], writes:'.vocs/playbooks/feature-map.md, standards.md, merge.md'},
+    calls:['vgrill','vverify','vmerge'], gates:['grill questions'], writes:'.vstack/policy.json, feature-map.md, standards.md, merge.md'},
   vretro:    {col:1, c:'entry',  inv:'name', blurb:'Improve how the work is done',
     does:'Gather runs.jsonl, session history, PRs, CI, memory → find repeating patterns → propose the highest fix: structure › automated check › test › text (and deletions) → apply only what you approve.',
     calls:['vspec','varchitect'], gates:['approve each proposal'], writes:'overlay notes/<skill>.md or overrides/<skill>.md, overlay PRs, specs'},
@@ -430,7 +431,7 @@ const SK = {
     calls:['vformal'], gates:[], writes:'evidence/<key>.md, verdicts/<key>.json, logs/'},
   vformal:   {col:3, c:'proof',  inv:'name', blurb:'Build an L3 check for one area',
     does:'One property ("a session never returns to running after stop") → fast-check model-based by default, TLA+ for cross-process → state bounds → prove it catches a broken variant → register a recheck command.',
-    calls:['vbugfix'], gates:['dev dependency, if repo rules require asking'], writes:'.vocs/playbooks/formal/<area>.md + L3 row in feature-map'},
+    calls:['vbugfix'], gates:['dev dependency, if repo rules require asking'], writes:'.vstack/formal/<area>.md + L3 row in feature-map'},
   vreview:   {col:3, c:'proof',  inv:'auto', blurb:'Two axes on pinned routes; require REVIEW COMPLETE',
     does:'Fresh, read-only Standards and Spec reviewers in separate processes, preferably from another model family. Pinned routes: Claude Code / claude-opus-5-5 / high for GPT builders, Pi / openai-codex/gpt-6.2-sol / high for Claude builders. Check the native model output and require REVIEW COMPLETE for each axis. Try the other route once on failure; an incomplete axis holds the PR. Evidence-only findings; lead scans gate integrity; blast-radius rung for risky diffs; converge within 3 rounds.',
     calls:['vmerge'], gates:['incomplete axis → INCONCLUSIVE, PR held','3-round limit → escalate'], writes:'review logs; notes for the PR'},
@@ -444,7 +445,7 @@ const SK = {
   'merge.md':       {col:4, c:'overlay', inv:'file', blurb:'Policy: auto into develop',
     does:'Base develop, agent branch, local lint before push, Conventional titles, Report-tight body, draft when proof missing, head-matched squash, delete remote branch separately from worktrees.', calls:[], gates:[], writes:'read by vmerge'},
   'formal/*.md': {col:4, c:'overlay', inv:'file', blurb:'Registered L3 checks',
-    does:'L3 runs only where feature-map.md maps a check in .vocs/playbooks/formal/. Each check names its recheck command and the paths that require it.', calls:[], gates:[], writes:'read by vverify (L3)'},
+    does:'L3 runs only where feature-map.md maps a check in .vstack/formal/. Each check names its recheck command and the paths that require it.', calls:[], gates:[], writes:'read by vverify (L3)'},
   housekeep: {col:4, c:'app', inv:'app', blurb:'/housekeep — archive finished sessions',
     does:'App slash command, not part of the v* pack. Reviews older sessions for completion (latest request vs final response), protects recent / pinned / busy ones, archives on confirm and sends clean worktrees to Trash. Separate read-only stranded-worktree scan.', calls:[], gates:['confirm selection'], writes:'archived sessions; worktrees to system Trash'},
 };
@@ -641,13 +642,13 @@ const SC = [
      {w:'l', t:'Hand off', p:'Settled decisions → vspec + vslice (⏸ sign-off) → each slice built with vrefactor (pins first) or vfeature when behaviour changes. Permission/secrets holds stay.', f:'docs/specs/…'} ] },
  { id:'setup', name:'Repo setup', c:'--overlay',
    title:'vsetup — write and prove a repo overlay', ask:'“/vsetup in the vocs.io repo.”',
-   announce:'Playbook: vsetup · small — repo has no .vocs/playbooks yet',
+   announce:'Playbook: vsetup · small — repo has no .vstack overlay yet',
    chain:['vcore','vsetup','healthy checkout','learn facts','vgrill gaps','write overlay','run every command','light verdict','vmerge'],
    steps:[ {w:'u', t:'You ask', say:true, p:'/vsetup in a repo with no overlay.'}, ...START('vsetup','small'),
      {w:'l', t:'Healthy checkout first', p:'Deps installed, build and test runner start — a broken checkout produces a wrong map.'},
      {w:'l', t:'Learn the repo (facts)', p:'AGENTS/CLAUDE/CONTRIBUTING, scripts, CI, branch protection (gh api), recent merged PRs. Does CLAUDE.md actually import AGENTS.md?'},
      {w:'u', t:'Grill only the gaps', sk:'vgrill', gate:true, p:'Auto-merge or hold? High-risk areas? L2 stand-in where the real thing is off limits? Spec location? Anything never to do?'},
-     {w:'l', t:'Write the overlay', p:'feature-map (areas → paths → layers → commands, L2 recipe, L3 candidates), standards, merge (## Policy: auto | hold). Point at docs rather than copying.', f:'.vocs/playbooks/*'},
+     {w:'l', t:'Write the overlay', p:'policy.json, feature-map (areas → paths → layers → commands, L2 recipe, L3 candidates), standards, merge (## Policy: auto | hold). Point at docs rather than copying.', f:'.vstack/*'},
      {w:'l', t:'Prove the map', p:'Run every area\'s commands end to end once, save logs, fix what fails. A map never run is a guess.', f:'logs/'},
      {w:'s', t:'Light-path verdict', p:'Evidence = the map run; self-review.', f:'verdicts/<key>.json'},
      {w:'c', t:'PR via vmerge', p:'Refresh mode later: re-run every command, diff paths/scripts/CI jobs, propose the drift.'} ] },
@@ -660,7 +661,7 @@ const SC = [
      {w:'u', t:'Tool (+ dev dep if needed)', gate:true, p:'Default fast-check model-based tests in the normal suite; TLA+ only across processes. Repo rules: new dev deps need the owner\'s OK.'},
      {w:'l', t:'Bounds', p:'Runs, sequence length, fixed seed in CI / random locally with the seed printed, what the model leaves out.'},
      {w:'l', t:'Prove it can fail', p:'Deliberate bug on a scratch branch or test-only switch → readable counterexample → revert.', br:[['current code already breaks it → report as a bug → vbugfix (never weaken the property)','--danger']]},
-     {w:'l', t:'Register', p:'Property, tool, covers, paths, bounds, recheck command, broken-variant proof, Synced at.', f:'.vocs/playbooks/formal/permission-gating.md'},
+     {w:'l', t:'Register', p:'Property, tool, covers, paths, bounds, recheck command, broken-variant proof, Synced at.', f:'.vstack/formal/permission-gating.md'},
      {w:'c', t:'Same PR adds L3 to feature-map', p:'From then on vverify runs the recheck on any diff in those paths; a pass on stale code isn\'t a pass.'} ] },
  { id:'retro', name:'Retro', c:'--core',
    title:'vretro — improve the playbooks from how they were really used', ask:'“Run a retro on the last two weeks of playbook runs.”',
@@ -672,7 +673,7 @@ const SC = [
      {w:'l', t:'Patterns, not anecdotes', p:'Gates always answered the same way · round-limit loops · layers often INCONCLUSIVE · overridden size calls · no-playbook-fit notes · skills that didn\'t trigger · repeated corrections · term confusion · tool waste. Each verified against code; must still be true in 6 months.'},
      {w:'l', t:'Pick the highest fix', p:'1 structure → 2 automated check (show it fails on a real past mistake; ratchet for existing patterns) → 3 test → 4 docs/skill text; plus deleting rules that can no longer fire. Table: rule → enforced by.'},
      {w:'u', t:'Approve each proposal', gate:true, p:'Ranked by impact, each with run ids / PR / CI evidence and the exact diff or slice.'},
-     {w:'l', t:'Apply what you approved', br:[['skill change → notes/<skill>.md or overrides/<skill>.md (never the bundled copy) + upstream note','--core'],['overlay change → PR in the repo (vmerge)','--ship'],['larger → vspec spec / varchitect','--design']], p:'', f:'.vocs/playbooks/notes/*'},
+     {w:'l', t:'Apply what you approved', br:[['skill change → notes/<skill>.md or overrides/<skill>.md (never the bundled copy) + upstream note','--core'],['overlay change → PR in the repo (vmerge)','--ship'],['larger → vspec spec / varchitect','--design']], p:'', f:'.vstack/notes/*'},
      {w:'l', t:'Loop closes', p:'Next session\'s vcore loads the new notes/overrides at overlay step 5 — the playbooks now behave differently.', f:'runs.jsonl (end)'} ] },
  { id:'house', name:'Housekeep', c:'--app',
    title:'/housekeep — archive finished sessions safely (app command)', ask:'“/housekeep 3”',
