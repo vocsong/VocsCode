@@ -1,0 +1,33 @@
+name: Engine core
+
+on:
+  pull_request:
+    branches: [develop, master]
+    paths: ['engine/**', '.github/workflows/engine-core.yml']
+  push:
+    branches: [develop, master]
+    paths: ['engine/**', '.github/workflows/engine-core.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Engine core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.85.1 fmt --manifest-path engine/Cargo.toml --all -- --check
+      - run: cargo +1.85.1 clippy --manifest-path engine/Cargo.toml --locked --offline --all-targets -- -D warnings
+      - run: cargo +1.85.1 test --manifest-path engine/Cargo.toml --locked --offline
