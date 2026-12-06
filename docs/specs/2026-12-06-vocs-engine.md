@@ -275,7 +275,7 @@ All are Rust crates used only by the engine. None enters the Electron app, and n
 |---|---|---|
 | `rusqlite` with bundled SQLite | store | Transactional storage (section 4). Already in PR 920. |
 | `serde`, `serde_json` | protocol, worker protocol, CLI output | The JSON contract. |
-| `getrandom` | core | Unpredictable IDs and grant tokens. |
+| `getrandom` | engine process | Unpredictable IDs and grant tokens. |
 | `windows-sys` (Windows only) | transport, runner | Owner, ACL and drive-type checks on the state directory; Job Objects to end a worker's process tree. Needs `unsafe` in two small modules; every other crate forbids it. |
 | `rustix` (Unix only) | transport, runner | Effective user ID and process-group signals without `unsafe`. |
 

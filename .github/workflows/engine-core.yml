@@ -1,34 +1,45 @@
+# Check the standalone Vocs Engine workspace without gating desktop releases.
 name: Engine core
 
 on:
   pull_request:
     branches: [develop, master]
-    paths: ['engine/**', '.github/workflows/engine-core.yml']
-  push:
-    branches: [develop, master]
-    paths: ['engine/**', '.github/workflows/engine-core.yml']
+    paths: ['engine/**', '.github/workflows/engine-core.yml', 'scripts/engine-check.mjs']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: engine-core-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  core:
-    name: Engine core (${{ matrix.os }})
+  workspace:
+    name: Engine workspace (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    env:
-      RUSTFLAGS: -D warnings
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy
-      - run: cargo +1.89.0 fetch --manifest-path engine/Cargo.toml --locked
-      - run: cargo +1.89.0 fmt --manifest-path engine/Cargo.toml --all -- --check
-      - run: cargo +1.89.0 clippy --manifest-path engine/Cargo.toml --locked --offline --all-targets -- -D warnings
-      - run: cargo +1.89.0 test --manifest-path engine/Cargo.toml --locked --offline
+      - run: rustup show
+        working-directory: engine
+      - run: node scripts/engine-check.mjs static
+      - run: node scripts/engine-check.mjs test
+
+  engine:
+    name: engine
+    needs: [workspace]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require both workspace checks
+        env:
+          RESULT: ${{ needs.workspace.result }}
+        run: test "$RESULT" = success

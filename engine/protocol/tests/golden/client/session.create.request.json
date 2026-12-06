@@ -1,0 +1,1 @@
+{"v":1,"request_id":"rq_17","intent_id":"intent_42","op":"session.create","kind":"job","workspace":"fixture","harness":"pi","target":"local","auth_route":"offline"}

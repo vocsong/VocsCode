@@ -1,9 +1,22 @@
 [workspace]
-members = ["session-core"]
+members = ["core", "protocol", "store", "transport", "runner", "cli"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
-publish = false
+rust-version = "1.99"
+license = "MIT"
+
+[workspace.dependencies]
+vocs-engine-core = { path = "core" }
+vocs-engine-protocol = { path = "protocol" }
+vocs-engine-store = { path = "store" }
+vocs-engine-transport = { path = "transport" }
+vocs-engine-runner = { path = "runner" }
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+getrandom = "=0.4.3"
+windows-sys = "=0.101.0"
+rustix = "=1.1.6"
