@@ -1,6 +1,11 @@
 //! Opt-in proof through the built reference CLI and the real Pi worker (no Electron or account).
+//! Neither process attempted an outbound connection or lookup through the hooked Node network
+//! APIs during the run, from probe installation (preload or Pi extension load) through exit.
+//! This is not a packet-level guarantee.
 #![cfg(any(windows, target_os = "linux"))]
 
+#[path = "pi_offline/probes.rs"]
+mod probes;
 #[allow(dead_code)] // The shared harness also supports the fixture-worker suite.
 mod support;
 
@@ -11,8 +16,10 @@ use std::{
     process::Command,
 };
 
+use probes::Probes;
 use serde_json::{Value, json};
 use support::{Process, Profile, str_field, until};
+use vocs_engine_store::{Credentials, MAX_PAGE_EVENTS, Store};
 
 const OWNER: &str = "owner";
 const SCRIPTED: &str = include_str!("../../../tests/fixtures/pi-scripted-provider.mjs");
@@ -22,8 +29,7 @@ const CLOSED_PROXY: &str = "http://127.0.0.1:1";
 struct Fixture {
     engine: Profile,
     config: PathBuf,
-    node_probe: PathBuf,
-    pi_probe: PathBuf,
+    probes: Probes,
 }
 
 impl Fixture {
@@ -46,36 +52,7 @@ impl Fixture {
             .to_string(),
         )
         .unwrap();
-        let pi_probe = root.join("pi-env.json");
-        fs::write(
-            extensions.join("env-probe.js"),
-            format!(
-                r#"
-            import {{ writeFileSync }} from 'node:fs';
-            export default (pi) => pi.on('session_start', () => {{
-                writeFileSync({}, JSON.stringify(Object.keys(process.env)));
-            }});
-        "#,
-                json!(pi_probe)
-            ),
-        )
-        .unwrap();
-        // The worker itself scrubs env. Measure what arrived before its code runs, too.
-        let preload = root.join("env-at-launch.cjs");
-        let node_probe = root.join("node-env.json");
-        fs::write(
-            &preload,
-            format!(
-                r#"
-            const {{ TMP, TEMP, TMPDIR, PI_OFFLINE, PI_TELEMETRY }} = process.env;
-            require('node:fs').writeFileSync({}, JSON.stringify({{
-                names: Object.keys(process.env), TMP, TEMP, TMPDIR, PI_OFFLINE, PI_TELEMETRY,
-            }}));
-        "#,
-                json!(node_probe)
-            ),
-        )
-        .unwrap();
+        let probes = Probes::prepare(root, &extensions);
         let mut worker_env = json!({
             "PATH": env::var("PATH").expect("test needs PATH"),
             "TMPDIR": "{session_state}", "TMP": "{session_state}", "TEMP": "{session_state}",
@@ -87,25 +64,20 @@ impl Fixture {
         }
         let config = root.join("pi-config.json");
         fs::write(&config, json!({
-            "worker": {"program": node, "args": [json!("--require"), json!(preload), json!(worker)], "env": worker_env},
+            "worker": {"program": node, "args": [json!("--require"), json!(probes.preload), json!(worker)], "env": worker_env},
             "harness": {"id": "pi", "runtime": "sdk", "model": {"provider": "vocs-offline", "model": "scripted"}, "sdk": sdk, "profile": profile},
             "resources": resources
         }).to_string()).unwrap();
         Self {
             engine,
             config,
-            node_probe,
-            pi_probe,
+            probes,
         }
     }
 
     fn verify_launch_environment(&self, id: &str) {
-        let read = |path: &Path| -> Value {
-            serde_json::from_slice(&fs::read(path).expect("environment probe ran")).unwrap()
-        };
-        let node = read(&self.node_probe);
-        let pi = read(&self.pi_probe);
-        for names in [&node["names"], &pi] {
+        let [node, pi] = self.probes.markers();
+        for names in [&node["names"], &pi["names"]] {
             let names = names.as_array().unwrap();
             assert!(names.iter().any(|name| name == "PI_OFFLINE"));
             let leaked: Vec<_> = names
@@ -233,9 +205,18 @@ fn timeline(events: &[Value]) -> Vec<&str> {
                     match event["type"].as_str() {
                         Some("status") if event["status"] == "idle" => Some("idle"),
                         Some("item.upsert")
-                            if item["kind"] == "tool" && item["id"] == "write-note" =>
+                            if item["kind"] == "tool"
+                                && matches!(
+                                    item["id"].as_str(),
+                                    Some("write-note" | "read-source")
+                                ) =>
                         {
-                            item["status"].as_str()
+                            match item["status"].as_str() {
+                                Some("running") => Some("tool running"),
+                                Some("done") => Some("tool done"),
+                                Some("declined") => Some("tool declined"),
+                                _ => panic!("unexpected tool transcript status: {item}"),
+                            }
                         }
                         Some("item.upsert")
                             if item["kind"] == "assistant"
@@ -305,7 +286,13 @@ fn eng02_offline_turn_finishes_and_stops_the_worker() {
     let p = &fixture.engine;
     let server = p.serve(&fixture.config);
     let id = create_job(p);
-    submit(p, &id, "Offline fixture");
+    fs::write(
+        Path::new(&p.workspace()).join("source.txt"),
+        "Offline read fixture\n",
+    )
+    .unwrap();
+    let script = json!({"calls": [{"id": "read-source", "name": "read", "arguments": {"path": "source.txt"}}]});
+    submit(p, &id, &script.to_string());
     let finished = completed(p, &id);
     fixture.verify_launch_environment(&id);
     let events = p.events(&id, 0);
@@ -315,15 +302,29 @@ fn eng02_offline_turn_finishes_and_stops_the_worker() {
             "starting",
             "idle",
             "running",
+            "tool running",
+            "tool running",
+            "tool done",
             "COMPAT_OK",
             "turn completed",
             "idle",
             "attempt.finished"
         ]
     );
+    let read = events
+        .iter()
+        .map(|line| &line["data"]["event"]["item"])
+        .find(|item| item["id"] == "read-source" && item["status"] == "done")
+        .unwrap();
+    assert_eq!(read["name"], "read");
+    assert!(str_field(read, "output").contains("Offline read fixture"));
     check_finished_event(&events, &finished);
+    let children = fixture.probes.live_processes();
     stop_worker(p, &id, &finished);
+    children.assert_gone("session stop-worker");
     server.stop();
+    children.assert_gone("engine stop");
+    fixture.probes.assert_no_outbound();
 }
 
 fn follow(p: &Profile, id: &str, after: u64) -> Process {
@@ -439,15 +440,37 @@ fn held_write(decision: &str) {
     } else {
         assert_missing(&file);
     }
-    // The stop proof is a later event, so the reconnected stream is checked past completion.
-    stop_worker(p, &id, &finished);
-    until("the new follower sees the cleanup proof", || {
-        reconnect.assert_running();
-        received(&reconnect)
-            .iter()
-            .any(|e| e["kind"] == "writer.stopped")
-            .then_some(())
-    });
+    // Put a later event in the reconnected stream without stopping the live worker.
+    // This case exercises top-level stop with a live writer, unlike ENG-02.
+    assert_eq!(
+        p.rpc(
+            OWNER,
+            &[
+                "control",
+                "release",
+                "--session-id",
+                &id,
+                "--generation",
+                &finished["controller_generation"].to_string(),
+                "--revision",
+                &finished["revision"].to_string(),
+                "--intent-id",
+                "release",
+            ]
+        )["outcome"],
+        "accepted"
+    );
+    let after_release = finished["seq"].as_u64().unwrap() + 1;
+    until(
+        "the new follower sees the control release after completion",
+        || {
+            reconnect.assert_running();
+            received(&reconnect)
+                .iter()
+                .any(|e| e["seq"] == after_release && e["kind"] == "control.changed")
+                .then_some(())
+        },
+    );
     reconnect.kill();
     let tail = received(&reconnect);
     assert_eq!(tail[0]["seq"], cursor + 1);
@@ -461,14 +484,14 @@ fn held_write(decision: &str) {
         "starting",
         "idle",
         "running",
-        "running",
+        "tool running",
         "approval.requested",
         "approval.decided",
     ];
     if decision == "allow_once" {
-        expected.extend(["running", "done"]);
+        expected.extend(["tool running", "tool done"]);
     } else {
-        expected.push("declined");
+        expected.push("tool declined");
     }
     expected.extend(["COMPAT_OK", "turn completed", "idle", "attempt.finished"]);
     assert_eq!(timeline(&joined), expected);
@@ -482,7 +505,41 @@ fn held_write(decision: &str) {
             "attempt_id": attempt, "approval_id": approval, "decision": decision,
         })
     );
+    assert_eq!(p.snapshot(OWNER, &id)["writer"]["kind"], "live");
+    let children = fixture.probes.live_processes();
     server.stop();
+    children.assert_gone("engine stop");
+    fixture.probes.assert_no_outbound();
+    // Kernel containment can remove the processes even if serve forgot orderly shutdown.
+    let store = Store::open(
+        p.state().join("engine.sqlite3"),
+        Default::default(),
+        &mut || 1,
+    )
+    .unwrap();
+    let auth = Credentials {
+        client: &OWNER.into(),
+        token: &p.token(OWNER),
+    };
+    let tail = store
+        .events(
+            auth,
+            &id.into(),
+            after_release,
+            MAX_PAGE_EVENTS,
+            "shutdown-proof",
+        )
+        .unwrap()
+        .events;
+    let [proof] = tail.as_slice() else {
+        panic!("engine stop did not record writer cleanup: {tail:?}")
+    };
+    assert_eq!(proof.kind, "writer.stopped");
+    assert_eq!(
+        proof.data["proven"], true,
+        "engine stop did not record proven writer cleanup"
+    );
+    assert_eq!(proof.data["writer"], finished["writer"]["writer"]);
 }
 
 #[test]
