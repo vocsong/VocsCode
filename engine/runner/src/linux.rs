@@ -39,7 +39,7 @@ impl Tree {
                 else {
                     continue;
                 };
-                if pid == self.0.as_raw() {
+                if pid == self.0.as_raw_pid() {
                     continue;
                 }
                 let stat = match std::fs::read(entry.path().join("stat")) {
@@ -47,7 +47,7 @@ impl Tree {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                     Err(error) => return Err(error),
                 };
-                if stat_number::<i32>(&stat, 2)? == self.0.as_raw() {
+                if stat_number::<i32>(&stat, 2)? == self.0.as_raw_pid() {
                     return Ok(true);
                 }
             }
