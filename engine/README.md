@@ -5,9 +5,63 @@
 - `store`: transactional SQLite persistence for one engine profile.
 - `transport`: local request/reply interface and private file mailbox.
 - `runner`: worker supervision over stdio, plus the offline `vocs-fixture-worker`.
-- `cli`: `vocs-engine` skeleton; only `--version` is implemented.
+- `cli`: `vocs-engine`, the standalone engine process and reference client.
 
 From the repo root, run `node scripts/engine-check.mjs static` for formatting and Clippy, and `node scripts/engine-check.mjs test` for the Rust tests. Install Rust through rustup; `rust-toolchain.toml` selects the workspace toolchain.
+
+## CLI
+
+Build from `engine/` with `cargo build --locked -p vocs-engine-cli`. Use an absolute state path on a supported private local filesystem, outside the desktop profile and separate from any Job workspace. The engine starts only when you run `serve`; the reference transport does not listen on the network.
+
+Initialize from a trusted terminal. **The grant file is a credential.** Keep the redirection target in a private directory, use UTF-8 without BOM, and never put the token in arguments, logs or commits. These examples use shell variables for native absolute paths (`C:/…` on Windows). Use PowerShell 7.4+ or a shell that preserves UTF-8 when redirecting stdout.
+
+```sh
+vocs-engine init --state "$state" --workspace "$workspace" > "$grant"
+```
+
+`init` gives the owner Bot creation and creation in each explicit `--workspace` (repeatable). While the engine is stopped, use `grant create --state "$state" --client-id viewer --session-id "$session" --view` to issue a narrower grant. Select exactly one scope: `--session-id`, `--workspace`, or `--bot`. Only `--view`, `--control`, and `--approve` set permissions; none implies another. Use `grant revoke --state "$state" --grant-file "$viewerGrant" --session-id "$session"` to revoke that scope. Revoke an inherited Session grant separately from a creation grant.
+
+`serve --config` accepts this shape (paths below are examples for Windows; use the `.exe` suffix there):
+
+```json
+{
+  "worker": {
+    "program": "C:/fixture/vocs-cli-fixture-worker.exe",
+    "args": ["normal"],
+    "env": {}
+  },
+  "harness": {
+    "id": "pi", "runtime": "sdk",
+    "model": {"provider": "offline", "model": "fixture"},
+    "sdk": "C:/fixture/sdk", "profile": "C:/fixture/worker-profile"
+  },
+  "resources": "C:/fixture/resources",
+  "limits": {"max_workers": 2}
+}
+```
+
+Use only trusted worker programs. The environment is explicit and not inherited; `args` and `env` default to empty. After `max_workers` (default 2), admission still returns a receipt, but dispatch fails instead of queuing. Optional runner limits are `start_timeout_ms`, `stop_grace_ms`, `exit_grace_ms`, `termination_grace_ms`, `stderr_bytes`, `inbound_messages` and `outbound_messages`. Omitted limits use the runner defaults; unknown config keys are errors. Doctor checks this local profile only: containment is verified at worker launch, and no provider sign-in or billing route is probed.
+
+Start in one terminal and leave it running while using commands in another:
+
+```sh
+vocs-engine serve --state "$state" --config "$config"
+```
+
+```sh
+vocs-engine session create --state "$state" --grant-file "$grant" --kind job --workspace "$workspace" --intent-id create-1
+vocs-engine control acquire --state "$state" --grant-file "$grant" --session-id "$session" --generation 0 --revision 1 --intent-id acquire-1
+vocs-engine turn submit --state "$state" --grant-file "$grant" --session-id "$session" --generation 1 --revision 2 --text 'Offline fixture' --intent-id turn-1
+vocs-engine session events --state "$state" --grant-file "$grant" --session-id "$session" --follow --after-seq 0
+vocs-engine approval decide --state "$state" --grant-file "$grant" --session-id "$session" --attempt-id "$attempt" --approval-id "$approval" --decision allow_once --intent-id decide-1
+vocs-engine stop --state "$state"
+```
+
+Set `$session` from the creation receipt and `$attempt`/`$approval` from `session get` or `approval.requested`. `--decision deny` is also supported. Use the current controller generation and read the Session's revision before each new turn. A receipt says **admitted**, not completed. Retrying after a lost reply requires the original intent ID and unchanged operation fields; read the outcome separately. With `--follow`, stdout is NDJSON; reconnect with `--after-seq` set to the last event you consumed. Disconnecting does not stop an attempt or decide its pending approval.
+
+`session stop --attempt-id` stops an active attempt. `session stop-worker --writer` stops an idle worker without changing its last outcome; use the writer number from `session get`. Wait for confirmed cleanup before creating a Job successor with `--predecessor`. The top-level `stop` requests shutdown of the engine and all its workers. Wait for `serve` to exit before running owner commands. Use `session reconcile --writer-stopped` only after confirming the writer has stopped; recovery never replays an admitted turn.
+
+Client stdout contains only JSON replies or event lines. Diagnostics go to stderr. Exit codes: **0** success (or admission), **1** engine error reply, **2** usage or invalid local config, **3** unavailable engine, timeout or an already-running engine for an exclusive command. A timeout is not cancellation.
 
 ## Store
 
