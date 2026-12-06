@@ -42,6 +42,8 @@ vocs-engine init --state "$state" --workspace "$workspace" > "$grant"
 
 Use only trusted worker programs. The environment is explicit and not inherited; `args` and `env` default to empty. An `env` value equal to `{session_state}` is replaced with that Session's absolute worker state directory; no other interpolation is performed. After `max_workers` (1–16, default 2), admission still returns a receipt, but dispatch fails instead of queuing. Runner timeouts (`start_timeout_ms`, `stop_grace_ms`, `exit_grace_ms`, `termination_grace_ms`) range from 0 to 60,000 ms. `stderr_bytes` ranges from 0 to 1 MiB, `inbound_messages` from 1 to 128, and `outbound_messages` from 1 to 32, plus the runner's reserved stop slot. Omitted limits use the runner defaults; unknown config keys are errors. `info` and `doctor` require a current grant of any scope. Doctor checks this local profile only: containment is verified at worker launch, and no provider sign-in or billing route is probed.
 
+Before `ready` the worker may send only `event` and `native_ref` lines; a `fatal` before `ready` is a start failure, and any other message before `ready` is a protocol violation.
+
 Start in one terminal and leave it running while using commands in another:
 
 ```sh
@@ -67,7 +69,7 @@ The store schema is still version 1; any schema change after this slice lands re
 
 ### Offline Pi proof
 
-With Node 22 and Pi SDK 1.8.0 installed separately, run from the repo root:
+On Windows or Linux, with Node 22 and Pi SDK 1.8.0 installed separately, run from the repo root:
 
 ```sh
 VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/engine-check.mjs pi
@@ -77,7 +79,7 @@ This builds `dist/engine-worker/worker.mjs` and runs `pi_offline` against the bu
 
 The test prepares a fresh Pi profile without `auth.json`: it copies `tests/fixtures/pi-scripted-provider.mjs` to `extensions/scripted.js` and writes `settings.json` with `{"compaction":{"enabled":false},"retry":{"enabled":false}}`. The provider answers in-process; its base URL uses a closed loopback port. The engine does not prepare or seed the profile.
 
-In `serve --config`, set `worker.program` to the absolute Node executable and pass the absolute bundle path in `worker.args`. Supply only `PATH`, `SystemRoot` on Windows, `TMPDIR`, `TMP` and `TEMP` set to `{session_state}`, `PI_OFFLINE=1`, and `PI_TELEMETRY=0` in `worker.env` (the values are strings). Use absolute `resources`, `harness.sdk`, and `harness.profile` paths; set the harness to `pi` / `sdk` with `model: {"provider":"vocs-offline","model":"scripted"}`. Use a disposable workspace for a Job Session; a Bot Session has no workspace.
+In `serve --config`, set `worker.program` to the absolute Node executable. A production config passes only the absolute bundle path in `worker.args`; the offline proof adds `--require` and the absolute path of its Node launch probe before the bundle path. Supply only `PATH`, `SystemRoot` on Windows, `TMPDIR`, `TMP` and `TEMP` set to `{session_state}`, `PI_OFFLINE=1`, and `PI_TELEMETRY=0` in `worker.env` (the values are strings). Use absolute `resources`, `harness.sdk`, and `harness.profile` paths; set the harness to `pi` / `sdk` with `model: {"provider":"vocs-offline","model":"scripted"}`. Use a disposable workspace for a Job Session; a Bot Session has no workspace.
 
 ## Store
 
