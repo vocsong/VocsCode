@@ -194,7 +194,7 @@ fn child_process_crashes_and_exclusive_writer() {
         match mode.as_str() {
             "before" => store.fault = Some(Fault::BeforeCommit),
             "after" => store.fault = Some(Fault::AfterCommit),
-            "intent" => (),
+            "intent" | "idle" => (),
             "starting" => store.fault = Some(Fault::Starting),
             _ => panic!("unknown mode"),
         }
@@ -210,6 +210,15 @@ fn child_process_crashes_and_exclusive_writer() {
             Observation::Starting,
             &mut ids,
         );
+        if mode == "idle" {
+            for observation in [
+                Observation::Running,
+                Observation::Finished(Terminal::Completed),
+            ] {
+                obs(&mut store, &id, dispatch(&t), observation, &mut ids);
+            }
+            std::process::exit(85);
+        }
         panic!("child missed fail point");
     }
     for (mode, exit) in [
@@ -364,6 +373,131 @@ fn child_process_crashes_and_exclusive_writer() {
 }
 
 #[test]
+fn crash_recovers_idle_live_writer_and_blocks_dispatch_and_successor() {
+    let file = Db::new();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let mut store = file.open();
+    let path = "C:/fixture";
+    store
+        .add_grant(auth(&alice), Scope::WorkspaceCreate(path), FULL, &mut clock)
+        .unwrap();
+    let id = create(&mut store, &alice, "job", Some(path), None, &mut ids)
+        .unwrap()
+        .receipt
+        .unwrap()
+        .session_id;
+    assert_eq!(id.as_str(), "Session-1");
+    admit(
+        &mut store,
+        &alice,
+        &id,
+        "control",
+        Command::Acquire {
+            generation: 0,
+            expected_revision: 1,
+        },
+        &mut ids,
+    )
+    .unwrap();
+    drop(store);
+    let child = Process::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::child_process_crashes_and_exclusive_writer",
+        ])
+        .env("VOCS_STORE_TEST_CHILD", "idle")
+        .env("VOCS_STORE_TEST_DATABASE", file.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        child.status.code(),
+        Some(85),
+        "{} {}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let mut store = file.open();
+    let recovered = store.snapshot(auth(&alice), &id).unwrap();
+    assert_eq!(
+        recovered.writer,
+        core::WriterState::Unproven {
+            reason: "engine restarted".into()
+        }
+    );
+    assert_eq!(
+        recovered.attempt.as_ref().unwrap().outcome,
+        Some(core::Outcome::Completed)
+    );
+    assert_eq!(
+        store
+            .events(auth(&alice), &id, recovered.seq - 1, 2, "r")
+            .unwrap()
+            .events[0]
+            .kind,
+        "writer.stopped"
+    );
+    assert!(matches!(
+        create(
+            &mut store,
+            &alice,
+            "successor",
+            Some(path),
+            Some(&id),
+            &mut ids
+        ),
+        Err(Error::Core(core::Error::WorkspaceBusy))
+    ));
+    assert!(matches!(
+        admit(
+            &mut store,
+            &alice,
+            &id,
+            "blocked",
+            Command::Submit {
+                generation: recovered.generation,
+                expected_revision: recovered.revision,
+                input: "next".into()
+            },
+            &mut ids
+        ),
+        Err(Error::Core(core::Error::RecoveryRequired))
+    ));
+    drop(store);
+    assert_eq!(file.open().snapshot(auth(&alice), &id).unwrap(), recovered);
+}
+
+#[test]
+fn oversized_stop_reason_does_not_change_writer() {
+    let file = Db::new();
+    let mut store = file.open();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let id = bot(&mut store, &alice, &mut ids);
+    submit(&mut store, &alice, &id, &mut ids);
+    store.writer_started(&id, &mut clock).unwrap();
+    let before = store.snapshot(auth(&alice), &id).unwrap();
+    assert!(matches!(
+        store.writer_stopped(&id, false, "x".repeat(MAX_LINE_BYTES + 1), &mut clock),
+        Err(Error::Core(core::Error::InvalidRequest))
+    ));
+    assert_eq!(store.snapshot(auth(&alice), &id).unwrap(), before);
+    store
+        .writer_stopped(&id, false, "x".repeat(MAX_LINE_BYTES), &mut clock)
+        .unwrap();
+}
+
+#[test]
+fn native_reference_on_missing_session_is_not_found() {
+    let file = Db::new();
+    let store = file.open();
+    assert!(matches!(
+        store.native_ref(&"missing".into()),
+        Err(Error::Core(core::Error::NotFound))
+    ));
+}
+
+#[test]
 fn native_reference_survives_reopen_and_is_not_a_client_fact() {
     let file = Db::new();
     let mut store = file.open();
@@ -371,20 +505,13 @@ fn native_reference_survives_reopen_and_is_not_a_client_fact() {
     let mut ids = TestIds(0);
     let id = bot(&mut store, &alice, &mut ids);
     let other = bot(&mut store, &BOB.into(), &mut ids);
-    let admitted = submit(&mut store, &alice, &id, &mut ids).receipt.unwrap();
-    store
-        .channel_lost(
-            &id,
-            &store
-                .snapshot(auth(&alice), &id)
-                .unwrap()
-                .attempt
-                .unwrap()
-                .id,
-            &mut clock,
-        )
-        .unwrap();
+    let turn = submit(&mut store, &alice, &id, &mut ids);
     store.writer_started(&id, &mut clock).unwrap();
+    let attempt = dispatch(&turn);
+    for observation in [Observation::Starting, Observation::Running] {
+        obs(&mut store, &id, attempt, observation, &mut ids);
+    }
+    let admitted = turn.receipt.clone().unwrap();
     let reference = r#"{"adapter":"opaque-private-fixture"}"#;
     let before = store.snapshot(auth(&alice), &id).unwrap();
     let page = store
@@ -417,6 +544,13 @@ fn native_reference_survives_reopen_and_is_not_a_client_fact() {
         admitted
     );
     assert!(store.native_ref(&other).unwrap().is_none());
+    obs(
+        &mut store,
+        &id,
+        attempt,
+        Observation::Finished(Terminal::Completed),
+        &mut ids,
+    );
     store
         .writer_stopped(&id, true, "worker exited".into(), &mut clock)
         .unwrap();

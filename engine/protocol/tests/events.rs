@@ -146,12 +146,30 @@ fn core_events_produce_the_client_goldens() {
             include_str!("golden/events/stop.requested.json"),
         ),
         (
-            worker,
+            worker.clone(),
             OutcomeObserved {
                 attempt: attempt(),
                 outcome: core::Terminal::Completed,
             },
             include_str!("golden/events/attempt.finished.json"),
+        ),
+        (
+            worker.clone(),
+            OutcomeObserved {
+                attempt: attempt(),
+                outcome: core::Terminal::Cancelled,
+            },
+            include_str!("golden/events/attempt.finished.cancelled.json"),
+        ),
+        (
+            worker,
+            OutcomeObserved {
+                attempt: attempt(),
+                outcome: core::Terminal::Failed {
+                    reason: "worker failed".into(),
+                },
+            },
+            include_str!("golden/events/attempt.finished.failed.json"),
         ),
         (
             engine,

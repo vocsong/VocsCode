@@ -739,17 +739,17 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
         ),
         Input::WriterStarted => {
             require(
-                s.writer == WriterState::Absent && s.successor.is_none(),
+                s.writer == WriterState::Absent
+                    && s.successor.is_none()
+                    && s.attempt
+                        .as_ref()
+                        .is_some_and(|a| a.phase == Phase::Admitted && a.outcome.is_none()),
                 Error::InvalidState,
             )?;
             (Actor::Engine, EventKind::WriterStarted, None, vec![])
         }
         Input::WriterStopped { proven, reason } => {
-            require(s.writer == WriterState::Live, Error::InvalidState)?;
-            require(
-                s.attempt.as_ref().is_none_or(|a| a.outcome.is_some()),
-                Error::InvalidState,
-            )?;
+            require(s.writer != WriterState::Absent, Error::InvalidState)?;
             (
                 Actor::Engine,
                 EventKind::WriterStopped { proven, reason },
@@ -958,6 +958,11 @@ pub fn apply(session: &mut Session, event: &Event) {
         } => {
             s.controller = None;
             s.generation = *generation;
+            if s.writer == WriterState::Live {
+                s.writer = WriterState::Unproven {
+                    reason: "worker channel lost".into(),
+                };
+            }
             patch(s, attempt, |a| finish(a, Outcome::Unknown));
         }
         EventKind::Reconciled {

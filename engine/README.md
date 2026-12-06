@@ -15,7 +15,9 @@ Use a private local database per engine profile, with one engine writer. Never o
 
 The store commits before returning dispatch effects. On reopen it fences every in-flight attempt to `Unknown` and never redispatches it. This slice does not reattach to a surviving worker. After `WriteUncertain`, close and reopen before checking the saved receipt with the same intent; don't assume the write failed. Operations and events are not pruned in this slice.
 
-Commit `writer.started` before calling the runner: it means the engine is about to start, or has started, this Session's worker. Then record the attempt as starting. A live writer may serve later turns of the same Session, but holds its workspace against other Sessions even after a terminal turn. Fence an in-flight attempt before recording its writer's stop. Recovery marks any remaining live writer unproven; reconcile with confirmed termination before starting another worker or handing off the workspace.
+Commit `writer.started` before calling the runner: it means the engine is about to start, or has started, this Session's worker. Then record the attempt as starting. A live writer may serve later turns of the same Session, but holds its workspace against other Sessions even after a terminal turn. Losing the worker channel fences the attempt and makes its live writer unproven in the same event. Record any later cleanup evidence independently of the attempt. Recovery marks any remaining live writer unproven; confirm termination before starting another worker or handing off the workspace. If reconciliation only clears the writer fence, `writer.reconciled` records the owner's reason without changing the attempt outcome.
+
+Doctor `detail` sanitisation is the producer's responsibility and is tested with the engine checks in S2b and the provider checks in S3d.
 
 The store keeps the last native reference as private per-Session adapter state, not a client-visible fact. Its JSON object is capped at half the worker line limit to leave room for the rest of `start`; the runner still validates the assembled line.
 

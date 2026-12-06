@@ -40,7 +40,7 @@ fn client_goldens_round_trip() {
         .unwrap();
         assert_eq!(line, encoded + "\n", "{name}");
     }
-    assert_eq!(counts, [14, 14, 17, 1]);
+    assert_eq!(counts, [14, 18, 17, 1]);
 }
 
 #[test]
@@ -108,7 +108,8 @@ fn stop_attempt_is_part_of_canonical_request() {
 
 #[test]
 fn request_id_limit_counts_characters_not_bytes() {
-    for (count, valid) in [(200, true), (201, false)] {
+    let limit = vocs_engine_core::MAX_INTENT_CHARS;
+    for (count, valid) in [(limit, true), (limit + 1, false)] {
         let id = "🦉".repeat(count);
         let line = format!(r#"{{"v":1,"request_id":"{id}","op":"engine.info"}}"#);
         let result = Request::decode(line.as_bytes());

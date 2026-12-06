@@ -161,7 +161,105 @@ fn completed_turn_keeps_live_writer_but_allows_its_next_turn() {
 }
 
 #[test]
-fn writer_transitions_refuse_wrong_state_and_require_attempt_fence() {
+fn channel_loss_fences_writer_before_reconcile_and_allows_late_cleanup() {
+    for confirmed in [false, true] {
+        let mut f = Fixture::new();
+        f.running();
+        f.step(Input::ChannelLost {
+            attempt: &f.attempt(),
+        })
+        .unwrap();
+        assert_eq!(
+            f.session.snapshot().writer,
+            WriterState::Unproven {
+                reason: "worker channel lost".into()
+            }
+        );
+        f.acquire();
+        assert_eq!(f.submit("blocked", "next"), Err(Error::RecoveryRequired));
+        f.owner(
+            "reconcile",
+            Command::Reconcile {
+                generation: 3,
+                reason: "owner inspected".into(),
+                writer_stopped: confirmed,
+            },
+        )
+        .unwrap();
+        if !confirmed {
+            assert_eq!(
+                f.submit("still blocked", "next"),
+                Err(Error::RecoveryRequired)
+            );
+            f.step(Input::WriterStopped {
+                proven: true,
+                reason: "tree exited".into(),
+            })
+            .unwrap();
+            // Unconfirmed attempt reconciliation remains a separate fence.
+            f.owner(
+                "confirm",
+                Command::Reconcile {
+                    generation: 3,
+                    reason: "confirmed".into(),
+                    writer_stopped: true,
+                },
+            )
+            .unwrap();
+        }
+        f.submit("next", "next").unwrap();
+        assert_eq!(f.worker(Observation::Starting), Err(Error::InvalidState));
+        f.step(Input::WriterStarted).unwrap();
+        f.worker(Observation::Starting).unwrap();
+        f.step(Input::WriterStopped {
+            proven: false,
+            reason: "late cleanup unproven".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            f.session.snapshot().writer,
+            WriterState::Unproven {
+                reason: "late cleanup unproven".into()
+            }
+        );
+        assert_eq!(
+            f.submit("blocked again", "next"),
+            Err(Error::RecoveryRequired)
+        );
+    }
+}
+
+#[test]
+fn writer_intent_requires_pending_dispatch_on_an_unsuperseded_session() {
+    let mut f = Fixture::new();
+    assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
+    f.acquire();
+    f.submit("turn", "hello").unwrap();
+    let pending = f.session.snapshot().clone();
+    f.step(Input::ChannelLost {
+        attempt: &f.attempt(),
+    })
+    .unwrap();
+    assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
+    f.session = pending.clone().into();
+    f.worker(Observation::DispatchFailed {
+        reason: "no worker".into(),
+    })
+    .unwrap();
+    assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
+    let mut wrong_phase = pending.clone();
+    wrong_phase.attempt.as_mut().unwrap().phase = Phase::Starting;
+    f.session = wrong_phase.into();
+    assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
+    // Isolate the successor predicate from the other start preconditions.
+    let mut superseded = pending;
+    superseded.successor = Some("successor".into());
+    f.session = superseded.into();
+    assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
+}
+
+#[test]
+fn writer_transitions_refuse_wrong_state_and_accept_updated_stop_proof() {
     let mut f = Fixture::new();
     let stop = || Input::WriterStopped {
         proven: false,
@@ -176,14 +274,13 @@ fn writer_transitions_refuse_wrong_state_and_require_attempt_fence() {
     assert_eq!(started.events[0].ts_ms, f.now);
     assert_eq!(started.events[0].revision, before + 1);
     assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
-    assert_eq!(f.step(stop()), Err(Error::InvalidState));
     f.step(Input::ChannelLost {
         attempt: &f.attempt(),
     })
     .unwrap();
     f.step(stop()).unwrap();
     assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
-    assert_eq!(f.step(stop()), Err(Error::InvalidState));
+    f.step(stop()).unwrap();
     // Exercise the Starting guard directly with an admitted attempt and an unproven writer.
     let mut snapshot = f.session.snapshot().clone();
     snapshot.attempt.as_mut().unwrap().outcome = None;
