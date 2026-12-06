@@ -69,12 +69,14 @@ impl PrivateDir {
         }
         checked.push(std::path::MAIN_SEPARATOR_STR);
         #[cfg(windows)]
-        {
+        let mut parent = {
             crate::windows::check_drive(&checked)?;
-            pins.push(crate::windows::pin_dir(&checked, false)?);
-        }
+            let (pin, rights) = crate::windows::pin_dir(&checked, false)?;
+            pins.push(pin);
+            rights
+        };
         #[cfg(target_os = "linux")]
-        crate::linux::check_dir(&metadata(&checked)?, false)?;
+        let mut parent = metadata(&checked)?;
         while let Some(component) = components.next() {
             let Component::Normal(name) = component else {
                 return Err(Redirected);
@@ -93,24 +95,32 @@ impl PrivateDir {
                 && std::fs::symlink_metadata(checked.join(name))
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             {
-                crate::linux::check_volume(&checked, &metadata(&checked)?)?;
+                crate::linux::check_child(&parent, rustix::process::geteuid().as_raw())?;
+                crate::linux::check_volume(&checked, &parent)?;
                 crate::linux::create_dir(&checked.join(name))?;
             }
             checked.push(name);
             #[cfg(windows)]
             {
                 if leaf && create {
+                    parent.check_child(&crate::windows::RedirectRights::default())?;
                     crate::windows::create_dir(&checked)?;
                 }
-                pins.push(crate::windows::pin_dir(&checked, leaf)?);
+                let (pin, rights) = crate::windows::pin_dir(&checked, leaf)?;
+                parent.check_child(&rights)?;
+                pins.push(pin);
+                parent = rights;
             }
             #[cfg(target_os = "linux")]
             {
                 let metadata = metadata(&checked)?;
                 crate::linux::check_dir(&metadata, leaf)?;
+                use std::os::unix::fs::MetadataExt;
+                crate::linux::check_child(&parent, metadata.uid())?;
                 if leaf {
                     crate::linux::check_volume(&checked, &metadata)?;
                 }
+                parent = metadata;
             }
             #[cfg(not(any(windows, target_os = "linux")))]
             {
@@ -204,13 +214,18 @@ mod tests {
     #[test]
     fn rejects_foreign_owned_directory() {
         if rustix::process::geteuid().is_root() {
-            eprintln!("not exercised: /usr foreign-owner fixture needs a non-root account");
-            return;
+            let fixture = crate::tests::Fixture::new();
+            let leaf = fixture.0.join("foreign");
+            drop(PrivateDir::create(&leaf).unwrap());
+            std::os::unix::fs::chown(&leaf, Some(65534), None)
+                .expect("chown foreign-owner fixture");
+            assert_eq!(PrivateDir::open(&leaf).err(), Some(ForeignOwner));
+        } else {
+            assert_eq!(
+                PrivateDir::open(Path::new("/usr")).err(),
+                Some(ForeignOwner)
+            );
         }
-        assert_eq!(
-            PrivateDir::open(Path::new("/usr")).err(),
-            Some(ForeignOwner)
-        );
     }
 
     #[cfg(target_os = "linux")]
@@ -257,13 +272,13 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn rejects_ancestor_with_delete_child_access() {
+    fn rejects_ancestor_with_add_and_delete_child_access() {
         let fixture = crate::tests::Fixture::new();
         let leaf = fixture.0.join("state");
         drop(PrivateDir::create(&leaf).unwrap());
         let status = std::process::Command::new("icacls.exe")
             .arg(&fixture.0)
-            .args(["/grant", "*S-1-1-0:(DC)"])
+            .args(["/grant", "*S-1-1-0:(AD,DC)"])
             .output()
             .unwrap();
         assert!(status.status.success());

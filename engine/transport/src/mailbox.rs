@@ -198,20 +198,16 @@ pub struct MailboxEngine {
 }
 
 impl MailboxEngine {
-    /// Redacted operational notices; no name, frame or grant is exposed.
-    pub fn next_issue(&mut self) -> Option<Error> {
-        self.issues.pop_front()
-    }
-
     fn notice(&mut self, error: Error) {
-        if self.issues.len() < PENDING_LIMIT {
+        if !self.issues.contains(&error) {
             self.issues.push_back(error);
         }
     }
 
     fn cleanup(&mut self, path: &Path, remove: impl FnOnce(&Path) -> Result<(), Error>) {
-        if !self.blocked.contains(path) && remove(path).is_err() {
-            self.blocked.insert(path.into());
+        if remove(path).is_ok() {
+            self.blocked.remove(path);
+        } else if self.blocked.insert(path.into()) {
             self.notice(Error::CleanupFailed);
         }
     }
@@ -279,9 +275,6 @@ impl MailboxEngine {
         }
         entries.sort_unstable();
         for (_, path) in entries {
-            if self.blocked.contains(&path) {
-                continue;
-            }
             let name = path.file_name().ok_or(Error::Io)?;
             match stat(&dirs.replies.path().join(name)) {
                 Ok(Some(_)) => {
@@ -366,6 +359,10 @@ impl MailboxEngine {
 }
 
 impl EngineTransport for MailboxEngine {
+    fn next_issue(&mut self) -> Option<Error> {
+        self.issues.pop_front()
+    }
+
     fn take(&mut self) -> Result<Option<Frame>, Error> {
         self.take_with(read_frame)
     }
@@ -557,6 +554,14 @@ fn flush_directory(_: &Path) -> io::Result<()> {
 }
 
 fn read_frame<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
+    read_frame_into(path, &mut Vec::new(), || ())
+}
+
+fn read_frame_into<T: DeserializeOwned>(
+    path: &Path,
+    bytes: &mut Vec<u8>,
+    before_read: impl FnOnce(),
+) -> Result<Option<T>, Error> {
     let Some(meta) = stat(path)? else {
         return Ok(None);
     };
@@ -567,23 +572,19 @@ fn read_frame<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
         Err(_) => return Err(Error::Io),
     };
     frame_size(&file.metadata().map_err(io_error)?)?;
-    let mut bytes = Vec::with_capacity(size);
-    read_bounded(&file, &mut bytes)?;
-    if bytes.len() != frame_size(&file.metadata().map_err(io_error)?)? {
-        return Err(Error::Io);
-    }
-    let text = std::str::from_utf8(&bytes).map_err(|_| Error::NonUtf8Frame)?;
-    serde_json::from_str(text)
-        .map(Some)
-        .map_err(|_| Error::MalformedFrame)
-}
-
-fn read_bounded(reader: impl Read, bytes: &mut Vec<u8>) -> Result<(), Error> {
-    reader
+    bytes.reserve(size);
+    before_read();
+    (&file)
         .take(MAX_LINE_BYTES as u64)
         .read_to_end(bytes)
         .map_err(io_error)?;
-    Ok(())
+    if bytes.len() != frame_size(&file.metadata().map_err(io_error)?)? {
+        return Err(Error::Io);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::NonUtf8Frame)?;
+    serde_json::from_str(text)
+        .map(Some)
+        .map_err(|_| Error::MalformedFrame)
 }
 
 fn frame_size(meta: &Metadata) -> Result<usize, Error> {
@@ -931,6 +932,61 @@ mod tests {
         assert!(path.join("child").exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn answered_request_retries_retirement_and_client_collects() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        let mut engine = mailbox.engine().unwrap();
+        let name = mailbox
+            .submit(
+                &encode(&frame("retry-retire")).unwrap(),
+                Instant::now(),
+                TIMEOUT,
+            )
+            .unwrap();
+        assert!(engine.take().unwrap().is_some());
+        let request = fixture.0.join("requests").join(&name);
+        let pin = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&request)
+            .unwrap();
+        let reply = reply("retry-retire", "fixture");
+        engine.reply(&reply).unwrap();
+        assert!(request.exists(), "the first retirement must fail");
+        assert_eq!(engine.next_issue(), Some(Error::CleanupFailed));
+        drop(pin);
+        assert!(
+            engine.take().unwrap().is_none(),
+            "do not dispatch an answered request again"
+        );
+        assert!(!request.exists(), "the next pass must retry retirement");
+        assert!(
+            mailbox
+                .collect(&name, Some("retry-retire"), Instant::now(), TIMEOUT)
+                .unwrap()
+                == reply
+        );
+    }
+
+    #[test]
+    fn distinct_notices_survive_repeated_io_failures() {
+        let fixture = Fixture::new();
+        let mailbox = open(&fixture);
+        let mut engine = mailbox.engine().unwrap();
+        for _ in 0..PENDING_LIMIT * 2 {
+            engine.notice(Error::Io);
+        }
+        engine.notice(Error::DirectoryFlushFailed);
+        assert_eq!(engine.next_issue(), Some(Error::Io));
+        assert_eq!(engine.next_issue(), Some(Error::DirectoryFlushFailed));
+        assert_eq!(engine.next_issue(), None);
+    }
+
     #[test]
     fn published_reply_survives_post_rename_flush_failure() {
         let fixture = Fixture::new();
@@ -964,16 +1020,16 @@ mod tests {
         let fixture = Fixture::new();
         let path = fixture.0.join("growth");
         fs::write(&path, b"{}").unwrap();
-        let file = File::open(&path).unwrap();
-        assert_eq!(frame_size(&file.metadata().unwrap()), Ok(2));
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(MAX_LINE_BYTES as u64 + 1024)
-            .unwrap();
         let mut bytes = Vec::new();
-        read_bounded(&file, &mut bytes).unwrap();
+        let result = read_frame_into::<Frame>(&path, &mut bytes, || {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(MAX_LINE_BYTES as u64 + 1024)
+                .unwrap();
+        });
+        assert_eq!(result.err(), Some(Error::FrameTooLarge));
         assert_eq!(bytes.len(), MAX_LINE_BYTES);
     }
 
