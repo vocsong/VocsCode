@@ -93,9 +93,21 @@ describe('transcript timestamps', () => {
   it('gives reasoning on a message’s row the message’s time once, and reasoning alone a time of its own', () => {
     const { container } = show();
     expect(container.querySelector('[data-item-id="a1"] .thinking .stamp')).toBeNull();
-    expect(stampsOf(container, 'a1').map((el) => el.className)).toEqual(['stamp msg-stamp']);
+    expect(stampsOf(container, 'a1').map((el) => el.className)).toEqual(['stamp msg-foot-stamp']);
     expect(container.querySelector('[data-item-id="r1"] .thinking-toggle')).not.toBeNull();
     expect(stampsOf(container, 'r1').map((el) => el.getAttribute('datetime'))).toEqual([new Date(s(2)).toISOString()]);
+    expect(stampsOf(container, 'r1').map((el) => el.className)).toEqual(['stamp msg-stamp']);
+  });
+
+  it('puts a finished reply’s time just right of its copy button, and keeps a streaming reply’s in the column', () => {
+    const { container } = show();
+    const foot = container.querySelector('[data-item-id="a2"] .msg-foot');
+    expect([...foot!.children].map((el) => el.className)).toEqual(['msg-action msg-copy-response', 'stamp msg-foot-stamp']);
+    cleanup();
+    useStore.setState({ transcripts: { [SID]: [{ id: 'live', kind: 'assistant', ts: s(1), text: 'Still writing', streaming: true }] }, loaded: { [SID]: true } });
+    const live = render(<Transcript session={session} />).container;
+    expect(live.querySelector('[data-item-id="live"] .msg-foot')).toBeNull();
+    expect(stampsOf(live, 'live').map((el) => el.className)).toEqual(['stamp msg-stamp']);
   });
 
   it('dates a stretch of work from its first entry, and says in the tooltip how long a step took and when an approval was answered', () => {

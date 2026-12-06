@@ -198,6 +198,7 @@ function AssistantMessageBody({
   // own: open while it streams with no prose yet, one collapsed toggle once it is done.
   const thinkingLive = !item.text && !!item.thinking && !!item.streaming;
   const expanded = open ?? thinkingLive;
+  const copyable = !isWeb && !item.streaming && item.text.trim() !== '';
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(item.text);
@@ -208,9 +209,10 @@ function AssistantMessageBody({
   };
   return (
     <div className={`msg msg-assistant ${item.phase === 'plan' ? 'msg-plan' : ''}`}>
-      {/* One time per row, floated into the right-hand column the step times share, so it costs no
-          height: on the reasoning toggle's line when there is one, else beside the first line of prose. */}
-      <Stamp ts={item.ts} className="msg-stamp" />
+      {/* One time per row. A finished reply shows it beside its copy button; a row without one
+          (streaming, reasoning only, web) floats it into the right-hand column the step times share,
+          so it costs no height: on the reasoning toggle's line, else beside the first line of prose. */}
+      {!copyable && <Stamp ts={item.ts} className="msg-stamp" />}
       {item.thinking && showThinking && (
         <div className={`thinking ${expanded ? 'open' : ''}`}>
           <button type="button" className="thinking-toggle" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
@@ -221,10 +223,13 @@ function AssistantMessageBody({
       )}
       {item.text && <div key={`${sessionId}:${cwd}`} ref={body} className={`md ${item.streaming ? 'streaming' : ''}`} dangerouslySetInnerHTML={markup} />}
       {item.phase === 'plan' && <Badge tone="purple">plan</Badge>}
-      {!isWeb && !item.streaming && item.text.trim() !== '' && (
-        <button type="button" className="msg-action msg-copy-response" title="Copy response" aria-label="Copy response" onClick={() => void copy()}>
-          <Icon name="copy" size={14} />
-        </button>
+      {copyable && (
+        <div className="msg-foot">
+          <button type="button" className="msg-action msg-copy-response" title="Copy response" aria-label="Copy response" onClick={() => void copy()}>
+            <Icon name="copy" size={14} />
+          </button>
+          <Stamp ts={item.ts} className="msg-foot-stamp" />
+        </div>
       )}
     </div>
   );
