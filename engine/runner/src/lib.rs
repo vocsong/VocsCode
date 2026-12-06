@@ -1,0 +1,1 @@
+//! Worker supervision crate skeleton.
