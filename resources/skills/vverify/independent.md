@@ -74,6 +74,21 @@ log stays empty until exit and the builder monitor can't see progress. They also
 settle a builder that exits without writing its status: only a JSON stream shows whether the last
 turn finished, so plain output always settles `failed`.
 
+To resume a previous attempt (`vfeature` re-dispatch), get its provider resume ID with
+`builders.mjs resume-id` and pipe the fix brief into the same command with the harness's resume form.
+Codex `exec resume` takes no `-s`, `-C` or `--add-dir`: it runs in the launcher's working
+directory (the worktree), and the sandbox and the state folder's write access (the cold launch's
+`--add-dir`) come from `-c`, so the builder can still write its status file. The state folder sits
+in single quotes, a TOML literal string, so a Windows path's backslashes stay as they are. If the
+path contains an apostrophe, write it with forward slashes in a TOML basic string instead, as in
+`-c "sandbox_workspace_write.writable_roots=[\"C:/Work/O'Brien/.vocs-code/playbooks\"]"`.
+
+```bash
+codex exec resume --json -m <model> -c model_reasoning_effort=<level> -c 'sandbox_mode="workspace-write"' -c "sandbox_workspace_write.writable_roots=['<state folder>']" <resume id> - < fix-brief.md > build.out 2> build.err
+claude -p --resume <resume id> --output-format stream-json --verbose --model <model> --effort <level> --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < fix-brief.md > build.out 2> build.err
+pi -p --mode json --session <resume id> --model <model> --thinking <level> < fix-brief.md > build.out 2> build.err
+```
+
 Use the harness's own effort levels. If it rejects the configured model or effort, follow
 `vfeature`'s preflight hold; don't drop the flag or substitute a level silently.
 
