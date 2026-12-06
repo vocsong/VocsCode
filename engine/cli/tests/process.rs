@@ -720,6 +720,43 @@ fn workers_are_limited_without_blocking_other_sessions_or_inventing_stop_outcome
 }
 
 #[test]
+fn expands_temp_variables_to_the_session_worker_state() {
+    let p = Profile::init();
+    let cfg = p.config("env");
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["worker"]["env"] = json!({
+        "TMP": "{session_state}", "TEMP": "{session_state}", "TMPDIR": "{session_state}",
+        "VOCS_FIXTURE_SAMPLE": "prefix/{session_state}"
+    });
+    fs::write(&cfg, config.to_string()).unwrap();
+    let server = p.serve(&cfg);
+    let id = p.create("bot", None);
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    let finished = p.wait_for(&id, "environment reported", |s| {
+        !s["attempt"]["outcome"].is_null()
+    });
+    assert_eq!(
+        finished["attempt"]["outcome"]["kind"], "completed",
+        "{finished}"
+    );
+    let events = p.events(&id, 0);
+    let report = events
+        .iter()
+        .map(|e| &e["data"]["event"])
+        .find(|e| e["type"] == "log")
+        .expect("env fixture reports launch environment");
+    let observed: Value = serde_json::from_str(str_field(report, "message")).unwrap();
+    let state = p.state().join("workers").join(id);
+    assert_eq!(
+        observed["temps"],
+        json!({"TMP": state, "TEMP": state, "TMPDIR": state})
+    );
+    assert_eq!(observed["sample"], "prefix/{session_state}");
+    server.stop();
+}
+
+#[test]
 fn startup_transcript_is_recorded_before_running_and_reference_stays_private() {
     let p = Profile::init();
     let script = r#"{"startup":[

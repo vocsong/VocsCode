@@ -201,7 +201,15 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                         let names: Vec<_> =
                             names.iter().map(|name| name.to_string_lossy()).collect();
                         emit(WorkerMessage::Event {
-                            event: log(json!({"names": names, "sample": std::env::var("VOCS_FIXTURE_SAMPLE").ok()}).to_string()),
+                            event: log(json!({
+                                "names": names,
+                                "sample": std::env::var("VOCS_FIXTURE_SAMPLE").ok(),
+                                "temps": {
+                                    "TMP": std::env::var("TMP").ok(),
+                                    "TEMP": std::env::var("TEMP").ok(),
+                                    "TMPDIR": std::env::var("TMPDIR").ok(),
+                                },
+                            }).to_string()),
                         })?;
                         emit(finished(active.take(), Finish::Completed)?)?;
                     }
