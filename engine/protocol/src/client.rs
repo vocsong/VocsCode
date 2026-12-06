@@ -301,8 +301,8 @@ pub struct SessionView {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WriterView {
     Absent {},
-    Live {},
-    Unproven { reason: String },
+    Live { writer: u64 },
+    Unproven { writer: u64, reason: String },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -386,10 +386,22 @@ impl EventLine {
             Actor::Engine => ActorView::Engine { id: () },
         };
         let (kind, data) = match &event.kind {
-            WriterStarted => ("writer.started", json!({})),
-            WriterStopped { proven, reason } => (
+            WriterStarted { writer } => ("writer.started", json!({"writer": writer})),
+            WriterStopped {
+                writer,
+                proven,
+                reason,
+            } => (
                 "writer.stopped",
-                json!({"proven": proven, "reason": reason}),
+                json!({"writer": writer, "proven": proven, "reason": reason}),
+            ),
+            WriterReportIgnored {
+                writer,
+                proven,
+                reason,
+            } => (
+                "writer.report_ignored",
+                json!({"writer": writer, "proven": proven, "reason": reason}),
             ),
             WriterReconciled { reason } => ("writer.reconciled", json!({"reason": reason})),
             SessionCreated {
@@ -465,9 +477,10 @@ impl EventLine {
             ChannelLost {
                 attempt,
                 generation,
+                reason,
             } => (
                 "attempt.unknown",
-                json!({"attempt_id": attempt.as_str(), "generation": generation}),
+                json!({"attempt_id": attempt.as_str(), "generation": generation, "reason": reason}),
             ),
             Reconciled {
                 attempt,

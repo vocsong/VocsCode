@@ -1,1 +1,1 @@
-{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"engine","id":null},"kind":"attempt.unknown","data":{"attempt_id":"r_02","generation":4}}
+{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"engine","id":null},"kind":"attempt.unknown","data":{"attempt_id":"r_02","generation":4,"reason":"worker channel lost"}}

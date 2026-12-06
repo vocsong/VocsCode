@@ -1,1 +1,1 @@
-{"v":1,"request_id":"rq_17","outcome":"session","snapshot":{"session_id":"s_01","kind":"job","workspace":"fixture","predecessor":null,"successor":"s_02","writer":{"kind":"live"},"revision":13,"seq":14,"controller":"client_1","controller_generation":3,"attempt":null}}
+{"v":1,"request_id":"rq_17","outcome":"session","snapshot":{"session_id":"s_01","kind":"job","workspace":"fixture","predecessor":null,"successor":"s_02","writer":{"kind":"live","writer":2},"revision":13,"seq":14,"controller":"client_1","controller_generation":3,"attempt":null}}
