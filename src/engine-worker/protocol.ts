@@ -9,20 +9,19 @@ export type FatalCode = 'INVALID_MESSAGE' | 'UNSUPPORTED_PROTOCOL' | 'UNSUPPORTE
 export type Start = {
   v: typeof VERSION;
   type: 'start';
-  attempt_id: string;
   session: ({ kind: 'job'; workspace: string } | { kind: 'bot'; workspace: null }) & { id: string; permission_mode: 'ask' };
   harness: { id: 'pi'; runtime: 'sdk' | 'cli'; model: { provider: string; model: string }; sdk: string; profile: string };
   paths: { resources: string; state: string };
   native_ref: Record<string, unknown> | null;
 };
-export type Command = Start | (({ type: 'turn'; input: { text: string } } | { type: 'stop' } |
+export type Command = Start | (({ type: 'turn'; attempt_id: string; input: { text: string } } | { type: 'stop' } |
   { type: 'approval.decision'; handle: string; outcome: Decision }) & { v: typeof VERSION });
 export type Output =
   | { type: 'ready'; adapter: { id: 'pi'; runtime: 'sdk' }; versions: { worker: string; node: string; harness: string | null } }
   | { type: 'event'; event: SessionEvent }
   | { type: 'approval.requested'; handle: string; request: object }
   | { type: 'native_ref'; ref: object }
-  | { type: 'turn.finished'; outcome: Outcome; reason: string | null }
+  | { type: 'turn.finished'; attempt_id: string; outcome: Outcome; reason: string | null }
   | { type: 'fatal'; code: FatalCode; message: string };
 export type Frame = Output & { v: typeof VERSION };
 
@@ -44,9 +43,9 @@ function absolute(value: unknown): boolean {
 }
 
 function validStart(frame: Record<string, unknown>): boolean {
-  const { attempt_id, session, harness, paths, native_ref } = frame;
-  return keys(frame, 'v', 'type', 'attempt_id', 'session', 'harness', 'paths', 'native_ref') &&
-    typeof attempt_id === 'string' && record(session) && keys(session, 'id', 'kind', 'workspace', 'permission_mode') &&
+  const { session, harness, paths, native_ref } = frame;
+  return keys(frame, 'v', 'type', 'session', 'harness', 'paths', 'native_ref') &&
+    record(session) && keys(session, 'id', 'kind', 'workspace', 'permission_mode') &&
     typeof session.id === 'string' && session.permission_mode === 'ask' &&
     ((session.kind === 'job' && absolute(session.workspace)) || (session.kind === 'bot' && session.workspace === null)) &&
     record(harness) && keys(harness, 'id', 'runtime', 'model', 'sdk', 'profile') && harness.id === 'pi' &&
@@ -71,9 +70,9 @@ export function parseCommand(line: string): Command {
       if (validStart(frame)) return frame as Start;
       break;
     case 'turn':
-      if (keys(frame, 'v', 'type', 'input') && record(frame.input) && keys(frame.input, 'text') &&
-        typeof frame.input.text === 'string' && frame.input.text.length > 0) {
-        return { v: VERSION, type: 'turn', input: { text: frame.input.text } };
+      if (keys(frame, 'v', 'type', 'attempt_id', 'input') && typeof frame.attempt_id === 'string' &&
+        record(frame.input) && keys(frame.input, 'text') && typeof frame.input.text === 'string' && frame.input.text.length > 0) {
+        return { v: VERSION, type: 'turn', attempt_id: frame.attempt_id, input: { text: frame.input.text } };
       }
       break;
     case 'approval.decision':

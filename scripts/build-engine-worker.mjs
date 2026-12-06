@@ -9,7 +9,7 @@ await build({
   build: {
     ssr: 'src/engine-worker/index.ts',
     target: 'node22',
-    outDir: 'out/engine-worker',
+    outDir: 'dist/engine-worker',
     emptyOutDir: true,
     rollupOptions: { output: { entryFileNames: 'worker.mjs', inlineDynamicImports: true } },
   },

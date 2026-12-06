@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import type { HarnessAdapter, HarnessContext } from '../main/harness/types';
@@ -13,7 +12,13 @@ import type { Command, FatalCode, Outcome, Output, Start } from './protocol';
 type Launch = (ctx: HarnessContext, start: Start) => { adapter: HarnessAdapter; harnessVersion: string | null };
 const deny: ApprovalDecision = { optionId: 'deny' };
 
-type Turn = { stopping: boolean; accepted: Promise<void>; result?: { outcome: Outcome; reason: string | null } };
+type Turn = { attemptId: string; stopping: boolean; accepted: Promise<void>; result?: { outcome: Outcome; reason: string | null } };
+type Approval = { resolve: (decision: ApprovalDecision) => void } | 'decided' | 'withdrawn';
+
+function isNativeAbsolute(value: string): boolean {
+  if (value.includes('\0') || !path.isAbsolute(value)) return false;
+  return process.platform !== 'win32' || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(value);
+}
 
 class Host {
   private adapter?: HarnessAdapter;
@@ -22,7 +27,9 @@ class Host {
   private ready = false;
   private closing = false;
   private failed = false;
-  private readonly approvals = new Map<string, (decision: ApprovalDecision) => void>();
+  private nextApproval = 0;
+  private readonly approvals = new Map<string, Approval>();
+  private readonly pending = new Set<string>();
 
   constructor(private readonly launch: Launch, private readonly write: (line: string) => void,
     private readonly stopReading: () => void, private readonly startupMessage: (error: unknown) => string) {}
@@ -42,15 +49,20 @@ class Host {
   }
 
   private finish(outcome: Outcome, reason: string | null): void {
-    if (!this.turn) return;
+    const { turn } = this;
+    if (!turn) return;
     this.turn = undefined;
-    this.denyPending();
-    this.publish({ type: 'turn.finished', outcome, reason });
+    this.withdrawPending();
+    this.publish({ type: 'turn.finished', attempt_id: turn.attemptId, outcome, reason });
   }
 
-  private denyPending(): void {
-    for (const resolve of this.approvals.values()) resolve(deny);
-    this.approvals.clear();
+  private withdrawPending(): void {
+    for (const handle of this.pending) {
+      const approval = this.approvals.get(handle);
+      this.approvals.set(handle, 'withdrawn');
+      if (typeof approval === 'object') approval.resolve(deny);
+    }
+    this.pending.clear();
   }
 
   private emit(event: SessionEvent): void {
@@ -100,14 +112,12 @@ class Host {
       readJson: (name) => readJson(path.join(sessionDir, path.basename(name)), null),
       writeJson: (name, data) => writeJson(path.join(sessionDir, path.basename(name)), data),
       requestApproval: (draft) => {
-        if (this.closing || this.turn?.stopping) return Promise.resolve(deny);
-        const handle = `wa_${randomUUID()}`;
-        if (session.kind === 'bot') {
-          this.emit({ type: 'approval.resolved', requestId: handle, decision: { ...deny, note: 'Bot Sessions cannot approve tools' } });
-          return Promise.resolve(deny);
-        }
+        if (this.closing || !this.turn || this.turn.stopping || session.kind === 'bot' ||
+          draft.kind === 'question' || draft.kind === 'elicitation' || draft.questions?.length) return Promise.resolve(deny);
+        const handle = `wa_${++this.nextApproval}`;
         return new Promise((resolve) => {
-          this.approvals.set(handle, resolve);
+          this.approvals.set(handle, { resolve });
+          this.pending.add(handle);
           this.publish({ type: 'approval.requested', handle, request: draft });
         });
       },
@@ -131,10 +141,15 @@ class Host {
   accept(command: Command): void {
     if (command.type === 'start') {
       if (this.startup) throw new ProtocolError('Duplicate start');
+      const { session, harness, paths, native_ref } = command;
+      const locations = [session.workspace ?? paths.state, paths.resources, paths.state, harness.sdk, harness.profile];
+      if (typeof native_ref?.piSessionFile === 'string') locations.push(native_ref.piSessionFile);
+      if (!locations.every(isNativeAbsolute)) throw new ProtocolError('Start paths must be absolute on this platform');
       if (command.harness.runtime !== 'sdk') throw new ProtocolError('Only Pi SDK mode is supported', 'UNSUPPORTED');
       this.startup = this.start(command);
       return;
     }
+    if (command.type === 'stop' && (!this.ready || !this.turn)) return;
     if (!this.ready || !this.adapter) throw new ProtocolError('Expected a ready worker');
     switch (command.type) {
       case 'turn': {
@@ -144,7 +159,7 @@ class Host {
           if (!this.closing) return adapter.send({ text: command.input.text });
           return undefined;
         });
-        const turn: Turn = { stopping: false, accepted };
+        const turn: Turn = { attemptId: command.attempt_id, stopping: false, accepted };
         this.turn = turn;
         void turn.accepted.catch(() => {
           if (!this.closing && this.turn === turn) this.finish('failed', 'Adapter did not accept the input');
@@ -152,10 +167,12 @@ class Host {
         break;
       }
       case 'approval.decision': {
-        const resolve = this.approvals.get(command.handle);
-        if (!resolve) throw new ProtocolError('Approval handle is not pending');
-        this.approvals.delete(command.handle);
-        resolve(command.outcome === 'allow_once' ? { optionId: 'allow' } : deny);
+        const approval = this.approvals.get(command.handle);
+        if (approval === 'withdrawn') return;
+        if (!approval || approval === 'decided') throw new ProtocolError('Approval handle is not pending');
+        this.approvals.set(command.handle, 'decided');
+        this.pending.delete(command.handle);
+        approval.resolve(command.outcome === 'allow_once' ? { optionId: 'allow' } : deny);
         break;
       }
       case 'stop': {
@@ -165,10 +182,9 @@ class Host {
         // In the same stdin chunk as turn, stop must not overtake Pi's prompt RPC.
         void turn.accepted.then(() => {
           if (this.closing || this.turn !== turn) return;
-          const interruption = adapter.interrupt();
-          this.denyPending();
-          return interruption;
+          return adapter.interrupt();
         }, () => undefined).catch(() => this.fatal('INTERNAL', 'Adapter could not interrupt the turn'));
+        this.withdrawPending();
         break;
       }
     }
@@ -176,7 +192,7 @@ class Host {
 
   async close(): Promise<number> {
     this.closing = true;
-    this.denyPending();
+    this.withdrawPending();
     try {
       await this.adapter?.dispose();
       await this.startup;
