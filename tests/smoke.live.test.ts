@@ -473,6 +473,7 @@ describe('live harness smoke', () => {
     expect(path.basename(launch.command).toLowerCase()).toMatch(/^node(?:\.exe)?$/);
     // Check mode loads the real SDK and verifies its export contract without reading any profile.
     const check = spawnSync(launch.command, launch.args, { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    expect(check.error, 'spawning the Pi SDK check').toBeUndefined();
     expect(check.stderr).toBe('');
     expect(check.status).toBe(0);
     const { ctx, meta } = await makeCtx('pi', { permissionMode: 'plan' });
