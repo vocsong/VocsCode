@@ -3,7 +3,7 @@
 - `core`: dependency-free Session reducer and replayable state snapshots.
 - `protocol`: typed client and worker v1 JSON codecs and golden wire fixtures.
 - `store`: transactional SQLite persistence for one engine profile.
-- `transport`: skeleton for local messaging.
+- `transport`: local request/reply interface and private file mailbox.
 - `runner`: worker supervision over stdio, plus the offline `vocs-fixture-worker`.
 - `cli`: `vocs-engine` skeleton; only `--version` is implemented.
 
@@ -28,3 +28,15 @@ Process supervision is **not a sandbox**. Use trusted workers. Windows runs the 
 Keep the worker handle with the engine, not a client connection. Supply the stop-request timestamp from the engine clock; use `observe_exit` for a spontaneous exit. Stop reports the observed outcome, leader status and tree proof separately, without dropping containment. On Linux, any group signal is sent before reaping the leader. An empty tree alone is insufficient: the runner must also observe stdout EOF and all pipe threads ending. On an `Unproven` return, the runner cancels nonblocking pipe polling, drops the inbound receiver to wake any blocked sender, and joins the I/O threads; cancellation does not count as EOF.
 
 `vocs-fixture-worker` accepts named fault scenarios or a JSON argument with a `turns` list. Each turn supplies `events` (normalized SessionEvents) and optionally a `decision` (`allow_once` or `deny`) to request an approval and check the reply.
+
+## Transport
+
+The local file mailbox uses an owner-only state directory, with a 4 MiB frame limit, up to 64 pending requests, and a 60-second age limit for uncollected replies. The engine must service the mailbox regularly to prune those replies. Clients poll for Session events with a cursor. The client grant is the only credential allowed in a frame; never put provider secrets in the mailbox or log frames or grants.
+
+The mailbox is for trusted apps running under one OS account. Other apps running as that same user can still see or change owner files. Use no secrets in fixture runs; unattended use requires a separately qualified isolation boundary.
+
+The state directory itself must be private to its owner; Windows also permits SYSTEM and Administrators. On Windows, another account can redirect the path only if it can both move a component out of the way and create a replacement in its parent. On Linux, a parent writable by others must have the sticky bit, and the next component must belong to the current user or root. Someone who can delete an ancestor but cannot replace it can deny service, but cannot redirect the path or read the state.
+
+The transport passes the original request JSON to the engine for protocol decoding. If the mailbox itself rejects a frame, it sends `INVALID_REQUEST` without a request ID. An incompatible protocol version or operation is for the engine to answer, not the transport.
+
+The reference implementation supports fixed NTFS/ReFS volumes on Windows and fixed ext-family/XFS volumes on Linux when the backing devices can be verified. Unqualified local filesystems are reported separately from network, removable, and FUSE volumes. The mailbox flushes each staged file before renaming it without replacement. A timeout or crash is not cancellation, and the mailbox does not guarantee exactly-once execution; retry mutating requests through the engine's intent and receipt contract.
