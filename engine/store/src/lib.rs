@@ -203,22 +203,14 @@ impl Store {
                     limits,
                 },
             )?;
+            let had_live_writer = session.snapshot().writer == core::WriterState::Live;
             facts::persist(&tx, &mut session, &transition.events)?;
+            if had_live_writer {
+                recover_writer(&tx, &id, clock, limits)?;
+            }
         }
         while let Some(id) = facts::live_writer(&tx)? {
-            observe(
-                &tx,
-                &id,
-                Input::WriterStopped {
-                    proven: false,
-                    reason: "engine restarted".into(),
-                },
-                core::Context {
-                    ids: &mut NoIds,
-                    now_ms: clock.now_ms(),
-                    limits,
-                },
-            )?;
+            recover_writer(&tx, &id, clock, limits)?;
         }
         tx.commit().map_err(|_| Error::WriteUncertain)?;
         Ok(Self {
@@ -514,7 +506,7 @@ impl Store {
         self.writer_observation(id, Input::WriterStarted, clock)
     }
 
-    /// Fence an in-flight attempt with `channel_lost` before recording its writer's stop.
+    /// Record observed cleanup independently of the attempt, including after channel loss.
     pub fn writer_stopped(
         &mut self,
         id: &SessionId,
@@ -578,7 +570,9 @@ impl Store {
         let json = self
             .db
             .prepare_cached("SELECT native_ref FROM sessions WHERE id=?1")?
-            .query_row([id.as_str()], |r| r.get::<_, Option<String>>(0))?;
+            .query_row([id.as_str()], |r| r.get::<_, Option<String>>(0))
+            .optional()?
+            .ok_or(core::Error::NotFound)?;
         json.map(|json| {
             if json.len() > MAX_LINE_BYTES / 2 {
                 return Err(Error::CorruptFacts);
@@ -633,6 +627,28 @@ impl Store {
         // Join the grant before returning anything, including existence of someone else's receipt.
         self.db.prepare_cached("SELECT o.id,o.session_id,o.revision,o.generation FROM operations o JOIN grants g ON g.scope='session' AND g.target=o.session_id WHERE o.id=?1 AND g.client_id=?2 AND g.token=?3 AND g.revoked_ms IS NULL AND g.can_view=1")?.query_row(params![id.as_str(), auth.client.as_str(), auth.token], facts::receipt).optional()?.ok_or(core::Error::NotFound.into())
     }
+}
+
+fn recover_writer(
+    db: &Connection,
+    id: &SessionId,
+    clock: &mut dyn Clock,
+    limits: Limits,
+) -> Result<()> {
+    observe(
+        db,
+        id,
+        Input::WriterStopped {
+            proven: false,
+            reason: "engine restarted".into(),
+        },
+        core::Context {
+            ids: &mut NoIds,
+            now_ms: clock.now_ms(),
+            limits,
+        },
+    )?;
+    Ok(())
 }
 
 fn observe(

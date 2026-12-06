@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use vocs_engine_core::IntentId;
+use vocs_engine_core::{IntentId, MAX_INTENT_CHARS};
 
 use crate::{Decision, ErrorCode, Object, SessionKind, TurnInput, Version, checked_decode};
 
@@ -118,7 +118,13 @@ impl Request {
     pub fn decode(line: &[u8]) -> Result<Self, ErrorCode> {
         let request: Self = checked_decode(line)?;
         request.intent()?;
-        if request.request_id.chars().take(201).count() > 200 {
+        if request
+            .request_id
+            .chars()
+            .take(MAX_INTENT_CHARS + 1)
+            .count()
+            > MAX_INTENT_CHARS
+        {
             return Err(ErrorCode::InvalidRequest);
         }
         Ok(request)
@@ -385,10 +391,7 @@ impl EventLine {
                 "writer.stopped",
                 json!({"proven": proven, "reason": reason}),
             ),
-            WriterReconciled { reason } => (
-                "writer.reconciled",
-                json!({"reason": reason, "writer_stopped": true}),
-            ),
+            WriterReconciled { reason } => ("writer.reconciled", json!({"reason": reason})),
             SessionCreated {
                 kind,
                 workspace,
