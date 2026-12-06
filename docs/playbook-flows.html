@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="vocs-skill-pack-version" content="14">
-<meta name="vocs-flow-updated" content="2026-12-03">
+<meta name="vocs-skill-pack-version" content="15">
+<meta name="vocs-flow-updated" content="2026-12-06">
 <title>Vocs Code · v* playbooks — skills and end-to-end flows</title>
 <style>
   :root {
@@ -270,8 +270,8 @@
           <rect class="s" x="300" y="20" width="110" height="44" rx="8"/><text x="355" y="40" text-anchor="middle">start</text><text class="lbl" x="355" y="55" text-anchor="middle">worktree + brief</text>
           <rect class="s" x="450" y="20" width="110" height="44" rx="8" style="stroke:var(--lead)"/><text x="505" y="47" text-anchor="middle">running</text>
           <rect class="s" x="590" y="120" width="100" height="44" rx="8" style="stroke:var(--ship)"/><text x="640" y="140" text-anchor="middle">stalled</text><text class="lbl" x="640" y="155" text-anchor="middle">15m no log/new proc · 2×est</text>
-          <rect class="s" x="390" y="140" width="100" height="44" rx="8" style="stroke:var(--proof)"/><text x="440" y="167" text-anchor="middle">done</text>
-          <rect class="s" x="250" y="140" width="100" height="44" rx="8" style="stroke:var(--danger)"/><text x="300" y="160" text-anchor="middle">failed</text><text class="lbl" x="300" y="175" text-anchor="middle">or process gone</text>
+          <rect class="s" x="390" y="140" width="100" height="44" rx="8" style="stroke:var(--proof)"/><text x="440" y="160" text-anchor="middle">done</text><text class="lbl" x="440" y="175" text-anchor="middle">or unreported: read it</text>
+          <rect class="s" x="250" y="140" width="100" height="44" rx="8" style="stroke:var(--danger)"/><text x="300" y="160" text-anchor="middle">failed</text><text class="lbl" x="300" y="175" text-anchor="middle">or any other exit</text>
           <rect class="s" x="390" y="240" width="140" height="44" rx="8" style="stroke:var(--indep)"/><text x="460" y="260" text-anchor="middle">lead: vverify §4–5</text><text class="lbl" x="460" y="275" text-anchor="middle">+ vreview</text>
           <rect class="s" x="150" y="240" width="140" height="44" rx="8" style="stroke:var(--builder)"/><text x="220" y="260" text-anchor="middle">re-dispatch</text><text class="lbl" x="220" y="275" text-anchor="middle">fresh id, same branch</text>
           <rect class="s" x="580" y="240" width="110" height="44" rx="8" style="stroke:var(--ship)"/><text x="635" y="260" text-anchor="middle">vmerge →</text><text class="lbl" x="635" y="275" text-anchor="middle">cleanup --slice</text>
@@ -551,7 +551,7 @@ const SC = [
      {w:'l', t:'Short plan in chat', sk:'vfeature', p:'State model first (setting type, default, where it is read), assumptions, test seams. No gate unless an assumption is really your call.'},
      {w:'l', t:'Sweep + probe the builder', sk:'builders.mjs', p:'sweep old runs; one-line no-tools probe of harness · model · thinking.', br:[['probe fails → ⏸ ask: fix config or use lead default','--gate']]},
      {w:'b', t:'Builder launched in its own worktree', sk:'builders.mjs start', p:'Brief: plan, seams, files it owns / must not touch, glossary, “follow vverify §1–3 and stop”. Test-first; commits on its branch, never pushes.', f:'builders/<run>/b1.json'},
-     {w:'l', t:'Watch in background', p:'builders.mjs watch (Claude) / builder_watch (Pi). status at every turn; running → done | failed | stalled reported once.'},
+     {w:'l', t:'Watch in background', p:'builders.mjs watch (Claude) / builder_watch (Pi). status at every turn; running → done | failed | stalled | unreported reported once. A builder that exits 0 after finishing its last JSON turn without writing its status is unreported: read its last message, then verify or re-dispatch. Any other unreported exit is failed.'},
      ...FIN('b','the plan') ] },
  { id:'feat-l', name:'Feature · large', c:'--entry',
    title:'Large feature — grill, spec, slices, parallel builders', ask:'“Let users schedule sessions to start at a set time.”',
