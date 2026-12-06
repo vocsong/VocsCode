@@ -104,12 +104,14 @@ Opt-in runs:
 - **Pi main chat (SDK and CLI modes):** use the same Pi 1.8.0 npm installation and isolated profiles, without live authentication.
   Run `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/e2e-guard.mjs tests/e2e.pi-sdk.test.ts`.
   Repeat with `HARNESS_E2E_EXE` pointing to the packaged app to check bundled Pi resources. On
-  Windows, use an npm prefix install with its `node_modules/.bin/pi.cmd` next to the installed
-  package tree. `e2e.pi-tools` still uses Pi 0.85.1 to check CLI wrappers and arguments.
+  Windows, the package dir can be a local install (`node_modules/.bin/pi.cmd`) or the app's own
+  `npm install -g --prefix` install (`<appRuntimeDir>/pi-sdk/<version>/node_modules/@earendil-works/pi-coding-agent`,
+  shim at `<prefix>/pi.cmd`). `e2e.pi-tools` still uses Pi 0.85.1 to check CLI wrappers and arguments.
 - **Pi SDK child checks (no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/pi-sdk-runtime.test.ts tests/pi-sdk-worker.test.ts tests/pi-background-parity.integration.test.ts`.
   These cover Fast request fields, trust on reload, direct and nested native MCP resource approvals,
-  and background child completion against local fixtures, not live Fast service or OAuth.
+  and background child completion against local fixtures, not live Fast service or OAuth. The
+  `pi offline` smoke takes the same variable and reports skipped, not passed, without it.
 - On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
   runs.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
