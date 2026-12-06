@@ -116,6 +116,9 @@ Opt-in runs:
 - **Vocs Engine Pi worker (no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/engine-worker.integration.test.ts`.
   Checks allow, deny and stop at a held write against the scripted Pi 1.8.0 provider and verifies that fake credentials never reach Pi. The auth-store refusal case runs without the SDK.
+- **Vocs Engine CLI with offline Pi (Node 22 and Pi SDK 1.8.0):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/engine-check.mjs pi`.
+  Proves a completed scripted turn, process cleanup, and allow-once and deny of a real disposable write across CLI reconnect. The normal Rust suite reports these cases as ignored.
 - On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
   runs.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in

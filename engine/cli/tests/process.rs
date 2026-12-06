@@ -720,6 +720,65 @@ fn workers_are_limited_without_blocking_other_sessions_or_inventing_stop_outcome
 }
 
 #[test]
+fn startup_transcript_is_recorded_before_running_and_reference_stays_private() {
+    let p = Profile::init();
+    let script = r#"{"startup":[
+        {"type":"event","event":{"type":"log","message":"startup first"}},
+        {"type":"native_ref","ref":{"fixture":"startup-private"}},
+        {"type":"event","event":{"type":"log","message":"startup last"}}
+    ],"turns":[{"events":[]}]}"#;
+    let server = p.serve(&p.config(script));
+    let id = p.create("bot", None);
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    let finished = p.wait_for(&id, "fixture outcome", |s| {
+        !s["attempt"]["outcome"].is_null()
+    });
+    assert_eq!(
+        finished["attempt"]["outcome"]["kind"], "completed",
+        "{finished}"
+    );
+    let events = p.events(&id, 0);
+    assert_eq!(
+        events[4..]
+            .iter()
+            .map(|e| str_field(e, "kind"))
+            .collect::<Vec<_>>(),
+        [
+            "attempt.phase",
+            "transcript",
+            "transcript",
+            "attempt.phase",
+            "transcript",
+            "attempt.finished"
+        ],
+    );
+    assert_eq!(events[4]["data"]["phase"], "starting");
+    assert_eq!(events[5]["data"]["event"]["message"], "startup first");
+    assert_eq!(events[6]["data"]["event"]["message"], "startup last");
+    for event in &events[5..7] {
+        assert_eq!(
+            event["data"]["attempt_id"],
+            finished["attempt"]["attempt_id"]
+        );
+    }
+    assert_eq!(events[7]["data"]["phase"], "running");
+    assert!(!json!(events).to_string().contains("startup-private"));
+    assert!(!finished.to_string().contains("startup-private"));
+    server.stop();
+    let store = vocs_engine_store::Store::open(
+        p.state().join("engine.sqlite3"),
+        Default::default(),
+        &mut || 1,
+    )
+    .unwrap();
+    assert_eq!(
+        store.native_ref(&id.into()).unwrap().unwrap()["fixture"],
+        "startup-private"
+    );
+}
+
+#[test]
 fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests() {
     for (script, outcome, reason) in [
         (

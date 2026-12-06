@@ -582,7 +582,7 @@ impl Engine {
             },
             native_ref,
         };
-        Ok((self.config.spec(cwd), start))
+        Ok((self.config.spec(cwd, state.path()), start))
     }
 
     fn send_turn(
@@ -625,8 +625,11 @@ impl Engine {
             let message = slot.supervisor.output.try_recv();
             progress |= !matches!(message, Err(TryRecvError::Empty));
             match message {
-                Ok(Notice::Ready) => {
+                Ok(Notice::Ready(startup)) => {
                     self.containment = wire::Readiness::Ready;
+                    for message in startup {
+                        self.message(&id, &mut slot, message);
+                    }
                     if !slot.closing
                         && let Some(active) = slot.active.as_mut()
                         && let Some(input) = active.initial_input.take()
@@ -757,8 +760,8 @@ impl Engine {
                 return;
             }
         };
+        // Transcript also belongs to the Starting attempt, before its input is sent.
         if let Some(active) = &slot.active
-            && active.initial_input.is_none()
             && active.deferred_finish.is_none()
         {
             self.observe(id, &active.id, observation);
