@@ -107,7 +107,7 @@ function parseWatchOutput(stdout: string) {
   const removed = /^Status removed: \S/.test(first ?? '');
   const [header, ...rows] = removed ? rest : lines;
   if ((removed && rest.length === 0) || (header === 'ID\tSTATE\tELAPSED/ESTIMATE (min)\tBRANCH\tLOG' && rows.length &&
-      rows.every((row) => /^[a-zA-Z0-9][a-zA-Z0-9._-]*\t(done|failed|stalled|stopped)\t[^\t]+\t[^\t]+\t.+$/.test(row)))) {
+      rows.every((row) => /^[a-zA-Z0-9][a-zA-Z0-9._-]*\t(done|failed|stalled|stopped|unreported)\t[^\t]+\t[^\t]+\t.+$/.test(row)))) {
     return { kind: 'changed', text: lines.join('\n') } as const;
   }
   return { kind: 'invalid' } as const;

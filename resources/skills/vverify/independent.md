@@ -64,13 +64,15 @@ pi -p --provider google --no-extensions --tools read,grep,find,ls < brief.md > d
 For a `vfeature` builder started by CLI, run in its worktree with the chosen model and thinking:
 
 ```bash
-codex exec -m <model> -c model_reasoning_effort=<level> -s workspace-write -C <worktree> --add-dir <state folder> - < builder-brief.md > build.out 2> build.err
-claude -p --model <model> --effort <level> --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < builder-brief.md > build.out 2> build.err
+codex exec --json -m <model> -c model_reasoning_effort=<level> -s workspace-write -C <worktree> --add-dir <state folder> - < builder-brief.md > build.out 2> build.err
+claude -p --output-format stream-json --verbose --model <model> --effort <level> --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob" < builder-brief.md > build.out 2> build.err
 pi -p --mode json --model <model> --thinking <level> < builder-brief.md > build.out 2> build.err
 ```
 
-Pi's `--mode json` streams events to the log as it works; without it the log stays empty until
-exit and the builder monitor can't see progress.
+Keep the JSON output flags. They stream events to the log as the builder works; without them Pi's
+log stays empty until exit and the builder monitor can't see progress. They also let the monitor
+settle a builder that exits without writing its status: only a JSON stream shows whether the last
+turn finished, so plain output always settles `failed`.
 
 Use the harness's own effort levels. If it rejects the configured model or effort, follow
 `vfeature`'s preflight hold; don't drop the flag or substitute a level silently.

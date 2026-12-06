@@ -334,6 +334,22 @@ it('sweeps older runs only and prunes only expired records and their logs', () =
     .toEqual([false, false, true, true, true, true, true, true, true]);
 });
 
+it('prunes a record with its leftover exit file but keeps a run holding any other unrecognized entry', () => {
+  const stale = record('stale', path.join(root, 'gone'), 'old-run', old);
+  writeFileSync(path.join(stale.dir, 'stale.exit'), '{}');
+  const other = record('other', path.join(root, 'gone'), 'other-run', old);
+  writeFileSync(path.join(other.dir, 'notes.exit'), '{}');
+  // A folder with an exit file's name is not one.
+  const folder = record('folder', path.join(root, 'gone'), 'folder-run', old);
+  mkdirSync(path.join(folder.dir, 'folder.exit'));
+  for (const dir of [stale.dir, other.dir, folder.dir]) utimesSync(dir, old, old);
+  const output = cleanup('sweep');
+  expect(output).toMatch(/Removed run.*old-run/);
+  expect(output).toMatch(/Kept run.*other-run.*contains unrecognized files/);
+  expect(output).toMatch(/Kept run.*folder-run.*contains unrecognized files/);
+  expect([stale.dir, other.dir, path.join(folder.dir, 'folder.json')].map(existsSync)).toEqual([false, true, true]);
+});
+
 it.each(['match', 'wrong-base', 'fork', 'later-commit', 'missing', 'failure', 'sha-match', 'sha-unmerged', 'sha-wrong-base', 'sha-unrelated-base'])('checks squash merge evidence with gh: %s', (scenario) => {
   const dir = tree('squash');
   const sha = scenario.startsWith('sha-');
