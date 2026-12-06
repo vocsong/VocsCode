@@ -536,7 +536,7 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
       edit: pane.locator('[data-item-id="t1"] .tool-time'),
       notice: pane.locator('[data-item-id="i1"] .info-time'),
       read: pane.locator('[data-item-id="t3"] .tool-time'),
-      reply: pane.locator('[data-item-id="f1"] .msg-stamp')
+      reply: pane.locator('[data-item-id="f1"] .msg-foot-stamp')
     };
     const opacity = (locator: Locator) => locator.evaluate((el) => getComputedStyle(el).opacity);
     for (const [name, locator] of Object.entries(stamps)) {
@@ -545,10 +545,17 @@ describe.runIf(enabled)('electron e2e: interface modes', () => {
       expect(await locator.getAttribute('datetime'), `${name} is its own item's time`).toBe(new Date(stampTranscript().find((i) => i.id === id)!.ts).toISOString());
     }
     // One column of times: a step with nothing to open keeps its chevron's place, and notices and
-    // replies float into the same column, so a reply's time costs no line of its own.
+    // reasoning float into the same column, so their time costs no line of its own.
     const right = (locator: Locator) => locator.evaluate((el) => Math.round(el.getBoundingClientRect().right));
     expect(await right(stamps.read)).toBe(await right(stamps.edit));
-    for (const name of ['notice', 'thinking', 'reply'] as const) expect(await right(stamps[name]), `${name} lines up with the steps`).toBe(await right(stamps.edit));
+    for (const name of ['notice', 'thinking'] as const) expect(await right(stamps[name]), `${name} lines up with the steps`).toBe(await right(stamps.edit));
+    // A finished reply's time sits just right of its copy button, centred on the same line.
+    const copyButton = pane.locator('[data-item-id="f1"] .msg-copy-response');
+    const box = (locator: Locator) => locator.evaluate((el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, mid: (r.top + r.bottom) / 2 }; });
+    const [copyBox, replyBox] = [await box(copyButton), await box(stamps.reply)];
+    expect(replyBox.left - copyBox.right, 'reply time hugs the copy button').toBeGreaterThan(0);
+    expect(replyBox.left - copyBox.right, 'reply time hugs the copy button').toBeLessThanOrEqual(8);
+    expect(Math.abs(replyBox.mid - copyBox.mid), 'reply time shares the copy button line').toBeLessThanOrEqual(1);
     const workTime = pane.locator('.work-head .work-time');
 
     await away();
