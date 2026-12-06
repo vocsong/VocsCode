@@ -1,31 +1,40 @@
-//! Dependency-free, bounded, local journal for one pilot Session.
+//! Local SQLite admission journal for one pilot Session.
 //!
-//! The engine owns path/ACL validation, authenticated admission, and worker identity.
-//! Supply a private local regular file opened read/write (not append-only). Never use
-//! an untrusted journal, shared filesystem, or a file another program can replace.
-//! The checksum detects accidental corruption; it is not authentication.
+//! The integration owns path/ACL validation, authenticated admission and worker
+//! identity. Use a private local database. SQLite locking coordinates cooperating
+//! engine processes, not hostile programs that can replace or edit the database.
 
 use crate::*;
-use std::fs::{File, TryLockError};
-use std::io::{self, Read, Seek, Write};
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+use std::path::Path;
+use std::time::Duration;
 
-const LIMIT: usize = 1024 * 1024;
+const MAX_RECORDS: i64 = 8192;
+const MAX_PAYLOAD: usize = 256;
+const APP_ID: i32 = 0x564f4353; // VOCS
+const SCHEMA: i32 = 1;
 
 #[derive(Debug)]
 pub enum JournalError {
-    Io(io::Error),
+    Database(rusqlite::Error),
     InUse,
     Corrupt,
+    UnsupportedSchema,
     Full,
     WriteUncertain,
     Session(Error),
 }
 
-impl From<io::Error> for JournalError {
-    fn from(value: io::Error) -> Self {
-        Self::Io(value)
+impl From<rusqlite::Error> for JournalError {
+    fn from(value: rusqlite::Error) -> Self {
+        match value.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::InUse,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Self::Corrupt,
+            _ => Self::Database(value),
+        }
     }
 }
+
 impl From<Error> for JournalError {
     fn from(value: Error) -> Self {
         Self::Session(value)
@@ -41,75 +50,103 @@ enum Record {
     Lost,
 }
 
-/// A single writer and a reducer snapshot. Does not launch or reconnect a worker.
+/// An exclusively owned SQLite connection and the corresponding reducer snapshot.
+/// A recorded transition never launches or reconnects a worker on replay.
 pub struct Journal {
-    file: File,
+    conn: Connection,
     session: Session,
-    bytes: usize,
+    records: i64,
     poisoned: bool,
 }
 
 impl Journal {
-    /// Open existing state or initialize an empty file. An old nonterminal
-    /// attempt is fenced immediately; reopening never requests a redispatch.
-    ///
-    /// For power-loss guarantees the integration must also arrange durable
-    /// creation of the parent directory and qualify its filesystem.
-    pub fn open(mut file: File, kind: SessionKind) -> Result<Self, JournalError> {
-        if !file.metadata()?.is_file() {
+    /// Open the engine's private local database. An existing nonterminal attempt
+    /// is fenced in the same opening transaction. The caller must supply a path
+    /// inside an already validated, owner-only profile directory.
+    pub fn open(path: &Path, kind: SessionKind) -> Result<Self, JournalError> {
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::ZERO)?;
+        conn.pragma_update(None, "trusted_schema", "OFF")?;
+        conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        // Use the rollback journal: all reads are mediated by the exclusive
+        // engine, and there is no need for WAL's concurrent readers in this pilot.
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(JournalError::UnsupportedSchema);
+        }
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        let application: i32 = tx.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let label = match kind {
+            SessionKind::Bot => "bot",
+            SessionKind::Job => "job",
+        };
+        if application == 0 && version == 0 {
+            let objects: i64 =
+                tx.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| row.get(0))?;
+            if objects != 0 {
+                return Err(JournalError::UnsupportedSchema);
+            }
+            tx.execute_batch(
+                "CREATE TABLE session_meta(id INTEGER PRIMARY KEY CHECK(id = 1), kind TEXT NOT NULL CHECK(kind IN ('bot', 'job'))) STRICT;
+                 CREATE TABLE session_records(seq INTEGER PRIMARY KEY CHECK(seq > 0),
+                   payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) BETWEEN 1 AND 256)) STRICT;",
+            )?;
+            tx.execute("INSERT INTO session_meta VALUES (1, ?1)", [label])?;
+            tx.pragma_update(None, "application_id", APP_ID)?;
+            tx.pragma_update(None, "user_version", SCHEMA)?;
+        } else if application != APP_ID || version != SCHEMA {
+            return Err(JournalError::UnsupportedSchema);
+        }
+        let stored: String =
+            tx.query_row("SELECT kind FROM session_meta WHERE id = 1", [], |row| {
+                row.get(0)
+            })?;
+        if stored != label {
             return Err(JournalError::Corrupt);
         }
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(JournalError::InUse),
-            Err(TryLockError::Error(error)) => return Err(JournalError::Io(error)),
-        }
-        file.rewind()?;
-        let mut input = Vec::new();
-        (&mut file).take(LIMIT as u64 + 1).read_to_end(&mut input)?;
-        if input.len() > LIMIT {
-            return Err(JournalError::Full);
-        }
+
         let mut session = Session::new(kind);
-        let header = match kind {
-            SessionKind::Bot => "vocs-journal-v1 B",
-            SessionKind::Job => "vocs-journal-v1 J",
-        };
-        if input.is_empty() {
-            let line = frame(header);
-            file.write_all(line.as_bytes())?;
-            file.sync_all()?;
-            input.extend_from_slice(line.as_bytes());
-        } else {
-            let content = std::str::from_utf8(&input).map_err(|_| JournalError::Corrupt)?;
-            if !content.ends_with('\n') {
-                return Err(JournalError::Corrupt); // No silent repair of potentially admitted writes.
-            }
-            let mut lines = content.lines();
-            if unframe(lines.next().ok_or(JournalError::Corrupt)?)? != header {
-                return Err(JournalError::Corrupt);
-            }
-            for line in lines {
-                let rec = decode(unframe(line)?)?;
-                apply_record(&mut session, &rec).map_err(|_| JournalError::Corrupt)?;
+        let mut records = 0;
+        {
+            let mut stmt =
+                tx.prepare("SELECT seq, payload FROM session_records ORDER BY seq LIMIT ?1")?;
+            let mut rows = stmt.query([MAX_RECORDS + 1])?;
+            while let Some(row) = rows.next()? {
+                records += 1;
+                if records > MAX_RECORDS {
+                    return Err(JournalError::Full);
+                }
+                let seq: i64 = row.get(0)?;
+                let payload: String = row.get(1)?;
+                if seq != records || payload.len() > MAX_PAYLOAD {
+                    return Err(JournalError::Corrupt);
+                }
+                apply_record(&mut session, &decode(&payload)?)
+                    .map_err(|_| JournalError::Corrupt)?;
             }
         }
-        let mut journal = Self {
-            file,
+        let before = session.revision();
+        session.worker_channel_lost();
+        if session.revision() != before {
+            if records >= MAX_RECORDS {
+                return Err(JournalError::Full);
+            }
+            records += 1;
+            tx.execute("INSERT INTO session_records VALUES (?1, 'L')", [records])?;
+        }
+        tx.commit()?;
+        Ok(Self {
+            conn,
             session,
-            bytes: input.len(),
+            records,
             poisoned: false,
-        };
-        // Preserve room for this recovery fence even if a caller filled the journal.
-        let mut recovered = journal.session.clone();
-        recovered.worker_channel_lost();
-        if recovered.revision() != journal.session.revision() {
-            journal.commit(recovered, Record::Lost, true)?;
-        }
-        Ok(journal)
+        })
     }
 
-    /// Historical read; after a failed write this snapshot may be stale.
+    /// Historical read; after a failed write the snapshot may be stale.
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -124,9 +161,9 @@ impl Journal {
         let mut next = self.session.clone();
         let admission = next.submit(client, access, request.clone())?;
         if admission.is_new {
-            self.commit(next, Record::Submit { client, request }, false)?;
+            self.commit(next, Record::Submit { client, request })?;
         }
-        // Caller may dispatch only on a successfully persisted, new admission.
+        // A caller may dispatch only after a successfully committed new admission.
         Ok(admission)
     }
 
@@ -147,7 +184,7 @@ impl Journal {
         self.check_health()?;
         let mut next = self.session.clone();
         apply_record(&mut next, &record)?;
-        self.commit(next, record, false)
+        self.commit(next, record)
     }
 
     fn check_health(&self) -> Result<(), JournalError> {
@@ -157,27 +194,28 @@ impl Journal {
         Ok(())
     }
 
-    fn commit(
-        &mut self,
-        next: Session,
-        record: Record,
-        recovery: bool,
-    ) -> Result<(), JournalError> {
-        let line = frame(&encode(&record));
-        let reserve = if recovery { 0 } else { frame("L").len() };
-        if self.bytes + line.len() + reserve > LIMIT {
+    fn commit(&mut self, next: Session, record: Record) -> Result<(), JournalError> {
+        let seq = self.records + 1;
+        // Keep one row available for the recovery fence if a worker is lost.
+        if seq >= MAX_RECORDS {
             return Err(JournalError::Full);
         }
-        let result = self
-            .file
-            .seek(io::SeekFrom::End(0))
-            .and_then(|_| self.file.write_all(line.as_bytes()))
-            .and_then(|_| self.file.sync_all());
-        if let Err(error) = result {
-            self.poisoned = true; // A failed sync does not prove the record is absent.
-            return Err(JournalError::Io(error));
+        let payload = encode(&record);
+        let write = (|| -> rusqlite::Result<()> {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "INSERT INTO session_records VALUES (?1, ?2)",
+                rusqlite::params![seq, payload],
+            )?;
+            tx.commit()
+        })();
+        if let Err(error) = write {
+            self.poisoned = true; // Never infer that a failed commit left no admitted record.
+            return Err(error.into());
         }
-        self.bytes += line.len();
+        self.records = seq;
         self.session = next;
         Ok(())
     }
@@ -214,26 +252,6 @@ fn apply_record(session: &mut Session, record: &Record) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-fn checksum(s: &str) -> u32 {
-    // FNV-1a for accidental alteration detection only.
-    s.bytes().fold(0x811c9dc5u32, |sum, byte| {
-        (sum ^ u32::from(byte)).wrapping_mul(0x01000193)
-    })
-}
-
-fn frame(body: &str) -> String {
-    format!("{body}|{:08x}\n", checksum(body))
-}
-
-fn unframe(line: &str) -> Result<&str, JournalError> {
-    let (body, check) = line.split_once('|').ok_or(JournalError::Corrupt)?;
-    if check.len() == 8 && u32::from_str_radix(check, 16) == Ok(checksum(body)) {
-        Ok(body)
-    } else {
-        Err(JournalError::Corrupt)
-    }
 }
 
 fn encode(record: &Record) -> String {
@@ -324,13 +342,5 @@ fn decode(body: &str) -> Result<Record, JournalError> {
         }
         ["L"] => Ok(Record::Lost),
         _ => Err(JournalError::Corrupt),
-    }
-}
-
-impl Drop for Journal {
-    fn drop(&mut self) {
-        // Explicit unlock avoids a transient inherited descriptor holding the
-        // lock across another thread's spawn. Closing is the fallback.
-        let _ = self.file.unlock();
     }
 }

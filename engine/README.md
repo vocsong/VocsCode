@@ -11,7 +11,7 @@ recovery proof; it is not an executable engine or a user-facing CLI.
 - Scoped in-memory receipts distinguish exact retry from a fresh admission.
 - Sequenced Session events, pending approval decisions, stop vs observed completion,
   and an unknown-state recovery fence that never produces a new dispatch.
-- No new third-party dependency; no inference, provider login, host change or VM.
+- SQLite is bundled through a locked Rust binding; no inference, provider login, host change or VM.
 
 The reducer receives already-authenticated client capabilities and verified worker
 observations from trusted callers. Calling the library directly is not an authenticated
@@ -33,19 +33,19 @@ are a separate, explicit owner-operated gate, Windows first.
 
 ## Local recovery proof
 
-The core now includes an opt-in, bounded append journal for a single pilot
-Session. It uses an exclusively locked, caller-owned local file and synchronizes
-admissions before returning a new receipt. Reopen restores event and receipt
-history, then fences a nonterminal attempt as unknown. A dead approval remains
-in history but is not actionable. Corrupt or partial state is refused and left
-untouched. This backend is local and dependency-free; SQLite is a possible later
-backend, not required for the first recovery proof.
+The core uses a versioned SQLite database for a single pilot Session. The engine
+holds exclusive ownership of a private, local database. An admission and its
+replay inputs are committed in one transaction before returning the receipt. On
+reopen, the engine restores event and receipt history and fences any nonterminal
+attempt as unknown. A dead approval stays visible but is not actionable. Unknown
+schemas, unrelated databases, and files from the unpublished text-journal draft
+are rejected; there is no format autocreation over existing data or auto-migration.
 
-Rust 1.89 is required for cross-platform standard-library file locks. The caller
-must supply a private, regular local file, opened read/write, and prevent
-third-party writes or replacement. This is not a sandbox or a defense against a
+Rust 1.89 or newer and a C compiler are needed to build bundled SQLite; there is
+no system SQLite installation needed at runtime. The caller must validate an
+owner-only local profile directory and prevent third-party writes or replacement. This is not a sandbox or a defense against a
 hostile app running as the owner. The journal does not reconnect or dispatch a
 real worker. Tests cover process exit without local destructors, same-intent
-receipt recovery, approval fencing, exclusive writer and damaged-file refusal.
+receipt recovery, approval fencing, exclusive writer, rolled-back admissions and foreign database refusal.
 Power-loss qualification, profile/directory bootstrap, multi-session storage,
 retention and transport are still separate work.

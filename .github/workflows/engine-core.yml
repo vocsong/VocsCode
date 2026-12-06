@@ -28,6 +28,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.89.0 fetch --manifest-path engine/Cargo.toml --locked
       - run: cargo +1.89.0 fmt --manifest-path engine/Cargo.toml --all -- --check
       - run: cargo +1.89.0 clippy --manifest-path engine/Cargo.toml --locked --offline --all-targets -- -D warnings
       - run: cargo +1.89.0 test --manifest-path engine/Cargo.toml --locked --offline
