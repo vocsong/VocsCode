@@ -107,6 +107,47 @@ fn stop_attempt_is_part_of_canonical_request() {
 }
 
 #[test]
+fn request_id_limit_counts_characters_not_bytes() {
+    for (count, valid) in [(200, true), (201, false)] {
+        let id = "🦉".repeat(count);
+        let line = format!(r#"{{"v":1,"request_id":"{id}","op":"engine.info"}}"#);
+        let result = Request::decode(line.as_bytes());
+        if valid {
+            assert_eq!(
+                result.unwrap().canonical().unwrap(),
+                r#"{"v":1,"op":"engine.info"}"#
+            );
+        } else {
+            assert_eq!(result, Err(ErrorCode::InvalidRequest));
+        }
+    }
+}
+
+#[test]
+fn info_and_doctor_reject_invalid_nested_fields_and_check_order() {
+    let info = include_str!("golden/client/engine.info.success.json");
+    let doctor = include_str!("golden/client/runner.doctor.success.json");
+    for invalid in [
+        info.replace(r#""arch":"x86_64""#, r#""arch":"x86_64","extra":true"#),
+        doctor.replace(r#""detail":null"#, r#""detail":null,"extra":true"#),
+        doctor.replace(r#","detail":null"#, ""),
+        doctor.replace("state_directory", "store"),
+        doctor.replace("unknown", "runtime_missing"),
+    ] {
+        assert_eq!(
+            Reply::decode(invalid.as_bytes()),
+            Err(ErrorCode::InvalidRequest)
+        );
+    }
+    let mut reply = Reply::decode(doctor.as_bytes()).unwrap();
+    let ReplyBody::Doctor { checks, .. } = &mut reply.result else {
+        panic!("expected doctor")
+    };
+    checks.swap(0, 1);
+    assert!(serde_json::to_string(&reply).is_err());
+}
+
+#[test]
 fn core_errors_have_stable_wire_codes() {
     use vocs_engine_core::Error;
     for (error, wire) in [

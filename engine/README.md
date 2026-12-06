@@ -15,6 +15,10 @@ Use a private local database per engine profile, with one engine writer. Never o
 
 The store commits before returning dispatch effects. On reopen it fences every in-flight attempt to `Unknown` and never redispatches it. This slice does not reattach to a surviving worker. After `WriteUncertain`, close and reopen before checking the saved receipt with the same intent; don't assume the write failed. Operations and events are not pruned in this slice.
 
+Commit `writer.started` before calling the runner: it means the engine is about to start, or has started, this Session's worker. Then record the attempt as starting. A live writer may serve later turns of the same Session, but holds its workspace against other Sessions even after a terminal turn. Fence an in-flight attempt before recording its writer's stop. Recovery marks any remaining live writer unproven; reconcile with confirmed termination before starting another worker or handing off the workspace.
+
+The store keeps the last native reference as private per-Session adapter state, not a client-visible fact. Its JSON object is capped at half the worker line limit to leave room for the rest of `start`; the runner still validates the assembled line.
+
 The engine supplies canonical workspace identities, validated canonical requests, opaque IDs and grant tokens. Creating a Bot Session or a Job Session for a specific workspace requires view and control on the corresponding creation grant. Creation grants never grant access to existing Sessions; a successor also requires view and control on its predecessor. The creator receives a separate Session grant with the creation grant’s view, control and approve permissions. Revoke the Session grant separately to remove that access.
 
 Event pages hold at most 256 events and accept correlation IDs of 1–200 characters. A client event must fit the encoded v1 reply even with the largest escaped correlation ID. A single oversized worker observation is kept and reported as `EventDoesNotFit`, not skipped. `open` rejects configurations above 65,536 turns per Session or 4 MiB of raw turn input; the encoded reply limit still applies.

@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use vocs_engine_core::{
     self as core, Approval, Attempt, Decision, Event, EventKind, Observation, Outcome, Phase,
-    Receipt, Session, SessionId, SessionKind, Snapshot, Terminal,
+    Receipt, Session, SessionId, SessionKind, Snapshot, Terminal, WriterState,
 };
 use vocs_engine_protocol::{
     ActorView, EventLine, MAX_LINE_BYTES, Object, Reply, ReplyBody, Version,
@@ -16,6 +16,13 @@ pub(super) fn in_flight(db: &Connection) -> Result<Option<SessionId>> {
         .optional()?)
 }
 
+pub(super) fn live_writer(db: &Connection) -> Result<Option<SessionId>> {
+    Ok(db
+        .prepare_cached("SELECT id FROM sessions WHERE writer='live' ORDER BY id LIMIT 1")?
+        .query_row([], |r| Ok(r.get::<_, String>(0)?.into()))
+        .optional()?)
+}
+
 pub(super) fn receipt(r: &Row<'_>) -> rusqlite::Result<Receipt> {
     Ok(Receipt {
         operation_id: r.get::<_, String>(0)?.into(),
@@ -26,7 +33,7 @@ pub(super) fn receipt(r: &Row<'_>) -> rusqlite::Result<Receipt> {
 }
 
 pub(super) fn load(db: &Connection, id: &SessionId) -> Result<Session> {
-    let mut stmt = db.prepare_cached("SELECT kind,workspace,predecessor,successor,seq,revision,controller,generation,attempt_id,admitted_turns,in_flight FROM sessions WHERE id=?1")?;
+    let mut stmt = db.prepare_cached("SELECT kind,workspace,predecessor,successor,seq,revision,controller,generation,attempt_id,admitted_turns,in_flight,writer,writer_reason FROM sessions WHERE id=?1")?;
     let mut rows = stmt.query([id.as_str()])?;
     let r = rows.next()?.ok_or(core::Error::NotFound)?;
     let kind = match r.get_ref(0)?.as_str().ok() {
@@ -63,6 +70,12 @@ pub(super) fn load(db: &Connection, id: &SessionId) -> Result<Session> {
         controller: r.get::<_, Option<String>>(6)?.map(Into::into),
         generation: unsigned(r, 7)?,
         attempt,
+        writer: match r.get_ref(11)?.as_str().ok() {
+            Some("absent") => WriterState::Absent,
+            Some("live") => WriterState::Live,
+            Some("unproven") => WriterState::Unproven { reason: r.get(12)? },
+            _ => return Err(Error::CorruptFacts),
+        },
         admitted_turns: unsigned(r, 9)?,
         reconciled,
     }
@@ -147,7 +160,7 @@ pub(super) fn insert_session(
         SessionKind::Job => "job",
     };
     db.prepare_cached(
-        "INSERT INTO sessions VALUES (?1,?2,?3,?4,NULL,?5,?6,NULL,?7,NULL,0,0,?8,?8)",
+        "INSERT INTO sessions (id,kind,workspace,predecessor,successor,seq,revision,controller,generation,attempt_id,admitted_turns,in_flight,created_ms,updated_ms) VALUES (?1,?2,?3,?4,NULL,?5,?6,NULL,?7,NULL,0,0,?8,?8)",
     )?
     .execute(params![
         s.id.as_str(),
@@ -179,7 +192,12 @@ pub(super) fn persist(db: &Connection, session: &mut Session, events: &[Event]) 
         core::apply(session, event);
         let s = session.snapshot();
         let attempt = s.attempt.as_ref();
-        let changed = db.prepare_cached("UPDATE sessions SET successor=?4,seq=?5,revision=?6,controller=?7,generation=?8,attempt_id=?9,admitted_turns=?10,in_flight=?11,updated_ms=?12 WHERE id=?1 AND seq=?2 AND revision=?3")?.execute(params![s.id.as_str(), integer(seq)?, integer(revision)?, s.successor.as_ref().map(SessionId::as_str), integer(s.seq)?, integer(s.revision)?, s.controller.as_ref().map(core::ClientId::as_str), integer(s.generation)?, attempt.map(|a| a.id.as_str()), integer(s.admitted_turns)?, in_flight_attempt(attempt), integer(event.ts_ms)?])?;
+        let (writer, writer_reason) = match &s.writer {
+            WriterState::Absent => ("absent", None),
+            WriterState::Live => ("live", None),
+            WriterState::Unproven { reason } => ("unproven", Some(reason.as_str())),
+        };
+        let changed = db.prepare_cached("UPDATE sessions SET writer=?13,writer_reason=?14,successor=?4,seq=?5,revision=?6,controller=?7,generation=?8,attempt_id=?9,admitted_turns=?10,in_flight=?11,updated_ms=?12 WHERE id=?1 AND seq=?2 AND revision=?3")?.execute(params![s.id.as_str(), integer(seq)?, integer(revision)?, s.successor.as_ref().map(SessionId::as_str), integer(s.seq)?, integer(s.revision)?, s.controller.as_ref().map(core::ClientId::as_str), integer(s.generation)?, attempt.map(|a| a.id.as_str()), integer(s.admitted_turns)?, in_flight_attempt(attempt), integer(event.ts_ms)?, writer, writer_reason])?;
         if changed != 1 {
             return Err(core::Error::RevisionConflict.into());
         }
@@ -291,7 +309,7 @@ fn expect_one(changed: usize) -> Result<()> {
 }
 
 fn append(db: &Connection, id: &SessionId, event: &Event) -> Result<()> {
-    let line = EventLine::from_core(id, event);
+    let line = EventLine::from_core(id, event).map_err(|_| Error::CorruptFacts)?;
     if matches!(line.actor, ActorView::Client { .. })
         && encoded_size(&line)? > event_budget("")? - 6 * MAX_CORRELATION_CHARS
     {

@@ -1,5 +1,38 @@
 use vocs_engine_core as core;
-use vocs_engine_protocol::EventLine;
+use vocs_engine_protocol::{ErrorCode, EventLine};
+
+#[test]
+fn malformed_stored_payload_is_not_rendered_as_an_empty_object() {
+    for payload in ["[]", "null", "false", "invalid JSON"] {
+        let attempt = core::AttemptId::from("r_01");
+        for kind in [
+            core::EventKind::Transcript {
+                attempt: attempt.clone(),
+                payload: payload.into(),
+            },
+            core::EventKind::ApprovalOpened {
+                attempt: attempt.clone(),
+                approval: core::Approval {
+                    id: "a_01".into(),
+                    handle: "private".into(),
+                    request: payload.into(),
+                },
+            },
+        ] {
+            let event = core::Event {
+                seq: 4,
+                revision: 3,
+                ts_ms: 2,
+                actor: core::Actor::Worker(attempt.clone()),
+                kind,
+            };
+            assert_eq!(
+                EventLine::from_core(&"s_01".into(), &event),
+                Err(ErrorCode::InvalidRequest)
+            );
+        }
+    }
+}
 
 #[test]
 fn core_events_produce_the_client_goldens() {
@@ -10,6 +43,26 @@ fn core_events_produce_the_client_goldens() {
     let attempt = || core::AttemptId::from("r_02");
     let approval = || core::ApprovalId::from("a_09");
     let cases = [
+        (
+            engine.clone(),
+            WriterStarted,
+            include_str!("golden/events/writer.started.json"),
+        ),
+        (
+            engine.clone(),
+            WriterStopped {
+                proven: false,
+                reason: "engine restarted".into(),
+            },
+            include_str!("golden/events/writer.stopped.json"),
+        ),
+        (
+            client.clone(),
+            WriterReconciled {
+                reason: "exit confirmed".into(),
+            },
+            include_str!("golden/events/writer.reconciled.json"),
+        ),
         (
             client.clone(),
             SessionCreated {
@@ -126,7 +179,7 @@ fn core_events_produce_the_client_goldens() {
             actor,
             kind,
         };
-        let line = EventLine::from_core(&"s_01".into(), &event);
+        let line = EventLine::from_core(&"s_01".into(), &event).unwrap();
         assert_eq!(serde_json::to_string(&line).unwrap() + "\n", golden);
         assert_eq!(EventLine::decode(golden.as_bytes()).unwrap(), line);
     }

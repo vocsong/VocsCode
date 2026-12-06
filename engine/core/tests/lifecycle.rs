@@ -111,9 +111,123 @@ impl Fixture {
     fn running(&mut self) {
         self.acquire();
         self.submit("turn", "hello").unwrap();
+        self.step(Input::WriterStarted).unwrap();
         self.worker(Observation::Starting).unwrap();
         self.worker(Observation::Running).unwrap();
     }
+}
+
+#[test]
+fn starting_requires_a_durable_writer_intent() {
+    let mut f = Fixture::new();
+    f.acquire();
+    f.submit("turn", "hello").unwrap();
+    assert_eq!(f.worker(Observation::Starting), Err(Error::InvalidState));
+}
+
+fn successor_of(f: &mut Fixture) -> Result<Creation, Error> {
+    create_for_test(
+        SessionKind::Job,
+        Some("workspace"),
+        Some(&f.session),
+        &mut f.ids,
+    )
+}
+
+#[test]
+fn completed_turn_keeps_live_writer_but_allows_its_next_turn() {
+    let mut f = Fixture::new();
+    f.running();
+    f.worker(Observation::Finished(Terminal::Completed))
+        .unwrap();
+    assert_eq!(f.session.snapshot().writer, WriterState::Live);
+    assert!(matches!(successor_of(&mut f), Err(Error::WorkspaceBusy)));
+    f.submit("next", "next").unwrap();
+    f.worker(Observation::Starting).unwrap();
+    f.worker(Observation::Running).unwrap();
+    f.worker(Observation::Finished(Terminal::Completed))
+        .unwrap();
+    let before = f.session.snapshot().revision;
+    let stopped = f
+        .step(Input::WriterStopped {
+            proven: true,
+            reason: "exited".into(),
+        })
+        .unwrap();
+    assert_eq!(stopped.events[0].actor, Actor::Engine);
+    assert_eq!(stopped.events[0].ts_ms, f.now);
+    assert_eq!(stopped.events[0].revision, before + 1);
+    assert!(successor_of(&mut f).is_ok());
+}
+
+#[test]
+fn writer_transitions_refuse_wrong_state_and_require_attempt_fence() {
+    let mut f = Fixture::new();
+    let stop = || Input::WriterStopped {
+        proven: false,
+        reason: "exit unproven".into(),
+    };
+    assert_eq!(f.step(stop()), Err(Error::InvalidState));
+    f.acquire();
+    f.submit("turn", "hello").unwrap();
+    let before = f.session.snapshot().revision;
+    let started = f.step(Input::WriterStarted).unwrap();
+    assert_eq!(started.events[0].actor, Actor::Engine);
+    assert_eq!(started.events[0].ts_ms, f.now);
+    assert_eq!(started.events[0].revision, before + 1);
+    assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
+    assert_eq!(f.step(stop()), Err(Error::InvalidState));
+    f.step(Input::ChannelLost {
+        attempt: &f.attempt(),
+    })
+    .unwrap();
+    f.step(stop()).unwrap();
+    assert_eq!(f.step(Input::WriterStarted), Err(Error::InvalidState));
+    assert_eq!(f.step(stop()), Err(Error::InvalidState));
+    // Exercise the Starting guard directly with an admitted attempt and an unproven writer.
+    let mut snapshot = f.session.snapshot().clone();
+    snapshot.attempt.as_mut().unwrap().outcome = None;
+    f.session = snapshot.into();
+    assert_eq!(f.worker(Observation::Starting), Err(Error::InvalidState));
+}
+
+#[test]
+fn failed_dispatch_with_unproven_cleanup_blocks_until_writer_reconciled() {
+    let mut f = Fixture::new();
+    f.acquire();
+    f.submit("turn", "hello").unwrap();
+    f.step(Input::WriterStarted).unwrap();
+    f.worker(Observation::Starting).unwrap();
+    f.worker(Observation::DispatchFailed {
+        reason: "ready timed out".into(),
+    })
+    .unwrap();
+    f.step(Input::WriterStopped {
+        proven: false,
+        reason: "exit unproven".into(),
+    })
+    .unwrap();
+    assert!(matches!(successor_of(&mut f), Err(Error::WorkspaceBusy)));
+    assert_eq!(f.submit("next", "next"), Err(Error::RecoveryRequired));
+    let reconcile = |writer_stopped| Command::Reconcile {
+        generation: 1,
+        reason: "operator checked".into(),
+        writer_stopped,
+    };
+    assert_eq!(
+        f.owner("unconfirmed", reconcile(false)),
+        Err(Error::InvalidState)
+    );
+    f.owner("confirmed", reconcile(true)).unwrap();
+    assert_eq!(f.session.snapshot().writer, WriterState::Absent);
+    assert_eq!(
+        f.session.snapshot().attempt.as_ref().unwrap().outcome,
+        Some(Outcome::Failed {
+            reason: "ready timed out".into()
+        })
+    );
+    assert!(successor_of(&mut f).is_ok());
+    assert!(f.submit("next", "next").is_ok());
 }
 
 #[test]
@@ -200,6 +314,7 @@ fn lost_reply_after_handoff_is_readable_but_does_not_dispatch() {
         canonical: "same".into(),
         receipt: admitted.receipt.unwrap(),
     };
+    f.step(Input::WriterStarted).unwrap();
     f.worker(Observation::Starting).unwrap();
     f.worker(Observation::Running).unwrap();
     let open = f
@@ -210,7 +325,7 @@ fn lost_reply_after_handoff_is_readable_but_does_not_dispatch() {
         .unwrap();
     let transfer = Command::Transfer {
         generation: 1,
-        expected_revision: 4,
+        expected_revision: 5,
         to: "bob".into(),
     };
     assert_eq!(
@@ -421,6 +536,11 @@ fn channel_loss_fences_control_and_reconciles_without_inventing_completion() {
     };
     let lost = f.step(Input::ChannelLost { attempt: &attempt }).unwrap();
     assert_eq!(lost.events[0].actor, Actor::Engine);
+    f.step(Input::WriterStopped {
+        proven: true,
+        reason: "exit observed".into(),
+    })
+    .unwrap();
     assert_eq!(f.session.snapshot().generation, 2);
     assert!(f.session.snapshot().controller.is_none());
     let a = f.session.snapshot().attempt.as_ref().unwrap();
@@ -477,6 +597,7 @@ fn dispatch_failure_can_end_admitted_or_starting_without_a_worker() {
         );
         assert_eq!(f.worker(Observation::Running), Err(Error::InvalidState));
         if starting {
+            f.step(Input::WriterStarted).unwrap();
             let started = f.worker(Observation::Starting).unwrap();
             assert_eq!(started.events[0].actor, Actor::Engine);
             assert_eq!(
@@ -496,6 +617,14 @@ fn dispatch_failure_can_end_admitted_or_starting_without_a_worker() {
                 reason: "spawn failed".into()
             })
         );
+        if starting {
+            assert!(blocks_workspace(&f.session));
+            f.step(Input::WriterStopped {
+                proven: true,
+                reason: "no process".into(),
+            })
+            .unwrap();
+        }
         assert!(!blocks_workspace(&f.session));
     }
 }
@@ -510,6 +639,7 @@ fn caps_refuse_new_turns_without_stranding_admitted_work() {
     f.acquire();
     assert_eq!(f.submit("one", "é!"), Err(Error::LimitExceeded));
     f.submit("one", "é").unwrap();
+    f.step(Input::WriterStarted).unwrap();
     f.worker(Observation::Starting).unwrap();
     f.worker(Observation::Running).unwrap();
     let transcript = f
@@ -517,8 +647,8 @@ fn caps_refuse_new_turns_without_stranding_admitted_work() {
             "a payload beyond the input cap".into(),
         ))
         .unwrap();
-    assert_eq!(transcript.events[0].seq, 6);
-    assert_eq!(transcript.events[0].revision, 3);
+    assert_eq!(transcript.events[0].seq, 7);
+    assert_eq!(transcript.events[0].revision, 4);
     assert_eq!(transcript.events[0].actor, Actor::Worker(f.attempt()));
     assert_eq!(transcript.events[0].ts_ms, f.now);
     f.worker(Observation::Finished(Terminal::Cancelled))
@@ -572,6 +702,11 @@ fn a_job_successor_waits_for_its_writer_and_never_inherits_an_approval() {
     };
     assert_eq!(successor(&mut f), Err(Error::WorkspaceBusy));
     f.step(Input::ChannelLost { attempt: &old }).unwrap();
+    f.step(Input::WriterStopped {
+        proven: false,
+        reason: "lost".into(),
+    })
+    .unwrap();
     assert_eq!(successor(&mut f), Err(Error::WorkspaceBusy));
     f.acquire();
     f.owner(
@@ -617,6 +752,7 @@ fn persisted_events_apply_without_readmission_or_a_clock() {
     let turn = f.submit("turn", "hello").unwrap();
     let events = [
         turn,
+        f.step(Input::WriterStarted).unwrap(),
         f.worker(Observation::Starting).unwrap(),
         f.worker(Observation::Running).unwrap(),
         f.worker(Observation::Finished(Terminal::Completed))
@@ -646,6 +782,11 @@ fn reconcile_can_confirm_a_writer_stopped_after_initial_uncertainty() {
     );
     f.step(Input::ChannelLost {
         attempt: &f.attempt(),
+    })
+    .unwrap();
+    f.step(Input::WriterStopped {
+        proven: false,
+        reason: "lost".into(),
     })
     .unwrap();
     f.acquire();

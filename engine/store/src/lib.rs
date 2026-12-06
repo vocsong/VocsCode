@@ -205,6 +205,21 @@ impl Store {
             )?;
             facts::persist(&tx, &mut session, &transition.events)?;
         }
+        while let Some(id) = facts::live_writer(&tx)? {
+            observe(
+                &tx,
+                &id,
+                Input::WriterStopped {
+                    proven: false,
+                    reason: "engine restarted".into(),
+                },
+                core::Context {
+                    ids: &mut NoIds,
+                    now_ms: clock.now_ms(),
+                    limits,
+                },
+            )?;
+        }
         tx.commit().map_err(|_| Error::WriteUncertain)?;
         Ok(Self {
             db,
@@ -492,6 +507,85 @@ impl Store {
             false,
             starting,
         )
+    }
+
+    /// Commit the writer intent before calling the runner.
+    pub fn writer_started(&mut self, id: &SessionId, clock: &mut dyn Clock) -> Result<Transition> {
+        self.writer_observation(id, Input::WriterStarted, clock)
+    }
+
+    /// Fence an in-flight attempt with `channel_lost` before recording its writer's stop.
+    pub fn writer_stopped(
+        &mut self,
+        id: &SessionId,
+        proven: bool,
+        reason: String,
+        clock: &mut dyn Clock,
+    ) -> Result<Transition> {
+        if reason.len() > MAX_LINE_BYTES {
+            return Err(core::Error::InvalidRequest.into());
+        }
+        self.writer_observation(id, Input::WriterStopped { proven, reason }, clock)
+    }
+
+    fn writer_observation(
+        &mut self,
+        id: &SessionId,
+        input: Input<'_>,
+        clock: &mut dyn Clock,
+    ) -> Result<Transition> {
+        self.write(|tx, limits| {
+            observe(
+                tx,
+                id,
+                input,
+                core::Context {
+                    ids: &mut NoIds,
+                    now_ms: clock.now_ms(),
+                    limits,
+                },
+            )
+        })
+    }
+
+    /// Private adapter state. Reserve half the line for the rest of `start`; the runner
+    /// still validates the actual assembled line against the wire limit.
+    pub fn set_native_ref(&mut self, id: &SessionId, json: &str) -> Result<()> {
+        self.write(|tx, _| {
+            if json.len() > MAX_LINE_BYTES / 2 {
+                return Err(core::Error::LimitExceeded.into());
+            }
+            let value: vocs_engine_protocol::Object =
+                serde_json::from_str(json).map_err(|_| core::Error::InvalidRequest)?;
+            let canonical =
+                serde_json::to_string(&value).map_err(|_| core::Error::InvalidRequest)?;
+            if canonical.len() > MAX_LINE_BYTES / 2 {
+                return Err(core::Error::LimitExceeded.into());
+            }
+            if tx
+                .prepare_cached("UPDATE sessions SET native_ref=?2 WHERE id=?1")?
+                .execute(params![id.as_str(), canonical])?
+                != 1
+            {
+                return Err(core::Error::NotFound.into());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn native_ref(&self, id: &SessionId) -> Result<Option<vocs_engine_protocol::Object>> {
+        self.check()?;
+        let json = self
+            .db
+            .prepare_cached("SELECT native_ref FROM sessions WHERE id=?1")?
+            .query_row([id.as_str()], |r| r.get::<_, Option<String>>(0))?;
+        json.map(|json| {
+            if json.len() > MAX_LINE_BYTES / 2 {
+                return Err(Error::CorruptFacts);
+            }
+            serde_json::from_str(&json).map_err(|_| Error::CorruptFacts)
+        })
+        .transpose()
     }
 
     pub fn channel_lost(

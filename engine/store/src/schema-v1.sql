@@ -13,10 +13,14 @@ CREATE TABLE sessions (
     in_flight INTEGER NOT NULL CHECK (in_flight IN (0,1)),
     created_ms INTEGER NOT NULL CHECK (created_ms >= 0),
     updated_ms INTEGER NOT NULL CHECK (updated_ms >= 0),
+    writer TEXT NOT NULL DEFAULT 'absent' CHECK (writer IN ('absent','live','unproven')),
+    writer_reason TEXT CHECK ((writer='unproven') = (writer_reason IS NOT NULL)),
+    native_ref TEXT,
     CHECK ((kind='job') = (workspace IS NOT NULL))
 ) STRICT;
 
 CREATE INDEX sessions_in_flight ON sessions(id) WHERE in_flight=1;
+CREATE INDEX sessions_live_writer ON sessions(id) WHERE writer='live';
 
 CREATE TABLE events (
     session_id TEXT NOT NULL CHECK (length(CAST(session_id AS BLOB)) BETWEEN 1 AND 512) REFERENCES sessions(id),
@@ -25,7 +29,7 @@ CREATE TABLE events (
     ts_ms INTEGER NOT NULL CHECK (ts_ms >= 0),
     actor_type TEXT NOT NULL CHECK (actor_type IN ('client','worker','engine')),
     actor_id TEXT CHECK (length(CAST(actor_id AS BLOB)) BETWEEN 1 AND 512),
-    kind TEXT NOT NULL CHECK (kind IN ('session.created','session.superseded','control.changed','turn.admitted','attempt.phase','transcript','approval.requested','approval.decided','stop.requested','attempt.finished','attempt.unknown','attempt.reconciled')),
+    kind TEXT NOT NULL CHECK (kind IN ('session.created','session.superseded','control.changed','turn.admitted','attempt.phase','transcript','approval.requested','approval.decided','stop.requested','attempt.finished','attempt.unknown','attempt.reconciled','writer.started','writer.stopped','writer.reconciled')),
     data TEXT NOT NULL CHECK (length(CAST(data AS BLOB))<=25169920 AND json_valid(data) AND json_type(data)='object'),
     CHECK ((actor_type='engine') = (actor_id IS NULL)),
     PRIMARY KEY (session_id,seq)

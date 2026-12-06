@@ -194,10 +194,15 @@ fn child_process_crashes_and_exclusive_writer() {
         match mode.as_str() {
             "before" => store.fault = Some(Fault::BeforeCommit),
             "after" => store.fault = Some(Fault::AfterCommit),
+            "intent" => (),
             "starting" => store.fault = Some(Fault::Starting),
             _ => panic!("unknown mode"),
         }
         let t = submit(&mut store, &alice, &id, &mut ids);
+        store.writer_started(&id, &mut clock).unwrap();
+        if mode == "intent" {
+            std::process::exit(84);
+        }
         obs(
             &mut store,
             &id,
@@ -212,6 +217,7 @@ fn child_process_crashes_and_exclusive_writer() {
         ("before", 81),
         ("after", 82),
         ("starting", 83),
+        ("intent", 84),
     ] {
         let file = Db::new();
         let mut store = file.open();
@@ -250,6 +256,7 @@ fn child_process_crashes_and_exclusive_writer() {
             assert_eq!(s.seq, 2);
             continue;
         }
+        let writer_intent = matches!(mode, "intent" | "starting");
         let stored = if mode == "before" {
             assert_eq!(s.seq, 2);
             assert!(s.attempt.is_none());
@@ -262,7 +269,24 @@ fn child_process_crashes_and_exclusive_writer() {
             assert!(admitted.is_new);
             admitted.receipt.unwrap()
         } else {
-            assert_eq!(s.seq, if mode == "starting" { 5 } else { 4 });
+            assert_eq!(
+                s.seq,
+                match mode {
+                    "starting" => 7,
+                    "intent" => 6,
+                    _ => 4,
+                }
+            );
+            assert_eq!(
+                s.writer,
+                if writer_intent {
+                    core::WriterState::Unproven {
+                        reason: "engine restarted".into(),
+                    }
+                } else {
+                    core::WriterState::Absent
+                }
+            );
             let a = s.attempt.unwrap();
             assert_eq!(
                 a.phase,
@@ -273,14 +297,21 @@ fn child_process_crashes_and_exclusive_writer() {
                 }
             );
             assert_eq!(a.outcome, Some(Outcome::Unknown));
-            assert_eq!(
-                store
-                    .events(auth(&alice), &id, s.seq - 1, 2, "request")
-                    .unwrap()
-                    .events[0]
-                    .kind,
-                "attempt.unknown"
-            );
+            let page = store
+                .events(
+                    auth(&alice),
+                    &id,
+                    s.seq - if writer_intent { 2 } else { 1 },
+                    2,
+                    "request",
+                )
+                .unwrap();
+            let kinds: Vec<_> = page.events.iter().map(|e| e.kind.as_str()).collect();
+            if writer_intent {
+                assert_eq!(kinds, ["attempt.unknown", "writer.stopped"]);
+            } else {
+                assert_eq!(kinds, ["attempt.unknown"]);
+            }
             store
                 .operation(auth(&alice), &"Operation-21".into())
                 .unwrap()
@@ -290,9 +321,115 @@ fn child_process_crashes_and_exclusive_writer() {
         assert!(!again.is_new && again.effects.is_empty() && again.events.is_empty());
         if mode != "before" {
             drop(store);
-            assert_eq!(file.open().snapshot(auth(&alice), &id).unwrap().seq, s.seq);
+            let mut reopened = file.open();
+            assert_eq!(reopened.snapshot(auth(&alice), &id).unwrap().seq, s.seq);
+            if writer_intent {
+                admit(
+                    &mut reopened,
+                    &alice,
+                    &id,
+                    "retake",
+                    Command::Acquire {
+                        generation: s.generation,
+                        expected_revision: s.revision,
+                    },
+                    &mut TestIds(80),
+                )
+                .unwrap();
+                admit(
+                    &mut reopened,
+                    &alice,
+                    &id,
+                    "reconcile",
+                    Command::Reconcile {
+                        generation: s.generation + 1,
+                        reason: "owner verified exit".into(),
+                        writer_stopped: true,
+                    },
+                    &mut TestIds(90),
+                )
+                .unwrap();
+                let settled = reopened.snapshot(auth(&alice), &id).unwrap();
+                assert_eq!(settled.writer, core::WriterState::Absent);
+                assert_eq!(
+                    settled.attempt.unwrap().outcome,
+                    Some(core::Outcome::Interrupted {
+                        reason: "owner verified exit".into(),
+                        writer_stopped: true,
+                    })
+                );
+            }
         }
     }
+}
+
+#[test]
+fn native_reference_survives_reopen_and_is_not_a_client_fact() {
+    let file = Db::new();
+    let mut store = file.open();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let id = bot(&mut store, &alice, &mut ids);
+    let other = bot(&mut store, &BOB.into(), &mut ids);
+    let admitted = submit(&mut store, &alice, &id, &mut ids).receipt.unwrap();
+    store
+        .channel_lost(
+            &id,
+            &store
+                .snapshot(auth(&alice), &id)
+                .unwrap()
+                .attempt
+                .unwrap()
+                .id,
+            &mut clock,
+        )
+        .unwrap();
+    store.writer_started(&id, &mut clock).unwrap();
+    let reference = r#"{"adapter":"opaque-private-fixture"}"#;
+    let before = store.snapshot(auth(&alice), &id).unwrap();
+    let page = store
+        .events(auth(&alice), &id, 0, MAX_PAGE_EVENTS, "r")
+        .unwrap()
+        .events;
+    assert!(store.native_ref(&id).unwrap().is_none());
+    store.set_native_ref(&id, reference).unwrap();
+    assert!(matches!(
+        store.set_native_ref(&id, "[]"),
+        Err(Error::Core(core::Error::InvalidRequest))
+    ));
+    let oversized = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_LINE_BYTES));
+    assert!(matches!(
+        store.set_native_ref(&id, &oversized),
+        Err(Error::Core(core::Error::LimitExceeded))
+    ));
+    assert_eq!(store.snapshot(auth(&alice), &id).unwrap(), before);
+    assert_eq!(
+        store
+            .events(auth(&alice), &id, 0, MAX_PAGE_EVENTS, "r")
+            .unwrap()
+            .events,
+        page
+    );
+    assert_eq!(
+        store
+            .operation(auth(&alice), &admitted.operation_id)
+            .unwrap(),
+        admitted
+    );
+    assert!(store.native_ref(&other).unwrap().is_none());
+    store
+        .writer_stopped(&id, true, "worker exited".into(), &mut clock)
+        .unwrap();
+    drop(store);
+    let store = file.open();
+    assert_eq!(
+        store.native_ref(&id).unwrap(),
+        Some(serde_json::from_str(reference).unwrap())
+    );
+    assert_eq!(
+        store.snapshot(auth(&alice), &id).unwrap().writer,
+        core::WriterState::Absent
+    );
 }
 
 #[test]
@@ -307,6 +444,7 @@ fn dead_approval_is_closed_once_and_completed_attempt_is_not_fenced() {
     for (id, who) in [(&dead, &alice), (&completed, &bob)] {
         let t = submit(&mut store, who, id, &mut ids);
         let attempt = dispatch(&t);
+        store.writer_started(id, &mut clock).unwrap();
         obs(&mut store, id, attempt, Observation::Starting, &mut ids);
         obs(&mut store, id, attempt, Observation::Running, &mut ids);
         if who == &alice {
@@ -330,6 +468,9 @@ fn dead_approval_is_closed_once_and_completed_attempt_is_not_fenced() {
             );
         }
     }
+    store
+        .writer_stopped(&completed, true, "exit proven".into(), &mut clock)
+        .unwrap();
     let done = store.snapshot(auth(&bob), &completed).unwrap();
     for _ in 0..2 {
         drop(store);
@@ -337,17 +478,17 @@ fn dead_approval_is_closed_once_and_completed_attempt_is_not_fenced() {
         assert_eq!(store.snapshot(auth(&bob), &completed).unwrap(), done);
         let s = store.snapshot(auth(&alice), &dead).unwrap();
         let a = s.attempt.unwrap();
-        assert_eq!(s.seq, 7);
+        assert_eq!(s.seq, 9);
         assert_eq!(a.outcome, Some(Outcome::Unknown));
         assert!(a.pending_approval.is_none());
         assert!(s.controller.is_none());
-        let page = store.events(auth(&alice), &dead, 5, 3, "r").unwrap();
+        let page = store.events(auth(&alice), &dead, 6, 3, "r").unwrap();
         assert_eq!(
             page.events
                 .iter()
                 .map(|e| e.kind.as_str())
                 .collect::<Vec<_>>(),
-            ["approval.requested", "attempt.unknown"]
+            ["approval.requested", "attempt.unknown", "writer.stopped"]
         );
         assert!(!page.events[0].data.contains_key("handle"));
         assert_eq!(page.events[1].ts_ms, NOW + 1);
@@ -594,6 +735,7 @@ fn observations_at_cap_and_encoded_event_pages() {
     )
     .unwrap();
     let attempt = dispatch(&admission);
+    store.writer_started(&id, &mut clock).unwrap();
     obs(&mut store, &id, attempt, Observation::Starting, &mut ids);
     obs(&mut store, &id, attempt, Observation::Running, &mut ids);
     let text = "a".repeat(2 * 1024 * 1024);
@@ -619,7 +761,7 @@ fn observations_at_cap_and_encoded_event_pages() {
             "second",
             Command::Submit {
                 generation: 1,
-                expected_revision: 4,
+                expected_revision: 5,
                 input: "next".into()
             },
             &mut ids
@@ -630,15 +772,15 @@ fn observations_at_cap_and_encoded_event_pages() {
     let p = store
         .events(auth(&alice), &id, 2, MAX_PAGE_EVENTS, request_id)
         .unwrap();
-    assert_eq!(p.high_water, 7);
+    assert_eq!(p.high_water, 8);
     assert_eq!(
         p.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        [3, 4, 5]
+        [3, 4, 5, 6]
     );
     let p2 = store
-        .events(auth(&alice), &id, 5, MAX_PAGE_EVENTS, request_id)
+        .events(auth(&alice), &id, 6, MAX_PAGE_EVENTS, request_id)
         .unwrap();
-    assert_eq!(p2.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [6, 7]);
+    assert_eq!(p2.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [7, 8]);
     for events in [p.events, p2.events] {
         let mut reply = serde_json::to_vec(&Reply {
             v: Version,
@@ -651,18 +793,18 @@ fn observations_at_cap_and_encoded_event_pages() {
     }
     assert!(matches!(
         store.events(auth(&alice), &id, u64::MAX, 1, "r"),
-        Err(Error::CursorAhead { high_water: 7 })
+        Err(Error::CursorAhead { high_water: 8 })
     ));
     assert!(
         store
-            .events(auth(&alice), &id, 7, 1, "r")
+            .events(auth(&alice), &id, 8, 1, "r")
             .unwrap()
             .events
             .is_empty()
     );
-    store.db.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE events SET data='{\"event\":[]}' WHERE seq=6").unwrap();
+    store.db.execute_batch("PRAGMA ignore_check_constraints=ON; UPDATE events SET data='{\"event\":[]}' WHERE seq=7").unwrap();
     assert!(matches!(
-        store.events(auth(&alice), &id, 5, 1, "r"),
+        store.events(auth(&alice), &id, 6, 1, "r"),
         Err(Error::CorruptFacts)
     ));
 }
@@ -711,6 +853,65 @@ fn failed_commit_poisons_reads_and_writes_until_reopen() {
     poisoned!(store.channel_lost(&id, &attempt, &mut clock));
     drop(store);
     assert_eq!(file.open().snapshot(auth(&alice), &id).unwrap().seq, 2);
+}
+
+#[test]
+fn completed_job_reserves_workspace_until_writer_stop_is_proven() {
+    let file = Db::new();
+    let mut store = file.open();
+    let alice = ALICE.into();
+    let mut ids = TestIds(0);
+    let path = "C:/fixture";
+    store
+        .add_grant(auth(&alice), Scope::WorkspaceCreate(path), FULL, &mut clock)
+        .unwrap();
+    let a = create(&mut store, &alice, "a", Some(path), None, &mut ids)
+        .unwrap()
+        .receipt
+        .unwrap()
+        .session_id;
+    let b = create(&mut store, &alice, "b", Some(path), None, &mut ids)
+        .unwrap()
+        .receipt
+        .unwrap()
+        .session_id;
+    for id in [&a, &b] {
+        admit(
+            &mut store,
+            &alice,
+            id,
+            id.as_str(),
+            Command::Acquire {
+                generation: 0,
+                expected_revision: 1,
+            },
+            &mut ids,
+        )
+        .unwrap();
+    }
+    let turn = submit(&mut store, &alice, &a, &mut ids);
+    let attempt = dispatch(&turn);
+    store.writer_started(&a, &mut clock).unwrap();
+    for observation in [
+        Observation::Starting,
+        Observation::Running,
+        Observation::Finished(Terminal::Completed),
+    ] {
+        obs(&mut store, &a, attempt, observation, &mut ids);
+    }
+    let other = || Command::Submit {
+        generation: 1,
+        expected_revision: 2,
+        input: "other".into(),
+    };
+    assert!(matches!(
+        admit(&mut store, &alice, &b, "other", other(), &mut ids),
+        Err(Error::Core(core::Error::WorkspaceBusy))
+    ));
+    store
+        .writer_stopped(&a, true, "exit proven".into(), &mut clock)
+        .unwrap();
+    assert!(admit(&mut store, &alice, &b, "other", other(), &mut ids).is_ok());
 }
 
 #[test]
@@ -846,8 +1047,9 @@ fn open_migrates_reopens_and_rolls_back_failed_steps() {
         V1.objects[6],
         V1.objects[7],
         V1.objects[8],
-        ("table", "v2_facts"),
         V1.objects[9],
+        ("table", "v2_facts"),
+        V1.objects[10],
     ];
     const SECOND: Migration = Migration {
         sql: "CREATE TABLE v2_facts (value TEXT NOT NULL) STRICT; INSERT INTO v2_facts VALUES ('second')",
@@ -1053,6 +1255,7 @@ fn event_page_rejects_invalid_bounds_and_reports_oversize_observation() {
     }
     let t = submit(&mut store, &alice, &id, &mut ids);
     let attempt = dispatch(&t);
+    store.writer_started(&id, &mut clock).unwrap();
     obs(&mut store, &id, attempt, Observation::Starting, &mut ids);
     let object = format!(r#"{{"text":"{}"}}"#, "x".repeat(MAX_LINE_BYTES - 11));
     assert_eq!(object.len(), MAX_LINE_BYTES);
@@ -1063,11 +1266,11 @@ fn event_page_rejects_invalid_bounds_and_reports_oversize_observation() {
         Observation::Transcript(object),
         &mut ids,
     );
-    let p = store.events(auth(&alice), &id, 3, 2, "r").unwrap();
-    assert_eq!(p.high_water, 5);
+    let p = store.events(auth(&alice), &id, 4, 2, "r").unwrap();
+    assert_eq!(p.high_water, 6);
     assert_eq!(p.events.len(), 1);
     assert!(matches!(
-        store.events(auth(&alice), &id, 4, 1, "r"),
+        store.events(auth(&alice), &id, 5, 1, "r"),
         Err(Error::EventDoesNotFit)
     ));
 }
@@ -1174,6 +1377,7 @@ fn approval_stop_and_late_evidence_survive_storage() {
     let id = bot(&mut store, &alice, &mut ids);
     let t = submit(&mut store, &alice, &id, &mut ids);
     let old = dispatch(&t).clone();
+    store.writer_started(&id, &mut clock).unwrap();
     obs(&mut store, &id, &old, Observation::Starting, &mut ids);
     obs(&mut store, &id, &old, Observation::Running, &mut ids);
     obs(
@@ -1245,7 +1449,7 @@ fn approval_stop_and_late_evidence_survive_storage() {
         ActorView::Client { id: ALICE.into() }
     );
     assert_eq!(
-        facts.events[4].actor,
+        facts.events[5].actor,
         ActorView::Worker {
             id: old.as_str().into()
         }
