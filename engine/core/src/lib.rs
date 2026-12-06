@@ -436,6 +436,9 @@ pub enum Observation {
     DispatchFailed {
         reason: String,
     },
+    ProtocolFailed {
+        reason: String,
+    },
     Transcript(String),
     /// After stop, `decide` returns `InvalidState`; the caller drops the request because the worker already withdrew it.
     ApprovalRequested {
@@ -801,7 +804,9 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
             observation,
         } => (
             match observation {
-                Observation::Starting | Observation::DispatchFailed { .. } => Actor::Engine,
+                Observation::Starting
+                | Observation::DispatchFailed { .. }
+                | Observation::ProtocolFailed { .. } => Actor::Engine,
                 _ => Actor::Worker(attempt.clone()),
             },
             observe(s, attempt, observation, ctx.ids)?,
@@ -963,6 +968,17 @@ fn observe(
         }),
         Observation::DispatchFailed { reason }
             if matches!(a.phase, Phase::Admitted | Phase::Starting) =>
+        {
+            Ok(EventKind::OutcomeObserved {
+                attempt,
+                outcome: Terminal::Failed { reason },
+            })
+        }
+        Observation::ProtocolFailed { reason }
+            if matches!(
+                a.phase,
+                Phase::Starting | Phase::Running | Phase::AwaitingApproval
+            ) =>
         {
             Ok(EventKind::OutcomeObserved {
                 attempt,

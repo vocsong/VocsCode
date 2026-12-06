@@ -40,7 +40,7 @@ vocs-engine init --state "$state" --workspace "$workspace" > "$grant"
 }
 ```
 
-Use only trusted worker programs. The environment is explicit and not inherited; `args` and `env` default to empty. After `max_workers` (default 2), admission still returns a receipt, but dispatch fails instead of queuing. Optional runner limits are `start_timeout_ms`, `stop_grace_ms`, `exit_grace_ms`, `termination_grace_ms`, `stderr_bytes`, `inbound_messages` and `outbound_messages`. Omitted limits use the runner defaults; unknown config keys are errors. Doctor checks this local profile only: containment is verified at worker launch, and no provider sign-in or billing route is probed.
+Use only trusted worker programs. The environment is explicit and not inherited; `args` and `env` default to empty. After `max_workers` (1–16, default 2), admission still returns a receipt, but dispatch fails instead of queuing. Runner timeouts (`start_timeout_ms`, `stop_grace_ms`, `exit_grace_ms`, `termination_grace_ms`) range from 0 to 60,000 ms. `stderr_bytes` ranges from 0 to 1 MiB, `inbound_messages` from 1 to 128, and `outbound_messages` from 1 to 32, plus the runner's reserved stop slot. Omitted limits use the runner defaults; unknown config keys are errors. `info` and `doctor` require a current grant of any scope. Doctor checks this local profile only: containment is verified at worker launch, and no provider sign-in or billing route is probed.
 
 Start in one terminal and leave it running while using commands in another:
 
@@ -61,7 +61,9 @@ Set `$session` from the creation receipt and `$attempt`/`$approval` from `sessio
 
 `session stop --attempt-id` stops an active attempt. `session stop-worker --writer` stops an idle worker without changing its last outcome; use the writer number from `session get`. Wait for confirmed cleanup before creating a Job successor with `--predecessor`. The top-level `stop` requests shutdown of the engine and all its workers. Wait for `serve` to exit before running owner commands. Use `session reconcile --writer-stopped` only after confirming the writer has stopped; recovery never replays an admitted turn.
 
-Client stdout contains only JSON replies or event lines. Diagnostics go to stderr. Exit codes: **0** success (or admission), **1** engine error reply, **2** usage or invalid local config, **3** unavailable engine, timeout or an already-running engine for an exclusive command. A timeout is not cancellation.
+Client stdout contains only JSON replies or event lines. Diagnostics go to stderr. Exit codes: **0** success (or admission), **1** protocol error from the engine or an owner command (including `NOT_FOUND` when revoke matches no grants), **2** usage or invalid local config, **3** unavailable engine or store, timeout, or an already-running engine for an exclusive command. Client requests accept `--timeout-ms` from 1 to 60,000 (default 5,000) per mailbox exchange, including each `--follow` poll. A timeout is not cancellation.
+
+The store schema is still version 1; any schema change after this slice lands requires a forward migration.
 
 ## Store
 
@@ -99,4 +101,4 @@ The state directory itself must be private to its owner; Windows also permits SY
 
 The transport passes the original request JSON to the engine for protocol decoding. If the mailbox itself rejects a frame, it sends `INVALID_REQUEST` without a request ID. An incompatible protocol version or operation is for the engine to answer, not the transport.
 
-The reference implementation supports fixed NTFS/ReFS volumes on Windows and fixed ext-family/XFS volumes on Linux when the backing devices can be verified. Unqualified local filesystems are reported separately from network, removable, and FUSE volumes. The mailbox flushes each staged file before renaming it without replacement. A timeout or crash is not cancellation, and the mailbox does not guarantee exactly-once execution; retry mutating requests through the engine's intent and receipt contract.
+The reference implementation supports fixed NTFS/ReFS volumes on Windows and fixed ext-family/XFS volumes on Linux when the backing devices can be verified. Unqualified local filesystems are reported separately from network, removable, and FUSE volumes. The mailbox flushes each staged file before renaming it without replacement. A failed publish leaves the request for redelivery after a 50 ms backoff; already committed intents return their stored receipt without repeating effects. A timeout or crash is not cancellation, and the mailbox does not guarantee exactly-once execution; retry mutating requests through the engine's intent and receipt contract.

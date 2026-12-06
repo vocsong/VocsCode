@@ -1,5 +1,6 @@
 #![cfg(any(windows, target_os = "linux"))]
 
+mod review;
 mod support;
 
 use serde_json::{Value, json};
@@ -728,10 +729,28 @@ fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests
         ),
         ("no-ready", "failed", Some("worker readiness timed out")),
         ("abrupt", "unknown", None),
-        ("garbage", "unknown", None),
+        ("eof-before-ready", "unknown", None),
+        (
+            "wrong-version",
+            "failed",
+            Some("worker protocol violation: unsupported version"),
+        ),
+        (
+            "garbage",
+            "failed",
+            Some("worker protocol violation: invalid line or message type"),
+        ),
+        (
+            "fatal-before-ready",
+            "failed",
+            Some("worker reported fatal during startup"),
+        ),
     ] {
         let p = Profile::init();
         let server = p.serve(&p.config(script));
+        if script == "missing" {
+            assert_eq!(p.rpc(OWNER, &["doctor"])["checks"][2]["status"], "missing");
+        }
         let id = p.create("bot", None);
         let control = p.acquire(OWNER, &id, "control");
         let args = submit_args(&id, "turn", "1", "2");
@@ -747,8 +766,10 @@ fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests
             assert_eq!(during["outcome"], "doctor");
         }
         let end = p.wait_for(&id, "failure or channel lost", |s| {
-            s["attempt"]["outcome"]["kind"] == outcome && s["writer"]["kind"] != "live"
+            !s["attempt"]["outcome"].is_null() && s["writer"]["kind"] != "live"
         });
+        assert_eq!(end["attempt"]["outcome"]["kind"], outcome, "{script}");
+        assert_eq!(end["writer"]["kind"], "absent", "{script}");
         if let Some(reason) = reason {
             assert_eq!(end["attempt"]["outcome"]["reason"], reason);
         }
@@ -758,6 +779,20 @@ fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests
         );
         assert_eq!(p.starts().len(), usize::from(script != "missing"));
         let events = p.events(&id, 0);
+        let tail = &events[events.len() - 2..];
+        assert_eq!(
+            tail[0]["kind"],
+            if outcome == "failed" {
+                "attempt.finished"
+            } else {
+                "attempt.unknown"
+            }
+        );
+        if outcome == "failed" {
+            assert_eq!(tail[0]["actor"]["type"], "engine");
+        }
+        assert_eq!(tail[1]["kind"], "writer.stopped");
+        assert_eq!(tail[1]["data"]["proven"], true);
         assert_eq!(
             events
                 .iter()

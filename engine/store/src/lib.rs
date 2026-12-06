@@ -320,12 +320,18 @@ impl Store {
         auth: Credentials<'_>,
         scope: Scope<'_>,
         clock: &mut dyn Clock,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         self.write(|tx, _| {
             let (kind, target) = scope.key();
-            tx.prepare_cached("UPDATE grants SET revoked_ms=?5 WHERE client_id=?1 AND token=?2 AND scope=?3 AND target=?4 AND revoked_ms IS NULL")?.execute(params![auth.client.as_str(), auth.token, kind, target, facts::integer(clock.now_ms())?])?;
-            Ok(())
+            Ok(tx.prepare_cached("UPDATE grants SET revoked_ms=?5 WHERE client_id=?1 AND token=?2 AND scope=?3 AND target=?4 AND revoked_ms IS NULL")?.execute(params![auth.client.as_str(), auth.token, kind, target, facts::integer(clock.now_ms())?])?)
         })
+    }
+
+    /// Health queries accept any current grant. Scoped operations still check their own access.
+    pub fn has_grant(&self, auth: Credentials<'_>) -> Result<bool> {
+        self.check()?;
+        Ok(self.db.prepare_cached("SELECT EXISTS(SELECT 1 FROM grants WHERE client_id=?1 AND token=?2 AND revoked_ms IS NULL)")?
+            .query_row(params![auth.client.as_str(), auth.token], |r| r.get(0))?)
     }
 
     pub fn create(

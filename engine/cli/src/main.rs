@@ -24,6 +24,7 @@ type Result<T> = std::result::Result<T, Failure>;
 struct Failure {
     code: u8,
     message: String,
+    protocol: Option<vocs_engine_protocol::ErrorCode>,
 }
 
 impl Failure {
@@ -32,6 +33,7 @@ impl Failure {
         Self {
             code: 2,
             message: message.into(),
+            protocol: None,
         }
     }
 
@@ -39,15 +41,29 @@ impl Failure {
         Self {
             code: 3,
             message: message.into(),
+            protocol: None,
         }
     }
 
     #[cfg(any(windows, target_os = "linux"))]
     fn store(error: vocs_engine_store::Error) -> Self {
-        if matches!(error, vocs_engine_store::Error::InUse) {
-            Self::unavailable("engine is running (store in use)")
-        } else {
-            Self::unavailable(format!("store: {error}"))
+        use vocs_engine_store::Error;
+        match error {
+            Error::Core(code) => Self::protocol(code.into()),
+            Error::InUse => Self::unavailable("engine is running (store in use)"),
+            _ => Self::unavailable(format!("store: {error}")),
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn protocol(code: vocs_engine_protocol::ErrorCode) -> Self {
+        let vocs_engine_protocol::ReplyBody::Error { message, .. } = bridge::error(code) else {
+            unreachable!("protocol error has a message")
+        };
+        Self {
+            code: 1,
+            message,
+            protocol: Some(code),
         }
     }
 
@@ -99,7 +115,11 @@ fn main() -> ExitCode {
         Ok(code) => code.into(),
         Err(error) => {
             eprintln!("vocs-engine: {}", error.message);
-            let _ = print(&json!({"outcome":"error","exit_code":error.code}));
+            let result = match error.protocol {
+                Some(code) => json!({"outcome":"error","code":code,"message":error.message}),
+                None => json!({"outcome":"error","exit_code":error.code}),
+            };
+            let _ = print(&result);
             error.code.into()
         }
     }

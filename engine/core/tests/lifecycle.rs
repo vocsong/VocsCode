@@ -839,6 +839,50 @@ fn channel_loss_fences_control_and_reconciles_without_inventing_completion() {
 }
 
 #[test]
+fn protocol_failure_is_engine_evidence_and_cannot_be_replaced_by_a_late_finish() {
+    for phase in [
+        Phase::Admitted,
+        Phase::Starting,
+        Phase::Running,
+        Phase::AwaitingApproval,
+    ] {
+        let mut f = Fixture::new();
+        f.acquire();
+        f.submit("turn", "fixture").unwrap();
+        if phase != Phase::Admitted {
+            f.step(Input::WriterStarted).unwrap();
+            f.worker(Observation::Starting).unwrap();
+        }
+        if matches!(phase, Phase::Running | Phase::AwaitingApproval) {
+            f.worker(Observation::Running).unwrap();
+        }
+        if phase == Phase::AwaitingApproval {
+            f.worker(Observation::ApprovalRequested {
+                handle: "private".into(),
+                request: "{}".into(),
+            })
+            .unwrap();
+        }
+        let reason = "worker protocol violation: test".to_owned();
+        let observed = f.worker(Observation::ProtocolFailed {
+            reason: reason.clone(),
+        });
+        if phase == Phase::Admitted {
+            assert_eq!(observed, Err(Error::InvalidState));
+        } else {
+            assert_eq!(observed.unwrap().events[0].actor, Actor::Engine);
+            let a = f.session.snapshot().attempt.as_ref().unwrap();
+            assert_eq!(a.outcome, Some(Outcome::Failed { reason }));
+            assert!(a.pending_approval.is_none());
+            assert_eq!(
+                f.worker(Observation::Finished(Terminal::Completed)),
+                Err(Error::InvalidState)
+            );
+        }
+    }
+}
+
+#[test]
 fn dispatch_failure_can_end_admitted_or_starting_without_a_worker() {
     for starting in [false, true] {
         let mut f = Fixture::new();

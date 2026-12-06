@@ -4,9 +4,12 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use vocs_engine_protocol::worker::{EngineMessage, Start, WorkerMessage};
+use vocs_engine_protocol::{
+    ErrorCode,
+    worker::{EngineMessage, Start, WorkerMessage},
+};
 use vocs_engine_runner::{
-    Limits, Observation, ReadinessFailure, StartError, Termination, Worker, WorkerSpec,
+    Limits, Observation, OutputEnd, ReadinessFailure, StartError, Termination, Worker, WorkerSpec,
 };
 
 const STEP: Duration = Duration::from_millis(10);
@@ -21,6 +24,7 @@ pub struct Supervisor {
 pub enum Notice {
     Ready,
     Message(WorkerMessage),
+    ProtocolFault(&'static str),
     Closed(Closed),
 }
 
@@ -36,7 +40,7 @@ pub struct Closed {
 pub struct Evidence {
     pub messages: Vec<WorkerMessage>,
     pub overflow: bool,
-    pub broken: bool,
+    pub fault: Option<&'static str>,
     finish: Option<WorkerMessage>,
 }
 
@@ -45,8 +49,10 @@ impl Evidence {
     // Keep a bounded prefix and reserve a slot for a terminal observation.
     fn collect(&mut self, observation: Observation) {
         match observation {
-            Observation::Message(WorkerMessage::Fatal { .. }) => self.broken = true,
-            Observation::Message(message) if !self.broken => {
+            Observation::Message(WorkerMessage::Fatal { .. }) => {
+                self.fault = Some("worker reported fatal during a turn")
+            }
+            Observation::Message(message) if self.fault.is_none() => {
                 if self.messages.len() < 4 {
                     self.messages.push(message);
                 } else {
@@ -59,7 +65,7 @@ impl Evidence {
                 }
             }
             Observation::OutputEnded(end) => {
-                self.broken |= end != vocs_engine_runner::OutputEnd::Eof;
+                self.fault = self.fault.or_else(|| protocol_fault(&end));
             }
             _ => (),
         }
@@ -111,14 +117,12 @@ fn run(
     let ready = worker.recv(Duration::ZERO);
     if !matches!(ready, Some(Observation::Message(WorkerMessage::Ready { adapter, .. })) if adapter.id == "pi" && adapter.runtime == expected_runtime)
     {
-        let mut closed = stop(
+        return fail_protocol(
             &mut worker,
-            SystemTime::now(),
-            "worker readiness did not match config",
-            false,
+            stopping,
+            output,
+            "worker protocol violation: ready did not match config",
         );
-        closed.startup_failure = Some(closed.reason);
-        return closed;
     }
     if output.send(Notice::Ready).is_err() {
         return stop(
@@ -163,14 +167,20 @@ fn run(
             Err(TryRecvError::Empty) => (),
         }
         let output_ended = match worker.recv(STEP) {
-            Some(Observation::Message(
-                WorkerMessage::Fatal { .. } | WorkerMessage::Ready { .. },
-            )) => {
-                return stop(
+            Some(Observation::Message(WorkerMessage::Fatal { .. })) => {
+                return fail_protocol(
                     &mut worker,
-                    SystemTime::now(),
-                    "worker protocol ended",
-                    false,
+                    stopping,
+                    output,
+                    "worker reported fatal during a turn",
+                );
+            }
+            Some(Observation::Message(WorkerMessage::Ready { .. })) => {
+                return fail_protocol(
+                    &mut worker,
+                    stopping,
+                    output,
+                    "worker protocol violation: duplicate ready",
                 );
             }
             Some(Observation::Message(message)) => {
@@ -184,7 +194,12 @@ fn run(
                 }
                 false
             }
-            Some(Observation::OutputEnded(_)) => true,
+            Some(Observation::OutputEnded(end)) => {
+                if let Some(reason) = protocol_fault(&end) {
+                    return fail_protocol(&mut worker, stopping, output, reason);
+                }
+                true
+            }
             None => false,
         };
         // Check the leader even if descendants keep producing stdout.
@@ -212,6 +227,32 @@ fn run(
     }
 }
 
+fn protocol_fault(end: &OutputEnd) -> Option<&'static str> {
+    match end {
+        OutputEnd::Protocol(ErrorCode::UnsupportedProtocol) => {
+            Some("worker protocol violation: unsupported version")
+        }
+        OutputEnd::Protocol(_) => Some("worker protocol violation: invalid line or message type"),
+        OutputEnd::Oversized => Some("worker protocol violation: line exceeds the limit"),
+        OutputEnd::Eof | OutputEnd::Io(_) => None,
+    }
+}
+
+fn fail_protocol(
+    worker: &mut Worker,
+    stopping: &Receiver<SystemTime>,
+    output: &SyncSender<Notice>,
+    reason: &'static str,
+) -> Closed {
+    // Let the engine commit the observed violation before asking the runner to stop.
+    let when = if output.send(Notice::ProtocolFault(reason)).is_ok() {
+        stopping.recv().unwrap_or_else(|_| SystemTime::now())
+    } else {
+        SystemTime::now()
+    };
+    stop(worker, when, reason, false)
+}
+
 fn stop(worker: &mut Worker, when: SystemTime, reason: &'static str, collect: bool) -> Closed {
     let mut evidence = Evidence::default();
     let report = worker.stop(when, |observation| {
@@ -232,31 +273,42 @@ fn closed(tree: Termination, reason: &'static str, evidence: Evidence) -> Closed
     }
 }
 
-fn start_failure(error: StartError) -> Closed {
-    let (reason, proven, containment_unavailable) = match error {
+pub(crate) fn start_failure(error: StartError) -> Closed {
+    let mut evidence = Evidence::default();
+    let (startup_failure, proven, containment_unavailable) = match error {
         StartError::InvalidSpec(_) | StartError::Protocol(_) => {
-            ("worker start specification is invalid", true, false)
+            (Some("worker start specification is invalid"), true, false)
         }
-        StartError::Launch(_) => ("worker program could not be launched", true, false),
+        StartError::Launch(_) => (Some("worker program could not be launched"), true, false),
         // A containment failure can occur after the process has been created.
-        StartError::Containment(_) => ("worker containment unavailable", false, true),
+        StartError::Containment(_) => (Some("worker containment unavailable"), false, true),
         StartError::NotReady(failure) => (
             match failure.reason {
-                ReadinessFailure::Timeout => "worker readiness timed out",
+                ReadinessFailure::Timeout => Some("worker readiness timed out"),
                 ReadinessFailure::BeforeReady(Observation::Message(WorkerMessage::Fatal {
                     ..
-                })) => "worker reported fatal during startup",
-                _ => "worker channel failed before ready",
+                })) => Some("worker reported fatal during startup"),
+                ReadinessFailure::BeforeReady(Observation::OutputEnded(end)) => {
+                    evidence.fault = protocol_fault(&end);
+                    None
+                }
+                ReadinessFailure::BeforeReady(Observation::Message(_)) => {
+                    evidence.fault = Some("worker protocol violation: message before ready");
+                    None
+                }
+                ReadinessFailure::Io(_) => Some("worker I/O setup failed"),
             },
             failure.cleanup.tree == Termination::Proven,
             false,
         ),
     };
     Closed {
-        startup_failure: Some(reason),
+        startup_failure,
         containment_unavailable,
         proven,
-        reason,
-        evidence: Evidence::default(),
+        reason: startup_failure
+            .or(evidence.fault)
+            .unwrap_or("worker channel lost before ready"),
+        evidence,
     }
 }

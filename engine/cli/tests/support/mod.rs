@@ -367,6 +367,23 @@ impl Profile {
     }
 }
 
+#[cfg(windows)]
+pub fn deny_file_creation(path: &Path, deny: bool, captures: &Path) -> std::io::Result<()> {
+    let mut cmd = Command::new("icacls.exe");
+    cmd.arg(path);
+    if deny {
+        cmd.args(["/deny", "*S-1-1-0:(WD)"]);
+    } else {
+        cmd.args(["/remove:d", "*S-1-1-0"]);
+    }
+    let mut process = Process::spawn(&mut cmd, captures);
+    if process.wait().success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("fixture ACL operation failed"))
+    }
+}
+
 pub fn str_field<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap()
 }

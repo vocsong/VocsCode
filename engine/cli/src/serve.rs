@@ -1,7 +1,11 @@
+#[cfg(test)]
+#[path = "serve_tests.rs"]
+mod tests;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::TryRecvError;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use vocs_engine_core::{
@@ -27,6 +31,7 @@ use crate::{
 };
 
 const IDLE: Duration = Duration::from_millis(10);
+const TAKE_BACKOFF: Duration = Duration::from_millis(50);
 type SessionEffects = (SessionId, Vec<Effect>);
 
 struct Engine {
@@ -35,7 +40,7 @@ struct Engine {
     store: Store,
     workers: BTreeMap<SessionId, Slot>,
     containment: wire::Readiness,
-    uncertain_store: bool,
+    store_unusable: Option<&'static str>,
 }
 
 struct Slot {
@@ -44,6 +49,7 @@ struct Slot {
     supervisor: Supervisor,
     active: Option<Active>,
     closing: bool,
+    protocol_fault: bool,
 }
 
 struct Active {
@@ -78,7 +84,7 @@ pub fn run(state: &Path, config_path: &Path) -> Result<()> {
         store,
         workers: BTreeMap::new(),
         containment: wire::Readiness::Unknown,
-        uncertain_store: false,
+        store_unusable: None,
     };
     print(&json!({"outcome":"serving"}))?;
     let result = engine.serve(&mut mailbox, &marker);
@@ -88,18 +94,21 @@ pub fn run(state: &Path, config_path: &Path) -> Result<()> {
 
 impl Engine {
     fn serve(&mut self, mailbox: &mut MailboxEngine, marker: &RunMarker) -> Result<()> {
-        while !marker.stopping() && !self.uncertain_store {
+        let mut retry_take_at = Instant::now();
+        while !marker.stopping() && self.store_unusable.is_none() {
             let mut progress = self.pump();
-            if let Some(frame) = mailbox.take().map_err(Failure::transport)? {
-                let when = SystemTime::now();
-                let (reply, committed) = self.answer(frame);
-                mailbox.reply(&reply).map_err(Failure::transport)?;
-                if let Some((grant, session, effects)) = committed {
-                    for effect in effects {
-                        self.effect(&session, &grant, effect, when);
+            if self.store_unusable.is_none() && Instant::now() >= retry_take_at {
+                match mailbox.take() {
+                    Ok(Some(frame)) => {
+                        self.service_frame(mailbox, frame);
+                        progress = true;
+                    }
+                    Ok(None) => (),
+                    Err(error) => {
+                        eprintln!("vocs-engine: mailbox take failed: {error}");
+                        retry_take_at = Instant::now() + TAKE_BACKOFF;
                     }
                 }
-                progress = true;
             }
             while let Some(issue) = mailbox.next_issue() {
                 eprintln!("vocs-engine: mailbox: {issue}");
@@ -108,12 +117,21 @@ impl Engine {
                 std::thread::sleep(IDLE);
             }
         }
-        if self.uncertain_store {
-            Err(Failure::unavailable(
-                "store write uncertain; reopen before retrying the same intent",
-            ))
-        } else {
-            Ok(())
+        self.store_unusable
+            .map_or(Ok(()), |reason| Err(Failure::unavailable(reason)))
+    }
+
+    fn service_frame(&mut self, mailbox: &mut impl EngineTransport, frame: Frame) {
+        let when = SystemTime::now();
+        let (reply, committed) = self.answer(frame);
+        if let Err(error) = mailbox.reply(&reply) {
+            eprintln!("vocs-engine: mailbox reply publish failed: {error}");
+        }
+        // The commit, not the delivery of the acknowledgement, authorizes the effects.
+        if let Some((grant, session, effects)) = committed {
+            for effect in effects {
+                self.effect(&session, &grant, effect, when);
+            }
         }
     }
 
@@ -230,8 +248,13 @@ impl Engine {
                 (!effects.is_empty()).then_some((receipt.session_id, effects)),
             ));
         }
+        if matches!(request.body.operation, EngineInfo {} | RunnerDoctor { .. }) {
+            let result = self.store.has_grant(auth);
+            if !self.checked(result)? {
+                return Err(ErrorCode::NotAuthorized);
+            }
+        }
         let body = match &request.body.operation {
-            // Health replies reveal no scoped data. All reads of durable client data go through Store.
             EngineInfo {} => ReplyBody::Info {
                 engine_version: crate::VERSION.into(),
                 transport: "file_mailbox".into(),
@@ -329,7 +352,12 @@ impl Engine {
             store::Error::CursorAhead { .. } => ErrorCode::InvalidRequest,
             store::Error::EventDoesNotFit => ErrorCode::LimitExceeded,
             store::Error::WriteUncertain => {
-                self.uncertain_store = true;
+                self.store_unusable =
+                    Some("store write uncertain; reopen before retrying the same intent");
+                ErrorCode::RecoveryRequired
+            }
+            store::Error::InUse => {
+                self.store_unusable = Some("exclusive store access lost; reopen before retrying");
                 ErrorCode::RecoveryRequired
             }
             _ => {
@@ -506,6 +534,7 @@ impl Engine {
                             deferred_finish: None,
                         }),
                         closing: false,
+                        protocol_fault: false,
                     },
                 );
             }
@@ -607,6 +636,7 @@ impl Engine {
                     }
                 }
                 Ok(Notice::Message(message)) => self.message(&id, &mut slot, message),
+                Ok(Notice::ProtocolFault(reason)) => self.protocol_failed(&id, &mut slot, reason),
                 Ok(Notice::Closed(closed)) => {
                     self.closed(&id, slot, closed);
                     continue;
@@ -632,7 +662,31 @@ impl Engine {
         progress
     }
 
+    fn protocol_failed(&mut self, id: &SessionId, slot: &mut Slot, reason: &'static str) {
+        if !slot.protocol_fault {
+            slot.protocol_fault = true;
+            eprintln!("vocs-engine: {reason}");
+            if let Some(active) = &slot.active
+                && active.deferred_finish.is_none()
+                && self.observe(
+                    id,
+                    &active.id,
+                    Observation::ProtocolFailed {
+                        reason: reason.into(),
+                    },
+                )
+            {
+                slot.active = None;
+            }
+        }
+        slot.stop(SystemTime::now());
+    }
+
     fn message(&mut self, id: &SessionId, slot: &mut Slot, message: WorkerMessage) {
+        if slot.protocol_fault {
+            eprintln!("vocs-engine: dropped message after worker protocol violation");
+            return;
+        }
         let observation = match message {
             WorkerMessage::NativeRef { reference } => {
                 let result = self
@@ -647,7 +701,10 @@ impl Engine {
                 Observation::Transcript(Value::Object(event).to_string())
             }
             WorkerMessage::ApprovalRequested { handle, request }
-                if slot.kind == core::SessionKind::Job =>
+                if slot.kind == core::SessionKind::Job
+                    && slot.active.as_ref().is_some_and(|a| {
+                        a.initial_input.is_none() && a.deferred_finish.is_none()
+                    }) =>
             {
                 Observation::ApprovalRequested {
                     handle,
@@ -658,10 +715,11 @@ impl Engine {
                 attempt_id,
                 outcome,
                 reason,
-            } if slot
-                .active
-                .as_ref()
-                .is_some_and(|a| a.id.as_str() == attempt_id && a.initial_input.is_none()) =>
+            } if slot.active.as_ref().is_some_and(|a| {
+                a.id.as_str() == attempt_id
+                    && a.initial_input.is_none()
+                    && a.deferred_finish.is_none()
+            }) =>
             {
                 let terminal = match outcome {
                     Finish::Completed => Terminal::Completed,
@@ -678,9 +736,24 @@ impl Engine {
                 }
                 return;
             }
-            _ => {
-                eprintln!("vocs-engine: worker message was not valid for this session");
-                slot.stop(SystemTime::now());
+            message => {
+                let reason = match message {
+                    WorkerMessage::ApprovalRequested { .. }
+                        if slot.kind == core::SessionKind::Job =>
+                    {
+                        "worker protocol violation: approval.requested without an active turn"
+                    }
+                    WorkerMessage::ApprovalRequested { .. } => {
+                        "worker protocol violation: approval.requested in a Bot Session"
+                    }
+                    WorkerMessage::TurnFinished { .. } => {
+                        "worker protocol violation: turn.finished does not name the active attempt"
+                    }
+                    WorkerMessage::Ready { .. } => "worker protocol violation: duplicate ready",
+                    WorkerMessage::Fatal { .. } => "worker reported fatal during a turn",
+                    _ => unreachable!("other messages were handled"),
+                };
+                self.protocol_failed(id, slot, reason);
                 return;
             }
         };
@@ -704,6 +777,9 @@ impl Engine {
         }
         for message in closed.evidence.take() {
             self.message(id, &mut slot, message);
+        }
+        if let Some(reason) = closed.evidence.fault {
+            self.protocol_failed(id, &mut slot, reason);
         }
         if let Some(active) = slot.active.take() {
             if let Some(reason) = closed.startup_failure {
