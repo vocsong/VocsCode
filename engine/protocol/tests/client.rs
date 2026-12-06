@@ -40,7 +40,31 @@ fn client_goldens_round_trip() {
         .unwrap();
         assert_eq!(line, encoded + "\n", "{name}");
     }
-    assert_eq!(counts, [14, 18, 17, 1]);
+    assert_eq!(counts, [15, 20, 18, 1]);
+}
+
+#[test]
+fn stop_worker_canonical_pins_the_writer_without_a_revision() {
+    let request = Request::decode(include_bytes!(
+        "golden/client/session.stop_worker.request.json"
+    ))
+    .expect("stop worker is a v1 mutation");
+    assert_eq!(
+        request.canonical().unwrap(),
+        r#"{"v":1,"intent_id":"intent_42","op":"session.stop_worker","session_id":"s_01","controller_generation":3,"writer":2}"#,
+    );
+    let raw = String::from_utf8_lossy(include_bytes!(
+        "golden/client/session.stop_worker.request.json"
+    ));
+    for invalid in [
+        raw.replace(",\"writer\":2", ""),
+        raw.replace("\"writer\":2", "\"writer\":2,\"expected_revision\":1"),
+    ] {
+        assert_eq!(
+            Request::decode(invalid.as_bytes()),
+            Err(ErrorCode::InvalidRequest)
+        );
+    }
 }
 
 #[test]

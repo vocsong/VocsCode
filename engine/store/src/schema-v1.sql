@@ -16,6 +16,7 @@ CREATE TABLE sessions (
     writer TEXT NOT NULL DEFAULT 'absent' CHECK (writer IN ('absent','live','unproven')),
     writer_reason TEXT CHECK ((writer='unproven') = (writer_reason IS NOT NULL)),
     writer_counter INTEGER NOT NULL DEFAULT 0 CHECK (writer_counter >= 0 AND (writer='absent' OR writer_counter > 0)),
+    writer_stop_requested INTEGER NOT NULL DEFAULT 0 CHECK (writer_stop_requested=0 OR (writer_stop_requested=1 AND writer='live')),
     native_ref TEXT,
     CHECK ((kind='job') = (workspace IS NOT NULL))
 ) STRICT;
@@ -30,7 +31,7 @@ CREATE TABLE events (
     ts_ms INTEGER NOT NULL CHECK (ts_ms >= 0),
     actor_type TEXT NOT NULL CHECK (actor_type IN ('client','worker','engine')),
     actor_id TEXT CHECK (length(CAST(actor_id AS BLOB)) BETWEEN 1 AND 512),
-    kind TEXT NOT NULL CHECK (kind IN ('session.created','session.superseded','control.changed','turn.admitted','attempt.phase','transcript','approval.requested','approval.decided','stop.requested','attempt.finished','attempt.unknown','attempt.reconciled','writer.started','writer.stopped','writer.report_ignored','writer.reconciled')),
+    kind TEXT NOT NULL CHECK (kind IN ('session.created','session.superseded','control.changed','turn.admitted','attempt.phase','transcript','approval.requested','approval.decided','stop.requested','attempt.finished','attempt.unknown','attempt.reconciled','writer.started','writer.stop_requested','writer.stopped','writer.report_ignored','writer.reconciled')),
     data TEXT NOT NULL CHECK (length(CAST(data AS BLOB))<=25169920 AND json_valid(data) AND json_type(data)='object'),
     CHECK ((actor_type='engine') = (actor_id IS NULL)),
     PRIMARY KEY (session_id,seq)
