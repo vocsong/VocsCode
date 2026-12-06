@@ -66,8 +66,13 @@ const loopbackConfig = (baseUrl: string) => ({
   models: [{ id: MODEL, name: 'Fixture Model', input: ['text'], contextWindow: 65536 }],
 });
 const manifestCli = () => path.join(packageDir!, 'dist', 'bundle', 'cli.js');
-// RuntimeResolver launches an executable path, not `node <entry>`. Use the real npm shim on Windows.
-const piBinary = () => process.platform === 'win32' ? path.resolve(packageDir!, '../../.bin/pi.cmd') : manifestCli();
+// RuntimeResolver launches an executable path, not `node <entry>`. Use the real npm shim on Windows:
+// `node_modules/.bin/pi.cmd` for a local install, `<prefix>/pi.cmd` for the app's `npm install -g --prefix`.
+const piBinary = () => {
+  if (process.platform !== 'win32') return manifestCli();
+  const local = path.resolve(packageDir!, '../../.bin/pi.cmd');
+  return existsSync(local) ? local : path.resolve(packageDir!, '../../../pi.cmd');
+};
 const workerArgs = (request: PiSdkRequest) => [worker, packageDir!, JSON.stringify(request)];
 
 async function configureProfile(f: Fixture, url: string, providers = [PROVIDER]) {
