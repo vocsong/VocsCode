@@ -127,3 +127,9 @@ Results are recorded against the source commit that produced the package. A late
 
 | Run | Source commit | Host and versions | Cases | Result |
 | --- | --- | --- | --- | --- |
+| [VocsCode · Actions run 47900960813](https://github.com/vocsong/VocsCode/actions/runs/47900960813), `package` job | `71128743` | GitHub `ubuntu-latest` x64, Node 22.23.5, Rust 1.99.1 | Smoke 11 of 11 (ENG-01, ENG-08). `test --package`: `desktop_profile` 5, `process` 29 and every crate suite passed, only the 4 opt-in cases ignored (ENG-03 to ENG-08, ENG-12, ENG-13). `readiness --package` 1 of 1 (ENG-09). | Pass |
+| Same run, `package` job | `71128743` | GitHub `windows-latest` x64, Node 22.23.5, Rust 1.99.1 | Same cases and counts as the Linux job. | Pass |
+| Owner's Windows host | `71128743`, clean checkout | Windows 11 x64, Node 22.23.5, Rust 1.99.1, Pi SDK 1.8.0. Package `manifest.json` SHA-256 `d858b936063bfd8f…`, `vocs-engine.exe` `e400ef648fe35b27…`, `worker.mjs` `45b25f66be806a07…` | Smoke 11 of 11. `test --package` 167 passed, 0 failed, 4 opt-in ignored. `readiness --package` 1 of 1. `pi --package` 3 of 3 (ENG-02, and ENG-03 with a real write, allow once and deny). | Pass |
+| Voxy's cloud computer | — | — | — | Not run (see above) |
+
+With these runs, the offline baseline (ENG-01 to ENG-09, ENG-12, ENG-13) has a recorded pass from the packaged artifact on Windows and Linux, with three exceptions: ENG-02 and the real-write half of ENG-03 are Windows only, and ENG-08 covers the engine half only.
