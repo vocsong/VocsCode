@@ -53,12 +53,20 @@ function linkFileRef(href: string): FileRef | null {
 
 /**
  * Paths an author wrote as plain prose: a drive path (`G:\repo\out`), a relative path carrying a
- * known file extension with an optional `:line` / `#Lline` suffix (`src/app.ts:42`), or an explicit
+ * known file extension with an optional `:line` / `#Lline` suffix (`src/app.ts:42`), or a whole
  * trailing-slash folder (`docs/wiki/`, `.vstack/`). Prose is not marked as a path the way a code
- * span is, so single-segment non-dot folders (`w/`) and slash-separated prose (`either/or`) stay text.
+ * span is, so single-segment non-dot folders (`w/`), slashless prefixes (`src/main/handlers`),
+ * dates (`12/08/2026`), and bare hostnames (`example.com/docs/`) stay text.
  */
 const PROSE_PATH =
-  /(?<![\w/.@:-])(?:[A-Za-z]:[\\/][^\s<>"'`|?*]+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,9}(?:(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?)|(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?))?|(?:(?:[A-Za-z0-9_.@-]+\/){2,}|\.[A-Za-z0-9_-]+\/))/g;
+  /(?<![\w/.@:-])(?:[A-Za-z]:[\\/][^\s<>"'`|?*]+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,9}(?:(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?)|(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?))?|(?:(?:[A-Za-z0-9_.@-]+\/){2,}|\.[A-Za-z0-9_-]+\/)(?![A-Za-z0-9_.@\\/-]))/g;
+
+function isProseFolderFalsePositive(path: string): boolean {
+  if (!path.endsWith('/')) return false;
+  const segments = path.slice(0, -1).split('/');
+  if (segments.every((seg) => /^\d+$/.test(seg))) return true;
+  return /^[^.].*\.[A-Za-z]{2,}$/.test(segments[0] ?? '');
+}
 
 /** Links explicit `PR #N` / `pull request #N` mentions in an unlinked prose gap and escapes the rest. */
 function linkPrShorthand(text: string, web: boolean): string {
@@ -83,10 +91,11 @@ function linkProsePaths(text: string, web: boolean): string {
   for (const match of text.matchAll(PROSE_PATH)) {
     const trimmed = match[0].replace(/[.,;:)\]]+$/, '');
     const start = match.index ?? 0;
+    const isDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
     // A drive path has no extension filter: `G:\repo\name` is unambiguous. Relative file/folder
     // branches are already narrowed above so `parseFileRef` cannot turn prose into a link.
-    const ref = trimmed.length > 2 ? parseFileRef(trimmed, { link: true, any: /^[A-Za-z]:[\\/]/.test(trimmed) }) : null;
-    if (!ref) continue;
+    const ref = trimmed.length > 2 ? parseFileRef(trimmed, { link: true, any: isDrive }) : null;
+    if (!ref || (!isDrive && isProseFolderFalsePositive(ref.path))) continue;
     const inner = escapeHtml(trimmed);
     out += linkPrShorthand(text.slice(at, start), web) +
       `<a class="file-ref" role="link" tabindex="0" data-file="${escapeHtml(ref.path)}"${fileAttrs(ref)} title="${escapeHtml(fileTitle(ref))}">${inner}</a>`;

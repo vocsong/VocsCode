@@ -910,16 +910,20 @@ describe('handler registry', () => {
     }
   });
 
-  it('resolves and caches the GitHub repo slug per checkout and stays desktop-only', async () => {
+  it('resolves and caches the GitHub repo slug per checkout, retries null lookups, and stays desktop-only', async () => {
     const { registry } = stubDeps();
     const channel = 'git:repoSlug';
-    const capture = vi.spyOn(runtime, 'runCapture').mockResolvedValue({ code: 0, stdout: 'https://github.com/example/project.git\n', stderr: '' });
+    const capture = vi.spyOn(runtime, 'runCapture')
+      .mockResolvedValueOnce({ code: 2, stdout: '', stderr: 'fatal: No such remote' })
+      .mockResolvedValue({ code: 0, stdout: 'https://github.com/example/project.git\n', stderr: '' });
     try {
       await expect(registry.invoke(channel, { sessionId: 's_missing' }, 'desktop')).rejects.toThrow();
       await expect(registry.invoke(channel, { sessionId: 's_test', extra: true }, 'desktop')).rejects.toThrow();
+      // A missing/failed remote is not permanently cached as null.
+      await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBeNull();
       await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBe('example/project');
       await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBe('example/project');
-      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture).toHaveBeenCalledTimes(2);
       expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels()).not.toContain(channel);
     } finally {

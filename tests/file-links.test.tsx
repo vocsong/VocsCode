@@ -147,7 +147,10 @@ describe('renderMarkdown file references', () => {
   });
 
   it('keeps line suffixes and trailing-slash folders on plain prose paths without false positives', () => {
-    const html = renderMarkdown('Check src/app.ts:42, src/foo.ts#L10-L20, docs/wiki/, and .vstack/ — skip w/ and either/or.', { fileLinks: true });
+    const html = renderMarkdown(
+      'Check src/app.ts:42, src/foo.ts#L10-L20, docs/wiki/, and .vstack/ — skip w/, either/or, and/or/nor, src/main/handlers, .github/workflows, 12/08/2026, 12/08/, github.com/owner/repo, and example.com/docs/.',
+      { fileLinks: true }
+    );
     const el = document.createElement('div');
     el.innerHTML = html;
     const refs = [...el.querySelectorAll('a.file-ref')].map((a) => [a.getAttribute('data-file'), a.getAttribute('data-line'), a.textContent]);

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
-import type { SessionMeta } from '../../../shared/types';
+import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { canInvoke, invoke, isWeb } from '../api';
 import { useTranscriptCapabilities } from '../capabilities';
 import { installMarkdownHandlers } from '../markdown';
@@ -42,6 +42,17 @@ const EMPTY: never[] = [];
 /** Below this many chunks the reconciliation cost is small enough to skip windowing entirely. */
 const VIRTUALIZE_MIN = 150;
 
+/** Memoize PR-shorthand checks per immutable assistant item so streaming only scans the live item. */
+const prShorthandMemo = new WeakMap<TranscriptItem, boolean>();
+function itemHasPrShorthand(item: TranscriptItem): boolean {
+  if (item.kind !== 'assistant') return false;
+  const cached = prShorthandMemo.get(item);
+  if (cached !== undefined) return cached;
+  const hit = containsPullRequestShorthand(item.text);
+  prShorthandMemo.set(item, hit);
+  return hit;
+}
+
 /** `active` is false for a split pane the user is not working in: it keeps streaming, but window-wide keys skip it. */
 export function Transcript({ session, active = true }: { session: SessionMeta; active?: boolean }) {
   const items = useStore((s) => s.transcripts[session.id] ?? EMPTY);
@@ -60,7 +71,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const canOpenPr = useStore((s) => !isWeb && s.activeId === session.id && s.sessions.some((candidate) => candidate.id === session.id));
   const prRepo = githubRepoFromUrl(session.pullRequest?.url);
   const needsRepoSlug = useMemo(
-    () => !prRepo && !isWeb && items.some((i) => i.kind === 'assistant' && containsPullRequestShorthand(i.text)),
+    () => !prRepo && !isWeb && items.some(itemHasPrShorthand),
     [prRepo, items]
   );
   const [resolvedRepo, setResolvedRepo] = useState<{ sessionId: string; cwd: string; slug: string | undefined } | null>(null);

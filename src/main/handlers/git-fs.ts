@@ -56,12 +56,24 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   const { deps, handle, cwdOf, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
   const { settings, sessions } = deps;
   const privateFiles = () => new BotPrivateFiles(deps.desktop.userDataPath());
-  // Cache `owner/repo` per checkout cwd so transcript PR shorthand does not spawn git repeatedly.
+  // Cache resolved `owner/repo` slugs per checkout cwd so transcript PR shorthand does not spawn
+  // git repeatedly; null/failed lookups are never cached so a newly added remote is seen immediately.
   const repoSlugCache = new Map<string, Promise<string | null>>();
   const cachedRepoSlug = (cwd: string): Promise<string | null> => {
     let pending = repoSlugCache.get(cwd);
     if (!pending) {
-      pending = repoSlug(cwd).then((slug) => slug ?? null, () => null);
+      pending = repoSlug(cwd)
+        .then((slug) => {
+          if (!slug) {
+            if (repoSlugCache.get(cwd) === pending) repoSlugCache.delete(cwd);
+            return null;
+          }
+          return slug;
+        })
+        .catch(() => {
+          if (repoSlugCache.get(cwd) === pending) repoSlugCache.delete(cwd);
+          return null;
+        });
       repoSlugCache.set(cwd, pending);
     }
     return pending;
