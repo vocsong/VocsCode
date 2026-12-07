@@ -1,0 +1,498 @@
+{
+  "codeOutput:0": {
+    "sha256": "445b581b97d3f1e6a482cc800c4757f6bdcaab454983a2e4212323e6bf199682",
+    "headline": {
+      "coverage": {
+        "costUsd": 0.14716,
+        "countedTurns": 3,
+        "firstTs": 1784822877794,
+        "lastTs": 1794986606446,
+        "lines": 104,
+        "noCodeTokens": 110657,
+        "noCodeTurns": 6,
+        "rangeDays": 0,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "sessions": 24,
+        "tokens": 29701,
+        "truncated": false,
+        "turns": 201,
+        "unattachedCalls": 0,
+        "unattachedLines": 0,
+        "unknownLineCalls": 0,
+        "unknownLineTurns": 192,
+        "unmeasuredLines": 0,
+        "unmeasuredTurns": 0
+      },
+      "overall": null
+    }
+  },
+  "codeOutput:30": {
+    "sha256": "2d5af8b57e1755d4de5c5f3387adc2904d2cae5d165e8f6fa1d1cf3796c41271",
+    "headline": {
+      "coverage": {
+        "costUsd": 0,
+        "countedTurns": 0,
+        "firstTs": 1792699108852,
+        "lastTs": 1794986606446,
+        "lines": 0,
+        "noCodeTokens": 0,
+        "noCodeTurns": 0,
+        "rangeDays": 30,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "sessions": 24,
+        "tokens": 0,
+        "truncated": false,
+        "turns": 42,
+        "unattachedCalls": 74,
+        "unattachedLines": 472,
+        "unknownLineCalls": 0,
+        "unknownLineTurns": 42,
+        "unmeasuredLines": 0,
+        "unmeasuredTurns": 0
+      },
+      "overall": null
+    }
+  },
+  "codeOutput:30:capped": {
+    "sha256": "ca8fdb379156fe58277396e5773ac8b9e8bbb03e6b075a94404263b7d2a0122a",
+    "headline": {
+      "coverage": {
+        "costUsd": 0,
+        "countedTurns": 0,
+        "firstTs": 1792699108852,
+        "lastTs": 1794986606446,
+        "lines": 0,
+        "noCodeTokens": 0,
+        "noCodeTurns": 0,
+        "rangeDays": 30,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 900
+        },
+        "sessions": 24,
+        "tokens": 0,
+        "truncated": false,
+        "turns": 42,
+        "unattachedCalls": 74,
+        "unattachedLines": 472,
+        "unknownLineCalls": 0,
+        "unknownLineTurns": 42,
+        "unmeasuredLines": 0,
+        "unmeasuredTurns": 0
+      },
+      "overall": null
+    }
+  },
+  "codeOutput:7": {
+    "sha256": "f852a318f55f763cc21eec971848a0014aba977edb70b37d536e9fa81658d710",
+    "headline": {
+      "coverage": {
+        "costUsd": 0,
+        "countedTurns": 0,
+        "firstTs": 1794616622421,
+        "lastTs": 1794986606446,
+        "lines": 0,
+        "noCodeTokens": 0,
+        "noCodeTurns": 0,
+        "rangeDays": 7,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "sessions": 20,
+        "tokens": 0,
+        "truncated": false,
+        "turns": 10,
+        "unattachedCalls": 27,
+        "unattachedLines": 86,
+        "unknownLineCalls": 0,
+        "unknownLineTurns": 10,
+        "unmeasuredLines": 0,
+        "unmeasuredTurns": 0
+      },
+      "overall": null
+    }
+  },
+  "codeOutput:90": {
+    "sha256": "269ef99b441e293dd729c9e8436198ab580985af98494353b4da7784d0ce7e5f",
+    "headline": {
+      "coverage": {
+        "costUsd": 0.14716,
+        "countedTurns": 3,
+        "firstTs": 1787414754943,
+        "lastTs": 1794986606446,
+        "lines": 104,
+        "noCodeTokens": 68589,
+        "noCodeTurns": 4,
+        "rangeDays": 90,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "sessions": 24,
+        "tokens": 29701,
+        "truncated": false,
+        "turns": 135,
+        "unattachedCalls": 73,
+        "unattachedLines": 200,
+        "unknownLineCalls": 0,
+        "unknownLineTurns": 128,
+        "unmeasuredLines": 0,
+        "unmeasuredTurns": 0
+      },
+      "overall": null
+    }
+  },
+  "reliability:0": {
+    "sha256": "b321f6a63e975e975af33c58583b430438e7220639e7561e3f8fadb8674dc64b",
+    "headline": {
+      "coverage": {
+        "backfilled": 214,
+        "classifierVersions": {
+          "2": 900
+        },
+        "delegatedCalls": 437,
+        "executions": 876,
+        "exitSources": {
+          "harness": 329,
+          "none": 164
+        },
+        "firstTs": 1784822878294,
+        "lastTs": 1795135023380,
+        "legacyUnclassified": 0,
+        "rangeDays": 0,
+        "records": 900,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "truncated": false
+      },
+      "overall": {
+        "backfilled": 208,
+        "byCategory": {
+          "command_not_found": 26,
+          "invalid_path": 92,
+          "network_failure": 22,
+          "search_no_match": 19,
+          "test_failures_reported": 46,
+          "tool_transport_failure": 25,
+          "unknown_failure": 18
+        },
+        "control": 0,
+        "declined": 45,
+        "diagnostic": 46,
+        "durationMs": 1654143,
+        "executed": 831,
+        "exitKnown": 316,
+        "failure": 165,
+        "failureBySource": {
+          "ambiguous": 26,
+          "environment": 22,
+          "harness": 25,
+          "model": 92
+        },
+        "informational": 19,
+        "lowConfidenceFailures": 0,
+        "nonZero": 166,
+        "rawErrorStatus": 248,
+        "sessions": 24,
+        "success": 583,
+        "timed": 831,
+        "unknown": 18
+      }
+    }
+  },
+  "reliability:30": {
+    "sha256": "069bfa3ddf4d80d089ec16b5057bb851245d115215823b5137e734872fa6a666",
+    "headline": {
+      "coverage": {
+        "backfilled": 50,
+        "classifierVersions": {
+          "2": 224
+        },
+        "delegatedCalls": 144,
+        "executions": 217,
+        "exitSources": {
+          "harness": 82,
+          "none": 33
+        },
+        "firstTs": 1792586914541,
+        "lastTs": 1795135023380,
+        "legacyUnclassified": 0,
+        "rangeDays": 30,
+        "records": 224,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "truncated": false
+      },
+      "overall": {
+        "backfilled": 48,
+        "byCategory": {
+          "command_not_found": 6,
+          "invalid_path": 21,
+          "network_failure": 8,
+          "search_no_match": 4,
+          "test_failures_reported": 12,
+          "tool_transport_failure": 6,
+          "unknown_failure": 6
+        },
+        "control": 0,
+        "declined": 12,
+        "diagnostic": 12,
+        "durationMs": 420052,
+        "executed": 205,
+        "exitKnown": 80,
+        "failure": 41,
+        "failureBySource": {
+          "ambiguous": 6,
+          "environment": 8,
+          "harness": 6,
+          "model": 21
+        },
+        "informational": 4,
+        "lowConfidenceFailures": 0,
+        "nonZero": 38,
+        "rawErrorStatus": 63,
+        "sessions": 24,
+        "success": 142,
+        "timed": 205,
+        "unknown": 6
+      }
+    }
+  },
+  "reliability:30:capped": {
+    "sha256": "7d36ba203989698a871bd65845dc0b553ae3cec649fe7f1348a92a56403e061e",
+    "headline": {
+      "coverage": {
+        "backfilled": 50,
+        "classifierVersions": {
+          "2": 224
+        },
+        "delegatedCalls": 144,
+        "executions": 217,
+        "exitSources": {
+          "harness": 82,
+          "none": 33
+        },
+        "firstTs": 1792586914541,
+        "lastTs": 1795135023380,
+        "legacyUnclassified": 0,
+        "rangeDays": 30,
+        "records": 224,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 900
+        },
+        "truncated": false
+      },
+      "overall": {
+        "backfilled": 48,
+        "byCategory": {
+          "command_not_found": 6,
+          "invalid_path": 21,
+          "network_failure": 8,
+          "search_no_match": 4,
+          "test_failures_reported": 12,
+          "tool_transport_failure": 6,
+          "unknown_failure": 6
+        },
+        "control": 0,
+        "declined": 12,
+        "diagnostic": 12,
+        "durationMs": 420052,
+        "executed": 205,
+        "exitKnown": 80,
+        "failure": 41,
+        "failureBySource": {
+          "ambiguous": 6,
+          "environment": 8,
+          "harness": 6,
+          "model": 21
+        },
+        "informational": 4,
+        "lowConfidenceFailures": 0,
+        "nonZero": 38,
+        "rawErrorStatus": 63,
+        "sessions": 24,
+        "success": 142,
+        "timed": 205,
+        "unknown": 6
+      }
+    }
+  },
+  "reliability:7": {
+    "sha256": "0a99b748c0dfb4c5f3d2f7644407cfbee0c4d2a9d2c5c8110fceb26a128120bf",
+    "headline": {
+      "coverage": {
+        "backfilled": 11,
+        "classifierVersions": {
+          "2": 51
+        },
+        "delegatedCalls": 73,
+        "executions": 48,
+        "exitSources": {
+          "harness": 22,
+          "none": 5
+        },
+        "firstTs": 1794578355968,
+        "lastTs": 1795135023380,
+        "legacyUnclassified": 0,
+        "rangeDays": 7,
+        "records": 51,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "truncated": false
+      },
+      "overall": {
+        "backfilled": 11,
+        "byCategory": {
+          "command_not_found": 3,
+          "invalid_path": 2,
+          "network_failure": 1,
+          "search_no_match": 2,
+          "test_failures_reported": 4,
+          "tool_transport_failure": 1,
+          "unknown_failure": 4
+        },
+        "control": 0,
+        "declined": 2,
+        "diagnostic": 4,
+        "durationMs": 92515,
+        "executed": 46,
+        "exitKnown": 21,
+        "failure": 7,
+        "failureBySource": {
+          "ambiguous": 3,
+          "environment": 1,
+          "harness": 1,
+          "model": 2
+        },
+        "informational": 2,
+        "lowConfidenceFailures": 0,
+        "nonZero": 11,
+        "rawErrorStatus": 17,
+        "sessions": 20,
+        "success": 29,
+        "timed": 46,
+        "unknown": 4
+      }
+    }
+  },
+  "reliability:90": {
+    "sha256": "8d14a6e8ff56f64e93f1a55281eddd17a9cf549e0913cc8a6b1a52cd32c8e539",
+    "headline": {
+      "coverage": {
+        "backfilled": 163,
+        "classifierVersions": {
+          "2": 681
+        },
+        "delegatedCalls": 345,
+        "executions": 663,
+        "exitSources": {
+          "harness": 256,
+          "none": 124
+        },
+        "firstTs": 1787414755443,
+        "lastTs": 1795135023380,
+        "legacyUnclassified": 0,
+        "rangeDays": 90,
+        "records": 681,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "truncated": false
+      },
+      "overall": {
+        "backfilled": 159,
+        "byCategory": {
+          "command_not_found": 21,
+          "invalid_path": 68,
+          "network_failure": 14,
+          "search_no_match": 15,
+          "test_failures_reported": 33,
+          "tool_transport_failure": 20,
+          "unknown_failure": 17
+        },
+        "control": 0,
+        "declined": 35,
+        "diagnostic": 33,
+        "durationMs": 1258918,
+        "executed": 628,
+        "exitKnown": 246,
+        "failure": 123,
+        "failureBySource": {
+          "ambiguous": 21,
+          "environment": 14,
+          "harness": 20,
+          "model": 68
+        },
+        "informational": 15,
+        "lowConfidenceFailures": 0,
+        "nonZero": 125,
+        "rawErrorStatus": 188,
+        "sessions": 24,
+        "success": 440,
+        "timed": 628,
+        "unknown": 17
+      }
+    }
+  },
+  "reliability:empty": {
+    "sha256": "219dcfa000ac198f1fa5c641ea8cb9ce57de0f44b96ac4ff956428f7aeffea28",
+    "headline": {
+      "coverage": {
+        "backfilled": 0,
+        "classifierVersions": {},
+        "delegatedCalls": 0,
+        "executions": 0,
+        "exitSources": {},
+        "firstTs": {
+          "$undefined": true
+        },
+        "lastTs": {
+          "$undefined": true
+        },
+        "legacyUnclassified": 0,
+        "rangeDays": 30,
+        "records": 0,
+        "retention": {
+          "maxDays": 90,
+          "maxRecords": 50000
+        },
+        "truncated": false
+      },
+      "overall": {
+        "backfilled": 0,
+        "byCategory": {},
+        "control": 0,
+        "declined": 0,
+        "diagnostic": 0,
+        "durationMs": 0,
+        "executed": 0,
+        "exitKnown": 0,
+        "failure": 0,
+        "failureBySource": {},
+        "informational": 0,
+        "lowConfidenceFailures": 0,
+        "nonZero": 0,
+        "rawErrorStatus": 0,
+        "sessions": 0,
+        "success": 0,
+        "timed": 0,
+        "unknown": 0
+      }
+    }
+  }
+}
