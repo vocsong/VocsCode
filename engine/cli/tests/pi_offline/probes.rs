@@ -79,15 +79,33 @@ impl Probes {
         for (label, dir) in [("Node worker", &self.worker), ("Pi child", &self.pi)] {
             let calls = fs::read_to_string(dir.join("network.ndjson"))
                 .expect("network log created at install");
+            let mut canaries = Vec::new();
             for line in calls.lines() {
                 let call: Value =
                     serde_json::from_str(line).expect("one observed network call per line");
+                if call["canary"] == true {
+                    canaries.push((
+                        call["api"].as_str().unwrap_or_default().to_owned(),
+                        call["local"] == false,
+                    ));
+                    continue;
+                }
                 assert_eq!(
                     call["local"], true,
                     "{label} attempted outbound network via {}",
                     call["api"]
                 );
             }
+            // An empty log must not pass: the probe's canary calls to a non-loopback address are
+            // recorded and classified as outbound, which proves the hooks would catch a real one.
+            assert_eq!(
+                canaries,
+                [
+                    ("net.Socket.prototype.connect".to_owned(), true),
+                    ("dns.lookup".to_owned(), true),
+                ],
+                "{label} probe must record its non-loopback canaries as outbound"
+            );
         }
     }
 }

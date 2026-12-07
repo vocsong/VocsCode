@@ -50,6 +50,22 @@ function localTls(args) {
   return options.socket ? isLoopback(options.socket.remoteAddress) : localSocket(options);
 }
 
+// Canary calls prove the hooks record and classify a non-loopback destination. Each one is
+// rejected by Node's own argument validation before any socket or resolver work starts, so no
+// packet or lookup leaves the machine.
+const CANARY_HOST = '192.0.2.1'; // TEST-NET-1 (RFC 5737), never routed
+let canary = false;
+
+function selfCheck() {
+  canary = true;
+  try {
+    try { new net.Socket().connect({ host: CANARY_HOST, port: -1 }); } catch { /* ERR_SOCKET_BAD_PORT */ }
+    try { dns.lookup(CANARY_HOST, { family: 7 }, () => {}); } catch { /* ERR_INVALID_ARG_VALUE */ }
+  } finally {
+    canary = false;
+  }
+}
+
 function install(dir) {
   const calls = join(dir, 'network.ndjson');
   fs.writeFileSync(calls, '');
@@ -61,7 +77,7 @@ function install(dir) {
         let local = false;
         try { local = isLocal(args); } catch { /* an unknown destination is not loopback */ }
         // Record every call before forwarding, without URLs, path names or credentials.
-        fs.appendFileSync(calls, JSON.stringify({ api, local }) + '\n');
+        fs.appendFileSync(calls, JSON.stringify(canary ? { api, local, canary } : { api, local }) + '\n');
         return Reflect.apply(target, receiver, args);
       },
     });
@@ -75,6 +91,7 @@ function install(dir) {
     observe(globalThis, 'fetch', 'globalThis.fetch', ([input]) => isLoopback(new URL(input?.url ?? input).hostname));
   }
   syncBuiltinESMExports();
+  selfCheck();
   const { TMP, TEMP, TMPDIR, PI_OFFLINE, PI_TELEMETRY } = process.env;
   fs.writeFileSync(join(dir, 'installed.json'), JSON.stringify({
     pid: process.pid, start: startTime(), hooks, names: Object.keys(process.env),
