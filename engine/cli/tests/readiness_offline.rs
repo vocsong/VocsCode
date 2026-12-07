@@ -39,7 +39,10 @@ fn scan_state(root: &Path) {
             scan_state(&entry.path());
         } else {
             assert!(kind.is_file());
-            no_secrets(&fs::read(entry.path()).unwrap());
+            // On Windows the empty mailbox lock file is locked exclusively, but contains no bytes.
+            if entry.metadata().unwrap().len() != 0 {
+                no_secrets(&fs::read(entry.path()).unwrap());
+            }
         }
     }
 }
@@ -77,10 +80,14 @@ fn eng09_invalid_auth_reports_both_routes_without_dispatch_or_secret_leakage() {
         .arg(stage)
         .arg(&fixtures)
         .args(["subscription", "signed-out"]);
+    if cfg!(windows) {
+        generate.env("SystemRoot", env::var_os("SystemRoot").unwrap());
+    }
     let mut make_binaries = Process::spawn(&mut generate, &p.temp.0);
     assert!(
         make_binaries.wait().success(),
-        "could not generate fake readiness CLIs"
+        "could not generate fake readiness CLIs: {}",
+        make_binaries.stderr()
     );
     let binaries: Value = serde_json::from_str(&make_binaries.stdout()).unwrap();
     for route in ["claude", "agy"] {
