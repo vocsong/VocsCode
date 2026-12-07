@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, HarnessUpdate } from '../shared/types';
 import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
+import { readClaudeAuthStatus } from './harness/claude-auth-status';
 import { killTree, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
 import { claudeConfigDir, piAgentDir } from './harness-homes';
@@ -422,20 +423,7 @@ export class RuntimeResolver {
           : { available: false, detail: 'No Claude Code runtime found.', installHint: 'npm install -g @anthropic-ai/claude-code' };
         const v = await probeOnce(bin.path, ['--version'], 20_000);
         const login = v.code === 0 ? await probeOnce(bin.path, ['auth', 'status', '--json'], 20_000) : undefined;
-        let authenticated: HarnessAvailability['authenticated'] = 'unknown';
-        let authMethod: HarnessAvailability['authMethod'];
-        // A credential file can be empty, expired, or unused (macOS also uses the keychain).
-        // Ask the selected runtime. Never return its email, account id, tokens or raw auth output.
-        if (login && !login.timedOut && !login.truncated) {
-          try {
-            const auth = JSON.parse(login.stdout) as { loggedIn?: unknown; authMethod?: unknown };
-            if (auth?.loggedIn === false) authenticated = false;
-            if (auth?.loggedIn === true && login.code === 0) {
-              authenticated = true;
-              authMethod = auth.authMethod === 'claude.ai' ? 'subscription' : typeof auth.authMethod === 'string' && /api[_ -]?key|console/i.test(auth.authMethod) ? 'api-key' : 'other';
-            }
-          } catch { /* Older CLIs may not support auth status: unknown is not ready. */ }
-        }
+        const { authenticated, authMethod } = readClaudeAuthStatus(login);
         return {
           available: v.code === 0,
           version: v.stdout.trim() || undefined,

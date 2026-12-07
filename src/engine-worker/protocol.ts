@@ -14,10 +14,20 @@ export type Start = {
   paths: { resources: string; state: string };
   native_ref: Record<string, unknown> | null;
 };
-export type Command = Start | (({ type: 'turn'; attempt_id: string; input: { text: string } } | { type: 'stop' } |
+export type Route = 'claude-code' | 'antigravity';
+export type Doctor = { v: typeof VERSION; type: 'doctor'; cwd: string; routes: { route: Route; binary: string | null }[] };
+export type RouteResult = {
+  route: Route;
+  status: 'ready' | 'missing' | 'incompatible' | 'sign_in_needed' | 'route_verified' | 'route_mismatch' | 'target_unavailable' | 'unknown';
+  auth: 'subscription' | 'api_key' | 'other' | null;
+  version: string | null;
+  detail: string | null;
+};
+export type Command = Start | Doctor | (({ type: 'turn'; attempt_id: string; input: { text: string } } | { type: 'stop' } |
   { type: 'approval.decision'; handle: string; outcome: Decision }) & { v: typeof VERSION });
 export type Output =
   | { type: 'ready'; adapter: { id: 'pi'; runtime: 'sdk' }; versions: { worker: string; node: string; harness: string | null } }
+  | { type: 'doctor.result'; routes: RouteResult[] }
   | { type: 'event'; event: SessionEvent }
   | { type: 'approval.requested'; handle: string; request: object }
   | { type: 'native_ref'; ref: object }
@@ -68,6 +78,14 @@ export function parseCommand(line: string): Command {
   switch (frame.type) {
     case 'start':
       if (validStart(frame)) return frame as Start;
+      break;
+    case 'doctor':
+      if (keys(frame, 'v', 'type', 'cwd', 'routes') && absolute(frame.cwd) &&
+        Array.isArray(frame.routes) && frame.routes.length <= 8 && frame.routes.every((entry: unknown) =>
+          record(entry) && keys(entry, 'route', 'binary') &&
+          (entry.route === 'claude-code' || entry.route === 'antigravity') && (entry.binary === null || absolute(entry.binary)))) {
+        return frame as Doctor;
+      }
       break;
     case 'turn':
       if (keys(frame, 'v', 'type', 'attempt_id', 'input') && typeof frame.attempt_id === 'string' &&

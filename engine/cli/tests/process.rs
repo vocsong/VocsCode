@@ -131,6 +131,157 @@ fn config_rejects_unknown_fields() {
     assert!(p.starts().is_empty());
 }
 
+fn readiness_config(p: &Profile, script: &str) -> PathBuf {
+    let cfg = p.config(script);
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["readiness"] = json!([
+        {"route":"antigravity", "binary":null},
+        {"route":"claude-code", "binary":p.temp.0.join("not-a-real-provider")},
+    ]);
+    config["worker"]["env"] = json!({
+        "VOCS_FIXTURE_PROBE_STATE": "{session_state}",
+        "VOCS_FIXTURE_SAMPLE": "fake-secret-fixture-detail"
+    });
+    fs::write(&cfg, config.to_string()).unwrap();
+    cfg
+}
+
+#[test]
+fn doctor_adds_sanitized_checks_in_config_order_without_writing_the_store() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor");
+    let server = p.serve(&cfg);
+    let id = p.create("existing-bot", None);
+    let events = p.events(&id, 0);
+    assert_eq!(events.len(), 1);
+    let snapshot = p.snapshot(OWNER, &id);
+    let db_path = p.state().join("engine.sqlite3");
+    let store_before = (
+        fs::read(&db_path).unwrap(),
+        fs::metadata(&db_path).unwrap().modified().unwrap(),
+    );
+
+    let doctor = p.rpc(OWNER, &["doctor"]);
+    let checks = doctor["checks"].as_array().unwrap();
+    assert_eq!(
+        checks
+            .iter()
+            .map(|v| str_field(v, "name"))
+            .collect::<Vec<_>>(),
+        [
+            "state_directory",
+            "store",
+            "worker_program",
+            "containment",
+            "harness",
+            "route.antigravity",
+            "route.claude-code",
+        ]
+    );
+    assert_eq!(
+        checks[5],
+        json!({"name":"route.antigravity", "status":"sign_in_needed", "detail":"Sign in with the official CLI, then check again."})
+    );
+    assert_eq!(
+        checks[6],
+        json!({"name":"route.claude-code", "status":"route_mismatch", "detail":"The CLI did not report the expected sign-in route.", "auth":"api_key"})
+    );
+    let wire = doctor.to_string().to_lowercase();
+    for sensitive in [
+        p.temp.0.file_name().unwrap().to_str().unwrap(),
+        "fixture@example.invalid",
+        "private-account",
+        "fake-secret-fixture-detail",
+    ] {
+        assert!(
+            !wire.contains(&sensitive.to_lowercase()),
+            "unsafe doctor detail"
+        );
+    }
+    p.assert_redacted(&wire);
+    assert_eq!(p.snapshot(OWNER, &id), snapshot);
+    assert_eq!(p.events(&id, 0), events);
+    assert_eq!(
+        (
+            fs::read(&db_path).unwrap(),
+            fs::metadata(&db_path).unwrap().modified().unwrap()
+        ),
+        store_before
+    );
+    assert_eq!(fs::read_dir(p.state().join("workers")).unwrap().count(), 0);
+    assert!(!fs::read_dir(p.state()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("probe-")
+    }));
+    let [pid] = p
+        .starts()
+        .try_into()
+        .expect("exactly the fixture probe worker");
+    assert!(p.worker_gone(pid));
+    server.stop();
+}
+
+#[test]
+fn doctor_reports_all_routes_unknown_after_a_probe_failure() {
+    for (scenario, program, reason) in [
+        ("missing", "missing", "Readiness worker program is missing."),
+        (
+            "doctor-extra",
+            "ready",
+            "Readiness worker protocol violation.",
+        ),
+        (
+            "doctor-swapped",
+            "ready",
+            "Readiness worker protocol violation.",
+        ),
+    ] {
+        let p = Profile::init();
+        let server = p.serve(&readiness_config(&p, scenario));
+        let doctor = p.rpc(OWNER, &["doctor"]);
+        let checks = doctor["checks"].as_array().unwrap();
+        assert_eq!(
+            checks[..5]
+                .iter()
+                .map(|v| str_field(v, "status"))
+                .collect::<Vec<_>>(),
+            ["ready", "ready", program, "unknown", "unknown"]
+        );
+        assert_eq!(
+            &checks[5..],
+            &[
+                json!({"name":"route.antigravity", "status":"unknown", "detail":reason}),
+                json!({"name":"route.claude-code", "status":"unknown", "detail":reason}),
+            ]
+        );
+        server.stop();
+    }
+}
+
+#[test]
+fn readiness_config_rejects_unknown_routes_keys_and_nonabsolute_paths() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor");
+    let config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    let route = json!({"route":"claude-code", "binary":null});
+    for invalid in [
+        json!([{"route":"pi", "binary":null}]),
+        json!([{"route":"claude-code", "binary":null, "key":"not allowed"}]),
+        json!([{"route":"claude-code", "binary":"relative"}]),
+        json!([{"route":"claude-code"}]),
+        json!(vec![route; 9]),
+    ] {
+        let mut config = config.clone();
+        config["readiness"] = invalid;
+        fs::write(&cfg, config.to_string()).unwrap();
+        p.invoke(None, &["serve", "--config", cfg.to_str().unwrap()], 2);
+    }
+    assert!(p.starts().is_empty());
+}
+
 fn approval_disconnect(decision: &str) {
     let p = Profile::init();
     let script = json!({"turns":[{"events":[],"decision":decision}]}).to_string();

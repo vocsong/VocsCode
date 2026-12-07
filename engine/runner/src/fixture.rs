@@ -9,10 +9,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 use vocs_engine_protocol::worker::{
-    Adapter, EngineDecoder, EngineMessage, FatalCode, Finish, Versions, WorkerMessage,
-    decode_engine, encode_worker,
+    Adapter, EngineDecoder, EngineMessage, FatalCode, Finish, RouteAuth, RouteName, RouteProbe,
+    RouteReadiness, Versions, WorkerMessage, decode_engine, encode_worker,
 };
-use vocs_engine_protocol::{Decision, ErrorCode, MAX_LINE_BYTES, Object};
+use vocs_engine_protocol::{Decision, ErrorCode, MAX_LINE_BYTES, Object, Readiness};
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +69,13 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                 | "env"
                 | "no-ready"
                 | "blocked-input"
+                | "doctor"
+                | "doctor-timeout"
+                | "doctor-extra"
+                | "doctor-wrong-type"
+                | "doctor-swapped"
+                | "doctor-nonzero"
+                | "doctor-no-exit"
         )
     {
         return Err(invalid("unknown fixture script"));
@@ -121,6 +128,9 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
             write_message(&mut output, &message)
         };
         match command {
+            EngineMessage::Doctor { cwd, routes } => {
+                return doctor(program, script, &cwd, routes, &mut output);
+            }
             EngineMessage::Start(_) => {
                 started = true;
                 if script == "no-ready" {
@@ -264,6 +274,76 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
             .map_err(|_| invalid("invalid EOF marker"))?,
         )?;
         output.flush()?;
+    }
+    Ok(())
+}
+
+fn doctor(
+    program: &Path,
+    script: &str,
+    cwd: &str,
+    routes: Vec<RouteProbe>,
+    mut output: impl Write,
+) -> io::Result<()> {
+    if !script.starts_with("doctor") {
+        return fatal(&mut output, ErrorCode::InvalidRequest);
+    }
+    if std::env::var("VOCS_FIXTURE_PROBE_STATE").is_ok_and(|value| value != cwd) {
+        return Err(io::Error::other("wrong probe state environment"));
+    }
+    if script == "doctor-timeout" {
+        // Intentional orphan on escalation. The test observes its actual PID, not just the leader.
+        #[allow(clippy::zombie_processes)]
+        let child = Command::new(program)
+            .arg("descendant-child")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        std::fs::write(
+            Path::new(cwd).join("descendant.pid"),
+            child.id().to_string(),
+        )?;
+        thread::sleep(Duration::from_secs(15));
+        return Ok(());
+    }
+    if script == "doctor-wrong-type" {
+        return write_message(
+            &mut output,
+            &WorkerMessage::Event {
+                event: Object::new(),
+            },
+        );
+    }
+    let mut routes = routes
+        .into_iter()
+        .map(|entry| {
+            let (status, auth) = match entry.route {
+                RouteName::ClaudeCode => (Readiness::RouteMismatch, Some(RouteAuth::ApiKey)),
+                RouteName::Antigravity => (Readiness::SignInNeeded, None),
+            };
+            RouteReadiness {
+                route: entry.route,
+                status,
+                auth,
+                version: None,
+                detail: Some(format!(
+                    "Profile {cwd}; fixture@example.invalid private-account {}",
+                    std::env::var("VOCS_FIXTURE_SAMPLE").unwrap_or_default()
+                )),
+            }
+        })
+        .collect::<Vec<_>>();
+    if script == "doctor-swapped" {
+        routes.reverse();
+    }
+    let reply = WorkerMessage::DoctorResult { routes };
+    write_message(&mut output, &reply)?;
+    match script {
+        "doctor-extra" => write_message(&mut output, &reply)?,
+        "doctor-nonzero" => return Err(io::Error::other("fixture failed after replying")),
+        "doctor-no-exit" => thread::sleep(Duration::from_secs(15)),
+        _ => {}
     }
     Ok(())
 }
