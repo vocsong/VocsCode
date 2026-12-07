@@ -148,8 +148,8 @@ export function canonical(value: unknown): unknown {
 
 export const PIN_RANGES = [7, 30, 90, 0] as const;
 
-/** Every report the dashboard and the code.vocs.io snapshot build from the execution log. */
-export function pinReports(data: PinData = pinData()): unknown {
+/** Every report the dashboard and the code.vocs.io snapshot build from the execution log, as built. */
+export function pinReportsRaw(data: PinData = pinData()): Record<string, unknown> {
   const retainedFirstTs = Math.min(...data.records.map((r) => r.ts));
   const out: Record<string, unknown> = {};
   for (const rangeDays of PIN_RANGES) {
@@ -162,21 +162,28 @@ export function pinReports(data: PinData = pinData()): unknown {
   out['reliability:30:capped'] = reliabilityReport(data.records, data.turns, capped);
   out['codeOutput:30:capped'] = codeOutputReport(data.records, data.turns, capped);
   out['reliability:empty'] = reliabilityReport([], [], { now: PIN_NOW, rangeDays: 30, retention: EXECUTION_RETENTION });
-  return canonical(out);
+  return out;
+}
+
+/** The same reports in canonical form (see `canonical`). */
+export function pinReports(data: PinData = pinData()): unknown {
+  return canonical(pinReportsRaw(data));
 }
 
 export interface PinEntry {
   /** SHA-256 of the report's canonical JSON: every member, order and value. */
   sha256: string;
+  /** SHA-256 of `JSON.stringify(report)` as built: the bytes the relay snapshot uploads, key order included. */
+  rawSha256: string;
   /** Readable headline numbers, so a failing pin says roughly what moved. */
   headline: unknown;
 }
 
 /** The committed form of the pin: a digest per report plus its headline counts. */
-export function pinDigest(reports: unknown, sha256: (text: string) => string): Record<string, PinEntry> {
+export function pinDigest(reports: unknown, sha256: (text: string) => string, raw: Record<string, unknown>): Record<string, PinEntry> {
   const out: Record<string, PinEntry> = {};
   for (const [key, report] of Object.entries(reports as Record<string, Record<string, unknown>>)) {
-    out[key] = { sha256: sha256(JSON.stringify(report)), headline: { coverage: report.coverage, overall: (report.overall as Record<string, unknown> | undefined)?.counts ?? null } };
+    out[key] = { sha256: sha256(JSON.stringify(report)), rawSha256: sha256(JSON.stringify(raw[key])), headline: { coverage: report.coverage, overall: (report.overall as Record<string, unknown> | undefined)?.counts ?? null } };
   }
   return out;
 }

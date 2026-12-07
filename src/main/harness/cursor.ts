@@ -199,6 +199,15 @@ export class CursorAdapter implements HarnessAdapter {
   }
 
   private async ensureAgent(): Promise<SDKAgent> {
+    // The SDK loads on the first turn of a run (src/main/sdks.ts). Wait for it before reading any
+    // state, so the mode, tools and sandbox below are the ones in force when the SDK is called, and
+    // a session stopped while it loads never starts an agent.
+    let sdk = cursorSdk.loaded();
+    if (!sdk) {
+      sdk = await cursorSdk();
+      if (this.disposed) throw new Error('Cursor adapter was disposed.');
+    }
+    const { Agent } = sdk;
     // A mode change made while a turn was running could not drop the handle then; drop it before
     // the next turn so that turn runs with the new tools and sandbox.
     if (this.agent && this.agentMode !== this.permissionMode) {
@@ -209,7 +218,6 @@ export class CursorAdapter implements HarnessAdapter {
     const opts = this.buildOptions();
     this.agentMode = this.permissionMode;
     const resumeId = this.ctx.session().harnessRef.cursorAgentId;
-    const { Agent } = await cursorSdk();
     if (resumeId) {
       try {
         const agent = await Agent.resume(resumeId, opts);

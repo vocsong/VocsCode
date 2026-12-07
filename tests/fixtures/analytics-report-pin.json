@@ -1,6 +1,7 @@
 {
   "codeOutput:0": {
     "sha256": "445b581b97d3f1e6a482cc800c4757f6bdcaab454983a2e4212323e6bf199682",
+    "rawSha256": "93bca2c2798f7e47663e9787f8d185f21381c8a54e03ca88f4de0d821d3458b2",
     "headline": {
       "coverage": {
         "costUsd": 0.14716,
@@ -31,6 +32,7 @@
   },
   "codeOutput:30": {
     "sha256": "2d5af8b57e1755d4de5c5f3387adc2904d2cae5d165e8f6fa1d1cf3796c41271",
+    "rawSha256": "1977b0dbeba6f9e6d6618673fab02edce3ea0374ce0846b08623d198b09142d9",
     "headline": {
       "coverage": {
         "costUsd": 0,
@@ -61,6 +63,7 @@
   },
   "codeOutput:30:capped": {
     "sha256": "ca8fdb379156fe58277396e5773ac8b9e8bbb03e6b075a94404263b7d2a0122a",
+    "rawSha256": "94f9392df4b1a7217fd4978bae279a2b5a9504fe17ba9c63bfff480c8800ffed",
     "headline": {
       "coverage": {
         "costUsd": 0,
@@ -91,6 +94,7 @@
   },
   "codeOutput:7": {
     "sha256": "f852a318f55f763cc21eec971848a0014aba977edb70b37d536e9fa81658d710",
+    "rawSha256": "81f362d99f8b87920b9f1d821914fdffeefd56402ffc08f8e92ff9adf5c0236a",
     "headline": {
       "coverage": {
         "costUsd": 0,
@@ -121,6 +125,7 @@
   },
   "codeOutput:90": {
     "sha256": "269ef99b441e293dd729c9e8436198ab580985af98494353b4da7784d0ce7e5f",
+    "rawSha256": "88274a29c9dc30d4a6f743d60b41d0e36e9d8a91d9bb8ace6b431b4f9cd70463",
     "headline": {
       "coverage": {
         "costUsd": 0.14716,
@@ -151,6 +156,7 @@
   },
   "reliability:0": {
     "sha256": "b321f6a63e975e975af33c58583b430438e7220639e7561e3f8fadb8674dc64b",
+    "rawSha256": "5d9541752db1ff76c9a184220e8212bb90d0d96ee5ab194c9edc2bda7a22713e",
     "headline": {
       "coverage": {
         "backfilled": 214,
@@ -211,6 +217,7 @@
   },
   "reliability:30": {
     "sha256": "069bfa3ddf4d80d089ec16b5057bb851245d115215823b5137e734872fa6a666",
+    "rawSha256": "ab57a5034623bc0299c82998bfd64cda0eb9fca657efd676cedc1c67bc9985be",
     "headline": {
       "coverage": {
         "backfilled": 50,
@@ -271,6 +278,7 @@
   },
   "reliability:30:capped": {
     "sha256": "7d36ba203989698a871bd65845dc0b553ae3cec649fe7f1348a92a56403e061e",
+    "rawSha256": "81e25f7fa7fd6b8b40aba1a5c706dd67d901d4407acf8480048ce11079a0a6d5",
     "headline": {
       "coverage": {
         "backfilled": 50,
@@ -331,6 +339,7 @@
   },
   "reliability:7": {
     "sha256": "0a99b748c0dfb4c5f3d2f7644407cfbee0c4d2a9d2c5c8110fceb26a128120bf",
+    "rawSha256": "d3f8fe051c7505396c5d831130bafa5eb7bad228c7033b124c0c0295cfa23491",
     "headline": {
       "coverage": {
         "backfilled": 11,
@@ -391,6 +400,7 @@
   },
   "reliability:90": {
     "sha256": "8d14a6e8ff56f64e93f1a55281eddd17a9cf549e0913cc8a6b1a52cd32c8e539",
+    "rawSha256": "0fbc496a5f41431b9d3eac158051109b7da94e6ccea4550f80d629cef32750b9",
     "headline": {
       "coverage": {
         "backfilled": 163,
@@ -451,6 +461,7 @@
   },
   "reliability:empty": {
     "sha256": "219dcfa000ac198f1fa5c641ea8cb9ce57de0f44b96ac4ff956428f7aeffea28",
+    "rawSha256": "9b8f245250dce69de7335716021cf91e8e1bf80022448f2802e004616a5e758c",
     "headline": {
       "coverage": {
         "backfilled": 0,

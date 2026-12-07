@@ -52,10 +52,15 @@ describe('electron updater facade', () => {
     expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a failed load as a failed check', async () => {
+  it('reports a failed load as a failed check, and the next check loads again', async () => {
+    const updater = fakeUpdater();
+    let attempt = 0;
     const facade = electronUpdaterFacade(() => undefined, async () => {
-      throw new Error('electron-updater missing');
+      if (++attempt === 1) throw new Error('electron-updater missing');
+      return updater as unknown as AppUpdater;
     });
     await expect(facade.checkForUpdates()).rejects.toThrow('electron-updater missing');
+    await expect(facade.checkForUpdates()).resolves.toEqual({ version: '9.9.9' });
+    expect(attempt).toBe(2);
   });
 });

@@ -32,6 +32,10 @@ export function electronUpdaterFacade(log: Logger, load: () => Promise<AppUpdate
       for (const attach of listeners.splice(0)) attach(u);
       updater = u;
       return u;
+    }, (error: unknown) => {
+      // The next check tries the load again, as a fresh start would have.
+      loading = undefined;
+      throw error;
     }));
   const on = (attach: (u: AppUpdater) => void): void => {
     if (updater) attach(updater);

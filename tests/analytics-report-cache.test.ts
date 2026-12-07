@@ -1,7 +1,7 @@
 /**
  * The execution-log reports are the analytics store's most expensive reads: a large log takes
- * hundreds of milliseconds per range on the main process. These pin how often they are rebuilt and
- * that the relay snapshot, built one range at a time, is the same snapshot as the synchronous one.
+ * hundreds of milliseconds per range on the main process. These pin the report cache's contract
+ * and that the relay snapshot, built one range at a time, is the snapshot of the moment it started.
  */
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +18,7 @@ afterAll(async () => {
 
 const NOW = Date.UTC(2026, 10, 20, 12);
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 const META = { appVersion: '0.0.0-test', platform: 'test x64' };
 const log = () => undefined;
 
@@ -25,7 +26,7 @@ function session(id: string): SessionMeta {
   return {
     id,
     title: `Session ${id}`,
-    createdAt: NOW - 40 * 24 * HOUR,
+    createdAt: NOW - 40 * DAY,
     updatedAt: NOW - HOUR,
     config: { harness: 'pi', permissionMode: 'ask', projectRoot: '/repo' },
     cwd: '/repo',
@@ -39,73 +40,62 @@ function tool(id: string, ts: number, overrides: Partial<Extract<TranscriptItem,
   return { id, kind: 'tool', ts, name: 'bash', status: 'done', durationMs: 120, input: { command: 'ls' }, ...overrides };
 }
 
-async function storeWithCalls(): Promise<AnalyticsStore> {
+async function storeWithCalls(): Promise<{ store: AnalyticsStore; meta: SessionMeta }> {
   const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vocs-analytics-cache-'));
   dirs.push(dir);
   const store = new AnalyticsStore(dir, { log });
-  await store.load([session('s1')]);
+  const meta = session('s1');
+  await store.load([meta]);
   // Calls 1 h, 10 d and 40 d old, so the 7, 30 and all-time ranges each see a different count.
   store.recordToolCall('s1', tool('a', NOW - HOUR), NOW - HOUR);
-  store.recordToolCall('s1', tool('b', NOW - 10 * 24 * HOUR, { status: 'error', output: 'Command exited with code 1' }), NOW - 10 * 24 * HOUR);
-  store.recordToolCall('s1', tool('c', NOW - 40 * 24 * HOUR), NOW - 40 * 24 * HOUR);
-  return store;
+  store.recordToolCall('s1', tool('b', NOW - 10 * DAY, { status: 'error', output: 'Command exited with code 1' }), NOW - 10 * DAY);
+  store.recordToolCall('s1', tool('c', NOW - 40 * DAY), NOW - 40 * DAY);
+  return { store, meta };
 }
 
 describe('analytics report cache', () => {
-  it('keeps every range until the log changes, so switching ranges does not rebuild a report', async () => {
-    const store = await storeWithCalls();
+  it('holds one report: asking for another range rebuilds, so a rolling cutoff moves on', async () => {
+    const { store } = await storeWithCalls();
+    // A call 30 minutes inside the seven-day window at NOW, outside it an hour later.
+    store.recordToolCall('s1', tool('edge', NOW - 7 * DAY + 30 * 60_000), NOW - 7 * DAY + 30 * 60_000);
     const week = store.reliability(7, NOW);
-    const weekOutput = store.codeOutput(7, NOW);
-    const all = store.reliability(0, NOW);
-    expect(week.coverage.records).toBe(1);
-    expect(all.coverage.records).toBe(3);
-    // Asking for another range in between used to evict the first one.
-    expect(store.reliability(7, NOW)).toBe(week);
-    expect(store.codeOutput(30, NOW)).not.toBe(weekOutput);
-    expect(store.codeOutput(7, NOW)).toBe(weekOutput);
-    expect(store.summary(7, NOW).reliability).toBe(week);
-
-    // A new record is a new log version: every range is rebuilt and sees it.
-    store.recordToolCall('s1', tool('d', NOW - 2 * HOUR), NOW - 2 * HOUR);
-    const weekAfter = store.reliability(7, NOW);
-    expect(weekAfter).not.toBe(week);
-    expect(weekAfter.coverage.records).toBe(2);
-    expect(store.reliability(0, NOW).coverage.records).toBe(4);
+    expect(week.coverage.records).toBe(2);
+    // The same range on the same day and log is served from the cache, however much later.
+    expect(store.reliability(7, NOW + HOUR)).toBe(week);
+    store.reliability(30, NOW + HOUR);
+    const later = store.reliability(7, NOW + HOUR);
+    expect(later).not.toBe(week);
+    expect(later.coverage.records).toBe(1);
   });
 
   it('builds the relay snapshot one range at a time, and it equals the synchronous snapshot', async () => {
-    const store = await storeWithCalls();
+    const { store } = await storeWithCalls();
     let pauses = 0;
     const yielded = await store.snapshotAsync(META, NOW, async () => {
       pauses++;
     });
-    expect(pauses).toBe(SNAPSHOT_RANGES.length);
+    expect(pauses).toBe(SNAPSHOT_RANGES.length - 1);
     expect(yielded).toEqual(store.snapshot(META, NOW));
     expect(Object.keys(yielded.reports).sort()).toEqual(SNAPSHOT_RANGES.map(String).sort());
   });
 
-  it('starts the yielded snapshot over when a record lands mid-build, so every range sees the same log', async () => {
-    const store = await storeWithCalls();
+  it('is the snapshot of the moment it started, whatever is recorded while it builds', async () => {
+    const { store, meta } = await storeWithCalls();
+    // A turn is open when the build starts and ends during it: its row changes in place.
+    store.recordUserMessage(meta, { id: 'u1', kind: 'user', ts: NOW - 20 * 60_000, text: 'go' }, NOW - 20 * 60_000);
+    const atStart = structuredClone(store.snapshot(META, NOW));
     let pauses = 0;
     const yielded = await store.snapshotAsync(META, NOW, async () => {
-      // A tool call finishes while the first range is being summarised.
-      if (++pauses === 1) store.recordToolCall('s1', tool('late', NOW - 30 * 60_000), NOW - 30 * 60_000);
+      if (++pauses > 1) return;
+      // Sharing may have been turned off by now: none of this may reach this upload.
+      store.recordToolCall('s1', tool('late', NOW - 10 * 60_000), NOW - 10 * 60_000);
+      store.recordTurn(meta, { id: 't1', kind: 'turn', ts: NOW - 5 * 60_000, status: 'completed', usage: { inputTokens: 10, outputTokens: 5 }, costUsd: 0.5 }, NOW - 5 * 60_000);
+      store.recordUsage({ ...meta, usage: { ...meta.usage, inputTokens: 10, outputTokens: 5, costUsd: 0.5, turns: 1 } }, { ...meta.usage, inputTokens: 10, outputTokens: 5, costUsd: 0.5, turns: 1 }, NOW - 5 * 60_000);
     });
-    expect(pauses).toBe(SNAPSHOT_RANGES.length * 2);
-    for (const range of SNAPSHOT_RANGES) expect(yielded.reports[String(range)]!.reliability.coverage.records).toBe(range === 7 ? 2 : range === 30 ? 3 : 4);
-    expect(yielded).toEqual(store.snapshot(META, NOW));
-  });
-
-  it('falls back to the synchronous build when the log keeps changing', async () => {
-    const store = await storeWithCalls();
-    let n = 0;
-    const yielded = await store.snapshotAsync(META, NOW, async () => {
-      store.recordToolCall('s1', tool(`busy-${n}`, NOW - HOUR + n), NOW - HOUR + n);
-      n++;
-    });
-    // Two yielded attempts, then one consistent synchronous build over everything recorded.
-    expect(n).toBe(SNAPSHOT_RANGES.length * 2);
-    expect(yielded).toEqual(store.snapshot(META, NOW));
-    expect(yielded.reports['0']!.reliability.coverage.records).toBe(3 + n);
+    expect(yielded).toEqual(atStart);
+    // The next build sees all of it.
+    const next = store.snapshot(META, NOW);
+    expect(next.reports['7']!.reliability.coverage.records).toBe(atStart.reports['7']!.reliability.coverage.records + 1);
+    expect(next).not.toEqual(atStart);
   });
 });
