@@ -1,4 +1,5 @@
-import { createAdapter } from '../main/harness/registry';
+// The worker serves only Pi; importing the adapter directly keeps every other harness SDK out of the bundle.
+import { PiAdapter } from '../main/harness/pi';
 import { piSdkStatus } from '../main/pi/sdk-runtime';
 import { runWorker } from './host';
 import { prepareOfflineProfile, safeStartupMessage, scrubWorkerEnvironment } from './offline-profile';
@@ -11,5 +12,5 @@ process.exitCode = await runWorker(process.stdin, (line) => { protocolWrite(line
   scrubWorkerEnvironment(process.env);
   const { profile, sdk } = start.harness;
   prepareOfflineProfile(process.env, profile);
-  return { adapter: createAdapter('pi', ctx), harnessVersion: piSdkStatus(ctx.runtime, sdk).version ?? null };
+  return { adapter: new PiAdapter(ctx), harnessVersion: piSdkStatus(ctx.runtime, sdk).version ?? null };
 }, safeStartupMessage);

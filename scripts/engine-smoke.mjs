@@ -1,0 +1,186 @@
+/**
+ * Clean-host smoke of a built Vocs Engine package (ENG-01 and ENG-08):
+ * node scripts/engine-smoke.mjs <package-dir> [--keep]
+ * Verifies the package checksums, installs a copy outside the checkout, and runs the packaged
+ * binary with an explicit, minimal environment and a disposable home that holds a fake Vocs Code
+ * desktop profile: --version, init, serve, info, doctor, a Bot Session create and get, stop. It also
+ * checks that the engine refuses state inside the desktop profile and that nothing under the
+ * disposable home changes. Prints one JSON report and exits non-zero if any case fails.
+ * The smoke root defaults to %LOCALAPPDATA% on Windows and the OS temp directory on Linux;
+ * set VOCS_ENGINE_SMOKE_ROOT to override it. No network, provider or sign-in is involved.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const args = process.argv.slice(2);
+const keep = args.includes('--keep');
+const positional = args.filter((arg) => arg !== '--keep');
+if (positional.length !== 1) {
+  console.error('Usage: node scripts/engine-smoke.mjs <package-dir> [--keep]');
+  process.exit(2);
+}
+if (process.platform !== 'win32' && process.platform !== 'linux') {
+  console.error('The engine package is supported only on Windows and Linux.');
+  process.exit(2);
+}
+const windows = process.platform === 'win32';
+const packageDir = resolve(positional[0]);
+const cases = [];
+const record = (id, name, ok, detail) => cases.push({ id, name, ok, detail });
+
+function sha256(file) {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+function tree(dir) {
+  const out = {};
+  const walk = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      const key = relative(dir, path).split(sep).join('/');
+      if (entry.isDirectory()) {
+        out[key + '/'] = '';
+        walk(path);
+      } else {
+        out[key] = sha256(path);
+      }
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+function sameTree(a, b) {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].filter((key) => a[key] !== b[key]);
+}
+
+// 1. The package's own checksums.
+const sums = readFileSync(join(packageDir, 'SHA256SUMS'), 'utf8').trim().split('\n');
+const bad = sums.filter((line) => {
+  const [hash, path] = line.split(/ {2}/);
+  return !existsSync(join(packageDir, path)) || sha256(join(packageDir, path)) !== hash;
+});
+record('ENG-01', 'package checksums match SHA256SUMS', bad.length === 0, bad.length ? `mismatched: ${bad.join(', ')}` : `${sums.length} files`);
+const manifest = JSON.parse(readFileSync(join(packageDir, 'manifest.json'), 'utf8'));
+
+// 2. A fresh install and disposable home outside the checkout.
+const base = process.env.VOCS_ENGINE_SMOKE_ROOT
+  ? resolve(process.env.VOCS_ENGINE_SMOKE_ROOT)
+  : windows ? process.env.LOCALAPPDATA : tmpdir();
+const root = join(base, `vocs-engine-smoke-${randomBytes(8).toString('hex')}`);
+const fromRepo = relative(repo, root);
+if (!fromRepo.startsWith('..') && !isAbsolute(fromRepo)) {
+  console.error('The smoke root must be outside the checkout.');
+  process.exit(2);
+}
+const install = join(root, 'install');
+const home = join(root, 'home');
+const appData = windows ? join(home, 'AppData', 'Roaming') : join(home, '.config');
+const desktop = join(appData, 'Vocs Code');
+const state = join(root, 'state');
+const workspace = join(root, 'workspace');
+const temp = join(root, 'tmp');
+mkdirSync(root, { recursive: true });
+cpSync(packageDir, install, { recursive: true });
+for (const dir of [home, workspace, temp, join(desktop, 'sessions', 's_desktop'), join(root, 'pi-profile'), join(root, 'no-sdk')]) {
+  mkdirSync(dir, { recursive: true });
+}
+writeFileSync(join(desktop, 'settings.json'), '{"theme":"zen"}');
+writeFileSync(join(desktop, 'sessions', 's_desktop', 'meta.json'), '{"id":"s_desktop","title":"Legacy desktop session"}');
+const homeBefore = tree(home);
+
+const exe = join(install, 'bin', windows ? 'vocs-engine.exe' : 'vocs-engine');
+const env = {
+  PATH: windows ? [dirname(process.execPath), join(process.env.SystemRoot, 'System32')].join(';') : dirname(process.execPath),
+  HOME: home,
+  TEMP: temp,
+  TMP: temp,
+  TMPDIR: temp,
+  ...(windows
+    ? { SystemRoot: process.env.SystemRoot, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: join(home, 'AppData', 'Local') }
+    : { XDG_CONFIG_HOME: appData }),
+};
+let token;
+function engine(commandArgs, expected = 0) {
+  const result = spawnSync(exe, commandArgs, { env, encoding: 'utf8', timeout: 90_000, windowsHide: true });
+  const stdout = result.stdout ?? '';
+  let json = null;
+  try { json = stdout.trim() ? JSON.parse(stdout) : null; } catch { /* reported below */ }
+  const leaks = token && ((result.stderr ?? '').includes(token));
+  return { code: result.status, json, stdout, stderr: result.stderr ?? '', ok: result.status === expected && (expected !== 0 || json !== null) && !leaks };
+}
+
+let serve;
+try {
+  // ENG-01: the packaged binary runs with the documented dependencies only.
+  const version = engine(['--version']);
+  record('ENG-01', 'vocs-engine --version', version.ok && version.json?.engine_version === manifest.version, version.json ?? version.stderr.trim());
+
+  const init = engine(['init', '--state', state, '--workspace', workspace]);
+  token = init.json?.token;
+  const grant = join(root, 'grant.json');
+  writeFileSync(grant, init.stdout);
+  record('ENG-01', 'init issues one owner grant', init.ok && typeof token === 'string', init.ok ? 'grant written' : init.stderr.trim());
+
+  const config = join(root, 'config.json');
+  writeFileSync(config, JSON.stringify({
+    worker: {
+      program: process.execPath,
+      args: [join(install, 'worker', 'worker.mjs')],
+      env: { PATH: env.PATH, ...(windows ? { SystemRoot: env.SystemRoot } : {}), TEMP: '{session_state}', TMP: '{session_state}', TMPDIR: '{session_state}', PI_OFFLINE: '1', PI_TELEMETRY: '0' },
+    },
+    harness: { id: 'pi', runtime: 'sdk', model: { provider: 'vocs-offline', model: 'scripted' }, sdk: join(root, 'no-sdk'), profile: join(root, 'pi-profile') },
+    resources: join(install, 'resources'),
+    limits: { max_workers: 1 },
+  }));
+  serve = spawn(exe, ['serve', '--state', state, '--config', config], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let serveErr = '';
+  serve.stderr.on('data', (chunk) => { serveErr += chunk; });
+  serve.stdout.resume();
+
+  const client = (commandArgs, expected = 0) => engine([...commandArgs, '--state', state, '--grant-file', grant], expected);
+  let info;
+  for (let i = 0; i < 100; i += 1) {
+    info = client(['info']);
+    if (info.ok) break;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  record('ENG-01', 'serve answers engine.info', info.ok && info.json?.outcome === 'info' && info.json?.engine_version === manifest.version, info.json ?? info.stderr.trim());
+
+  const doctor = client(['doctor']);
+  const checks = Object.fromEntries((doctor.json?.checks ?? []).map((check) => [check.name, check.status]));
+  const localReady = ['state_directory', 'store', 'worker_program'].every((name) => checks[name] === 'ready');
+  record('ENG-01', 'doctor reports the local checks ready', doctor.ok && localReady, checks);
+
+  const created = client(['session', 'create', '--kind', 'bot', '--intent-id', 'smoke-create']);
+  const sessionId = created.json?.outcome === 'accepted' ? created.json.session_id : undefined;
+  const got = sessionId ? client(['session', 'get', '--session-id', sessionId]) : { ok: false, stderr: 'no session id' };
+  record('ENG-01', 'a Bot Session is created and read back', created.ok && got.ok && got.json?.outcome === 'session', sessionId ?? created.stderr.trim());
+
+  const stop = engine(['stop', '--state', state]);
+  const exit = await new Promise((done) => {
+    const timer = setTimeout(() => done('timeout'), 30_000);
+    serve.once('exit', (code) => { clearTimeout(timer); done(code); });
+  });
+  serve = undefined;
+  record('ENG-01', 'stop ends serve cleanly', stop.ok && exit === 0, { stop: stop.code, serve: exit, stderr: serveErr.includes(token ?? '\0') ? 'TOKEN LEAKED' : 'clean' });
+
+  // ENG-08: legacy desktop data is never a pilot target and is left exactly as it was.
+  const inside = engine(['init', '--state', join(desktop, 'engine-state')], 2);
+  record('ENG-08', 'state inside the desktop profile is refused', inside.ok && inside.stderr.includes('desktop profile'), inside.stderr.trim());
+  const changed = sameTree(homeBefore, tree(home));
+  record('ENG-08', 'the disposable home, including the desktop profile, is unchanged', changed.length === 0, changed.length ? changed : 'unchanged');
+} finally {
+  if (serve) serve.kill();
+  if (!keep) rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+}
+
+const ok = cases.every((entry) => entry.ok);
+console.log(JSON.stringify({ outcome: ok ? 'pass' : 'fail', package: manifest.name, version: manifest.version, target: manifest.target, commit: manifest.commit, cases }, null, 2));
+process.exit(ok ? 0 : 1);

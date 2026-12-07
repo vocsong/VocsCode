@@ -138,14 +138,96 @@ pub fn workspace(path: &str) -> Option<String> {
         return None;
     }
     let canonical = fs::canonicalize(path).ok()?;
-    canonical
-        .is_dir()
-        .then(|| canonical.to_str().map(str::to_owned))?
+    // A Job never writes into the desktop app's profile.
+    if !canonical.is_dir() || inside_desktop_profile(&canonical) {
+        return None;
+    }
+    canonical.to_str().map(str::to_owned)
+}
+
+/// Profile directories the Vocs Code desktop app owns. The engine never keeps its state inside one,
+/// so a pilot operation cannot write desktop data (spec decision D01, section 4 item 3).
+fn desktop_profiles() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let app_data = if cfg!(windows) {
+        var("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        })
+    } else {
+        var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".config")))
+    };
+    let mut profiles: Vec<PathBuf> = app_data
+        .map(|root| {
+            ["Vocs Code", "Vocs Code (Dev)"]
+                .map(|name| root.join(name))
+                .to_vec()
+        })
+        .unwrap_or_default();
+    profiles.extend(var("VOCS_CODE_USER_DATA").map(PathBuf::from));
+    profiles
+}
+
+/// A path comparable across links, 8.3 names, verbatim prefixes and (on Windows) letter case: the
+/// longest existing ancestor is resolved and the rest is appended unchanged.
+fn comparable(path: &Path) -> Option<String> {
+    let absolute = std::path::absolute(path).ok()?;
+    let mut existing = absolute.as_path();
+    let mut rest = Vec::new();
+    let mut resolved = loop {
+        if let Ok(real) = fs::canonicalize(existing) {
+            break real;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            }
+            _ => {
+                rest.clear();
+                break absolute.clone();
+            }
+        }
+    };
+    for name in rest.iter().rev() {
+        resolved.push(name);
+    }
+    let text = resolved.to_str()?;
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    Some(if cfg!(windows) {
+        text.replace('/', "\\").to_lowercase()
+    } else {
+        text.to_owned()
+    })
+}
+
+fn inside_desktop_profile(path: &Path) -> bool {
+    let Some(path) = comparable(path) else {
+        return true; // fail closed: a path we cannot compare is not accepted
+    };
+    let separator = std::path::MAIN_SEPARATOR;
+    desktop_profiles()
+        .iter()
+        .filter_map(|root| comparable(root))
+        .any(|root| {
+            let root = root.trim_end_matches(separator);
+            path == root || path.starts_with(&format!("{root}{separator}"))
+        })
 }
 
 pub fn mailbox(path: &Path, create: bool) -> Result<(PathBuf, FileMailbox)> {
     let path =
         std::path::absolute(path).map_err(|_| Failure::unavailable("invalid state directory"))?;
+    if inside_desktop_profile(&path) {
+        return Err(Failure::usage(
+            "state directory is inside a Vocs Code desktop profile; choose a separate directory",
+        ));
+    }
     let private = (if create {
         PrivateDir::create(&path)
     } else {
