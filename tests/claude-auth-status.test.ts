@@ -2,6 +2,7 @@ import { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
+import { readClaudeAuthStatus } from '../src/main/harness/claude-auth-status';
 import { spawnTool } from '../src/main/harness/spawn';
 import { MAX_CAPTURE_BYTES, RuntimeResolver, clearRuntimeProbeCache } from '../src/main/runtime';
 import { defaultSettings } from '../src/main/settings';
@@ -58,4 +59,10 @@ it.each([
   expect(vi.mocked(spawnTool).mock.calls.map(([file, args]) => [file, args])).toEqual([
     [binary, ['--version']], [binary, ['auth', 'status', '--json']],
   ]);
+});
+
+it('the shared parser returns auth facts only, even when the CLI includes identity', () => {
+  expect(readClaudeAuthStatus({ code: 0, stdout: subscription })).toStrictEqual({
+    authenticated: true, authMethod: 'subscription',
+  });
 });
