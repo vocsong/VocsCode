@@ -606,7 +606,9 @@ fn recorded_start_time_matches_the_operating_system() {
 fn probe_process(pid: u32) -> Option<(ProcessStart, ProcessState)> {
     let result = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
-            "$ErrorActionPreference = \"Stop\"; $p = Get-Process | Where-Object Id -eq {pid}; if ($p) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }}; exit 0"
+            // A process that is exiting can still be listed with no readable start time; it can no
+            // longer be the recorded process, so report it as gone rather than failing the probe.
+            "$ErrorActionPreference = \"Stop\"; $p = Get-Process | Where-Object Id -eq {pid}; if ($p -and $p.StartTime) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }}; exit 0"
         )]).output().unwrap();
     assert!(
         result.status.success(),

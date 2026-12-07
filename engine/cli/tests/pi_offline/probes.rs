@@ -154,7 +154,9 @@ impl ObservedProcesses {
 fn process_start(pid: u32) -> Option<u64> {
     let result = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
-            "$ErrorActionPreference = 'Stop'; $p = Get-Process | Where-Object Id -eq {pid}; if ($p) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }}; exit 0"
+            // An exiting process can still be listed with no readable start time; it can no longer
+            // be the recorded process, so report it as gone rather than failing the probe.
+            "$ErrorActionPreference = 'Stop'; $p = Get-Process | Where-Object Id -eq {pid}; if ($p -and $p.StartTime) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }}; exit 0"
         )])
         .output().expect("observe Windows process creation time");
     assert!(
