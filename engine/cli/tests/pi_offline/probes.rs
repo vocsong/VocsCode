@@ -152,21 +152,27 @@ impl ObservedProcesses {
 
 #[cfg(windows)]
 fn process_start(pid: u32) -> Option<u64> {
-    let result = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
-            // An exiting process can still be listed with no readable start time; it can no longer
-            // be the recorded process, so report it as gone rather than failing the probe.
-            "$ErrorActionPreference = 'Stop'; $p = Get-Process | Where-Object Id -eq {pid}; if ($p -and $p.StartTime) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }}; exit 0"
-        )])
-        .output().expect("observe Windows process creation time");
-    assert!(
-        result.status.success(),
-        "process probe for {pid} ({}): {}",
-        result.status,
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let start = std::str::from_utf8(&result.stdout).unwrap().trim();
-    (!start.is_empty()).then(|| start.parse().unwrap())
+    // An exiting process can still be listed with no readable start time. Wait briefly for it to
+    // disappear; a listed process whose start time stays unreadable is never reported as gone.
+    for _ in 0..40 {
+        let result = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
+                "$ErrorActionPreference = 'Stop'; $p = Get-Process | Where-Object Id -eq {pid}; if ($p) {{ if ($p.StartTime) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }} else {{ 'NOSTART' }} }}; exit 0"
+            )])
+            .output().expect("observe Windows process creation time");
+        assert!(
+            result.status.success(),
+            "process probe for {pid} ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        match std::str::from_utf8(&result.stdout).unwrap().trim() {
+            "" => return None,
+            "NOSTART" => std::thread::sleep(std::time::Duration::from_millis(50)),
+            start => return Some(start.parse().unwrap()),
+        }
+    }
+    panic!("process {pid} is listed but its start time cannot be read")
 }
 
 #[cfg(target_os = "linux")]
