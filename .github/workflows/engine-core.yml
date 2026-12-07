@@ -45,7 +45,8 @@ jobs:
       - run: node scripts/engine-check.mjs static
       - run: node scripts/engine-check.mjs test
 
-  # ENG-01 and ENG-08: build the standalone package and smoke it from a copy outside the checkout.
+  # Integrated acceptance: build the standalone package, smoke it from a copy outside the checkout
+  # (ENG-01, ENG-08), then run the CLI suites against its binary and worker (docs/ENGINE.md).
   package:
     name: Engine package (${{ matrix.os }})
     strategy:
@@ -53,7 +54,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -74,6 +75,13 @@ jobs:
         run: |
           package=$(ls -d "$RUNNER_TEMP"/engine-package/vocs-engine-*)
           node scripts/engine-smoke.mjs "$package" | tee "$RUNNER_TEMP/engine-package/smoke.json"
+      # The Pi proof (ENG-02) needs the Pi SDK, which CI does not install; it runs on the owner's host.
+      - name: CLI suites against the packaged binary and worker
+        shell: bash
+        run: |
+          package=$(ls -d "$RUNNER_TEMP"/engine-package/vocs-engine-*)
+          node scripts/engine-check.mjs test --package "$package"
+          node scripts/engine-check.mjs readiness --package "$package"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

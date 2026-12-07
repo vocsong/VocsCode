@@ -80,22 +80,37 @@ It prints one JSON report with a result per case and exits 1 if any case fails. 
 
 ## Acceptance report
 
-Offline baseline for S4: ENG-01 to ENG-09, ENG-12 and ENG-13. "Rust tests" run in `engine-core.yml` on `ubuntu-latest` and `windows-latest` (`node scripts/engine-check.mjs test`) against the `vocs-engine` binary built from the same commit as the package; the package job's smoke exercises the packaged artifact itself.
+Offline baseline for S4: ENG-01 to ENG-09, ENG-12 and ENG-13, from the packaged artifact on Windows and Linux. The `package` job in `engine-core.yml` builds the package on `windows-latest` and `ubuntu-latest`, then runs these against it:
+
+- `scripts/engine-smoke.mjs` (ENG-01, ENG-08);
+- `node scripts/engine-check.mjs test --package <dir>`: the whole Rust suite, with every CLI integration test driving the packaged `vocs-engine` binary instead of the Cargo build. The fixture worker is still Cargo-built, since the package ships only the Node worker;
+- `node scripts/engine-check.mjs readiness --package <dir>`: ENG-09 with the packaged binary and worker bundle.
+
+The Pi proof needs the Pi SDK, which CI does not install. Run `node scripts/engine-check.mjs pi --package <dir>` with `VOCS_CODE_PI_SDK_PACKAGE_DIR` set, on a host that has the SDK. Crate-level cases (core, store, transport, runner) don't start the binary; they run in the same suite and in the `workspace` job.
 
 | Case | Status | Evidence |
 | --- | --- | --- |
-| ENG-01 Clean install, version, doctor | Pass (Windows, Linux) | `scripts/engine-smoke.mjs` on the packaged artifact in the `package` job; `manifest.json` lists the dependencies. Unsupported targets: `package-engine.mjs` and the smoke refuse with a reason; the binary refuses to dispatch. |
-| ENG-02 Offline Pi turn, no network | Pass, opt-in | `engine/cli/tests/pi_offline` via `node scripts/engine-check.mjs pi` with the Pi SDK installed; the network probe records loopback-only calls and its own canaries. Runs on the owner's Windows host; it is ignored in CI, which has no Pi SDK. |
-| ENG-03 Approval survives CLI loss; allow and deny | Pass | Fixture worker: `engine/cli/tests` (S2b). Real disposable write, allow and deny: `pi_offline` (S3c, opt-in). |
-| ENG-04 Lost reply, controller handoff, viewer cannot approve | Pass | Rust tests: `engine/cli/tests` and `engine/core` reducer cases (S1a, S2b). |
-| ENG-05 Crash around dispatch and receipts | Pass | Rust tests: `engine/store` fault injection and recovery fencing (S1b, S1c). |
-| ENG-06 Stop, late completion, unknown state | Pass | Rust tests: `engine/runner/tests/supervision.rs` with a disposable descendant (S3b). |
-| ENG-07 Cursor streams and access rejection | Pass | Rust tests: `engine/transport`, `engine/core` and `engine/cli/tests` (S2a, S2b). |
-| ENG-08 Legacy desktop data untouched | Pass | Smoke: desktop-profile state refused, disposable home byte-identical. Rust tests: `engine/cli/tests/desktop_profile.rs`. The desktop app's own routes are unchanged by the engine and stay covered by its E2E suite. |
-| ENG-09 Invalid auth reports the real state | Pass | `node scripts/engine-check.mjs readiness` with fake CLIs (S3d), and `tests/engine-worker-doctor.test.ts`. |
-| ENG-12 Two thin clients, grant-scoped | Pass | Rust tests: `engine/cli/tests` contract cases (S2b). |
-| ENG-13 Bot vs Job scope, successor linkage | Pass | Rust tests: `engine/core` reducer and `engine/cli/tests` (S1a, S2b). |
+| ENG-01 Clean install, version, doctor | Pass (Windows, Linux) | Smoke on the packaged artifact: checksums, `--version`, `init`, `serve`, `info`, `doctor`, Bot Session create and get, `stop`. `manifest.json` lists the dependencies. Unsupported targets: `package-engine.mjs` and the smoke refuse with a reason; the binary refuses to dispatch. |
+| ENG-02 Offline Pi turn, no network | Pass (Windows, packaged, owner host) | `pi_offline::eng02_offline_turn_finishes_and_stops_the_worker` via `engine-check.mjs pi --package`. The network probe records loopback-only calls plus its own canaries. Not run on Linux: CI has no Pi SDK. |
+| ENG-03 Approval survives CLI loss; allow and deny | Pass (fixture: Windows, Linux; real write: Windows) | `process::eng03_allow_once_survives_client_death` and `process::eng03_deny_survives_client_death` (packaged binary in CI); `pi_offline::eng03_allow_once_valid_after_client_disconnect` and `pi_offline::eng03_deny_valid_after_client_disconnect` (packaged, owner host). |
+| ENG-04 Lost reply, controller handoff, viewer cannot approve | Pass (Windows, Linux) | `process::eng04_abandoned_receipt_is_recoverable_after_takeover_and_eng12_grants_are_scoped` (packaged binary); reducer cases in `engine/core/tests/lifecycle.rs`. |
+| ENG-05 Crash around dispatch and receipts | Pass (Windows, Linux) | `process::eng05_active_crash_is_unknown_and_recovery_does_not_redispatch` (packaged binary); `store` tests `child_process_crashes_and_exclusive_writer`, `crash_recovers_idle_live_writer_and_blocks_dispatch_and_successor` and `idle_worker_stop_request_is_durable_and_duplicate_intents_have_no_effect`. |
+| ENG-06 Stop, late completion, unknown state | Pass (Windows, Linux) | `engine/runner/tests/supervision.rs`: `graceful_stop_observes_a_cancelled_outcome_and_exit`, `ignored_stop_escalates_without_inventing_an_outcome`, `late_completion_wins_without_erasing_stop_request` and `descendant_outlives_the_leader_but_not_the_tree_stop`; also `process::workers_are_limited_without_blocking_other_sessions_or_inventing_stop_outcomes` (packaged binary). |
+| ENG-07 Cursor streams and access rejection | Pass (Windows, Linux) | `process::eng07_bad_frames_receive_codes_and_a_lost_reader_does_not_block_others` (packaged binary); `transport` poll tests `resumes_deduplicates_and_stops_at_a_gap` and `rejects_another_sessions_events_without_advancing`; `store` `read_grants_and_intent_conflicts_do_not_leak_or_write`. |
+| ENG-08 Legacy desktop data untouched | Pass (Windows, Linux) | Smoke: state inside the desktop profile refused, disposable home byte-identical. `engine/cli/tests/desktop_profile.rs` (packaged binary). The engine shares no code path with the desktop app's own profile routes; the desktop E2E suite still covers those. |
+| ENG-09 Invalid auth reports the real state | Pass (Windows, Linux) | `readiness_offline::eng09_invalid_auth_reports_both_routes_without_dispatch_or_secret_leakage` via `engine-check.mjs readiness --package` (fake CLIs only); `tests/engine-worker-doctor.test.ts`. |
+| ENG-12 Two thin clients, grant-scoped | Pass (Windows, Linux) | `process::eng04_abandoned_receipt_is_recoverable_after_takeover_and_eng12_grants_are_scoped` (packaged binary). |
+| ENG-13 Bot vs Job scope, successor linkage | Pass (Windows, Linux) | `process::eng13_workspace_handoff_requires_proven_idle_worker_stop` (packaged binary); `core` `a_job_successor_waits_for_its_writer_and_never_inherits_an_approval`. |
 | ENG-10, ENG-11 Live providers | Not run | Owner-operated (S5). |
 | ENG-14 vstack report binding | Not run | Later vstack slice. |
 
-The fixture-worker cases run against the cargo-built binary, not the unpacked package: the package ships only the Node worker. Voxy transport is not part of the pilot package.
+**Process and load bounds.**
+
+- Workers are capped by `limits.max_workers` (1–16, default 2). A full engine fails dispatch instead of queuing (`process::workers_are_limited_without_blocking_other_sessions_or_inventing_stop_outcomes`).
+- The mailbox holds at most 64 pending requests of up to 4 MiB each, and abandoned replies expire after 60 s (`transport` `queued_requests_are_fifo_and_bounded`, `abandoned_reply_expires_at_the_age_limit` and `read_stops_at_limit_after_file_grows`).
+- Worker lines are capped at 4 MiB, and a blocked worker cannot grow the command queue (`runner` `oversized_unterminated_line_is_a_distinct_observation` and `blocked_stdin_cannot_block_stop_or_grow_the_queue`).
+- The store refuses limits it cannot represent (`open_refuses_unrepresentable_configured_limits`).
+
+These are bounds, not a load test: no throughput or latency target is claimed.
+
+**Voxy transport** is not part of the pilot package and is not tested here.

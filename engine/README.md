@@ -102,6 +102,8 @@ This builds `dist/engine-worker/worker.mjs` and runs `pi_offline` against the bu
 
 For the separate offline readiness proof (ENG-09), run `node scripts/engine-check.mjs readiness`. It uses the same worker bundle with fake Claude Code and Antigravity CLIs, requires exactly one passing acceptance case, and needs no Pi SDK or provider account.
 
+To run either proof, or the whole `test` suite, against a built package instead of this checkout, add `--package <package-dir>`. The CLI tests then start the packaged `vocs-engine` (through `VOCS_ENGINE_BIN`), and the opt-in proofs use the package's worker bundle and resources.
+
 The Pi test prepares a fresh Pi profile without `auth.json`: it copies `tests/fixtures/pi-scripted-provider.mjs` to `extensions/scripted.js` and writes `settings.json` with `{"compaction":{"enabled":false},"retry":{"enabled":false}}`. The provider answers in-process; its base URL uses a closed loopback port. The engine does not prepare or seed the profile.
 
 In `serve --config`, set `worker.program` to the absolute Node executable. A production config passes only the absolute bundle path in `worker.args`; the offline proof adds `--require` and the absolute path of its Node launch probe before the bundle path. Supply only `PATH`, `SystemRoot` on Windows, `TMPDIR`, `TMP` and `TEMP` set to `{session_state}`, `PI_OFFLINE=1`, and `PI_TELEMETRY=0` in `worker.env` (the values are strings). Use absolute `resources`, `harness.sdk`, and `harness.profile` paths; set the harness to `pi` / `sdk` with `model: {"provider":"vocs-offline","model":"scripted"}`. Use a disposable workspace for a Job Session; a Bot Session has no workspace.
