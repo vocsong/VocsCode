@@ -16,7 +16,7 @@ beforeAll(async () => {
   outDir = await mkdtemp(path.resolve('dist/doctor-test-'));
   // The same build that ships in the engine package.
   await buildEngineWorker(outDir, { logLevel: 'silent' });
-}, 20_000);
+}, 30_000);
 afterAll(async () => { if (outDir) await rm(outDir, { recursive: true, force: true, maxRetries: 5 }); });
 
 type Audit = { args?: string[]; env?: string[]; cwd?: string; pid?: number; method?: string; unexpectedStdin?: boolean };

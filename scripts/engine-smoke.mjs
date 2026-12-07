@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
-const keep = args.includes('--keep');
+let keep = args.includes('--keep');
 const positional = args.filter((arg) => arg !== '--keep');
 if (positional.length !== 1) {
   console.error('Usage: node scripts/engine-smoke.mjs <package-dir> [--keep]');
@@ -108,6 +108,8 @@ const env = {
     : { XDG_CONFIG_HOME: appData }),
 };
 let token;
+// Sticky: a leak in any command, including a retried one, fails the token case.
+let anyStderrLeak = false;
 const leaked = (text) => Boolean(token && text.includes(token));
 function engine(commandArgs, expected = 0) {
   const result = spawnSync(exe, commandArgs, { env, encoding: 'utf8', timeout: 90_000, windowsHide: true });
@@ -118,17 +120,20 @@ function engine(commandArgs, expected = 0) {
   // init prints the token it issues on stdout, its one intended place; it must not reach stderr.
   const own = typeof json?.token === 'string' ? json.token : token;
   const stderrLeak = Boolean(own && stderr.includes(own));
+  anyStderrLeak ||= stderrLeak;
   const ok = result.status === expected && json !== null && !stderrLeak;
-  return { code: result.status, json, stdout, stderr, stderrLeak, ok };
+  return { code: result.status, json, stdout, stderr: stderrLeak ? '[stderr withheld: it contains the grant token]' : stderr, ok };
 }
 
 let serve;
 let serveOut = '';
 let serveErr = '';
-const exited = () => new Promise((done) => {
-  if (!serve || serve.exitCode !== null || serve.signalCode !== null) return done(serve?.exitCode ?? 'gone');
-  const timer = setTimeout(() => done('timeout'), 30_000);
-  serve.once('exit', (code) => { clearTimeout(timer); done(code); });
+let serveClosed = false;
+// Resolves on 'close', after the exit and the end of serve's stdout and stderr, or 'timeout'.
+const closed = (ms = 30_000) => new Promise((done) => {
+  if (!serve || serveClosed) return done(serve?.exitCode ?? 'gone');
+  const timer = setTimeout(() => done('timeout'), ms);
+  serve.once('close', (code) => { clearTimeout(timer); done(code); });
 });
 try {
   // ENG-01: the packaged binary runs with the documented dependencies only.
@@ -148,7 +153,11 @@ try {
     worker: {
       program: process.execPath,
       args: [join(install, 'worker', 'worker.mjs')],
-      env: { PATH: env.PATH, ...(windows ? { SystemRoot: env.SystemRoot } : {}), TEMP: '{session_state}', TMP: '{session_state}', TMPDIR: '{session_state}', PI_OFFLINE: '1', PI_TELEMETRY: '0' },
+      // The worker's home is the disposable one too, so anything it writes there is caught below.
+      env: {
+        PATH: env.PATH, HOME: home, ...(windows ? { SystemRoot: env.SystemRoot, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: env.LOCALAPPDATA } : { XDG_CONFIG_HOME: appData }),
+        TEMP: '{session_state}', TMP: '{session_state}', TMPDIR: '{session_state}', PI_OFFLINE: '1', PI_TELEMETRY: '0',
+      },
     },
     harness: { id: 'pi', runtime: 'sdk', model: { provider: 'vocs-offline', model: 'scripted' }, sdk: join(root, 'no-sdk'), profile: join(root, 'pi-profile') },
     resources: join(install, 'resources'),
@@ -156,6 +165,8 @@ try {
     readiness: [{ route: 'claude-code', binary: null }, { route: 'antigravity', binary: null }],
   }));
   serve = spawn(exe, ['serve', '--state', state, '--config', config], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  serve.once('close', () => { serveClosed = true; });
+  serve.on('error', (error) => { serveErr += `\n[spawn error: ${error.message}]`; });
   serve.stdout.on('data', (chunk) => { serveOut += chunk; });
   serve.stderr.on('data', (chunk) => { serveErr += chunk; });
 
@@ -181,10 +192,10 @@ try {
   record('ENG-01', 'a Bot Session is created and read back', created.ok && got.ok && got.json?.outcome === 'session', sessionId ?? created.stderr.trim());
 
   const stop = engine(['stop', '--state', state]);
-  const exit = await exited();
+  const exit = await closed();
   if (exit !== 'timeout') serve = undefined;
   record('ENG-01', 'stop ends serve cleanly', stop.ok && exit === 0, { stop: stop.code, serve: exit });
-  record('ENG-01', 'the grant token never reaches stderr or serve output', token && !leaked(serveErr) && !leaked(serveOut) && !init.stderrLeak, 'checked init, every client command, and serve');
+  record('ENG-01', 'the grant token never reaches stderr or serve output', token && !anyStderrLeak && !leaked(serveErr) && !leaked(serveOut), 'checked init, every client command including retries, and all of serve\'s output');
 
   // ENG-08: legacy desktop data is never a pilot target and is left exactly as it was.
   const inside = engine(['init', '--state', join(desktop, 'engine-state')], 2);
@@ -195,9 +206,16 @@ try {
   record('smoke', 'the smoke ran to completion', false, String(error?.stack ?? error));
 } finally {
   if (serve) {
+    // Escalate: a polite kill, then a forced one. A serve that survives both is reported with its
+    // PID so it can be ended by hand; the smoke root is then kept rather than deleted under it.
     serve.kill();
-    const exit = await exited();
-    record('smoke', 'serve was still running and had to be killed', false, { exit });
+    let exit = await closed(10_000);
+    if (exit === 'timeout') {
+      serve.kill('SIGKILL');
+      exit = await closed(10_000);
+    }
+    record('smoke', 'serve was still running and had to be killed', false, { exit, pid: serve.pid });
+    if (exit === 'timeout') keep = true;
   }
   if (!keep) {
     try {

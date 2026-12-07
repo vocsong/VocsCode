@@ -200,16 +200,46 @@ fn no_locatable_desktop_profile_root_fails_closed() {
 }
 
 #[test]
-fn a_sibling_directory_is_accepted_and_a_job_inside_the_profile_is_refused() {
+fn a_path_that_cannot_be_resolved_for_another_reason_fails_closed() {
+    // Only a missing component may be compared unresolved; anything else must not be guessed at.
     let temp = Temp::new(profile_parent());
     let app_data = temp.0.join("appdata");
-    let env = [(APP_DATA, app_data.as_path())];
-    let profile = desktop_fixture(&app_data, "Vocs Code");
+    let state = if cfg!(windows) {
+        temp.0.join("bad<name").join("state") // ERROR_INVALID_NAME, not "not found"
+    } else {
+        let file = temp.0.join("file");
+        fs::write(&file, b"").unwrap();
+        file.join("state") // ENOTDIR, not "not found"
+    };
+    let run = engine(&[(APP_DATA, app_data.as_path())], &["init"], &state);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("cannot tell whether the state directory"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_sibling_directory_is_accepted_and_a_job_workspace_inside_any_profile_is_refused() {
+    let temp = Temp::new(profile_parent());
+    let app_data = temp.0.join("appdata");
+    let custom = desktop_fixture(&temp.0, "custom-desktop-profile");
+    let env = [
+        (APP_DATA, app_data.as_path()),
+        ("VOCS_CODE_USER_DATA", custom.as_path()),
+    ];
+    let profiles = [
+        desktop_fixture(&app_data, "Vocs Code"),
+        desktop_fixture(&app_data, "Vocs Code (Dev)"),
+        custom.clone(),
+    ];
     // Same parent, similar name: a prefix match on the text alone would wrongly refuse it.
     let state = app_data.join("Vocs Code Engine");
     let workspace = temp.0.join("workspace");
     fs::create_dir(&workspace).unwrap();
-    let before = tree(&profile);
+    let before: Vec<_> = profiles.iter().map(|profile| tree(profile)).collect();
 
     let run = engine(
         &env,
@@ -217,26 +247,50 @@ fn a_sibling_directory_is_accepted_and_a_job_inside_the_profile_is_refused() {
         &state,
     );
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let refused = engine(
-        &env,
-        &[
-            "grant",
-            "create",
-            "--client-id",
-            "job",
-            "--workspace",
-            profile.to_str().unwrap(),
-            "--view",
-        ],
-        &state,
-    );
-    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
-    assert!(
-        refused
-            .stderr
-            .contains("workspace is inside a Vocs Code desktop profile"),
-        "the refusal names the real reason: {}",
-        refused.stderr
-    );
-    assert_eq!(tree(&profile), before);
+    for (index, profile) in profiles.iter().enumerate() {
+        let refused = engine(
+            &env,
+            &[
+                "grant",
+                "create",
+                "--client-id",
+                "job",
+                "--workspace",
+                profile.to_str().unwrap(),
+                "--view",
+            ],
+            &state,
+        );
+        assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+        assert!(
+            refused
+                .stderr
+                .contains("workspace is inside a Vocs Code desktop profile"),
+            "{}: the refusal names the real reason: {}",
+            profile.display(),
+            refused.stderr
+        );
+        let nested = profile.join("sessions");
+        let refused = engine(
+            &env,
+            &["init", "--workspace", nested.to_str().unwrap()],
+            &temp.0.join(format!("second-state-{index}")),
+        );
+        assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+        assert!(
+            refused
+                .stderr
+                .contains("workspace is inside a Vocs Code desktop profile"),
+            "{}: init refuses it too: {}",
+            profile.display(),
+            refused.stderr
+        );
+        let second = temp.0.join(format!("second-state-{index}"));
+        assert!(
+            !second.join("engine.sqlite3").exists(),
+            "no store is created"
+        );
+    }
+    let after: Vec<_> = profiles.iter().map(|profile| tree(profile)).collect();
+    assert_eq!(after, before);
 }

@@ -216,25 +216,25 @@ fn desktop_profiles() -> Option<Vec<PathBuf>> {
 }
 
 /// A path comparable across links, 8.3 names, verbatim prefixes and (on Windows) letter case: the
-/// longest existing ancestor is resolved and the rest is appended unchanged.
+/// longest existing ancestor is resolved and the missing rest is appended unchanged. `None` when
+/// resolution stops for any reason other than a missing component.
 fn comparable(path: &Path) -> Option<String> {
     let absolute = std::path::absolute(path).ok()?;
     let mut existing = absolute.as_path();
     let mut rest = Vec::new();
     let mut resolved = loop {
-        if let Ok(real) = fs::canonicalize(existing) {
-            break real;
+        match fs::canonicalize(existing) {
+            Ok(real) => break real,
+            // Only a missing component may be appended unresolved; any other failure (access
+            // denied, a file where a directory should be, an unreadable link) is not comparable.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return None,
         }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                existing = parent;
-            }
-            _ => {
-                rest.clear();
-                break absolute.clone();
-            }
-        }
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+            return None; // nothing on the path resolves, not even its root
+        };
+        rest.push(name.to_owned());
+        existing = parent;
     };
     for name in rest.iter().rev() {
         resolved.push(name);
