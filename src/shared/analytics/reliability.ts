@@ -601,7 +601,7 @@ export function reliabilityReport(all: ExecutionRecord[], allTurns: TurnRecord[]
   const physicalOf = (r: ExecutionRecord) => r.facts.physical;
   const byPhysicalTool = groupBy(records, incidents, physicalOf, physicalOf, () => null);
   const operationOf = (r: ExecutionRecord) => r.facts.operation;
-  const byOperation = groupBy(records, incidents, operationOf, operationOf, (i) => i.key.split('|')[0]);
+  const byOperation = groupBy(records, incidents, operationOf, operationOf, (i) => i.key.split('|')[0] ?? null);
   const shellRecords = records.filter((r) => r.facts.physical === 'shell');
   const executableOf = (r: ExecutionRecord) => r.facts.cmd?.last ?? '(unknown)';
   const byExecutable = groupBy(shellRecords, incidents.filter((i) => i.key.split('|')[1] && !i.key.endsWith('|shell')), executableOf, executableOf, (i) => i.key.split('|')[1] ?? null);
