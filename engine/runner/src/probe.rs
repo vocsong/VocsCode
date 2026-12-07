@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeFailure {
+    Cancelled,
     Timeout,
     WrongReply,
     Io,
@@ -32,9 +34,23 @@ pub fn probe(
     spec: WorkerSpec,
     routes: Vec<RouteProbe>,
     timeout: Duration,
+    limits: Limits,
+) -> Result<ProbeReport, StartError> {
+    probe_cancellable(spec, routes, timeout, limits, &AtomicBool::new(false))
+}
+
+/// Cancellation uses the same contained tree cleanup as a deadline or a bad reply.
+pub fn probe_cancellable(
+    spec: WorkerSpec,
+    routes: Vec<RouteProbe>,
+    timeout: Duration,
     mut limits: Limits,
+    cancelled: &AtomicBool,
 ) -> Result<ProbeReport, StartError> {
     let started = Instant::now();
+    if cancelled.load(Ordering::Acquire) {
+        return Err(StartError::Launch(std::io::ErrorKind::Interrupted.into()));
+    }
     let expected: Vec<_> = routes.iter().map(|entry| entry.route).collect();
     let cwd = spec
         .cwd
@@ -47,26 +63,34 @@ pub fn probe(
     limits.stderr_bytes = 0;
     let (mut worker, input, output) = Worker::launch_using(spec, limits, platform::spawn)?;
     let result = (|| {
+        let until = || {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(ProbeFailure::Cancelled);
+            }
+            remaining(started, timeout).ok_or(ProbeFailure::Timeout)
+        };
+        until()?;
         worker
             .start_io(input, output)
             .map_err(|_| ProbeFailure::Io)?;
         worker.enqueue(line, false).map_err(|_| ProbeFailure::Io)?;
         // No further commands. Let the writer finish the queued line before sending EOF.
         worker.input.take();
-        let until = || remaining(started, timeout).ok_or(ProbeFailure::Timeout);
-        let reply = match worker.recv(until()?) {
-            Some(Observation::Message(WorkerMessage::DoctorResult { routes }))
+        let receive = |worker: &mut Worker| loop {
+            if let Some(observation) = worker.recv(until()?.min(POLL)) {
+                return Ok(observation);
+            }
+        };
+        let reply = match receive(&mut worker)? {
+            Observation::Message(WorkerMessage::DoctorResult { routes })
                 if routes.iter().map(|entry| entry.route).eq(expected) =>
             {
                 routes
             }
-            Some(_) => return Err(ProbeFailure::WrongReply),
-            None => return Err(ProbeFailure::Timeout),
+            _ => return Err(ProbeFailure::WrongReply),
         };
-        match worker.recv(until()?) {
-            Some(Observation::OutputEnded(OutputEnd::Eof)) => (),
-            Some(_) => return Err(ProbeFailure::WrongReply),
-            None => return Err(ProbeFailure::Timeout),
+        if receive(&mut worker)? != Observation::OutputEnded(OutputEnd::Eof) {
+            return Err(ProbeFailure::WrongReply);
         }
         loop {
             let delay = until()?.min(POLL);

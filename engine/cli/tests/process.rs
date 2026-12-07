@@ -146,6 +146,132 @@ fn readiness_config(p: &Profile, script: &str) -> PathBuf {
     cfg
 }
 
+fn doctor_snapshot(p: &Profile, who: &str) -> Value {
+    use vocs_engine_transport::{ClientTransport, FileMailbox, PrivateDir};
+    let frame = vocs_engine_transport::Frame {
+        grant: p.token(who),
+        request: serde_json::value::to_raw_value(&json!({
+            "v":1, "request_id":"doctor-snapshot", "op":"runner.doctor",
+            "target":"local", "harness":"pi", "auth_route":"offline",
+        }))
+        .unwrap(),
+    };
+    let mailbox = FileMailbox::open(PrivateDir::open(&p.state()).unwrap()).unwrap();
+    let reply = mailbox
+        .send(
+            &frame,
+            Some("doctor-snapshot"),
+            std::time::Duration::from_secs(2),
+        )
+        .expect("a bound on mailbox response time, not on the provider probe");
+    serde_json::to_value(reply).unwrap()
+}
+
+#[test]
+fn doctor_does_not_block_a_streaming_turn_and_stop_cancels_the_probe_tree() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor-timeout");
+    let setup = p.serve(&cfg);
+    let id = p.create("doctor-overlap", None);
+    setup.stop();
+    p.issue("viewer", &id, &["--view"]);
+    let lock = p.temp.0.join("fake-cli.lock");
+    let gate = p.temp.0.join("stream-gate");
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["worker"]["env"]["VOCS_FIXTURE_CLI_LOCK"] = json!(lock);
+    config["worker"]["env"]["VOCS_FIXTURE_STREAM_GATE"] = json!(gate);
+    fs::write(&cfg, config.to_string()).unwrap();
+
+    let server = p.serve(&cfg);
+    p.acquire(OWNER, &id, "activate");
+    p.submit(&id, "active-turn");
+    let before = p.wait_for(&id, "turn running before doctor", |s| {
+        s["attempt"]["phase"] == "running"
+    });
+    let seq = before["seq"].as_u64().unwrap();
+    let first = doctor_snapshot(&p, "viewer");
+    assert_eq!(
+        first["readiness"],
+        json!({"state":"running", "checked_ms":null})
+    );
+    assert_eq!(
+        first["checks"][5]["detail"],
+        "Readiness check started; run doctor again in a few seconds."
+    );
+    until("hanging fixture CLI has locked its file", || {
+        lock.with_extension("ready").is_file().then_some(())
+    });
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+
+    fs::write(gate, b"release more than a supervisor queue of events").unwrap();
+    assert_eq!(p.rpc(OWNER, &["info"])["outcome"], "info");
+    p.wait_for(&id, "streaming turn completes during probe", |s| {
+        s["attempt"]["outcome"]["kind"] == "completed"
+    });
+    let tail = p.events(&id, seq);
+    assert_eq!(
+        tail.iter()
+            .filter(|e| e["kind"] == "transcript"
+                && e["data"]["event"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("fixture overlap ")))
+            .count(),
+        8
+    );
+    for who in ["viewer", OWNER, "viewer"] {
+        assert_eq!(doctor_snapshot(&p, who)["readiness"], first["readiness"]);
+    }
+    assert_eq!(
+        p.starts().len(),
+        2,
+        "one Session worker and one probe worker"
+    );
+    assert!(
+        matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)),
+        "fake CLI is still hanging"
+    );
+    server.stop();
+    assert!(
+        file.try_lock().is_ok(),
+        "stopping the engine didn't end the probe's CLI"
+    );
+}
+
+#[test]
+fn viewer_doctor_reuses_a_completed_probe_and_cli_does_not_print_it_as_new() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor");
+    let setup = p.serve(&cfg);
+    let id = p.create("doctor-cache", None);
+    setup.stop();
+    p.issue("viewer", &id, &["--view"]);
+    let server = p.serve(&cfg);
+
+    // The CLI's first call waits past `running`, even under a viewer-only grant.
+    let first = p.rpc("viewer", &["doctor"]);
+    assert_eq!(first["readiness"]["state"], "fresh");
+    assert!(first["readiness"]["checked_ms"].is_u64());
+    for _ in 0..4 {
+        let latest = doctor_snapshot(&p, "viewer");
+        assert_eq!(latest["readiness"], first["readiness"]);
+        assert_eq!(latest["checks"], first["checks"]);
+    }
+    let timeout = p.invoke(Some("viewer"), &["doctor", "--timeout-ms", "400"], 3);
+    assert_eq!(timeout["outcome"], "error");
+    assert_eq!(timeout["exit_code"], 3);
+    assert_eq!(
+        p.starts().len(),
+        1,
+        "only one probe in the freshness window"
+    );
+    server.stop();
+}
+
 #[test]
 fn doctor_adds_sanitized_checks_in_config_order_without_writing_the_store() {
     let p = Profile::init();
@@ -180,11 +306,11 @@ fn doctor_adds_sanitized_checks_in_config_order_without_writing_the_store() {
     );
     assert_eq!(
         checks[5],
-        json!({"name":"route.antigravity", "status":"sign_in_needed", "detail":"Sign in with the official CLI, then check again."})
+        json!({"name":"route.antigravity", "status":"sign_in_needed", "detail":null})
     );
     assert_eq!(
         checks[6],
-        json!({"name":"route.claude-code", "status":"route_mismatch", "detail":"The CLI did not report the expected sign-in route.", "auth":"api_key"})
+        json!({"name":"route.claude-code", "status":"route_mismatch", "detail":"Fixture CLI reports a different route.", "auth":"api_key", "version":"CLI build (preview)"})
     );
     let wire = doctor.to_string().to_lowercase();
     for sensitive in [

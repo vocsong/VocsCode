@@ -3,7 +3,7 @@
 pub mod fixture;
 mod output;
 mod probe;
-pub use probe::{ProbeFailure, ProbeReport, probe};
+pub use probe::{ProbeFailure, ProbeReport, probe, probe_cancellable};
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;

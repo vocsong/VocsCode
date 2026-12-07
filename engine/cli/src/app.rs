@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, value::to_raw_value};
 use vocs_engine_core::{Access, SessionId};
@@ -156,7 +156,17 @@ fn administer(state: &Path, mut flags: Flags, create: bool) -> Result<u8> {
 
 fn client(state: &Path, command: &str, action: &str, mut flags: Flags) -> Result<u8> {
     let path = flags.path("grant-file")?;
-    let timeout = flags.number_or("timeout-ms", 5000)?;
+    let doctor = (command, action) == ("doctor", "");
+    let started = Instant::now();
+    let started_ms = local::now_ms();
+    let timeout = flags.number_or(
+        "timeout-ms",
+        if doctor {
+            crate::readiness::CLIENT_WAIT_MS
+        } else {
+            5000
+        },
+    )?;
     if !(1..=60_000).contains(&timeout) {
         return Err(Failure::usage("--timeout-ms must be between 1 and 60000"));
     }
@@ -183,7 +193,7 @@ fn client(state: &Path, command: &str, action: &str, mut flags: Flags) -> Result
     {
         return follow_events(mailbox, grant.auth().token, &session_id, after_seq, timeout);
     }
-    let request = Request {
+    let mut request = Request {
         v: Version,
         request_id: local::random()?,
         body: RequestBody {
@@ -191,14 +201,33 @@ fn client(state: &Path, command: &str, action: &str, mut flags: Flags) -> Result
             operation,
         },
     };
-    let frame = Frame {
-        grant: grant.auth().token.to_owned(),
-        request: to_raw_value(&request).map_err(|_| Failure::usage("invalid request"))?,
+    let remaining = || {
+        timeout
+            .checked_sub(started.elapsed())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                Failure::unavailable("readiness check did not complete before the client deadline")
+            })
     };
-    let reply = mailbox
-        .send(&frame, Some(&request.request_id), timeout)
-        .map_err(Failure::transport)?;
-    show_reply(&reply)
+    loop {
+        let frame = Frame {
+            grant: grant.auth().token.to_owned(),
+            request: to_raw_value(&request).map_err(|_| Failure::usage("invalid request"))?,
+        };
+        let wait = if doctor { remaining()? } else { timeout };
+        let reply = mailbox
+            .send(&frame, Some(&request.request_id), wait)
+            .map_err(Failure::transport)?;
+        // No route checks means there is nothing to wait for. Errors are also final.
+        if !doctor
+            || !matches!(&reply.result, ReplyBody::Doctor { checks, readiness, .. }
+            if checks.len() > 5 && readiness.checked_ms.is_none_or(|ms| ms <= started_ms))
+        {
+            return show_reply(&reply);
+        }
+        std::thread::sleep(remaining()?.min(Duration::from_millis(200)));
+        request.request_id = local::random()?;
+    }
 }
 
 fn show_reply(reply: &Reply) -> Result<u8> {

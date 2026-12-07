@@ -4,9 +4,26 @@ import { checkAntigravityAccount } from '../main/harness/antigravity';
 import { readClaudeAuthStatus } from '../main/harness/claude-auth-status';
 import { allowsSubscriptionObservation } from '../main/harness/claude-subscription';
 import { runCapture, type CaptureResult } from '../main/runtime';
+import budget from './probe-budget.json';
 import type { Doctor, RouteResult } from './protocol';
 
-const CLAUDE_COMMAND_MS = 3_000;
+const MAX_TEXT_BYTES = 256;
+
+// Preserve plain diagnostic/version text, but drop a line with private data before truncation
+// so a clipped path, credential or account label can't survive the filter.
+function publicText(raw: string | null): string | null {
+  const text = raw?.trim();
+  if (!text || /[\\/@\p{Cc}\p{Cf}]|account[ _-]?id\b|\bprivate-account\b|\b(?:token|key|secret|password|credential)\s*[:=]|\b(?:sk|ghp|AIza)[_-]/iu.test(text)) return null;
+  if (Object.values(process.env).some((value) => value && (value.length >= 4 ? text.includes(value) : text === value))) return null;
+  let bytes = 0;
+  let chars = 0;
+  for (const char of text) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > MAX_TEXT_BYTES) break;
+    chars += char.length;
+  }
+  return text.slice(0, chars).trimEnd();
+}
 
 function inconclusive(result: CaptureResult, check: string): string | undefined {
   if (result.timedOut) return `${check} timed out.`;
@@ -16,16 +33,16 @@ function inconclusive(result: CaptureResult, check: string): string | undefined 
 
 async function claude(binary: string, cwd: string, result: RouteResult): Promise<RouteResult> {
   const env = { ...process.env };
-  const opts = { cwd, env, timeoutMs: CLAUDE_COMMAND_MS };
+  const opts = { cwd, env, timeoutMs: budget.claude_command_ms };
   const version = await runCapture(binary, ['--version'], opts);
-  const problem = inconclusive(version, 'Claude Code version check');
-  if (problem) return { ...result, detail: problem };
-  if (version.code === null) return { ...result, status: 'missing', detail: 'Claude Code binary could not be executed.' };
-  if (version.code !== 0) return { ...result, status: 'incompatible', detail: 'Claude Code version command failed.' };
-  // Extract only the release number, never copy a line of vendor output.
-  const number = /^(\d{1,4}\.\d{1,4}\.\d{1,4})(?: \(Claude Code\))?$/.exec(version.stdout.trim())?.[1];
-  if (!number) return { ...result, detail: 'Claude Code returned an unrecognised version.' };
-  result.version = number;
+  if (version.code !== 0) {
+    const problem = inconclusive(version, 'Claude Code version check');
+    if (problem) return { ...result, detail: problem };
+    if (version.code === null) return { ...result, status: 'missing', detail: 'Claude Code binary could not be executed.' };
+    return { ...result, status: 'incompatible', detail: 'Claude Code version command failed.' };
+  }
+  // A successful command proves the CLI can run. Even hidden version text doesn't prevent auth status.
+  result.version = version.truncated ? null : version.stdout;
 
   const login = await runCapture(binary, ['auth', 'status', '--json'], opts);
   const { authenticated, authMethod } = readClaudeAuthStatus(login);
@@ -69,5 +86,8 @@ async function probe({ route, binary }: Doctor['routes'][number], cwd: string): 
 
 export function probeRoutes({ routes, cwd }: Doctor): Promise<RouteResult[]> {
   // Independent deadlines run concurrently, and Promise.all preserves the requested order.
-  return Promise.all(routes.map((route) => probe(route, cwd)));
+  return Promise.all(routes.map(async (route) => {
+    const result = await probe(route, cwd);
+    return { ...result, version: publicText(result.version), detail: publicText(result.detail) };
+  }));
 }

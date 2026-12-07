@@ -34,6 +34,7 @@ fn an_unproven_runner_cleanup_keeps_the_writer_fenced_after_dispatch_failure() {
         store: Store::open(root.0.join("fixture.db"), Default::default(), &mut now_ms).unwrap(),
         workers: BTreeMap::new(),
         containment: wire::Readiness::Unknown,
+        readiness: readiness::Cache::default(),
         store_unusable: None,
     };
     let grant = Grant::issue("fixture").ok().unwrap();

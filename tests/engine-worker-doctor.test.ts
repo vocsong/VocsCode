@@ -1,11 +1,13 @@
-import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { parseCommand, serializeFrame } from '../src/engine-worker/protocol';
+import { runWorker } from '../src/engine-worker/host';
+import { parseCommand, serializeFrame, type Start } from '../src/engine-worker/protocol';
 import { stage } from './fixtures/engine-doctor/stage.mjs';
 
 let outDir: string;
@@ -21,6 +23,60 @@ afterAll(async () => { if (outDir) await rm(outDir, { recursive: true, force: tr
 
 type Audit = { args?: string[]; env?: string[]; cwd?: string; pid?: number; method?: string; unexpectedStdin?: boolean };
 const command = (cwd: string, routes: unknown[]) => ({ v: 1, type: 'doctor', cwd, routes });
+const start = (dir: string): Start => ({
+  v: 1, type: 'start', session: { id: 'bot', kind: 'bot', workspace: null, permission_mode: 'ask' },
+  harness: { id: 'pi', runtime: 'sdk', model: { provider: 'offline', model: 'fixture' }, sdk: dir, profile: dir },
+  paths: { resources: dir, state: dir }, native_ref: null,
+});
+
+it.each(['after start', 'with a second line in the same chunk'])('refuses doctor %s', async (when) => {
+  const dir = process.cwd();
+  const doctor = command(dir, []);
+  const lines = when === 'after start' ? [start(dir), doctor] : [doctor, { v: 1, type: 'stop' }];
+  const input = Readable.from([Buffer.from(lines.map((line) => JSON.stringify(line)).join('\n') + '\n')]);
+  const output: unknown[] = [];
+  const noop = async () => undefined;
+  const code = await runWorker(input, (line) => output.push(JSON.parse(line) as unknown), () => ({
+    adapter: { id: 'pi', busy: false, start: noop, send: noop, interrupt: noop, setModel: noop,
+      setEffort: noop, setPermissionMode: noop, dispose: noop }, harnessVersion: null,
+  }));
+  expect(code).toBe(1);
+  expect(output.at(-1)).toEqual({ v: 1, type: 'fatal', code: 'INVALID_MESSAGE', message: 'Doctor must be the only command' });
+  expect(output).not.toContainEqual(expect.objectContaining({ type: 'doctor.result' }));
+});
+
+it('scrubs provider variables on the bundled Pi start path before touching its offline profile', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'vocs-doctor-start-'));
+  try {
+    // A directory with this name triggers offline refusal by stat only; there is no credential file.
+    const marker = path.join(dir, 'auth.json');
+    await mkdir(marker);
+    const trace = path.join(dir, 'trace.json');
+    const preload = path.join(dir, 'audit.cjs');
+    const watch = ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'VOCS_FIXTURE_AMBIENT'];
+    await writeFile(preload, `
+      const fs = require('node:fs');
+      const { syncBuiltinESMExports } = require('node:module');
+      const original = fs.lstatSync;
+      fs.lstatSync = function(file, ...args) {
+        if (file === ${JSON.stringify(marker)}) {
+          fs.writeFileSync(${JSON.stringify(trace)}, JSON.stringify(Object.keys(process.env).filter(k => ${JSON.stringify(watch)}.includes(k))));
+        }
+        return original.call(this, file, ...args);
+      };
+      syncBuiltinESMExports();
+    `);
+    const result = spawnSync(process.execPath, ['--require', preload, path.join(outDir, 'worker.mjs')], {
+      cwd: dir, input: JSON.stringify(start(dir)) + '\n', encoding: 'utf8', timeout: 10_000, windowsHide: true,
+      env: { SystemRoot: process.env.SystemRoot, ...Object.fromEntries(watch.map((name) => [name, 'synthetic-env-value'])) },
+    });
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ v: 1, type: 'fatal', code: 'ADAPTER_START_FAILED',
+      message: 'Offline Pi requires a fresh profile without an auth store.' });
+    expect(await readFile(trace, 'utf8')).toBe('[]');
+    expect(result.stderr).toBe('');
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
+});
 
 async function exercise(claude: string, agy: string, make: (f: { cwd: string; claude: string; agy: string }) => unknown,
   overrides: NodeJS.ProcessEnv = {}) {
@@ -93,7 +149,7 @@ it('verifies the clean Claude subscription with only two status commands', async
   const { reply, code, logs } = await exercise('subscription', 'signed-out', (f) => command(f.cwd, [{ route: 'claude-code', binary: f.claude }]));
   expect(code).toBe(0);
   expect(reply).toEqual({ v: 1, type: 'doctor.result', routes: [
-    { route: 'claude-code', status: 'route_verified', auth: 'subscription', version: '2.1.322', detail: null },
+    { route: 'claude-code', status: 'route_verified', auth: 'subscription', version: '2.1.322 (Claude Code)', detail: null },
   ] });
   expect(logs.claude.map((row) => row.args)).toEqual([['--version'], ['auth', 'status', '--json']]);
   expect(logs.agy).toEqual([]);
@@ -127,13 +183,15 @@ it.concurrent.each([
   { scenario: 'garbage', status: 'unknown', auth: null, login: true, reason: 'could not be verified' },
   { scenario: 'truncated', status: 'unknown', auth: null, login: true, reason: 'capture limit' },
   { scenario: 'incompatible', status: 'incompatible', auth: null, login: false },
-  { scenario: 'private-version', status: 'unknown', auth: null, login: false, reason: 'unrecognised version' },
+  { scenario: 'private-version', status: 'route_verified', auth: 'subscription', login: true, version: null },
+  { scenario: 'preview-version', status: 'route_verified', auth: 'subscription', login: true, version: 'Claude Code nightly build r-next (preview)' },
+  { scenario: 'long-version', status: 'route_verified', auth: 'subscription', login: true, version: 'v' + 'é'.repeat(127) },
   { scenario: 'version-hang', status: 'unknown', auth: null, login: false, reason: 'timed out' },
   { scenario: 'hang', status: 'unknown', auth: null, login: true, reason: 'timed out' },
-])('maps Claude $scenario to $status', async ({ scenario, status, auth, login, reason }) => {
+])('maps Claude $scenario to $status', async ({ scenario, status, auth, login, reason, version = login ? '2.1.322 (Claude Code)' : null }) => {
   const { reply, code, logs, elapsed } = await exercise(scenario, 'signed-out', (f) => command(f.cwd, [{ route: 'claude-code', binary: f.claude }]));
   expect(code).toBe(0);
-  expect(reply.routes).toEqual([expect.objectContaining({ route: 'claude-code', status, auth, version: login ? '2.1.322' : null,
+  expect(reply.routes).toEqual([expect.objectContaining({ route: 'claude-code', status, auth, version,
     ...(reason ? { detail: expect.stringContaining(reason) } : {}) })]);
   expect(logs.claude.map((row) => row.args)).toEqual(login ? [['--version'], ['auth', 'status', '--json']] : [['--version']]);
   expect(logs.agy).toEqual([]);
@@ -146,6 +204,24 @@ it('reports missing for an absent, null, or non-file binary without PATH fallbac
   ]));
   expect(code).toBe(0);
   expect(reply.routes).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ status: 'missing', auth: null, version: null })));
+  expect(logs).toEqual({ claude: [], agy: [] });
+});
+
+it('reports a missing Antigravity binary before the account probe', async () => {
+  const { reply, code, logs } = await exercise('subscription', 'signed-in', (f) => command(f.cwd, [
+    { route: 'antigravity', binary: path.join(f.cwd, 'absent') },
+  ]));
+  expect(code).toBe(0);
+  expect(reply.routes).toEqual([expect.objectContaining({ route: 'antigravity', status: 'missing' })]);
+  expect(logs).toEqual({ claude: [], agy: [] });
+});
+
+it.runIf(process.platform === 'win32')('reports an absent .cmd as missing, not a failed version command', async () => {
+  const { reply, code, logs } = await exercise('subscription', 'signed-in', (f) => command(f.cwd, [
+    { route: 'claude-code', binary: path.join(f.cwd, 'absent.cmd') },
+  ]));
+  expect(code).toBe(0);
+  expect(reply.routes).toEqual([expect.objectContaining({ route: 'claude-code', status: 'missing' })]);
   expect(logs).toEqual({ claude: [], agy: [] });
 });
 
@@ -178,6 +254,7 @@ it.concurrent.each([
   ['unknown route', (cwd: string) => command(cwd, [{ route: 'pi', binary: null }])],
   ['too many routes', (cwd: string) => command(cwd, Array.from({ length: 9 }, () => ({ route: 'antigravity', binary: null })))],
   ['relative cwd', () => command('relative', [])],
+  ['non-native absolute cwd', () => command(process.platform === 'win32' ? '/probe' : 'C:\\probe', [])],
   ['relative binary', (cwd: string) => command(cwd, [{ route: 'claude-code', binary: 'fake-cli' }])],
   ['missing binary field', (cwd: string) => command(cwd, [{ route: 'claude-code' }])],
 ] as const)('rejects %s before launching a CLI', async (_label, make) => {

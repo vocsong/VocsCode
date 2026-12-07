@@ -14,6 +14,8 @@ if (route === 'claude') {
     if (scenario === 'version-hang') hang();
     else if (scenario === 'incompatible') process.exitCode = 2;
     else if (scenario === 'private-version') console.log(`${email} ${accountId} 2.1.322`);
+    else if (scenario === 'preview-version') console.log('Claude Code nightly build r-next (preview)');
+    else if (scenario === 'long-version') console.log('v' + 'é'.repeat(300));
     else console.log('2.1.322 (Claude Code)');
   } else if (args.join(' ') === 'auth status --json') {
     const auth = { loggedIn: scenario !== 'signed-out', authMethod: scenario === 'api-key' ? 'api_key' : scenario === 'other' ? 'vendor' : 'claude.ai',

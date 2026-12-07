@@ -195,6 +195,7 @@ pub enum ReplyBody {
             serialize_with = "encode_doctor_checks"
         )]
         checks: Vec<DoctorCheck>,
+        readiness: DoctorReadiness,
     },
     Session {
         snapshot: Box<SessionView>,
@@ -221,6 +222,23 @@ pub enum Readiness {
     RouteMismatch,
     TargetUnavailable,
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessState {
+    Fresh,
+    Stale,
+    Running,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorReadiness {
+    pub state: ReadinessState,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub checked_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +272,8 @@ pub struct DoctorCheck {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<crate::worker::RouteAuth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 fn doctor_checks<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<DoctorCheck>, D::Error> {
@@ -286,6 +306,7 @@ fn ordered_checks(checks: &[DoctorCheck]) -> bool {
         Containment,
         Harness,
     ]) && local.iter().all(|check| check.auth.is_none())
+        && local.iter().all(|check| check.version.is_none())
         && routes.len() <= crate::worker::MAX_DOCTOR_ROUTES
         && routes
             .iter()

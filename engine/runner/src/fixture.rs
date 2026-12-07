@@ -37,6 +37,16 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     let wait = || thread::sleep(Duration::from_secs(15));
     if script == "descendant-child" {
+        // A CLI integration fixture uses this descendant as the hanging provider executable.
+        let _live = std::env::var_os("VOCS_FIXTURE_CLI_LOCK")
+            .map(|path| {
+                let path = std::path::PathBuf::from(path);
+                let file = std::fs::File::create_new(&path)?;
+                file.lock()?;
+                std::fs::write(path.with_extension("ready"), b"ready")?;
+                Ok::<_, io::Error>(file)
+            })
+            .transpose()?;
         wait();
         return Ok(());
     }
@@ -192,6 +202,21 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                             pending_approval = Some(handle);
                         }
                     }
+                    "doctor-timeout" => {
+                        let gate = std::env::var_os("VOCS_FIXTURE_STREAM_GATE")
+                            .ok_or_else(|| invalid("missing stream gate"))?;
+                        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                        while !Path::new(&gate).is_file() {
+                            if std::time::Instant::now() >= deadline {
+                                return Err(invalid("fixture stream gate timed out"));
+                            }
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        for index in 0..8 {
+                            emit(WorkerMessage::Event { event: log(format!("fixture overlap {index}")) })?;
+                        }
+                        emit(finished(active.take(), Finish::Completed)?)?;
+                    }
                     "abrupt" => std::process::exit(23),
                     "garbage" => {
                         output.write_all(b"not-json\n")?;
@@ -326,11 +351,16 @@ fn doctor(
                 route: entry.route,
                 status,
                 auth,
-                version: None,
-                detail: Some(format!(
-                    "Profile {cwd}; fixture@example.invalid private-account {}",
-                    std::env::var("VOCS_FIXTURE_SAMPLE").unwrap_or_default()
-                )),
+                version: (entry.route == RouteName::ClaudeCode)
+                    .then(|| "CLI build (preview)".into()),
+                detail: Some(if entry.route == RouteName::ClaudeCode {
+                    "Fixture CLI reports a different route.".into()
+                } else {
+                    format!(
+                        "Profile {cwd}; fixture@example.invalid private-account {}",
+                        std::env::var("VOCS_FIXTURE_SAMPLE").unwrap_or_default()
+                    )
+                }),
             }
         })
         .collect::<Vec<_>>();

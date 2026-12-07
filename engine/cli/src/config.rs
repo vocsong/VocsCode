@@ -13,6 +13,7 @@ pub const TARGET: &str = "local";
 pub const HARNESS: &str = "pi";
 pub const AUTH_ROUTE: &str = "offline";
 
+#[derive(Clone)]
 pub struct Config {
     program: PathBuf,
     args: Vec<OsString>,
@@ -136,6 +137,20 @@ impl Config {
             limits,
             readiness,
         })
+    }
+
+    pub fn carries_env_value(&self, text: &str) -> bool {
+        self.env
+            .iter()
+            .filter_map(|(_, value)| value.to_str())
+            .filter(|value| !value.is_empty())
+            .any(|value| {
+                if value.len() >= 4 {
+                    text.contains(value)
+                } else {
+                    text == value
+                }
+            })
     }
 
     pub fn program_present(&self) -> bool {
