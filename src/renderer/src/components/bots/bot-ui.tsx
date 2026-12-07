@@ -64,6 +64,10 @@ export function Binding({ binding, hosts }: { binding: BotRunBinding; hosts: Bot
     <span title={binding.hostId}>{hostLabel(hosts, binding.hostId)}</span> · {binding.harness} · {binding.model} · Billing route: {binding.billingRoute}</p>;
 }
 
+export function isPendingJobState(state: BotJobState): boolean {
+  return state === 'queued' || state === 'starting' || state === 'running' || state === 'awaiting_owner';
+}
+
 export function openAssociatedSession(sessionId: string | null) {
   const state = useStore.getState();
   if (sessionId && state.view === 'bots' && useBotsPreview.getState().status?.enabled && state.sessions.some(({ id }) => id === sessionId)) {
@@ -71,9 +75,10 @@ export function openAssociatedSession(sessionId: string | null) {
   }
 }
 
-export function SessionLink({ sessionId }: { sessionId: string | null }) {
+export function SessionLink({ sessionId, onOpen }: { sessionId: string | null; onOpen?: (sessionId: string) => void }) {
   const available = useStore((s) => s.sessions.some(({ id }) => id === sessionId));
   if (!sessionId) return null;
+  if (onOpen) return <Button onClick={() => onOpen(sessionId)}>Open associated session</Button>;
   return available ? <Button onClick={() => openAssociatedSession(sessionId)}>Open associated session</Button>
     : <p className="muted">Associated session is not available in this window yet.</p>;
 }

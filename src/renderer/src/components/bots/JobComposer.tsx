@@ -7,8 +7,8 @@ import { Binding, Blocked, HostField, openAssociatedSession, scriptedLabel, Sele
 type Fields = Pick<BotJobDraft, 'brief' | 'projectId' | 'grants' | 'hostOverrideId'>;
 const empty: Fields = { brief: '', projectId: null, grants: [], hostOverrideId: null };
 
-export function JobComposer({ bot, catalog, ownerHost, busy, visible, run }: {
-  bot: BotProfile; catalog: BotCatalog; ownerHost: string; busy: boolean; visible: boolean; run: BotTask;
+export function JobComposer({ bot, catalog, ownerHost, busy, visible, run, onOpenSession }: {
+  bot: BotProfile; catalog: BotCatalog; ownerHost: string; busy: boolean; visible: boolean; run: BotTask; onOpenSession?: (sessionId: string) => void;
 }) {
   const [fields, setFields] = useState<Fields>(empty);
   const [preflight, setPreflight] = useState<BotPreflight>();
@@ -38,7 +38,10 @@ export function JobComposer({ bot, catalog, ownerHost, busy, visible, run }: {
     }, start).then((reply) => {
       if (!reply) return;
       setResult(reply);
-      if (reply.status === 'accepted' && origin.visible && scope.current === origin) openAssociatedSession(reply.job.sessionId);
+      if (reply.status === 'accepted' && origin.visible && scope.current === origin) {
+        if (onOpenSession) onOpenSession(reply.job.sessionId);
+        else openAssociatedSession(reply.job.sessionId);
+      }
     });
   };
   const check = result?.status === 'blocked' ? result.preflight : preflight;
@@ -82,6 +85,6 @@ export function JobComposer({ bot, catalog, ownerHost, busy, visible, run }: {
     {freshCheck?.status === 'blocked' && <Blocked reasons={freshCheck.reasons} />}
     {freshCheck?.status === 'ready' && <p role="status">Preflight ready. {freshCheck.runner === 'scripted' ? `${scriptedLabel} only. ` : ''}This check does not launch a job.</p>}
     {result?.status === 'blocked' && result.receipt && <p>Blocked receipt recorded. No associated session.</p>}
-    {result?.status === 'accepted' && <div className="bots-card" role="status"><strong>Job accepted</strong><Binding binding={result.job.binding} hosts={catalog.hosts} /><SessionLink sessionId={result.job.sessionId} /></div>}
+    {result?.status === 'accepted' && <div className="bots-card" role="status"><strong>Job accepted</strong><Binding binding={result.job.binding} hosts={catalog.hosts} /><SessionLink sessionId={result.job.sessionId} onOpen={onOpenSession} /></div>}
   </form>;
 }

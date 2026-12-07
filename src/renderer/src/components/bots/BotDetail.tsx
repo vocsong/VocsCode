@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import type { BotCatalog, BotChatResult, BotHost, BotProfile, BotSnapshot } from '../../../../shared/bots';
 import { invokeBot, unwrapBot } from '../../bots-preview';
 import { askConfirm, Button, Field } from '../ui';
-import { Binding, Blocked, jobStates, SelectionSummary, SessionLink, type BotTask } from './bot-ui';
+import { Binding, Blocked, isPendingJobState, jobStates, SelectionSummary, SessionLink, type BotTask } from './bot-ui';
 import { BotMemory } from './BotMemory';
 import { JobComposer } from './JobComposer';
 import { ProfileEditor } from './ProfileEditor';
@@ -10,8 +10,8 @@ import { ProfileEditor } from './ProfileEditor';
 const tabs = ['Conversation', 'Jobs', 'Memory', 'Settings'] as const;
 type Tab = (typeof tabs)[number];
 
-export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible }: {
-  bot: BotProfile; catalog: BotCatalog; snapshot: BotSnapshot; busy: boolean; run: BotTask; selected: boolean; visible: boolean;
+export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible, onOpenSession }: {
+  bot: BotProfile; catalog: BotCatalog; snapshot: BotSnapshot; busy: boolean; run: BotTask; selected: boolean; visible: boolean; onOpenSession?: (sessionId: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>('Conversation');
   const id = useId();
@@ -33,8 +33,8 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
     </div>
     {tabs.map((name) => <div key={name} role="tabpanel" tabIndex={0} id={`${id}-${name}-panel`} aria-labelledby={`${id}-${name}`} hidden={name !== tab}>
       {name === 'Conversation' && <>
-        <Conversation bot={bot} snapshot={snapshot} hosts={catalog.hosts} busy={busy} run={run} />
-        <JobComposer bot={bot} catalog={catalog} ownerHost={ownerHost} busy={busy} visible={visible && tab === name} run={run} />
+        <Conversation bot={bot} snapshot={snapshot} hosts={catalog.hosts} busy={busy} run={run} onOpenSession={onOpenSession} />
+        <JobComposer bot={bot} catalog={catalog} ownerHost={ownerHost} busy={busy} visible={visible && tab === name} run={run} onOpenSession={onOpenSession} />
       </>}
       {name === 'Jobs' && <>
         {!jobs.length && <p>No jobs yet. Job history and receipts will appear here.</p>}
@@ -44,8 +44,17 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
           {job.checkRequired && <p>Check the previous attempt before requesting new work. Its effects may be unknown.</p>}
           <p className="bots-summary">{job.brief}</p><p>Project: {job.projectId ?? 'None'} · Profile revision {job.botVersion}</p>
           {job.binding && <Binding binding={job.binding} hosts={catalog.hosts} />}
-          {job.grants.map((grant) => <p key={grant.id}>{grant.projectId} · {grant.access === 'read' ? 'Read only' : 'Read and write'}{grant.revokedAt !== null ? ' · Revoked' : ''}</p>)}
-          <SessionLink sessionId={job.sessionId} />
+          {job.grants.map((grant) => <p key={grant.id} className="bots-actions">
+            <span>{grant.projectId} · {grant.access === 'read' ? 'Read only' : 'Read and write'}{grant.revokedAt !== null ? ' · Revoked' : ''}</span>
+            {job.sessionId && grant.revokedAt === null && <Button size="sm" disabled={busy} onClick={() => void run(async () => unwrapBot(await invokeBot('bots:revokeGrant', {
+              sessionId: job.sessionId, grantId: grant.id, expectedVersion: job.grantsVersion
+            })))}>Revoke</Button>}
+          </p>)}
+          <div className="bots-actions">
+            <SessionLink sessionId={job.sessionId} onOpen={onOpenSession} />
+            {job.sessionId && isPendingJobState(job.state) && <Button size="sm" disabled={busy} onClick={() => void run(async () => unwrapBot(await invokeBot('bots:stop', { sessionId: job.sessionId })))}>Stop</Button>}
+            {job.sessionId && job.checkRequired && <Button size="sm" disabled={busy} onClick={() => void run(async () => unwrapBot(await invokeBot('bots:clearCheck', { sessionId: job.sessionId })))}>Clear check</Button>}
+          </div>
         </li>)}</ul>
         <h2>Receipts</h2>
         {snapshot.receipts.every(({ botId }) => botId !== bot.id) && <p>No receipts yet.</p>}
@@ -76,7 +85,9 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
   </section>;
 }
 
-function Conversation({ bot, snapshot, hosts, busy, run }: { bot: BotProfile; snapshot: BotSnapshot; hosts: BotHost[]; busy: boolean; run: BotTask }) {
+function Conversation({ bot, snapshot, hosts, busy, run, onOpenSession }: {
+  bot: BotProfile; snapshot: BotSnapshot; hosts: BotHost[]; busy: boolean; run: BotTask; onOpenSession?: (sessionId: string) => void;
+}) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<BotChatResult>();
   const accepted = result?.status === 'accepted' ? result.conversation : undefined;
@@ -98,8 +109,8 @@ function Conversation({ bot, snapshot, hosts, busy, run }: { bot: BotProfile; sn
       harness: current.harness, model: current.model, billingRoute: 'unknown'
     }} />
     {result?.status === 'blocked' && <Blocked reasons={result.reasons} />}
-    {accepted && <div className="bots-card" role="status"><strong>Conversation accepted</strong><Binding binding={accepted.binding} hosts={hosts} /><SessionLink sessionId={accepted.sessionId} /></div>}
-    {conversations.map((c) => <div className="bots-card" key={c.id}><Binding binding={c.binding} hosts={hosts} /><SessionLink sessionId={c.sessionId} /></div>)}
+    {accepted && <div className="bots-card" role="status"><strong>Conversation accepted</strong><Binding binding={accepted.binding} hosts={hosts} /><SessionLink sessionId={accepted.sessionId} onOpen={onOpenSession} /></div>}
+    {conversations.map((c) => <div className="bots-card" key={c.id}><Binding binding={c.binding} hosts={hosts} /><SessionLink sessionId={c.sessionId} onOpen={onOpenSession} /></div>)}
     <Field label="Message"><textarea rows={3} maxLength={16000} value={text} readOnly={busy || current.archived} onChange={(e) => { setText(e.target.value); setResult(undefined); }} /></Field>
     <div className="bots-actions"><Button type="submit" disabled={busy || current.archived || !text.trim()}>Send message</Button></div>
   </form>;

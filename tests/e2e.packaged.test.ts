@@ -67,6 +67,27 @@ describe.runIf(enabled)('electron e2e: packaged startup', () => {
         const info = await win.evaluate(() => window.harness.invoke('app:info', undefined));
         expect(info).toEqual({ version, platform: 'win32', userData, isPackaged: true });
         expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
+        // PREVIEW-07: packaged build keeps Vocs Bots default-off, excludes scripted runners, and blocks bot execution when enabled.
+        expect(await win.evaluate(() => window.harness.invoke('bots:status', undefined))).toEqual({ enabled: false });
+        expect(await win.evaluate(() => window.harness.invoke('bots:setPreview', { enabled: true }))).toMatchObject({ ok: true, value: { enabled: true } });
+        expect(await win.evaluate(() => window.harness.invoke('bots:catalog', undefined))).toMatchObject({
+          ok: true, value: { capabilities: { execution: 'blocked', runners: [] } }
+        });
+        const createdBot = await win.evaluate(() => window.harness.invoke('bots:create', {
+          name: 'Packaged Check', instructions: 'Verify refusal', skills: [], harness: 'native', model: 'fixture', hostOverrideId: null
+        }));
+        expect(createdBot).toMatchObject({ ok: true, value: { current: { version: 1 } } });
+        const packagedBotId = (createdBot as { ok: true; value: { id: string } }).value.id;
+        expect(await win.evaluate((id) => window.harness.invoke('bots:chat', { botId: id, expectedVersion: 1, text: 'Hi' }), packagedBotId)).toMatchObject({
+          ok: true, value: { status: 'blocked', reasons: expect.arrayContaining(['runner_unqualified']) }
+        });
+        expect(await win.evaluate((id) => window.harness.invoke('bots:start', {
+          actionId: 'packaged-refusal-1',
+          draft: { botId: id, expectedVersion: 1, brief: 'Check packaged refusal', projectId: 'repo-a', grants: [], hostOverrideId: null }
+        }), packagedBotId)).toMatchObject({
+          ok: true, value: { status: 'blocked', preflight: { reasons: expect.arrayContaining(['runner_unqualified']) }, job: { sessionId: null, state: 'blocked' } }
+        });
+        expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
         expect(pageErrors, 'the packaged renderer must not throw during startup').toEqual([]);
       })(), 90_000);
       const child = app!.process();

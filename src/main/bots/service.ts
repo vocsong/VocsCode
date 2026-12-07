@@ -218,9 +218,20 @@ export class BotService {
     return { enabled };
   }
 
+  private capabilities(hostId: string) {
+    if (!this.scripted || !this.sessions) return productionBotCapabilities;
+    return {
+      execution: 'scripted' as const,
+      runners: [{
+        hostId, harness: 'native', platform: process.platform, runtime: 'scripted-test', model: 'fixture',
+        policyVersion: 1, status: 'scripted' as const, chatSafe: true, jobs: true, billingRoute: 'unknown' as const, checkedAt: 0
+      }]
+    };
+  }
+
   async snapshot(): Promise<BotSnapshot> {
     const { owner, host, profiles, conversations, jobs, receipts, audit } = enabled(await this.store.read());
-    return { schemaVersion: BOT_SCHEMA_VERSION, owner, host, capabilities: productionBotCapabilities, profiles: profiles.map(view), conversations, jobs, receipts, audit };
+    return { schemaVersion: BOT_SCHEMA_VERSION, owner, host, capabilities: this.capabilities(host.id), profiles: profiles.map(view), conversations, jobs, receipts, audit };
   }
 
   private async reviewedSkills() {
@@ -233,7 +244,7 @@ export class BotService {
 
   async catalog(): Promise<BotCatalog> {
     const { host } = enabled(await this.store.read());
-    return { templates: [reviewTemplate()], hosts: [host], skills: await this.reviewedSkills(), capabilities: productionBotCapabilities };
+    return { templates: [reviewTemplate()], hosts: [host], skills: await this.reviewedSkills(), capabilities: this.capabilities(host.id) };
   }
 
   async template(_id: BotTemplate['id']): Promise<BotTemplate> {
