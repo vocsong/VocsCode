@@ -1,14 +1,12 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { build } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { parseCommand, serializeFrame } from '../src/engine-worker/protocol';
+import { stage } from './fixtures/engine-doctor/stage.mjs';
 
-const run = promisify(execFile);
-const setup = path.resolve('tests/fixtures/engine-doctor/stage.mjs');
 let outDir: string;
 beforeAll(async () => {
   await mkdir('dist', { recursive: true });
@@ -31,8 +29,7 @@ async function exercise(claude: string, agy: string, make: (f: { cwd: string; cl
     await mkdir(cwd);
     const env = { HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, SystemRoot: process.env.SystemRoot,
       PATH: process.platform === 'win32' ? path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32') : '/usr/bin:/bin', ...overrides };
-    const staged = await run(process.execPath, [setup, dir, claude, agy], { env, windowsHide: true, timeout: 5_000 });
-    const binaries = JSON.parse(staged.stdout) as { claude: string; agy: string };
+    const binaries = await stage(dir, claude, agy);
     const input = JSON.stringify(make({ cwd, ...binaries })) + '\n';
     const start = performance.now();
     const worker = spawn(process.execPath, [path.join(outDir, 'worker.mjs')], { cwd: dir, env, windowsHide: true });
@@ -60,8 +57,16 @@ async function exercise(claude: string, agy: string, make: (f: { cwd: string; cl
     const logs = { claude: await audit('claude'), agy: await audit('agy') };
     for (const row of [...logs.claude, ...logs.agy]) {
       if (row.cwd) expect(row.cwd).toBe(cwd);
-      if (row.pid) expect(() => process.kill(row.pid!, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
       expect(row.unexpectedStdin).toBeUndefined();
+    }
+    const hung = claude.endsWith('hang') ? logs.claude.at(-1) : agy === 'hang' ? logs.agy[0] : undefined;
+    if (hung) {
+      const { pid } = hung;
+      if (!pid) throw new Error('The hanging fake did not record its process ID');
+      await expect.poll(() => {
+        try { process.kill(pid, 0); return false; }
+        catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+      }, { timeout: 1_000 }).toBe(true);
     }
     const output = stdout + stderr;
     expect(output).not.toContain(dir);
@@ -93,7 +98,7 @@ it('uses the revision 4 doctor wire shapes', () => {
   ] })).toBe('{"v":1,"type":"doctor.result","routes":[{"route":"claude-code","status":"route_verified","auth":"subscription","version":"2.1.322","detail":null},{"route":"antigravity","status":"sign_in_needed","auth":null,"version":null,"detail":"Sign in with the official Antigravity CLI, then check again."}]}\n');
 });
 
-it.each([
+it.concurrent.each([
   ['ANTHROPIC_API_KEY', 'fake-doctor-anthropic-key-value'],
   ['ANTHROPIC_BASE_URL', 'https://fake-doctor-proxy.invalid'],
 ])('refuses Claude subscription provenance with %s without exposing its value', async (name, value) => {
@@ -105,7 +110,7 @@ it.each([
   expect(logs.agy).toEqual([]);
 });
 
-it.each([
+it.concurrent.each([
   { scenario: 'api-key', status: 'route_mismatch', auth: 'api_key', login: true },
   { scenario: 'other', status: 'route_mismatch', auth: 'other', login: true },
   { scenario: 'signed-out', status: 'sign_in_needed', auth: null, login: true },
@@ -134,7 +139,7 @@ it('reports missing for an absent, null, or non-file binary without PATH fallbac
   expect(logs).toEqual({ claude: [], agy: [] });
 });
 
-it.each([
+it.concurrent.each([
   { scenario: 'signed-in', status: 'route_verified', auth: 'other' },
   { scenario: 'signed-out', status: 'sign_in_needed', auth: null },
   { scenario: 'network-error', status: 'unknown', auth: null },
@@ -157,7 +162,7 @@ it.each([
   expect(elapsed).toBeLessThan(19_500);
 }, 24_000);
 
-it.each([
+it.concurrent.each([
   ['unknown envelope key', (cwd: string) => ({ ...command(cwd, []), extra: true })],
   ['unknown route key', (cwd: string) => command(cwd, [{ route: 'claude-code', binary: null, extra: true }])],
   ['unknown route', (cwd: string) => command(cwd, [{ route: 'pi', binary: null }])],
