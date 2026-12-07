@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { build } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { buildEngineWorker } from '../scripts/build-engine-worker.mjs';
 import { runWorker } from '../src/engine-worker/host';
 import { parseCommand, serializeFrame, type Start } from '../src/engine-worker/protocol';
 import { stage } from './fixtures/engine-doctor/stage.mjs';
@@ -14,10 +14,8 @@ let outDir: string;
 beforeAll(async () => {
   await mkdir('dist', { recursive: true });
   outDir = await mkdtemp(path.resolve('dist/doctor-test-'));
-  await build({ configFile: false, publicDir: false, logLevel: 'silent', build: {
-    ssr: 'src/engine-worker/index.ts', target: 'node22', outDir,
-    rollupOptions: { output: { entryFileNames: 'worker.mjs', inlineDynamicImports: true } },
-  } });
+  // The same build that ships in the engine package.
+  await buildEngineWorker(outDir, { logLevel: 'silent' });
 }, 20_000);
 afterAll(async () => { if (outDir) await rm(outDir, { recursive: true, force: true, maxRetries: 5 }); });
 

@@ -20,6 +20,25 @@ const APP_DATA: &str = if cfg!(windows) {
 } else {
     "XDG_CONFIG_HOME"
 };
+/// The home variable the guard derives a second appData root from.
+const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+/// Every variable the guard reads; each test sets only the ones it names.
+const ROOT_VARS: [&str; 5] = [
+    "APPDATA",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "HOME",
+    "VOCS_CODE_USER_DATA",
+];
+
+/// The appData root under a home directory, as the desktop app resolves it by default.
+fn default_app_data(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        home.join("AppData").join("Roaming")
+    } else {
+        home.join(".config")
+    }
+}
 
 /// A fake desktop profile with the kind of content the app keeps there.
 fn desktop_fixture(root: &Path, name: &str) -> PathBuf {
@@ -55,41 +74,66 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-fn engine(env: &[(&str, &Path)], args: &[&str], state: &Path) -> (Option<i32>, String) {
+struct Run {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+/// Run the engine with only the named profile-root variables set.
+fn engine(env: &[(&str, &Path)], args: &[&str], state: &Path) -> Run {
     let mut command = Command::new(engine_binary());
     command
         .args(args)
         .arg("--state")
         .arg(state)
         .stdin(Stdio::null());
+    for name in ROOT_VARS {
+        command.env_remove(name);
+    }
     for (name, value) in env {
         command.env(name, value);
     }
-    command.env_remove(if cfg!(windows) {
-        "XDG_CONFIG_HOME"
-    } else {
-        "APPDATA"
-    });
     let output = command.output().unwrap();
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    Run {
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
 }
 
 #[test]
 fn state_inside_a_desktop_profile_is_refused_and_the_profile_is_untouched() {
     let temp = Temp::new(profile_parent());
     let app_data = temp.0.join("appdata");
+    let env = [(APP_DATA, app_data.as_path())];
+    // A real grant, so the client command reaches the state-directory check.
+    let grant = temp.0.join("grant.json");
+    let init = engine(&env, &["init"], &temp.0.join("owner-state"));
+    assert_eq!(init.code, Some(0), "{}", init.stderr);
+    fs::write(&grant, &init.stdout).unwrap();
     for name in ["Vocs Code", "Vocs Code (Dev)"] {
         let profile = desktop_fixture(&app_data, name);
         let before = tree(&profile);
         for state in [profile.clone(), profile.join("engine-state")] {
-            let (code, stderr) = engine(&[(APP_DATA, &app_data)], &["init"], &state);
-            assert_eq!(code, Some(2), "{name}: {stderr}");
-            assert!(stderr.contains("desktop profile"), "{name}: {stderr}");
-            let (code, _) = engine(&[(APP_DATA, &app_data)], &["info"], &state);
-            assert_eq!(code, Some(2), "{name}: a client command is refused too");
+            let run = engine(&env, &["init"], &state);
+            assert_eq!(run.code, Some(2), "{name}: {}", run.stderr);
+            assert!(
+                run.stderr.contains("desktop profile"),
+                "{name}: {}",
+                run.stderr
+            );
+            let run = engine(
+                &env,
+                &["info", "--grant-file", grant.to_str().unwrap()],
+                &state,
+            );
+            assert_eq!(run.code, Some(2), "{name}: {}", run.stderr);
+            assert!(
+                run.stderr.contains("desktop profile"),
+                "{name}: a client command is refused by the same check: {}",
+                run.stderr
+            );
         }
         assert_eq!(tree(&profile), before, "{name}: profile changed");
         assert!(!profile.join("engine-state").exists());
@@ -101,20 +145,65 @@ fn an_overridden_desktop_profile_is_refused_too() {
     let temp = Temp::new(profile_parent());
     let profile = desktop_fixture(&temp.0, "custom-desktop-profile");
     let before = tree(&profile);
-    let (code, stderr) = engine(
-        &[("VOCS_CODE_USER_DATA", &profile)],
+    let run = engine(
+        &[
+            (APP_DATA, temp.0.join("appdata").as_path()),
+            ("VOCS_CODE_USER_DATA", &profile),
+        ],
         &["init"],
         &profile.join("state"),
     );
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains("desktop profile"), "{stderr}");
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(run.stderr.contains("desktop profile"), "{}", run.stderr);
     assert_eq!(tree(&profile), before);
+}
+
+#[test]
+fn the_default_app_data_root_is_checked_even_when_app_data_points_elsewhere() {
+    // The desktop app takes its appData root from the OS, not from the engine's environment.
+    let temp = Temp::new(profile_parent());
+    let home = temp.0.join("home");
+    let profile = desktop_fixture(&default_app_data(&home), "Vocs Code");
+    let before = tree(&profile);
+    let elsewhere = temp.0.join("elsewhere");
+    for env in [
+        vec![(HOME, home.as_path())],
+        vec![(HOME, home.as_path()), (APP_DATA, elsewhere.as_path())],
+    ] {
+        let run = engine(&env, &["init"], &profile.join("engine-state"));
+        assert_eq!(run.code, Some(2), "{env:?}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("inside a Vocs Code desktop profile"),
+            "{env:?}: {}",
+            run.stderr
+        );
+    }
+    assert_eq!(tree(&profile), before);
+}
+
+#[test]
+fn no_locatable_desktop_profile_root_fails_closed() {
+    let temp = Temp::new(profile_parent());
+    let state = temp.0.join("state");
+    let run = engine(&[], &["init"], &state);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("cannot tell whether the state directory"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !state.exists(),
+        "nothing is created when the check cannot pass"
+    );
 }
 
 #[test]
 fn a_sibling_directory_is_accepted_and_a_job_inside_the_profile_is_refused() {
     let temp = Temp::new(profile_parent());
     let app_data = temp.0.join("appdata");
+    let env = [(APP_DATA, app_data.as_path())];
     let profile = desktop_fixture(&app_data, "Vocs Code");
     // Same parent, similar name: a prefix match on the text alone would wrongly refuse it.
     let state = app_data.join("Vocs Code Engine");
@@ -122,14 +211,14 @@ fn a_sibling_directory_is_accepted_and_a_job_inside_the_profile_is_refused() {
     fs::create_dir(&workspace).unwrap();
     let before = tree(&profile);
 
-    let (code, stderr) = engine(
-        &[(APP_DATA, &app_data)],
+    let run = engine(
+        &env,
         &["init", "--workspace", workspace.to_str().unwrap()],
         &state,
     );
-    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     let refused = engine(
-        &[(APP_DATA, &app_data)],
+        &env,
         &[
             "grant",
             "create",
@@ -141,11 +230,13 @@ fn a_sibling_directory_is_accepted_and_a_job_inside_the_profile_is_refused() {
         ],
         &state,
     );
-    assert_eq!(
-        refused.0,
-        Some(2),
-        "a workspace inside the desktop profile is refused: {}",
-        refused.1
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert!(
+        refused
+            .stderr
+            .contains("workspace is inside a Vocs Code desktop profile"),
+        "the refusal names the real reason: {}",
+        refused.stderr
     );
     assert_eq!(tree(&profile), before);
 }

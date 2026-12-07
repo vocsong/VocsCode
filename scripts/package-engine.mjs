@@ -24,11 +24,11 @@ const out = resolve(outFlag === 0 ? args[1] : join(root, 'dist', 'engine-package
 
 const platforms = { win32: 'windows', linux: 'linux' };
 const os = platforms[process.platform];
-if (!os) {
-  console.error('The engine package is supported only on Windows and Linux.');
+const arch = process.arch;
+if (!os || arch !== 'x64') {
+  console.error(`The engine package is supported only on Windows and Linux x64, not ${process.platform}-${arch}.`);
   process.exit(2);
 }
-const arch = process.arch;
 
 function run(command, commandArgs, options = {}) {
   const result = spawnSync(command, commandArgs, { stdio: 'inherit', ...options });
@@ -40,14 +40,39 @@ function run(command, commandArgs, options = {}) {
   return result;
 }
 
-function cargo(commandArgs) {
+// Build the release binary and return the path Cargo reports for it, so a custom target directory,
+// build target or Cargo config can never make the package copy a stale binary.
+function buildEngine() {
   const name = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
-  const options = { cwd: join(root, 'engine'), env: { ...process.env, RUSTFLAGS: '-D warnings' } };
-  if (run(name, commandArgs, options).error?.code !== 'ENOENT') return;
-  if (run(join(homedir(), '.cargo', 'bin', name), commandArgs, options).error?.code === 'ENOENT') {
+  const commandArgs = ['build', '--locked', '--release', '-p', 'vocs-engine-cli', '--bin', 'vocs-engine', '--message-format=json-render-diagnostics'];
+  const options = {
+    cwd: join(root, 'engine'),
+    env: { ...process.env, RUSTFLAGS: '-D warnings' },
+    stdio: ['inherit', 'pipe', 'inherit'],
+    encoding: 'utf8',
+    maxBuffer: 256 << 20,
+  };
+  let result = run(name, commandArgs, options);
+  if (result.error?.code === 'ENOENT') result = run(join(homedir(), '.cargo', 'bin', name), commandArgs, options);
+  if (result.error?.code === 'ENOENT') {
     console.error('Rust is missing: install rustup and make cargo available on PATH or in ~/.cargo/bin.');
     process.exit(2);
   }
+  const executables = result.stdout.split('\n').flatMap((line) => {
+    if (!line.startsWith('{')) return [];
+    const message = JSON.parse(line);
+    return message.reason === 'compiler-artifact' && message.target?.name === 'vocs-engine' && message.executable ? [message.executable] : [];
+  });
+  if (executables.length !== 1) throw new Error(`cargo reported ${executables.length} vocs-engine executables`);
+  return executables[0];
+}
+
+// The wire version the engine speaks on both the client and worker protocols.
+function protocolVersion() {
+  const source = readFileSync(join(root, 'engine', 'protocol', 'src', 'lib.rs'), 'utf8');
+  const version = /^pub const VERSION: u64 = (\d+);$/m.exec(source)?.[1];
+  if (!version) throw new Error('engine/protocol/src/lib.rs has no VERSION');
+  return Number(version);
 }
 
 function workspaceVersion() {
@@ -79,7 +104,7 @@ function gitSource() {
   };
 }
 
-cargo(['build', '--locked', '--release', '-p', 'vocs-engine-cli', '--bin', 'vocs-engine']);
+const built = buildEngine();
 run(process.execPath, [join(root, 'scripts', 'build-engine-worker.mjs')], { cwd: root });
 
 const version = workspaceVersion();
@@ -89,8 +114,7 @@ rmSync(dest, { recursive: true, force: true });
 mkdirSync(join(dest, 'bin'), { recursive: true });
 
 const exe = process.platform === 'win32' ? 'vocs-engine.exe' : 'vocs-engine';
-const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, 'engine', 'target');
-cpSync(join(targetDir, 'release', exe), join(dest, 'bin', exe));
+cpSync(built, join(dest, 'bin', exe));
 mkdirSync(join(dest, 'worker'));
 cpSync(join(root, 'dist', 'engine-worker', 'worker.mjs'), join(dest, 'worker', 'worker.mjs'));
 // The worker resolves Pi extensions from <resources>/pi, and the builder-wake extension from the
@@ -120,12 +144,13 @@ const manifest = {
   version,
   target: { os, arch },
   ...gitSource(),
-  protocol: { client: 1, worker: 1, worker_revision: 4 },
+  // One wire version covers the client protocol and the worker protocol.
+  protocol: { client: protocolVersion(), worker: protocolVersion() },
   worker: { version: workerVersion, runtime: 'node', entry: 'worker/worker.mjs' },
   adapters: { pi: { runtime: 'sdk', sdk_version: sdkVersion } },
   external_dependencies: [
-    { name: 'node', version: '>=22.19', required: true, why: 'runs worker/worker.mjs' },
-    { name: '@earendil-works/pi-coding-agent', version: sdkVersion, required: true, why: 'the Pi SDK the worker drives; installed separately, path given in the serve config' },
+    { name: 'node', version: '>=22.19', required: true, why: 'runs worker/worker.mjs; a Pi turn also starts the Pi SDK on a node found on the worker PATH' },
+    { name: '@earendil-works/pi-coding-agent', version: sdkVersion, required: false, why: 'only for Pi turns; installed separately, path given in the serve config' },
     { name: 'claude', version: null, required: false, why: 'official Claude Code CLI, only for the readiness probe' },
     { name: 'agy', version: null, required: false, why: 'official Antigravity CLI, only for the readiness probe' },
   ],
