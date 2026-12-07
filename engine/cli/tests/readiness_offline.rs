@@ -129,6 +129,13 @@ fn eng09_invalid_auth_reports_both_routes_without_dispatch_or_secret_leakage() {
     assert_eq!(checks[5]["name"], "route.claude-code");
     assert_eq!(checks[5]["status"], "route_mismatch");
     assert_eq!(checks[5]["auth"], "subscription");
+    assert_eq!(
+        checks[5]["detail"],
+        "Claude Code launch environment overrides the subscription route: ANTHROPIC_API_KEY."
+    );
+    assert_eq!(checks[5]["version"], "2.1.322 (Claude Code)");
+    assert_eq!(doctor["readiness"]["state"], "fresh");
+    assert!(doctor["readiness"]["checked_ms"].is_u64());
     assert_eq!(checks[6]["name"], "route.antigravity");
     assert_eq!(checks[6]["status"], "sign_in_needed");
     assert_eq!(checks[6].get("auth"), None);
