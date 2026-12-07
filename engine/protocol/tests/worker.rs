@@ -7,16 +7,110 @@ fn shared_worker_golden_lines_round_trip() {
         .map(|entry| entry.unwrap().path())
         .collect::<Vec<_>>();
     files.sort();
-    assert_eq!(files.len(), 15);
+    assert_eq!(files.len(), 17);
     for (index, path) in files.into_iter().enumerate() {
         let bytes = std::fs::read(path).unwrap();
-        let encoded = if index < 6 {
+        let encoded = if index < 6 || index == 15 {
             encode_engine(&decode_engine(&bytes).unwrap()).unwrap()
         } else {
             encode_worker(&decode_worker(&bytes).unwrap()).unwrap()
         };
         assert_eq!(bytes, encoded);
     }
+}
+
+#[test]
+fn doctor_validation_checks_both_envelopes_and_route_fields() {
+    let request = include_str!("golden/worker/16-doctor.json");
+    let reply = include_str!("golden/worker/17-doctor.result.json");
+    for line in [
+        request.replace(r#""cwd":"C:\\state\\probe""#, r#""cwd":"probe""#),
+        request.replace(r#"C:\\tools\\claude.exe"#, "claude.exe"),
+        request.replace("claude-code", "pi"),
+        request.replace(
+            r#""route":"claude-code""#,
+            r#""route":"claude-code","extra":true"#,
+        ),
+        request.replace(r#""cwd":"#, r#""extra":true,"cwd":"#),
+    ] {
+        assert_eq!(
+            decode_engine(line.as_bytes()),
+            Err(ErrorCode::InvalidRequest)
+        );
+    }
+    assert_eq!(decode_engine(b"{\"v\":1,\"type\":\"doctor\",\"cwd\":\"/probe\",\"routes\":[{\"route\":\"claude-code\"}]}\n"), Err(ErrorCode::InvalidRequest));
+    for line in [
+        reply.replace("route_verified", "authenticated"),
+        reply.replace("claude-code", "pi"),
+        reply.replace("subscription", "claude.ai"),
+        reply.replace(r#","auth":null"#, ""),
+        reply.replace(r#""detail":null"#, r#""detail":null,"email":null"#),
+        reply.replace(r#""routes":"#, r#""extra":true,"routes":"#),
+    ] {
+        assert_eq!(
+            decode_worker(line.as_bytes()),
+            Err(ErrorCode::InvalidRequest)
+        );
+    }
+    let EngineMessage::Doctor { cwd, routes } = decode_engine(request.as_bytes()).unwrap() else {
+        panic!("expected doctor")
+    };
+    let WorkerMessage::DoctorResult { routes: results } = decode_worker(reply.as_bytes()).unwrap()
+    else {
+        panic!("expected doctor result")
+    };
+    let too_many = EngineMessage::Doctor {
+        cwd,
+        routes: vec![routes[0].clone(); 9],
+    };
+    let too_many_results = WorkerMessage::DoctorResult {
+        routes: vec![results[0].clone(); 9],
+    };
+    assert_eq!(encode_engine(&too_many), Err(ErrorCode::InvalidRequest));
+    assert_eq!(
+        encode_worker(&too_many_results),
+        Err(ErrorCode::InvalidRequest)
+    );
+    let unchecked = |msg: serde_json::Value| {
+        let mut line = serde_json::json!({"v":1});
+        line.as_object_mut()
+            .unwrap()
+            .extend(msg.as_object().unwrap().clone());
+        format!("{line}\n")
+    };
+    assert_eq!(
+        decode_engine(unchecked(serde_json::to_value(too_many).unwrap()).as_bytes()),
+        Err(ErrorCode::InvalidRequest)
+    );
+    assert_eq!(
+        decode_worker(unchecked(serde_json::to_value(too_many_results).unwrap()).as_bytes()),
+        Err(ErrorCode::InvalidRequest)
+    );
+}
+
+#[test]
+fn doctor_exchanges_only_one_ordered_result_without_a_session() {
+    let mut decoder = EngineDecoder::default();
+    let request = include_bytes!("golden/worker/16-doctor.json");
+    let reply = decode_worker(include_bytes!("golden/worker/17-doctor.result.json")).unwrap();
+    let start = include_bytes!("golden/worker/01-start.json");
+    assert_eq!(decoder.observe(&reply), Err(ErrorCode::InvalidRequest));
+    decoder.decode(request).unwrap();
+    assert_eq!(decoder.decode(request), Err(ErrorCode::InvalidRequest));
+    assert_eq!(decoder.decode(start), Err(ErrorCode::InvalidRequest));
+    let WorkerMessage::DoctorResult { mut routes } = reply.clone() else {
+        unreachable!()
+    };
+    routes.reverse();
+    assert_eq!(
+        decoder.observe(&WorkerMessage::DoctorResult { routes }),
+        Err(ErrorCode::InvalidRequest)
+    );
+    decoder.observe(&reply).unwrap();
+    assert_eq!(decoder.observe(&reply), Err(ErrorCode::InvalidRequest));
+    let mut session = EngineDecoder::default();
+    session.decode(start).unwrap();
+    assert_eq!(session.decode(request), Err(ErrorCode::InvalidRequest));
 }
 
 #[test]

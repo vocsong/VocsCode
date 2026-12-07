@@ -6,6 +6,7 @@ import { RuntimeResolver } from '../main/runtime';
 import { defaultSettings } from '../main/settings';
 import { readJson, writeJson } from '../main/util/fs';
 import type { ApprovalDecision, SessionEvent, SessionMeta } from '../shared/types';
+import { probeRoutes } from './doctor';
 import { MAX_LINE_BYTES, ProtocolError, parseCommand, serializeFrame } from './protocol';
 import type { Command, FatalCode, Outcome, Output, Start } from './protocol';
 
@@ -138,7 +139,7 @@ class Host {
     }
   }
 
-  accept(command: Command): void {
+  accept(command: Exclude<Command, { type: 'doctor' }>): void {
     if (command.type === 'start') {
       if (this.startup) throw new ProtocolError('Duplicate start');
       const { session, harness, paths, native_ref } = command;
@@ -215,6 +216,7 @@ export async function runWorker(input: Readable, write: (line: string) => void, 
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   let parts: Buffer[] = [];
   let bytes = 0;
+  let first = true;
   try {
     for await (const chunk of input as AsyncIterable<Buffer>) {
       let offset = 0;
@@ -230,8 +232,19 @@ export async function runWorker(input: Readable, write: (line: string) => void, 
         try { line = decoder.decode(Buffer.concat(parts, bytes)); } catch { throw new ProtocolError('Invalid command UTF-8'); }
         parts = [];
         bytes = 0;
-        host.accept(parseCommand(line));
+        const command = parseCommand(line);
         offset = end + 1;
+        if (command.type === 'doctor') {
+          if (!first || offset < chunk.length) throw new ProtocolError('Doctor must be the only command');
+          if (!isNativeAbsolute(command.cwd) || !command.routes.every(({ binary }) => binary === null || isNativeAbsolute(binary))) {
+            throw new ProtocolError('Doctor paths must be absolute on this platform');
+          }
+          input.destroy();
+          write(serializeFrame({ type: 'doctor.result', routes: await probeRoutes(command) }));
+          return 0;
+        }
+        first = false;
+        host.accept(command);
       }
     }
     if (bytes) throw new ProtocolError('Unterminated command');

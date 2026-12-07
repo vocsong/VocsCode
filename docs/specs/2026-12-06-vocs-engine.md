@@ -295,7 +295,7 @@ No async runtime, argument parser or hashing crate.
 | S3b | Runner: worker supervision and process tree | S1a | `engine/runner/**` | ENG-06 with a disposable descendant | L0 L1 |
 | S2b | Engine process and CLI | S1c, S2a, S3b | `engine/cli/**`, `session.stop_worker` additions in core, protocol and store | ENG-03 with a fixture worker, ENG-04, ENG-07, ENG-12, ENG-13 | L0 L1 |
 | S3c | Offline Pi through the engine | S2b, S3a | CLI wiring, integration tests | ENG-02; ENG-03 with a real disposable write, allow and deny | L0 L1 |
-| S3d | Provider readiness in `runner.doctor` | S3c | worker doctor mode, CLI doctor | ENG-09 | L0 L1 |
+| S3d | Provider readiness in `runner.doctor` | S3c | `src/engine-worker/**`, `src/main/harness/claude-auth-status.ts` and its desktop caller, `engine/{protocol,runner,cli}/**` (readiness), `tests/{claude-auth-status,engine-worker-doctor}.test.ts`, `tests/fixtures/engine-doctor/**`, `scripts/engine-check.mjs`, `engine/README.md`, opt-in line in `docs/TESTING.md` | ENG-09 | L0 L1 |
 | S4 | Package, clean-host smoke and acceptance report | S3c | packaging script, workflow jobs, `docs/ENGINE.md` | ENG-01 on Windows and Linux runners; ENG-08; the report by case | L0 L1 |
 | S5 | Live providers, Windows then Linux | S4, S3d, owner authorization per section 5 | runbook evidence | ENG-10, ENG-11 | live |
 

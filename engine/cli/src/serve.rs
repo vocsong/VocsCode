@@ -320,29 +320,32 @@ impl Engine {
             name,
             status,
             detail: detail.map(str::to_owned),
+            auth: None,
         };
+        let mut checks = vec![
+            check(StateDirectory, Ready, None),
+            check(Store, Ready, None),
+            check(
+                WorkerProgram,
+                if self.config.program_present() {
+                    Ready
+                } else {
+                    Missing
+                },
+                None,
+            ),
+            check(
+                Containment,
+                self.containment,
+                Some("checked at worker launch"),
+            ),
+            check(Harness, Unknown, Some("sign-in is not probed")),
+        ];
+        checks.extend(crate::readiness::checks(&self.root, &self.config));
         ReplyBody::Doctor {
             target: config::TARGET.into(),
             harness: config::HARNESS.into(),
-            checks: [
-                check(StateDirectory, Ready, None),
-                check(Store, Ready, None),
-                check(
-                    WorkerProgram,
-                    if self.config.program_present() {
-                        Ready
-                    } else {
-                        Missing
-                    },
-                    None,
-                ),
-                check(
-                    Containment,
-                    self.containment,
-                    Some("checked at worker launch"),
-                ),
-                check(Harness, Unknown, Some("sign-in is not probed")),
-            ],
+            checks,
         }
     }
 
@@ -753,6 +756,9 @@ impl Engine {
                         "worker protocol violation: turn.finished does not name the active attempt"
                     }
                     WorkerMessage::Ready { .. } => "worker protocol violation: duplicate ready",
+                    WorkerMessage::DoctorResult { .. } => {
+                        "worker protocol violation: doctor.result in a Session"
+                    }
                     WorkerMessage::Fatal { .. } => "worker reported fatal during a turn",
                     _ => unreachable!("other messages were handled"),
                 };

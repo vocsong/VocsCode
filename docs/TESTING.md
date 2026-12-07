@@ -119,6 +119,7 @@ Opt-in runs:
 - **Vocs Engine CLI with offline Pi (Windows or Linux, Node 22 and Pi SDK 1.8.0):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/engine-check.mjs pi`.
   Proves a completed scripted read, process cleanup, and allow-once and deny of a real disposable write across CLI reconnect. The worker preload and Pi extension observe that neither process attempted an outbound connection or lookup through the hooked Node network APIs during the run, from probe installation through exit. This is not a packet-level guarantee. The normal Rust suite reports these cases as ignored.
+- **Vocs Engine provider readiness (ENG-09):** `node scripts/engine-check.mjs readiness` builds the real worker and CLI on Windows or Linux and checks invalid authentication with fake CLIs only, no turn dispatch and no secret leakage. The normal Rust suite leaves this case ignored.
 - On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
   runs.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in

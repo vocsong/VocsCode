@@ -36,11 +36,30 @@ vocs-engine init --state "$state" --workspace "$workspace" > "$grant"
     "sdk": "C:/fixture/sdk", "profile": "C:/fixture/worker-profile"
   },
   "resources": "C:/fixture/resources",
-  "limits": {"max_workers": 2}
+  "limits": {"max_workers": 2},
+  "readiness": [
+    {"route": "claude-code", "binary": "C:/tools/claude.exe"},
+    {"route": "antigravity", "binary": "C:/tools/agy.exe"}
+  ]
 }
 ```
 
-Use only trusted worker programs. The environment is explicit and not inherited; `args` and `env` default to empty. An `env` value equal to `{session_state}` is replaced with that Session's absolute worker state directory; no other interpolation is performed. After `max_workers` (1–16, default 2), admission still returns a receipt, but dispatch fails instead of queuing. Runner timeouts (`start_timeout_ms`, `stop_grace_ms`, `exit_grace_ms`, `termination_grace_ms`) range from 0 to 60,000 ms. `stderr_bytes` ranges from 0 to 1 MiB, `inbound_messages` from 1 to 128, and `outbound_messages` from 1 to 32, plus the runner's reserved stop slot. Omitted limits use the runner defaults; unknown config keys are errors. `info` and `doctor` require a current grant of any scope. Doctor checks this local profile only: containment is verified at worker launch, and no provider sign-in or billing route is probed.
+Use only trusted worker programs. The environment is explicit and not inherited; `args` and `env` default to empty. An `env` value equal to `{session_state}` is replaced with that Session's absolute worker state directory; no other interpolation is performed. After `max_workers` (1–16, default 2), admission still returns a receipt, but dispatch fails instead of queuing. Runner timeouts (`start_timeout_ms`, `stop_grace_ms`, `exit_grace_ms`, `termination_grace_ms`) range from 0 to 60,000 ms. `stderr_bytes` ranges from 0 to 1 MiB, `inbound_messages` from 1 to 128, and `outbound_messages` from 1 to 32, plus the runner's reserved stop slot. Omitted limits use the runner defaults; unknown config keys are errors. `info` and `doctor` require a current grant of any scope. Doctor checks this local target only. The optional `readiness` list takes up to eight entries, in report order, with an absolute CLI path (or `null` for an unconfigured binary). Omit the list to keep just the five local checks. Use a worker that supports `doctor` (such as the Node worker bundle) and trusted vendor installations. The worker receives the same explicit configuration as a Session worker, with `{session_state}` pointing to a disposable private probe directory under the state directory. No parent environment is inherited. Configure only the environment needed for the intended profile.
+
+Run `vocs-engine doctor --state "$state" --grant-file "$grant" --timeout-ms 30000` with the default runner limits. The contained readiness worker checks Claude Code with `--version` then `auth status --json` (3 seconds each), and Antigravity with ACP initialize/list-sessions (12 seconds plus bounded shutdown). Routes run in parallel. The runner budgets 22 seconds for the exchange and clean exit, then applies `termination_grace_ms` to observe cleanup. If the worker itself fails, all configured route checks report `unknown` with a redacted reason. The five existing checks do not change.
+
+| Status | Meaning |
+| --- | --- |
+| `ready` | The check reports ready. |
+| `missing` | No executable is configured or launchable. |
+| `incompatible` | The executable did not pass the version check. |
+| `sign_in_needed` | The official CLI reports that sign-in is needed. |
+| `route_verified` | The CLI reports the expected route and the checked launch environment permits it. This is not proof of quota, billing entitlement or a successful turn. |
+| `route_mismatch` | The CLI reports a different auth method or the launch environment overrides the subscription route. |
+| `target_unavailable` | The target cannot be reached. |
+| `unknown` | The probe did not establish the route (for example, a timeout, unexpected output or worker failure). |
+
+`doctor` never signs in, sends a prompt, reads a credential file, creates a Session or records an event. The official CLI manages its own saved sign-in. Antigravity's account probe removes API-key and ADC overrides; neither route attempts a paid fallback. The CLI reports only typed status, optional auth method and engine-generated advice, not vendor output or account identity.
 
 Before `ready` the worker may send only `event` and `native_ref` lines; a `fatal` before `ready` is a start failure, and any other message before `ready` is a protocol violation.
 
@@ -77,7 +96,9 @@ VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent n
 
 This builds `dist/engine-worker/worker.mjs` and runs `pi_offline` against the built `vocs-engine`. The normal `test` mode leaves these cases ignored. No Electron app, provider account, or existing Pi profile is needed.
 
-The test prepares a fresh Pi profile without `auth.json`: it copies `tests/fixtures/pi-scripted-provider.mjs` to `extensions/scripted.js` and writes `settings.json` with `{"compaction":{"enabled":false},"retry":{"enabled":false}}`. The provider answers in-process; its base URL uses a closed loopback port. The engine does not prepare or seed the profile.
+For the separate offline readiness proof (ENG-09), run `node scripts/engine-check.mjs readiness`. It uses the same worker bundle with fake Claude Code and Antigravity CLIs, requires exactly one passing acceptance case, and needs no Pi SDK or provider account.
+
+The Pi test prepares a fresh Pi profile without `auth.json`: it copies `tests/fixtures/pi-scripted-provider.mjs` to `extensions/scripted.js` and writes `settings.json` with `{"compaction":{"enabled":false},"retry":{"enabled":false}}`. The provider answers in-process; its base URL uses a closed loopback port. The engine does not prepare or seed the profile.
 
 In `serve --config`, set `worker.program` to the absolute Node executable. A production config passes only the absolute bundle path in `worker.args`; the offline proof adds `--require` and the absolute path of its Node launch probe before the bundle path. Supply only `PATH`, `SystemRoot` on Windows, `TMPDIR`, `TMP` and `TEMP` set to `{session_state}`, `PI_OFFLINE=1`, and `PI_TELEMETRY=0` in `worker.env` (the values are strings). Use absolute `resources`, `harness.sdk`, and `harness.profile` paths; set the harness to `pi` / `sdk` with `model: {"provider":"vocs-offline","model":"scripted"}`. Use a disposable workspace for a Job Session; a Bot Session has no workspace.
 

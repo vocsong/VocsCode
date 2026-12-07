@@ -2,6 +2,8 @@
 
 pub mod fixture;
 mod output;
+mod probe;
+pub use probe::{ProbeFailure, ProbeReport, probe};
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
@@ -214,32 +216,10 @@ impl Worker {
         limits: Limits,
         spawn: impl FnOnce(&mut Command) -> Result<(Child, platform::Tree, ProcessStart), StartError>,
     ) -> Result<Self, StartError> {
-        if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
-            return Err(StartError::InvalidSpec("program and cwd must be absolute"));
-        }
-        if limits.inbound_messages == 0 || limits.outbound_messages == 0 {
-            return Err(StartError::InvalidSpec("queue capacities must be positive"));
-        }
-        // Stop has its own slot even when ordinary commands are backpressured.
-        let input_capacity = limits
-            .outbound_messages
-            .checked_add(1)
-            .ok_or(StartError::InvalidSpec("outbound capacity too large"))?;
         let start =
             encode_engine(&EngineMessage::Start(Box::new(start))).map_err(StartError::Protocol)?;
-        let mut command = Command::new(spec.program);
-        command
-            .args(spec.args)
-            .current_dir(spec.cwd)
-            .env_clear()
-            .envs(spec.env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let (child, tree, process_start) = spawn(&mut command)?;
+        let (mut worker, input_rx, output_tx) = Self::launch_using(spec, limits, spawn)?;
         let started = Instant::now();
-        let (mut worker, input_rx, output_tx) =
-            Self::attach(child, tree, process_start, limits, input_capacity);
         let reason = match worker.start_io(input_rx, output_tx) {
             Ok(()) => match worker.enqueue(start, false) {
                 Ok(()) => match worker.wait_for_ready(started) {
@@ -258,6 +238,41 @@ impl Worker {
             identity: worker.identity.clone(),
             stderr_tail: worker.stderr_tail(),
         })))
+    }
+
+    fn launch_using(
+        spec: WorkerSpec,
+        limits: Limits,
+        spawn: impl FnOnce(&mut Command) -> Result<(Child, platform::Tree, ProcessStart), StartError>,
+    ) -> Result<(Self, Receiver<Input>, SyncSender<WorkerMessage>), StartError> {
+        if !spec.program.is_absolute() || !spec.cwd.is_absolute() {
+            return Err(StartError::InvalidSpec("program and cwd must be absolute"));
+        }
+        if limits.inbound_messages == 0 || limits.outbound_messages == 0 {
+            return Err(StartError::InvalidSpec("queue capacities must be positive"));
+        }
+        // Stop has its own slot even when ordinary commands are backpressured.
+        let input_capacity = limits
+            .outbound_messages
+            .checked_add(1)
+            .ok_or(StartError::InvalidSpec("outbound capacity too large"))?;
+        let mut command = Command::new(spec.program);
+        command
+            .args(spec.args)
+            .current_dir(spec.cwd)
+            .env_clear()
+            .envs(spec.env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let (child, tree, process_start) = spawn(&mut command)?;
+        Ok(Self::attach(
+            child,
+            tree,
+            process_start,
+            limits,
+            input_capacity,
+        ))
     }
 
     fn wait_for_ready(&mut self, started: Instant) -> Result<(), ReadinessFailure> {
@@ -348,7 +363,7 @@ impl Worker {
         }
         if matches!(
             message,
-            EngineMessage::Start(_) | EngineMessage::Stop { .. }
+            EngineMessage::Start(_) | EngineMessage::Stop { .. } | EngineMessage::Doctor { .. }
         ) {
             return Err(SendError::LifecycleCommand);
         }

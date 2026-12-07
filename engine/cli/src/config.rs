@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
-use vocs_engine_protocol::worker::Harness;
+use vocs_engine_protocol::worker::{Harness, MAX_DOCTOR_ROUTES, RouteProbe};
 use vocs_engine_protocol::{MAX_LINE_BYTES, Object};
 use vocs_engine_runner::{Limits, WorkerSpec};
 
@@ -21,6 +21,7 @@ pub struct Config {
     pub harness: Harness,
     pub max_workers: usize,
     pub limits: Limits,
+    pub readiness: Vec<RouteProbe>,
 }
 
 impl Config {
@@ -68,6 +69,22 @@ impl Config {
             return Err(Failure::usage(
                 "config program, resources, SDK and profile paths must be absolute",
             ));
+        }
+        let readiness = match root.remove("readiness") {
+            Some(value) => {
+                serde_json::from_value::<Vec<RouteProbe>>(value).map_err(|_| invalid())?
+            }
+            None => Vec::new(),
+        };
+        if readiness.len() > MAX_DOCTOR_ROUTES
+            || readiness.iter().any(|entry| {
+                entry
+                    .binary
+                    .as_deref()
+                    .is_some_and(|path| !Path::new(path).is_absolute() || path.contains('\0'))
+            })
+        {
+            return Err(invalid());
         }
         let mut values = object(
             root.remove("limits")
@@ -117,6 +134,7 @@ impl Config {
             harness,
             max_workers,
             limits,
+            readiness,
         })
     }
 

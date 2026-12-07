@@ -40,7 +40,7 @@ fn client_goldens_round_trip() {
         .unwrap();
         assert_eq!(line, encoded + "\n", "{name}");
     }
-    assert_eq!(counts, [15, 20, 18, 1]);
+    assert_eq!(counts, [15, 21, 18, 1]);
 }
 
 #[test]
@@ -152,12 +152,15 @@ fn request_id_limit_counts_characters_not_bytes() {
 fn info_and_doctor_reject_invalid_nested_fields_and_check_order() {
     let info = include_str!("golden/client/engine.info.success.json");
     let doctor = include_str!("golden/client/runner.doctor.success.json");
+    let routes = include_str!("golden/client/runner.doctor.routes.success.json");
     for invalid in [
         info.replace(r#""arch":"x86_64""#, r#""arch":"x86_64","extra":true"#),
         doctor.replace(r#""detail":null"#, r#""detail":null,"extra":true"#),
         doctor.replace(r#","detail":null"#, ""),
         doctor.replace("state_directory", "store"),
         doctor.replace("unknown", "runtime_missing"),
+        routes.replace("route.antigravity", "harness"),
+        routes.replace("api_key", "not_an_auth_route"),
     ] {
         assert_eq!(
             Reply::decode(invalid.as_bytes()),

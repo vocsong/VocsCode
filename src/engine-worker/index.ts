@@ -5,9 +5,10 @@ import { prepareOfflineProfile, safeStartupMessage, scrubWorkerEnvironment } fro
 
 const protocolWrite = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
-scrubWorkerEnvironment(process.env);
 
 process.exitCode = await runWorker(process.stdin, (line) => { protocolWrite(line); }, (ctx, start) => {
+  // Only the Pi Session lane uses the offline allowlist and disposable Pi home.
+  scrubWorkerEnvironment(process.env);
   const { profile, sdk } = start.harness;
   prepareOfflineProfile(process.env, profile);
   return { adapter: createAdapter('pi', ctx), harnessVersion: piSdkStatus(ctx.runtime, sdk).version ?? null };
