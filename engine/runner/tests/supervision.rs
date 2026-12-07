@@ -101,7 +101,7 @@ fn routes() -> Vec<RouteProbe> {
 fn probe_observes_one_ordered_reply_eof_and_clean_exit() {
     let mut spec = spec("doctor");
     spec.env = vec![("VOCS_FIXTURE_SAMPLE".into(), "explicit probe env".into())];
-    let report = probe(spec, routes(), RECEIVE, limits()).unwrap();
+    let report = probe(spec, routes(), Limits::default().start_timeout, limits()).unwrap();
     let result = report.result.unwrap();
     assert_eq!(
         result.iter().map(|row| row.route).collect::<Vec<_>>(),
@@ -180,7 +180,12 @@ fn probe_refuses_wrong_extra_or_reordered_replies_and_unclean_exit() {
         ("doctor-nonzero", ProbeFailure::UncleanExit),
         ("doctor-no-exit", ProbeFailure::Timeout),
     ] {
-        let report = probe(spec(mode), routes(), RECEIVE, limits()).unwrap();
+        let wait = if mode == "doctor-no-exit" {
+            Duration::from_secs(5)
+        } else {
+            Limits::default().start_timeout
+        };
+        let report = probe(spec(mode), routes(), wait, limits()).unwrap();
         assert_eq!(report.result, Err(expected), "{mode}");
         assert!(report.exit.status.is_some(), "{mode}");
         assert_eq!(report.exit.tree, Termination::Proven, "{mode}");

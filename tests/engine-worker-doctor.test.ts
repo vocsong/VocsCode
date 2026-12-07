@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { parseCommand, serializeFrame } from '../src/engine-worker/protocol';
@@ -63,10 +64,19 @@ async function exercise(claude: string, agy: string, make: (f: { cwd: string; cl
     if (hung) {
       const { pid } = hung;
       if (!pid) throw new Error('The hanging fake did not record its process ID');
-      await expect.poll(() => {
-        try { process.kill(pid, 0); return false; }
-        catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-      }, { timeout: 1_000 }).toBe(true);
+      const gone = async () => {
+        const until = performance.now() + 1_000;
+        do {
+          try { process.kill(pid, 0); }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
+            throw error;
+          }
+          await delay(25);
+        } while (performance.now() < until);
+        return false;
+      };
+      expect(await gone(), 'the timed-out CLI is still alive').toBe(true);
     }
     const output = stdout + stderr;
     expect(output).not.toContain(dir);
