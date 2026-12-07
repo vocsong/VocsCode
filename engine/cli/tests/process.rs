@@ -226,16 +226,27 @@ fn doctor_does_not_block_a_streaming_turn_and_stop_cancels_the_probe_tree() {
     for who in ["viewer", OWNER, "viewer"] {
         assert_eq!(doctor_snapshot(&p, who)["readiness"], first["readiness"]);
     }
-    assert_eq!(
-        p.starts().len(),
-        2,
-        "one Session worker and one probe worker"
-    );
+    // The replies are immediate; give any incorrectly scheduled worker time to reach
+    // the launch log, while the fake CLI is still deliberately holding its lock.
+    let observe_until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while std::time::Instant::now() < observe_until {
+        assert_eq!(
+            p.starts().len(),
+            2,
+            "one Session worker and one probe worker"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     assert!(
         matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)),
         "fake CLI is still hanging"
     );
     server.stop();
+    assert_eq!(
+        p.starts().len(),
+        2,
+        "no second probe during the refresh or shutdown"
+    );
     assert!(
         file.try_lock().is_ok(),
         "stopping the engine didn't end the probe's CLI"
