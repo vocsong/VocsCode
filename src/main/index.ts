@@ -678,7 +678,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   // The code.vocs.io dashboard (docs/WEB-DASHBOARD.md): a connected computer uploads its analytics
   // snapshot unless sharing is off. Nothing is sent while remote access is off or unregistered.
   analyticsSync = new AnalyticsSync({
-    snapshot: () => analytics.snapshot({ appVersion: app.getVersion(), platform: `${process.platform} ${process.arch}` }),
+    snapshot: () => analytics.snapshotAsync({ appVersion: app.getVersion(), platform: `${process.platform} ${process.arch}` }),
     request: (requestPath, init) => remoteHost!.analyticsRequest(requestPath, init),
     sharing: () => settings.get().remote?.shareAnalytics !== false,
     onHeartbeat: () => { void pullRequests?.refresh(); },
