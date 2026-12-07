@@ -216,6 +216,40 @@ it.each(['edit', 'archive'] as const)('preserves the running and queued profile 
   ]) } }));
 });
 
+it('moves a running job to awaiting_owner and settles it on Stop', async () => {
+  const awaiting = Promise.withResolvers<void>();
+  const run = vi.fn<ScriptedBotRunner['run']>(async (input, _emit, signal) => {
+    if (input.kind !== 'job') throw new Error('Expected job');
+    await input.setAwaitingOwner(true);
+    awaiting.resolve();
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  const { invoke } = await open(await rootDir(), { run });
+  const botId = await createBot(invoke);
+  const started = await invoke('bots:start', { draft: draft(botId), actionId: 'awaiting-stop' });
+  const sessionId = (started as { value: { job: { sessionId: string } } }).value.job.sessionId;
+  await awaiting.promise;
+  await expect(invoke('bots:snapshot')).resolves.toMatchObject({ value: { jobs: [{ sessionId, state: 'awaiting_owner' }] } });
+  await expect(invoke('bots:stop', { sessionId })).resolves.toEqual({ ok: true, value: { status: 'cancelled' } });
+  await expect(invoke('bots:snapshot')).resolves.toMatchObject({ value: { jobs: [{ sessionId, state: 'cancelled', stopReason: 'owner_stop' }] } });
+});
+
+it('pins an edited profile revision on subsequent Starts', async () => {
+  const run = vi.fn<ScriptedBotRunner['run']>(async () => undefined);
+  const { invoke } = await open(await rootDir(), { run });
+  const botId = await createBot(invoke);
+  await expect(invoke('bots:edit', {
+    botId, expectedVersion: 1, profile: { ...profile, instructions: 'New pinned instructions' },
+  })).resolves.toMatchObject({ ok: true, value: { current: { version: 2 } } });
+  const started = await invoke('bots:start', { draft: { ...draft(botId), expectedVersion: 2 }, actionId: 'after-edit' });
+  expect(started).toMatchObject({ ok: true, value: { status: 'accepted', job: { botVersion: 2 } } });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  expect(run.mock.calls[0][0].context.instructions).toBe('New pinned instructions');
+  await vi.waitFor(async () => expect(await invoke('bots:snapshot')).toMatchObject({
+    value: { jobs: [{ botVersion: 2, state: 'completed' }] },
+  }));
+});
+
 it('revokes fixture read access before the runner acknowledges Stop', async () => {
   let entered!: () => void;
   const running = new Promise<void>((resolve) => { entered = resolve; });
