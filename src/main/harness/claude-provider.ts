@@ -1,6 +1,6 @@
 /** Claude Code provider routing, launch env scrubbing, project instructions, commands, and pre-session model discovery. */
 import path from 'node:path';
-import { query, type SDKUserMessage, type SettingSource, type SlashCommand } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKUserMessage, SettingSource, SlashCommand } from '@anthropic-ai/claude-agent-sdk';
 import { assertEndpointUrl } from '../../shared/endpoint-policy';
 import type { HarnessCommand } from '../../shared/harness-commands';
 import { anthropicAuthFor, anthropicBaseUrlFor, ANTHROPIC_DEFAULT_BASE_URL, isClaudeCapableProvider } from '../../shared/providers';
@@ -10,6 +10,7 @@ import { claudeSdkCatalog } from '../models/claude-catalog';
 import { resolveProviderApiKey } from '../models/providers';
 import { AsyncQueue, withTimeout } from '../util/async';
 import { exists } from '../util/fs';
+import { claudeAgentSdk } from '../sdks';
 import { projectInstructionBlock } from './project-instructions';
 
 export const APP_ID = 'vocs-code/0.1.0';
@@ -156,6 +157,7 @@ export async function listClaudeModels(
   envOverlay: Record<string, string | undefined> = {},
   settingSources: SettingSource[] = []
 ): Promise<ModelInfo[]> {
+  const { query } = await claudeAgentSdk();
   const input = new AsyncQueue<SDKUserMessage>();
   const abortController = new AbortController();
   const env = scrubClaudeLaunchEnv(process.env);
