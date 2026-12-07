@@ -196,9 +196,6 @@ export class ClaudeAdapter implements HarnessAdapter {
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
-    // Loads alongside the option building below; only the first session of a run waits for it.
-    const sdk = claudeAgentSdk();
-    sdk.catch(() => undefined);
     const meta = this.ctx.session();
     this.fastModeModel = meta.config.model ?? meta.activeModel;
     this.fastMode = meta.config.fastMode === true;
@@ -244,7 +241,8 @@ export class ClaudeAdapter implements HarnessAdapter {
       } else this.ctx.log('warn', `[claude] ${kind.label} gateway MCP unavailable; skipping it for this launch`);
     }
     try {
-      const { query } = await sdk;
+      // Loaded on the first session of a run, not with the app (src/main/sdks.ts).
+      const { query } = await claudeAgentSdk();
       this.q = query({ prompt: this.input, options });
     } catch (error) {
       await this.gatewayBridges.closeAll();
