@@ -4,7 +4,20 @@ name: Engine core
 on:
   pull_request:
     branches: [develop, master]
-    paths: ['engine/**', '.github/workflows/engine-core.yml', 'scripts/engine-check.mjs']
+    paths:
+      - 'engine/**'
+      - '.github/workflows/engine-core.yml'
+      - 'scripts/engine-check.mjs'
+      - 'scripts/package-engine.mjs'
+      - 'scripts/engine-smoke.mjs'
+      - 'scripts/build-engine-worker.mjs'
+      # The worker bundle inlines the Pi adapter and its npm dependencies.
+      - 'src/engine-worker/**'
+      - 'src/main/harness/pi*.ts'
+      - 'src/main/pi/**'
+      - 'resources/pi/**'
+      - 'package-lock.json'
+      - 'docs/ENGINE.md'
   workflow_dispatch:
 
 permissions:
@@ -32,14 +45,52 @@ jobs:
       - run: node scripts/engine-check.mjs static
       - run: node scripts/engine-check.mjs test
 
+  # ENG-01 and ENG-08: build the standalone package and smoke it from a copy outside the checkout.
+  package:
+    name: Engine package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # The worker bundle needs the dev toolchain; NODE_ENV=production would drop it.
+      - run: npm ci --include=dev
+        env:
+          NODE_ENV: development
+      - run: rustup show
+        working-directory: engine
+      - run: node scripts/package-engine.mjs --out "${{ runner.temp }}/engine-package"
+      - name: Clean-host smoke
+        shell: bash
+        run: |
+          package=$(ls -d "$RUNNER_TEMP"/engine-package/vocs-engine-*)
+          node scripts/engine-smoke.mjs "$package" | tee "$RUNNER_TEMP/engine-package/smoke.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: vocs-engine-${{ matrix.os }}
+          path: ${{ runner.temp }}/engine-package
+          if-no-files-found: ignore
+          retention-days: 7
+
   engine:
     name: engine
-    needs: [workspace]
+    needs: [workspace, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require both workspace checks
+      - name: Require the workspace and package checks
         env:
-          RESULT: ${{ needs.workspace.result }}
-        run: test "$RESULT" = success
+          WORKSPACE: ${{ needs.workspace.result }}
+          PACKAGE: ${{ needs.package.result }}
+        run: test "$WORKSPACE" = success && test "$PACKAGE" = success

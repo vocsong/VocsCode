@@ -6,6 +6,8 @@ await build({
   root,
   configFile: false,
   publicDir: false,
+  // Inline every npm dependency so the bundle runs from a package with no node_modules.
+  ssr: { noExternal: true },
   build: {
     ssr: 'src/engine-worker/index.ts',
     target: 'node22',
