@@ -139,38 +139,80 @@ pub fn workspace(path: &str) -> Option<String> {
     }
     let canonical = fs::canonicalize(path).ok()?;
     // A Job never writes into the desktop app's profile.
-    if !canonical.is_dir() || inside_desktop_profile(&canonical) {
+    if !canonical.is_dir() || desktop_profile_conflict(&canonical).is_some() {
         return None;
     }
     canonical.to_str().map(str::to_owned)
 }
 
+/// Why a directory must not hold engine state or a Job workspace.
+pub enum ProfileConflict {
+    /// The directory is, or is inside, a Vocs Code desktop profile.
+    Inside,
+    /// The desktop profile, or the directory, cannot be located, so the check cannot pass.
+    Unknown,
+}
+
+impl ProfileConflict {
+    pub fn message(&self, what: &str) -> String {
+        match self {
+            Self::Inside => {
+                format!("{what} is inside a Vocs Code desktop profile; choose a separate directory")
+            }
+            Self::Unknown => format!(
+                "cannot tell whether the {what} is inside a Vocs Code desktop profile; set {}",
+                if cfg!(windows) {
+                    "APPDATA or USERPROFILE"
+                } else {
+                    "HOME or XDG_CONFIG_HOME"
+                }
+            ),
+        }
+    }
+}
+
 /// Profile directories the Vocs Code desktop app owns. The engine never keeps its state inside one,
-/// so a pilot operation cannot write desktop data (spec decision D01, section 4 item 3).
-fn desktop_profiles() -> Vec<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let app_data = if cfg!(windows) {
-        var("APPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|home| {
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-        })
-    } else {
-        var("XDG_CONFIG_HOME")
+/// so a pilot operation cannot write desktop data (spec decision D01, section 4 item 3). Electron
+/// takes its appData root from the OS (the Roaming known folder on Windows, `XDG_CONFIG_HOME` or
+/// `~/.config` on Linux), so every root it may resolve to is checked. `None` means no root can be
+/// found, which the guard treats as a conflict rather than as "no profile".
+fn desktop_profiles() -> Option<Vec<PathBuf>> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-            .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".config")))
     };
-    let mut profiles: Vec<PathBuf> = app_data
-        .map(|root| {
-            ["Vocs Code", "Vocs Code (Dev)"]
-                .map(|name| root.join(name))
-                .to_vec()
-        })
-        .unwrap_or_default();
-    profiles.extend(var("VOCS_CODE_USER_DATA").map(PathBuf::from));
-    profiles
+    let roots: Vec<PathBuf> = if cfg!(windows) {
+        [
+            var("APPDATA"),
+            var("USERPROFILE").map(|home| home.join("AppData").join("Roaming")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    } else if cfg!(target_os = "macos") {
+        var("HOME")
+            .map(|home| home.join("Library").join("Application Support"))
+            .into_iter()
+            .collect()
+    } else {
+        [
+            var("XDG_CONFIG_HOME"),
+            var("HOME").map(|home| home.join(".config")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    };
+    if roots.is_empty() {
+        return None;
+    }
+    let mut profiles: Vec<PathBuf> = roots
+        .iter()
+        .flat_map(|root| ["Vocs Code", "Vocs Code (Dev)"].map(|name| root.join(name)))
+        .collect();
+    profiles.extend(var("VOCS_CODE_USER_DATA"));
+    Some(profiles)
 }
 
 /// A path comparable across links, 8.3 names, verbatim prefixes and (on Windows) letter case: the
@@ -206,27 +248,32 @@ fn comparable(path: &Path) -> Option<String> {
     })
 }
 
-fn inside_desktop_profile(path: &Path) -> bool {
+/// Fails closed: a directory or profile root that cannot be compared is a conflict.
+pub fn desktop_profile_conflict(path: &Path) -> Option<ProfileConflict> {
+    let Some(profiles) = desktop_profiles() else {
+        return Some(ProfileConflict::Unknown);
+    };
     let Some(path) = comparable(path) else {
-        return true; // fail closed: a path we cannot compare is not accepted
+        return Some(ProfileConflict::Unknown);
     };
     let separator = std::path::MAIN_SEPARATOR;
-    desktop_profiles()
-        .iter()
-        .filter_map(|root| comparable(root))
-        .any(|root| {
-            let root = root.trim_end_matches(separator);
-            path == root || path.starts_with(&format!("{root}{separator}"))
-        })
+    for root in &profiles {
+        let Some(root) = comparable(root) else {
+            return Some(ProfileConflict::Unknown);
+        };
+        let root = root.trim_end_matches(separator);
+        if path == root || path.starts_with(&format!("{root}{separator}")) {
+            return Some(ProfileConflict::Inside);
+        }
+    }
+    None
 }
 
 pub fn mailbox(path: &Path, create: bool) -> Result<(PathBuf, FileMailbox)> {
     let path =
         std::path::absolute(path).map_err(|_| Failure::unavailable("invalid state directory"))?;
-    if inside_desktop_profile(&path) {
-        return Err(Failure::usage(
-            "state directory is inside a Vocs Code desktop profile; choose a separate directory",
-        ));
+    if let Some(conflict) = desktop_profile_conflict(&path) {
+        return Err(Failure::usage(conflict.message("state directory")));
     }
     let private = (if create {
         PrivateDir::create(&path)

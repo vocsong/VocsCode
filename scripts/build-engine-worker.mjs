@@ -1,18 +1,51 @@
+/**
+ * Build the self-contained Node worker bundle for the Vocs Engine:
+ * node scripts/build-engine-worker.mjs   (writes dist/engine-worker/worker.mjs)
+ * Every npm dependency is inlined and the only imports left are Node built-ins; the build fails if
+ * anything else stays external. The worker serves Pi only, so the Cursor SDK, which desktop modules
+ * in the graph load lazily, is replaced by a stub that throws.
+ */
+import { builtinModules } from 'node:module';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-await build({
-  root,
-  configFile: false,
-  publicDir: false,
-  // Inline every npm dependency so the bundle runs from a package with no node_modules.
-  ssr: { noExternal: true },
-  build: {
-    ssr: 'src/engine-worker/index.ts',
-    target: 'node22',
-    outDir: 'dist/engine-worker',
-    emptyOutDir: true,
-    rollupOptions: { output: { entryFileNames: 'worker.mjs', inlineDynamicImports: true } },
-  },
-});
+const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
+const allowedExternal = (id) => builtins.has(id) || id.startsWith('node:');
+
+/** Build the worker bundle as `<outDir>/worker.mjs`. */
+export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine-worker'), { logLevel } = {}) {
+  await build({
+    root,
+    configFile: false,
+    publicDir: false,
+    logLevel,
+    resolve: { alias: { '@cursor/sdk': path.join(root, 'src', 'engine-worker', 'cursor-sdk-unavailable.ts') } },
+    // Inline every npm dependency so the bundle runs from a package with no node_modules.
+    ssr: { noExternal: true },
+    build: {
+      ssr: 'src/engine-worker/index.ts',
+      target: 'node22',
+      outDir,
+      emptyOutDir: true,
+      rollupOptions: {
+        output: { entryFileNames: 'worker.mjs', inlineDynamicImports: true },
+        plugins: [{
+          name: 'engine-worker-externals',
+          generateBundle(_options, bundle) {
+            const left = Object.values(bundle)
+              .flatMap((chunk) => (chunk.type === 'chunk' ? [...chunk.imports, ...chunk.dynamicImports] : []))
+              .filter((id) => !allowedExternal(id));
+            if (left.length) this.error(`engine worker bundle must not import ${[...new Set(left)].join(', ')}`);
+          },
+        }],
+      },
+    },
+  });
+  return path.join(outDir, 'worker.mjs');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await buildEngineWorker();
+}

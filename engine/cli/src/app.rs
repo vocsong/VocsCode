@@ -95,8 +95,13 @@ fn init(state: &Path, mut flags: Flags) -> Result<u8> {
 }
 
 fn workspace(path: &str) -> Result<String> {
-    local::workspace(path)
-        .ok_or_else(|| Failure::usage("workspace must identify an existing absolute directory"))
+    local::workspace(path).ok_or_else(|| {
+        let existing = Path::new(path).is_absolute() && Path::new(path).is_dir();
+        match local::desktop_profile_conflict(Path::new(path)).filter(|_| existing) {
+            Some(conflict) => Failure::usage(conflict.message("workspace")),
+            None => Failure::usage("workspace must identify an existing absolute directory"),
+        }
+    })
 }
 
 fn administer(state: &Path, mut flags: Flags, create: bool) -> Result<u8> {

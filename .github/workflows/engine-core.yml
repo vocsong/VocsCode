@@ -11,11 +11,13 @@ on:
       - 'scripts/package-engine.mjs'
       - 'scripts/engine-smoke.mjs'
       - 'scripts/build-engine-worker.mjs'
-      # The worker bundle inlines the Pi adapter and its npm dependencies.
+      # The worker bundle inlines desktop main-process and shared modules (the Pi adapter, runtime,
+      # settings, models) and their npm dependencies, so any of them can change the package.
       - 'src/engine-worker/**'
-      - 'src/main/harness/pi*.ts'
-      - 'src/main/pi/**'
+      - 'src/main/**'
+      - 'src/shared/**'
       - 'resources/pi/**'
+      - 'resources/skills/**'
       - 'package-lock.json'
       - 'docs/ENGINE.md'
   workflow_dispatch:
