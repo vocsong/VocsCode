@@ -55,6 +55,21 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
+/**
+ * JSON its owner serialized already, as `JSON.stringify(data, null, 2)`, for `writeJson`. The text is
+ * fixed the moment it is made, so a caller whose data keeps changing while the write waits its turn
+ * needs no deep copy to freeze it, and the file gets exactly the bytes `writeJson(file, data)` would
+ * have written at that moment.
+ */
+export class SerializedJson {
+  constructor(readonly text: string) {}
+}
+
+/** `JSON.stringify(data, null, 2)` now, for `writeJson` to write later. */
+export function serializeJson(data: unknown): SerializedJson {
+  return new SerializedJson(JSON.stringify(data, null, 2));
+}
+
 async function writeJsonOnce(file: string, data: unknown, mode?: number): Promise<void> {
   await ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.${(tmpCounter = (tmpCounter + 1) % 1_000_000)}.tmp`;
@@ -63,7 +78,7 @@ async function writeJsonOnce(file: string, data: unknown, mode?: number): Promis
     try {
       // Secret stores pass 0600 so the restrictive mode is present before the atomic rename.
       if (mode !== undefined) await handle.chmod(mode);
-      await handle.writeFile(JSON.stringify(data, null, 2), 'utf8');
+      await handle.writeFile(data instanceof SerializedJson ? data.text : JSON.stringify(data, null, 2), 'utf8');
       // Flush to disk before the rename: without the fsync an unclean shutdown can leave the
       // renamed target zero-filled (size intact, data still in cache), wiping the store.
       await handle.sync();

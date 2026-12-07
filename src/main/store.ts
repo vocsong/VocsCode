@@ -3,7 +3,8 @@ import { sanitizePersistedContextUsage } from '../shared/compaction';
 import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
 import { assertOrdinarySession, isManagedSession, isManagedSessionId, readManagedProvenance } from './managed-session';
-import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
+import { shareHarnessCommandList } from './harness/commands';
+import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, serializeJson, writeJson, writeText, type SerializedJson } from './util/fs';
 import { promises as fs } from 'node:fs';
 
 type PendingTranscriptItem = { item: TranscriptItem; afterPersist?: () => void };
@@ -80,6 +81,7 @@ export class SessionStore {
       // A previous process's tier observation is never evidence for a resumed request.
       if (s.fastModeStatus || s.config?.fastMode === true) s.fastModeStatus = { state: s.config?.fastMode === true ? 'requested' : 'off' };
       if (sanitizePersistedContextUsage(s.config?.harness, s.usage)) sanitizedContext++;
+      if (Array.isArray(s.harnessCommandList)) s.harnessCommandList = shareHarnessCommandList(s.harnessCommandList);
     }
     if (sanitizedContext) await this.flushIndex();
     this.log('info', `loaded ${this.sessions.length} session(s)${reset ? `; ${reset} were still running at the last shutdown and are now idle` : ''}${sanitizedContext ? `; cleared inflated context count on ${sanitizedContext} claude session(s)` : ''}`);
@@ -251,12 +253,16 @@ export class SessionStore {
     return next;
   }
 
-  /** Strip ephemeral live fields before persisting `sessions.json`. */
-  private persistedSnapshot(list: readonly SessionMeta[]): SessionMeta[] {
-    return list.map((s) => {
+  /**
+   * `sessions.json` for this list as it stands now, without the ephemeral live fields. Serialized at
+   * once rather than deep-copied: writeJson only writes after asynchronous filesystem work, and a
+   * copy of every session (about 30 ms on a large profile) existed only to freeze them until then.
+   */
+  private persistedSnapshot(list: readonly SessionMeta[]): SerializedJson {
+    return serializeJson(list.map((s) => {
       const { ongoing: _ongoing, pullRequest: _pullRequest, ...rest } = s;
-      return structuredClone(rest);
-    });
+      return rest;
+    }));
   }
 
   private flushIndex(): Promise<void> {
@@ -264,7 +270,7 @@ export class SessionStore {
     if (this.pendingIndexWrite) return this.pendingIndexWrite;
     const run = this.writeQueue.then(() => {
       this.pendingIndexWrite = null;
-      // writeJson serializes after asynchronous filesystem work; detach nested mutable meta now.
+      // writeJson writes after asynchronous filesystem work; the snapshot is taken now.
       return writeJson(this.indexFile, this.persistedSnapshot(this.sessions));
     });
     this.pendingIndexWrite = run;
