@@ -1,11 +1,14 @@
 /**
  * Run the standalone Rust checks from the repository root:
- * node scripts/engine-check.mjs static|test|pi|readiness
+ * node scripts/engine-check.mjs static|test|pi|readiness [--package <dir>]
  * static checks formatting and Clippy; test runs the locked workspace suite.
  * pi and readiness build the Node worker for opt-in CLI proofs on Windows or Linux.
  * pi needs VOCS_CODE_PI_SDK_PACKAGE_DIR; readiness uses only local fake CLIs.
+ * With --package (test, pi or readiness), the CLI suites run against a built engine package
+ * (scripts/package-engine.mjs): its vocs-engine binary, worker bundle and resources.
  */
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,9 +19,14 @@ const commands = {
   pi: [['test', '--locked', '-p', 'vocs-engine-cli', '--test', 'pi_offline', '--', '--ignored']],
   readiness: [['test', '--locked', '-p', 'vocs-engine-cli', '--test', 'readiness_offline', '--', '--ignored', '--nocapture']],
 };
-const mode = process.argv[2];
-if (process.argv.length !== 3 || !Object.hasOwn(commands, mode)) {
-  console.error('Usage: node scripts/engine-check.mjs static|test|pi|readiness');
+const [mode, flag, packageArg, ...extra] = process.argv.slice(2);
+const packaged = flag === '--package';
+if (
+  !Object.hasOwn(commands, mode) ||
+  extra.length !== 0 ||
+  (flag !== undefined && (!packaged || !packageArg || mode === 'static'))
+) {
+  console.error('Usage: node scripts/engine-check.mjs static|test|pi|readiness [--package <dir>]');
   process.exit(2);
 }
 
@@ -29,6 +37,22 @@ const options = {
   stdio: 'inherit',
 };
 const optIn = mode === 'pi' || mode === 'readiness';
+let pkg;
+if (packaged) {
+  const dir = resolve(packageArg);
+  pkg = {
+    bin: join(dir, 'bin', process.platform === 'win32' ? 'vocs-engine.exe' : 'vocs-engine'),
+    worker: join(dir, 'worker', 'worker.mjs'),
+    resources: join(dir, 'resources'),
+  };
+  const missing = Object.values(pkg).filter((path) => !existsSync(path));
+  if (missing.length) {
+    console.error(`Not an engine package (missing ${missing.join(', ')}); build one with scripts/package-engine.mjs.`);
+    process.exit(2);
+  }
+  // Only the CLI suites start vocs-engine; the other crates' tests are unaffected.
+  options.env.VOCS_ENGINE_BIN = pkg.bin;
+}
 if (optIn) {
   if (process.platform !== 'win32' && process.platform !== 'linux') {
     console.error('The offline CLI proofs are supported only on Windows and Linux.');
@@ -40,15 +64,17 @@ if (optIn) {
     process.exit(2);
   }
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const build = spawnSync(process.execPath, ['scripts/build-engine-worker.mjs'], { cwd: root, stdio: 'inherit' });
-  if (build.error || build.signal) {
-    console.error(`Could not build the engine worker: ${build.error?.message ?? build.signal}`);
+  if (!pkg) {
+    const build = spawnSync(process.execPath, ['scripts/build-engine-worker.mjs'], { cwd: root, stdio: 'inherit' });
+    if (build.error || build.signal) {
+      console.error(`Could not build the engine worker: ${build.error?.message ?? build.signal}`);
+    }
+    if (build.status !== 0) process.exit(build.status ?? 1);
   }
-  if (build.status !== 0) process.exit(build.status ?? 1);
   Object.assign(options.env, {
     VOCS_ENGINE_NODE: process.execPath,
-    VOCS_ENGINE_WORKER: join(root, 'dist', 'engine-worker', 'worker.mjs'),
-    VOCS_ENGINE_RESOURCES: join(root, 'resources'),
+    VOCS_ENGINE_WORKER: pkg?.worker ?? join(root, 'dist', 'engine-worker', 'worker.mjs'),
+    VOCS_ENGINE_RESOURCES: pkg?.resources ?? join(root, 'resources'),
   });
   if (mode === 'pi') options.env.VOCS_CODE_PI_SDK_PACKAGE_DIR = resolve(sdk);
 }

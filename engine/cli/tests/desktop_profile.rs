@@ -12,9 +12,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use support::{Temp, profile_parent};
-
-const ENGINE: &str = env!("CARGO_BIN_EXE_vocs-engine");
+use support::{Temp, engine_binary, profile_parent};
 
 /// The environment variable that holds the desktop app's appData root on this platform.
 const APP_DATA: &str = if cfg!(windows) {
@@ -58,7 +56,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 fn engine(env: &[(&str, &Path)], args: &[&str], state: &Path) -> (Option<i32>, String) {
-    let mut command = Command::new(ENGINE);
+    let mut command = Command::new(engine_binary());
     command
         .args(args)
         .arg("--state")
