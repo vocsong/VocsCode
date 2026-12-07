@@ -272,7 +272,8 @@ const dayLabels = new Map<number, string>();
 
 export function utcDayOf(ts: number): string {
   if (!(ts >= -MAX_DATE_MS && ts <= MAX_DATE_MS)) return new Date(ts).toISOString().slice(0, 10);
-  const day = Math.floor(ts / DAY_MS);
+  // `Date` truncates a fractional time toward zero, so the day is that of the truncated value.
+  const day = Math.floor(Math.trunc(ts) / DAY_MS);
   let label = dayLabels.get(day);
   if (label === undefined) {
     label = new Date(ts).toISOString().slice(0, 10);
