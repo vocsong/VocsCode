@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
 import type { SessionMeta } from '../../../shared/types';
-import { invoke, isWeb } from '../api';
+import { canInvoke, invoke, isWeb } from '../api';
 import { useTranscriptCapabilities } from '../capabilities';
 import { installMarkdownHandlers } from '../markdown';
 import { useStore } from '../store';
@@ -57,7 +58,28 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // rows never run `s.sessions.find(...)` on every session status/usage push.
   const storeCwd = useStore((s) => s.sessions.find((candidate) => candidate.id === session.id)?.cwd);
   const canOpenPr = useStore((s) => !isWeb && s.activeId === session.id && s.sessions.some((candidate) => candidate.id === session.id));
-  const sessionCtx = useMemo(() => ({ cwd: storeCwd, canOpenPr }), [storeCwd, canOpenPr]);
+  const prRepo = githubRepoFromUrl(session.pullRequest?.url);
+  const needsRepoSlug = useMemo(
+    () => !prRepo && !isWeb && items.some((i) => i.kind === 'assistant' && containsPullRequestShorthand(i.text)),
+    [prRepo, items]
+  );
+  const [resolvedRepo, setResolvedRepo] = useState<{ sessionId: string; cwd: string; slug: string | undefined } | null>(null);
+  useEffect(() => {
+    if (!needsRepoSlug || !canInvoke('git:repoSlug')) return;
+    let activeLookup = true;
+    void invoke('git:repoSlug', { sessionId: session.id })
+      .then((slug) => {
+        if (!activeLookup) return;
+        const normalized = slug ?? undefined;
+        setResolvedRepo({ sessionId: session.id, cwd: session.cwd, slug: isGithubRepoSlug(normalized) ? normalized : undefined });
+      })
+      .catch(() => {
+        if (activeLookup) setResolvedRepo({ sessionId: session.id, cwd: session.cwd, slug: undefined });
+      });
+    return () => { activeLookup = false; };
+  }, [needsRepoSlug, session.id, session.cwd]);
+  const githubRepo = prRepo ?? (resolvedRepo?.sessionId === session.id && resolvedRepo.cwd === session.cwd ? resolvedRepo.slug : undefined);
+  const sessionCtx = useMemo(() => ({ cwd: storeCwd, canOpenPr, githubRepo }), [storeCwd, canOpenPr, githubRepo]);
   const caps = useTranscriptCapabilities();
   const ref = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);

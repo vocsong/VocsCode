@@ -35,6 +35,7 @@ import {
   gitUpdateBranch,
   gitWorktrees,
   removeWorktree,
+  repoSlug,
   type SessionPrQuery
 } from '../git';
 import { BotPrivateFiles } from '../bots/private-files';
@@ -55,6 +56,16 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   const { deps, handle, cwdOf, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
   const { settings, sessions } = deps;
   const privateFiles = () => new BotPrivateFiles(deps.desktop.userDataPath());
+  // Cache `owner/repo` per checkout cwd so transcript PR shorthand does not spawn git repeatedly.
+  const repoSlugCache = new Map<string, Promise<string | null>>();
+  const cachedRepoSlug = (cwd: string): Promise<string | null> => {
+    let pending = repoSlugCache.get(cwd);
+    if (!pending) {
+      pending = repoSlug(cwd).then((slug) => slug ?? null, () => null);
+      repoSlugCache.set(cwd, pending);
+    }
+    return pending;
+  };
 
   // Neither probe takes a session id, so both gate on a folder the app already knows about (or one
   // the local user just picked): a paired browser must not be able to walk the host's disk.
@@ -167,15 +178,24 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:setupStatus', ({ sessionId }) => gitSetupStatus(cwdOf(sessionId)));
   handle('git:init', ({ sessionId }) => gitInit(cwdOf(sessionId)));
   handle('git:initialCommit', ({ sessionId, message }) => gitCommit(cwdOf(sessionId), message, privateFiles(), { initial: true }));
-  handle('git:setRemote', ({ sessionId, url }) => gitSetRemote(cwdOf(sessionId), url));
+  handle('git:setRemote', async ({ sessionId, url }) => {
+    const cwd = cwdOf(sessionId);
+    const r = await gitSetRemote(cwd, url);
+    if (r.ok) repoSlugCache.delete(cwd);
+    return r;
+  });
   handle('git:push', async ({ sessionId }) => {
     const r = await gitPush(cwdOf(sessionId));
     if (r.ok) sessions.refreshGitState(sessionId);
     return r;
   });
   handle('git:createGitHubRepo', async ({ sessionId, name, private: isPrivate }) => {
-    const r = await gitCreateGitHubRepo(cwdOf(sessionId), name, !!isPrivate);
-    if (r.ok) sessions.refreshGitState(sessionId);
+    const cwd = cwdOf(sessionId);
+    const r = await gitCreateGitHubRepo(cwd, name, !!isPrivate);
+    if (r.ok) {
+      repoSlugCache.delete(cwd);
+      sessions.refreshGitState(sessionId);
+    }
     return r;
   });
   handle('git:setIdentity', ({ sessionId, name, email, global }) => gitSetIdentity(cwdOf(sessionId), name, email, !!global));
@@ -202,6 +222,10 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     const { sessionId, url } = z.strictObject({ sessionId: z.string(), url: z.string() }).parse(input);
     if (!sessions.get(sessionId)) throw new Error('Session not found');
     return gitPullRequest(url);
+  });
+  handle('git:repoSlug', (input) => {
+    const { sessionId } = z.strictObject({ sessionId: sessionIdSchema }).parse(input);
+    return cachedRepoSlug(cwdOf(sessionId));
   });
   handle('git:issues', ({ sessionId }) => gitIssues(cwdOf(sessionId)));
   handle('git:issueComments', ({ sessionId, number }) => gitIssueComments(cwdOf(sessionId), number));

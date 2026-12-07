@@ -145,6 +145,42 @@ describe('renderMarkdown file references', () => {
     const html = renderMarkdown('Open file:///G:/proj/report.html and https://example.com/a/b.ts directly.', { fileLinks: true });
     expect(html).not.toContain('data-file');
   });
+
+  it('keeps line suffixes and trailing-slash folders on plain prose paths without false positives', () => {
+    const html = renderMarkdown('Check src/app.ts:42, src/foo.ts#L10-L20, docs/wiki/, and .vstack/ — skip w/ and either/or.', { fileLinks: true });
+    const el = document.createElement('div');
+    el.innerHTML = html;
+    const refs = [...el.querySelectorAll('a.file-ref')].map((a) => [a.getAttribute('data-file'), a.getAttribute('data-line'), a.textContent]);
+    expect(refs).toEqual([
+      ['src/app.ts', '42', 'src/app.ts:42'],
+      ['src/foo.ts', '10', 'src/foo.ts#L10-L20'],
+      ['docs/wiki/', null, 'docs/wiki/'],
+      ['.vstack/', null, '.vstack/']
+    ]);
+  });
+
+  it('auto-links PR shorthand in prose only when githubRepo is supplied, respecting code, explicit links, and cache isolation', () => {
+    const md = 'See **PR #27**, pull request #26, `PR #99`, [PR #12](https://github.com/other/repo/pull/12), and PR #0.';
+    const plain = renderMarkdown(md, { fileLinks: true });
+    const plainEl = document.createElement('div');
+    plainEl.innerHTML = plain;
+    expect([...plainEl.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['PR #12', 'https://github.com/other/repo/pull/12']
+    ]);
+
+    const repoA = renderMarkdown(md, { fileLinks: true, githubRepo: 'owner/repo-a' });
+    const elA = document.createElement('div');
+    elA.innerHTML = repoA;
+    expect([...elA.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['PR #27', 'https://github.com/owner/repo-a/pull/27'],
+      ['pull request #26', 'https://github.com/owner/repo-a/pull/26'],
+      ['PR #12', 'https://github.com/other/repo/pull/12']
+    ]);
+
+    const repoB = renderMarkdown(md, { fileLinks: true, githubRepo: 'owner/repo-b' });
+    expect(repoB).toContain('https://github.com/owner/repo-b/pull/27');
+    expect(repoB).not.toContain('owner/repo-a');
+  });
 });
 
 describe('every coloured link opens something', () => {

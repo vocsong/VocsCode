@@ -1,6 +1,7 @@
 /** Markdown rendering for transcript messages, sanitized before it reaches the DOM. */
 import DOMPurify from 'dompurify';
 import { Marked, Renderer, type RendererObject, type Tokens } from 'marked';
+import { isGithubRepoSlug, matchPullRequestShorthand } from '../../shared/github-pull-request';
 import { joinRelative, parseFileLink, parseFileRef, type FileRef } from './file-refs';
 import { isWeb } from './api';
 import { installMermaidDiagrams } from './mermaid-diagrams';
@@ -23,6 +24,11 @@ export interface MarkdownOptions {
    * file are relative to that file (`../src/a.ts` in `docs/guide.md`), not to the workspace root.
    */
   fileBase?: string;
+  /**
+   * GitHub `owner/repo` slug for the active session. When set alongside `fileLinks`, explicit
+   * pull-request shorthand (`PR #27`, `pull request #27`) in prose expands to a GitHub PR link.
+   */
+  githubRepo?: string;
 }
 
 /** Extra attributes on a file reference: the line number, when the mention carried one. */
@@ -32,6 +38,7 @@ const fileTitle = (ref: FileRef): string =>
 
 /** Per-parse state; `parse` is synchronous, so module scope is safe. */
 let fileBase: string | undefined;
+let activeGithubRepo: string | undefined;
 /** Inside a link, a code span is part of the link's text, never a second, nested file link. */
 let linkDepth = 0;
 
@@ -45,30 +52,47 @@ function linkFileRef(href: string): FileRef | null {
 }
 
 /**
- * Paths an author wrote as plain prose: a drive path (`G:\repo\out`) or a relative path carrying a
- * known file extension (`src/app.ts`). Prose is not marked as a path the way a code span is, so the
- * filter stays stricter than `any` in `file-refs`: no separator-only folders, no unknown
- * extensions. A token that would only confuse a reader stays text.
+ * Paths an author wrote as plain prose: a drive path (`G:\repo\out`), a relative path carrying a
+ * known file extension with an optional `:line` / `#Lline` suffix (`src/app.ts:42`), or an explicit
+ * trailing-slash folder (`docs/wiki/`, `.vstack/`). Prose is not marked as a path the way a code
+ * span is, so single-segment non-dot folders (`w/`) and slash-separated prose (`either/or`) stay text.
  */
-const PROSE_PATH = /(?<![\w/.@-])(?:[A-Za-z]:[\\/][^\s<>"'`|?*]+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,9})/g;
+const PROSE_PATH =
+  /(?<![\w/.@:-])(?:[A-Za-z]:[\\/][^\s<>"'`|?*]+|(?:[A-Za-z0-9_.@-]+\/)+[A-Za-z0-9_.@-]+\.[A-Za-z][A-Za-z0-9]{0,9}(?:(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?)|(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?))?|(?:(?:[A-Za-z0-9_.@-]+\/){2,}|\.[A-Za-z0-9_-]+\/))/g;
 
-/** Escapes everything the prose did not turn into a file reference. */
-function linkProsePaths(text: string): string {
+/** Links explicit `PR #N` / `pull request #N` mentions in an unlinked prose gap and escapes the rest. */
+function linkPrShorthand(text: string, web: boolean): string {
+  const repo = activeGithubRepo;
+  if (!repo) return escapeHtml(text);
+  let out = '';
+  let at = 0;
+  for (const match of matchPullRequestShorthand(text)) {
+    const start = match.index ?? 0;
+    const href = `https://github.com/${repo}/pull/${match[1]}`;
+    out += escapeHtml(text.slice(at, start)) +
+      `<a href="${escapeHtml(href)}" target="_blank" rel="${web ? 'noopener noreferrer' : 'noreferrer'}">${escapeHtml(match[0])}</a>`;
+    at = start + match[0].length;
+  }
+  return out + escapeHtml(text.slice(at));
+}
+
+/** Escapes everything the prose did not turn into a file reference or pull-request link. */
+function linkProsePaths(text: string, web: boolean): string {
   let out = '';
   let at = 0;
   for (const match of text.matchAll(PROSE_PATH)) {
     const trimmed = match[0].replace(/[.,;:)\]]+$/, '');
     const start = match.index ?? 0;
-    // A drive path has no extension filter: `G:\repo\name` is unambiguous. A relative one is
-    // matched only by the extension regex above, so `parseFileRef` cannot turn prose into a link.
+    // A drive path has no extension filter: `G:\repo\name` is unambiguous. Relative file/folder
+    // branches are already narrowed above so `parseFileRef` cannot turn prose into a link.
     const ref = trimmed.length > 2 ? parseFileRef(trimmed, { link: true, any: /^[A-Za-z]:[\\/]/.test(trimmed) }) : null;
     if (!ref) continue;
     const inner = escapeHtml(trimmed);
-    out += escapeHtml(text.slice(at, start)) +
+    out += linkPrShorthand(text.slice(at, start), web) +
       `<a class="file-ref" role="link" tabindex="0" data-file="${escapeHtml(ref.path)}"${fileAttrs(ref)} title="${escapeHtml(fileTitle(ref))}">${inner}</a>`;
     at = start + trimmed.length;
   }
-  return out + escapeHtml(text.slice(at));
+  return out + linkPrShorthand(text.slice(at), web);
 }
 
 function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
@@ -120,7 +144,7 @@ function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
       if (t.escaped) return escapeHtml(t.text);
       // A link's own text is not a second link (no nested anchors), and the plain renderer used for
       // skills and issue bodies leaves paths as text.
-      return fileLinks && linkDepth === 0 ? linkProsePaths(t.text) : escapeHtml(t.text);
+      return fileLinks && linkDepth === 0 ? linkProsePaths(t.text, web) : escapeHtml(t.text);
     },
     html({ text }) {
       // Authored HTML cannot declare a file reference. `data-file`/`data-line` are the renderer's
@@ -162,7 +186,10 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   const fileLinks = !!opts.fileLinks;
   const web = opts.web ?? isWeb;
   const base = fileLinks ? opts.fileBase : undefined;
-  const key = opts.cache === false ? undefined : `${fileLinks ? 'L' : 'P'}${web ? 'W' : ''}${base !== undefined ? `B${base.length}:${base}` : ''}:${md}`;
+  const repo = fileLinks && isGithubRepoSlug(opts.githubRepo) ? opts.githubRepo : undefined;
+  const key = opts.cache === false
+    ? undefined
+    : `${fileLinks ? 'L' : 'P'}${web ? 'W' : ''}${base !== undefined ? `B${base.length}:${base}` : ''}${repo !== undefined ? `R${repo.length}:${repo}` : ''}:${md}`;
   if (key !== undefined) {
     const hit = cache.get(key);
     if (hit !== undefined) {
@@ -173,6 +200,7 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   }
   let html: string;
   fileBase = base;
+  activeGithubRepo = repo;
   linkDepth = 0;
   try {
     html = renderer(fileLinks, web).parse(md, { async: false });
@@ -180,6 +208,7 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
     html = `<pre>${escapeHtml(md)}</pre>`;
   } finally {
     fileBase = undefined;
+    activeGithubRepo = undefined;
   }
   // Only web links survive sanitisation; relative, file:, mailto: and custom-scheme hrefs are
   // stripped, matching the main-process app:openExternal handler which only opens http(s).
