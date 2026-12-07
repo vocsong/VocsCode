@@ -95,6 +95,12 @@ export class SearchIndex {
   private resync = new Set<string>();
   private flushTimer: NodeJS.Timeout | null = null;
   private statements = new Map<string, unknown>();
+  /**
+   * The meta row last written for each session, or null before the first sync of this database.
+   * After that first sync the table holds exactly these rows (syncMeta and dropSession are its only
+   * writers), so a push whose sessions did not change writes and reads nothing.
+   */
+  private syncedMeta: Map<string, { title: string; goal: string; context: string }> | null = null;
 
   constructor(
     private readonly userData: string,
@@ -112,6 +118,7 @@ export class SearchIndex {
       return;
     }
     try {
+      this.syncedMeta = null;
       this.db = new DatabaseSync(path.join(this.userData, 'search.db'));
       this.db.exec('PRAGMA journal_mode = WAL');
       this.db.exec('PRAGMA synchronous = NORMAL');
@@ -231,6 +238,7 @@ export class SearchIndex {
     this.resync.delete(sessionId);
     this.db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
     this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
+    this.syncedMeta?.delete(sessionId);
     this.db.prepare('DELETE FROM files WHERE sessionId = ?').run(sessionId);
   }
 
@@ -242,15 +250,32 @@ export class SearchIndex {
        ON CONFLICT(sessionId) DO UPDATE SET title = excluded.title, goal = excluded.goal, context = excluded.context
        WHERE title <> excluded.title OR goal <> excluded.goal OR context <> excluded.context`
     );
+    const first = this.syncedMeta === null;
+    const synced = (this.syncedMeta ??= new Map());
     const alive = new Set<string>();
     for (const s of list) {
       if (isManagedSession(s)) { this.dropSession(s.id); continue; }
       alive.add(s.id);
-      upsert.run(s.id, s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n'));
+      const title = s.title;
+      const goal = s.goal?.objective ?? '';
+      const context = [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n');
+      const last = synced.get(s.id);
+      if (last && last.title === title && last.goal === goal && last.context === context) continue;
+      upsert.run(s.id, title, goal, context);
+      synced.set(s.id, { title, goal, context });
     }
-    // Meta rows for deleted sessions go too.
-    for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
-      if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);
+    // Meta rows for deleted sessions go too. The first sync reads them from the table, which may
+    // still hold sessions removed while the app was closed; later ones know every row it holds.
+    if (first) {
+      for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
+        if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);
+      }
+      return;
+    }
+    for (const id of synced.keys()) {
+      if (alive.has(id)) continue;
+      this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(id);
+      synced.delete(id);
     }
   }
 
