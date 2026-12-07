@@ -38,6 +38,11 @@ export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine
               .flatMap((chunk) => (chunk.type === 'chunk' ? [...chunk.imports, ...chunk.dynamicImports] : []))
               .filter((id) => !allowedExternal(id));
             if (left.length) this.error(`engine worker bundle must not import ${[...new Set(left)].join(', ')}`);
+            // The Cursor SDK loads unshipped chunks at run time, which the import check cannot see.
+            const cursor = Object.values(bundle)
+              .flatMap((chunk) => (chunk.type === 'chunk' ? chunk.moduleIds : []))
+              .filter((id) => /node_modules[\\/]@cursor[\\/]/.test(id));
+            if (cursor.length) this.error(`engine worker bundle must not inline the Cursor SDK (${cursor[0]})`);
           },
         }],
       },

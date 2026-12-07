@@ -18,6 +18,8 @@ on:
       - 'src/shared/**'
       - 'resources/pi/**'
       - 'resources/skills/**'
+      - 'tests/fixtures/engine-doctor/**'
+      - 'package.json'
       - 'package-lock.json'
       - 'docs/ENGINE.md'
   workflow_dispatch:
