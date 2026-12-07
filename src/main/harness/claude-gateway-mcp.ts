@@ -1,8 +1,9 @@
 /** In-process SDK MCP bridges for credential-bearing app stdio servers so credentials stay out of `--mcp-config` argv. */
-import { createSdkMcpServer, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import type { McpServerDef } from '../../shared/types';
 import { GATEWAY_SERVERS, isGatewayDefinition } from '../mcp/gateway-servers';
 import type { GatewayServer } from '../mcp/gateway-servers';
+import { claudeAgentSdk } from '../sdks';
 
 /**
  * The app's token-bearing stdio servers. The SDK flattens process MCP configs (stdio env included)
@@ -38,7 +39,8 @@ export class ClaudeGatewayBridges {
       || !def.env?.[kind.urlEnv] || !def.env?.[kind.credentialEnv]) return;
     let close: (() => Promise<void>) | undefined;
     try {
-      const [{ Client }, { StdioClientTransport }, { ListToolsRequestSchema, CallToolRequestSchema, McpError, ErrorCode }] = await Promise.all([
+      const [{ createSdkMcpServer }, { Client }, { StdioClientTransport }, { ListToolsRequestSchema, CallToolRequestSchema, McpError, ErrorCode }] = await Promise.all([
+        claudeAgentSdk(),
         import('@modelcontextprotocol/sdk/client/index.js'),
         import('@modelcontextprotocol/sdk/client/stdio.js'),
         import('@modelcontextprotocol/sdk/types.js')

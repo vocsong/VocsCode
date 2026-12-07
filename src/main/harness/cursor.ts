@@ -1,5 +1,4 @@
 /** Cursor adapter: the Cursor agent loop via @cursor/sdk on the local runtime. There is no per-tool approval callback, so the safety boundary is Cursor's sandbox (Auto) and Plan mode's read-only tool allowlist. */
-import { Agent, Cursor, AgentBusyError } from '@cursor/sdk';
 import type {
   AgentModeOption,
   AgentOptions,
@@ -11,6 +10,7 @@ import type {
   SteerAckOutcome,
   ToolName
 } from '@cursor/sdk';
+import { cursorSdk } from '../sdks';
 import type {
   EffortLevel,
   FileChange,
@@ -127,6 +127,7 @@ function toSdkMessage(input: UserInput): { text: string; images?: { data: string
 
 /** Live model catalog from Cursor's backend. Throws on auth/network failure so callers can fall back. */
 export async function listCursorModels(apiKey?: string): Promise<ModelInfo[]> {
+  const { Cursor } = await cursorSdk();
   const models = await Cursor.models.list({ apiKey });
   return models.map(cursorModelToInfo);
 }
@@ -208,6 +209,7 @@ export class CursorAdapter implements HarnessAdapter {
     const opts = this.buildOptions();
     this.agentMode = this.permissionMode;
     const resumeId = this.ctx.session().harnessRef.cursorAgentId;
+    const { Agent } = await cursorSdk();
     if (resumeId) {
       try {
         const agent = await Agent.resume(resumeId, opts);
@@ -258,7 +260,9 @@ export class CursorAdapter implements HarnessAdapter {
       try {
         await this.startRun(agent, input);
       } catch (e) {
-        if (e instanceof AgentBusyError && this.ctx.session().harnessRef.cursorAgentId) {
+        // ensureAgent loaded the SDK before this run could start, so its error class is at hand.
+        const busy = cursorSdk.loaded()?.AgentBusyError;
+        if (busy && e instanceof busy && this.ctx.session().harnessRef.cursorAgentId) {
           // A run left persisted by a crashed process blocks new sends; recover with force.
           this.ctx.log('warn', 'cursor reported a busy agent; expiring the stale run and retrying.');
           try {

@@ -33,6 +33,22 @@ export function registerAppUserModelId(appRoot: string, identity: AppIdentity, l
 }
 
 /**
+ * Whether the shortcut at `file` already holds exactly what a `replace` write of `options` would
+ * leave there: every field written, and nothing extra a replace would clear.
+ */
+function shortcutMatches(file: string, options: Electron.ShortcutDetails): boolean {
+  let current: Electron.ShortcutDetails;
+  try {
+    current = shell.readShortcutLink(file);
+  } catch {
+    return false;
+  }
+  return current.target === options.target && current.cwd === options.cwd && current.description === options.description &&
+    current.icon === options.icon && current.iconIndex === options.iconIndex && current.appUserModelId === options.appUserModelId &&
+    !current.args && !current.toastActivatorClsid;
+}
+
+/**
  * The shell resolves an AUMID's display name from a matching Start Menu shortcut before the registry,
  * so in development we keep a correctly named 'Vocs Code (Dev)' shortcut and drop stale ones (e.g. a
  * leftover 'Electron.lnk' from an earlier dev run) that would make the taskbar menu say 'Electron'.
@@ -75,8 +91,11 @@ function reconcileDevShortcut(appRoot: string, identity: AppIdentity, log: Logge
       iconIndex: 0,
       appUserModelId: identity.appUserModelId
     };
+    const present = existsSync(lnk);
+    // Rewriting an identical shortcut costs a COM write on every start and changes nothing.
+    if (present && shortcutMatches(lnk, options)) return;
     // 'replace' only overwrites an existing shortcut; fall back to 'create' on the first run.
-    if (!shell.writeShortcutLink(lnk, existsSync(lnk) ? 'replace' : 'create', options)) {
+    if (!shell.writeShortcutLink(lnk, present ? 'replace' : 'create', options)) {
       log('warn', "could not write the dev Start Menu shortcut; taskbar icon may fall back to Electron's");
     }
   } catch {
