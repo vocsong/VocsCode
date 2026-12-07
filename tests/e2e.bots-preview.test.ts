@@ -43,7 +43,7 @@ describe.runIf(enabled)('electron e2e: Vocs Bots gated preview (normal build)', 
   it('PREVIEW-01: defaults off, excludes scripted runners, and keeps execution blocked when enabled', async () => {
     const mainBundle = await fs.readFile(path.join(root, 'out', 'main', 'index.js'), 'utf8');
     expect(mainBundle).not.toContain('Synthetic repo-a fixture content');
-    expect(mainBundle).not.toContain('scriptedBotRunner');
+    expect(mainBundle).not.toContain('Proposed review plan');
 
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-preview-'));
     const userData = path.join(tmp, 'userData');
@@ -88,6 +88,7 @@ describe.runIf(enabled)('electron e2e: Vocs Bots gated preview (normal build)', 
       ok: true,
       value: { status: 'blocked', preflight: { reasons: expect.arrayContaining(['runner_unqualified']) }, job: { sessionId: null, state: 'blocked' } }
     });
+    // Ordinary manual sessions remain unaffected.
     expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
 
     // Opt back out: sidebar hides Vocs Bots again.

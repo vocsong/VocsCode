@@ -63,11 +63,15 @@ describe.runIf(enabled)('electron e2e: packaged startup', () => {
         await expectQuietWindow(app);
         const appPath = await app.evaluate(({ app }) => app.getAppPath());
         expect(path.basename(appPath)).toBe('app.asar');
+        // PREVIEW-07: packaged app.asar excludes test-only scripted runner code.
+        const asarBytes = await fs.readFile(appPath);
+        expect(asarBytes.includes('Synthetic repo-a fixture content')).toBe(false);
+        expect(asarBytes.includes('Proposed review plan')).toBe(false);
         // This crosses the real renderer -> preload -> registered main handler boundary.
         const info = await win.evaluate(() => window.harness.invoke('app:info', undefined));
         expect(info).toEqual({ version, platform: 'win32', userData, isPackaged: true });
         expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
-        // PREVIEW-07: packaged build keeps Vocs Bots default-off, excludes scripted runners, and blocks bot execution when enabled.
+        // PREVIEW-07: packaged build keeps Vocs Bots default-off and blocks bot execution when enabled.
         expect(await win.evaluate(() => window.harness.invoke('bots:status', undefined))).toEqual({ enabled: false });
         expect(await win.evaluate(() => window.harness.invoke('bots:setPreview', { enabled: true }))).toMatchObject({ ok: true, value: { enabled: true } });
         expect(await win.evaluate(() => window.harness.invoke('bots:catalog', undefined))).toMatchObject({
@@ -87,6 +91,10 @@ describe.runIf(enabled)('electron e2e: packaged startup', () => {
         }), packagedBotId)).toMatchObject({
           ok: true, value: { status: 'blocked', preflight: { reasons: expect.arrayContaining(['runner_unqualified']) }, job: { sessionId: null, state: 'blocked' } }
         });
+        // Ordinary manual session entry remains usable in the packaged app with preview enabled.
+        await win.getByTestId('new-session').first().click();
+        await win.getByRole('dialog', { name: /^New session/i }).waitFor({ state: 'visible', timeout: 10_000 });
+        await win.keyboard.press('Escape');
         expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
         expect(pageErrors, 'the packaged renderer must not throw during startup').toEqual([]);
       })(), 90_000);

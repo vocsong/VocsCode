@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import type { BotBoundJob, BotHost, BotManagedHistory, BotManagedStopResult, BotProfile, BotSnapshot } from '../../../../shared/bots';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { BotBoundJob, BotHost, BotManagedHistory, BotManagedSessionEvent, BotManagedStopResult, BotProfile, BotSnapshot } from '../../../../shared/bots';
 import type { SessionEvent } from '../../../../shared/session-types';
 import type { TranscriptItem } from '../../../../shared/transcript-types';
 import { on } from '../../api';
 import { BotsFault, invalidateBotsPreview, invokeBot, unwrapBot, useBotsPreview } from '../../bots-preview';
-import { Button, Spinner } from '../ui';
+import { chunkKey } from '../../transcript-window';
+import { groupTranscript } from '../transcript/grouping';
+import { TranscriptRow } from '../transcript/Groups';
+import { TranscriptSessionContext } from '../transcript/shared';
+import { askConfirm, Button, Spinner } from '../ui';
 import { Binding, isPendingJobState, jobStates, scriptedLabel, type BotTask } from './bot-ui';
 
 const stopStatusText: Record<BotManagedStopResult['status'], string> = {
@@ -44,37 +48,12 @@ function applyManagedEvent(items: TranscriptItem[], event: SessionEvent): Transc
   return items;
 }
 
-function itemLabel(item: TranscriptItem): string {
-  switch (item.kind) {
-    case 'user': return 'Owner';
-    case 'assistant': return 'Assistant';
-    case 'info': return item.level === 'error' ? 'Error' : item.level === 'warn' ? 'Warning' : 'Info';
-    case 'tool': return `Tool · ${item.name}`;
-    case 'approval': return 'Approval';
-    case 'plan': return 'Plan';
-    case 'turn': return `Turn · ${item.status}`;
-  }
-}
+const noopMeasure = () => () => undefined;
+const noopExpand = () => undefined;
 
-function itemText(item: TranscriptItem): string {
-  switch (item.kind) {
-    case 'user':
-    case 'assistant':
-    case 'info':
-      return item.text;
-    case 'tool':
-      return item.output ?? item.summary ?? item.status;
-    case 'approval':
-      return item.request.description ?? item.request.title;
-    case 'plan':
-      return item.entries.map((entry) => `[${entry.status}] ${entry.content}`).join('\n');
-    case 'turn':
-      return item.error ?? item.status;
-  }
-}
-
-export function ManagedSessionView({ bot, sessionId, snapshot, hosts, busy, run, onBack }: {
-  bot: BotProfile; sessionId: string; snapshot: BotSnapshot; hosts: BotHost[]; busy: boolean; run: BotTask; onBack: () => void;
+export function ManagedSessionView({ bot, sessionId, snapshot, hosts, busy, run, refreshSnapshot, onBack }: {
+  bot: BotProfile; sessionId: string; snapshot: BotSnapshot; hosts: BotHost[]; busy: boolean; run: BotTask;
+  refreshSnapshot: () => Promise<void>; onBack: () => void;
 }) {
   const [history, setHistory] = useState<BotManagedHistory | null>(null);
   const [items, setItems] = useState<TranscriptItem[]>([]);
@@ -82,35 +61,75 @@ export function ManagedSessionView({ bot, sessionId, snapshot, hosts, busy, run,
   const [historyNote, setHistoryNote] = useState('');
   const [notice, setNotice] = useState('');
   const seqRef = useRef(-1);
+  const hydratedRef = useRef(false);
+  const bufferedRef = useRef<BotManagedSessionEvent[]>([]);
+  const refreshRef = useRef(refreshSnapshot);
+  refreshRef.current = refreshSnapshot;
 
   const job = snapshot.jobs.find((entry): entry is BotBoundJob => entry.sessionId === sessionId);
   const conversation = snapshot.conversations.find((entry) => entry.sessionId === sessionId);
   const binding = job?.binding ?? conversation?.binding ?? null;
+  const sessionCtx = useMemo(() => ({ cwd: undefined, canOpenPr: false }), []);
+  const chunks = useMemo(() => groupTranscript(items), [items]);
 
   useEffect(() => {
     let cancelled = false;
     seqRef.current = -1;
+    hydratedRef.current = false;
+    bufferedRef.current = [];
     setLoading(true);
     setHistory(null);
     setItems([]);
     setHistoryNote('');
     setNotice('');
+
+    const unsubscribe = on('push:botsSessionEvent', (payload) => {
+      if (cancelled || !useBotsPreview.getState().status?.enabled) return;
+      if (payload.runner !== 'scripted' || payload.envelope.sessionId !== sessionId) return;
+      if (!hydratedRef.current) {
+        bufferedRef.current.push(payload);
+        return;
+      }
+      const seq = payload.envelope.seq;
+      if (seq === undefined || seq <= seqRef.current) return;
+      seqRef.current = seq;
+      setItems((prev) => applyManagedEvent(prev, payload.envelope.event));
+      void refreshRef.current();
+    });
+
     void (async () => {
       try {
         const result = await invokeBot('bots:history', { sessionId });
         if (cancelled) return;
         if (result.ok) {
-          seqRef.current = result.value.seq;
+          let floor = result.value.seq;
+          let nextItems = result.value.items;
+          for (const queued of bufferedRef.current) {
+            const seq = queued.envelope.seq;
+            if (seq !== undefined && seq > floor) {
+              floor = seq;
+              nextItems = applyManagedEvent(nextItems, queued.envelope.event);
+            }
+          }
+          bufferedRef.current = [];
+          seqRef.current = floor;
+          hydratedRef.current = true;
           setHistory(result.value);
-          setItems(result.value.items);
+          setItems(nextItems);
         } else if (result.error.code === 'not_found') {
+          bufferedRef.current = [];
+          hydratedRef.current = true;
           setHistoryNote('No materialized session transcript yet. Status below comes from the durable job record.');
         } else {
+          bufferedRef.current = [];
+          hydratedRef.current = true;
           invalidateBotsPreview(new BotsFault(result.error));
           setHistoryNote(result.error.message);
         }
       } catch (cause) {
         if (cancelled) return;
+        bufferedRef.current = [];
+        hydratedRef.current = true;
         invalidateBotsPreview(cause);
         setHistoryNote(cause instanceof BotsFault ? cause.message : 'Could not load managed session history.');
       } finally {
@@ -118,22 +137,18 @@ export function ManagedSessionView({ bot, sessionId, snapshot, hosts, busy, run,
       }
     })();
 
-    const unsubscribe = on('push:botsSessionEvent', (payload) => {
-      if (cancelled || !useBotsPreview.getState().status?.enabled) return;
-      if (payload.runner !== 'scripted' || payload.envelope.sessionId !== sessionId) return;
-      const seq = payload.envelope.seq;
-      if (seq === undefined || seq <= seqRef.current) return;
-      seqRef.current = seq;
-      setItems((prev) => applyManagedEvent(prev, payload.envelope.event));
-      if (payload.envelope.event.type === 'status') {
-        void run(async () => undefined, true);
-      }
-    });
     return () => {
       cancelled = true;
       unsubscribe();
     };
   }, [sessionId]);
+
+  const pendingJob = Boolean(job && isPendingJobState(job.state));
+  useEffect(() => {
+    if (!pendingJob) return;
+    const timer = window.setInterval(() => { void refreshRef.current(); }, 400);
+    return () => window.clearInterval(timer);
+  }, [pendingJob, sessionId]);
 
   const canStop = job ? isPendingJobState(job.state) : Boolean(conversation);
 
@@ -150,12 +165,19 @@ export function ManagedSessionView({ bot, sessionId, snapshot, hosts, busy, run,
         {job?.checkRequired && <span className="bots-badge">Check required</span>}
       </div>
       <h2>{bot.current.name} · {job ? job.brief : 'Conversation'}</h2>
+      {job && <p>Project: {job.projectId} · Profile revision {job.botVersion}</p>}
       {job && <p>{jobStates[job.state][1]}{job.stopReason ? ` (${job.stopReason})` : ''}</p>}
       {job?.checkRequired && <p>Check the previous attempt before requesting new work. Its effects may be unknown.</p>}
       {binding && <Binding binding={binding} hosts={hosts} />}
       {job && job.grants.length > 0 && <ul className="bots-list">{job.grants.map((grant) => <li key={grant.id} className="bots-actions">
         <span>{grant.projectId} · {grant.access === 'read' ? 'Read only' : 'Read and write'}{grant.revokedAt !== null ? ' · Revoked' : ''}</span>
-        {grant.revokedAt === null && <Button size="sm" disabled={busy} onClick={() => {
+        {grant.revokedAt === null && <Button size="sm" disabled={busy} onClick={async () => {
+          if (!await askConfirm({
+            title: 'Revoke project grant?',
+            body: `Revoking ${grant.projectId} cuts access immediately and stops this job if it is still running.`,
+            confirmLabel: 'Revoke grant',
+            danger: true
+          })) return;
           void run(async () => unwrapBot(await invokeBot('bots:revokeGrant', {
             sessionId, grantId: grant.id, expectedVersion: job.grantsVersion
           }))).then((updated) => { if (updated) setNotice('Grant revoked.'); });
@@ -180,10 +202,12 @@ export function ManagedSessionView({ bot, sessionId, snapshot, hosts, busy, run,
       {loading && <p role="status"><Spinner size={16} /> Loading managed session…</p>}
       {!loading && historyNote && <p role="status">{historyNote}</p>}
       {!loading && !historyNote && items.length === 0 && <p className="muted">No transcript items recorded yet.</p>}
-      {items.length > 0 && <ul className="bots-list">{items.map((item) => <li key={item.id} className="bots-card">
-        <strong>{itemLabel(item)}</strong>
-        <pre>{itemText(item)}</pre>
-      </li>)}</ul>}
+      {items.length > 0 && <TranscriptSessionContext.Provider value={sessionCtx}>
+        <div className="transcript-inner">
+          {chunks.map((chunk) => <TranscriptRow key={chunkKey(chunk)} chunk={chunk} sessionId={sessionId}
+            canEdit={false} showThinking={false} onImageExpand={noopExpand} measureRow={noopMeasure} />)}
+        </div>
+      </TranscriptSessionContext.Provider>}
     </div>
   </section>;
 }

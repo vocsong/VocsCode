@@ -1,6 +1,4 @@
 import type { BotBlockReason, BotHost, BotJobState, BotRunBinding, BotSelection } from '../../../../shared/bots';
-import { useStore, toastError } from '../../store';
-import { useBotsPreview } from '../../bots-preview';
 import { Button, Field } from '../ui';
 
 export type BotTask = <T>(operation: () => Promise<T>, refresh?: boolean) => Promise<T | undefined>;
@@ -68,17 +66,7 @@ export function isPendingJobState(state: BotJobState): boolean {
   return state === 'queued' || state === 'starting' || state === 'running' || state === 'awaiting_owner';
 }
 
-export function openAssociatedSession(sessionId: string | null) {
-  const state = useStore.getState();
-  if (sessionId && state.view === 'bots' && useBotsPreview.getState().status?.enabled && state.sessions.some(({ id }) => id === sessionId)) {
-    void state.setActive(sessionId).catch(toastError);
-  }
-}
-
-export function SessionLink({ sessionId, onOpen }: { sessionId: string | null; onOpen?: (sessionId: string) => void }) {
-  const available = useStore((s) => s.sessions.some(({ id }) => id === sessionId));
+export function SessionLink({ sessionId, onOpen }: { sessionId: string | null; onOpen: (sessionId: string) => void }) {
   if (!sessionId) return null;
-  if (onOpen) return <Button onClick={() => onOpen(sessionId)}>Open associated session</Button>;
-  return available ? <Button onClick={() => openAssociatedSession(sessionId)}>Open associated session</Button>
-    : <p className="muted">Associated session is not available in this window yet.</p>;
+  return <Button onClick={() => onOpen(sessionId)}>Open associated session</Button>;
 }

@@ -12,6 +12,7 @@ const bridge = { platform: 'win32', invoke, on: vi.fn((_channel: string, _listen
 beforeEach(() => {
   Object.defineProperty(window, 'harness', { configurable: true, value: bridge });
   invoke.mockReset().mockResolvedValue(undefined);
+  bridge.on.mockReset().mockImplementation(() => () => undefined);
   useStore.setState({ ...useStore.getInitialState(), booted: true, boot: vi.fn(), sidebarOpen: true, view: 'settings', settings: {
     folders: [], folderStyles: {}, providers: [], binaries: {}, onboardingDone: true, agent: { enabled: true, collapsed: true }
   } as unknown as AppSettings });
@@ -376,6 +377,7 @@ it('labels scripted results and opens managed history via bots:history and push 
   });
   const loadTranscript = vi.fn(async () => undefined);
   useStore.setState({ loadTranscript });
+  const historyGate = Promise.withResolvers<unknown>();
   invoke.mockImplementation(async (channel, request) => {
     if (channel === 'bots:chat') return ok({ status: 'accepted', state: 'running', conversation: { id: 'c1', botId: 'bot', botVersion: 1, ownerId: 'owner', sessionId: 'managed_chat-1', mode: 'chat-safe', binding } });
     if (channel === 'bots:preflight') return ok({ status: 'ready', draft: request, runner: 'scripted', selection });
@@ -383,16 +385,7 @@ it('labels scripted results and opens managed history via bots:history and push 
       snapshot.jobs = [job]; snapshot.receipts = [receipt];
       return ok({ status: 'accepted', job, receipt });
     }
-    if (channel === 'bots:history') {
-      return ok({
-        session: { id: 'managed_job-1', title: 'Review it', cwd: '', status: 'running', harnessRef: {},
-          config: { harness: 'pi', projectRoot: '', permissionMode: 'ask' },
-          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }, createdAt: 1, updatedAt: 1 },
-        runner: 'scripted',
-        seq: 2,
-        items: [{ kind: 'info', id: 'item-1', ts: 1, level: 'info', text: '[Scripted] Initial history' }]
-      });
-    }
+    if (channel === 'bots:history') return historyGate.promise;
     if (channel === 'bots:revokeGrant') {
       snapshot.jobs = [{ ...job, grantsVersion: 2, grants: [{ ...job.grants[0], revokedAt: 10 }], state: 'cancelled' }];
       return ok(snapshot.jobs[0]);
@@ -409,19 +402,39 @@ it('labels scripted results and opens managed history via bots:history and push 
   const sessionView = await screen.findByRole('region', { name: 'Managed bot session' });
   expect(invoke).toHaveBeenCalledWith('bots:history', { sessionId: 'managed_job-1' });
   expect(loadTranscript).not.toHaveBeenCalled();
-  expect(within(sessionView).getByText('Vocs Bots')).toBeTruthy();
-  expect(within(sessionView).getByText('Scripted')).toBeTruthy();
-  expect(await within(sessionView).findByText('[Scripted] Initial history')).toBeTruthy();
-  expect(within(sessionView).queryByRole('textbox')).toBeNull();
+  // Push events arriving before bots:history resolves must be buffered and filtered against history.seq.
   act(() => {
     for (const emit of listeners.get('push:botsSessionEvent') ?? []) {
       emit({ runner: 'scripted', envelope: { sessionId: 'managed_job-1', seq: 2, event: { type: 'item.upsert', item: { kind: 'info', id: 'stale', ts: 2, level: 'info', text: 'Ignored stale seq' } } } });
-      emit({ runner: 'scripted', envelope: { sessionId: 'managed_job-1', seq: 3, event: { type: 'item.upsert', item: { kind: 'info', id: 'live', ts: 3, level: 'info', text: '[Scripted] Live update' } } } });
+      emit({ runner: 'scripted', envelope: { sessionId: 'managed_job-1', seq: 3, event: { type: 'item.upsert', item: { kind: 'info', id: 'buffered', ts: 3, level: 'info', text: '[Scripted] Buffered update' } } } });
     }
   });
+  await act(async () => {
+    historyGate.resolve(ok({
+      session: { id: 'managed_job-1', title: 'Review it', cwd: '', status: 'running', harnessRef: {},
+        config: { harness: 'pi', projectRoot: '', permissionMode: 'ask' },
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }, createdAt: 1, updatedAt: 1 },
+      runner: 'scripted',
+      seq: 2,
+      items: [{ kind: 'info', id: 'item-1', ts: 1, level: 'info', text: '[Scripted] Initial history' }]
+    }));
+  });
+  expect(within(sessionView).getByText('Vocs Bots')).toBeTruthy();
+  expect(within(sessionView).getByText('Scripted')).toBeTruthy();
+  expect(within(sessionView).getByText(/Project: fixture-project/)).toBeTruthy();
+  expect(await within(sessionView).findByText('[Scripted] Initial history')).toBeTruthy();
   expect(within(sessionView).queryByText('Ignored stale seq')).toBeNull();
+  expect(within(sessionView).getByText('[Scripted] Buffered update')).toBeTruthy();
+  expect(within(sessionView).queryByRole('textbox')).toBeNull();
+  act(() => {
+    for (const emit of listeners.get('push:botsSessionEvent') ?? []) {
+      emit({ runner: 'scripted', envelope: { sessionId: 'managed_job-1', seq: 4, event: { type: 'item.upsert', item: { kind: 'info', id: 'live', ts: 4, level: 'info', text: '[Scripted] Live update' } } } });
+    }
+  });
   expect(within(sessionView).getByText('[Scripted] Live update')).toBeTruthy();
   fireEvent.click(within(sessionView).getByRole('button', { name: 'Revoke grant' }));
+  const confirmDialog = await screen.findByRole('dialog');
+  fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Revoke grant' }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('bots:revokeGrant', { sessionId: 'managed_job-1', grantId: 'g1', expectedVersion: 1 }));
   fireEvent.click(within(sessionView).getByRole('button', { name: 'Back to Review Bot' }));
   expect(screen.getByRole('tab', { name: 'Conversation', selected: true })).toBeTruthy();
@@ -436,24 +449,30 @@ it('handles Stop, Clear check, and follow_up_failed honestly without hiding save
   const snapshot = fixture([saved]);
   const read = invoke.getMockImplementation()!;
   const binding = { hostId: 'local', harness: 'pi', model: 'fixture', billingRoute: 'unknown', policyVersion: 1, runner: 'scripted' } as const;
-  const interrupted: BotBoundJob = { id: 'j1', botId: 'bot', botVersion: 1, ownerId: 'owner', brief: 'Interrupted job', projectId: 'p1',
-    binding, grants: [], grantsVersion: 0, createdAt: 1, updatedAt: 1, workspaceRef: null, sessionId: 'managed_j1', state: 'interrupted', checkRequired: true };
-  snapshot.jobs = [interrupted];
-  invoke.mockImplementation(async (channel, request) => {
+  const runningJob: BotBoundJob = { id: 'j1', botId: 'bot', botVersion: 1, ownerId: 'owner', brief: 'Active job', projectId: 'p1',
+    binding, grants: [], grantsVersion: 0, createdAt: 1, updatedAt: 1, workspaceRef: null, sessionId: 'managed_j1', state: 'running', checkRequired: false };
+  snapshot.jobs = [runningJob];
+  invoke.mockImplementation(async (channel) => {
+    if (channel === 'bots:stop') {
+      snapshot.jobs = [{ ...runningJob, state: 'interrupted', checkRequired: true }];
+      return ok({ status: 'interrupted' });
+    }
     if (channel === 'bots:clearCheck') {
-      snapshot.jobs = [{ ...interrupted, checkRequired: false }];
+      snapshot.jobs = [{ ...runningJob, state: 'interrupted', checkRequired: false }];
       return fault('follow_up_failed', 'Owner check saved, next queued dispatch failed.');
     }
     if (channel === 'bots:history') return fault('not_found', 'Session not materialized');
-    return read(channel, request);
+    return read(channel);
   });
   await detail();
   fireEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
   const jobsPanel = screen.getByRole('tabpanel', { name: 'Jobs' });
   fireEvent.click(within(jobsPanel).getByRole('button', { name: 'Open associated session' }));
   const sessionView = await screen.findByRole('region', { name: 'Managed bot session' });
-  expect(within(sessionView).getByText(/No materialized session transcript yet/)).toBeTruthy();
-  fireEvent.click(within(sessionView).getByRole('button', { name: 'Clear check' }));
+  expect(await within(sessionView).findByText(/No materialized session transcript yet/)).toBeTruthy();
+  fireEvent.click(within(sessionView).getByRole('button', { name: 'Stop' }));
+  expect(await within(sessionView).findByText(/Stop was not confirmed/)).toBeTruthy();
+  fireEvent.click(await within(sessionView).findByRole('button', { name: 'Clear check' }));
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toMatch(/Change saved, but a follow-up step failed/);
   await waitFor(() => expect(within(sessionView).queryByRole('button', { name: 'Clear check' })).toBeNull());

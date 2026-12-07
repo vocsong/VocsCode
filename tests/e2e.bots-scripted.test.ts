@@ -46,7 +46,7 @@ async function launchScripted(userData: string): Promise<{ app: ElectronApplicat
 }
 
 describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03 / PREVIEW-06)', () => {
-  it('runs template -> save -> scripted chat -> two jobs -> managed session -> restart reconciliation -> clear check -> archive', async () => {
+  it('runs template -> save -> scripted chat -> idempotent/conflict Start -> two jobs -> managed session -> restart hydration & reconciliation -> archive', async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-scripted-'));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
@@ -54,7 +54,7 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
     await fs.mkdir(project, { recursive: true });
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
 
-    // Launch 1: opt in, create Review Bot, set scripted harness/model, save memory, run chat + two jobs + held job.
+    // Launch 1: opt in, create Review Bot, set scripted harness/model, save memory, exercise PREVIEW-03 and PREVIEW-06.
     {
       const { app: firstApp, win } = await launchScripted(userData);
       await win.setViewportSize({ width: 1280, height: 800 });
@@ -68,10 +68,17 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
       await createRegion.getByLabel('Default harness').selectOption('native');
       await createRegion.getByLabel('Default model').selectOption('fixture');
       await createRegion.getByRole('button', { name: 'Save bot' }).click();
-      await win.getByRole('tab', { name: 'Conversation', selected: true }).waitFor({ state: 'visible', timeout: 10_000 });
+      const convTab = win.getByRole('tab', { name: 'Conversation', selected: true });
+      await convTab.waitFor({ state: 'visible', timeout: 10_000 });
+
+      // Keyboard navigation across BotDetail tabs (ArrowRight: Conversation -> Jobs -> Memory).
+      await convTab.focus();
+      await win.keyboard.press('ArrowRight');
+      await win.getByRole('tab', { name: 'Jobs', selected: true }).waitFor({ state: 'visible', timeout: 10_000 });
+      await win.keyboard.press('ArrowRight');
+      await win.getByRole('tab', { name: 'Memory', selected: true }).waitFor({ state: 'visible', timeout: 10_000 });
 
       // Save personal preference.
-      await win.getByRole('tab', { name: 'Memory' }).click();
       await win.getByLabel('Preference text').fill('Be concise');
       await win.getByRole('button', { name: 'Save preferences' }).click();
       await expect.poll(() => win.getByLabel('Stored preference text').textContent(), { timeout: 10_000 }).toBe('Be concise');
@@ -83,8 +90,16 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
       await win.getByText('Conversation accepted').waitFor({ state: 'visible', timeout: 10_000 });
       const snapAfterChat = await win.evaluate(() => window.harness.invoke('bots:snapshot', undefined));
       expect(snapAfterChat).toMatchObject({ ok: true, value: { jobs: [], conversations: [expect.objectContaining({ mode: 'chat-safe' })] } });
+      if (!snapAfterChat.ok || !snapAfterChat.value.profiles[0]) throw new Error('Expected saved bot profile');
+      const botId = snapAfterChat.value.profiles[0].id;
+
+      // Verify blocked-state text when checking an incomplete job draft (missing brief/project).
+      await win.getByRole('button', { name: 'Check job' }).click();
+      await win.getByText('Enter a job brief.').waitFor({ state: 'visible', timeout: 10_000 });
+      await win.getByText('Select a project for this job.').waitFor({ state: 'visible', timeout: 10_000 });
 
       // Open managed conversation session via bots:history and verify Scripted badge + zero generic controls.
+      await win.getByLabel('Job brief').fill('Keep this draft');
       await win.getByRole('button', { name: 'Open associated session' }).first().click();
       const chatSession = win.getByRole('region', { name: 'Managed bot session' });
       await chatSession.getByText('Vocs Bots', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
@@ -92,23 +107,52 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
       await chatSession.getByText(/Proposed review plan for "Plan a review of repo-a"/).waitFor({ state: 'visible', timeout: 10_000 });
       expect(await chatSession.locator('textarea').count()).toBe(0);
       await chatSession.getByRole('button', { name: 'Back to Review Bot' }).click();
+      // Returning to bot preserves the unsent job brief draft.
+      expect(await win.getByLabel('Job brief').inputValue()).toBe('Keep this draft');
 
-      // Job 1 on repo-a (no extra grant): repo-a readable, repo-b denied, preference carried.
-      await win.getByLabel('Job brief').fill('Review repo A');
-      await win.getByLabel('Project ID').fill('repo-a');
-      await win.getByRole('button', { name: 'Start job' }).click();
+      // PREVIEW-03 L2: starting twice with identical actionId returns the single logical job/session;
+      // repeating the same actionId with a changed payload returns action_conflict.
+      const idempotentDraft = { botId, expectedVersion: 1, brief: 'Review repo A', projectId: 'repo-a', grants: [], hostOverrideId: null };
+      const firstStart = await win.evaluate((req) => window.harness.invoke('bots:start', req), { draft: idempotentDraft, actionId: 'preview03-same-key' });
+      const secondStart = await win.evaluate((req) => window.harness.invoke('bots:start', req), { draft: idempotentDraft, actionId: 'preview03-same-key' });
+      expect(firstStart).toMatchObject({ ok: true, value: { status: 'accepted', job: { brief: 'Review repo A' } } });
+      expect(secondStart).toMatchObject({
+        ok: true,
+        value: {
+          status: 'accepted',
+          job: {
+            id: (firstStart as { ok: true; value: { job: { id: string } } }).value.job.id,
+            sessionId: (firstStart as { ok: true; value: { job: { sessionId: string } } }).value.job.sessionId
+          }
+        }
+      });
+      const conflictStart = await win.evaluate((req) => window.harness.invoke('bots:start', req), {
+        draft: { ...idempotentDraft, brief: 'Different brief on same key' },
+        actionId: 'preview03-same-key'
+      });
+      expect(conflictStart).toMatchObject({ ok: false, error: { code: 'action_conflict' } });
+
+      // Refresh and open Job 1 from Jobs tab; confirm live durable state reaches Completed + repo scope shown.
+      await win.getByRole('button', { name: 'Refresh' }).click();
+      await win.getByRole('tab', { name: 'Jobs' }).click();
+      const jobsPanel1 = win.getByRole('tabpanel', { name: 'Jobs' });
+      await jobsPanel1.getByRole('button', { name: 'Open associated session' }).first().click();
       const jobSession1 = win.getByRole('region', { name: 'Managed bot session' });
+      await jobSession1.getByText(/Project: repo-a/).waitFor({ state: 'visible', timeout: 10_000 });
+      await jobSession1.getByText('Completed', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
       await jobSession1.getByText(/Job brief: Review repo A \| repo-a=readable \| repo-b=denied \| pref=Be concise/).waitFor({ state: 'visible', timeout: 10_000 });
       await jobSession1.getByRole('button', { name: 'Back to Review Bot' }).click();
 
-      // Job 2 on repo-b with explicit read grant on repo-a.
+      // Job 2 on repo-b with explicit read grant on repo-a via the UI; confirm live polling updates state to Completed without leaving.
+      await win.getByRole('tab', { name: 'Conversation' }).click();
       await win.getByLabel('Job brief').fill('Review repo B with A context');
-      await win.getByLabel('Project ID').fill('repo-b');
+      await win.getByLabel('Project ID', { exact: true }).fill('repo-b');
       await win.getByRole('button', { name: 'Add grant' }).click();
       await win.getByLabel('Grant 1 project ID').fill('repo-a');
       await win.getByRole('button', { name: 'Start job' }).click();
       const jobSession2 = win.getByRole('region', { name: 'Managed bot session' });
       await jobSession2.getByText(/Job brief: Review repo B with A context \| repo-a=readable \| repo-b=readable \| pref=Be concise/).waitFor({ state: 'visible', timeout: 10_000 });
+      await jobSession2.getByText('Completed', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
       await jobSession2.getByRole('button', { name: 'Back to Review Bot' }).click();
 
       // Job 3 stays running ([HOLD]) when Electron closes so launch 2 proves restart reconciliation.
@@ -118,14 +162,14 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
       const jobSession3 = win.getByRole('region', { name: 'Managed bot session' });
       await jobSession3.getByText(/Job brief: Interrupted job \[HOLD\]/).waitFor({ state: 'visible', timeout: 10_000 });
 
-      // Managed sessions must remain invisible to ordinary sessions:list.
+      // Managed sessions stay excluded from ordinary sessions:list.
       expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
 
       await firstApp.close();
       app = null;
     }
 
-    // Launch 2: verify linked history survived restart, unfinished job reconciled to Interrupted + Check required, clear check, and archive.
+    // Launch 2: verify bots:history hydrates linked history after restart, unfinished job reconciled to Interrupted + Check required, clear check, and archive.
     {
       const { win } = await launchScripted(userData);
       await win.setViewportSize({ width: 1280, height: 800 });
@@ -136,6 +180,21 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
       await jobsPanel.getByText('Interrupted · Check required').waitFor({ state: 'visible', timeout: 10_000 });
       await jobsPanel.getByText('Review repo A').waitFor({ state: 'visible', timeout: 10_000 });
       await jobsPanel.getByText('Review repo B with A context').waitFor({ state: 'visible', timeout: 10_000 });
+
+      // Open Job 1 after restart to prove bots:history hydrates persisted transcript across Electron relaunch.
+      const jobACard = jobsPanel.locator('li.bots-card', { hasText: 'Review repo A' });
+      await jobACard.getByRole('button', { name: 'Open associated session' }).click();
+      const reopenedSession = win.getByRole('region', { name: 'Managed bot session' });
+      await reopenedSession.getByText(/Job brief: Review repo A \| repo-a=readable \| repo-b=denied \| pref=Be concise/).waitFor({ state: 'visible', timeout: 10_000 });
+      // Also check Standard narrow (900px) layout on ManagedSessionView after dismissing the narrow sidebar drawer.
+      await win.setViewportSize({ width: 900, height: 720 });
+      await win.locator('.sidebar-backdrop').click({ position: { x: 850, y: 360 } });
+      const backBtn = reopenedSession.getByRole('button', { name: 'Back to Review Bot' });
+      const backBox = await backBtn.boundingBox();
+      expect(backBox).not.toBeNull();
+      expect(backBox!.x + backBox!.width).toBeLessThanOrEqual(900);
+      await backBtn.click();
+      await win.setViewportSize({ width: 1280, height: 800 });
 
       // Clear the owner check hold without replaying the interrupted job.
       await jobsPanel.getByRole('button', { name: 'Clear check' }).click();
@@ -152,7 +211,7 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
     }
   }, 180_000);
 
-  it('keeps Bots navigation and forms usable in Zen and narrow (900px) layouts', async () => {
+  it('keeps Bots navigation and forms usable in Zen (hover rail) and narrow (900px) layouts', async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-bots-layouts-'));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
@@ -166,9 +225,11 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
     await win.reload();
     await win.waitForSelector('.brand', { timeout: 30_000 });
 
-    // Zen layout: open Bots via sidebar rail and verify create template form fits cleanly.
+    // Zen layout: hover the 52px sidebar rail so it opens, then click Vocs Bots with a real pointer hit check.
+    await win.locator('.sidebar').hover({ position: { x: 20, y: 200 } });
     const botsBtn = win.getByRole('button', { name: 'Vocs Bots', exact: true });
-    await botsBtn.evaluate((el: HTMLElement) => el.click());
+    await botsBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    await botsBtn.click();
     await win.getByRole('heading', { name: 'Vocs Bots' }).waitFor({ state: 'visible', timeout: 10_000 });
     await win.getByRole('button', { name: 'Use Review Bot template' }).click();
     await win.getByRole('region', { name: 'New bot profile' }).waitFor({ state: 'visible', timeout: 10_000 });

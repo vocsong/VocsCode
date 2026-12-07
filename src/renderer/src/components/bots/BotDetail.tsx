@@ -11,7 +11,7 @@ const tabs = ['Conversation', 'Jobs', 'Memory', 'Settings'] as const;
 type Tab = (typeof tabs)[number];
 
 export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible, onOpenSession }: {
-  bot: BotProfile; catalog: BotCatalog; snapshot: BotSnapshot; busy: boolean; run: BotTask; selected: boolean; visible: boolean; onOpenSession?: (sessionId: string) => void;
+  bot: BotProfile; catalog: BotCatalog; snapshot: BotSnapshot; busy: boolean; run: BotTask; selected: boolean; visible: boolean; onOpenSession: (sessionId: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>('Conversation');
   const id = useId();
@@ -46,9 +46,17 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
           {job.binding && <Binding binding={job.binding} hosts={catalog.hosts} />}
           {job.grants.map((grant) => <p key={grant.id} className="bots-actions">
             <span>{grant.projectId} · {grant.access === 'read' ? 'Read only' : 'Read and write'}{grant.revokedAt !== null ? ' · Revoked' : ''}</span>
-            {job.sessionId && grant.revokedAt === null && <Button size="sm" disabled={busy} onClick={() => void run(async () => unwrapBot(await invokeBot('bots:revokeGrant', {
-              sessionId: job.sessionId, grantId: grant.id, expectedVersion: job.grantsVersion
-            })))}>Revoke</Button>}
+            {job.sessionId && grant.revokedAt === null && <Button size="sm" disabled={busy} onClick={async () => {
+              if (!await askConfirm({
+                title: 'Revoke project grant?',
+                body: `Revoking ${grant.projectId} cuts access immediately and stops this job if it is still running.`,
+                confirmLabel: 'Revoke grant',
+                danger: true
+              })) return;
+              void run(async () => unwrapBot(await invokeBot('bots:revokeGrant', {
+                sessionId: job.sessionId, grantId: grant.id, expectedVersion: job.grantsVersion
+              })));
+            }}>Revoke</Button>}
           </p>)}
           <div className="bots-actions">
             <SessionLink sessionId={job.sessionId} onOpen={onOpenSession} />
@@ -68,7 +76,7 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
         <ProfileEditor initial={bot.current} saved={bot.current} catalog={catalog} ownerHost={ownerHost} busy={busy}
           onSave={(profile, expectedVersion) => run(async () => unwrapBot(await invokeBot('bots:edit', { botId: bot.id, expectedVersion, profile })))} />
         {!bot.current.archived && <Button disabled={busy} onClick={async () => {
-          const activeJobs = jobs.filter(({ state }) => state === 'queued' || state === 'starting' || state === 'running' || state === 'awaiting_owner');
+          const activeJobs = jobs.filter(({ state }) => isPendingJobState(state));
           if (!await askConfirm({ title: 'Archive bot?', body: <>
             <p>Archiving prevents new work and retains history. It does not stop any active job.</p>
             {activeJobs.length > 0 && <>
@@ -86,7 +94,7 @@ export function BotDetail({ bot, catalog, snapshot, busy, run, selected, visible
 }
 
 function Conversation({ bot, snapshot, hosts, busy, run, onOpenSession }: {
-  bot: BotProfile; snapshot: BotSnapshot; hosts: BotHost[]; busy: boolean; run: BotTask; onOpenSession?: (sessionId: string) => void;
+  bot: BotProfile; snapshot: BotSnapshot; hosts: BotHost[]; busy: boolean; run: BotTask; onOpenSession: (sessionId: string) => void;
 }) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<BotChatResult>();

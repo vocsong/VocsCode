@@ -144,7 +144,7 @@ export function BotsView({ visible }: { visible: boolean }) {
         selected={screen === bot.id && openSession === null} visible={visible && screen === bot.id && openSession === null}
         onOpenSession={(sessionId) => setOpenSession({ botId: bot.id, sessionId })} />)}
       {openSession && activeSessionBot && <ManagedSessionView bot={activeSessionBot} sessionId={openSession.sessionId} snapshot={data.snapshot}
-        hosts={data.catalog.hosts} busy={busy} run={run} onBack={() => setOpenSession(null)} />}
+        hosts={data.catalog.hosts} busy={busy} run={run} refreshSnapshot={refresh} onBack={() => setOpenSession(null)} />}
     </>}
   </div>;
 }
