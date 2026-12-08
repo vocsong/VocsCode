@@ -205,7 +205,7 @@ try {
 } catch (error) {
   record('smoke', 'the smoke ran to completion', false, String(error?.stack ?? error));
 } finally {
-  if (serve) {
+  if (serve && !serveClosed) {
     // Escalate: a polite kill, then a forced one. A serve that survives both is reported with its
     // PID so it can be ended by hand; the smoke root is then kept rather than deleted under it.
     serve.kill();
@@ -217,8 +217,12 @@ try {
     record('smoke', 'serve was still running and had to be killed', false, { exit, pid: serve.pid, root });
     if (exit === 'timeout') keep = true;
   }
-  // Last, so it covers every command and all of serve's output, including during cleanup.
-  record('ENG-01', 'the grant token never reaches stderr or serve output', token && !stderrs.some(leaked) && !leaked(serveErr) && !leaked(serveOut), `checked ${stderrs.length} commands' stderr and all of serve's output`);
+  // After every command and after serve is gone, so it sees all of serve's output when serve closed.
+  // Without a token (init failed) there is nothing to look for, and the case fails.
+  const scope = serveClosed
+    ? "all of serve's output"
+    : serve ? "serve's output captured before it was abandoned" : 'no serve output (serve did not start)';
+  record('ENG-01', 'the grant token never reaches stderr or serve output', token && !stderrs.some(leaked) && !leaked(serveErr) && !leaked(serveOut), token ? `checked ${stderrs.length} commands' stderr and ${scope}` : 'no token was issued, so nothing could be checked');
   if (!keep) {
     try {
       rmSync(root, { recursive: true, force: true, maxRetries: 5 });
