@@ -19,8 +19,8 @@ export const ANALYTICS_HEARTBEAT_MS = 60 * 60_000;
 export const ANALYTICS_FIRST_SYNC_MS = 15_000;
 
 export interface AnalyticsSyncDeps {
-  /** The projected snapshot (AnalyticsStore.snapshot). */
-  snapshot: () => AnalyticsSnapshot;
+  /** The projected snapshot (AnalyticsStore.snapshotAsync, which yields between ranges). */
+  snapshot: () => AnalyticsSnapshot | Promise<AnalyticsSnapshot>;
   /** An authenticated relay call as this desktop, or null while it is not connected and registered. */
   request: (path: string, init?: RequestInit) => Promise<Response | null>;
   /** Whether sharing is on (the setting, default true). */
@@ -166,7 +166,7 @@ export class AnalyticsSync {
   private async upload(retry: boolean): Promise<SyncOutcome> {
     const uploaded = await this.readUploaded();
     if (!uploaded) return 'skipped';
-    const snapshot = this.deps.snapshot();
+    const snapshot = await this.deps.snapshot();
     const { manifest, changed } = await encodeSnapshot(this.omitPullParts ? { ...snapshot, pullRequests: [] } : snapshot, uploaded);
     for (const part of changed) {
       const isPull = isPullPart(part.id);

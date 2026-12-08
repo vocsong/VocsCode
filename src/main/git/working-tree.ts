@@ -5,7 +5,11 @@ import type { GitFileStatus, GitSummary } from '../../shared/types';
 import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from '../bots/private-files';
 import { isOutsideWorkspace } from '../harness/permissions';
 import { makeFileChange } from '../util/file-changes';
-import { failure, git, gitRoot, readCapped, timedOut } from './exec';
+import { canonicalDir, failure, git, gitRoot, readCapped, timedOut } from './exec';
+import { SingleFlight } from './singleflight';
+
+const summaryFlight = new SingleFlight<GitSummary>();
+const diffFlight = new SingleFlight<{ diff: string; error?: string }>();
 
 /** A large diff deserves more headroom than status probes; a timeout still surfaces instead of truncating. */
 const DIFF_TIMEOUT_MS = 60_000;
@@ -35,6 +39,11 @@ function singleFilePathspec(selected: string): string[] {
 }
 
 export async function gitSummary(cwd: string, policy?: BotPrivateFiles): Promise<GitSummary> {
+  const key = `${await canonicalDir(cwd)}\u0000${policy ? 'p' : 'n'}`;
+  return summaryFlight.run(key, () => gitSummaryUncached(cwd, policy));
+}
+
+async function gitSummaryUncached(cwd: string, policy?: BotPrivateFiles): Promise<GitSummary> {
   const root = await gitRoot(cwd);
   if (!root) return { isRepo: false, files: [] };
   const [branch, status, numstat, upstream] = await Promise.all([
@@ -89,6 +98,11 @@ export async function gitSummary(cwd: string, policy?: BotPrivateFiles): Promise
 }
 
 export async function gitDiff(cwd: string, file?: string, staged = false, policy?: BotPrivateFiles): Promise<{ diff: string; error?: string }> {
+  const key = `${await canonicalDir(cwd)}\u0000${file ?? ''}\u0000${staged ? '1' : '0'}\u0000${policy ? 'p' : 'n'}`;
+  return diffFlight.run(key, () => gitDiffUncached(cwd, file, staged, policy));
+}
+
+async function gitDiffUncached(cwd: string, file?: string, staged = false, policy?: BotPrivateFiles): Promise<{ diff: string; error?: string }> {
   const refs = staged ? ['--cached'] : ['HEAD'];
   // --no-relative keeps pathnames root-relative even with diff.relative configured. The patch
   // still uses the caller's cwd and Git settings. Resolve the root alongside this metadata probe.

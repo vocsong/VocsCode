@@ -265,9 +265,22 @@ export interface ReliabilityOptions {
 }
 
 const DAY_MS = 86_400_000;
+/** The range `Date` accepts; outside it `toISOString` throws, and that must not be cached away. */
+const MAX_DATE_MS = 8.64e15;
+/** UTC day labels by day number: every record in a report asks for one, from a few hundred days. */
+const dayLabels = new Map<number, string>();
 
 export function utcDayOf(ts: number): string {
-  return new Date(ts).toISOString().slice(0, 10);
+  if (!(ts >= -MAX_DATE_MS && ts <= MAX_DATE_MS)) return new Date(ts).toISOString().slice(0, 10);
+  // `Date` truncates a fractional time toward zero, so the day is that of the truncated value.
+  const day = Math.floor(Math.trunc(ts) / DAY_MS);
+  let label = dayLabels.get(day);
+  if (label === undefined) {
+    label = new Date(ts).toISOString().slice(0, 10);
+    if (dayLabels.size >= 20_000) dayLabels.clear();
+    dayLabels.set(day, label);
+  }
+  return label;
 }
 
 interface Group {
@@ -320,15 +333,25 @@ function sortRows(rows: ReliabilityRow[]): ReliabilityRow[] {
   return rows.sort((a, b) => b.counts.executed + b.counts.declined - (a.counts.executed + a.counts.declined) || a.label.localeCompare(b.label));
 }
 
-/** Groups records and incidents by a key, folding turns in when a turn key is given. */
-function groupBy(records: ExecutionRecord[], incidents: Incident[], keyOf: (r: ExecutionRecord) => { key: string; label: string } | null, incidentKeyOf?: (i: Incident) => string | null, turns?: { records: TurnRecord[]; keyOf: (t: TurnRecord) => string | null; failuresByTurn: Map<string, TurnFailureInfo> }): ReliabilityRow[] {
+/** What a `groupBy` key function returns to leave a record out of every group. */
+const UNGROUPED: unique symbol = Symbol('ungrouped');
+
+/**
+ * Groups records and incidents by a key, folding turns in when a turn key is given. `keyOf` returns
+ * UNGROUPED to leave a record out (any other value, even a missing field, is a group); a group
+ * takes its label from the first record that opens it.
+ */
+function groupBy(records: readonly ExecutionRecord[], incidents: readonly Incident[], keyOf: (r: ExecutionRecord) => string | typeof UNGROUPED, labelOf: (r: ExecutionRecord) => string, incidentKeyOf?: (i: Incident) => string | null, turns?: { records: TurnRecord[]; keyOf: (t: TurnRecord) => string | null; failuresByTurn: Map<string, TurnFailureInfo> }): ReliabilityRow[] {
   const groups = new Map<string, Group>();
   for (const r of records) {
-    const k = keyOf(r);
-    if (!k) continue;
-    const g = groups.get(k.key) ?? group(k.key, k.label);
+    const key = keyOf(r);
+    if (key === UNGROUPED) continue;
+    let g = groups.get(key);
+    if (!g) {
+      g = group(key, labelOf(r));
+      groups.set(key, g);
+    }
     countOutcome(g.counts, r);
-    groups.set(k.key, g);
   }
   if (incidentKeyOf) {
     for (const i of incidents) {
@@ -442,34 +465,110 @@ export const MIN_REGRESSION_SAMPLE = 50;
 export const REGRESSION_RECENT_DAYS = 7;
 export const REGRESSION_BASELINE_DAYS = 28;
 
-export function detectRegressions(records: ExecutionRecord[], now: number, scopes: { scope: string; label: string; match: (r: ExecutionRecord) => boolean }[]): RegressionFlag[] {
+/** Unexpected failures over executions in the recent and baseline windows of one scope. */
+interface RegressionWindows {
+  rn: number;
+  rd: number;
+  bn: number;
+  bd: number;
+}
+
+function emptyWindows(): RegressionWindows {
+  return { rn: 0, rd: 0, bn: 0, bd: 0 };
+}
+
+function regressionWindows(now: number): { recentStart: number; baseStart: number } {
   const recentStart = now - REGRESSION_RECENT_DAYS * DAY_MS;
-  const baseStart = recentStart - REGRESSION_BASELINE_DAYS * DAY_MS;
+  return { recentStart, baseStart: recentStart - REGRESSION_BASELINE_DAYS * DAY_MS };
+}
+
+/** Counts one execution into its window; records older than the baseline are left out. */
+function countWindow(w: RegressionWindows, r: ExecutionRecord, recentStart: number, baseStart: number): void {
+  if (r.ts >= recentStart) {
+    w.rd += 1;
+    if (r.derived.outcome === 'failure') w.rn += 1;
+  } else if (r.ts >= baseStart) {
+    w.bd += 1;
+    if (r.derived.outcome === 'failure') w.bn += 1;
+  }
+}
+
+function regressionFlag(scope: string, label: string, w: RegressionWindows): RegressionFlag | null {
+  if (w.rd < MIN_REGRESSION_SAMPLE || w.bd < MIN_REGRESSION_SAMPLE) return null;
+  const recent = rate(w.rn, w.rd);
+  const baseline = rate(w.bn, w.bd);
+  const delta = (recent.rate ?? 0) - (baseline.rate ?? 0);
+  const relative = baseline.rate && baseline.rate > 0 ? Math.abs(delta) / baseline.rate : Math.abs(delta) > 0 ? Infinity : 0;
+  const disjoint = delta > 0 ? (recent.lo ?? 0) > (baseline.hi ?? 1) : (recent.hi ?? 1) < (baseline.lo ?? 0);
+  return Math.abs(delta) >= 0.02 && relative >= 0.5 && disjoint ? { scope, label, metric: 'unexpectedFailure', recent, baseline, delta } : null;
+}
+
+function sortRegressions(flags: RegressionFlag[]): RegressionFlag[] {
+  return flags.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+}
+
+export function detectRegressions(records: ExecutionRecord[], now: number, scopes: { scope: string; label: string; match: (r: ExecutionRecord) => boolean }[]): RegressionFlag[] {
+  const { recentStart, baseStart } = regressionWindows(now);
   const out: RegressionFlag[] = [];
   for (const s of scopes) {
-    let rn = 0;
-    let rd = 0;
-    let bn = 0;
-    let bd = 0;
+    const w = emptyWindows();
     for (const r of records) {
       if (!isExecution(r) || r.facts.status === 'declined' || !s.match(r)) continue;
-      if (r.ts >= recentStart) {
-        rd += 1;
-        if (r.derived.outcome === 'failure') rn += 1;
-      } else if (r.ts >= baseStart) {
-        bd += 1;
-        if (r.derived.outcome === 'failure') bn += 1;
-      }
+      countWindow(w, r, recentStart, baseStart);
     }
-    if (rd < MIN_REGRESSION_SAMPLE || bd < MIN_REGRESSION_SAMPLE) continue;
-    const recent = rate(rn, rd);
-    const baseline = rate(bn, bd);
-    const delta = (recent.rate ?? 0) - (baseline.rate ?? 0);
-    const relative = baseline.rate && baseline.rate > 0 ? Math.abs(delta) / baseline.rate : Math.abs(delta) > 0 ? Infinity : 0;
-    const disjoint = delta > 0 ? (recent.lo ?? 0) > (baseline.hi ?? 1) : (recent.hi ?? 1) < (baseline.lo ?? 0);
-    if (Math.abs(delta) >= 0.02 && relative >= 0.5 && disjoint) out.push({ scope: s.scope, label: s.label, metric: 'unexpectedFailure', recent, baseline, delta });
+    const flag = regressionFlag(s.scope, s.label, w);
+    if (flag) out.push(flag);
   }
-  return out.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  return sortRegressions(out);
+}
+
+/**
+ * `detectRegressions` over the report's own scopes — each harness, harness × model and
+ * harness@version row — in one pass over the log rather than one pass per scope. A scope matches
+ * exactly the records its `detectRegressions` predicate would: a harness × model row's key is split
+ * on `|` the same way, so a model id containing `|` is looked up as the predicate reads it.
+ */
+function reportRegressions(all: readonly ExecutionRecord[], now: number, byHarness: readonly ReliabilityRow[], byHarnessModel: readonly ReliabilityRow[], byHarnessVersion: readonly ReliabilityRow[]): RegressionFlag[] {
+  if (!byHarness.length && !byHarnessModel.length && !byHarnessVersion.length) return [];
+  const { recentStart, baseStart } = regressionWindows(now);
+  const harnessWindows = new Map<string, RegressionWindows>();
+  const modelWindows = new Map<string, Map<string | undefined, RegressionWindows>>();
+  const versionWindows = new Map<string, RegressionWindows>();
+  for (const r of all) {
+    if (!isExecution(r) || r.facts.status === 'declined') continue;
+    if (!(r.ts >= baseStart)) continue;
+    let w = harnessWindows.get(r.harness);
+    if (!w) harnessWindows.set(r.harness, (w = emptyWindows()));
+    countWindow(w, r, recentStart, baseStart);
+    let models = modelWindows.get(r.harness);
+    if (!models) modelWindows.set(r.harness, (models = new Map()));
+    let mw = models.get(r.model);
+    if (!mw) models.set(r.model, (mw = emptyWindows()));
+    countWindow(mw, r, recentStart, baseStart);
+    const versionKey = `${r.harness}@${r.harnessVersion ?? 'unknown'}`;
+    let vw = versionWindows.get(versionKey);
+    if (!vw) versionWindows.set(versionKey, (vw = emptyWindows()));
+    countWindow(vw, r, recentStart, baseStart);
+  }
+  const out: RegressionFlag[] = [];
+  const push = (row: ReliabilityRow, w: RegressionWindows | undefined) => {
+    const flag = regressionFlag(row.key, row.label, w ?? emptyWindows());
+    if (flag) out.push(flag);
+  };
+  for (const h of byHarness) push(h, harnessWindows.get(h.key));
+  for (const hm of byHarnessModel) {
+    const parts = hm.key.split('|');
+    push(hm, modelWindows.get(parts[0] ?? '')?.get(parts[1]));
+  }
+  for (const v of byHarnessVersion) push(v, versionWindows.get(v.key));
+  return sortRegressions(out);
+}
+
+/** Signature examples, most recent first; ties keep the order the executions were seen in. */
+function recentExamples(ids: readonly string[], tsById: ReadonlyMap<string, number>, limit: number): string[] {
+  const keyed = ids.map((id) => ({ id, ts: tsById.get(id) ?? 0 }));
+  keyed.sort((a, b) => b.ts - a.ts);
+  return keyed.slice(0, limit).map((e) => e.id);
 }
 
 /** Label of a `provider/model` key for tables; history without a provider keeps the bare id. */
@@ -492,27 +591,34 @@ export function reliabilityReport(all: ExecutionRecord[], allTurns: TurnRecord[]
   overallGroup.turns = emptyTurnCounts();
   for (const t of turns) countTurn(overallGroup.turns, t, failuresByTurn.get(t.id));
 
-  const harnessKey = (r: { harness: string }) => ({ key: r.harness, label: r.harness });
-  const modelKey = (r: { model?: string }) => (r.model ? { key: r.model, label: modelLabel(r.model) } : null);
-  const harnessModelKey = (r: { harness: string; model?: string }) => (r.model ? { key: `${r.harness}|${r.model}`, label: `${r.harness} · ${modelLabel(r.model)}` } : null);
-  const versionKey = (r: { harness: string; harnessVersion?: string }) => ({ key: `${r.harness}@${r.harnessVersion ?? 'unknown'}`, label: `${r.harness} ${r.harnessVersion ?? '(version unknown)'}` });
+  const harnessOf = (r: ExecutionRecord) => r.harness;
+  const harnessModelOf = (r: ExecutionRecord) => (r.model ? `${r.harness}|${r.model}` : UNGROUPED);
+  const versionOf = (r: ExecutionRecord) => `${r.harness}@${r.harnessVersion ?? 'unknown'}`;
 
-  const byHarness = groupBy(records, incidents, harnessKey, (i) => i.harness, { records: turns, keyOf: (t) => t.harness, failuresByTurn });
-  const byModel = groupBy(records, incidents, modelKey, (i) => i.model ?? null, { records: turns, keyOf: (t) => t.model ?? null, failuresByTurn });
-  const byHarnessModel = groupBy(records, incidents, harnessModelKey, (i) => (i.model ? `${i.harness}|${i.model}` : null), { records: turns, keyOf: (t) => (t.model ? `${t.harness}|${t.model}` : null), failuresByTurn });
-  const byHarnessVersion = groupBy(records, incidents, versionKey, (i) => `${i.harness}@${i.harnessVersion ?? 'unknown'}`);
-  const byPhysicalTool = groupBy(records, incidents, (r) => ({ key: r.facts.physical, label: r.facts.physical }), () => null);
-  const byOperation = groupBy(records, incidents, (r) => ({ key: r.facts.operation, label: r.facts.operation }), (i) => i.key.split('|')[0]);
-  const shellOnly = (r: ExecutionRecord) => r.facts.physical === 'shell';
-  const byExecutable = groupBy(records.filter(shellOnly), incidents.filter((i) => i.key.split('|')[1] && !i.key.endsWith('|shell')), (r) => ({ key: r.facts.cmd?.last ?? '(unknown)', label: r.facts.cmd?.last ?? '(unknown)' }), (i) => i.key.split('|')[1] ?? null);
-  const byExitCode = groupBy(records.filter((r) => shellOnly(r) && typeof r.facts.exitCode === 'number'), incidents, (r) => ({ key: String(r.facts.exitCode), label: String(r.facts.exitCode) }));
-  const byShell = groupBy(records.filter(shellOnly), incidents, (r) => ({ key: r.facts.shell ?? 'unknown', label: r.facts.shell ?? 'unknown' }));
+  const byHarness = groupBy(records, incidents, harnessOf, harnessOf, (i) => i.harness, { records: turns, keyOf: (t) => t.harness, failuresByTurn });
+  const byModel = groupBy(records, incidents, (r) => (r.model ? r.model : UNGROUPED), (r) => modelLabel(r.model ?? ''), (i) => i.model ?? null, { records: turns, keyOf: (t) => t.model ?? null, failuresByTurn });
+  const byHarnessModel = groupBy(records, incidents, harnessModelOf, (r) => `${r.harness} · ${modelLabel(r.model ?? '')}`, (i) => (i.model ? `${i.harness}|${i.model}` : null), { records: turns, keyOf: (t) => (t.model ? `${t.harness}|${t.model}` : null), failuresByTurn });
+  const byHarnessVersion = groupBy(records, incidents, versionOf, (r) => `${r.harness} ${r.harnessVersion ?? '(version unknown)'}`, (i) => `${i.harness}@${i.harnessVersion ?? 'unknown'}`);
+  const physicalOf = (r: ExecutionRecord) => r.facts.physical;
+  const byPhysicalTool = groupBy(records, incidents, physicalOf, physicalOf, () => null);
+  const operationOf = (r: ExecutionRecord) => r.facts.operation;
+  const byOperation = groupBy(records, incidents, operationOf, operationOf, (i) => i.key.split('|')[0] ?? null);
+  const shellRecords = records.filter((r) => r.facts.physical === 'shell');
+  const executableOf = (r: ExecutionRecord) => r.facts.cmd?.last ?? '(unknown)';
+  const byExecutable = groupBy(shellRecords, incidents.filter((i) => i.key.split('|')[1] && !i.key.endsWith('|shell')), executableOf, executableOf, (i) => i.key.split('|')[1] ?? null);
+  const exitCodeOf = (r: ExecutionRecord) => String(r.facts.exitCode);
+  const byExitCode = groupBy(shellRecords.filter((r) => typeof r.facts.exitCode === 'number'), incidents, exitCodeOf, exitCodeOf);
+  const shellOf = (r: ExecutionRecord) => r.facts.shell ?? 'unknown';
+  const byShell = groupBy(shellRecords, incidents, shellOf, shellOf);
   const shellIncidents = incidents.filter((i) => !i.key.endsWith('|edit') && !i.key.endsWith('|read') && !i.key.endsWith('|write'));
-  const byHarnessShell = groupBy(records.filter(shellOnly), shellIncidents, (r) => ({ key: `${r.harness}|${r.facts.shell ?? 'unknown'}`, label: `${r.harness} · ${r.facts.shell ?? 'unknown'}` }), (i) => (i.shell ? `${i.harness}|${i.shell}` : null));
-  const byOs = groupBy(records, incidents, (r) => ({ key: r.os, label: r.os }));
-  const byComplexity = groupBy(records.filter(shellOnly), incidents, (r) => ({ key: r.facts.cmd?.complexity ?? 'unknown', label: r.facts.cmd?.complexity ?? 'unknown' }));
-  const byShellMismatch = groupBy(records.filter(shellOnly), incidents, (r) => ({ key: r.facts.cmd?.shellMismatch ? 'mismatch' : 'native', label: r.facts.cmd?.shellMismatch ? 'Other shell’s idioms' : 'Native idioms' }));
-  const byProject = groupBy(records, incidents, (r) => ({ key: r.projectRoot, label: r.projectRoot }), (i) => i.projectRoot, { records: turns, keyOf: (t) => t.projectRoot, failuresByTurn });
+  const byHarnessShell = groupBy(shellRecords, shellIncidents, (r) => `${r.harness}|${r.facts.shell ?? 'unknown'}`, (r) => `${r.harness} · ${r.facts.shell ?? 'unknown'}`, (i) => (i.shell ? `${i.harness}|${i.shell}` : null));
+  const osOf = (r: ExecutionRecord) => r.os;
+  const byOs = groupBy(records, incidents, osOf, osOf);
+  const complexityOf = (r: ExecutionRecord) => r.facts.cmd?.complexity ?? 'unknown';
+  const byComplexity = groupBy(shellRecords, incidents, complexityOf, complexityOf);
+  const byShellMismatch = groupBy(shellRecords, incidents, (r) => (r.facts.cmd?.shellMismatch ? 'mismatch' : 'native'), (r) => (r.facts.cmd?.shellMismatch ? 'Other shell’s idioms' : 'Native idioms'));
+  const projectOf = (r: ExecutionRecord) => r.projectRoot;
+  const byProject = groupBy(records, incidents, projectOf, projectOf, (i) => i.projectRoot, { records: turns, keyOf: (t) => t.projectRoot, failuresByTurn });
 
   // Categories and sources over non-success executions.
   const catMap = new Map<ErrorCategory, { count: number; sessions: Set<string>; outcome: OutcomeClass }>();
@@ -555,34 +661,52 @@ export function reliabilityReport(all: ExecutionRecord[], allTurns: TurnRecord[]
     s.incidents += 1;
     if (i.recovered) s.recovered += 1;
   }
-  const byId = new Map(executions.map((r) => [r.id, r]));
+  // The latest execution with each id, as a lookup for ordering examples.
+  const tsById = new Map<string, number>();
+  for (const r of executions) tsById.set(r.id, r.ts);
   const exampleLimit = opts.exampleLimit ?? 5;
   const signatures: SignatureRow[] = [...sigMap.values()]
     .map(({ sessionSet, harnessSet, modelSet, ...s }) => ({
       ...s,
       sessions: sessionSet.size,
       harnesses: [...harnessSet].sort(),
-      models: [...modelSet].sort(),
-      examples: s.examples
-        .sort((a, b) => (byId.get(b)?.ts ?? 0) - (byId.get(a)?.ts ?? 0))
-        .slice(0, exampleLimit)
+      models: [...modelSet].sort()
     }))
     .sort((a, b) => b.count - a.count || b.lastSeen - a.lastSeen || a.signature.localeCompare(b.signature))
     .slice(0, opts.signatureLimit ?? 50);
+  // Only the signatures that made the cut need their examples ordered.
+  for (const s of signatures) s.examples = recentExamples(s.examples, tsById, exampleLimit);
 
-  const tsList = executions.map((r) => r.ts);
-  const firstTs = tsList.length ? Math.min(...tsList) : undefined;
-  const lastTs = tsList.length ? Math.max(...tsList) : undefined;
+  let firstTs: number | undefined;
+  let lastTs: number | undefined;
+  if (executions.length) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const r of executions) {
+      lo = Math.min(lo, r.ts);
+      hi = Math.max(hi, r.ts);
+    }
+    firstTs = lo;
+    lastTs = hi;
+  }
   const trendStart = opts.rangeDays > 0 ? start : (firstTs ?? opts.now);
   const trend = trendOf(records, incidents, Math.min(trendStart, opts.now), opts.now);
+  const recordsByHarness = new Map<string, ExecutionRecord[]>();
+  for (const r of records) {
+    let list = recordsByHarness.get(r.harness);
+    if (!list) recordsByHarness.set(r.harness, (list = []));
+    list.push(r);
+  }
+  const incidentsByHarness = new Map<string, Incident[]>();
+  for (const i of incidents) {
+    let list = incidentsByHarness.get(i.harness);
+    if (!list) incidentsByHarness.set(i.harness, (list = []));
+    list.push(i);
+  }
   const trendByHarness: Record<string, TrendPoint[]> = {};
-  for (const h of byHarness.map((r) => r.key)) trendByHarness[h] = trendOf(records.filter((r) => r.harness === h), incidents.filter((i) => i.harness === h), Math.min(trendStart, opts.now), opts.now);
+  for (const h of byHarness.map((r) => r.key)) trendByHarness[h] = trendOf(recordsByHarness.get(h) ?? [], incidentsByHarness.get(h) ?? [], Math.min(trendStart, opts.now), opts.now);
 
-  const scopes: { scope: string; label: string; match: (r: ExecutionRecord) => boolean }[] = [];
-  for (const h of byHarness) scopes.push({ scope: h.key, label: h.label, match: (r) => r.harness === h.key });
-  for (const hm of byHarnessModel) scopes.push({ scope: hm.key, label: hm.label, match: (r) => r.model === hm.key.split('|')[1] && r.harness === hm.key.split('|')[0] });
-  for (const v of byHarnessVersion) scopes.push({ scope: v.key, label: v.label, match: (r) => `${r.harness}@${r.harnessVersion ?? 'unknown'}` === v.key });
-  const regressions = detectRegressions(all, opts.now, scopes);
+  const regressions = reportRegressions(all, opts.now, byHarness, byHarnessModel, byHarnessVersion);
 
   const classifierVersions: Record<string, number> = {};
   const exitSources: Record<string, number> = {};

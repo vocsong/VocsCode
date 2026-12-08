@@ -14,8 +14,19 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 const allowedExternal = (id) => builtins.has(id) || id.startsWith('node:');
 
-/** Build the worker bundle as `<outDir>/worker.mjs`. */
-export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine-worker'), { logLevel } = {}) {
+/** True when the node awaits outside every function. */
+function awaitsAtTopLevel(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(awaitsAtTopLevel);
+  if (typeof node.type !== 'string') return false;
+  if (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)) return true;
+  if (node.type === 'VariableDeclaration' && node.kind === 'await using') return true;
+  if (node.type.includes('Function')) return false;
+  return Object.values(node).some(awaitsAtTopLevel);
+}
+
+/** Build the worker bundle as `<outDir>/worker.mjs`. `entry` is for tests of the build's own checks. */
+export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine-worker'), { logLevel, entry = 'src/engine-worker/index.ts' } = {}) {
   await build({
     root,
     configFile: false,
@@ -25,7 +36,7 @@ export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine
     // Inline every npm dependency so the bundle runs from a package with no node_modules.
     ssr: { noExternal: true },
     build: {
-      ssr: 'src/engine-worker/index.ts',
+      ssr: entry,
       target: 'node22',
       outDir,
       emptyOutDir: true,
@@ -33,6 +44,12 @@ export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine
         output: { entryFileNames: 'worker.mjs', inlineDynamicImports: true },
         plugins: [{
           name: 'engine-worker-externals',
+          // The bundle is one module and lazily imported modules are inlined after the entry body,
+          // so a top-level await would run code before those modules are initialized.
+          moduleParsed(info) {
+            if (!info.ast) this.error(`engine worker build cannot check ${info.id} for top-level await`);
+            if (awaitsAtTopLevel(info.ast)) this.error(`engine worker bundle must not use top-level await (${info.id})`);
+          },
           generateBundle(_options, bundle) {
             const left = Object.values(bundle)
               .flatMap((chunk) => (chunk.type === 'chunk' ? [...chunk.imports, ...chunk.dynamicImports] : []))

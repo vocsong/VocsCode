@@ -8,6 +8,7 @@ import { activitySections } from '../activity';
 import { useLiveBuilders } from '../live-builders';
 import { sortSessionRows } from '../sessionOrder';
 import { useStore, toastError } from '../store';
+import { useBotsEnabled } from '../bots-preview';
 import { useMinimalUi } from '../ui-mode';
 import { Resizer } from './Resizer';
 import { showContextMenu, type ContextMenuItem } from './ContextMenu';
@@ -42,6 +43,7 @@ export function Sidebar() {
   const startNewSession = useStore((s) => s.startNewSession);
   const setView = useStore((s) => s.setView);
   const view = useStore((s) => s.view);
+  const botsEnabled = useBotsEnabled();
   const toast = useStore((s) => s.toast);
   const archiving = useStore((s) => s.archiving);
   const builders = useLiveBuilders();
@@ -154,6 +156,9 @@ export function Sidebar() {
           <button type="button" className={`sidebar-link ${view === 'mcp' ? 'active' : ''}`} title={tip('MCP')} onClick={() => setView('mcp')}>
             <Icon name="server" size={14} /> MCP
           </button>
+          {botsEnabled && <button type="button" className={`sidebar-link ${view === 'bots' ? 'active' : ''}`} title={tip('Vocs Bots')} aria-current={view === 'bots' ? 'page' : undefined} onClick={() => setView('bots')}>
+            <Icon name="robot" size={14} /> Vocs Bots
+          </button>}
         </div>
       </div>
       {/* What the list shows, picked at the top of the sidebar: its layout (folder groups or one
