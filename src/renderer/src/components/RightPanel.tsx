@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { FsEntry, SessionMeta } from '../../../shared/types';
 import { nativeGoalCommands } from '../../../shared/goal-driver';
 import { runningSubagentCount } from '../../../shared/ongoing';
@@ -16,14 +16,15 @@ import { DiffView } from './DiffView';
 import { GitSetup } from './GitSetup';
 import { McpTab } from './McpTab';
 import { DesktopTab } from './DesktopTab';
-import { KnowledgeTab } from './KnowledgeTab';
 import { ProcessesTab } from './ProcessesTab';
 import { Resizer, SplitResizer } from './Resizer';
 import { RoutinesTab } from './RoutinesTab';
-import { SessionUsage } from './SessionUsage';
 import { SubagentsTab } from './SubagentsTab';
-import { TerminalPanel } from './TerminalPanel';
 import { Badge, Button, Field, Icon, Spinner, Toggle } from './ui';
+
+const KnowledgeTab = lazy(() => import('./KnowledgeTab').then(({ KnowledgeTab }) => ({ default: KnowledgeTab })));
+const SessionUsage = lazy(() => import('./SessionUsage').then(({ SessionUsage }) => ({ default: SessionUsage })));
+const TerminalPanel = lazy(() => import('./TerminalPanel').then(({ TerminalPanel }) => ({ default: TerminalPanel })));
 
 /** Stable fallback so zustand selectors never return a fresh array (React #185 infinite loop). */
 const EMPTY: never[] = [];
@@ -178,8 +179,8 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {tab === 'branches' && <BranchesTab session={session} cache={cache} />}
           {tab === 'goal' && <GoalTab session={session} />}
           {tab === 'routines' && routinesBridge && routines && <RoutinesTab routines={routines} bridge={routinesBridge} />}
-          {tab === 'usage' && <UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} />}
-          {tab === 'terminal' && <TerminalPanel session={session} />}
+          {tab === 'usage' && <Suspense fallback={<Spinner />}><UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} /></Suspense>}
+          {tab === 'terminal' && <Suspense fallback={<Spinner />}><TerminalPanel session={session} /></Suspense>}
         </div>
       </div>
       {!bottomIdle && <SplitResizer />}
@@ -200,7 +201,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {bottomTab === 'mcp' && opened.includes('mcp') && <McpTab session={session} />}
           {bottomTab === 'desktop' && opened.includes('desktop') && <DesktopTab session={session} />}
           {bottomTab === 'subagents' && opened.includes('subagents') && <SubagentsTab session={session} />}
-          {bottomTab === 'knowledge' && opened.includes('knowledge') && <KnowledgeTab session={session} />}
+          {bottomTab === 'knowledge' && opened.includes('knowledge') && <Suspense fallback={<Spinner />}><KnowledgeTab session={session} /></Suspense>}
           {bottomTab === 'processes' && opened.includes('processes') && <ProcessesTab session={session} />}
         </div>
       </div>
