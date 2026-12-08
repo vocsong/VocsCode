@@ -13,6 +13,24 @@ use vocs_engine_transport::PrivateDir;
 
 const ENGINE: &str = env!("CARGO_BIN_EXE_vocs-engine");
 const WORKER: &str = env!("CARGO_BIN_EXE_vocs-cli-fixture-worker");
+
+/// The `vocs-engine` under test: the binary Cargo built for this suite, or the packaged binary named
+/// by `VOCS_ENGINE_BIN` (set by `engine-check.mjs --package`). A named binary that is missing fails
+/// every test instead of falling back to the Cargo build.
+pub fn engine_binary() -> PathBuf {
+    match env::var_os("VOCS_ENGINE_BIN") {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            assert!(
+                path.is_absolute() && path.is_file(),
+                "VOCS_ENGINE_BIN must name an existing absolute file: {}",
+                path.display()
+            );
+            path
+        }
+        None => PathBuf::from(ENGINE),
+    }
+}
 const WAIT: Duration = Duration::from_secs(12);
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -168,7 +186,7 @@ impl Profile {
     }
 
     fn command(&self, who: Option<&str>, args: &[&str]) -> Command {
-        let mut command = Command::new(ENGINE);
+        let mut command = Command::new(engine_binary());
         command.args(args).arg("--state").arg(self.state());
         if let Some(who) = who {
             command.arg("--grant-file").arg(self.grant(who));

@@ -4,7 +4,24 @@ name: Engine core
 on:
   pull_request:
     branches: [develop, master]
-    paths: ['engine/**', '.github/workflows/engine-core.yml', 'scripts/engine-check.mjs']
+    paths:
+      - 'engine/**'
+      - '.github/workflows/engine-core.yml'
+      - 'scripts/engine-check.mjs'
+      - 'scripts/package-engine.mjs'
+      - 'scripts/engine-smoke.mjs'
+      - 'scripts/build-engine-worker.mjs'
+      # The worker bundle inlines desktop main-process and shared modules (the Pi adapter, runtime,
+      # settings, models) and their npm dependencies, so any of them can change the package.
+      - 'src/engine-worker/**'
+      - 'src/main/**'
+      - 'src/shared/**'
+      - 'resources/pi/**'
+      - 'resources/skills/**'
+      - 'tests/fixtures/engine-doctor/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'docs/ENGINE.md'
   workflow_dispatch:
 
 permissions:
@@ -32,14 +49,60 @@ jobs:
       - run: node scripts/engine-check.mjs static
       - run: node scripts/engine-check.mjs test
 
+  # Integrated acceptance: build the standalone package, smoke it from a copy outside the checkout
+  # (ENG-01, ENG-08), then run the CLI suites against its binary and worker (docs/ENGINE.md).
+  package:
+    name: Engine package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # The worker bundle needs the dev toolchain; NODE_ENV=production would drop it.
+      - run: npm ci --include=dev
+        env:
+          NODE_ENV: development
+      - run: rustup show
+        working-directory: engine
+      - run: node scripts/package-engine.mjs --out "${{ runner.temp }}/engine-package"
+      - name: Clean-host smoke
+        shell: bash
+        run: |
+          package=$(ls -d "$RUNNER_TEMP"/engine-package/vocs-engine-*)
+          node scripts/engine-smoke.mjs "$package" | tee "$RUNNER_TEMP/engine-package/smoke.json"
+      # The Pi proof (ENG-02) needs the Pi SDK, which CI does not install; it runs on the owner's host.
+      - name: CLI suites against the packaged binary and worker
+        shell: bash
+        run: |
+          package=$(ls -d "$RUNNER_TEMP"/engine-package/vocs-engine-*)
+          node scripts/engine-check.mjs test --package "$package"
+          node scripts/engine-check.mjs readiness --package "$package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: vocs-engine-${{ matrix.os }}
+          path: ${{ runner.temp }}/engine-package
+          if-no-files-found: ignore
+          retention-days: 7
+
   engine:
     name: engine
-    needs: [workspace]
+    needs: [workspace, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require both workspace checks
+      - name: Require the workspace and package checks
         env:
-          RESULT: ${{ needs.workspace.result }}
-        run: test "$RESULT" = success
+          WORKSPACE: ${{ needs.workspace.result }}
+          PACKAGE: ${{ needs.package.result }}
+        run: test "$WORKSPACE" = success && test "$PACKAGE" = success

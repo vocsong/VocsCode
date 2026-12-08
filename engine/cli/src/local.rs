@@ -138,14 +138,143 @@ pub fn workspace(path: &str) -> Option<String> {
         return None;
     }
     let canonical = fs::canonicalize(path).ok()?;
-    canonical
-        .is_dir()
-        .then(|| canonical.to_str().map(str::to_owned))?
+    // A Job never writes into the desktop app's profile.
+    if !canonical.is_dir() || desktop_profile_conflict(&canonical).is_some() {
+        return None;
+    }
+    canonical.to_str().map(str::to_owned)
+}
+
+/// Why a directory must not hold engine state or a Job workspace.
+pub enum ProfileConflict {
+    /// The directory is, or is inside, a Vocs Code desktop profile.
+    Inside,
+    /// The desktop profile, or the directory, cannot be located, so the check cannot pass.
+    Unknown,
+}
+
+impl ProfileConflict {
+    pub fn message(&self, what: &str) -> String {
+        match self {
+            Self::Inside => {
+                format!("{what} is inside a Vocs Code desktop profile; choose a separate directory")
+            }
+            Self::Unknown => format!(
+                "cannot tell whether the {what} is inside a Vocs Code desktop profile; set {}",
+                if cfg!(windows) {
+                    "APPDATA or USERPROFILE"
+                } else {
+                    "HOME or XDG_CONFIG_HOME"
+                }
+            ),
+        }
+    }
+}
+
+/// Profile directories the Vocs Code desktop app owns. The engine never keeps its state inside one,
+/// so a pilot operation cannot write desktop data (spec decision D01, section 4 item 3). Electron
+/// takes its appData root from the OS (the Roaming known folder on Windows, `XDG_CONFIG_HOME` or
+/// `~/.config` on Linux), so every root it may resolve to is checked. `None` means no root can be
+/// found, which the guard treats as a conflict rather than as "no profile".
+fn desktop_profiles() -> Option<Vec<PathBuf>> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let roots: Vec<PathBuf> = if cfg!(windows) {
+        [
+            var("APPDATA"),
+            var("USERPROFILE").map(|home| home.join("AppData").join("Roaming")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    } else if cfg!(target_os = "macos") {
+        var("HOME")
+            .map(|home| home.join("Library").join("Application Support"))
+            .into_iter()
+            .collect()
+    } else {
+        [
+            var("XDG_CONFIG_HOME"),
+            var("HOME").map(|home| home.join(".config")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    };
+    if roots.is_empty() {
+        return None;
+    }
+    let mut profiles: Vec<PathBuf> = roots
+        .iter()
+        .flat_map(|root| ["Vocs Code", "Vocs Code (Dev)"].map(|name| root.join(name)))
+        .collect();
+    profiles.extend(var("VOCS_CODE_USER_DATA"));
+    Some(profiles)
+}
+
+/// A path comparable across links, 8.3 names, verbatim prefixes and (on Windows) letter case: the
+/// longest existing ancestor is resolved and the missing rest is appended unchanged. `None` when
+/// resolution stops for any reason other than a missing component.
+fn comparable(path: &Path) -> Option<String> {
+    let absolute = std::path::absolute(path).ok()?;
+    let mut existing = absolute.as_path();
+    let mut rest = Vec::new();
+    let mut resolved = loop {
+        match fs::canonicalize(existing) {
+            Ok(real) => break real,
+            // Only a missing component may be appended unresolved; any other failure (access
+            // denied, a file where a directory should be, an unreadable link) is not comparable.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return None,
+        }
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+            return None; // nothing on the path resolves, not even its root
+        };
+        rest.push(name.to_owned());
+        existing = parent;
+    };
+    for name in rest.iter().rev() {
+        resolved.push(name);
+    }
+    let text = resolved.to_str()?;
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    Some(if cfg!(windows) {
+        text.replace('/', "\\").to_lowercase()
+    } else {
+        text.to_owned()
+    })
+}
+
+/// Fails closed: a directory or profile root that cannot be compared is a conflict.
+pub fn desktop_profile_conflict(path: &Path) -> Option<ProfileConflict> {
+    let Some(profiles) = desktop_profiles() else {
+        return Some(ProfileConflict::Unknown);
+    };
+    let Some(path) = comparable(path) else {
+        return Some(ProfileConflict::Unknown);
+    };
+    let separator = std::path::MAIN_SEPARATOR;
+    for root in &profiles {
+        let Some(root) = comparable(root) else {
+            return Some(ProfileConflict::Unknown);
+        };
+        let root = root.trim_end_matches(separator);
+        if path == root || path.starts_with(&format!("{root}{separator}")) {
+            return Some(ProfileConflict::Inside);
+        }
+    }
+    None
 }
 
 pub fn mailbox(path: &Path, create: bool) -> Result<(PathBuf, FileMailbox)> {
     let path =
         std::path::absolute(path).map_err(|_| Failure::unavailable("invalid state directory"))?;
+    if let Some(conflict) = desktop_profile_conflict(&path) {
+        return Err(Failure::usage(conflict.message("state directory")));
+    }
     let private = (if create {
         PrivateDir::create(&path)
     } else {

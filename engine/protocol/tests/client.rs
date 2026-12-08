@@ -197,6 +197,26 @@ fn doctor_codec_rejects_auth_on_the_five_local_checks() {
 }
 
 #[test]
+fn doctor_codec_rejects_a_version_on_the_five_local_checks() {
+    let reply = Reply::decode(include_bytes!("golden/client/runner.doctor.success.json")).unwrap();
+    for i in 0..5 {
+        let mut unchecked = serde_json::to_value(&reply).unwrap();
+        unchecked["checks"][i]["version"] = "2.1.322".into();
+        assert_eq!(
+            Reply::decode(&serde_json::to_vec(&unchecked).unwrap()),
+            Err(ErrorCode::InvalidRequest),
+            "local check {i}"
+        );
+        let mut invalid = reply.clone();
+        let ReplyBody::Doctor { checks, .. } = &mut invalid.result else {
+            unreachable!()
+        };
+        checks[i].version = Some("2.1.322".into());
+        assert!(serde_json::to_string(&invalid).is_err(), "local check {i}");
+    }
+}
+
+#[test]
 fn doctor_codec_allows_at_most_eight_route_checks() {
     let mut reply = Reply::decode(include_bytes!(
         "golden/client/runner.doctor.routes.success.json"
