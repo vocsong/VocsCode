@@ -95,6 +95,9 @@ export class SearchIndex {
   private resync = new Set<string>();
   private flushTimer: NodeJS.Timeout | null = null;
   private statements = new Map<string, unknown>();
+  /** Last synced metadata per session, so unchanged pushes execute zero SQL statements. */
+  private metaCache = new Map<string, { title: string; goal: string; context: string }>();
+  private inInitTransaction = false;
 
   constructor(
     private readonly userData: string,
@@ -171,11 +174,27 @@ export class SearchIndex {
           size INTEGER NOT NULL
         );
       `);
-      this.syncMeta(this.deps.store.list());
+      this.inInitTransaction = true;
+      try {
+        this.metaCache.clear();
+        for (const row of this.db.prepare('SELECT sessionId, title, goal, context FROM session_meta').all() as Array<{
+          sessionId: string;
+          title: string;
+          goal: string;
+          context: string;
+        }>) {
+          this.metaCache.set(row.sessionId, { title: row.title, goal: row.goal, context: row.context });
+        }
+        this.syncMeta(this.deps.store.list());
+      } finally {
+        this.inInitTransaction = false;
+      }
       this.db.exec('COMMIT');
     } catch (e) {
       this.db?.close();
       this.db = null;
+      this.metaCache.clear();
+      this.statements.clear();
       this.deps.log('warn', `search index failed to open: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
@@ -187,6 +206,8 @@ export class SearchIndex {
     this.flushNow();
     this.db?.close();
     this.db = null;
+    this.metaCache.clear();
+    this.statements.clear();
   }
 
   // -- incremental updates -------------------------------------------------
@@ -229,28 +250,62 @@ export class SearchIndex {
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
     this.resync.delete(sessionId);
-    this.db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
-    this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
-    this.db.prepare('DELETE FROM files WHERE sessionId = ?').run(sessionId);
+    this.metaCache.delete(sessionId);
+    this.stmt('DELETE FROM items WHERE sessionId = ?').run(sessionId);
+    this.stmt('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
+    this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
   }
 
   /** Keeps the meta tier in sync with the current session list (called on every pushSessions). */
   syncMeta(list: SessionMeta[]): void {
     if (!this.db) return;
+    const alive = new Set<string>();
+    const toUpsert: Array<{ id: string; title: string; goal: string; context: string }> = [];
+    for (const s of list) {
+      if (isManagedSession(s)) {
+        if (this.metaCache.has(s.id) || this.coverage.has(s.id)) this.dropSession(s.id);
+        continue;
+      }
+      alive.add(s.id);
+      const title = s.title;
+      const goal = s.goal?.objective ?? '';
+      const context = s.statusLabel ? `${s.statusLabel}\n${s.config.projectRoot}` : s.config.projectRoot;
+      const cached = this.metaCache.get(s.id);
+      if (cached && cached.title === title && cached.goal === goal && cached.context === context) continue;
+      toUpsert.push({ id: s.id, title, goal, context });
+    }
+    const toDelete: string[] = [];
+    for (const id of this.metaCache.keys()) {
+      if (!alive.has(id)) toDelete.push(id);
+    }
+    if (!toUpsert.length && !toDelete.length) return;
     const upsert = this.stmt(
       `INSERT INTO session_meta(sessionId, title, goal, context) VALUES (?, ?, ?, ?)
        ON CONFLICT(sessionId) DO UPDATE SET title = excluded.title, goal = excluded.goal, context = excluded.context
        WHERE title <> excluded.title OR goal <> excluded.goal OR context <> excluded.context`
     );
-    const alive = new Set<string>();
-    for (const s of list) {
-      if (isManagedSession(s)) { this.dropSession(s.id); continue; }
-      alive.add(s.id);
-      upsert.run(s.id, s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n'));
-    }
-    // Meta rows for deleted sessions go too.
-    for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
-      if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);
+    const remove = this.stmt('DELETE FROM session_meta WHERE sessionId = ?');
+    const useTx = !this.inInitTransaction && toUpsert.length + toDelete.length > 1;
+    if (useTx) this.db.exec('BEGIN');
+    try {
+      for (const row of toUpsert) {
+        upsert.run(row.id, row.title, row.goal, row.context);
+        this.metaCache.set(row.id, { title: row.title, goal: row.goal, context: row.context });
+      }
+      for (const id of toDelete) {
+        remove.run(id);
+        this.metaCache.delete(id);
+      }
+      if (useTx) this.db.exec('COMMIT');
+    } catch (e) {
+      if (useTx) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch (rollbackError) {
+          this.deps.log('debug', `search meta rollback skipped: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+        }
+      }
+      throw e;
     }
   }
 

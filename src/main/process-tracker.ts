@@ -54,6 +54,12 @@ export interface ProcessTrackerOptions {
   platform?: NodeJS.Platform;
   /** Whether to observe ChildProcess spawns (tests drive `claim` directly). */
   observeSpawns?: boolean;
+  /**
+   * Whether the host currently has any active work (running sessions, open terminals, panel
+   * subscribers) that warrants periodic OS polling. When absent or returning false and no processes
+   * or claims remain, periodic polling pauses until woken by `claim`, `soon`, `list` or `wake`.
+   */
+  hasWork?: () => boolean;
 }
 
 interface Claim {
@@ -107,6 +113,10 @@ export class ProcessTracker {
   private stopObserving: (() => void) | null = null;
   /** Undefined until the live list is saved, even if it is empty and replaces an old registry. */
   private savedSignature?: string;
+  /** Serialized last summary pushed to `onSummary`, so unchanged idle badges are not re-broadcast. */
+  private lastSummarySignature?: string;
+  /** True after `start()` has been called and before `close()`. */
+  private started = false;
   /** Processes the reader refused to put into a Job (another user's, elevated); not retried. */
   private readonly unadoptable = new Set<string>();
   private loaded: Promise<void> | null = null;
@@ -118,12 +128,29 @@ export class ProcessTracker {
     return this.opts.now?.() ?? Date.now();
   }
 
-  start(): void {
-    if (this.closed || this.timer) return;
-    if (this.opts.observeSpawns !== false) this.stopObserving = observeOwnedSpawns((pid, owner) => this.claim(pid, owner));
-    void this.load();
+  private hasPotentialWork(): boolean {
+    if (this.known.size > 0 || this.claims.size > 0) return true;
+    if ((this.opts.terminalRoots?.().length ?? 0) > 0) return true;
+    return this.opts.hasWork?.() ?? false;
+  }
+
+  private ensurePolling(): void {
+    if (this.closed || !this.started || this.timer) return;
     this.timer = setInterval(() => void this.refresh().catch(() => undefined), this.opts.intervalMs ?? 10_000);
     this.timer.unref?.();
+  }
+
+  private pausePolling(): void {
+    if (!this.timer) return;
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  start(): void {
+    if (this.closed || this.started) return;
+    this.started = true;
+    if (this.opts.observeSpawns !== false) this.stopObserving = observeOwnedSpawns((pid, owner) => this.claim(pid, owner));
+    void this.load();
     this.startupTimer = setTimeout(() => {
       this.startupTimer = null;
       if (!this.closed) void this.refresh().catch(() => undefined);
@@ -131,10 +158,30 @@ export class ProcessTracker {
     this.startupTimer.unref?.();
   }
 
+  /** Re-arms periodic sampling when a session starts or a panel subscriber attaches. */
+  wake(): void {
+    if (this.closed || !this.started) return;
+    this.ensurePolling();
+  }
+
+  /** Re-emits the last known summary after a renderer reload without forcing an OS snapshot. */
+  republishSummary(): void {
+    if (!this.latest) return;
+    const processes = this.latest.list.processes;
+    const bySession = classifySessionOngoingProcesses(processes);
+    const hasBySession = Object.keys(bySession).length > 0;
+    this.opts.onSummary?.({
+      count: processes.length,
+      orphaned: processes.filter((p) => p.orphaned).length,
+      ...(hasBySession ? { bySession } : {})
+    });
+  }
+
   /** Attributes a process the app just started; bound to its creation time on the next sample. */
   claim(pid: number, owner: ProcessOwner): void {
     if (pid <= 0) return;
     this.claims.set(pid, { owner, at: this.now() });
+    this.ensurePolling();
     // Into the session's Job straight away, before the harness has started anything of its own.
     const job = this.jobKey(owner);
     if (job) void this.adopt(job, [{ pid, startedAt: 0 }]);
@@ -171,7 +218,9 @@ export class ProcessTracker {
    * its session's Job only when a sample finds it, and that should happen before anything is typed.
    */
   soon(delayMs = 500): void {
-    if (this.closed || this.soonTimer) return;
+    if (this.closed) return;
+    this.ensurePolling();
+    if (this.soonTimer) return;
     this.soonTimer = setTimeout(() => {
       this.soonTimer = null;
       void this.refresh().catch(() => undefined);
@@ -322,14 +371,21 @@ export class ProcessTracker {
     const list: ProcessList = { sampledAt: at, processes };
     this.latest = { list, tracked, raw };
     this.save(processes);
-    // Sent every sample, not only on change, so a window that reloaded gets its badge back.
     const bySession = classifySessionOngoingProcesses(processes);
     const hasBySession = Object.keys(bySession).length > 0;
-    this.opts.onSummary?.({
+    const summary: ProcessSummary = {
       count: processes.length,
       orphaned: processes.filter((p) => p.orphaned).length,
       ...(hasBySession ? { bySession } : {})
-    });
+    };
+    const summarySignature = JSON.stringify(summary);
+    if (summarySignature !== this.lastSummarySignature) {
+      this.lastSummarySignature = summarySignature;
+      this.opts.onSummary?.(summary);
+    }
+    // Pause background OS polling once nothing is tracked, claimed, or active in the host.
+    if (this.hasPotentialWork()) this.ensurePolling();
+    else this.pausePolling();
     return list;
   }
 

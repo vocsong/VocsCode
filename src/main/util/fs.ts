@@ -55,7 +55,7 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
-async function writeJsonOnce(file: string, data: unknown, mode?: number): Promise<void> {
+async function writeJsonTextOnce(file: string, text: string, mode?: number): Promise<void> {
   await ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.${(tmpCounter = (tmpCounter + 1) % 1_000_000)}.tmp`;
   try {
@@ -63,7 +63,7 @@ async function writeJsonOnce(file: string, data: unknown, mode?: number): Promis
     try {
       // Secret stores pass 0600 so the restrictive mode is present before the atomic rename.
       if (mode !== undefined) await handle.chmod(mode);
-      await handle.writeFile(JSON.stringify(data, null, 2), 'utf8');
+      await handle.writeFile(text, 'utf8');
       // Flush to disk before the rename: without the fsync an unclean shutdown can leave the
       // renamed target zero-filled (size intact, data still in cache), wiping the store.
       await handle.sync();
@@ -84,11 +84,13 @@ const writeChain = new Map<string, Promise<void>>();
  * Atomic JSON write: write to a unique temp file, then rename over the target. Writes to the same
  * path are serialized rather than racing, because on Windows two concurrent renames onto one target
  * make the loser fail with EPERM. The rename is also retried for transient locks (antivirus, indexer).
+ * Serializes `data` synchronously before queuing so concurrent mutations cannot bleed into a pending snapshot.
  */
-export async function writeJson(file: string, data: unknown, options: { mode?: number } = {}): Promise<void> {
+export async function writeJson(file: string, data: unknown, options: { mode?: number; serialized?: string } = {}): Promise<void> {
+  const text = options.serialized ?? JSON.stringify(data, null, 2);
   const run = (writeChain.get(file) ?? Promise.resolve()).then(
-    () => writeJsonOnce(file, data, options.mode),
-    () => writeJsonOnce(file, data, options.mode)
+    () => writeJsonTextOnce(file, text, options.mode),
+    () => writeJsonTextOnce(file, text, options.mode)
   );
   writeChain.set(file, run);
   try {

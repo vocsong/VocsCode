@@ -294,6 +294,8 @@ export interface StoreRuntime {
   transcriptLoads: Map<string, Promise<void>>;
   /** Share the "load earlier" reads of a paged transcript, keyed by session. */
   transcriptEarlier: Map<string, Promise<void>>;
+  /** Per-session O(1) item-id -> index lookup tied to the current transcript array reference. */
+  transcriptIndices: Map<string, { list: readonly TranscriptItem[]; map: Map<string, number> }>;
   /** Events that arrived while a page was in flight; replayed once the page's floor is known. */
   bufferedEvents: Map<string, SessionEventEnvelope[]>;
   /** Bumped by reset(): in-flight reads from the previous host must not write into the new one. */

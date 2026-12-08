@@ -102,6 +102,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:get', ({ id }) => ordinaryMeta(id) ?? null);
   handle('sessions:transcript', ({ id }) => sessions.transcript(id));
   handle('sessions:transcriptPage', async (req) => {
+    if (typeof sessions.transcriptPage === 'function') return sessions.transcriptPage(req.id, req);
     const { items, seq } = await sessions.transcriptSnapshot(req.id);
     return { ...transcriptPage(items, req), seq };
   });
