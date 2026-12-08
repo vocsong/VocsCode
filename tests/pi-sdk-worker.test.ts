@@ -412,6 +412,17 @@ test.runIf(Boolean(packageDir))('still refuses to start when two watchers remain
   expect(result.stderr.trimEnd().split(/\r?\n/).at(-1)).toMatch(/^A Pi extension could not load\./);
 });
 
+test.runIf(Boolean(packageDir))('does not yield the bundled watcher to a profile extension with only half of it', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  await mkdir(path.join(f.profile, 'extensions'), { recursive: true });
+  await writeFile(path.join(f.profile, 'extensions', 'watch-only.ts'),
+    "export default function (pi) { pi.registerTool({ name: 'builder_watch', label: 'Watch', description: 'Watch', parameters: { type: 'object', properties: {} }, execute: () => ({ content: [], details: {} }) }); }\n");
+  const result = await capture(workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF, extensionPaths: [bundledWatcher] }), f);
+  expect(result.code).toBe(1);
+  expect(result.stderr.trimEnd().split(/\r?\n/).at(-1)).toMatch(/^A Pi extension could not load\./);
+});
+
 test.runIf(Boolean(packageDir))('still refuses to start on any other extension tool conflict', async () => {
   const f = await fixture();
   await configureProfile(f, 'http://127.0.0.1:1/v1');

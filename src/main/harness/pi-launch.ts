@@ -69,8 +69,9 @@ export async function writePiPermissionMode(ctx: HarnessContext, modeFile: strin
   }
 }
 
-/** The watcher's tool registration (`name: 'builder_watch'`), not a passing mention of the name. */
-const BUILDER_WATCH_TOOL = /\bname\s*:\s*["'`]builder_watch["'`]/;
+/** The watcher's two tool registrations (`name: 'builder_watch'`), not a passing mention of the names. */
+const WATCHER_TOOLS = [/\bname\s*:\s*["'`]builder_watch["'`]/, /\bname\s*:\s*["'`]builder_unwatch["'`]/];
+const registersWatcher = (text: string) => WATCHER_TOOLS.every((tool) => tool.test(text));
 
 /** A missing profile folder, manifest or index file is normal; anything else is worth a log line. */
 const isAbsent = (e: unknown) => ['ENOENT', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
@@ -158,7 +159,7 @@ export async function piCliProfileProvidesBuilderWatch(
   }
   for (const files of groups) {
     for (const file of files) {
-      if (BUILDER_WATCH_TOOL.test((await readIfPresent(file, log)) ?? '')) return true;
+      if (registersWatcher((await readIfPresent(file, log)) ?? '')) return true;
     }
   }
   return false;

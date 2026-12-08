@@ -28,9 +28,11 @@ function yieldBundledWatcher(result, extensionPaths) {
   });
   if (!conflicts.length) return result;
   const extensions = result.extensions.filter((extension) => !isBundled(extension.path) && !isBundled(extension.resolvedPath));
-  // Yield only to a single remaining copy. Two other watchers still conflict with each other.
-  const owners = (tool) => extensions.filter((extension) => extension.tools?.has?.(tool)).length;
-  if (owners('builder_watch') > 1 || owners('builder_unwatch') > 1) return result;
+  // Yield only to exactly one remaining copy that owns both tools. Two other watchers still conflict,
+  // and a partial one would leave the session with half the watcher.
+  const owners = (tool) => extensions.filter((extension) => extension.tools?.has?.(tool));
+  const [watch, unwatch] = [owners('builder_watch'), owners('builder_unwatch')];
+  if (watch.length !== 1 || unwatch.length !== 1 || watch[0] !== unwatch[0]) return result;
   return { ...result, extensions, errors: result.errors.filter((error) => !conflicts.includes(error)) };
 }
 

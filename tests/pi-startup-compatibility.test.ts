@@ -129,7 +129,7 @@ describe('Pi MCP credential handoff', () => {
 });
 
 describe('Pi CLI profile builder watcher detection', () => {
-  const WATCHER = "pi.registerTool({ name: 'builder_watch', label: 'Watch builders' });";
+  const WATCHER = "pi.registerTool({ name: 'builder_watch', label: 'Watch builders' });\npi.registerTool({ name: 'builder_unwatch' });";
   async function profile(files: Record<string, string>) {
     const root = await fs.mkdtemp(path.join(tmpdir(), 'vocs-pi-profile-'));
     roots.push(root);
@@ -164,6 +164,8 @@ describe('Pi CLI profile builder watcher detection', () => {
   });
   it('ignores a mention of the tool name that is not its registration, and files Pi does not load', async () => {
     expect(await detect(await profile({ 'agent/extensions/notes.ts': "// call 'builder_watch' after dispatch" }))).toBe(false);
+    // Half a watcher can't replace the bundled one.
+    expect(await detect(await profile({ 'agent/extensions/watch-only.ts': "pi.registerTool({ name: 'builder_watch' });" }))).toBe(false);
     expect(await detect(await profile({ 'agent/extensions/builder-wake.md': WATCHER }))).toBe(false);
     expect(await detect(await profile({ 'agent/extensions/a/b/index.ts': WATCHER }))).toBe(false);
   });
@@ -251,7 +253,7 @@ describe('Pi adapter startup capability boundary', () => {
     // Pi exits at startup when two extensions register one tool. vstack installs this copy itself.
     const profileCopy = path.join(root, 'pi-agent', 'extensions', file);
     await fs.mkdir(path.dirname(profileCopy), { recursive: true });
-    await fs.writeFile(profileCopy, "pi.registerTool({ name: 'builder_watch' });", 'utf8');
+    await fs.writeFile(profileCopy, "pi.registerTool({ name: 'builder_watch' });\npi.registerTool({ name: 'builder_unwatch' });", 'utf8');
     await adapter.send({ text: 'accepted' });
     const args = spawn.spawnTool.mock.calls[0][1] as string[];
     const extensions = args.flatMap((arg, index) => arg === '-e' ? [args[index + 1]] : []);
