@@ -86,6 +86,89 @@ fn log_payload(worker: &mut Worker) -> serde_json::Value {
 }
 
 #[test]
+fn startup_observations_precede_ready_and_normal_delivery() {
+    let script = r#"{"startup":[
+        {"type":"event","event":{"type":"log","message":"first"}},
+        {"type":"native_ref","ref":{"fixture":"private"}},
+        {"type":"event","event":{"type":"log","message":"last"}}
+    ],"turns":[{"events":[]}]}"#;
+    let mut worker = start(
+        spec(script),
+        Limits {
+            inbound_messages: 3,
+            ..limits()
+        },
+    )
+    .unwrap();
+    assert_eq!(event(&mut worker)["message"], "first");
+    let Some(Observation::Message(WorkerMessage::NativeRef { reference })) = worker.recv(RECEIVE)
+    else {
+        panic!("expected the startup reference between the two events");
+    };
+    assert_eq!(reference["fixture"], "private");
+    assert_eq!(event(&mut worker)["message"], "last");
+    assert!(matches!(
+        worker.recv(RECEIVE),
+        Some(Observation::Message(WorkerMessage::Ready { .. }))
+    ));
+    turn(&mut worker);
+    assert!(matches!(
+        worker.recv(RECEIVE),
+        Some(Observation::Message(WorkerMessage::TurnFinished {
+            outcome: Finish::Completed,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn approval_and_finish_are_rejected_even_after_legal_startup_output() {
+    for invalid in [
+        WorkerMessage::ApprovalRequested {
+            handle: "too-early".into(),
+            request: Object::new(),
+        },
+        WorkerMessage::TurnFinished {
+            attempt_id: "too-early".into(),
+            outcome: Finish::Completed,
+            reason: None,
+        },
+    ] {
+        let script = serde_json::json!({
+            "startup": [{"type":"event","event":{"type":"status","status":"idle"}}, invalid],
+            "turns": []
+        });
+        let Err(StartError::NotReady(failure)) = start(spec(&script.to_string()), limits()) else {
+            panic!("expected the premature turn message to fail startup");
+        };
+        assert!(matches!(
+            failure.reason,
+            ReadinessFailure::BeforeReady(Observation::Message(message)) if message == invalid
+        ));
+        assert_eq!(failure.cleanup.tree, Termination::Proven);
+    }
+}
+
+#[test]
+fn startup_flood_fails_even_if_a_ready_line_follows() {
+    let script = r#"{"startup":[
+        {"type":"event","event":{"type":"status","status":"idle"}},
+        {"type":"event","event":{"type":"status","status":"idle"}}
+    ],"turns":[]}"#;
+    let Err(StartError::NotReady(failure)) = start(
+        spec(script),
+        Limits {
+            inbound_messages: 1,
+            ..limits()
+        },
+    ) else {
+        panic!("expected the startup output to exceed capacity");
+    };
+    assert!(matches!(failure.reason, ReadinessFailure::StartupLimit));
+    assert_eq!(failure.cleanup.tree, Termination::Proven);
+}
+
+#[test]
 fn stop_closes_stdin_after_an_idle_stop_is_ignored() {
     let mut worker = ready(spec("eof-marker"), limits());
     let mut marker = false;

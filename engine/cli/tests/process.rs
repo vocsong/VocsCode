@@ -720,6 +720,102 @@ fn workers_are_limited_without_blocking_other_sessions_or_inventing_stop_outcome
 }
 
 #[test]
+fn expands_temp_variables_to_the_session_worker_state() {
+    let p = Profile::init();
+    let cfg = p.config("env");
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["worker"]["env"] = json!({
+        "TMP": "{session_state}", "TEMP": "{session_state}", "TMPDIR": "{session_state}",
+        "VOCS_FIXTURE_SAMPLE": "prefix/{session_state}"
+    });
+    fs::write(&cfg, config.to_string()).unwrap();
+    let server = p.serve(&cfg);
+    let id = p.create("bot", None);
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    let finished = p.wait_for(&id, "environment reported", |s| {
+        !s["attempt"]["outcome"].is_null()
+    });
+    assert_eq!(
+        finished["attempt"]["outcome"]["kind"], "completed",
+        "{finished}"
+    );
+    let events = p.events(&id, 0);
+    let report = events
+        .iter()
+        .map(|e| &e["data"]["event"])
+        .find(|e| e["type"] == "log")
+        .expect("env fixture reports launch environment");
+    let observed: Value = serde_json::from_str(str_field(report, "message")).unwrap();
+    let state = p.state().join("workers").join(id);
+    assert_eq!(
+        observed["temps"],
+        json!({"TMP": state, "TEMP": state, "TMPDIR": state})
+    );
+    assert_eq!(observed["sample"], "prefix/{session_state}");
+    server.stop();
+}
+
+#[test]
+fn startup_transcript_is_recorded_before_running_and_reference_stays_private() {
+    let p = Profile::init();
+    let script = r#"{"startup":[
+        {"type":"event","event":{"type":"log","message":"startup first"}},
+        {"type":"native_ref","ref":{"fixture":"startup-private"}},
+        {"type":"event","event":{"type":"log","message":"startup last"}}
+    ],"turns":[{"events":[]}]}"#;
+    let server = p.serve(&p.config(script));
+    let id = p.create("bot", None);
+    p.acquire(OWNER, &id, "control");
+    p.submit(&id, "turn");
+    let finished = p.wait_for(&id, "fixture outcome", |s| {
+        !s["attempt"]["outcome"].is_null()
+    });
+    assert_eq!(
+        finished["attempt"]["outcome"]["kind"], "completed",
+        "{finished}"
+    );
+    let events = p.events(&id, 0);
+    assert_eq!(
+        events[4..]
+            .iter()
+            .map(|e| str_field(e, "kind"))
+            .collect::<Vec<_>>(),
+        [
+            "attempt.phase",
+            "transcript",
+            "transcript",
+            "attempt.phase",
+            "transcript",
+            "attempt.finished"
+        ],
+    );
+    assert_eq!(events[4]["data"]["phase"], "starting");
+    assert_eq!(events[5]["data"]["event"]["message"], "startup first");
+    assert_eq!(events[6]["data"]["event"]["message"], "startup last");
+    for event in &events[5..7] {
+        assert_eq!(
+            event["data"]["attempt_id"],
+            finished["attempt"]["attempt_id"]
+        );
+    }
+    assert_eq!(events[7]["data"]["phase"], "running");
+    assert!(!json!(events).to_string().contains("startup-private"));
+    assert!(!finished.to_string().contains("startup-private"));
+    server.stop();
+    let store = vocs_engine_store::Store::open(
+        p.state().join("engine.sqlite3"),
+        Default::default(),
+        &mut || 1,
+    )
+    .unwrap();
+    assert_eq!(
+        store.native_ref(&id.into()).unwrap().unwrap()["fixture"],
+        "startup-private"
+    );
+}
+
+#[test]
 fn dispatch_failures_do_not_redispatch_and_start_timeout_does_not_block_requests() {
     for (script, outcome, reason) in [
         (

@@ -22,7 +22,7 @@ pub struct Supervisor {
 }
 
 pub enum Notice {
-    Ready,
+    Ready(Vec<WorkerMessage>),
     Message(WorkerMessage),
     ProtocolFault(&'static str),
     Closed(Closed),
@@ -114,17 +114,30 @@ fn run(
         Ok(worker) => worker,
         Err(error) => return start_failure(error),
     };
-    let ready = worker.recv(Duration::ZERO);
-    if !matches!(ready, Some(Observation::Message(WorkerMessage::Ready { adapter, .. })) if adapter.id == "pi" && adapter.runtime == expected_runtime)
-    {
-        return fail_protocol(
-            &mut worker,
-            stopping,
-            output,
-            "worker protocol violation: ready did not match config",
-        );
+    let mut startup = Vec::new();
+    loop {
+        match worker.recv(Duration::ZERO) {
+            Some(Observation::Message(
+                message @ (WorkerMessage::Event { .. } | WorkerMessage::NativeRef { .. }),
+            )) => {
+                startup.push(message);
+            }
+            Some(Observation::Message(WorkerMessage::Ready { adapter, .. }))
+                if adapter.id == "pi" && adapter.runtime == expected_runtime =>
+            {
+                break;
+            }
+            _ => {
+                return fail_protocol(
+                    &mut worker,
+                    stopping,
+                    output,
+                    "worker protocol violation: ready did not match config",
+                );
+            }
+        }
     }
-    if output.send(Notice::Ready).is_err() {
+    if output.send(Notice::Ready(startup)).is_err() {
         return stop(
             &mut worker,
             SystemTime::now(),
@@ -285,6 +298,7 @@ pub(crate) fn start_failure(error: StartError) -> Closed {
         StartError::NotReady(failure) => (
             match failure.reason {
                 ReadinessFailure::Timeout => Some("worker readiness timed out"),
+                ReadinessFailure::StartupLimit => Some("worker startup observation limit exceeded"),
                 ReadinessFailure::BeforeReady(Observation::Message(WorkerMessage::Fatal {
                     ..
                 })) => Some("worker reported fatal during startup"),

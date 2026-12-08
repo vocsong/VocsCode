@@ -264,7 +264,7 @@ Findings from checking this spec and draft PR 920 against the code. Where an ame
 
 Engine to worker: `start` (attempt ID, Session kind, workspace, permission mode, native reference for resume), `turn` (input), `approval.decision` (worker approval handle, `allow_once` or `deny`), `stop`.
 
-Worker to engine: `ready` (adapter and runtime versions), `event` (one normalized `SessionEvent`), `approval.requested` (worker approval handle and the request), `native_ref` (opaque adapter state to store), `turn.finished` (`completed`, `failed` or `cancelled`, with a reason), `fatal` (code and message).
+Worker to engine: `ready` (adapter and runtime versions), `event` (one normalized `SessionEvent`), `approval.requested` (worker approval handle and the request), `native_ref` (opaque adapter state to store), `turn.finished` (`completed`, `failed` or `cancelled`, with a reason), `fatal` (code and message). Before `ready` the worker may send only `event` and `native_ref` lines; a `fatal` before `ready` is a start failure, and any other message before `ready` is a protocol violation.
 
 Every line carries `v`. An unknown type or version ends the attempt as `failed`; it is never ignored.
 
