@@ -4,11 +4,6 @@ import { invoke } from './api';
 import { updateBotsPreview, useBotsEnabled } from './bots-preview';
 import { useActiveSession, useStore, toastError } from './store';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
-import { Vesta } from './components/Vesta';
-import { FilePreviewPane } from './components/FilePreviewPane';
-import { HousekeepDialog } from './components/HousekeepDialog';
-import { SkillPackNotice } from './components/SkillPackControls';
-import { NewSessionDialog } from './components/NewSessionDialog';
 import { RightPanel } from './components/RightPanel';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
 import { SessionPanes } from './components/SessionPanes';
@@ -34,6 +29,12 @@ const OnboardingWizard = lazy(() => import('./components/OnboardingWizard').then
 const SearchModal = lazy(() => import('./components/SearchModal').then(({ SearchModal }) => ({ default: SearchModal })));
 const SettingsView = lazy(() => import('./components/SettingsView').then(({ SettingsView }) => ({ default: SettingsView })));
 const SkillsView = lazy(() => import('./components/SkillsView').then(({ SkillsView }) => ({ default: SkillsView })));
+// Overlays the shell does not need until something opens them.
+const NewSessionDialog = lazy(() => import('./components/NewSessionDialog').then(({ NewSessionDialog }) => ({ default: NewSessionDialog })));
+const HousekeepDialog = lazy(() => import('./components/HousekeepDialog').then(({ HousekeepDialog }) => ({ default: HousekeepDialog })));
+const Vesta = lazy(() => import('./components/Vesta').then(({ Vesta }) => ({ default: Vesta })));
+const SkillPackNotice = lazy(() => import('./components/SkillPackControls').then(({ SkillPackNotice }) => ({ default: SkillPackNotice })));
+const FilePreviewPane = lazy(() => import('./components/FilePreviewPane').then(({ FilePreviewPane }) => ({ default: FilePreviewPane })));
 
 export function App() {
   const [gitPanelCache] = useState(() => new GitPanelCache());
@@ -251,9 +252,9 @@ export function App() {
           {botsEnabled && <Suspense fallback={null}><BotsView visible={view === 'bots'} /></Suspense>}
         </main>
         {showPanel && <RightPanel session={panelSession} gitPanelCache={gitPanelCache} />}
-        <FilePreviewPane visible={showPanel} />
+        <Suspense fallback={null}><FilePreviewPane visible={showPanel} /></Suspense>
       </div>
-      {newSessionOpen && <NewSessionDialog />}
+      {newSessionOpen && <Suspense fallback={null}><NewSessionDialog /></Suspense>}
       {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && (
         <Suspense fallback={null}>
           <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />
@@ -261,11 +262,17 @@ export function App() {
       )}
       {paletteOpen && <Suspense fallback={null}><CommandPalette /></Suspense>}
       {searchOpen && <Suspense fallback={null}><SearchModal /></Suspense>}
-      {housekeepOpen && <HousekeepDialog key={housekeepOpen.recentDaysOverride ?? 'configured'} {...housekeepOpen} onClose={() => setHousekeepOpen(null)} />}
+      {housekeepOpen && (
+        <Suspense fallback={null}>
+          <HousekeepDialog key={housekeepOpen.recentDaysOverride ?? 'configured'} {...housekeepOpen} onClose={() => setHousekeepOpen(null)} />
+        </Suspense>
+      )}
       <ConfirmHost />
       <ContextMenuHost />
-      {settings.onboardingDone && <Vesta />}
-      {settings.onboardingDone && <SkillPackNotice />}
+      <Suspense fallback={null}>
+        {settings.onboardingDone && <Vesta />}
+        {settings.onboardingDone && <SkillPackNotice />}
+      </Suspense>
       <Toasts />
     </div>
   );
