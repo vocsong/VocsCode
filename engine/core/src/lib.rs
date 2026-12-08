@@ -154,6 +154,20 @@ pub struct Attempt {
     pub outcome: Option<Outcome>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriterState {
+    Absent,
+    Live { writer: u64, stop_requested: bool },
+    Unproven { writer: u64, reason: String },
+}
+impl WriterState {
+    pub fn number(&self) -> Option<u64> {
+        match self {
+            Self::Absent => None,
+            Self::Live { writer, .. } | Self::Unproven { writer, .. } => Some(*writer),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub id: SessionId,
     pub kind: SessionKind,
@@ -165,6 +179,8 @@ pub struct Snapshot {
     pub controller: Option<ClientId>,
     pub generation: u64,
     pub attempt: Option<Attempt>,
+    pub writer: WriterState,
+    pub writer_counter: u64,
     pub admitted_turns: u64,
     /// Reconciled attempts still awaiting possible late terminal evidence.
     pub reconciled: std::collections::BTreeSet<AttemptId>,
@@ -266,6 +282,8 @@ pub fn create(request: Create<'_>, ctx: Context<'_>) -> Result<Creation, Error> 
         controller: None,
         generation: 0,
         attempt: None,
+        writer: WriterState::Absent,
+        writer_counter: 0,
         admitted_turns: 0,
         reconciled: Default::default(),
     });
@@ -304,7 +322,11 @@ impl From<Snapshot> for Session {
 }
 
 pub fn blocks_workspace(session: &Session) -> bool {
-    session.0.attempt.as_ref().is_some_and(|a| {
+    session.0.writer != WriterState::Absent || attempt_blocks_workspace(&session.0)
+}
+
+fn attempt_blocks_workspace(s: &Snapshot) -> bool {
+    s.attempt.as_ref().is_some_and(|a| {
         matches!(
             a.outcome,
             None | Some(
@@ -363,6 +385,9 @@ pub enum Effect {
     RequestStop {
         attempt: AttemptId,
     },
+    StopWriter {
+        writer: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +414,10 @@ pub enum Command {
         generation: u64,
         attempt: AttemptId,
     },
+    StopWorker {
+        generation: u64,
+        writer: u64,
+    },
     DecideApproval {
         approval: ApprovalId,
         attempt: AttemptId,
@@ -407,6 +436,9 @@ pub enum Observation {
     DispatchFailed {
         reason: String,
     },
+    ProtocolFailed {
+        reason: String,
+    },
     Transcript(String),
     /// After stop, `decide` returns `InvalidState`; the caller drops the request because the worker already withdrew it.
     ApprovalRequested {
@@ -416,6 +448,13 @@ pub enum Observation {
     Finished(Terminal),
 }
 pub enum Input<'a> {
+    /// Durable intent: the engine is about to start, or has started, the worker.
+    WriterStarted,
+    WriterStopped {
+        writer: u64,
+        proven: bool,
+        reason: String,
+    },
     Client {
         client: &'a ClientId,
         access: Access,
@@ -449,6 +488,25 @@ pub struct Event {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventKind {
+    WriterStarted {
+        writer: u64,
+    },
+    WriterStopRequested {
+        writer: u64,
+    },
+    WriterStopped {
+        writer: u64,
+        proven: bool,
+        reason: String,
+    },
+    WriterReportIgnored {
+        writer: u64,
+        proven: bool,
+        reason: String,
+    },
+    WriterReconciled {
+        reason: String,
+    },
     SessionCreated {
         kind: SessionKind,
         workspace: Option<String>,
@@ -493,6 +551,7 @@ pub enum EventKind {
     ChannelLost {
         attempt: AttemptId,
         generation: u64,
+        reason: String,
     },
     Reconciled {
         attempt: AttemptId,
@@ -502,7 +561,10 @@ pub enum EventKind {
 }
 impl EventKind {
     fn changes_revision(&self) -> bool {
-        !matches!(self, Self::PhaseChanged { .. } | Self::Transcript { .. })
+        !matches!(
+            self,
+            Self::PhaseChanged { .. } | Self::Transcript { .. } | Self::WriterReportIgnored { .. }
+        )
     }
 }
 
@@ -582,7 +644,20 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                     controller(s, client, access, generation)?;
                     require(expected_revision == s.revision, Error::RevisionConflict)?;
                     require(s.successor.is_none(), Error::InvalidState)?;
-                    if blocks_workspace(session) {
+                    require(
+                        !matches!(
+                            s.writer,
+                            WriterState::Live {
+                                stop_requested: true,
+                                ..
+                            }
+                        ),
+                        Error::InvalidState,
+                    )?;
+                    if matches!(s.writer, WriterState::Unproven { .. }) {
+                        return Err(Error::RecoveryRequired);
+                    }
+                    if attempt_blocks_workspace(s) {
                         return Err(if s.attempt.as_ref().is_some_and(|a| a.outcome.is_some()) {
                             Error::RecoveryRequired
                         } else {
@@ -630,6 +705,34 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                         }),
                     )
                 }
+                Command::StopWorker { generation, writer } => {
+                    controller(s, client, access, generation)?;
+                    require(
+                        writer != 0 && writer <= s.writer_counter,
+                        Error::InvalidRequest,
+                    )?;
+                    require(writer == s.writer_counter, Error::StaleAttempt)?;
+                    let WriterState::Live { stop_requested, .. } = s.writer else {
+                        return Err(Error::InvalidState);
+                    };
+                    require(
+                        s.attempt.as_ref().is_none_or(|a| a.outcome.is_some()),
+                        Error::InvalidState,
+                    )?;
+                    if stop_requested {
+                        receipt.revision = s.revision;
+                        return Ok(Transition {
+                            events: vec![],
+                            receipt: Some(receipt),
+                            effects: vec![],
+                            is_new: true,
+                        });
+                    }
+                    (
+                        EventKind::WriterStopRequested { writer },
+                        Some(Effect::StopWriter { writer }),
+                    )
+                }
                 Command::DecideApproval {
                     approval,
                     attempt,
@@ -665,27 +768,28 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                     writer_stopped,
                 } => {
                     controller(s, client, access, generation)?;
-                    let a = s
-                        .attempt
-                        .as_ref()
-                        .filter(|a| match a.outcome {
-                            Some(Outcome::Unknown) => true,
-                            Some(Outcome::Interrupted {
-                                writer_stopped: false,
-                                ..
-                            }) => writer_stopped,
-                            _ => false,
-                        })
-                        .ok_or(Error::InvalidState)?;
+                    let a = s.attempt.as_ref().filter(|a| match a.outcome {
+                        Some(Outcome::Unknown) => true,
+                        Some(Outcome::Interrupted {
+                            writer_stopped: false,
+                            ..
+                        }) => writer_stopped,
+                        _ => false,
+                    });
+                    let resolve_writer =
+                        writer_stopped && matches!(s.writer, WriterState::Unproven { .. });
+                    require(a.is_some() || resolve_writer, Error::InvalidState)?;
                     require(!reason.trim().is_empty(), Error::InvalidRequest)?;
-                    (
+                    let kind = if let Some(a) = a {
                         EventKind::Reconciled {
                             attempt: a.id.clone(),
                             reason,
                             writer_stopped,
-                        },
-                        None,
-                    )
+                        }
+                    } else {
+                        EventKind::WriterReconciled { reason }
+                    };
+                    (kind, None)
                 }
             };
             (
@@ -700,13 +804,61 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
             observation,
         } => (
             match observation {
-                Observation::Starting | Observation::DispatchFailed { .. } => Actor::Engine,
+                Observation::Starting
+                | Observation::DispatchFailed { .. }
+                | Observation::ProtocolFailed { .. } => Actor::Engine,
                 _ => Actor::Worker(attempt.clone()),
             },
             observe(s, attempt, observation, ctx.ids)?,
             None,
             vec![],
         ),
+        Input::WriterStarted => {
+            require(
+                s.writer == WriterState::Absent
+                    && s.successor.is_none()
+                    && s.attempt
+                        .as_ref()
+                        .is_some_and(|a| a.phase == Phase::Admitted && a.outcome.is_none()),
+                Error::InvalidState,
+            )?;
+            (
+                Actor::Engine,
+                EventKind::WriterStarted {
+                    writer: next(s.writer_counter)?,
+                },
+                None,
+                vec![],
+            )
+        }
+        Input::WriterStopped {
+            writer,
+            proven,
+            reason,
+        } => {
+            require(
+                writer != 0 && writer <= s.writer_counter,
+                Error::InvalidRequest,
+            )?;
+            let kind = if s.writer.number() == Some(writer) {
+                require(
+                    s.attempt.as_ref().is_none_or(|a| a.outcome.is_some()),
+                    Error::InvalidState,
+                )?;
+                EventKind::WriterStopped {
+                    writer,
+                    proven,
+                    reason,
+                }
+            } else {
+                EventKind::WriterReportIgnored {
+                    writer,
+                    proven,
+                    reason,
+                }
+            };
+            (Actor::Engine, kind, None, vec![])
+        }
         Input::ChannelLost { attempt } => {
             let a = current(s, attempt)?;
             require(a.outcome.is_none(), Error::InvalidState)?;
@@ -715,6 +867,7 @@ pub fn decide(session: &Session, input: Input<'_>, ctx: Context<'_>) -> Result<T
                 EventKind::ChannelLost {
                     attempt: attempt.clone(),
                     generation: next(s.generation)?,
+                    reason: "worker channel lost".into(),
                 },
                 None,
                 vec![],
@@ -801,16 +954,31 @@ fn observe(
             Ok(EventKind::OutcomeObserved { attempt, outcome })
         }
         _ if a.outcome.is_some() => Err(Error::InvalidState),
-        Observation::Starting if a.phase == Phase::Admitted => Ok(EventKind::PhaseChanged {
-            attempt,
-            phase: Phase::Starting,
-        }),
+        Observation::Starting
+            if a.phase == Phase::Admitted && matches!(s.writer, WriterState::Live { .. }) =>
+        {
+            Ok(EventKind::PhaseChanged {
+                attempt,
+                phase: Phase::Starting,
+            })
+        }
         Observation::Running if a.phase == Phase::Starting => Ok(EventKind::PhaseChanged {
             attempt,
             phase: Phase::Running,
         }),
         Observation::DispatchFailed { reason }
             if matches!(a.phase, Phase::Admitted | Phase::Starting) =>
+        {
+            Ok(EventKind::OutcomeObserved {
+                attempt,
+                outcome: Terminal::Failed { reason },
+            })
+        }
+        Observation::ProtocolFailed { reason }
+            if matches!(
+                a.phase,
+                Phase::Starting | Phase::Running | Phase::AwaitingApproval
+            ) =>
         {
             Ok(EventKind::OutcomeObserved {
                 attempt,
@@ -847,6 +1015,35 @@ pub fn apply(session: &mut Session, event: &Event) {
     s.seq = event.seq;
     s.revision = event.revision;
     match &event.kind {
+        EventKind::WriterStarted { writer } => {
+            s.writer_counter = *writer;
+            s.writer = WriterState::Live {
+                writer: *writer,
+                stop_requested: false,
+            };
+        }
+        EventKind::WriterStopRequested { writer } => {
+            s.writer = WriterState::Live {
+                writer: *writer,
+                stop_requested: true,
+            };
+        }
+        EventKind::WriterReportIgnored { .. } => {}
+        EventKind::WriterStopped {
+            writer,
+            proven,
+            reason,
+        } => {
+            s.writer = if *proven {
+                WriterState::Absent
+            } else {
+                WriterState::Unproven {
+                    writer: *writer,
+                    reason: reason.clone(),
+                }
+            };
+        }
+        EventKind::WriterReconciled { .. } => s.writer = WriterState::Absent,
         EventKind::SessionCreated {
             kind,
             workspace,
@@ -892,9 +1089,16 @@ pub fn apply(session: &mut Session, event: &Event) {
         EventKind::ChannelLost {
             attempt,
             generation,
+            reason,
         } => {
             s.controller = None;
             s.generation = *generation;
+            if let WriterState::Live { writer, .. } = s.writer {
+                s.writer = WriterState::Unproven {
+                    writer,
+                    reason: reason.clone(),
+                };
+            }
             patch(s, attempt, |a| finish(a, Outcome::Unknown));
         }
         EventKind::Reconciled {
@@ -902,6 +1106,9 @@ pub fn apply(session: &mut Session, event: &Event) {
             reason,
             writer_stopped,
         } => {
+            if *writer_stopped && matches!(s.writer, WriterState::Unproven { .. }) {
+                s.writer = WriterState::Absent;
+            }
             s.reconciled.insert(attempt.clone());
             patch(s, attempt, |a| {
                 finish(

@@ -240,7 +240,7 @@ Findings from checking this spec and draft PR 920 against the code. Where an ame
 
 | ID | Amendment | Why |
 |---|---|---|
-| A01 | **Sequence and revision are separate.** `seq` numbers every event in an Engine Session. `revision` changes only on a control transition: admission, control change, an approval opening or closing, stop requested, a terminal or unknown outcome, reconcile. `turn.submit` and `controller.*` take `expected_revision`. `session.stop` takes only the controller generation and is idempotent per attempt. `approval.decide` binds to the approval ID and attempt, not the Session revision. | With one counter, any worker event invalidates the controller's view. PR 920 rejects a stop when one worker event lands first; with transcript events a stop could never be admitted. |
+| A01 | **Sequence and revision are separate.** `seq` numbers every event in an Engine Session. `revision` changes on Session creation or supersession, turn admission, controller changes, approval opening or closing, a stop request, a terminal or unknown outcome, reconciliation, and `writer.started`, `writer.stopped` or `writer.reconciled`. `turn.submit` and `controller.*` take `expected_revision`. `session.stop` takes only the controller generation and is idempotent per attempt. `approval.decide` binds to the approval ID and attempt, not the Session revision. | With one counter, any worker event invalidates the controller's view. PR 920 rejects a stop when one worker event lands first; with transcript events a stop could never be admitted. |
 | A02 | **Dispatch can fail.** The lifecycle is admitted → starting → running. An attempt can end `failed` from admitted or starting with a dispatch reason. An observation about an attempt already admitted is never refused because a limit was reached; limits refuse new admissions. | PR 920 cannot record a worker that never starts, and its record cap can strand an admitted attempt. |
 | A03 | **`session.reconcile` resolves unknown.** The current controller records what the owner established about an unknown attempt: `interrupted` with a reason, and whether its writer is confirmed stopped. It never records completion. A successor on the same workspace needs `writer_stopped: confirmed`. | Unknown otherwise has no exit except a worker observation that may never arrive. |
 | A04 | **The store holds facts, not commands.** Sessions, attempts, operations with receipts, controllers, grants, approvals, workspaces and events are rows written in the admission transaction. Opening a database reads state; it never re-runs stored requests through the current rules. One database per profile holds many Sessions. Schema changes are forward migrations. | PR 920 replays a command log through the reducer, so a rule change makes existing databases unreadable, and it stores one Session per file. |
@@ -249,6 +249,7 @@ Findings from checking this spec and draft PR 920 against the code. Where an ame
 | A07 | **The worker protocol is part of the contract.** The engine and a worker exchange versioned NDJSON on the worker's stdin and stdout; stderr carries diagnostics. The engine issues approval IDs; the worker keeps its harness's own dialog handle private. See [Worker protocol](#worker-protocol). | Today `approval.request` events are produced by the desktop's session manager, not by the adapter, so a headless worker needs its own host for them. |
 | A08 | **Engine checks are first-class.** The check policy (`.vstack/policy.json`) gets an `engine/**` rule whose commands run through a Node wrapper, with `static.engine` and `offline.engine` IDs that need a Rust toolchain. Policy changes are held for the owner, so the rule lands as its own change; until then the engine workflow runs the same wrapper on every engine pull request. The engine workflow stays separate from the release-gating CI workflow until the engine ships. | Without a rule the planner treats every engine file as unmapped and requires only the JavaScript checks. |
 | A09 | **One pinned toolchain.** `engine/rust-toolchain.toml` pins the toolchain for developers and CI. | PR 920 repeats `+1.89.0` in every workflow step. 1.89 is the minimum `rusqlite` supports. |
+| A10 | **A writer is fenced separately from an attempt.** Commit the writer intent before launch and fence it on channel loss or recovery until termination is confirmed. Writers are numbered per Session, and a report about a replaced or cleared writer is recorded as `writer.report_ignored` without changing the fence. A writer-only reconciliation records `writer.reconciled`. `session.stop_worker` ends an idle Session's worker; `session.stop` ends an attempt. A client must read the current revision before each `turn.submit`. | A terminal turn does not prove a worker or its process tree has stopped. |
 
 ## 12. Implementation plan
 
@@ -289,15 +290,16 @@ No async runtime, argument parser or hashing crate.
 | S1a | Workspace skeleton, core state machine, protocol v1, repo gates | S0 | `engine/Cargo.*`, `engine/rust-toolchain.toml`, `engine/core/**`, `engine/protocol/**`, manifests of the other crates, `scripts/engine-check.mjs`, `.github/workflows/engine-core.yml` | Reducer cases from PR 920 plus A01–A03 and A05–A06; golden JSON for every operation and error code; ENG-13 at the reducer | L0 L1 |
 | S3a | Node worker for the offline Pi adapter | S0 | `src/engine-worker/**`, its build config and tests | A plain-Node child runs one scripted turn with a tool approval, allow and deny, and emits the worker protocol | L0 L1 |
 | S1b | SQLite store | S1a | `engine/store/**` | ENG-05; duplicate receipt; cross-process single writer; migration; foreign file refused | L0 L1 |
+| S1c | Writer fence, private native reference, and readiness replies | S1b | `engine/core/**`, `engine/protocol/**`, `engine/store/**` | Writer recovery and reconciliation; private native reference; wire goldens | L0 L1 |
 | S2a | File-mailbox transport and private state directory | S1a | `engine/transport/**` | Atomic publish and reply; rejects network, redirected, foreign-owned and oversized input (part of ENG-07) | L0 L1 |
 | S3b | Runner: worker supervision and process tree | S1a | `engine/runner/**` | ENG-06 with a disposable descendant | L0 L1 |
-| S2b | Engine process and CLI | S1b, S2a, S3b | `engine/cli/**` | ENG-03 with a fixture worker, ENG-04, ENG-07, ENG-12, ENG-13 | L0 L1 |
+| S2b | Engine process and CLI | S1c, S2a, S3b | `engine/cli/**`, `session.stop_worker` additions in core, protocol and store | ENG-03 with a fixture worker, ENG-04, ENG-07, ENG-12, ENG-13 | L0 L1 |
 | S3c | Offline Pi through the engine | S2b, S3a | CLI wiring, integration tests | ENG-02; ENG-03 with a real disposable write, allow and deny | L0 L1 |
 | S3d | Provider readiness in `runner.doctor` | S3c | worker doctor mode, CLI doctor | ENG-09 | L0 L1 |
 | S4 | Package, clean-host smoke and acceptance report | S3c | packaging script, workflow jobs, `docs/ENGINE.md` | ENG-01 on Windows and Linux runners; ENG-08; the report by case | L0 L1 |
 | S5 | Live providers, Windows then Linux | S4, S3d, owner authorization per section 5 | runbook evidence | ENG-10, ENG-11 | live |
 
-Ready first: S0. Then in parallel: S1a, S3a. Then in parallel: S1b, S2a, S3b. Then S2b, then S3c, then in parallel: S3d, S4. S5 is a rollout gate owned by the owner.
+Ready first: S0. Then in parallel: S1a, S3a. Then in parallel: S1b, S2a, S3b. Then S1c, S2b, S3c, then in parallel: S3d, S4. S5 is a rollout gate owned by the owner.
 
 S6 and S7 in section 8 stay later work with their own sign-off.
 
@@ -305,6 +307,7 @@ S6 and S7 in section 8 stay later work with their own sign-off.
 - [ ] S1a Workspace skeleton, core state machine, protocol v1, repo gates
 - [ ] S3a Node worker for the offline Pi adapter
 - [ ] S1b SQLite store
+- [ ] S1c Writer fence, private native reference, and readiness replies
 - [ ] S2a File-mailbox transport and private state directory
 - [ ] S3b Runner: worker supervision and process tree
 - [ ] S2b Engine process and CLI
