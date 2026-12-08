@@ -70,18 +70,18 @@ Default limits, all configurable under `limits` (see `engine/README.md` for the 
 
 ## Clean-host smoke
 
-`node scripts/engine-smoke.mjs <package-dir> [--keep]` is the packaged smoke for ENG-01 and ENG-08. It:
+`node scripts/engine-smoke.mjs <package-dir> [--keep]` is the packaged smoke for ENG-01 and ENG-08. In order, it:
 
-- checks every entry in `SHA256SUMS`;
-- copies the package outside the checkout (`%LOCALAPPDATA%` on Windows, the OS temp directory on Linux, or `VOCS_ENGINE_SMOKE_ROOT`);
-- runs the packaged binary with a minimal explicit environment whose home, `APPDATA`/`XDG_CONFIG_HOME` and temp directories are disposable, with a fake Vocs Code desktop profile inside;
-- runs `--version`, `init`, `serve`, `info`, `doctor`, a Bot Session create and read-back, and `stop`, checking that `serve` exits 0;
-- configures two provider routes with no executable, so `doctor` must launch the packaged `worker/worker.mjs` from the copy outside the checkout and report both routes `missing`; a worker that fails to load reports `unknown` and fails the case. The worker's home and appData variables point at the disposable home too;
-- on a stop timeout, kills `serve` (forcibly if needed) and fails;
-- as its last case, once `serve` has stopped or been killed (and before the smoke directory is removed), checks that the grant token appears on no command's stderr (every command, including retries and those run before the token existed) and nowhere in `serve`'s output;
-- checks that `init` inside the desktop profile is refused, and that no file under the disposable home, including the desktop profile, was added, removed or changed.
+1. checks every entry in `SHA256SUMS`;
+2. copies the package outside the checkout (`%LOCALAPPDATA%` on Windows, the OS temp directory on Linux, or `VOCS_ENGINE_SMOKE_ROOT`), and creates a disposable home, `APPDATA`/`XDG_CONFIG_HOME` and temp directory with a fake Vocs Code desktop profile inside; the packaged binary runs with only these and a minimal `PATH`;
+3. runs `--version` and `init`, then writes a serve config with two provider routes that have no executable, so `doctor` must launch the packaged `worker/worker.mjs` from the copy. The worker's home and appData variables also point at the disposable home;
+4. starts `serve`, then runs `info`, `doctor` (the local checks must be ready, and both routes must come back `missing` from the packaged worker; a worker that fails to load reports `unknown` and fails the case), a Bot Session create and read-back, and `stop`, which must end `serve` with exit 0;
+5. checks that `init` with state inside the desktop profile is refused, and that no file under the disposable home, including the desktop profile, was added, removed or changed;
+6. if `serve` is still running (a stop timeout or an earlier failure), kills it, forcibly if the first kill is ignored, and records a failure; if it still has not closed, the smoke directory is kept and the report names it;
+7. as its last case, checks that the grant token appears on no command's stderr (every command, including retries and those run before the token existed) and nowhere in `serve`'s output. When `serve` closed, that output is complete; when it never closed, only the output captured so far is checked, and step 6 has already failed the run;
+8. removes the smoke directory unless `--keep` was given or step 6 kept it.
 
-It prints one JSON report with a result per case and exits 1 if any case fails. It needs no network, provider or sign-in. CI runs it on Windows and Linux in the `package` job of `.github/workflows/engine-core.yml` and uploads the package and the report as artifacts.
+If a command throws during steps 3 to 5, the rest of those steps is skipped and a failure is recorded; steps 6 to 8 still run. It prints one JSON report with a result per case and exits 1 if any case fails. It needs no network, provider or sign-in. CI runs it on Windows and Linux in the `package` job of `.github/workflows/engine-core.yml` and uploads the package and the report as artifacts.
 
 ## Acceptance report
 
