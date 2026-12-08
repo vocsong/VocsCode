@@ -105,7 +105,7 @@ export class SessionStore {
     if (!readManagedProvenance(meta)) throw new Error('Invalid managed session provenance');
     const run = this.writeQueue.then(async () => {
       if (this.get(meta.id)) throw new Error('Managed session identity already exists');
-      await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
+      await writeText(this.indexFile, this.serializeIndex([meta, ...this.sessions]));
       this.sessions.unshift(meta);
     });
     this.writeQueue = run.catch(() => undefined);
@@ -129,7 +129,7 @@ export class SessionStore {
     const run = this.writeQueue.then(async () => {
       if (this.get(current.id) !== current) throw new Error('Session changed before the update could be saved');
       const snapshot = this.sessions.map((meta) => (meta === current ? { ...meta, ...patch } : meta));
-      await writeJson(this.indexFile, this.persistedSnapshot(snapshot));
+      await writeText(this.indexFile, this.serializeIndex(snapshot));
       Object.assign(current, patch);
     });
     this.writeQueue = run.then(() => undefined, () => undefined);
@@ -154,7 +154,7 @@ export class SessionStore {
             await writeText(path.join(dir, 'fork-context.md'), context);
             // Do not expose the new metadata to concurrent snapshots until its index write succeeds.
             const publish = this.writeQueue.then(async () => {
-              await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
+              await writeText(this.indexFile, this.serializeIndex([meta, ...this.sessions]));
               this.sessions.unshift(meta);
             });
             this.writeQueue = publish.then(() => undefined, () => undefined);
@@ -251,12 +251,12 @@ export class SessionStore {
     return next;
   }
 
-  /** Strip ephemeral live fields before persisting `sessions.json`. */
-  private persistedSnapshot(list: readonly SessionMeta[]): SessionMeta[] {
-    return list.map((s) => {
+  /** Strip ephemeral fields and freeze nested values before the first asynchronous write. */
+  private serializeIndex(list: readonly SessionMeta[]): string {
+    return JSON.stringify(list.map((s) => {
       const { ongoing: _ongoing, pullRequest: _pullRequest, ...rest } = s;
-      return structuredClone(rest);
-    });
+      return rest;
+    }), null, 2);
   }
 
   private flushIndex(): Promise<void> {
@@ -264,8 +264,8 @@ export class SessionStore {
     if (this.pendingIndexWrite) return this.pendingIndexWrite;
     const run = this.writeQueue.then(() => {
       this.pendingIndexWrite = null;
-      // writeJson serializes after asynchronous filesystem work; detach nested mutable meta now.
-      return writeJson(this.indexFile, this.persistedSnapshot(this.sessions));
+      // A string is the immutable snapshot; cloning the complete object tree first doubles work.
+      return writeText(this.indexFile, this.serializeIndex(this.sessions));
     });
     this.pendingIndexWrite = run;
     // Reject this generation's callers visibly, without blocking queued or future generations.

@@ -95,6 +95,8 @@ export class SearchIndex {
   private resync = new Set<string>();
   private flushTimer: NodeJS.Timeout | null = null;
   private statements = new Map<string, unknown>();
+  /** Searchable values, not mutable SessionMeta references. Hydrated once per database. */
+  private metaRows: Map<string, { title: string; goal: string; context: string }> | null = null;
 
   constructor(
     private readonly userData: string,
@@ -176,6 +178,8 @@ export class SearchIndex {
     } catch (e) {
       this.db?.close();
       this.db = null;
+      this.statements.clear();
+      this.metaRows = null;
       this.deps.log('warn', `search index failed to open: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
@@ -187,6 +191,8 @@ export class SearchIndex {
     this.flushNow();
     this.db?.close();
     this.db = null;
+    this.statements.clear();
+    this.metaRows = null;
   }
 
   // -- incremental updates -------------------------------------------------
@@ -231,12 +237,18 @@ export class SearchIndex {
     this.resync.delete(sessionId);
     this.db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
     this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
+    this.metaRows?.delete(sessionId);
     this.db.prepare('DELETE FROM files WHERE sessionId = ?').run(sessionId);
   }
 
   /** Keeps the meta tier in sync with the current session list (called on every pushSessions). */
   syncMeta(list: SessionMeta[]): void {
     if (!this.db) return;
+    if (!this.metaRows) {
+      const rows = this.db.prepare('SELECT sessionId, title, goal, context FROM session_meta').all() as
+        { sessionId: string; title: string; goal: string; context: string }[];
+      this.metaRows = new Map(rows.map((row) => [row.sessionId, row]));
+    }
     const upsert = this.stmt(
       `INSERT INTO session_meta(sessionId, title, goal, context) VALUES (?, ?, ?, ?)
        ON CONFLICT(sessionId) DO UPDATE SET title = excluded.title, goal = excluded.goal, context = excluded.context
@@ -246,11 +258,20 @@ export class SearchIndex {
     for (const s of list) {
       if (isManagedSession(s)) { this.dropSession(s.id); continue; }
       alive.add(s.id);
-      upsert.run(s.id, s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n'));
+      const goal = s.goal?.objective ?? '';
+      const context = [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n');
+      const previous = this.metaRows.get(s.id);
+      if (previous?.title === s.title && previous.goal === goal && previous.context === context) continue;
+      upsert.run(s.id, s.title, goal, context);
+      // Advance only after the statement succeeds, so a failed write is retried on the next push.
+      this.metaRows.set(s.id, { title: s.title, goal, context });
     }
     // Meta rows for deleted sessions go too.
-    for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
-      if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);
+    for (const id of this.metaRows.keys()) {
+      if (!alive.has(id)) {
+        this.stmt('DELETE FROM session_meta WHERE sessionId = ?').run(id);
+        this.metaRows.delete(id);
+      }
     }
   }
 

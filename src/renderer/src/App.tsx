@@ -1,12 +1,11 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { invoke } from './api';
 import { updateBotsPreview, useBotsEnabled } from './bots-preview';
 import { useActiveSession, useStore, toastError } from './store';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { Vesta } from './components/Vesta';
 import { BotsView } from './components/bots/BotsView';
-import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { CommandPalette } from './components/CommandPalette';
 import { FilePreviewPane } from './components/FilePreviewPane';
 import { HousekeepDialog } from './components/HousekeepDialog';
@@ -15,10 +14,7 @@ import { NewSessionDialog } from './components/NewSessionDialog';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { RightPanel } from './components/RightPanel';
 import { SearchModal } from './components/SearchModal';
-import { SettingsView } from './components/SettingsView';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
-import { McpView } from './components/McpView';
-import { SkillsView } from './components/SkillsView';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
 import { Button, ConfirmHost, Icon, Spinner } from './components/ui';
@@ -31,6 +27,11 @@ import { useReportDesktopFocus, useSessionViewing } from './desktop-focus';
 import { activeComposer } from './panes';
 import { GitPanelCache } from './git-panel-cache';
 import { canHousekeepHere, HOUSEKEEP_OPEN, type HousekeepOpenOptions } from './housekeep';
+
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard })));
+const SkillsView = lazy(() => import('./components/SkillsView').then((m) => ({ default: m.SkillsView })));
+const McpView = lazy(() => import('./components/McpView').then((m) => ({ default: m.McpView })));
 
 export function App() {
   const [gitPanelCache] = useState(() => new GitPanelCache());
@@ -228,6 +229,7 @@ export function App() {
         {sidebarOpen && <div className="sidebar-backdrop" onClick={toggleSidebar} />}
         {sidebarOpen && <Sidebar />}
         <main className="main">
+          <Suspense fallback={<div className="pad row gap8" role="status"><Spinner /> Loading view…</div>}>
           {view === 'settings' ? (
             <SettingsView />
           ) : view === 'analytics' ? (
@@ -239,6 +241,7 @@ export function App() {
           ) : view !== 'bots' || !botsEnabled ? (
             <SessionPanes empty={<Welcome />} />
           ) : null}
+          </Suspense>
           {botsEnabled && <BotsView visible={view === 'bots'} />}
         </main>
         {showPanel && <RightPanel session={panelSession} gitPanelCache={gitPanelCache} />}

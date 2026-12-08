@@ -23,6 +23,7 @@ import {
   PROMPT_JUMP_MARGIN
 } from './transcript/grouping';
 import { ToolGroup, TranscriptRow, WorkGroup } from './transcript/Groups';
+import { createTranscriptGrouper } from './transcript/grouping-cache';
 import { PinnedPrompt, UserMessage } from './transcript/MessageViews';
 import { Stamp, TranscriptSessionContext, type OnImageExpand } from './transcript/shared';
 import { Button, Icon, Spinner } from './ui';
@@ -126,7 +127,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   );
   const canEdit = caps.editAndResend && session.config.harness === 'native' && session.status === 'idle';
 
-  const chunks = useMemo(() => groupTranscript(items, showThinking), [items, showThinking]);
+  const group = useMemo(() => createTranscriptGrouper(), []);
+  const chunks = useMemo(() => group(items, showThinking), [group, items, showThinking]);
   const running = session.status === 'running' || session.status === 'starting';
   const pullRequest = session.archived ? undefined : session.pullRequest;
   // Work in flight stays open: that is the stretch nothing has followed yet. Once the next message
