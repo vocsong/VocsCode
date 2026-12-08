@@ -7,7 +7,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AppInstructions } from '../src/main/app-instructions';
+import { AppInstructions, TRANSCRIPT_LINK_PROMPT } from '../src/main/app-instructions';
 import { sessionAppendPrompt } from '../src/main/harness/system-prompt';
 import { buildSystemPrompt } from '../src/main/harness/native/prompt';
 import { APP_INSTRUCTION_MAX_CHARS } from '../src/shared/app-instructions';
@@ -142,5 +142,25 @@ describe('composing a session prompt', () => {
   it('reaches the native loop, which rebuilds its prompt every step', async () => {
     const system = await buildSystemPrompt(os.tmpdir(), { planMode: false, append: sessionAppendPrompt(meta({}), 'App layer.'), model: { provider: 'anthropic', model: 'claude-sonnet-4-5' } });
     expect(system).toContain('App layer.');
+  });
+
+  it('prepends built-in transcript link guidance for every harness, ahead of user instructions', async () => {
+    const { store: layer } = await store();
+    // Even with no user instruction files on disk, every harness receives the built-in link guidance.
+    for (const harness of ['pi', 'claude', 'codex', 'codex-exec', 'cursor', 'antigravity', 'acp', 'native'] as const) {
+      expect(await layer.sessionPrompt(harness)).toBe(TRANSCRIPT_LINK_PROMPT);
+    }
+    expect(TRANSCRIPT_LINK_PROMPT).toContain('[name](path)');
+    expect(TRANSCRIPT_LINK_PROMPT).toContain('file:///');
+    expect(TRANSCRIPT_LINK_PROMPT).toContain('https://github.com/');
+    expect(TRANSCRIPT_LINK_PROMPT).toContain('![alt](path.png)');
+
+    // User instructions come after the built-in default so they can override it.
+    await layer.write('global', 'Always be concise.\n');
+    await layer.write('claude', 'Prefer ripgrep.\n');
+    expect(await layer.sessionPrompt('claude')).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nAlways be concise.\n\nPrefer ripgrep.`);
+    expect(await layer.sessionPrompt('codex')).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nAlways be concise.`);
+    // The user-facing disk layer remains unchanged.
+    expect(await layer.effective('codex')).toBe('Always be concise.');
   });
 });

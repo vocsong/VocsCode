@@ -8,7 +8,7 @@ import { harnessShort } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
 import { useStore } from '../store';
 import { switchHarnessDisabledReason, switchSessionHarness } from './SwitchHarness';
-import { createTerminal } from '../terminal/host';
+import { createTerminal } from '../terminal/actions';
 import { canSplit, sessionPanes } from '../panes';
 import { Icon } from './ui';
 import { SessionTitle } from './SessionTitle';

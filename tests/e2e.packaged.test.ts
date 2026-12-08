@@ -63,9 +63,38 @@ describe.runIf(enabled)('electron e2e: packaged startup', () => {
         await expectQuietWindow(app);
         const appPath = await app.evaluate(({ app }) => app.getAppPath());
         expect(path.basename(appPath)).toBe('app.asar');
+        // PREVIEW-07: packaged app.asar excludes test-only scripted runner code.
+        const asarBytes = await fs.readFile(appPath);
+        expect(asarBytes.includes('Synthetic repo-a fixture content')).toBe(false);
+        expect(asarBytes.includes('Proposed review plan')).toBe(false);
         // This crosses the real renderer -> preload -> registered main handler boundary.
         const info = await win.evaluate(() => window.harness.invoke('app:info', undefined));
         expect(info).toEqual({ version, platform: 'win32', userData, isPackaged: true });
+        expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
+        // PREVIEW-07: packaged build keeps Vocs Bots default-off and blocks bot execution when enabled.
+        expect(await win.evaluate(() => window.harness.invoke('bots:status', undefined))).toEqual({ enabled: false });
+        expect(await win.evaluate(() => window.harness.invoke('bots:setPreview', { enabled: true }))).toMatchObject({ ok: true, value: { enabled: true } });
+        expect(await win.evaluate(() => window.harness.invoke('bots:catalog', undefined))).toMatchObject({
+          ok: true, value: { capabilities: { execution: 'blocked', runners: [] } }
+        });
+        const createdBot = await win.evaluate(() => window.harness.invoke('bots:create', {
+          name: 'Packaged Check', instructions: 'Verify refusal', skills: [], harness: 'native', model: 'fixture', hostOverrideId: null
+        }));
+        expect(createdBot).toMatchObject({ ok: true, value: { current: { version: 1 } } });
+        const packagedBotId = (createdBot as { ok: true; value: { id: string } }).value.id;
+        expect(await win.evaluate((id) => window.harness.invoke('bots:chat', { botId: id, expectedVersion: 1, text: 'Hi' }), packagedBotId)).toMatchObject({
+          ok: true, value: { status: 'blocked', reasons: expect.arrayContaining(['runner_unqualified']) }
+        });
+        expect(await win.evaluate((id) => window.harness.invoke('bots:start', {
+          actionId: 'packaged-refusal-1',
+          draft: { botId: id, expectedVersion: 1, brief: 'Check packaged refusal', projectId: 'repo-a', grants: [], hostOverrideId: null }
+        }), packagedBotId)).toMatchObject({
+          ok: true, value: { status: 'blocked', preflight: { reasons: expect.arrayContaining(['runner_unqualified']) }, job: { sessionId: null, state: 'blocked' } }
+        });
+        // Ordinary manual session entry remains usable in the packaged app with preview enabled.
+        await win.getByTestId('new-session').first().click();
+        await win.getByRole('dialog', { name: /^New session/i }).waitFor({ state: 'visible', timeout: 10_000 });
+        await win.keyboard.press('Escape');
         expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
         expect(pageErrors, 'the packaged renderer must not throw during startup').toEqual([]);
       })(), 90_000);

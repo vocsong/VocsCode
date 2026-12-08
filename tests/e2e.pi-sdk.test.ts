@@ -336,6 +336,9 @@ it.runIf(Boolean(packageDir)).each(['cli', 'sdk'] as const)(`runs main-chat beha
     // Global discovery works for both modes, without passing CLI-only -e/--provider flags to SDK.
     // Pi auto-discovers .js extensions, but not the shared fixture's .mjs filename.
     await fs.copyFile(path.join(root, 'tests', 'fixtures', 'pi-scripted-provider.mjs'), path.join(extensions, 'pi-scripted-provider.js'));
+    // vstack's installer puts the same builder watcher the app bundles into the profile. Both modes
+    // must still start (Pi rejects two extensions registering one tool).
+    await fs.copyFile(path.join(root, 'node_modules', 'vstack', 'skills', 'vfeature', 'pi', 'builder-wake.ts'), path.join(extensions, 'builder-wake.ts'));
     // The global fixture both identifies the serving process and registers a real Pi command.
     await fs.writeFile(path.join(extensions, 'parity.js'), `
 import { realpathSync, writeFileSync } from 'node:fs';

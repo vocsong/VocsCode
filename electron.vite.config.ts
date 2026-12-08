@@ -6,14 +6,15 @@ export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
     resolve: { alias: { '@shared': resolve('src/shared') } },
-    build: { rollupOptions: { output: { format: 'es', entryFileNames: '[name].js' } } }
+    build: { minify: 'esbuild', rollupOptions: { output: { format: 'es', entryFileNames: '[name].js' } } }
   },
   preload: {
     plugins: [externalizeDepsPlugin()],
-    build: { rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } } }
+    build: { minify: 'esbuild', rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } } }
   },
   renderer: {
     resolve: { alias: { '@renderer': resolve('src/renderer/src'), '@shared': resolve('src/shared') } },
-    plugins: [react()]
+    plugins: [react()],
+    build: { minify: 'esbuild', cssMinify: true }
   }
 });
