@@ -266,14 +266,19 @@ it('exits non-zero when the event loop drains before the worker settles', async 
   const dir = await mkdtemp(path.join(tmpdir(), 'vocs-worker-drain-'));
   try {
     // An input that never ends and holds no handle: nothing keeps the process alive.
+    // `beforeExit` fires only when the loop drains, so the marker shows the worker loaded and waited.
     const preload = path.join(dir, 'stdin.cjs');
+    const marker = path.join(dir, 'drained');
     await writeFile(preload, `
       const { Readable } = require('node:stream');
       Object.defineProperty(process, 'stdin', { value: new Readable({ read() {} }) });
+      process.once('beforeExit', () => require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.exitCode)));
     `);
-    const result = spawnSync(process.execPath, ['--require', preload, path.join(outDir, 'worker.mjs')], { encoding: 'utf8', timeout: 20_000 });
+    const result = spawnSync(process.execPath, ['--require', preload, path.join(outDir, 'worker.mjs')],
+      { encoding: 'utf8', timeout: 20_000, windowsHide: true });
     expect(result.status).toBe(1);
     expect(result.stdout).toBe('');
+    expect(await readFile(marker, 'utf8')).toBe('1');
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }
