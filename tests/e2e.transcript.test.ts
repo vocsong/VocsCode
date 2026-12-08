@@ -645,7 +645,12 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       '```mermaid',
       'flowchart TD',
       '    Broken -->',
-      '```'
+      '```',
+      '',
+      '> [!WARNING] Layer 1 writes directly to Prod Bifrost.',
+      '',
+      '> [!NOTE]',
+      '> Audit logs stay in Mongo.'
     ].join('\n');
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T, text: 'Draw the retirement flow.' },
@@ -743,6 +748,21 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(await broken.locator('pre').innerText()).toContain('Broken -->');
     expect(await broken.locator('.codeblock-diagram').count()).toBe(0);
     expect(await win.locator('body > [id^="dvocs-mermaid"], body > [id^="vocs-mermaid"]').count()).toBe(0);
+
+    // GitHub alert callouts render with typed labels and distinct accent border colors.
+    const warningAlert = win.locator('.msg-assistant .md-alert-warning');
+    const noteAlert = win.locator('.msg-assistant .md-alert-note');
+    expect(await warningAlert.locator('.md-alert-title').innerText()).toMatch(/^warning$/i);
+    expect(await warningAlert.innerText()).toContain('Layer 1 writes directly to Prod Bifrost.');
+    expect(await warningAlert.innerText()).not.toContain('[!WARNING]');
+    expect(await noteAlert.locator('.md-alert-title').innerText()).toMatch(/^note$/i);
+    expect(await noteAlert.innerText()).toContain('Audit logs stay in Mongo.');
+    expect(await noteAlert.innerText()).not.toContain('[!NOTE]');
+    const [warnBorder, noteBorder] = await Promise.all([
+      warningAlert.evaluate((el) => getComputedStyle(el).borderLeftColor),
+      noteAlert.evaluate((el) => getComputedStyle(el).borderLeftColor)
+    ]);
+    expect(warnBorder).not.toBe(noteBorder);
 
     // Switching to dark redraws the diagram in the dark palette.
     await win.evaluate(() => document.documentElement.setAttribute('data-scheme', 'dark'));

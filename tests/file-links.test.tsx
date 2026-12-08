@@ -184,6 +184,42 @@ describe('renderMarkdown file references', () => {
     expect(repoB).toContain('https://github.com/owner/repo-b/pull/27');
     expect(repoB).not.toContain('owner/repo-a');
   });
+
+  it('renders GitHub alert blockquotes as typed callouts while preserving inner markdown and plain blockquotes', () => {
+    const md = [
+      '> [!NOTE]\n> Check `src/app.ts:42` and PR #27.',
+      '> [!TIP] Prefer focused edits.',
+      '> [!IMPORTANT]\n>\n> Second paragraph body.',
+      '> [!WARNING] Watch out for **breaking** changes.',
+      '> [!CAUTION]\n> Destructive action.',
+      '> Plain blockquote stays a quote.',
+      '> [!UNKNOWN] Not a supported alert kind.'
+    ].join('\n\n');
+    const html = renderMarkdown(md, { fileLinks: true, githubRepo: 'owner/repo' });
+    const el = document.createElement('div');
+    el.innerHTML = html;
+
+    const alerts = [...el.querySelectorAll('.md-alert')];
+    expect(alerts.map((a) => [a.className, a.querySelector('.md-alert-title')?.textContent])).toEqual([
+      ['md-alert md-alert-note', 'Note'],
+      ['md-alert md-alert-tip', 'Tip'],
+      ['md-alert md-alert-important', 'Important'],
+      ['md-alert md-alert-warning', 'Warning'],
+      ['md-alert md-alert-caution', 'Caution']
+    ]);
+    // Inner file links, PR links, and formatting survive inside the alert body without echoing [!KIND].
+    expect(alerts[0].textContent).not.toContain('[!NOTE]');
+    expect(alerts[0].querySelector('code[data-file="src/app.ts"][data-line="42"]')).toBeTruthy();
+    expect(alerts[0].querySelector('a[href="https://github.com/owner/repo/pull/27"]')?.textContent).toBe('PR #27');
+    expect(alerts[2].querySelectorAll('p')).toHaveLength(1);
+    expect(alerts[3].querySelector('strong')?.textContent).toBe('breaking');
+
+    // Plain quotes and unknown tags stay ordinary blockquotes.
+    const quotes = [...el.querySelectorAll('blockquote')];
+    expect(quotes).toHaveLength(2);
+    expect(quotes[0].textContent?.trim()).toBe('Plain blockquote stays a quote.');
+    expect(quotes[1].textContent?.trim()).toBe('[!UNKNOWN] Not a supported alert kind.');
+  });
 });
 
 describe('every coloured link opens something', () => {
