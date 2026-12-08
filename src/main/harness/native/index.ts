@@ -8,6 +8,7 @@ import { estimateCostUsd, findContextWindow, findPricing, STATIC_MODELS_BY_PROVI
 import { resolveProviderApiKey } from '../../models/providers';
 import { gateAction, OPTIONS_ALLOW_DENY, PLAN_MODE_DENIAL } from '../permissions';
 import { sessionAppendPrompt } from '../system-prompt';
+import { formatToolTitle, normalizePlanEntries } from '../tool-presentation';
 import type { HarnessAdapter, HarnessContext } from '../types';
 import { anthropicStep, isAnthropicProvider, openaiStep, type NativeMessage, type StepResult } from './drivers';
 import { NativeMcpSession } from './mcp-tools';
@@ -59,6 +60,7 @@ export class NativeAdapter implements HarnessAdapter {
   private disposed = false;
   /** MCP servers this session is the client for; connected at start, closed at dispose. */
   private mcp: NativeMcpSession | null = null;
+  private currentPlanId: string | null = null;
 
   constructor(private readonly ctx: HarnessContext) {
     this.usage = new TurnUsageTracker(ctx.session().usage);
@@ -200,6 +202,7 @@ export class NativeAdapter implements HarnessAdapter {
     this.abort = new AbortController();
     const signal = this.abort.signal;
     const startedAt = Date.now();
+    this.currentPlanId = null;
     this.usage.beginTurn();
     const turnUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
     let turnCost = 0;
@@ -353,13 +356,25 @@ export class NativeAdapter implements HarnessAdapter {
     const cwd = this.ctx.session().cwd;
     const args = call.args ?? {};
     const summary =
-      typeof args.command === 'string' ? (args.command as string) : typeof args.path === 'string' ? (args.path as string) : typeof args.pattern === 'string' ? (args.pattern as string) : truncate(JSON.stringify(args), 200, '…');
+      typeof args.command === 'string'
+        ? (args.command as string)
+        : typeof args.path === 'string'
+          ? (args.path as string)
+          : typeof args.pattern === 'string'
+            ? (args.pattern as string)
+            : call.name === 'update_plan' && Array.isArray(args.steps)
+              ? `${args.steps.length} step${args.steps.length === 1 ? '' : 's'}`
+              : truncate(JSON.stringify(args), 200, '…');
+    const title = mcpTool
+      ? formatToolTitle(call.name, args, { mcpServer: mcpTool.serverId, mcpTool: mcpTool.toolName })
+      : formatToolTitle(call.name, args);
     const item: Extract<TranscriptItem, { kind: 'tool' }> = {
       id: call.id || shortId('t_'),
       kind: 'tool',
       ts: Date.now(),
       name: call.name,
-      hint: call.name === 'bash' ? 'execute' : def?.isEdit ? 'edit' : call.name === 'read_file' ? 'read' : call.name === 'glob' || call.name === 'grep' || call.name === 'list_dir' ? 'search' : 'other',
+      title,
+      hint: call.name === 'bash' ? 'execute' : mcpTool ? 'mcp' : def?.isEdit ? 'edit' : call.name === 'read_file' ? 'read' : call.name === 'glob' || call.name === 'grep' || call.name === 'list_dir' ? 'search' : 'other',
       input: args,
       summary,
       status: 'running'
@@ -482,6 +497,20 @@ export class NativeAdapter implements HarnessAdapter {
           return finish(await globTool(cwd, args as { pattern: string; path?: string }, signal));
         case 'grep':
           return finish(await grepTool(cwd, args as { pattern: string; path?: string; glob?: string; max_results?: number }, signal));
+        case 'update_plan': {
+          const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+          const entries = normalizePlanEntries(rawSteps);
+          if (!entries.length || entries.length !== rawSteps.length) {
+            return finish({
+              output: 'update_plan requires a non-empty steps array where every entry has a non-empty content string and status.',
+              isError: true
+            });
+          }
+          const planId = this.currentPlanId ?? (this.currentPlanId = shortId('plan_'));
+          this.ctx.emit({ type: 'item.upsert', item: { id: planId, kind: 'plan', ts: Date.now(), entries } });
+          const done = entries.filter((e) => e.status === 'completed').length;
+          return finish({ output: `Plan updated (${done}/${entries.length} completed).`, isError: false });
+        }
         default:
           return finish({ output: `Unknown tool: ${call.name}`, isError: true });
       }

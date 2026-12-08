@@ -129,6 +129,33 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
     },
     mutating: false,
     isEdit: false
+  },
+  {
+    name: 'update_plan',
+    description:
+      'Publish or update a live checklist of steps for multi-step tasks. Always pass the complete non-empty ordered list of steps with their current status.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          description: 'Ordered steps in the current plan.',
+          items: {
+            type: 'object',
+            properties: {
+              content: { type: 'string', description: 'Short imperative description of the step.' },
+              status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] }
+            },
+            required: ['content', 'status'],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ['steps'],
+      additionalProperties: false
+    },
+    mutating: false,
+    isEdit: false
   }
 ];
 
