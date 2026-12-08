@@ -10,7 +10,7 @@
  *     `electron` at runtime;
  *   - src/renderer and src/web never import src/main or src/preload, or load Node built-ins or
  *     Electron at runtime;
- *   - adapters under src/main/harness never import `electron`;
+ *   - adapters under src/main/harness and the plain Node worker never import `electron`;
  *   - in src/main, only the Electron shell modules in MAIN_ELECTRON_IMPORTERS import `electron`, so
  *     the rest of the main process stays loadable in plain Node (tests, a future headless host);
  *   - src/web imports from src/renderer only the modules in WEB_RENDERER_ALLOWLIST.
@@ -231,6 +231,7 @@ export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST, elect
     if ((layer === 'src/renderer' || layer === 'src/web') && to && (under(to, 'src/main') || under(to, 'src/preload'))) {
       flag(edge, `${layer} never imports src/main or src/preload`);
     }
+    if (under(from, 'src/engine-worker') && electron) flag(edge, 'the engine worker never imports electron');
     if (under(from, 'src/main/harness') && electron) flag(edge, 'harness adapters never import electron');
     else if (under(from, 'src/main') && electron && !shell.has(from)) flag(edge, 'only the src/main Electron shell modules import electron');
     if (under(from, 'src/web') && to && under(to, 'src/renderer') && !allowed.has(to)) flag(edge, 'src/web imports only allowlisted src/renderer modules');
