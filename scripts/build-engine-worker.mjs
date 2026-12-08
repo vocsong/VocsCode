@@ -14,6 +14,16 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 const allowedExternal = (id) => builtins.has(id) || id.startsWith('node:');
 
+/** True when the node awaits outside every function. */
+function awaitsAtTopLevel(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(awaitsAtTopLevel);
+  if (typeof node.type !== 'string') return false;
+  if (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)) return true;
+  if (node.type.includes('Function')) return false;
+  return Object.values(node).some(awaitsAtTopLevel);
+}
+
 /** Build the worker bundle as `<outDir>/worker.mjs`. */
 export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine-worker'), { logLevel } = {}) {
   await build({
@@ -33,6 +43,11 @@ export async function buildEngineWorker(outDir = path.join(root, 'dist', 'engine
         output: { entryFileNames: 'worker.mjs', inlineDynamicImports: true },
         plugins: [{
           name: 'engine-worker-externals',
+          // The bundle is one module and lazily imported modules are inlined after the entry body,
+          // so a top-level await would run code before those modules are initialized.
+          moduleParsed(info) {
+            if (awaitsAtTopLevel(info.ast)) this.error(`engine worker bundle must not use top-level await (${info.id})`);
+          },
           generateBundle(_options, bundle) {
             const left = Object.values(bundle)
               .flatMap((chunk) => (chunk.type === 'chunk' ? [...chunk.imports, ...chunk.dynamicImports] : []))
