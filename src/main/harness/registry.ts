@@ -19,8 +19,10 @@ import { PiAdapter, listPiModels } from './pi';
 import { discoverPiSdkModels } from './pi-runtime';
 import { PROVIDER_ENV_KEYS } from './provider-env';
 import type { HarnessAdapter, HarnessContext } from './types';
+import { assertOrdinarySession } from '../managed-session';
 
 export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapter {
+  assertOrdinarySession(undefined, ctx.sessionId);
   switch (id) {
     case 'claude':
       return new ClaudeAdapter(ctx);

@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { isManagedSession, isManagedSessionId } from './managed-session';
 import type { SearchFilters, SearchResponse, SearchResult, SessionMeta, TranscriptItem } from '../shared/types';
 
 const require_ = createRequire(import.meta.url);
@@ -192,7 +193,7 @@ export class SearchIndex {
 
   /** Queues one transcript item (last write wins per item id); drained on a debounce. */
   indexItem(sessionId: string, item: TranscriptItem): void {
-    if (!this.db) return;
+    if (!this.db || this.privateSession(sessionId)) return;
     let coverage = this.coverage.get(sessionId);
     if (!coverage) {
       // Existing transcripts are registered before startup backfill yields. A new session has
@@ -214,7 +215,7 @@ export class SearchIndex {
 
   /** A transcript was rewritten (clear, fork); re-sync that session from disk after a beat. */
   resyncSession(sessionId: string): void {
-    if (!this.db) return;
+    if (!this.db || this.privateSession(sessionId)) return;
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
     this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
@@ -243,6 +244,7 @@ export class SearchIndex {
     );
     const alive = new Set<string>();
     for (const s of list) {
+      if (isManagedSession(s)) { this.dropSession(s.id); continue; }
       alive.add(s.id);
       upsert.run(s.id, s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n'));
     }
@@ -315,7 +317,7 @@ export class SearchIndex {
    */
   recall({ q, sessionIds, limit, strict }: { q: string; sessionIds: string[]; limit?: number; strict?: boolean }): { available: boolean; partial: boolean; results: SearchResult[] } {
     if (!this.db) return { available: false, partial: false, results: [] };
-    const ids = [...new Set(sessionIds)].slice(0, 2000);
+    const ids = [...new Set(sessionIds)].filter((id) => !this.privateSession(id)).slice(0, 2000);
     const terms = (q ?? '')
       .split(/[^\p{L}\p{N}_]+/u)
       .filter((t) => t.length > 1)
@@ -356,12 +358,17 @@ export class SearchIndex {
     }
   }
 
+  private privateSession(id: string): boolean {
+    return isManagedSessionId(id) || isManagedSession(this.deps.store.get(id));
+  }
+
   /** The set of session ids a query may touch; archived sessions stay out unless opted in. */
   private sessionScope(filters?: SearchFilters): Set<string> {
     const f = filters;
     return new Set(
       this.deps.store
         .list()
+        .filter((s) => !isManagedSession(s))
         .filter((s) => (f?.archived ? true : !s.archived))
         .filter((s) => !f?.harness || s.config.harness === f.harness)
         .filter((s) => !f?.projectRoot || s.config.projectRoot === f.projectRoot)
@@ -431,6 +438,7 @@ export class SearchIndex {
 
   /** Validates an existing stamp or reindexes the transcript from disk. */
   private async syncSessionFromDisk(sessionId: string): Promise<void> {
+    if (this.privateSession(sessionId)) return;
     const db = this.db;
     if (!db) return;
     const coverage = this.coverage.get(sessionId) ?? { validated: false, version: 0 };
@@ -497,7 +505,7 @@ export class SearchIndex {
     const db = this.db;
     if (!db) return;
     try {
-      const alive = new Set(this.deps.store.list().map((s) => s.id));
+      const alive = new Set(this.deps.store.list().filter((s) => !isManagedSession(s)).map((s) => s.id));
       for (const id of alive) this.coverage.set(id, { validated: false, version: 0 });
       const known = db.prepare('SELECT sessionId FROM files').all() as { sessionId: string }[];
       for (const { sessionId } of known) {
