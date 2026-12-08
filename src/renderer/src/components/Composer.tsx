@@ -14,7 +14,7 @@ import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { readAttachments } from '../attachments';
 import { fmtSessionSpend } from '../format';
 import { canHousekeepHere, openHousekeep } from '../housekeep';
-import { openSettings } from './SettingsView';
+import { openSettings } from '../settings-nav';
 import { useSessionModels } from '../models';
 import { useSessionBuilders } from '../live-builders';
 import { NO_COMPOSER_HISTORY, useStore } from '../store';

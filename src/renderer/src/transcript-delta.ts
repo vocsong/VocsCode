@@ -24,6 +24,11 @@ export function recordTranscriptDelta(
   edges.set(next, { prev, minChangedIndex });
 }
 
+/** Whether `items` already carries a recorded delta edge from the store. */
+export function hasTranscriptDelta(items: readonly TranscriptItem[]): boolean {
+  return edges.has(items);
+}
+
 /**
  * Walks up to `maxHops` recorded delta edges from `items` until `match(ancestor)` returns a defined value.
  * Returns that cached value alongside the smallest changed index across all traversed hops.

@@ -310,13 +310,22 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
                 }
                 const idx = session.indices.get(ev.id);
                 if (idx === undefined) continue;
+                const current = session.list[idx];
+                if (!current) continue;
+                // A saturated tool or empty/irrelevant delta must not clone the transcript or wake subscribers.
+                const changes =
+                  current.kind === 'assistant'
+                    ? !!(ev.textDelta || ev.thinkingDelta)
+                    : current.kind === 'tool' && !!ev.outputDelta && (current.output?.length ?? 0) < 30_000;
+                if (!changes) continue;
                 if (!session.cloned.size) session.list = [...session.list];
                 if (!session.cloned.has(idx)) {
-                  session.list[idx] = { ...session.list[idx] };
+                  session.list[idx] = { ...current };
                   session.cloned.add(idx);
                   if (idx < session.minChanged) session.minChanged = idx;
                 }
                 const item = session.list[idx];
+                if (!item) continue;
                 if (item.kind === 'assistant') {
                   if (ev.textDelta) item.text += ev.textDelta;
                   if (ev.thinkingDelta) item.thinking = (item.thinking ?? '') + ev.thinkingDelta;
