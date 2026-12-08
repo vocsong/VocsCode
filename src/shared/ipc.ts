@@ -488,6 +488,8 @@ export interface IpcContract {
   'git:pullRequests': [{ sessionId: string }, GitPullRequestList];
   /** Loads the exact GitHub pull request and conversation named by a desktop transcript link. */
   'git:pullRequest': [{ sessionId: string; url: string }, GitPullRequestDetail];
+  /** Resolves the session's `owner/repo` GitHub slug from origin so transcripts can link `PR #N`. */
+  'git:repoSlug': [{ sessionId: string }, string | null];
   /** Pulls the repo's issues (all states) from GitHub through gh, for the Git panel's Issues view. */
   'git:issues': [{ sessionId: string }, GitIssueList];
   /** Pulls one issue's conversation comments through gh, for the Git panel's issue preview. */

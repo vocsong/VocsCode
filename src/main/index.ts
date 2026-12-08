@@ -444,7 +444,7 @@ async function main(): Promise<void> {
     hubServers: () => vocsHub.servers(),
     revokeMemoryGateway: (sessionId) => memoryGateway.revoke(sessionId),
     restrictMemoryGateway: (sessionId) => memoryGateway.restrictToRead(sessionId),
-    appInstructions: (harness) => appInstructions.effective(harness),
+    appInstructions: (harness) => appInstructions.sessionPrompt(harness),
     knowledgeDigest: (scope) => knowledge.digest(scope, { seedIfEmpty: true }),
     pushEvent: (env: SessionEventEnvelope) => {
       pushAll(PUSH_CHANNELS.sessionEvent, env);
