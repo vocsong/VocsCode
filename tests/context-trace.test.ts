@@ -113,8 +113,18 @@ describe('parseContextTrace', () => {
     ['a negative count', { inputBytes: -1 }],
     ['a claim of complete coverage', { coverage: 'complete-at-hook' }],
     ['another harness', { harness: 'claude' }],
+    ['a credential-shaped provider', { provider: 'sk-demo-credential-123' }],
+    ['a drive path as a model', { modelId: 'C:/Users/owner/private/key' }],
+    ['a relative path as a model', { modelId: 'Users/owner/private/key' }],
+    ['a long token as a model', { modelId: 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN' }],
   ])('rejects %s', (_label, overrides) => {
     expect(parseContextTrace(inference(overrides))).toBeNull();
+  });
+
+  it('accepts real provider and model identifiers', () => {
+    for (const [provider, modelId] of [['anthropic', 'claude-opus-5-5'], ['openrouter', 'anthropic/claude-opus:beta'], ['google', 'gemini-4-neon']]) {
+      expect(parseContextTrace(inference({ provider, modelId }))).toMatchObject({ provider, modelId });
+    }
   });
 
   it('accepts a compaction record', () => {
@@ -213,6 +223,21 @@ describe('observeContext', () => {
     fire('context', { messages: [userTurn] });
     fire('message_end', { message: assistant('stop') });
     expect(records.map((record) => (record as ContextInferenceTrace).observerErrors)).toEqual([1]);
+  });
+
+  it('measures a payload without running its getters or toJSON', () => {
+    const { pi, fire } = fakePi();
+    observeContext(pi, { emit: () => {} });
+    let calls = 0;
+    const payload = {
+      model: 'fixture-model', messages: [{ role: 'user', content: 'hi' }],
+      get computed() { calls++; return 'x'; },
+      toJSON() { calls++; (this as Record<string, unknown>).model = 'changed'; return {}; },
+    };
+    fire('context', { messages: [userTurn] });
+    expect(fire('before_provider_request', { payload })).toEqual([undefined]);
+    expect(calls).toBe(0);
+    expect(payload.model).toBe('fixture-model');
   });
 
   it('records compaction outcomes without content', () => {

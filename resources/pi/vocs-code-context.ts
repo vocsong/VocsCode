@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   attributeMessages, attributeSystemPrompt, attributeTools, categoryUsage, CONTEXT_TRACE_MARKER, CONTEXT_TRACE_MAX_BYTES,
-  CONTEXT_TRACE_SCHEMA, jsonBytes, type CategoryBytes, type ContextCompactionTrace, type ContextInferenceTrace,
+  CONTEXT_TRACE_SCHEMA, isTraceLabel, jsonBytes, type CategoryBytes, type ContextCompactionTrace, type ContextInferenceTrace,
   type ContextTrace, type ContextTraceWarning, type InferenceStatus, type ToolShape,
 } from './context-trace';
 
@@ -42,8 +42,7 @@ export interface ObserverOptions {
 }
 
 const tokens = (value: unknown): number | undefined => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
-const labelOf = (value: unknown): string | undefined =>
-  typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/.test(value) ? value : undefined;
+const labelOf = (value: unknown): string | undefined => isTraceLabel(value) ? value : undefined;
 const copy = (bytes: CategoryBytes): CategoryBytes =>
   Object.fromEntries(Object.entries(bytes).map(([category, entry]) => [category, { ...entry! }])) as CategoryBytes;
 
@@ -70,7 +69,8 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
 
   const send = (ctx: ContextLike, record: ContextTrace) => {
     try {
-      if (jsonBytes(record) > CONTEXT_TRACE_MAX_BYTES) throw new Error('record too large');
+      // The observer's own plain record: serializing it runs no foreign code.
+      if (JSON.stringify(record).length > CONTEXT_TRACE_MAX_BYTES) throw new Error('record too large');
       options.emit(ctx, record);
     } catch {
       errors++;

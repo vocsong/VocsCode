@@ -104,14 +104,54 @@ const add = (into: CategoryBytes, category: ContextCategory, bytes: number, segm
   entry.bytes += Math.max(0, bytes);
   into[category] = entry;
 };
-/** Serialized size of a value, or 0 when it can't be serialized. Never throws. */
+/**
+ * Approximate JSON size of a value Pi owns, without serializing it. Only own enumerable data
+ * properties are read, so no `toJSON`, getter or other code on the value runs: measuring can't
+ * change what Pi sends. Cycles count once; very deep or very large values stop at a bound.
+ */
 export function jsonBytes(value: unknown): number {
+  const seen = new WeakSet<object>();
+  let budget = 200_000;
+  const size = (node: unknown, depth: number): number => {
+    if (--budget < 0 || depth > 64) return 0;
+    if (node === null) return 4;
+    switch (typeof node) {
+      case 'string': return utf8(node) + 2;
+      case 'number': return Number.isFinite(node) ? String(node).length : 4;
+      case 'boolean': return node ? 4 : 5;
+      case 'object': break;
+      default: return 0;
+    }
+    const object = node as object;
+    if (seen.has(object)) return 0;
+    seen.add(object);
+    let bytes = 2;
+    let fields = 0;
+    for (const key of Object.keys(object)) {
+      const descriptor = Object.getOwnPropertyDescriptor(object, key);
+      if (!descriptor || !('value' in descriptor) || typeof descriptor.value === 'function' || descriptor.value === undefined) continue;
+      bytes += size(descriptor.value, depth + 1) + (Array.isArray(object) ? 0 : utf8(key) + 3) + (fields++ ? 1 : 0);
+    }
+    return bytes;
+  };
   try {
-    const text = JSON.stringify(value);
-    return typeof text === 'string' ? utf8(text) : 0;
+    return size(value, 0);
   } catch {
     return 0;
   }
+}
+
+const SECRET_SHAPE = /^(sk-|sk_|pk_|rk_|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|eyJ)/i;
+
+/**
+ * A provider or model identifier, never free text. Short labels only; no absolute or deep paths,
+ * no credential prefixes and no long token-like runs, so a misconfigured value can't carry a
+ * secret or a path into a record.
+ */
+export function isTraceLabel(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 96 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(value) &&
+    !/^[A-Za-z]:/.test(value) && value.split('/').length <= 3 && !value.includes('//') &&
+    !/(^|\/)\.{1,2}(\/|$)/.test(value) && !SECRET_SHAPE.test(value) && !/[A-Za-z0-9]{40,}/.test(value);
 }
 
 export interface SystemPromptShape {
@@ -204,7 +244,7 @@ export function categoryUsage(bytes: CategoryBytes, measuredInput?: number): Cat
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const amount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const label = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/.test(value);
+const label = isTraceLabel;
 const optional = <T>(value: unknown, check: (v: unknown) => v is T): T | undefined | null =>
   value === undefined ? undefined : check(value) ? value : null;
 

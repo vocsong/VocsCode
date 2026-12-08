@@ -122,7 +122,10 @@ function rpc(f: Awaited<ReturnType<typeof fixture>>, request: PiSdkRequest, env:
 async function toolLoop(observer: boolean) {
   const server = await provider();
   const f = await fixture(server.url);
-  const extensions = ['tools', 'fast-mode', 'subagents', ...(observer ? ['context'] : [])]
+  // Fast mode and the effort handler rewrite the payload, so they load first, as in the app. The
+  // subagents extension is left out: its agent and tool order varies between two sessions even with
+  // no observer, which would hide or fake a difference. It does not rewrite payloads.
+  const extensions = ['tools', 'fast-mode', ...(observer ? ['context'] : [])]
     .map((name) => path.join(resources, 'pi', `vocs-code-${name}.ts`));
   const session = rpc(f, { mode: 'session', sessionDir: f.sessionDir, model: { provider: PROVIDER, model: MODEL },
     extensionPaths: extensions, appendSystemPromptFiles: [f.appended] }, { VOCS_CODE_CONTEXT_TRACE: observer ? 'metadata' : 'off' });
