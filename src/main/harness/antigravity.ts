@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import * as acp from '@agentclientprotocol/sdk';
+import type * as acp from '@agentclientprotocol/sdk';
 import type { ModelInfo } from '../../shared/types';
 import { ANTHROPIC_STATIC_MODELS, OPENAI_STATIC_MODELS } from '../models/static-models';
 import { scrubInheritedSessionId } from '../session-env';
@@ -72,15 +72,25 @@ export function antigravityAccountEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-export function isAntigravityAuthRequired(error: unknown): boolean {
-  return error instanceof acp.RequestError && error.code === -32000;
+let loadedAcp: typeof acp | null = null;
+
+async function loadAcp(): Promise<typeof acp> {
+  const mod = await import('@agentclientprotocol/sdk');
+  loadedAcp = mod;
+  return mod;
 }
 
-export function connectAcp(child: ChildProcess, handlers: () => acp.Client): acp.ClientSideConnection {
+export function isAntigravityAuthRequired(error: unknown): boolean {
+  if (loadedAcp) return error instanceof loadedAcp.RequestError && error.code === -32000;
+  return error instanceof Error && error.name === 'RequestError' && (error as { code?: unknown }).code === -32000;
+}
+
+export async function connectAcp(child: ChildProcess, handlers: () => acp.Client): Promise<acp.ClientSideConnection> {
   if (!child.stdin || !child.stdout) throw new Error('ACP agent has no stdio');
+  const mod = await loadAcp();
   const input = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
   const output = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>;
-  return new acp.ClientSideConnection(handlers, acp.ndJsonStream(output, input));
+  return new mod.ClientSideConnection(handlers, mod.ndJsonStream(output, input));
 }
 
 /** An ACP list request checks the active CLI account without creating a chat or prompting a model. */
@@ -89,12 +99,15 @@ export async function checkAntigravityAccount(binary: string, cwd: string): Prom
   child.on('error', () => undefined);
   child.stderr?.resume();
   try {
-    const connection = connectAcp(child, () => ({
-      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
-      sessionUpdate: async () => undefined
-    }));
+    const [mod, connection] = await Promise.all([
+      loadAcp(),
+      connectAcp(child, () => ({
+        requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+        sessionUpdate: async () => undefined
+      }))
+    ]);
     const check = async () => {
-      const init = await connection.initialize({ protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+      const init = await connection.initialize({ protocolVersion: mod.PROTOCOL_VERSION, clientCapabilities: {} });
       if (!init.agentCapabilities?.sessionCapabilities?.list) return 'unknown' as const;
       await connection.listSessions({ cwd });
       return true;
@@ -117,12 +130,15 @@ export async function listAntigravityModels(binary: string, cwd: string): Promis
   child.on('error', () => undefined);
   child.stderr?.resume();
   try {
-    const connection = connectAcp(child, () => ({
-      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
-      sessionUpdate: async () => undefined
-    }));
+    const [mod, connection] = await Promise.all([
+      loadAcp(),
+      connectAcp(child, () => ({
+        requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+        sessionUpdate: async () => undefined
+      }))
+    ]);
     const read = async () => {
-      const init = await connection.initialize({ protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
+      const init = await connection.initialize({ protocolVersion: mod.PROTOCOL_VERSION, clientCapabilities: {} });
       const session = await connection.newSession({ cwd, mcpServers: [] });
       if (init.agentCapabilities?.sessionCapabilities?.close) {
         await connection.closeSession({ sessionId: session.sessionId }).catch(() => undefined);

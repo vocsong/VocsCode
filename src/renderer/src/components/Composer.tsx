@@ -18,7 +18,7 @@ import { openSettings } from './SettingsView';
 import { useSessionModels } from '../models';
 import { useSessionBuilders } from '../live-builders';
 import { NO_COMPOSER_HISTORY, useStore } from '../store';
-import * as host from '../terminal/host';
+import * as host from '../terminal/actions';
 import { useUiMode } from '../ui-mode';
 import { Button, Dropdown, Icon, MenuItem } from './ui';
 import { DictationControl, type DictationHandle, type DictationPhase } from './DictationControl';

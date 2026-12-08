@@ -11,7 +11,6 @@ import { AcpAdapter } from './acp';
 import { listAntigravityModels } from './antigravity';
 import { ClaudeAdapter, listClaudeModels, resolveClaudeProviderEnv } from './claude';
 import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
-import { CursorAdapter, listCursorModels } from './cursor';
 import { CodexExecAdapter } from './codex-exec';
 import { NativeAdapter } from './native';
 import { mergePiCatalog } from '../models/pi-catalog';
@@ -20,6 +19,74 @@ import { discoverPiSdkModels } from './pi-runtime';
 import { PROVIDER_ENV_KEYS } from './provider-env';
 import type { HarnessAdapter, HarnessContext } from './types';
 import { assertOrdinarySession } from '../managed-session';
+
+/**
+ * Loads `./cursor` (and `@cursor/sdk`) only when a Cursor session actually runs, keeping the
+ * ~200 ms SDK import off the main-process startup path.
+ */
+class LazyCursorAdapter implements HarnessAdapter {
+  readonly id = 'cursor' as const;
+  private inner: HarnessAdapter | null = null;
+  private loading: Promise<HarnessAdapter> | null = null;
+
+  constructor(private readonly ctx: HarnessContext) {}
+
+  get busy(): boolean {
+    return this.inner?.busy ?? false;
+  }
+
+  private load(): Promise<HarnessAdapter> {
+    if (this.inner) return Promise.resolve(this.inner);
+    this.loading ??= import('./cursor').then(({ CursorAdapter }) => {
+      const adapter = new CursorAdapter(this.ctx);
+      this.inner = adapter;
+      return adapter;
+    });
+    return this.loading;
+  }
+
+  async start(): Promise<void> {
+    return (await this.load()).start();
+  }
+
+  async send(input: Parameters<HarnessAdapter['send']>[0]): Promise<void> {
+    return (await this.load()).send(input);
+  }
+
+  async interrupt(): Promise<void> {
+    if (this.inner) await this.inner.interrupt();
+    else if (this.loading) {
+      await this.loading.then((a) => a.interrupt()).catch((e) => {
+        this.ctx.log('debug', `cursor interrupt while loading skipped: ${errorMessage(e)}`);
+      });
+    }
+  }
+
+  async setModel(model: Parameters<HarnessAdapter['setModel']>[0]): Promise<void> {
+    return (await this.load()).setModel(model);
+  }
+
+  async setEffort(effort: Parameters<HarnessAdapter['setEffort']>[0]): Promise<void> {
+    return (await this.load()).setEffort(effort);
+  }
+
+  async setPermissionMode(mode: Parameters<HarnessAdapter['setPermissionMode']>[0]): Promise<void> {
+    return (await this.load()).setPermissionMode(mode);
+  }
+
+  async listModels(): Promise<ModelInfo[]> {
+    return (await this.load()).listModels?.() ?? CURSOR_STATIC_MODELS;
+  }
+
+  async dispose(): Promise<void> {
+    if (this.inner) await this.inner.dispose();
+    else if (this.loading) {
+      await this.loading.then((a) => a.dispose()).catch((e) => {
+        this.ctx.log('debug', `cursor dispose while loading skipped: ${errorMessage(e)}`);
+      });
+    }
+  }
+}
 
 export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapter {
   assertOrdinarySession(undefined, ctx.sessionId);
@@ -31,7 +98,7 @@ export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapte
     case 'codex-exec':
       return new CodexExecAdapter(ctx);
     case 'cursor':
-      return new CursorAdapter(ctx);
+      return new LazyCursorAdapter(ctx);
     case 'pi':
       return new PiAdapter(ctx);
     case 'acp':
@@ -85,6 +152,7 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
       case 'cursor': {
         const key = await opts.getApiKey('cursor');
         try {
+          const { listCursorModels } = await import('./cursor');
           const models = await listCursorModels(key);
           return { models: models.length ? models : CURSOR_STATIC_MODELS };
         } catch (e) {

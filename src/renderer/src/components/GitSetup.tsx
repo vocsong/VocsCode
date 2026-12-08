@@ -8,7 +8,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { GitSetupStatus, SessionMeta } from '../../../shared/types';
 import { invoke, platform } from '../api';
 import { useStore } from '../store';
-import * as host from '../terminal/host';
+import * as host from '../terminal/actions';
 import { Badge, Button, Icon, Spinner, Toggle } from './ui';
 
 /** Stable fallback so the zustand selector never returns a fresh array. */

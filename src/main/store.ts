@@ -4,6 +4,19 @@ import type { SessionMeta, TranscriptItem } from '../shared/types';
 import type { Logger } from './log';
 import { assertOrdinarySession, isManagedSession, isManagedSessionId, readManagedProvenance } from './managed-session';
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
+import {
+  buildTranscriptIndex,
+  finalizeTranscriptPage,
+  readIndexedSpans,
+  readPrefixIds,
+  recordIndexedAppend,
+  resolvePageBounds,
+  sameStamp,
+  statTranscriptFile,
+  type ByteSpan,
+  type TranscriptIndexData
+} from './transcript-index';
+import type { TranscriptPage } from '../shared/transcript-page';
 import { promises as fs } from 'node:fs';
 
 type PendingTranscriptItem = { item: TranscriptItem; afterPersist?: () => void };
@@ -29,11 +42,15 @@ export class SessionStore {
   private readonly root: string;
   private readonly indexFile: string;
   private sessions: SessionMeta[] = [];
+  /** O(1) session lookup kept in sync with `sessions`. */
+  private sessionsById = new Map<string, SessionMeta>();
   private writeQueue: Promise<void> = Promise.resolve();
   /** One shared generation waiting to start, in addition to any in-flight snapshot. */
   private pendingIndexWrite: Promise<void> | null = null;
   /** Per-session transcript write chain: reads and rewrites wait for in-flight appends to land first. */
   private transcriptWrites = new Map<string, Promise<void>>();
+  /** Disposable byte-offset indices for paged transcript reads (bounded LRU). */
+  private transcriptIndices = new Map<string, TranscriptIndexData>();
   /** First positions not yet written, including the failed prefix of an earlier append. */
   private pendingTranscript = new Map<string, Map<string, PendingTranscriptItem>>();
   private damagedTranscriptTail = new Map<string, Error>();
@@ -64,6 +81,7 @@ export class SessionStore {
     this.sessions = Array.isArray(loaded)
       ? loaded.filter((s): s is SessionMeta => !!s && typeof s === 'object' && isValidSessionId(s.id))
       : [];
+    this.rebuildSessionMap();
     const dropped = Array.isArray(loaded) ? loaded.length - this.sessions.length : 0;
     if (dropped) this.log('warn', `${this.indexFile}: dropped ${dropped} malformed session entr${dropped === 1 ? 'y' : 'ies'}`);
     // Any session that was running when the app closed is now idle.
@@ -86,12 +104,17 @@ export class SessionStore {
     return this.sessions;
   }
 
+  private rebuildSessionMap(): void {
+    this.sessionsById.clear();
+    for (const s of this.sessions) this.sessionsById.set(s.id, s);
+  }
+
   list(): SessionMeta[] {
     return this.sessions;
   }
 
   get(id: string): SessionMeta | undefined {
-    return this.sessions.find((s) => s.id === id);
+    return this.sessionsById.get(id);
   }
 
   sessionDir(id: string): string {
@@ -107,6 +130,7 @@ export class SessionStore {
       if (this.get(meta.id)) throw new Error('Managed session identity already exists');
       await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
       this.sessions.unshift(meta);
+      this.sessionsById.set(meta.id, meta);
     });
     this.writeQueue = run.catch(() => undefined);
     await run;
@@ -116,9 +140,14 @@ export class SessionStore {
     assertValidSessionId(meta.id);
     assertOrdinarySession(meta);
     assertOrdinarySession(this.get(meta.id));
-    const idx = this.sessions.findIndex((s) => s.id === meta.id);
-    if (idx >= 0) this.sessions[idx] = meta;
-    else this.sessions.unshift(meta);
+    if (this.sessionsById.has(meta.id)) {
+      const idx = this.sessions.findIndex((s) => s.id === meta.id);
+      if (idx >= 0) this.sessions[idx] = meta;
+      else this.sessions.unshift(meta);
+    } else {
+      this.sessions.unshift(meta);
+    }
+    this.sessionsById.set(meta.id, meta);
     await this.flushIndex();
   }
 
@@ -156,6 +185,7 @@ export class SessionStore {
             const publish = this.writeQueue.then(async () => {
               await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
               this.sessions.unshift(meta);
+              this.sessionsById.set(meta.id, meta);
             });
             this.writeQueue = publish.then(() => undefined, () => undefined);
             await publish;
@@ -213,6 +243,7 @@ export class SessionStore {
       // changed, so re-reading a transcript that can run to tens of megabytes would buy nothing.
       // Atomic, because a transcript interrupted mid-write is a session's history lost.
       await writeText(file, rewritten.join('\n'));
+      this.transcriptIndices.delete(id);
       return changed;
     });
   }
@@ -223,12 +254,16 @@ export class SessionStore {
       const position = this.sessions.findIndex((s) => s.id === id);
       const original = this.sessions[position];
       this.sessions = this.sessions.filter((s) => s.id !== id);
+      this.sessionsById.delete(id);
       try {
         await this.flushIndex();
       } catch (error) {
         // Only a queued import takes over the ID and directory. A queued remove still needs
         // the original entry so it can restore it too if its own index write fails.
-        if (original && this.imports.get(id) !== 'queued' && !this.get(id)) this.sessions.splice(position, 0, original);
+        if (original && this.imports.get(id) !== 'queued' && !this.get(id)) {
+          this.sessions.splice(position, 0, original);
+          this.sessionsById.set(original.id, original);
+        }
         throw error;
       }
       await this.queueTranscriptWrite(id, async () => {
@@ -251,11 +286,12 @@ export class SessionStore {
     return next;
   }
 
-  /** Strip ephemeral live fields before persisting `sessions.json`. */
+  /** Strip ephemeral live fields before persisting `sessions.json` (`writeJson` serializes synchronously). */
   private persistedSnapshot(list: readonly SessionMeta[]): SessionMeta[] {
     return list.map((s) => {
+      if (s.ongoing === undefined && s.pullRequest === undefined) return s;
       const { ongoing: _ongoing, pullRequest: _pullRequest, ...rest } = s;
-      return structuredClone(rest);
+      return rest;
     });
   }
 
@@ -264,7 +300,6 @@ export class SessionStore {
     if (this.pendingIndexWrite) return this.pendingIndexWrite;
     const run = this.writeQueue.then(() => {
       this.pendingIndexWrite = null;
-      // writeJson serializes after asynchronous filesystem work; detach nested mutable meta now.
       return writeJson(this.indexFile, this.persistedSnapshot(this.sessions));
     });
     this.pendingIndexWrite = run;
@@ -311,7 +346,7 @@ export class SessionStore {
     this.assertTranscriptTail(id);
     const pending = this.pendingItems(id);
     for (const [key, entry] of pending) {
-      await this.appendTranscriptRow(id, file, JSON.stringify(entry.item));
+      await this.appendTranscriptRow(id, file, entry.item.id, JSON.stringify(entry.item));
       pending.delete(key);
       if (!pending.size) this.pendingTranscript.delete(id);
       this.observeTranscriptAppend(id, entry);
@@ -325,7 +360,7 @@ export class SessionStore {
     afterPersist?.();
   }
 
-  private async appendTranscriptRow(id: string, file: string, line: string): Promise<void> {
+  private async appendTranscriptRow(id: string, file: string, itemId: string, line: string): Promise<void> {
     const tail = await fs.stat(file).then(s => s.size, (error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null;
       throw error;
@@ -333,6 +368,7 @@ export class SessionStore {
     try {
       await appendLine(file, line);
     } catch (error) {
+      this.transcriptIndices.delete(id);
       // appendFile can reject after writing part of the row. Restore just this write's tail
       // under the same queue so the next append cannot concatenate a retry onto broken JSON.
       try {
@@ -346,6 +382,16 @@ export class SessionStore {
       }
       throw error;
     }
+    const existing = this.transcriptIndices.get(id);
+    if (existing) {
+      const startOffset = tail ?? 0;
+      const nextStamp = await statTranscriptFile(file);
+      if (nextStamp && existing.indexedBytes === startOffset) {
+        recordIndexedAppend(existing, itemId, startOffset, Buffer.byteLength(line, 'utf8'), nextStamp);
+      } else {
+        this.transcriptIndices.delete(id);
+      }
+    }
   }
 
   private assertTranscriptTail(id: string): void {
@@ -356,6 +402,7 @@ export class SessionStore {
   private clearTranscriptWriteState(id: string): void {
     this.pendingTranscript.delete(id);
     this.damagedTranscriptTail.delete(id);
+    this.transcriptIndices.delete(id);
   }
 
   /** Capture the existing JSONL prefix before any later appends, without reading the history. */
@@ -369,6 +416,61 @@ export class SessionStore {
         return 0;
       }
     });
+  }
+
+  /** Returns a validated disposable byte-offset index for `transcript.jsonl`, or null if absent. */
+  async getTranscriptIndex(id: string): Promise<TranscriptIndexData | null> {
+    assertValidSessionId(id);
+    await (this.transcriptWrites.get(id) ?? Promise.resolve());
+    const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+    const stamp = await statTranscriptFile(file);
+    if (!stamp) {
+      this.transcriptIndices.delete(id);
+      return null;
+    }
+    const cached = this.transcriptIndices.get(id);
+    if (cached && sameStamp(cached.stamp, stamp)) {
+      this.transcriptIndices.delete(id);
+      this.transcriptIndices.set(id, cached);
+      return cached;
+    }
+    const built = await buildTranscriptIndex(file, this.log);
+    if (!built) {
+      this.transcriptIndices.delete(id);
+      return null;
+    }
+    if (this.transcriptIndices.size >= 64) {
+      const oldest = this.transcriptIndices.keys().next().value;
+      if (oldest !== undefined) this.transcriptIndices.delete(oldest);
+    }
+    this.transcriptIndices.set(id, built);
+    return built;
+  }
+
+  /** Reads only the requested logical page using the disposable byte-offset index. */
+  async readTranscriptPage(id: string, request: { start?: unknown; end?: unknown; limit?: unknown }): Promise<TranscriptPage> {
+    const index = await this.getTranscriptIndex(id);
+    if (!index || index.orderedIds.length === 0) return { items: [], start: 0, total: 0 };
+    const { start, end, total } = resolvePageBounds(index.orderedIds.length, request);
+    if (start >= end) return { items: [], start, total };
+    const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+    const rawItems = await readIndexedSpans(file, index.spans.slice(start, end));
+    return finalizeTranscriptPage(rawItems, start, total);
+  }
+
+  /** Reads only the specified byte spans from a session's transcript file. */
+  async readTranscriptSpans(id: string, spans: readonly ByteSpan[]): Promise<TranscriptItem[]> {
+    assertValidSessionId(id);
+    if (spans.length === 0) return [];
+    const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+    return readIndexedSpans(file, spans);
+  }
+
+  /** Resolves the logical IDs present before `prefixBytes` in `transcript.jsonl`. */
+  async readTranscriptPrefixIds(id: string, index: TranscriptIndexData, prefixBytes: number): Promise<Set<string>> {
+    assertValidSessionId(id);
+    const file = path.join(this.sessionDir(id), 'transcript.jsonl');
+    return readPrefixIds(file, index, prefixBytes);
   }
 
   async readTranscript(id: string, history?: { prefixBytes: Promise<number>; ids: Set<string> }): Promise<TranscriptItem[]> {
@@ -447,6 +549,7 @@ export class SessionStore {
       const suffix = [...prefix, ...snapshot].map((item) => JSON.stringify(item)).join('\n');
       await writeText(file, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + (suffix ? suffix + '\n' : ''));
       this.pendingTranscript.delete(id);
+      this.transcriptIndices.delete(id);
       for (const entry of pending?.values() ?? []) this.observeTranscriptAppend(id, entry);
       if (!this.privateSession(id)) this.hooks.onRewrite?.(id);
     });

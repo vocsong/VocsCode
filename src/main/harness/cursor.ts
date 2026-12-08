@@ -153,7 +153,7 @@ export class CursorAdapter implements HarnessAdapter {
   /** Follow-up runs drained sequentially after the current turn (queue mode, or steers the SDK bounced back). */
   private followUps: QueuedInput[] = [];
   /** Streaming state for the current turn's assistant bubble. */
-  private bubble: { id: string; text: string; thinking: string } | null = null;
+  private bubble: { id: string; text: string; thinking: string; emitted: boolean } | null = null;
   /** Tool items of the current turn, so later events merge instead of dropping fields. */
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private turnStartedAt = 0;
@@ -369,15 +369,22 @@ export class CursorAdapter implements HarnessAdapter {
         const b = this.ensureBubble();
         // The stream may carry snapshots (full text so far) or chunks; the prefix check tells them apart.
         const incoming = block.text;
+        let delta: string;
         if (incoming.startsWith(b.text)) {
-          const delta = incoming.slice(b.text.length);
+          delta = incoming.slice(b.text.length);
           b.text = incoming;
-          if (delta) this.ctx.emit({ type: 'item.delta', id: b.id, textDelta: delta });
         } else {
+          delta = incoming;
           b.text += incoming;
-          this.ctx.emit({ type: 'item.delta', id: b.id, textDelta: incoming });
         }
-        this.emitBubble(true);
+        if (!b.emitted) this.emitInitialBubble();
+        if (delta) {
+          const prevLen = b.text.length - delta.length;
+          if (prevLen < TEXT_LIMIT) {
+            const clipped = b.text.length > TEXT_LIMIT ? delta.slice(0, TEXT_LIMIT - prevLen) : delta;
+            if (clipped) this.ctx.emit({ type: 'item.delta', id: b.id, textDelta: clipped });
+          }
+        }
       } else if (block.type === 'tool_use' && block.id && block.name) {
         this.closeBubble();
         this.upsertTool({ type: 'tool_call', agent_id: '', run_id: '', call_id: block.id, name: block.name, status: 'running', args: block.input });
@@ -388,20 +395,33 @@ export class CursorAdapter implements HarnessAdapter {
   private handleThinking(text: string): void {
     if (!text) return;
     const b = this.ensureBubble();
+    let delta: string;
     if (text.startsWith(b.thinking)) {
-      const delta = text.slice(b.thinking.length);
+      delta = text.slice(b.thinking.length);
       b.thinking = text;
-      if (delta) this.ctx.emit({ type: 'item.delta', id: b.id, thinkingDelta: delta });
     } else {
+      delta = text;
       b.thinking += text;
-      this.ctx.emit({ type: 'item.delta', id: b.id, thinkingDelta: text });
     }
-    this.emitBubble(true);
+    if (!b.emitted) this.emitInitialBubble();
+    if (delta) {
+      this.ctx.emit({ type: 'item.delta', id: b.id, thinkingDelta: delta });
+    }
   }
 
-  private ensureBubble(): { id: string; text: string; thinking: string } {
-    if (!this.bubble) this.bubble = { id: shortId('a_'), text: '', thinking: '' };
+  private ensureBubble(): { id: string; text: string; thinking: string; emitted: boolean } {
+    if (!this.bubble) this.bubble = { id: shortId('a_'), text: '', thinking: '', emitted: false };
     return this.bubble;
+  }
+
+  private emitInitialBubble(): void {
+    const b = this.bubble;
+    if (!b || b.emitted) return;
+    b.emitted = true;
+    this.ctx.emit({
+      type: 'item.upsert',
+      item: { id: b.id, kind: 'assistant', ts: Date.now(), text: '', streaming: true, model: this.model?.id }
+    });
   }
 
   private closeBubble(): void {
@@ -413,6 +433,7 @@ export class CursorAdapter implements HarnessAdapter {
   private emitBubble(streaming: boolean): void {
     const b = this.bubble;
     if (!b || (!b.text && !b.thinking)) return;
+    b.emitted = true;
     this.ctx.emit({
       type: 'item.upsert',
       item: { id: b.id, kind: 'assistant', ts: Date.now(), text: truncate(b.text, TEXT_LIMIT), thinking: b.thinking || undefined, streaming, model: this.model?.id }
