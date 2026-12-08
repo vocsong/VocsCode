@@ -1,5 +1,6 @@
 node_modules/
 out/
+out-bots-test/
 dist/
 # Build-only Graphify artifact cache and generated dev payloads.
 /.graphify-build-cache/

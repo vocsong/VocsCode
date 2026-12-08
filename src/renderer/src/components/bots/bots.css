@@ -31,4 +31,7 @@
 .bots-binding { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
 .bots-binding dt { font-weight: 600; }
 .bots-binding dd { margin: 0; }
+.bots-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.bots-badge { display: inline-flex; align-items: center; padding: 2px 8px; font-size: 0.85em; border: 1px solid var(--border); border-radius: 999px; }
+.bots-managed-session { display: grid; gap: 12px; }
 }
