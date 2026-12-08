@@ -1154,9 +1154,28 @@ Paths below are proposed ownership boundaries, not existing files.
 
 Ready first: CE1. Then CE2 and CE3 in parallel. CTX-M3 onward starts only after CE3 has produced a baseline, and each later milestone gets its own slices then.
 
-- [ ] CE1 Capability audit, trace types and the read-only observer
+- [x] CE1 Capability audit, trace types and the read-only observer
 - [ ] CE2 Normalized context events, the Inspector and export
 - [ ] CE3 Offline benchmark runner and baseline manifests
+
+### CTX-M0 capability audit (CE1)
+
+Checked against the pinned Pi SDK 1.8.0 (`dist/core/extensions/types.d.ts`, `runner.js` and `resource-loader.js`) on 9 December 2026.
+
+| Question | Finding | Consequence |
+| --- | --- | --- |
+| Which hooks exist | `before_agent_start` (with mutable `systemPromptOptions`: `appendSystemPrompt`, `contextFiles`, `skills`, `sections`), `context`, `context_with_system`, `before_provider_request`, `before_provider_headers`, `after_provider_response`, `provider_stream_event`, `message_end`, `turn_start`/`turn_end`, `session_compact`, `session_compact_failed`. | The observer uses `before_agent_start`, `context`, `before_provider_request`, `message_end` and the two compaction events. It never registers `context_with_system` or `before_provider_headers`. |
+| How handlers chain | Each event's handlers run in extension load order. A later handler sees the earlier one's result. `context` passes the live message objects, and an in-place edit counts as a change. | The observer must never write to an event. Every handler returns nothing. |
+| Load order | Host-passed extensions load first, then profile and project extensions, then built-ins. | The observer is last among the host's extensions, so it sees Fast mode's and the effort handler's payload rewrites. It cannot see later profile, project or built-in changes, so every record says `coverage: partial` (CA03). |
+| Is the payload final | `before_provider_request` gets the provider-specific payload. Custom `streamSimple` providers, such as the scripted fixture, never fire it. | Records say `observationLevel: provider-payload` only when the hook fired, and warn `no-provider-payload` otherwise. CTX-01 is asserted on the wire, using a loopback OpenAI-compatible provider. |
+| Usage | The assistant `message_end` carries `usage` (`input`, `output`, `cacheRead`, `cacheWrite`, `cost.total` from Pi's model pricing). | Per-inference totals are measured; per-category numbers are byte shares of input plus cache reads and writes, labelled `estimated` (CA05). Cost is `api-equivalent-estimate`, never billed. |
+| Not observed in CE1 | Subagent child sessions, retried provider attempts beyond a count, provider response bodies, Pi CLI sessions. | Child attribution and Pi CLI parity are later work (CTX-08 keeps Pi CLI unchanged: the CLI never loads the observer). |
+
+Deviations from H19 and CA02:
+
+- The record schema and attribution live in `resources/pi/context-trace.ts`, not `src/shared/context-engine/`. A packaged Pi extension can import only its siblings in `resources/pi/`, the same reason `question-tool.ts` lives there. The module imports nothing outside the language, so the host, the engine worker and, in CE2, the renderer can all import it.
+- Until CE2 adds a setting, metadata tracing is a developer opt-in: `VOCS_CODE_CONTEXT_TRACE=metadata` in the app's environment. The host sets the child's value explicitly on every launch (`metadata` or `off`), so nothing is inherited.
+- CE1 stores records as `context-trace.jsonl` in the session's folder in the app profile. The store is capped at 5,000 records and 4 MiB per session. Records that do not fit, or whose write fails, are dropped and counted. Retention and deletion controls are CE2.
 
 ### Open
 

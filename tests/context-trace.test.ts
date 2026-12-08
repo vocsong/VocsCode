@@ -127,7 +127,7 @@ type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) =>
 function fakePi(tools = [{ name: 'read', description: 'Read', parameters: { type: 'object' } }, { name: 'hidden', description: 'x', parameters: {} }]) {
   const handlers = new Map<string, Handler[]>();
   const pi: PiObserverHost = {
-    on: (name, handler) => { handlers.set(name, [...(handlers.get(name) ?? []), handler as Handler]); },
+    on: (name, handler) => { handlers.set(name, [...(handlers.get(name) ?? []), handler as unknown as Handler]); },
     getAllTools: () => tools,
     getActiveTools: () => ['read'],
   };
@@ -195,12 +195,24 @@ describe('observeContext', () => {
     let fail = true;
     observeContext(pi, { emit: (_ctx, record) => { if (fail) throw new Error('emit failed'); records.push(record); } });
     expect([...fire('context', { messages: [userTurn] }), ...fire('message_end', { message: assistant('stop') })]).toEqual([undefined, undefined]);
-    // A handler that throws on bad input is contained as well.
-    expect(fire('context', { messages: [null, undefined, 7] as unknown as never })).toEqual([undefined]);
     fail = false;
+    fire('context', { messages: [userTurn] });
     fire('message_end', { message: assistant('stop') });
     expect(records).toHaveLength(1);
-    expect((records[0] as ContextInferenceTrace).observerErrors).toBeGreaterThanOrEqual(1);
+    expect((records[0] as ContextInferenceTrace).observerErrors).toBe(1);
+  });
+
+  it('contains a handler that throws and counts it in the next record', () => {
+    const { pi, fire } = fakePi();
+    const records: ContextTrace[] = [];
+    observeContext(pi, { emit: (_ctx, record) => records.push(record) });
+    const tools = pi.getAllTools;
+    pi.getAllTools = () => { throw new Error('tool registry failed'); };
+    expect(fire('context', { messages: [userTurn] })).toEqual([undefined]);
+    pi.getAllTools = tools;
+    fire('context', { messages: [userTurn] });
+    fire('message_end', { message: assistant('stop') });
+    expect(records.map((record) => (record as ContextInferenceTrace).observerErrors)).toEqual([1]);
   });
 
   it('records compaction outcomes without content', () => {

@@ -114,6 +114,9 @@ Opt-in runs:
   These cover Fast request fields, trust on reload, direct and nested native MCP resource approvals,
   and background child completion against local fixtures, not live Fast service or OAuth. The
   `pi offline` smoke takes the same variable and reports skipped, not passed, without it.
+- **Context observer parity (CTX-01, no Electron):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/context-observer.integration.test.ts`.
+  Runs the same approved-write tool loop through the real Pi 1.8.0 SDK worker with the read-only context observer off and on, compares every request body a loopback provider receives, and checks one metadata record per model call with no secret sentinel in any record. The observer's unit and adapter cases in `tests/context-trace.test.ts` run without the SDK.
 - **Vocs Engine Pi worker (no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/engine-worker.integration.test.ts`.
   Checks allow, deny and stop at a held write against the scripted Pi 1.8.0 provider and verifies that fake credentials never reach Pi. The auth-store refusal case runs without the SDK.

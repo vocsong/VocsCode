@@ -664,9 +664,10 @@ export class PiAdapter implements HarnessAdapter {
         this.updateToolInput(payload.toolCallId, payload.toolName, payload.input);
       } else if (marker === CONTEXT_TRACE_MARKER) {
         // Consumed either way: a trace record is never transcript text. Kept only if tracing is on.
-        const record = this.contextTrace ? parseContextTrace(payload.record) : null;
-        if (record) this.contextTrace!.append(record);
-        else if (this.contextTrace) this.ctx.log('warn', 'pi: dropped a malformed context trace record');
+        const store = this.contextTrace;
+        const record = store ? parseContextTrace(payload.record) : null;
+        if (store && record) store.append(record);
+        else if (store) this.ctx.log('warn', 'pi: dropped a malformed context trace record');
       }
     } catch {
       this.ctx.log('warn', 'pi: malformed extension capability notification');
