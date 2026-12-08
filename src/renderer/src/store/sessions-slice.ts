@@ -5,9 +5,149 @@ import { parseSharedSkillCommand } from '../../../shared/shared-skills';
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
 import { invoke } from '../api';
 import * as panes from '../panes';
+import { recordTranscriptDelta } from '../transcript-delta';
 import { affectsActiveWorkspace, dropPendingDeltas, replayBuffered, replacementFor, sameUsageTotals } from './helpers';
 import { getStoreOptions } from './runtime';
 import { COMPOSER_HISTORY_LIMIT, type Getter, type Setter, type State, type StoreRuntime } from './types';
+
+function shallowRecordEqual(a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) if (a[k] !== b[k]) return false;
+  return true;
+}
+
+/**
+ * Structural equality for `SessionMeta` across IPC pushes: unchanged sessions keep their exact
+ * previous object identity so `React.memo` sidebar rows and selectors skip re-rendering.
+ */
+function sameSessionMeta(a: SessionMeta, b: SessionMeta): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.title !== b.title ||
+    a.titleIsPlaceholder !== b.titleIsPlaceholder ||
+    a.titleIsAutomatic !== b.titleIsAutomatic ||
+    a.createdAt !== b.createdAt ||
+    a.updatedAt !== b.updatedAt ||
+    a.cwd !== b.cwd ||
+    a.worktreeBranch !== b.worktreeBranch ||
+    a.status !== b.status ||
+    a.statusDetail !== b.statusDetail ||
+    a.statusLabel !== b.statusLabel ||
+    a.lastError !== b.lastError ||
+    a.archived !== b.archived ||
+    a.pinned !== b.pinned ||
+    a.pinnedAt !== b.pinnedAt ||
+    a.queued !== b.queued ||
+    a.activeEffort !== b.activeEffort ||
+    a.unseenAt !== b.unseenAt ||
+    a.unseenFailed !== b.unseenFailed ||
+    a.lastViewedAt !== b.lastViewedAt ||
+    a.nativeGoal !== b.nativeGoal ||
+    a.pendingForkContext !== b.pendingForkContext ||
+    a.pendingForkContextAlternate !== b.pendingForkContextAlternate ||
+    a.pendingAppInstructions !== b.pendingAppInstructions ||
+    a.pendingKnowledgeDigest !== b.pendingKnowledgeDigest ||
+    a.knowledgeDigest !== b.knowledgeDigest ||
+    a.forkedFrom !== b.forkedFrom
+  ) {
+    return false;
+  }
+  if (!sameUsageTotals(a.usage, b.usage)) return false;
+  if (a.activeModel?.provider !== b.activeModel?.provider || a.activeModel?.model !== b.activeModel?.model) return false;
+  if (a.fastModeStatus?.state !== b.fastModeStatus?.state || a.fastModeStatus?.detail !== b.fastModeStatus?.detail) return false;
+  if (
+    a.pullRequest?.url !== b.pullRequest?.url ||
+    a.pullRequest?.number !== b.pullRequest?.number ||
+    a.pullRequest?.head !== b.pullRequest?.head ||
+    a.pullRequest?.checks !== b.pullRequest?.checks ||
+    a.pullRequest?.merge !== b.pullRequest?.merge
+  ) {
+    return false;
+  }
+  if (
+    a.config.harness !== b.config.harness ||
+    a.config.permissionMode !== b.config.permissionMode ||
+    a.config.projectRoot !== b.config.projectRoot ||
+    a.config.acpAgent !== b.config.acpAgent ||
+    a.config.effort !== b.config.effort ||
+    a.config.fastMode !== b.config.fastMode ||
+    a.config.maxBudgetUsd !== b.config.maxBudgetUsd ||
+    a.config.model?.provider !== b.config.model?.provider ||
+    a.config.model?.model !== b.config.model?.model
+  ) {
+    return false;
+  }
+  if (a.goal !== b.goal) {
+    if (!a.goal || !b.goal) return false;
+    if (
+      a.goal.objective !== b.goal.objective ||
+      a.goal.status !== b.goal.status ||
+      a.goal.iterations !== b.goal.iterations ||
+      a.goal.maxIterations !== b.goal.maxIterations ||
+      a.goal.autoContinue !== b.goal.autoContinue ||
+      a.goal.tokenBudget !== b.goal.tokenBudget ||
+      a.goal.notes !== b.goal.notes ||
+      a.goal.updatedAt !== b.goal.updatedAt
+    ) {
+      return false;
+    }
+  }
+  if (a.ongoing !== b.ongoing) {
+    if (!a.ongoing || !b.ongoing || a.ongoing.length !== b.ongoing.length) return false;
+    for (let i = 0; i < a.ongoing.length; i++) {
+      const oa = a.ongoing[i];
+      const ob = b.ongoing[i];
+      if (
+        !oa ||
+        !ob ||
+        oa.id !== ob.id ||
+        oa.kind !== ob.kind ||
+        oa.label !== ob.label ||
+        oa.agent !== ob.agent ||
+        oa.runId !== ob.runId ||
+        oa.turns !== ob.turns ||
+        oa.toolUses !== ob.toolUses ||
+        oa.startedAt !== ob.startedAt ||
+        oa.canStop !== ob.canStop
+      ) {
+        return false;
+      }
+    }
+  }
+  if (a.harnessCommands !== b.harnessCommands) {
+    if (!a.harnessCommands || !b.harnessCommands || a.harnessCommands.length !== b.harnessCommands.length) return false;
+    for (let i = 0; i < a.harnessCommands.length; i++) if (a.harnessCommands[i] !== b.harnessCommands[i]) return false;
+  }
+  if (a.harnessCommandList !== b.harnessCommandList) {
+    if (!a.harnessCommandList || !b.harnessCommandList || a.harnessCommandList.length !== b.harnessCommandList.length) return false;
+    for (let i = 0; i < a.harnessCommandList.length; i++) {
+      if (a.harnessCommandList[i]?.name !== b.harnessCommandList[i]?.name || a.harnessCommandList[i]?.description !== b.harnessCommandList[i]?.description) {
+        return false;
+      }
+    }
+  }
+  if (!shallowRecordEqual(a.harnessRef as Record<string, unknown>, b.harnessRef as Record<string, unknown>)) return false;
+  if (a.managed !== b.managed) return false;
+  return true;
+}
+
+/** Returns the cached O(1) item-id -> first-index map for `list`, building it once per array lineage. */
+function transcriptIndexFor(rt: StoreRuntime, sessionId: string, list: readonly TranscriptItem[]): Map<string, number> {
+  const cached = rt.transcriptIndices.get(sessionId);
+  if (cached && cached.list === list) return cached.map;
+  const map = new Map<string, number>();
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (entry && !map.has(entry.id)) map.set(entry.id, i);
+  }
+  rt.transcriptIndices.set(sessionId, { list, map });
+  return map;
+}
 
 type SessionsSliceKeys =
   | 'sessions'
@@ -71,6 +211,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           if (paged) {
             const page = await invoke('sessions:transcriptPage', { id });
             if (rt.transcriptLoads.get(id) !== request || generation !== rt.storeGeneration) return;
+            rt.transcriptIndices.delete(id);
             set((s) => ({
               transcripts: { ...s.transcripts, [id]: page.items },
               loaded: { ...s.loaded, [id]: true },
@@ -83,6 +224,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
             if (rt.transcriptLoads.get(id) !== request || generation !== rt.storeGeneration) return;
             // The snapshot already contains any streamed text; queued deltas would duplicate it.
             dropPendingDeltas(rt, id);
+            rt.transcriptIndices.delete(id);
             set((s) => ({ transcripts: { ...s.transcripts, [id]: items }, loaded: { ...s.loaded, [id]: true } }));
           }
         } catch (e) {
@@ -112,6 +254,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           try {
             const page = await invoke('sessions:transcriptPage', { id, end: start });
             if (generation !== rt.storeGeneration || rt.transcriptEarlier.get(id) !== request) return;
+            rt.transcriptIndices.delete(id);
             set((s) => ({
               transcripts: { ...s.transcripts, [id]: [...page.items, ...(s.transcripts[id] ?? [])] },
               transcriptStarts: { ...s.transcriptStarts, [id]: page.start }
@@ -151,30 +294,38 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
             const batch = rt.pendingDeltas.splice(0);
             if (!batch.length) return;
             set((s) => {
-              const touched = new Map<string, { list: TranscriptItem[]; indices: Map<string, number>; cloned: Set<number> }>();
+              const touched = new Map<
+                string,
+                { prev: TranscriptItem[]; list: TranscriptItem[]; indices: Map<string, number>; cloned: Set<number>; minChanged: number }
+              >();
               for (const d of batch) {
                 const ev = d.event;
                 if (ev.type !== 'item.delta') continue;
                 let session = touched.get(d.sessionId);
                 if (!session) {
                   const list = s.transcripts[d.sessionId] ?? [];
-                  const indices = new Map<string, number>();
-                  // One history scan per session, preserving the first match for duplicate ids.
-                  list.forEach((item, index) => {
-                    const id = item.id;
-                    if (!indices.has(id)) indices.set(id, index);
-                  });
-                  session = { list, indices, cloned: new Set() };
+                  const indices = transcriptIndexFor(rt, d.sessionId, list);
+                  session = { prev: list, list, indices, cloned: new Set(), minChanged: list.length };
                   touched.set(d.sessionId, session);
                 }
                 const idx = session.indices.get(ev.id);
                 if (idx === undefined) continue;
+                const current = session.list[idx];
+                if (!current) continue;
+                // A saturated tool or empty/irrelevant delta must not clone the transcript or wake subscribers.
+                const changes =
+                  current.kind === 'assistant'
+                    ? !!(ev.textDelta || ev.thinkingDelta)
+                    : current.kind === 'tool' && !!ev.outputDelta && (current.output?.length ?? 0) < 30_000;
+                if (!changes) continue;
                 if (!session.cloned.size) session.list = [...session.list];
                 if (!session.cloned.has(idx)) {
-                  session.list[idx] = { ...session.list[idx] };
+                  session.list[idx] = { ...current };
                   session.cloned.add(idx);
+                  if (idx < session.minChanged) session.minChanged = idx;
                 }
                 const item = session.list[idx];
+                if (!item) continue;
                 if (item.kind === 'assistant') {
                   if (ev.textDelta) item.text += ev.textDelta;
                   if (ev.thinkingDelta) item.thinking = (item.thinking ?? '') + ev.thinkingDelta;
@@ -192,6 +343,9 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
                 if (!session.cloned.size) continue;
                 transcripts ??= { ...s.transcripts };
                 transcripts[sid] = session.list;
+                // Positions and IDs are unchanged: carry the O(1) index map forward to the new array.
+                rt.transcriptIndices.set(sid, { list: session.list, map: session.indices });
+                recordTranscriptDelta(session.list, session.prev, session.minChanged);
               }
               return transcripts ? { transcripts } : s;
             });
@@ -204,12 +358,16 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           set((s) => {
             const list = s.transcripts[sessionId];
             if (!list) return {};
-            const idx = list.findIndex((i) => i.id === event.requestId);
-            if (idx < 0 || list[idx].kind !== 'approval') return {};
-            const cur = list[idx] as Extract<TranscriptItem, { kind: 'approval' }>;
+            const indices = transcriptIndexFor(rt, sessionId, list);
+            const idx = indices.get(event.requestId);
+            if (idx === undefined) return {};
+            const cur = list[idx];
+            if (!cur || cur.kind !== 'approval') return {};
             if (cur.decision) return {};
             const next = [...list];
             next[idx] = { ...cur, decision: event.decision, decidedAt: Date.now() };
+            rt.transcriptIndices.set(sessionId, { list: next, map: indices });
+            recordTranscriptDelta(next, list, idx);
             return { transcripts: { ...s.transcripts, [sessionId]: next } };
           });
           break;
@@ -218,10 +376,21 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           // The upsert carries the item's full state; drop deltas still waiting in the batch for it.
           dropPendingDeltas(rt, sessionId, event.item.id);
           set((s) => {
-            const list = [...(s.transcripts[sessionId] ?? [])];
-            const idx = list.findIndex((i) => i.id === event.item.id);
-            if (idx >= 0) list[idx] = event.item;
-            else list.push(event.item);
+            const prev = s.transcripts[sessionId] ?? [];
+            const indices = transcriptIndexFor(rt, sessionId, prev);
+            const list = [...prev];
+            const idx = indices.get(event.item.id);
+            let minChanged: number;
+            if (idx !== undefined) {
+              list[idx] = event.item;
+              minChanged = idx;
+            } else {
+              minChanged = list.length;
+              list.push(event.item);
+              indices.set(event.item.id, minChanged);
+            }
+            rt.transcriptIndices.set(sessionId, { list, map: indices });
+            recordTranscriptDelta(list, prev, minChanged);
             const bump = event.item.kind === 'tool' && event.item.status !== 'running' && affectsActiveWorkspace(s, sessionId) ? s.changesVersion + 1 : s.changesVersion;
             return { transcripts: { ...s.transcripts, [sessionId]: list }, changesVersion: bump };
           });
@@ -251,13 +420,17 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
       }
     },
 
-    setSessions(sessions) {
-      const ids = new Set(sessions.map((x) => x.id));
+    setSessions(incoming) {
+      const ids = new Set<string>();
+      for (const x of incoming) ids.add(x.id);
       for (const id of rt.transcriptLoads.keys()) {
         if (!ids.has(id)) {
           rt.transcriptLoads.delete(id);
           dropPendingDeltas(rt, id);
         }
+      }
+      for (const id of rt.transcriptIndices.keys()) {
+        if (!ids.has(id)) rt.transcriptIndices.delete(id);
       }
       let replacement: SessionMeta | undefined;
       let departedTitle: string | undefined;
@@ -265,6 +438,26 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
       /** A pane left waiting for a pick after its neighbour closed, filled the way a lone pane would be. */
       let refilled: string | undefined;
       set((s) => {
+        const prevById = new Map<string, SessionMeta>();
+        for (const x of s.sessions) prevById.set(x.id, x);
+        // Preserve object identity for unchanged sessions so React.memo sidebar rows skip re-rendering.
+        let anySessionChanged = incoming.length !== s.sessions.length;
+        const sessions: SessionMeta[] = [];
+        const nextById = new Map<string, SessionMeta>();
+        const harnessChanged = new Set<string>();
+        for (let i = 0; i < incoming.length; i++) {
+          const cand = incoming[i];
+          if (!cand) continue;
+          const prev = prevById.get(cand.id);
+          const resolved = prev && sameSessionMeta(prev, cand) ? prev : cand;
+          sessions.push(resolved);
+          nextById.set(resolved.id, resolved);
+          if (resolved !== s.sessions[i]) anySessionChanged = true;
+          if (prev && (prev.config.harness !== cand.config.harness || prev.config.acpAgent !== cand.config.acpAgent) && cand.id in s.models) {
+            harnessChanged.add(cand.id);
+          }
+        }
+        const finalSessions = anySessionChanged ? sessions : s.sessions;
         const removed = new Set<string>();
         for (const id of Object.keys(s.transcripts)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.loaded)) if (!ids.has(id)) removed.add(id);
@@ -275,18 +468,9 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         for (const id of Object.keys(s.models)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.drafts)) if (!ids.has(id)) removed.add(id);
         for (const id of Object.keys(s.composerHistory)) if (!ids.has(id)) removed.add(id);
-        // An in-place harness switch invalidates the old runtime's reported model list.
-        const prevById = new Map(s.sessions.map((x) => [x.id, x]));
-        const harnessChanged = new Set<string>();
-        for (const next of sessions) {
-          const prev = prevById.get(next.id);
-          if (prev && (prev.config.harness !== next.config.harness || prev.config.acpAgent !== next.config.acpAgent) && next.id in s.models) {
-            harnessChanged.add(next.id);
-          }
-        }
         const activeId = s.activeId;
-        const before = activeId ? s.sessions.find((x) => x.id === activeId) : undefined;
-        const after = activeId ? sessions.find((x) => x.id === activeId) : undefined;
+        const before = activeId ? prevById.get(activeId) : undefined;
+        const after = activeId ? nextById.get(activeId) : undefined;
         // The active session left the visible list: deleted outright, or archived by this same push.
         // Only the transition counts — clicking an archived row in the Archived view selects an
         // already-archived session, and the next unrelated push must not throw that selection away.
@@ -294,12 +478,12 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         if (activeRemoved && activeId) {
           departedTitle = before?.title ?? activeId;
           departedArchived = !!after?.archived;
-          replacement = replacementFor(s.sessions, sessions, activeId);
+          replacement = replacementFor(s.sessions, finalSessions, activeId);
         }
         // Any pane whose session left closes; the last pane takes the replacement instead.
         const departed = (id: string) => {
-          const was = s.sessions.find((x) => x.id === id);
-          const now = sessions.find((x) => x.id === id);
+          const was = prevById.get(id);
+          const now = nextById.get(id);
           return !now || (!was?.archived && !!now.archived);
         };
         let layout = panes.withoutSessions(s.layout, departed, activeRemoved ? replacement?.id ?? null : null);
@@ -308,10 +492,10 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           // sidebar's replacement, exactly as a lone pane would, rather than leaving an empty screen.
           const next = panes.activePane(layout).sessionId;
           if (next) {
-            if (activeRemoved) replacement = sessions.find((x) => x.id === next);
+            if (activeRemoved) replacement = nextById.get(next);
           } else {
             const gone = s.layout.panes.find((p) => p.sessionId && departed(p.sessionId))!.sessionId!;
-            const pick = replacement ?? replacementFor(s.sessions, sessions, gone);
+            const pick = replacement ?? replacementFor(s.sessions, finalSessions, gone);
             if (pick && !panes.paneShowing(layout, pick.id)) {
               layout = panes.openSession(layout, pick.id);
               if (!activeRemoved) refilled = pick.id;
@@ -319,7 +503,9 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           }
         }
         const activeAfter = layout === s.layout ? s.activeId : panes.activePane(layout).sessionId;
-        if (removed.size === 0 && harnessChanged.size === 0 && !activeRemoved && layout === s.layout) return { sessions };
+        if (removed.size === 0 && harnessChanged.size === 0 && !activeRemoved && layout === s.layout) {
+          return finalSessions === s.sessions ? s : { sessions: finalSessions };
+        }
         const transcripts = { ...s.transcripts };
         const loaded = { ...s.loaded };
         const transcriptErrors = { ...s.transcriptErrors };
@@ -344,7 +530,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
         }
         for (const id of harnessChanged) delete models[id];
         return {
-          sessions,
+          sessions: finalSessions,
           transcripts,
           loaded,
           transcriptErrors,
@@ -374,6 +560,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
     },
 
     clearTranscriptLocal(id) {
+      rt.transcriptIndices.delete(id);
       set((s) => {
         // A cleared transcript starts a new window: the old floor must not hide the new events.
         const floors = { ...s.transcriptFloors };
@@ -384,6 +571,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
 
     replaceTranscript(id, items) {
       dropPendingDeltas(rt, id);
+      rt.transcriptIndices.delete(id);
       set((s) => {
         const floors = { ...s.transcriptFloors };
         delete floors[id];
@@ -394,22 +582,34 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
     setLocalInfo(sessionId, id, text, opts) {
       set((s) => {
         const list = s.transcripts[sessionId] ?? [];
-        const idx = list.findIndex((i) => i.id === id);
+        const indices = transcriptIndexFor(rt, sessionId, list);
+        const idx = indices.get(id);
         if (text === null) {
-          if (idx < 0) return {};
+          if (idx === undefined) return {};
+          rt.transcriptIndices.delete(sessionId);
           return { transcripts: { ...s.transcripts, [sessionId]: list.filter((i) => i.id !== id) } };
         }
+        const existing = idx !== undefined ? list[idx] : undefined;
         const item: TranscriptItem = {
           id,
           kind: 'info',
-          ts: idx >= 0 ? list[idx].ts : Date.now(),
+          ts: existing ? existing.ts : Date.now(),
           level: opts?.level ?? 'info',
           text,
           pending: opts?.pending
         };
         const next = [...list];
-        if (idx >= 0) next[idx] = item;
-        else next.push(item);
+        let minChanged: number;
+        if (idx !== undefined) {
+          next[idx] = item;
+          minChanged = idx;
+        } else {
+          minChanged = next.length;
+          next.push(item);
+          indices.set(id, minChanged);
+        }
+        rt.transcriptIndices.set(sessionId, { list: next, map: indices });
+        recordTranscriptDelta(next, list, minChanged);
         return { transcripts: { ...s.transcripts, [sessionId]: next } };
       });
     },

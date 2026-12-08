@@ -261,6 +261,11 @@ async function federatedEvidence(
 ): Promise<IntelligenceEvidence[]> {
   const out: IntelligenceEvidence[] = [];
   const visited = new Set<string>([project.id]);
+  // The live grants are read once for the whole scan: `resolveVisibility` asks the registry, and
+  // neither it nor its arguments depend on the (grant, project) pair being considered, so reading
+  // it per candidate would repeat the same lookup once per shared wiki.
+  let liveGrants: Promise<CollectionGrant[]> | undefined;
+  const sharedGrants = () => (liveGrants ??= resolveVisibility(deps, ctx, project, true).then((r) => r.grants));
   for (const grant of grants) {
     for (const otherId of grant.wikiProjectIds) {
       if (visited.has(otherId) || visited.size > MAX_FEDERATED_PROJECTS) continue;
@@ -280,7 +285,7 @@ async function federatedEvidence(
         }
       }
       if (!root) continue;
-      const live = (await resolveVisibility(deps, ctx, project, true)).grants.find((entry) => entry.collectionId === grant.collectionId && entry.wikiProjectIds.includes(otherId));
+      const live = (await sharedGrants()).find((entry) => entry.collectionId === grant.collectionId && entry.wikiProjectIds.includes(otherId));
       if (!live) continue;
       try {
         // Match only fields this grant exposes. A private body, source or graph edge must not

@@ -14,6 +14,7 @@ import { importAesKey, sealBlob, type SealedBlob } from '../../shared/crypto';
 import type { MirrorIndex, MirrorSnapshot } from '../../shared/mirror';
 import type { SessionMeta, TranscriptItem } from '../../shared/types';
 import type { Logger } from '../log';
+import { isManagedSession, isManagedSessionId } from '../managed-session';
 import type { RemoteHost } from './host';
 
 /** What an upload saw when it started; it may publish only while all of it still holds. */
@@ -78,7 +79,7 @@ export class RemoteMirror {
 
   /** A session's transcript or status changed: re-upload it (and the index) after a quiet beat. */
   notify(sessionId: string): void {
-    if (this.stopped || !this.deps.enabled()) return;
+    if (this.stopped || !this.deps.enabled() || this.privateSession(sessionId)) return;
     const existing = this.timers.get(sessionId);
     if (existing) clearTimeout(existing);
     this.timers.set(
@@ -140,8 +141,12 @@ export class RemoteMirror {
     return !!host && host.mirrorSecret() === fence.secret && fence.host.mirrorSecret() === fence.secret;
   }
 
+  private privateSession(id: string): boolean {
+    return isManagedSessionId(id) || this.deps.sessions().some((s) => s.id === id && isManagedSession(s));
+  }
+
   private recentSessions(): SessionMeta[] {
-    return [...this.deps.sessions()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_INDEX_SESSIONS);
+    return this.deps.sessions().filter((s) => !isManagedSession(s)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_INDEX_SESSIONS);
   }
 
   /** Caches the imported key so a burst of uploads does not re-import it every time. */
@@ -158,10 +163,11 @@ export class RemoteMirror {
     try {
       const key = await this.mirrorKey(fence.secret);
       if (!this.current(fence)) return;
+      const focus = this.deps.focus?.() ?? null;
       const index: MirrorIndex = {
         hostName: os.hostname(),
         updatedAt: Date.now(),
-        focus: this.deps.focus?.() ?? null,
+        focus: focus && this.privateSession(focus) ? null : focus,
         sessions: this.recentSessions().map((s) => ({
           id: s.id,
           title: s.title,
@@ -202,7 +208,7 @@ export class RemoteMirror {
     if (!fence || !meta) return;
     try {
       const key = await this.mirrorKey(fence.secret);
-      if (!this.current(fence)) return;
+      if (!this.current(fence) || this.privateSession(sessionId)) return;
       const { items, truncated } = capItems(await this.deps.transcript(sessionId));
       if (!this.current(fence)) return;
       const snapshot: MirrorSnapshot = {
