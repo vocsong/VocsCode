@@ -66,6 +66,33 @@ describe('analytics report cache', () => {
     const later = store.reliability(7, NOW + HOUR);
     expect(later).not.toBe(week);
     expect(later.coverage.records).toBe(1);
+    // A new record is a new log version: the same range rebuilds and counts it.
+    store.recordToolCall('s1', tool('d', NOW), NOW);
+    const afterRecord = store.reliability(7, NOW + HOUR);
+    expect(afterRecord).not.toBe(later);
+    expect(afterRecord.coverage.records).toBe(2);
+  });
+
+  it('a refresh during a yielded snapshot rebuilds at its own time, and the snapshot does not overwrite it', async () => {
+    const { store } = await storeWithCalls();
+    // In the 30-day window at NOW, out of it 2 ms later.
+    store.recordToolCall('s1', tool('edge30', NOW - 30 * DAY + 1), NOW - 30 * DAY + 1);
+    // And one at the seven-day cutoff, cached as in range before the sync starts.
+    store.recordToolCall('s1', tool('edge7', NOW - 7 * DAY), NOW - 7 * DAY);
+    expect(store.reliability(7, NOW).coverage.records).toBe(2);
+    let pauses = 0;
+    let duringWeek = -1;
+    let duringMonth = -1;
+    await store.snapshotAsync(META, NOW, async () => {
+      if (++pauses !== 1) return;
+      duringWeek = store.summary(7, NOW + 1).reliability.coverage.records;
+      duringMonth = store.summary(30, NOW + 2).reliability.coverage.records;
+    });
+    // The synchronous build would have run first and replaced the cached seven-day report.
+    expect(duringWeek).toBe(1);
+    expect(duringMonth).toBe(3);
+    // The snapshot's own 30-day report (at NOW, four records) did not replace the newer one.
+    expect(store.summary(30, NOW + 2).reliability.coverage.records).toBe(3);
   });
 
   it('builds the relay snapshot one range at a time, and it equals the synchronous snapshot', async () => {

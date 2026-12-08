@@ -11,17 +11,28 @@ import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
-const sdk = vi.hoisted(() => ({
+const sdk = {
   creates: [] as AnyRecord[],
   resumes: [] as AnyRecord[],
   sends: 0,
-  release: () => undefined as void,
-  held: Promise.resolve()
-}));
+  /** How many times the adapter's module graph loaded the SDK, and whether that load is still held. */
+  loads: 0,
+  pending: false,
+  release: () => undefined as void
+};
 
-// The module factory runs when the adapter first imports the SDK; holding it holds the load.
-vi.mock('@cursor/sdk', async () => {
-  await sdk.held;
+/** A fresh module graph whose first import of @cursor/sdk waits until `sdk.release()`. */
+function heldSdk(): void {
+  const held = new Promise<void>((resolve) => (sdk.release = resolve));
+  vi.resetModules();
+  vi.doMock('@cursor/sdk', () => cursorModule(held));
+}
+
+async function cursorModule(held: Promise<void>) {
+  sdk.loads++;
+  sdk.pending = true;
+  await held;
+  sdk.pending = false;
   const agent = (agentId: string) => ({
     agentId,
     close: vi.fn(),
@@ -38,14 +49,10 @@ vi.mock('@cursor/sdk', async () => {
     Cursor: { models: { list: async () => [] } },
     AgentBusyError: class extends Error {}
   };
-});
-
-function holdLoad(): void {
-  sdk.held = new Promise<void>((resolve) => (sdk.release = resolve));
 }
 
 async function freshAdapter(permissionMode: SessionMeta['config']['permissionMode']) {
-  vi.resetModules();
+  heldSdk();
   const { CursorAdapter } = await import('../src/main/harness/cursor');
   const meta: SessionMeta = {
     id: 's1',
@@ -86,13 +93,15 @@ afterEach(() => {
   sdk.creates.length = 0;
   sdk.resumes.length = 0;
   sdk.sends = 0;
+  sdk.loads = 0;
+  vi.doUnmock('@cursor/sdk');
 });
 
 describe('Cursor SDK loaded on first use', () => {
   it('creates the first agent with the permission mode in force when the SDK arrives', async () => {
-    holdLoad();
     const { adapter, meta } = await freshAdapter('full-auto');
     const sent = adapter.send({ text: 'one' });
+    await vi.waitFor(() => expect(sdk.pending).toBe(true));
     // Switched to Plan while the SDK is still loading.
     meta.config.permissionMode = 'plan';
     await adapter.setPermissionMode('plan');
@@ -102,19 +111,21 @@ describe('Cursor SDK loaded on first use', () => {
     expect(sdk.creates).toHaveLength(1);
     expect(sdk.creates[0]!.mode).toBe('plan');
     expect(sdk.creates[0]!.tools).toEqual(expect.arrayContaining(['read', 'grep', 'glob']));
-    expect(sdk.creates[0]!.tools).not.toEqual(expect.arrayContaining(['shell', 'edit']));
+    for (const denied of ['shell', 'edit', 'write']) expect(sdk.creates[0]!.tools).not.toContain(denied);
+    expect(sdk.loads).toBe(1);
     await adapter.dispose();
   });
 
   it('never starts an agent for a session stopped while the SDK loads', async () => {
-    holdLoad();
     const { adapter } = await freshAdapter('full-auto');
     const sent = adapter.send({ text: 'one' });
+    await vi.waitFor(() => expect(sdk.pending).toBe(true));
     await adapter.dispose();
     sdk.release();
     await expect(sent).rejects.toThrow('Cursor adapter was disposed.');
     expect(sdk.creates).toHaveLength(0);
     expect(sdk.resumes).toHaveLength(0);
     expect(sdk.sends).toBe(0);
+    expect(sdk.loads).toBe(1);
   });
 });

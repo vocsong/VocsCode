@@ -274,6 +274,9 @@ export interface AnalyticsLoadOptions {
   transcriptStamp?: TranscriptStampReader;
 }
 
+/** A snapshot source with no usage data, for projecting reports on their own. */
+const EMPTY_SNAPSHOT_SOURCE: Omit<AnalyticsSnapshotSource, 'reports'> = { days: {}, sessions: [], tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, pullRequests: [] };
+
 /** The execution log as reports read it, fixed at one moment. */
 interface ReportInputs {
   records: ExecutionRecord[];
@@ -983,34 +986,44 @@ export class AnalyticsStore {
   /**
    * Exactly the snapshot `snapshot(meta, now)` returns at the moment this is called, but built one
    * range at a time with `pause` in between, so the main process keeps handling input while a large
-   * log is summarised. Everything the snapshot reads is fixed before the first pause: the execution
-   * records and turns (turn rows change in place when a turn ends) and the usage data. Work recorded
-   * during the build, including after sharing is turned off, waits for the next sync. As in
-   * `snapshot`, the first range may come from the report cache and every range leaves its report in it.
+   * log is summarised. Everything it reads is fixed before the first pause: the execution records,
+   * the turns (their rows change in place when a turn ends) and the usage data, which is projected
+   * at once (the projection copies every value it keeps). Work recorded during the build, including
+   * after sharing is turned off, waits for the next sync.
+   *
+   * The report cache behaves as if the synchronous build had run at that moment: the first range may
+   * be served from it, anything asking during the build finds it emptied (the synchronous build would
+   * have replaced its entry) and rebuilds at its own time, and the last range is left in it unless
+   * something else filled it meanwhile.
    */
   async snapshotAsync(meta: Omit<AnalyticsSnapshotMeta, 'generatedAt'>, now = Date.now(), pause: () => Promise<void> = () => new Promise((resolve) => setImmediate(resolve))): Promise<AnalyticsSnapshot> {
     const inputs: ReportInputs = { ...this.reportInputs(), turns: this.executions.allTurns().map((t) => ({ ...t })) };
     inputs.records = [...inputs.records];
-    const source = structuredClone(this.snapshotSource());
     const version = this.executions.version;
+    const snapshot = this.buildSnapshot(this.snapshotSource(), meta, now, {});
+    const keyOf = (range: number) => `${version}:${range}:${dayKey(now)}`;
+    const firstKey = keyOf(SNAPSHOT_RANGES[0]);
+    const cachedReliability = this.reliabilityCache?.key === firstKey ? this.reliabilityCache.report : undefined;
+    const cachedCodeOutput = this.codeOutputCache?.key === firstKey ? this.codeOutputCache.report : undefined;
+    this.reliabilityCache = undefined;
+    this.codeOutputCache = undefined;
     const reports: Record<string, SnapshotReports> = {};
     for (const [i, range] of SNAPSHOT_RANGES.entries()) {
       if (i > 0) await pause();
-      // Cache keys carry the log version, so a report from the fixed log is only reused, or kept,
-      // while the log is still at that version.
-      const key = `${version}:${range}:${dayKey(now)}`;
-      const current = this.executions.version === version;
-      const cachedReliability = i === 0 && current && this.reliabilityCache?.key === key ? this.reliabilityCache.report : undefined;
-      const cachedCodeOutput = i === 0 && current && this.codeOutputCache?.key === key ? this.codeOutputCache.report : undefined;
-      const reliability = cachedReliability ?? buildReliability(inputs, range, now);
-      const codeOutput = cachedCodeOutput ?? buildCodeOutput(inputs, range, now);
-      if (this.executions.version === version) {
-        this.reliabilityCache = { key, report: reliability };
-        this.codeOutputCache = { key, report: codeOutput };
-      }
-      reports[String(range)] = { reliability, codeOutput };
+      reports[String(range)] = {
+        reliability: (i === 0 ? cachedReliability : undefined) ?? buildReliability(inputs, range, now),
+        codeOutput: (i === 0 ? cachedCodeOutput : undefined) ?? buildCodeOutput(inputs, range, now)
+      };
     }
-    return this.buildSnapshot(source, meta, now, reports);
+    const last = SNAPSHOT_RANGES[SNAPSHOT_RANGES.length - 1];
+    const lastReports = reports[String(last)];
+    if (lastReports && this.executions.version === version) {
+      this.reliabilityCache ??= { key: keyOf(last), report: lastReports.reliability };
+      this.codeOutputCache ??= { key: keyOf(last), report: lastReports.codeOutput };
+    }
+    // The reports, projected the same way, take the place the usage-only build left for them.
+    snapshot.reports = this.buildSnapshot(EMPTY_SNAPSHOT_SOURCE, meta, now, reports).reports;
+    return snapshot;
   }
 
   /** The usage side of the snapshot, as `buildAnalyticsSnapshot` reads it. */
