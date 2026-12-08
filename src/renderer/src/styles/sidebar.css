@@ -152,6 +152,13 @@
   padding: 5px 6px;
   font-size: 12.5px;
 }
+/* When the preview adds a fourth destination, keep full labels rather than squeezing one row. */
+:root:not([data-ui='zen']) .sidebar-views:has(> :nth-child(4)) {
+  flex-wrap: wrap;
+}
+:root:not([data-ui='zen']) .sidebar-views:has(> :nth-child(4)) .sidebar-link {
+  flex-basis: max-content;
+}
 /* "Sessions" heading over the list; its Archived toggle swaps the list for archived rows. */
 .sidebar-section {
   display: flex;
