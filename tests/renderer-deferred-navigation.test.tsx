@@ -5,6 +5,7 @@ import type { AppSettings } from '../src/shared/types';
 import { singlePaneLayout } from '../src/renderer/src/panes';
 import { useStore } from '../src/renderer/src/store';
 import { openSettings, peekRequestedSettingsSection } from '../src/renderer/src/settings-nav';
+import { openHarnessRow, takeRequestedHarnessRow } from '../src/renderer/src/components/setup/harness-row-request';
 
 const loading = vi.hoisted(() => {
   let resolve!: () => void;
@@ -38,4 +39,9 @@ it('cleans up chat while loading a workspace view and discards abandoned deep li
   await act(async () => useStore.getState().setView('chat'));
   expect(peekRequestedSettingsSection()).toBeNull();
   expect(useStore.getState().visibleSessionIds).toEqual(['visible-session']);
+  await act(async () => openHarnessRow('claude'));
+  expect(peekRequestedSettingsSection()).toBe('harnesses');
+  await act(async () => useStore.getState().setView('chat'));
+  expect(peekRequestedSettingsSection()).toBeNull();
+  expect(takeRequestedHarnessRow()).toBeUndefined();
 });

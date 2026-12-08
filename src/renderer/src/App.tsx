@@ -28,6 +28,7 @@ import { activeComposer } from './panes';
 import { GitPanelCache } from './git-panel-cache';
 import { canHousekeepHere, HOUSEKEEP_OPEN, type HousekeepOpenOptions } from './housekeep';
 import { clearRequestedSettingsSection } from './settings-nav';
+import { takeRequestedHarnessRow } from './components/setup/harness-row-request';
 
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard })));
@@ -51,7 +52,10 @@ export function App() {
   const view = useStore((s) => s.view);
   useEffect(() => {
     // Leaving before the deferred Settings module mounts abandons its pending deep link.
-    if (view === 'settings') return clearRequestedSettingsSection;
+    if (view === 'settings') return () => {
+      clearRequestedSettingsSection();
+      takeRequestedHarnessRow();
+    };
     return undefined;
   }, [view]);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
