@@ -101,13 +101,17 @@ describe('/housekeep', () => {
     expect(composer.value.trim()).toBe('/housekeep');
     fireEvent.keyDown(composer, { key: 'Enter' });
 
+    // The dialog is its own chunk, so wait for it before reaching inside it.
+    expect(await screen.findByRole('dialog', { name: 'Housekeep sessions' })).toBeTruthy();
     expect(await dialog().findByText('No sessions to review.')).toBeTruthy();
     expect(calls()).toEqual([['housekeep:preview', { protectedIds: [session.id] }]]);
     expect(invoke.mock.calls.some(([channel]) => channel === 'sessions:send')).toBe(false);
     expect(composer.value).toBe('');
     fireEvent.click(button('Housekeep settings'));
     expect(screen.queryByRole('dialog', { name: 'Housekeep sessions' })).toBeNull();
-    expect(await screen.findByRole('heading', { name: 'Housekeep' })).toBeTruthy();
+    // Settings is its own chunk now; it arrives after the click rather than synchronously. The
+    // budget covers reading that chunk on a loaded CI runner, not just React's next tick.
+    expect(await screen.findByRole('heading', { name: 'Housekeep' }, { timeout: 5_000 })).toBeTruthy();
   });
 
   it.each([3, 0])('opens a one-time %i-day review without sending a message, applying, or saving settings', async (days) => {

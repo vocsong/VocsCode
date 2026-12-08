@@ -52,7 +52,8 @@ it('shows the Routines tab only when this session has at least one Routine, even
   expect(screen.queryByRole('button', { name: 'Routines' })).toBeNull();
   act(() => publish([{ ...routine, paused: true }]));
   fireEvent.click(screen.getByRole('button', { name: 'Routines' }));
-  expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
+  // The tab body is its own chunk, so it arrives after the click.
+  expect(await screen.findByRole('button', { name: 'Resume' })).toBeTruthy();
 });
 
 it('lists only this session’s Routines and dispatches controls by id', async () => {
@@ -64,7 +65,7 @@ it('lists only this session’s Routines and dispatches controls by id', async (
   useStore.setState({ activeId: session.id });
   render(<><RightPanel session={session} /><ConfirmHost /></>);
   fireEvent.click(await screen.findByRole('button', { name: 'Routines' }));
-  const list = within(screen.getByRole('list', { name: 'Session Routines' }));
+  const list = within(await screen.findByRole('list', { name: 'Session Routines' }));
   expect(list.getAllByRole('listitem')).toHaveLength(3);
   expect(list.getByText('every 15m · Runs: 2')).toBeTruthy();
   expect(list.getByText(/daily 09:00/)).toBeTruthy();
@@ -97,7 +98,7 @@ it('falls back to Changes when the last Routine is removed, even with the panel 
   useStore.setState({ activeId: session.id });
   const view = render(<RightPanel session={session} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Routines' }));
-  expect(screen.getByRole('list', { name: 'Session Routines' })).toBeTruthy();
+  expect(await screen.findByRole('list', { name: 'Session Routines' })).toBeTruthy();
   view.unmount();
   useStore.getState().togglePanel(false);
   act(() => publish([]));
