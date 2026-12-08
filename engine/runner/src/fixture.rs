@@ -17,6 +17,8 @@ use vocs_engine_protocol::{Decision, ErrorCode, MAX_LINE_BYTES, Object};
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Script {
+    #[serde(default)]
+    startup: Vec<WorkerMessage>,
     turns: Vec<ScriptTurn>,
 }
 
@@ -29,6 +31,7 @@ struct ScriptTurn {
 
 /// Select a script with one argument: `normal`, `graceful`, `ignore-stop`, `late`,
 /// `abrupt`, `garbage`, `oversized`, `descendant`, `env`, `no-ready`, or `blocked-input`.
+/// A JSON script can also supply `startup` messages before `ready`.
 /// `program` is the path to the same fixture binary, for the descendant script.
 pub fn run(program: &Path, script: &str) -> io::Result<()> {
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
@@ -43,6 +46,7 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
     } else {
         Script::default()
     };
+    let mut startup = plan.startup;
     let mut turns = plan.turns.into_iter();
     let mut expected_decision = None;
     let script = if custom { "custom" } else { script };
@@ -104,14 +108,17 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
             Err(code) => return fatal(&mut output, code),
         };
         line.clear();
+        if matches!(command, EngineMessage::Start(_)) {
+            // Also allow deliberately out-of-order startup messages to test the receiver.
+            for message in std::mem::take(&mut startup) {
+                write_message(&mut output, &message)?;
+            }
+        }
         let mut emit = |message| {
             decoder
                 .observe(&message)
                 .map_err(|_| invalid("invalid fixture message order"))?;
-            output.write_all(
-                &encode_worker(&message).map_err(|_| invalid("invalid fixture message"))?,
-            )?;
-            output.flush()
+            write_message(&mut output, &message)
         };
         match command {
             EngineMessage::Start(_) => {
@@ -194,7 +201,15 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
                         let names: Vec<_> =
                             names.iter().map(|name| name.to_string_lossy()).collect();
                         emit(WorkerMessage::Event {
-                            event: log(json!({"names": names, "sample": std::env::var("VOCS_FIXTURE_SAMPLE").ok()}).to_string()),
+                            event: log(json!({
+                                "names": names,
+                                "sample": std::env::var("VOCS_FIXTURE_SAMPLE").ok(),
+                                "temps": {
+                                    "TMP": std::env::var("TMP").ok(),
+                                    "TEMP": std::env::var("TEMP").ok(),
+                                    "TMPDIR": std::env::var("TMPDIR").ok(),
+                                },
+                            }).to_string()),
                         })?;
                         emit(finished(active.take(), Finish::Completed)?)?;
                     }
@@ -251,6 +266,13 @@ pub fn run(program: &Path, script: &str) -> io::Result<()> {
         output.flush()?;
     }
     Ok(())
+}
+
+fn write_message(output: &mut impl Write, message: &WorkerMessage) -> io::Result<()> {
+    output.write_all(
+        &encode_worker(message).map_err(|_| io::Error::other("invalid fixture message"))?,
+    )?;
+    output.flush()
 }
 
 fn fatal(output: &mut impl Write, error: ErrorCode) -> io::Result<()> {

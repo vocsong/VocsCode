@@ -124,12 +124,23 @@ impl Config {
         self.program.is_file()
     }
 
-    pub fn spec(&self, cwd: PathBuf) -> WorkerSpec {
+    pub fn spec(&self, cwd: PathBuf, state: &Path) -> WorkerSpec {
         WorkerSpec {
             program: self.program.clone(),
             args: self.args.clone(),
             cwd,
-            env: self.env.clone(),
+            env: self
+                .env
+                .iter()
+                .map(|(key, value)| {
+                    let value = if value == "{session_state}" {
+                        state.as_os_str().to_owned()
+                    } else {
+                        value.clone()
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
         }
     }
 }
