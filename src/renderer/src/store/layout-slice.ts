@@ -9,7 +9,7 @@ import { workspaceRelativePath } from '../file-refs';
 import * as panes from '../panes';
 import type { FilePreviewTarget } from '../panes';
 import { loadPins, savePins } from '../pins';
-import { applyNav, markPanelBottomOpened, pushHistory } from './helpers';
+import { applyNav, markPanelBottomOpened, pushHistory, removeViewFromHistory } from './helpers';
 import { sessionHasRoutines } from './routines';
 import { DEFAULT_PANEL_TAB, type Getter, type Setter, type State, type StoreRuntime } from './types';
 
@@ -46,6 +46,7 @@ type LayoutSliceKeys =
   | 'closePane'
   | 'dropSession'
   | 'resizePanes'
+  | 'removeViewFromHistory'
   | 'navBack'
   | 'navForward'
   | 'setView'
@@ -150,6 +151,10 @@ export function createLayoutSlice(rt: StoreRuntime, toastError: (error: unknown)
     resizePanes(sizes) {
       const layout = panes.resizePanes(get().layout, sizes);
       if (layout !== get().layout) set({ layout });
+    },
+
+    removeViewFromHistory(view) {
+      removeViewFromHistory(set, get, view);
     },
 
     async navBack() {

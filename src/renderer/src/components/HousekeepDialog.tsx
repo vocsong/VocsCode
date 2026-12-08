@@ -4,7 +4,7 @@ import type { HousekeepOutcome, HousekeepPreview, HousekeepRow } from '../../../
 import { invoke, invokeErrorMessage } from '../api';
 import { useStore } from '../store';
 import { HousekeepInventory } from './HousekeepInventory';
-import { openSettings } from './SettingsView';
+import { openSettings } from '../settings-nav';
 import { Badge, Button, Modal } from './ui';
 import './housekeep-dialog.css';
 

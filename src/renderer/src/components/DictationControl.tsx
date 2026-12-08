@@ -10,7 +10,7 @@ import { invoke } from '../api';
 import { MAX_DICTATION_SECONDS, bytesToBase64, startRecording, type Recording } from '../dictation';
 import { useStore } from '../store';
 import { Dropdown, Icon, MenuItem, Spinner } from './ui';
-import { openSettings } from './SettingsView';
+import { openSettings } from '../settings-nav';
 
 export interface DictationHandle {
   toggle(): void;
