@@ -144,17 +144,31 @@ fn state_inside_a_desktop_profile_is_refused_and_the_profile_is_untouched() {
 fn an_overridden_desktop_profile_is_refused_too() {
     let temp = Temp::new(profile_parent());
     let profile = desktop_fixture(&temp.0, "custom-desktop-profile");
+    let app_data = temp.0.join("appdata");
+    let env = [
+        (APP_DATA, app_data.as_path()),
+        ("VOCS_CODE_USER_DATA", profile.as_path()),
+    ];
+    // A real grant, so the client command reaches the state-directory check.
+    let grant = temp.0.join("grant.json");
+    let init = engine(&env, &["init"], &temp.0.join("owner-state"));
+    assert_eq!(init.code, Some(0), "{}", init.stderr);
+    fs::write(&grant, &init.stdout).unwrap();
     let before = tree(&profile);
+    let run = engine(&env, &["init"], &profile.join("state"));
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert!(run.stderr.contains("desktop profile"), "{}", run.stderr);
     let run = engine(
-        &[
-            (APP_DATA, temp.0.join("appdata").as_path()),
-            ("VOCS_CODE_USER_DATA", &profile),
-        ],
-        &["init"],
+        &env,
+        &["info", "--grant-file", grant.to_str().unwrap()],
         &profile.join("state"),
     );
     assert_eq!(run.code, Some(2), "{}", run.stderr);
-    assert!(run.stderr.contains("desktop profile"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("desktop profile"),
+        "a client command is refused by the same check: {}",
+        run.stderr
+    );
     assert_eq!(tree(&profile), before);
 }
 
