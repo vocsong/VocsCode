@@ -1240,6 +1240,30 @@
   padding-left: 12px;
   color: var(--fg-muted);
 }
+:is(.md, .markdown) .md-alert {
+  --alert-color: var(--blue);
+  border-left: 3px solid var(--alert-color);
+  background: color-mix(in srgb, var(--alert-color) 8%, transparent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  margin: 10px 0;
+  padding: 8px 12px;
+}
+:is(.md, .markdown) .md-alert-note { --alert-color: var(--blue); }
+:is(.md, .markdown) .md-alert-tip { --alert-color: var(--green); }
+:is(.md, .markdown) .md-alert-important { --alert-color: var(--purple); }
+:is(.md, .markdown) .md-alert-warning { --alert-color: var(--amber); }
+:is(.md, .markdown) .md-alert-caution { --alert-color: var(--red); }
+:is(.md, .markdown) .md-alert-title {
+  color: var(--alert-color);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+:is(.md, .markdown) .md-alert > :last-child {
+  margin-bottom: 0;
+}
 .md code {
   background: color-mix(in srgb, var(--fg) 6%, transparent);
   padding: 1px 5px;
