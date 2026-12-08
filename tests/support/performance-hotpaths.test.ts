@@ -1,5 +1,5 @@
 /** Matched A/B workload. Time only the product calls; validate outputs outside the timed span.
- * Run in fresh alternating processes with VOCS_PERFORMANCE_REPORT=1; see PERFORMANCE-OPTIMIZATION.md. */
+ * Run in fresh alternating processes with VOCS_PERFORMANCE_REPORT=1. */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +34,15 @@ it('replays 100 frames against 20000 immutable historical messages', async () =>
     expect(items[0]).toBe(history[0]);
     expect(items.at(-1)).toMatchObject({ text: 'x'.repeat(105) });
     report('renderer-100-frames', ms, items);
+    const beginAppend = performance.now();
+    for (let i = 0; i < 100; i++) {
+      useStore.getState().applyEvent({ sessionId: 'perf', ts: 1, event: { type: 'item.upsert', item: { id: `new-${i}`, kind: 'assistant', ts: i, text: 'new' } } });
+    }
+    const appendMs = performance.now() - beginAppend;
+    const appended = useStore.getState().transcripts.perf;
+    expect(appended).toHaveLength(20_101);
+    expect(appended.at(-1)).toMatchObject({ id: 'new-99', text: 'new' });
+    report('renderer-100-appends', appendMs, appended);
   } finally { useStore.setState({ transcripts: {} }); vi.unstubAllGlobals(); }
 });
 
@@ -59,7 +68,7 @@ it('replays metadata updates and durable index writes for 500 sessions', async (
     const searchMs = performance.now() - beginSearch;
     const result = search.search({ q: 'benchmarktitle99' });
     expect(result.results.map((row) => row.sessionId)).toEqual(['perf-session-10']);
-    report('search-100-updates', searchMs, result.results.map((row) => [row.sessionId, row.title]));
+    report('search-100-updates', searchMs, result.results);
     for (let i = 0; i < 5; i++) await store.upsert(list[10]!);
     const beginWrite = performance.now();
     for (let i = 0; i < 20; i++) {
