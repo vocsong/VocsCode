@@ -4,6 +4,9 @@ import path from 'node:path';
 import type { BotPrivateFiles } from '../bots/private-files';
 import type { Logger } from '../log';
 import { runCapture, which, type CaptureResult } from '../runtime';
+import { SingleFlight } from './singleflight';
+
+const gitRootFlight = new SingleFlight<string | null>();
 
 export const gitBin = () => which('git') ?? 'git';
 export const ghBin = () => which('gh');
@@ -91,9 +94,12 @@ export async function gh(cwd: string | undefined, args: string[], timeoutMs = 12
 }
 
 export async function gitRoot(cwd: string): Promise<string | null> {
-  const r = await git(cwd, ['rev-parse', '--show-toplevel']);
-  if (r.code !== 0 || r.truncated) return null;
-  return r.stdout.trim().replace(/\//g, path.sep);
+  const key = process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
+  return gitRootFlight.run(key, async () => {
+    const r = await git(cwd, ['rev-parse', '--show-toplevel']);
+    if (r.code !== 0 || r.truncated) return null;
+    return r.stdout.trim().replace(/\//g, path.sep);
+  });
 }
 
 /** Reads HEAD in this exact folder, including unborn branches and linked worktrees. */

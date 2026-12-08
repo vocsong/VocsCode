@@ -6,7 +6,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { Vesta, VestaLauncher } from '../src/renderer/src/components/Vesta';
+import { Vesta } from '../src/renderer/src/components/Vesta';
+import { VestaLauncher } from '../src/renderer/src/components/VestaLauncher';
 import { ConfirmHost } from '../src/renderer/src/components/ui';
 import { useStore } from '../src/renderer/src/store';
 import type { AgentItem, AgentState } from '../src/shared/agent';

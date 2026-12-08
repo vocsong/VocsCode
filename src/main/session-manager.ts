@@ -26,6 +26,8 @@ import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/on
 import { validateQuestionResponse } from '../shared/question-response';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../shared/shared-skills';
 import { createAdapter } from './harness/registry';
+import { assertOrdinarySession, isManagedSession, readManagedProvenance } from './managed-session';
+import type { ManagedSessionProvenance } from '../shared/session-types';
 import { ownedAdapter } from './process-context';
 import { renderForkContext } from './fork-context';
 import { promptWithFiles, retainMessageFiles } from './message-files';
@@ -38,6 +40,8 @@ import { emptyUsage, enrichModelsFromProviders } from './models/static-models';
 import { applyModelOverrides } from '../shared/model-overrides';
 import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
+import { finalizeTranscriptPage, resolvePageBounds, type ByteSpan } from './transcript-index';
+import type { TranscriptPage } from '../shared/transcript-page';
 import { generateBranchName, generateSessionTitle, titleFromPrompt } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { representsChatImport } from './chat-import-identity';
@@ -101,6 +105,7 @@ type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillRecei
 
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
+  private managedRuns = new Map<string, AbortController>();
   /** Reserved synchronously, including preparation and the terminal persistence barrier. */
   private controlled = new Map<string, ControlledTurn>();
   private controlledCreations = new Map<string, { hash: string; promise: Promise<SessionMeta> }>();
@@ -171,7 +176,7 @@ export class SessionManager {
       log: (level, message) => this.deps.log(level, message)
     });
     this.goals = new SessionGoalController({
-      listSessions: () => this.deps.store.list(),
+      listSessions: () => this.deps.store.list().filter((meta) => !isManagedSession(meta)),
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       isControlled: (id) => this.controlled.has(id),
@@ -203,7 +208,7 @@ export class SessionManager {
   list({ refreshGit = true }: { refreshGit?: boolean } = {}): SessionMeta[] {
     const list = this.deps.store.list();
     if (!refreshGit) return list;
-    this.gitState.scheduleRestoredChecks(list);
+    this.gitState.scheduleRestoredChecks(list.filter((meta) => !isManagedSession(meta)));
     return list;
   }
 
@@ -264,6 +269,7 @@ export class SessionManager {
   /** Debounced per session; a persist never resurrects a session deleted in the meantime. */
   private schedulePersist(meta: SessionMeta): void {
     meta.updatedAt = Date.now();
+    this.deps.store.markDirty?.(meta.id);
     const prev = this.persistTimers.get(meta.id);
     if (prev) clearTimeout(prev);
     this.persistTimers.set(
@@ -289,6 +295,7 @@ export class SessionManager {
 
   /** Appends a persistent info line to a session's transcript (renderer-visible, survives restart). */
   note(id: string, text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
+    assertOrdinarySession(this.get(id), id);
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
   }
 
@@ -334,6 +341,7 @@ export class SessionManager {
           for (const { candidate, items } of chats) {
             const existing = this.deps.store.list().find((session) => representsChatImport(session, candidate));
             if (existing) {
+              assertOrdinarySession(existing);
               // A previous batch may have saved the session but failed to register its project.
               if (existing.config?.projectRoot) roots.add(existing.config.projectRoot);
               skipped++;
@@ -342,7 +350,9 @@ export class SessionManager {
             // Repair must never recreate a chat deleted since its preview was shown.
             if (options.repairOnly) throw new Error('This conversation is no longer in Vocs Code. Scan again before repairing registration.');
             const id = `import_${createHash('sha256').update(`${candidate.source}\0${candidate.sourceSessionId}`).digest('hex').slice(0, 32)}`;
-            if (this.deps.store.get(id)) throw new Error('Imported session identifier is already in use');
+            const collision = this.deps.store.get(id);
+            assertOrdinarySession(collision, id);
+            if (collision) throw new Error('Imported session identifier is already in use');
             const harness = candidate.source;
             const model = this.settings().defaultModelByHarness[harness];
             const meta: SessionMeta = {
@@ -382,6 +392,57 @@ export class SessionManager {
     });
     this.importQueue = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  /** The bot store commits the association before calling this path. No ordinary runtime or project is created. */
+  async admitManagedRun(
+    id: string, managed: ManagedSessionProvenance, harness: HarnessId, model: string, text: string,
+    run: (emit: (event: Extract<SessionEvent, { type: 'item.upsert' }>) => Promise<void>, signal: AbortSignal) => Promise<void>,
+    publish: (envelope: SessionEventEnvelope) => void,
+    controller = new AbortController()
+  ): Promise<(() => Promise<void>) | undefined> {
+    if (controller.signal.aborted) return;
+    const at = Date.now();
+    await this.deps.store.admitManaged({
+      id, managed, title: 'Vocs Bots · Scripted', createdAt: at, updatedAt: at, status: 'idle', queued: 0,
+      config: { harness, model: { provider: 'scripted', model }, projectRoot: '', permissionMode: 'ask' },
+      cwd: '', harnessRef: {}, usage: emptyUsage()
+    });
+    return async () => {
+      if (controller.signal.aborted) return;
+      this.managedRuns.set(id, controller);
+      const emit = async (event: Extract<SessionEvent, { type: 'item.upsert' }>) => {
+        if (this.managedRuns.get(id) !== controller || controller.signal.aborted) return;
+        await this.deps.store.appendTranscript(id, event.item);
+        if (this.managedRuns.get(id) === controller && !controller.signal.aborted) publish({ sessionId: id, event, ts: Date.now(), seq: ++this.seq });
+      };
+      try {
+        await emit({ type: 'item.upsert', item: { kind: 'user', id: shortId('u_'), text, ts: at } });
+        if (!controller.signal.aborted) await run(emit, controller.signal);
+      } finally {
+        this.managedRuns.delete(id);
+      }
+    };
+  }
+
+  private matchingManaged(id: string, expected: ManagedSessionProvenance): SessionMeta | undefined {
+    const meta = this.get(id);
+    return meta && isDeepStrictEqual(readManagedProvenance(meta), expected) ? meta : undefined;
+  }
+
+  async managedHistory(id: string, expected: ManagedSessionProvenance) {
+    const session = this.matchingManaged(id, expected);
+    if (!session) return undefined;
+    const seq = this.seq;
+    return { session, runner: expected.runner, items: await this.deps.store.readTranscript(id), seq };
+  }
+
+  requestManagedStop(id: string, expected: ManagedSessionProvenance): 'requested' | 'not_running' | undefined {
+    if (!this.matchingManaged(id, expected)) return undefined;
+    const controller = this.managedRuns.get(id);
+    if (!controller) return 'not_running';
+    controller.abort();
+    return 'requested';
   }
 
   async create(req: CreateSessionRequest): Promise<SessionMeta> {
@@ -641,6 +702,7 @@ export class SessionManager {
   }
 
   async patch(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
+    if (Object.hasOwn(patch, 'managed')) throw new Error('Managed provenance is set only by Vocs Bots admission.');
     return this.withoutControlled(id, () => this.patchUncontrolled(id, patch));
   }
 
@@ -663,6 +725,7 @@ export class SessionManager {
    * reordering pins must not reshuffle the rest of the list.
    */
   async setPinned(id: string, pinned: boolean): Promise<SessionMeta> {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotHousekeeping(id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
@@ -683,6 +746,7 @@ export class SessionManager {
    * tray's Recent list. Like pinning, it must not bump updatedAt — viewing must not reorder rows.
    */
   async markViewed(id: string): Promise<SessionMeta> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     // Every return to the window re-views what is on screen. With no mark to clear and a fresh
@@ -705,6 +769,7 @@ export class SessionManager {
 
   /** Persists a pinned-section drag reorder: ids in display order get ascending pin stamps. */
   async setPinOrder(ids: string[]): Promise<void> {
+    for (const id of ids) assertOrdinarySession(this.get(id), id);
     let changed = false;
     for (let i = 0; i < ids.length; i++) {
       const meta = this.get(ids[i]);
@@ -726,6 +791,7 @@ export class SessionManager {
 
   private housekeepIdle(id: string): boolean {
     const meta = this.get(id);
+    if (isManagedSession(meta)) return false;
     if (!meta || meta.archived || meta.pinned || hasOngoingWork(meta) || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
         this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) || this.harnessSwitches.has(id)) return false;
     const activity = this.activity(id);
@@ -816,6 +882,7 @@ export class SessionManager {
    * so the panel reads the run files instead; a missing session or directory is simply "none".
    */
   async subagentRuns(id: string): Promise<SubagentRunSummary[]> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) return [];
     // The panel is often opened after a restart, when nothing is running: runs whose process is gone
@@ -825,6 +892,7 @@ export class SessionManager {
 
   /** One subagent run with its transcript and per-call rows, or null when it is gone. */
   async subagentRun(id: string, runId: string): Promise<SubagentRun | null> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) return null;
     return readSubagentRun(this.deps.store.sessionDir(id), meta.config.harness, runId, { live: this.active.has(id) });
@@ -835,6 +903,7 @@ export class SessionManager {
    * them, so an idle session answers with none rather than starting one to ask.
    */
   async subagentTypes(id: string): Promise<AgentTypeInfo[]> {
+    assertOrdinarySession(this.get(id), id);
     const adapter = this.active.get(id)?.adapter;
     if (!adapter?.listAgents) return [];
     return adapter.listAgents().catch(() => []);
@@ -881,6 +950,7 @@ export class SessionManager {
   }
 
   housekeepTranscript(id: string): Promise<TranscriptItem[]> {
+    assertOrdinarySession(this.get(id), id);
     return this.deps.store.readHousekeepTranscript(id);
   }
 
@@ -888,6 +958,7 @@ export class SessionManager {
    *  the floor beside the snapshot and applies only later events, so the stream that follows can
    *  neither double the text the snapshot already has nor lose an event the snapshot missed. */
   async transcriptSnapshot(id: string): Promise<{ items: TranscriptItem[]; seq: number }> {
+    assertOrdinarySession(this.get(id), id);
     if (!this.get(id)) throw new Error('Session not found');
     const beforeActive = this.active.get(id);
     const beforeSeq = this.seq;
@@ -924,6 +995,90 @@ export class SessionManager {
       if (item) ordered.push({ ...item });
     }
     return { items: ordered, seq: this.seq };
+  }
+
+  /**
+   * Serves one transcript page via the disposable byte-offset index without reading or decoding
+   * historical items outside the requested window, while preserving live overlay and `seq` floor.
+   */
+  async transcriptPage(
+    id: string,
+    request: { start?: unknown; end?: unknown; limit?: unknown }
+  ): Promise<TranscriptPage & { seq: number }> {
+    assertOrdinarySession(this.get(id), id);
+    if (!this.get(id)) throw new Error('Session not found');
+    const beforeActive = this.active.get(id);
+    const beforeSeq = this.seq;
+    const prefixBytesPromise = beforeActive?.transcriptPrefixBytes;
+    const diskIndex = await this.deps.store.getTranscriptIndex(id);
+    const prefixBytes = prefixBytesPromise ? await prefixBytesPromise : undefined;
+    const prefixIds =
+      diskIndex && prefixBytes !== undefined
+        ? await this.deps.store.readTranscriptPrefixIds(id, diskIndex, prefixBytes)
+        : undefined;
+    const active = this.active.get(id);
+    const live = active?.liveItems;
+    const activeStable = !!active && active === beforeActive && active.transcriptPrefixBytes === prefixBytesPromise;
+    const firstUpserts = activeStable ? active.firstUpsertSeq : undefined;
+
+    if (!activeStable || !firstUpserts?.size) {
+      const seq = activeStable ? this.seq : beforeSeq;
+      if (!diskIndex || diskIndex.orderedIds.length === 0) return { items: [], start: 0, total: 0, seq };
+      const { start, end, total } = resolvePageBounds(diskIndex.orderedIds.length, request);
+      if (start >= end) return { items: [], start, total, seq };
+      const raw = await this.deps.store.readTranscriptSpans(id, diskIndex.spans.slice(start, end));
+      const settled = raw.map((item) => (item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item));
+      return { ...finalizeTranscriptPage(settled, start, total), seq };
+    }
+
+    // Build logical slot descriptors without reading disk items outside the requested window.
+    type Slot = { kind: 'disk'; span: ByteSpan } | { kind: 'live'; item: TranscriptItem };
+    const slots: Slot[] = [];
+    if (diskIndex) {
+      for (let i = 0; i < diskIndex.orderedIds.length; i++) {
+        const itemId = diskIndex.orderedIds[i];
+        const span = diskIndex.spans[i];
+        if (!itemId || !span) continue;
+        const current = active.liveItems.get(itemId);
+        if (!current) {
+          slots.push({ kind: 'disk', span });
+        } else if (prefixIds?.has(itemId)) {
+          slots.push({ kind: 'live', item: { ...current } });
+        }
+      }
+    }
+    for (const liveId of firstUpserts.keys()) {
+      if (prefixIds?.has(liveId)) continue;
+      const current = active.liveItems.get(liveId);
+      if (current) slots.push({ kind: 'live', item: { ...current } });
+    }
+    const seq = this.seq;
+    const { start, end, total } = resolvePageBounds(slots.length, request);
+    if (start >= end) return { items: [], start, total, seq };
+
+    const slice = slots.slice(start, end);
+    const diskPositions: number[] = [];
+    const diskSpans: ByteSpan[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'disk') {
+        diskPositions.push(i);
+        diskSpans.push(slot.span);
+      }
+    }
+    const loadedDisk = diskSpans.length ? await this.deps.store.readTranscriptSpans(id, diskSpans) : [];
+    const windowItems: TranscriptItem[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'live') windowItems[i] = slot.item;
+    }
+    for (let i = 0; i < diskPositions.length; i++) {
+      const pos = diskPositions[i];
+      const item = loadedDisk[i];
+      if (pos === undefined || !item) continue;
+      windowItems[pos] = item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item;
+    }
+    return { ...finalizeTranscriptPage(windowItems, start, total), seq };
   }
 
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
@@ -1016,6 +1171,7 @@ export class SessionManager {
   }
 
   private async ensureActive(id: string, beforeStart?: () => void): Promise<ActiveSession> {
+    assertOrdinarySession(this.get(id), id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
     const existing = this.active.get(id);
     if (existing) {
@@ -1221,6 +1377,7 @@ export class SessionManager {
   }
 
   private assertNotControlled(id: string): void {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotHousekeeping(id);
     this.assertNotSwitchingHarness(id);
     if (this.controlled.has(id)) throw new Error('Session is busy with a controlled turn');
@@ -1235,6 +1392,7 @@ export class SessionManager {
   }
 
   private async withConfigDispatch<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    assertOrdinarySession(this.get(id), id);
     this.configDispatches.set(id, (this.configDispatches.get(id) ?? 0) + 1);
     try {
       return await operation();
@@ -1449,6 +1607,7 @@ export class SessionManager {
 
   private routineStateDuringDispatch(id: string, ownDispatches: number): RoutineSessionState {
     const meta = this.get(id);
+    if (isManagedSession(meta)) return 'unsupported';
     if (!meta || meta.archived) return 'missing';
     if (meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
     const active = this.active.get(id);
@@ -1466,6 +1625,7 @@ export class SessionManager {
   }
 
   async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
+    assertOrdinarySession(this.get(id), id);
     delivery?.signal.throwIfAborted();
     const receipt = { provenance: { id: routine.id, name: routine.name }, delivery };
     this.assertRoutineDispatch(id, mode, 0);
@@ -1811,6 +1971,7 @@ export class SessionManager {
   }
 
   async interrupt(id: string): Promise<void> {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotSwitchingHarness(id);
     const skill = this.sharedSkillAdmissions.get(id);
     if (skill) skill.canceled = true;
@@ -2043,6 +2204,7 @@ export class SessionManager {
   }
 
   async respondApproval(sessionId: string, requestId: string, decision: ApprovalDecision): Promise<void> {
+    assertOrdinarySession(this.get(sessionId), sessionId);
     const active = this.active.get(sessionId);
     const d = active?.approvals.get(requestId);
     if (!active || !d) {
@@ -2125,6 +2287,8 @@ export class SessionManager {
         const item = event.item;
         if (active) {
           active.liveItems.set(item.id, item);
+          const revisions = (active.itemRevisions ??= new Map());
+          revisions.set(item.id, (revisions.get(item.id) ?? 0) + 1);
           active.dirty.add(item.id);
           if (item.kind === 'assistant' && item.text) active.lastAssistantText = item.text;
         }
@@ -2157,7 +2321,11 @@ export class SessionManager {
             if (event.thinkingDelta) item.thinking = (item.thinking ?? '') + event.thinkingDelta;
             if (item.streaming) this.stream.checkpointStream(sessionId, active!, item);
           } else if (item.kind === 'tool' && event.outputDelta) item.output = (item.output ?? '') + event.outputDelta;
-          active?.dirty.add(event.id);
+          if (active) {
+            const revisions = (active.itemRevisions ??= new Map());
+            revisions.set(event.id, (revisions.get(event.id) ?? 0) + 1);
+            active.dirty.add(event.id);
+          }
         }
         break;
       }
@@ -2330,7 +2498,10 @@ export class SessionManager {
       if (persistUpsert) {
         if (active && item.kind === 'assistant' && item.streaming) {
           if (first) void this.deps.store.reserveTranscriptPosition(sessionId, item).catch((e) => this.deps.log('warn', `[${sessionId}] transcript reservation failed (${item.id}): ${errorMessage(e)}`));
-        } else this.appendTranscript(sessionId, item);
+        } else {
+          const rev = active?.itemRevisions?.get(item.id);
+          this.appendTranscript(sessionId, item, active, rev);
+        }
       }
     }
     this.deps.pushEvent(env);
@@ -2341,8 +2512,28 @@ export class SessionManager {
   }
 
   /** Transcript appends must never reject into the void; log a warning instead. */
-  private appendTranscript(sessionId: string, item: TranscriptItem): void {
-    this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)).catch((e) => this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`));
+  private appendTranscript(sessionId: string, item: TranscriptItem, active?: ActiveSession, rev?: number): void {
+    const raw = this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item));
+    let flightEntry: { rev: number; promise: Promise<void> } | undefined;
+    if (active && rev !== undefined) {
+      const inFlight = (active.inFlightWrites ??= new Map());
+      flightEntry = { rev, promise: raw };
+      inFlight.set(item.id, flightEntry);
+    }
+    raw.then(
+      () => {
+        if (active && rev !== undefined) {
+          if (flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+          const persisted = (active.persistedRevisions ??= new Map());
+          if ((persisted.get(item.id) ?? 0) < rev) persisted.set(item.id, rev);
+          if (active.itemRevisions?.get(item.id) === rev) active.dirty.delete(item.id);
+        }
+      },
+      (e) => {
+        if (active && flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+        this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`);
+      }
+    );
   }
 
   private onTurnFinished(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>): void {
@@ -2711,6 +2902,7 @@ export class SessionManager {
   }
 
   async exportMarkdown(id: string): Promise<string> {
+    assertOrdinarySession(this.get(id), id);
     return exportSessionMarkdown(this.get(id), await this.transcript(id));
   }
 

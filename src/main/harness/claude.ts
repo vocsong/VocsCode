@@ -1,17 +1,16 @@
 /** Claude Agent SDK adapter: streaming query() turns, canUseTool approvals and file-change hooks, normalized to SessionEvents. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import {
-  query,
-  type CanUseTool,
-  type HookCallback,
-  type ModelUsage,
-  type Options,
-  type PermissionResult,
-  type Query,
-  type SDKMessage,
-  type SDKUserMessage,
-  type SlashCommand
+import type {
+  CanUseTool,
+  HookCallback,
+  ModelUsage,
+  Options,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
+  SlashCommand
 } from '@anthropic-ai/claude-agent-sdk';
 import { isBuiltinReadOnlyMcpName } from '../../shared/builtin-tools';
 import { fastModeSupport } from '../../shared/fast-mode';
@@ -241,6 +240,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       } else this.ctx.log('warn', `[claude] ${kind.label} gateway MCP unavailable; skipping it for this launch`);
     }
     try {
+      const { query } = await import('@anthropic-ai/claude-agent-sdk');
       this.q = query({ prompt: this.input, options });
     } catch (error) {
       await this.gatewayBridges.closeAll();

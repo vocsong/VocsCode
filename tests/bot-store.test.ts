@@ -103,6 +103,45 @@ it.each(['claude-opus-4-6[1m]', 'anthropic/claude-opus-4-6[1m]'])('retains the e
   expect((await new BotStore(dir).read())?.conversations[0]?.binding.model).toBe(model);
 });
 
+it('persists one blocked job across concurrent starts, rejects changes, and replays after profile edits', async () => {
+  const { store, dir } = await fixture();
+  const first = new BotService(store, { list: async () => [] });
+  const second = new BotService(new BotStore(dir), { list: async () => [] });
+  await first.setPreview(true);
+  const profile = (await first.template('review')).profile;
+  const bot = await first.create(profile);
+  const draft = { botId: bot.id, expectedVersion: 1, brief: 'Review', projectId: 'a', hostOverrideId: null,
+    grants: [{ projectId: 'c', access: 'read' as const }, { projectId: 'b', access: 'read' as const }] };
+  const request = { actionId: 'start-1', draft };
+  const [a, b] = await Promise.all([first.start(request), second.start({ ...request, draft: { ...draft, grants: [...draft.grants].reverse() } })]);
+  expect(a).toMatchObject({ status: 'blocked', receipt: { sessionId: null }, job: { sessionId: null, state: 'blocked' } });
+  expect(b).toMatchObject({ receipt: a.receipt, job: a.job });
+  expect((await store.read())?.receipts).toHaveLength(1);
+  await first.edit({ botId: bot.id, expectedVersion: 1, profile: { ...profile, instructions: 'Different' } });
+  const reopened = new BotService(new BotStore(dir), { list: async () => [] });
+  expect(await reopened.start(request)).toEqual(a);
+  await expect(reopened.start({ ...request, draft: { ...draft, brief: 'Changed' } })).rejects.toMatchObject({ code: 'action_conflict' });
+});
+
+it('does not publish a start on disk failure, and does not rewrite an existing receipt on replay', async () => {
+  const { store, dir } = await fixture();
+  const service = new BotService(store, { list: async () => [] });
+  await service.setPreview(true);
+  const bot = await service.create((await service.template('review')).profile);
+  const request = { actionId: 'start-retry', draft: { botId: bot.id, expectedVersion: 1,
+    brief: 'Review', projectId: 'fixture', grants: [], hostOverrideId: null } };
+  const rename = vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('fixture disk full'), { code: 'ENOSPC' }));
+  await expect(service.start(request)).rejects.toMatchObject({ code: 'write_failed' });
+  const restarted = new BotService(new BotStore(dir), { list: async () => [] });
+  expect(await restarted.snapshot()).toMatchObject({ jobs: [], receipts: [] });
+  rename.mockRestore();
+  const committed = await restarted.start(request);
+  expect(committed).toMatchObject({ receipt: { actionId: request.actionId, sessionId: null } });
+  const writes = vi.spyOn(fs, 'rename').mockRejectedValue(new Error('replay must not write'));
+  await expect(service.start(request)).resolves.toEqual(committed);
+  expect(writes).not.toHaveBeenCalled();
+});
+
 it('ages out content-free audit entries without discarding a blocked receipt or inventing a run binding', async () => {
   const { store, dir } = await fixture();
   const botId = randomUUID();

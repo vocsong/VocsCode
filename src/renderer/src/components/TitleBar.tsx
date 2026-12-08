@@ -14,8 +14,8 @@ import { Icon, MenuItem } from './ui';
 import { ForkIntoItems } from './ForkInto';
 import { SwitchHarnessItems } from './SwitchHarness';
 import { SessionTitle } from './SessionTitle';
-import { openSettings } from './SettingsView';
-import { VestaLauncher } from './Vesta';
+import { openSettings } from '../settings-nav';
+import { VestaLauncher } from './VestaLauncher';
 import { setUiMode, useMinimalUi, useUiMode } from '../ui-mode';
 import { UI_MODES } from '../../../shared/ui-modes';
 
@@ -39,7 +39,9 @@ export function TitleBar() {
   const navForward = useStore((s) => s.navForward);
   const view = useStore((s) => s.view);
   const session = useActiveSession();
-  const title = view === 'settings' ? 'Settings · Vocs Code' : session ? `${sessionTitleText(session)} · Vocs Code` : 'Vocs Code';
+  const destination = view === 'bots' ? 'Vocs Bots' : view === 'settings' ? 'Settings' : null;
+  const place = destination ?? (session ? sessionTitleText(session) : null);
+  const title = place ? `${place} · Vocs Code` : 'Vocs Code';
 
   return (
     <div className={`titlebar ${isMac ? 'titlebar-mac' : ''} ${isWeb ? 'titlebar-web' : ''}`}>
@@ -53,9 +55,9 @@ export function TitleBar() {
       <div className="titlebar-title">
         <button type="button" className="titlebar-search" title={`${title} — search sessions and commands (${modKey}+K)`} onClick={() => useStore.getState().openPalette(true)}>
           <Icon name="search" size={13} />
-          {session && view !== 'settings'
+          {session && !destination
             ? <SessionTitle session={session} className="titlebar-search-text" />
-            : <span className="titlebar-search-text">{view === 'settings' ? 'Settings' : 'Search sessions and commands'}</span>}
+            : <span className="titlebar-search-text">{destination ?? 'Search sessions and commands'}</span>}
           <kbd className="kbd">{modKey}+K</kbd>
         </button>
       </div>

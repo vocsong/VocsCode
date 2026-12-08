@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppInstructions, TRANSCRIPT_LINK_PROMPT } from '../src/main/app-instructions';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { sessionAppendPrompt } from '../src/main/harness/system-prompt';
 import { SessionManager, type SessionManagerDeps } from '../src/main/session-manager';
@@ -67,7 +68,7 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-async function fixture(appText: string | undefined = 'App instructions.') {
+async function fixture(appText: string | undefined | ((harness: HarnessId) => Promise<string | undefined>) = 'App instructions.') {
   const store = new SessionStore(dir);
   await store.load();
   const settings = defaultSettings();
@@ -82,7 +83,7 @@ async function fixture(appText: string | undefined = 'App instructions.') {
     pushSessions: vi.fn(),
     notify: vi.fn(),
     log: vi.fn(),
-    appInstructions: async () => appText,
+    appInstructions: typeof appText === 'function' ? appText : async () => appText,
     knowledgeDigest: async () => 'Project knowledge.'
   });
   managers.push(manager);
@@ -175,5 +176,19 @@ describe('session instruction preamble', () => {
     expect(script.sent.map((input) => input.text)).toEqual(['Question']);
     const ctx = script.contexts[0];
     expect(sessionAppendPrompt(ctx.session(), await ctx.appInstructions?.())).toBe('App instructions.\n\nSession instructions.\n\nProject knowledge.');
+  });
+
+  it('delivers built-in transcript link guidance through AppInstructions.sessionPrompt across preamble and system-prompt harnesses', async () => {
+    const instructions = new AppInstructions(dir);
+    const { manager } = await fixture((harness) => instructions.sessionPrompt(harness));
+    const codex = await manager.create({ config: config('codex', ''), title: 'Codex links' });
+    await manager.send(codex.id, { text: 'Explain README' });
+    expect(script.sent[0].text).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nProject knowledge.\n\nExplain README`);
+
+    const claude = await manager.create({ config: config('claude', ''), title: 'Claude links' });
+    await manager.send(claude.id, { text: 'Explain README' });
+    expect(script.sent[1].text).toBe('Explain README');
+    const claudeCtx = script.contexts[1];
+    expect(sessionAppendPrompt(claudeCtx.session(), await claudeCtx.appInstructions?.())).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nProject knowledge.`);
   });
 });
