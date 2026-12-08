@@ -1,0 +1,22 @@
+[package]
+name = "vocs-engine-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+vocs-engine-core.workspace = true
+vocs-engine-protocol.workspace = true
+vocs-engine-store.workspace = true
+vocs-engine-transport.workspace = true
+vocs-engine-runner.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+
+[[bin]]
+name = "vocs-engine"
+path = "src/main.rs"
