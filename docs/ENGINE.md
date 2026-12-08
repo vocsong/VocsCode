@@ -78,7 +78,7 @@ Default limits, all configurable under `limits` (see `engine/README.md` for the 
 - runs `--version`, `init`, `serve`, `info`, `doctor`, a Bot Session create and read-back, and `stop`, checking that `serve` exits 0;
 - configures two provider routes with no executable, so `doctor` must launch the packaged `worker/worker.mjs` from the copy outside the checkout and report both routes `missing`; a worker that fails to load reports `unknown` and fails the case. The worker's home and appData variables point at the disposable home too;
 - on a stop timeout, kills `serve` (forcibly if needed) and fails;
-- as its last case, after cleanup, checks that the grant token appears on no command's stderr (every command, including retries and those run before the token existed) and nowhere in `serve`'s output;
+- as its last case, once `serve` has stopped or been killed (and before the smoke directory is removed), checks that the grant token appears on no command's stderr (every command, including retries and those run before the token existed) and nowhere in `serve`'s output;
 - checks that `init` inside the desktop profile is refused, and that no file under the disposable home, including the desktop profile, was added, removed or changed.
 
 It prints one JSON report with a result per case and exits 1 if any case fails. It needs no network, provider or sign-in. CI runs it on Windows and Linux in the `package` job of `.github/workflows/engine-core.yml` and uploads the package and the report as artifacts.
