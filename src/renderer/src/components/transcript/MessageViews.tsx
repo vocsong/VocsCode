@@ -1,6 +1,6 @@
 /** Message-level transcript views: pinned prompt, user bubbles, and assistant prose/reasoning. */
 import { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
 import type { TranscriptItem } from '../../../../shared/types';
 import { invoke, isWeb } from '../../api';
 import { useCanInvoke, useTranscriptCapabilities } from '../../capabilities';
@@ -127,7 +127,7 @@ interface AssistantMessageProps {
 
 export function AssistantMessage(props: AssistantMessageProps) {
   const ctx = useContext(TranscriptSessionContext);
-  if (ctx) return <AssistantMessageBody {...props} cwd={ctx.cwd} canOpenPr={ctx.canOpenPr} />;
+  if (ctx) return <AssistantMessageBody {...props} cwd={ctx.cwd} canOpenPr={ctx.canOpenPr} githubRepo={ctx.githubRepo} />;
   return <StandaloneAssistantMessage {...props} />;
 }
 
@@ -135,7 +135,8 @@ export function AssistantMessage(props: AssistantMessageProps) {
 function StandaloneAssistantMessage(props: AssistantMessageProps) {
   const cwd = useStore((s) => s.sessions.find((candidate) => candidate.id === props.sessionId)?.cwd);
   const canOpenPr = useStore((s) => !isWeb && s.activeId === props.sessionId && s.sessions.some((candidate) => candidate.id === props.sessionId));
-  return <AssistantMessageBody {...props} cwd={cwd} canOpenPr={canOpenPr} />;
+  const githubRepo = useStore((s) => githubRepoFromUrl(s.sessions.find((candidate) => candidate.id === props.sessionId)?.pullRequest?.url));
+  return <AssistantMessageBody {...props} cwd={cwd} canOpenPr={canOpenPr} githubRepo={githubRepo} />;
 }
 
 function AssistantMessageBody({
@@ -144,11 +145,12 @@ function AssistantMessageBody({
   showThinking,
   onImageExpand,
   cwd,
-  canOpenPr
-}: AssistantMessageProps & { cwd: string | undefined; canOpenPr: boolean }) {
+  canOpenPr,
+  githubRepo
+}: AssistantMessageProps & { cwd: string | undefined; canOpenPr: boolean; githubRepo?: string }) {
   // open === null means the user has not toggled; then reasoning shows only while it is being written.
   const [open, setOpen] = useState<boolean | null>(null);
-  const html = useStreamingMarkdown(item.text, item.streaming);
+  const html = useStreamingMarkdown(item.text, item.streaming, githubRepo);
   // React must leave the hydrated DOM alone when only the active pane or link capability changes.
   const markup = useMemo(() => ({ __html: html }), [html]);
   const { openFile } = useTranscriptCapabilities();

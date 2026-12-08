@@ -19,6 +19,19 @@ import { errorMessage } from './util/async';
 import { writeText } from './util/fs';
 import type { Logger } from './log';
 
+/**
+ * Short built-in guidance teaching every harness how Vocs Code's transcript turns links and paths
+ * into interactive actions (file preview, Files panel, in-app PR panel, inline images). Prepended
+ * ahead of user-authored app instructions so user rules always take precedence.
+ */
+export const TRANSCRIPT_LINK_PROMPT = [
+  'Transcript links (Vocs Code renders these as clickable actions):',
+  '- Reference files as Markdown links `[name](path)` or `[name](path#L10)` (use `[name](file:///abs/path)` for files outside the workspace) so nested or external paths stay concise and open in the file preview.',
+  '- End folder paths with `/` (e.g. `src/main/` or `[docs/](docs/)`) so they open in the Files panel.',
+  '- Link GitHub PRs, issues, and CI runs with full `https://github.com/...` URLs so PRs open in-app and issues/runs open in the browser.',
+  '- Embed local workspace images with `![alt](path.png)` so they render inline.'
+].join('\n');
+
 export class AppInstructions {
   private readonly root: string;
 
@@ -61,6 +74,15 @@ export class AppInstructions {
     const parts = await Promise.all((['global', appInstructionScope(harness)] as AppInstructionScope[]).map(async (scope) => (await this.readOne(scope)).content.trim()));
     const text = parts.filter(Boolean).join('\n\n');
     return text || undefined;
+  }
+
+  /**
+   * The full app-layer prompt passed to every harness session: built-in transcript link guidance
+   * followed by any user-authored global and harness-family instructions.
+   */
+  async sessionPrompt(harness: HarnessId): Promise<string> {
+    const user = await this.effective(harness);
+    return user ? `${TRANSCRIPT_LINK_PROMPT}\n\n${user}` : TRANSCRIPT_LINK_PROMPT;
   }
 
   private fileFor(scope: AppInstructionScope): string {

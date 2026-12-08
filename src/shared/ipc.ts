@@ -6,7 +6,7 @@ import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './h
 import type {
   BotCatalog, BotChatRequest, BotChatResult, BotEditRequest, BotJobDraft, BotJobStartRequest, BotJobStartResult,
   BotMemoryEditRequest, BotPreferences, BotPreflight, BotPreviewStatus, BotProfile, BotProfileInput,
-  BotResult, BotSnapshot, BotTemplate, BotVersionRequest
+  BotBoundJob, BotManagedHistory, BotManagedSessionEvent, BotManagedStopResult, BotRevokeGrantRequest, BotResult, BotSnapshot, BotTemplate, BotVersionRequest
 } from './bots';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
@@ -259,6 +259,10 @@ export interface IpcContract {
   'bots:preflight': [BotJobDraft, BotResult<BotPreflight>];
   'bots:start': [BotJobStartRequest, BotResult<BotJobStartResult>];
   'bots:chat': [BotChatRequest, BotResult<BotChatResult>];
+  'bots:history': [{ sessionId: string }, BotResult<BotManagedHistory>];
+  'bots:stop': [{ sessionId: string }, BotResult<BotManagedStopResult>];
+  'bots:clearCheck': [{ sessionId: string }, BotResult<BotBoundJob>];
+  'bots:revokeGrant': [BotRevokeGrantRequest, BotResult<BotBoundJob>];
 
   /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
   'sharedSkills:list': [void, SharedSkillInfo[]];
@@ -488,6 +492,8 @@ export interface IpcContract {
   'git:pullRequests': [{ sessionId: string }, GitPullRequestList];
   /** Loads the exact GitHub pull request and conversation named by a desktop transcript link. */
   'git:pullRequest': [{ sessionId: string; url: string }, GitPullRequestDetail];
+  /** Resolves the session's `owner/repo` GitHub slug from origin so transcripts can link `PR #N`. */
+  'git:repoSlug': [{ sessionId: string }, string | null];
   /** Pulls the repo's issues (all states) from GitHub through gh, for the Git panel's Issues view. */
   'git:issues': [{ sessionId: string }, GitIssueList];
   /** Pulls one issue's conversation comments through gh, for the Git panel's issue preview. */
@@ -605,6 +611,7 @@ export type IpcResponse<K extends IpcChannel> = IpcContract[K][1];
 /** Push channels main -> renderer. */
 export const PUSH_CHANNELS = {
   sessionEvent: 'push:sessionEvent',
+  botsSessionEvent: 'push:botsSessionEvent',
   sessionsChanged: 'push:sessionsChanged',
   settingsChanged: 'push:settingsChanged',
   focusSession: 'push:focusSession',
@@ -623,6 +630,7 @@ export const PUSH_CHANNELS = {
 
 export type PushPayloads = {
   'push:sessionEvent': SessionEventEnvelope;
+  'push:botsSessionEvent': BotManagedSessionEvent;
   'push:sessionsChanged': SessionMeta[];
   'push:settingsChanged': AppSettings;
   'push:focusSession': { sessionId: string };

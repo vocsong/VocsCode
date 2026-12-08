@@ -1,5 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
 import type { ModelRef, ProviderConfig } from '../shared/types';
 import { backgroundHeaders, selectBackgroundModel } from './agents/model';
 import { STATIC_MODELS_BY_PROVIDER } from './models/static-models';
@@ -133,6 +132,7 @@ async function askBackgroundModel(
     const apiKey = await resolveProviderApiKey(provider, getSecret);
     const thinks = thinksBeforeAnswering(provider, model);
     if (isAnthropicProvider(provider)) {
+      const { default: Anthropic } = await import('@anthropic-ai/sdk');
       const client = new Anthropic({ apiKey, baseURL: provider.baseUrl, maxRetries: 1, defaultHeaders: headers, fetch: credentialFetch() });
       const msg = await client.messages.create(
         { model, max_tokens: thinks ? TITLE_REASONING_MAX_TOKENS : TITLE_MAX_TOKENS, system, messages: [{ role: 'user', content: sample }] },
@@ -144,6 +144,7 @@ async function askBackgroundModel(
       }
       return { text: msg.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join(' ') };
     }
+    const { default: OpenAI } = await import('openai');
     const client = new OpenAI({ apiKey: apiKey || 'not-needed', baseURL: provider.baseUrl, maxRetries: 1, defaultHeaders: headers, fetch: credentialFetch() });
     // Reasoning models (o-series, gpt-5) reject max_tokens and spend the budget on thinking
     // before any text arrives, so they need max_completion_tokens and low effort. Other thinking

@@ -12,6 +12,30 @@ const CATALOG_DISABLED_BUILTINS = ['codemode', 'tool-search', 'mcp'];
 
 class StartupError extends Error {}
 
+// vstack's installer and the vfeature playbook put this same builder watcher in Pi profiles. Pi
+// keeps both copies and reports each shared tool as a conflict; let the profile copy win.
+const BUNDLED_WATCHER = /[\\/]vfeature[\\/]pi[\\/]builder-wake\.ts$/;
+const WATCHER_CONFLICT = /^Tool "builder_(?:un)?watch" conflicts with (.+)$/;
+
+function yieldBundledWatcher(result, extensionPaths) {
+  const bundled = extensionPaths.find((file) => BUNDLED_WATCHER.test(file));
+  if (!bundled) return result;
+  const key = (file) => (process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file));
+  const isBundled = (file) => typeof file === 'string' && key(file) === key(bundled);
+  const conflicts = result.errors.filter(({ path: file, error }) => {
+    const owner = WATCHER_CONFLICT.exec(error)?.[1];
+    return owner !== undefined && (isBundled(file) || isBundled(owner));
+  });
+  if (!conflicts.length) return result;
+  const extensions = result.extensions.filter((extension) => !isBundled(extension.path) && !isBundled(extension.resolvedPath));
+  // Yield only to exactly one remaining copy that owns both tools. Two other watchers still conflict,
+  // and a partial one would leave the session with half the watcher.
+  const owners = (tool) => extensions.filter((extension) => extension.tools?.has?.(tool));
+  const [watch, unwatch] = [owners('builder_watch'), owners('builder_unwatch')];
+  if (watch.length !== 1 || unwatch.length !== 1 || watch[0] !== unwatch[0]) return result;
+  return { ...result, extensions, errors: result.errors.filter((error) => !conflicts.includes(error)) };
+}
+
 async function loadPi(root) {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 19)) {
@@ -169,7 +193,8 @@ async function start() {
           // The override takes literal text; Pi's appendSystemPrompt input also interprets paths.
           appendSystemPromptOverride: () => [...appendedPrompts],
         } : {}),
-        extensionsOverride: (result) => {
+        extensionsOverride: (loaded) => {
+          const result = yieldBundledWatcher(loaded, extensionPaths);
           if (requiredApprovals && !result.extensions.some(({ path: extensionPath, handlers }) =>
             extensionPath === requiredApprovals && handlers.get('tool_call')?.length && handlers.get('session_start')?.length)) {
             throw new StartupError('Vocs Code’s required Pi approvals extension did not load. No prompt was accepted. Reinstall Vocs Code.');
