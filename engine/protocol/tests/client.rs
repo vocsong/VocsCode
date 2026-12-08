@@ -40,7 +40,7 @@ fn client_goldens_round_trip() {
         .unwrap();
         assert_eq!(line, encoded + "\n", "{name}");
     }
-    assert_eq!(counts, [15, 20, 18, 1]);
+    assert_eq!(counts, [15, 21, 18, 1]);
 }
 
 #[test]
@@ -152,12 +152,17 @@ fn request_id_limit_counts_characters_not_bytes() {
 fn info_and_doctor_reject_invalid_nested_fields_and_check_order() {
     let info = include_str!("golden/client/engine.info.success.json");
     let doctor = include_str!("golden/client/runner.doctor.success.json");
+    let routes = include_str!("golden/client/runner.doctor.routes.success.json");
     for invalid in [
         info.replace(r#""arch":"x86_64""#, r#""arch":"x86_64","extra":true"#),
         doctor.replace(r#""detail":null"#, r#""detail":null,"extra":true"#),
         doctor.replace(r#","detail":null"#, ""),
         doctor.replace("state_directory", "store"),
         doctor.replace("unknown", "runtime_missing"),
+        routes.replace("route.antigravity", "harness"),
+        routes.replace("api_key", "not_an_auth_route"),
+        routes.replace("fresh", "stopped"),
+        routes.replace(r#","checked_ms":1796600000000"#, ""),
     ] {
         assert_eq!(
             Reply::decode(invalid.as_bytes()),
@@ -169,6 +174,56 @@ fn info_and_doctor_reject_invalid_nested_fields_and_check_order() {
         panic!("expected doctor")
     };
     checks.swap(0, 1);
+    assert!(serde_json::to_string(&reply).is_err());
+}
+
+#[test]
+fn doctor_codec_rejects_auth_on_the_five_local_checks() {
+    let reply = Reply::decode(include_bytes!("golden/client/runner.doctor.success.json")).unwrap();
+    for i in 0..5 {
+        let mut unchecked = serde_json::to_value(&reply).unwrap();
+        unchecked["checks"][i]["auth"] = "subscription".into();
+        assert_eq!(
+            Reply::decode(&serde_json::to_vec(&unchecked).unwrap()),
+            Err(ErrorCode::InvalidRequest)
+        );
+        let mut invalid = reply.clone();
+        let ReplyBody::Doctor { checks, .. } = &mut invalid.result else {
+            unreachable!()
+        };
+        checks[i].auth = Some(worker::RouteAuth::Subscription);
+        assert!(serde_json::to_string(&invalid).is_err());
+    }
+}
+
+#[test]
+fn doctor_codec_allows_at_most_eight_route_checks() {
+    let mut reply = Reply::decode(include_bytes!(
+        "golden/client/runner.doctor.routes.success.json"
+    ))
+    .unwrap();
+    let ReplyBody::Doctor { checks, .. } = &mut reply.result else {
+        panic!("expected doctor")
+    };
+    let route = checks.last().unwrap().clone();
+    checks.resize(13, route.clone());
+    let mut unchecked = serde_json::to_value(&reply).unwrap();
+    assert_eq!(
+        Reply::decode(&serde_json::to_vec(&unchecked).unwrap()),
+        Ok(reply.clone())
+    );
+    unchecked["checks"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(&route).unwrap());
+    assert_eq!(
+        Reply::decode(&serde_json::to_vec(&unchecked).unwrap()),
+        Err(ErrorCode::InvalidRequest)
+    );
+    let ReplyBody::Doctor { checks, .. } = &mut reply.result else {
+        unreachable!()
+    };
+    checks.push(route);
     assert!(serde_json::to_string(&reply).is_err());
 }
 

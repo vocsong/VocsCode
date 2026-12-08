@@ -1,0 +1,7 @@
+{
+  "claude_command_ms": 3000,
+  "antigravity_check_ms": 12000,
+  "child_exit_grace_ms": 1500,
+  "kill_tree_ms": 5000,
+  "worker_margin_ms": 3500
+}

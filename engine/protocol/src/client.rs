@@ -194,7 +194,8 @@ pub enum ReplyBody {
             deserialize_with = "doctor_checks",
             serialize_with = "encode_doctor_checks"
         )]
-        checks: [DoctorCheck; 5],
+        checks: Vec<DoctorCheck>,
+        readiness: DoctorReadiness,
     },
     Session {
         snapshot: Box<SessionView>,
@@ -223,6 +224,23 @@ pub enum Readiness {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessState {
+    Fresh,
+    Stale,
+    Running,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorReadiness {
+    pub state: ReadinessState,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub checked_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
@@ -238,6 +256,10 @@ pub enum CheckName {
     WorkerProgram,
     Containment,
     Harness,
+    #[serde(rename = "route.claude-code")]
+    ClaudeCode,
+    #[serde(rename = "route.antigravity")]
+    Antigravity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,10 +270,14 @@ pub struct DoctorCheck {
     /// Caller supplies sanitized detail, never account names, private paths or secrets.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<crate::worker::RouteAuth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
-fn doctor_checks<'de, D: serde::Deserializer<'de>>(de: D) -> Result<[DoctorCheck; 5], D::Error> {
-    let checks = <[DoctorCheck; 5]>::deserialize(de)?;
+fn doctor_checks<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<DoctorCheck>, D::Error> {
+    let checks = Vec::<DoctorCheck>::deserialize(de)?;
     if !ordered_checks(&checks) {
         return Err(serde::de::Error::custom("invalid doctor check order"));
     }
@@ -259,7 +285,7 @@ fn doctor_checks<'de, D: serde::Deserializer<'de>>(de: D) -> Result<[DoctorCheck
 }
 
 fn encode_doctor_checks<S: serde::Serializer>(
-    checks: &[DoctorCheck; 5],
+    checks: &[DoctorCheck],
     ser: S,
 ) -> Result<S::Ok, S::Error> {
     if !ordered_checks(checks) {
@@ -268,15 +294,23 @@ fn encode_doctor_checks<S: serde::Serializer>(
     checks.serialize(ser)
 }
 
-fn ordered_checks(checks: &[DoctorCheck; 5]) -> bool {
+fn ordered_checks(checks: &[DoctorCheck]) -> bool {
     use CheckName::*;
-    checks.iter().map(|check| check.name).eq([
+    let Some((local, routes)) = checks.split_at_checked(5) else {
+        return false;
+    };
+    local.iter().map(|check| check.name).eq([
         StateDirectory,
         Store,
         WorkerProgram,
         Containment,
         Harness,
-    ])
+    ]) && local.iter().all(|check| check.auth.is_none())
+        && local.iter().all(|check| check.version.is_none())
+        && routes.len() <= crate::worker::MAX_DOCTOR_ROUTES
+        && routes
+            .iter()
+            .all(|check| matches!(check.name, ClaudeCode | Antigravity))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

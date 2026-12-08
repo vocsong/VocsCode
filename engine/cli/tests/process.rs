@@ -131,6 +131,294 @@ fn config_rejects_unknown_fields() {
     assert!(p.starts().is_empty());
 }
 
+fn readiness_config(p: &Profile, script: &str) -> PathBuf {
+    let cfg = p.config(script);
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["readiness"] = json!([
+        {"route":"antigravity", "binary":null},
+        {"route":"claude-code", "binary":p.temp.0.join("not-a-real-provider")},
+    ]);
+    config["worker"]["env"] = json!({
+        "VOCS_FIXTURE_PROBE_STATE": "{session_state}",
+        "VOCS_FIXTURE_SAMPLE": "fake-secret-fixture-detail"
+    });
+    fs::write(&cfg, config.to_string()).unwrap();
+    cfg
+}
+
+fn doctor_snapshot(p: &Profile, who: &str) -> Value {
+    use vocs_engine_transport::{ClientTransport, FileMailbox, PrivateDir};
+    let frame = vocs_engine_transport::Frame {
+        grant: p.token(who),
+        request: serde_json::value::to_raw_value(&json!({
+            "v":1, "request_id":"doctor-snapshot", "op":"runner.doctor",
+            "target":"local", "harness":"pi", "auth_route":"offline",
+        }))
+        .unwrap(),
+    };
+    let mailbox = FileMailbox::open(PrivateDir::open(&p.state()).unwrap()).unwrap();
+    let reply = mailbox
+        .send(
+            &frame,
+            Some("doctor-snapshot"),
+            std::time::Duration::from_secs(2),
+        )
+        .expect("a bound on mailbox response time, not on the provider probe");
+    serde_json::to_value(reply).unwrap()
+}
+
+#[test]
+fn doctor_does_not_block_a_streaming_turn_and_stop_cancels_the_probe_tree() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor-timeout");
+    let setup = p.serve(&cfg);
+    let id = p.create("doctor-overlap", None);
+    setup.stop();
+    p.issue("viewer", &id, &["--view"]);
+    let lock = p.temp.0.join("fake-cli.lock");
+    let gate = p.temp.0.join("stream-gate");
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["worker"]["env"]["VOCS_FIXTURE_CLI_LOCK"] = json!(lock);
+    config["worker"]["env"]["VOCS_FIXTURE_STREAM_GATE"] = json!(gate);
+    fs::write(&cfg, config.to_string()).unwrap();
+
+    let server = p.serve(&cfg);
+    p.acquire(OWNER, &id, "activate");
+    p.submit(&id, "active-turn");
+    let before = p.wait_for(&id, "turn running before doctor", |s| {
+        s["attempt"]["phase"] == "running"
+    });
+    let seq = before["seq"].as_u64().unwrap();
+    let first = doctor_snapshot(&p, "viewer");
+    assert_eq!(
+        first["readiness"],
+        json!({"state":"running", "checked_ms":null})
+    );
+    assert_eq!(
+        first["checks"][5]["detail"],
+        "Readiness check started; run doctor again in a few seconds."
+    );
+    until("hanging fixture CLI has locked its file", || {
+        lock.with_extension("ready").is_file().then_some(())
+    });
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)
+        .unwrap();
+    assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+
+    fs::write(gate, b"release more than a supervisor queue of events").unwrap();
+    assert_eq!(p.rpc(OWNER, &["info"])["outcome"], "info");
+    p.wait_for(&id, "streaming turn completes during probe", |s| {
+        s["attempt"]["outcome"]["kind"] == "completed"
+    });
+    let tail = p.events(&id, seq);
+    assert_eq!(
+        tail.iter()
+            .filter(|e| e["kind"] == "transcript"
+                && e["data"]["event"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("fixture overlap ")))
+            .count(),
+        8
+    );
+    for who in ["viewer", OWNER, "viewer"] {
+        assert_eq!(doctor_snapshot(&p, who)["readiness"], first["readiness"]);
+    }
+    // The replies are immediate; give any incorrectly scheduled worker time to reach
+    // the launch log, while the fake CLI is still deliberately holding its lock.
+    let observe_until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while std::time::Instant::now() < observe_until {
+        assert_eq!(
+            p.starts().len(),
+            2,
+            "one Session worker and one probe worker"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)),
+        "fake CLI is still hanging"
+    );
+    server.stop();
+    assert_eq!(
+        p.starts().len(),
+        2,
+        "no second probe during the refresh or shutdown"
+    );
+    assert!(
+        file.try_lock().is_ok(),
+        "stopping the engine didn't end the probe's CLI"
+    );
+}
+
+#[test]
+fn viewer_doctor_reuses_a_completed_probe_and_cli_does_not_print_it_as_new() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor");
+    let setup = p.serve(&cfg);
+    let id = p.create("doctor-cache", None);
+    setup.stop();
+    p.issue("viewer", &id, &["--view"]);
+    let server = p.serve(&cfg);
+
+    // The CLI's first call waits past `running`, even under a viewer-only grant.
+    let first = p.rpc("viewer", &["doctor"]);
+    assert_eq!(first["readiness"]["state"], "fresh");
+    assert!(first["readiness"]["checked_ms"].is_u64());
+    for _ in 0..4 {
+        let latest = doctor_snapshot(&p, "viewer");
+        assert_eq!(latest["readiness"], first["readiness"]);
+        assert_eq!(latest["checks"], first["checks"]);
+    }
+    let timeout = p.invoke(Some("viewer"), &["doctor", "--timeout-ms", "400"], 3);
+    assert_eq!(timeout["outcome"], "error");
+    assert_eq!(timeout["exit_code"], 3);
+    assert_eq!(
+        p.starts().len(),
+        1,
+        "only one probe in the freshness window"
+    );
+    server.stop();
+}
+
+#[test]
+fn doctor_adds_sanitized_checks_in_config_order_without_writing_the_store() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor");
+    let server = p.serve(&cfg);
+    let id = p.create("existing-bot", None);
+    let events = p.events(&id, 0);
+    assert_eq!(events.len(), 1);
+    let snapshot = p.snapshot(OWNER, &id);
+    let db_path = p.state().join("engine.sqlite3");
+    let store_before = (
+        fs::read(&db_path).unwrap(),
+        fs::metadata(&db_path).unwrap().modified().unwrap(),
+    );
+
+    let doctor = p.rpc(OWNER, &["doctor"]);
+    let checks = doctor["checks"].as_array().unwrap();
+    assert_eq!(
+        checks
+            .iter()
+            .map(|v| str_field(v, "name"))
+            .collect::<Vec<_>>(),
+        [
+            "state_directory",
+            "store",
+            "worker_program",
+            "containment",
+            "harness",
+            "route.antigravity",
+            "route.claude-code",
+        ]
+    );
+    assert_eq!(
+        checks[5],
+        json!({"name":"route.antigravity", "status":"sign_in_needed", "detail":null})
+    );
+    assert_eq!(
+        checks[6],
+        json!({"name":"route.claude-code", "status":"route_mismatch", "detail":"Fixture CLI reports a different route.", "auth":"api_key", "version":"CLI build (preview)"})
+    );
+    let wire = doctor.to_string().to_lowercase();
+    for sensitive in [
+        p.temp.0.file_name().unwrap().to_str().unwrap(),
+        "fixture@example.invalid",
+        "private-account",
+        "fake-secret-fixture-detail",
+    ] {
+        assert!(
+            !wire.contains(&sensitive.to_lowercase()),
+            "unsafe doctor detail"
+        );
+    }
+    p.assert_redacted(&wire);
+    assert_eq!(p.snapshot(OWNER, &id), snapshot);
+    assert_eq!(p.events(&id, 0), events);
+    assert_eq!(
+        (
+            fs::read(&db_path).unwrap(),
+            fs::metadata(&db_path).unwrap().modified().unwrap()
+        ),
+        store_before
+    );
+    assert_eq!(fs::read_dir(p.state().join("workers")).unwrap().count(), 0);
+    assert!(!fs::read_dir(p.state()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("probe-")
+    }));
+    let [pid] = p
+        .starts()
+        .try_into()
+        .expect("exactly the fixture probe worker");
+    assert!(p.worker_gone(pid));
+    server.stop();
+}
+
+#[test]
+fn doctor_reports_all_routes_unknown_after_a_probe_failure() {
+    for (scenario, program, reason) in [
+        ("missing", "missing", "Readiness worker program is missing."),
+        (
+            "doctor-extra",
+            "ready",
+            "Readiness worker protocol violation.",
+        ),
+        (
+            "doctor-swapped",
+            "ready",
+            "Readiness worker protocol violation.",
+        ),
+    ] {
+        let p = Profile::init();
+        let server = p.serve(&readiness_config(&p, scenario));
+        let doctor = p.rpc(OWNER, &["doctor"]);
+        let checks = doctor["checks"].as_array().unwrap();
+        assert_eq!(
+            checks[..5]
+                .iter()
+                .map(|v| str_field(v, "status"))
+                .collect::<Vec<_>>(),
+            ["ready", "ready", program, "unknown", "unknown"]
+        );
+        assert_eq!(
+            &checks[5..],
+            &[
+                json!({"name":"route.antigravity", "status":"unknown", "detail":reason}),
+                json!({"name":"route.claude-code", "status":"unknown", "detail":reason}),
+            ]
+        );
+        server.stop();
+    }
+}
+
+#[test]
+fn readiness_config_rejects_unknown_routes_keys_and_nonabsolute_paths() {
+    let p = Profile::init();
+    let cfg = readiness_config(&p, "doctor");
+    let config: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    let route = json!({"route":"claude-code", "binary":null});
+    for invalid in [
+        json!([{"route":"pi", "binary":null}]),
+        json!([{"route":"claude-code", "binary":null, "key":"not allowed"}]),
+        json!([{"route":"claude-code", "binary":"relative"}]),
+        json!([{"route":"claude-code"}]),
+        json!(vec![route; 9]),
+    ] {
+        let mut config = config.clone();
+        config["readiness"] = invalid;
+        fs::write(&cfg, config.to_string()).unwrap();
+        p.invoke(None, &["serve", "--config", cfg.to_str().unwrap()], 2);
+    }
+    assert!(p.starts().is_empty());
+}
+
 fn approval_disconnect(decision: &str) {
     let p = Profile::init();
     let script = json!({"turns":[{"events":[],"decision":decision}]}).to_string();

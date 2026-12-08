@@ -9,6 +9,8 @@ mod local;
 #[cfg(any(windows, target_os = "linux"))]
 mod options;
 #[cfg(any(windows, target_os = "linux"))]
+mod readiness;
+#[cfg(any(windows, target_os = "linux"))]
 mod serve;
 #[cfg(any(windows, target_os = "linux"))]
 mod supervise;
