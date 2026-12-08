@@ -117,6 +117,11 @@ Opt-in runs:
 - **Vocs Engine Pi worker (no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/engine-worker.integration.test.ts`.
   Checks allow, deny and stop at a held write against the scripted Pi 1.8.0 provider and verifies that fake credentials never reach Pi. The auth-store refusal case runs without the SDK.
+- **Vocs Engine CLI with offline Pi (Windows or Linux, Node 22 and Pi SDK 1.8.0):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/engine-check.mjs pi`.
+  Proves a completed scripted read, process cleanup, and allow-once and deny of a real disposable write across CLI reconnect. The worker preload and Pi extension observe that neither process attempted an outbound connection or lookup through the hooked Node network APIs during the run, from probe installation through exit. This is not a packet-level guarantee. The normal Rust suite reports these cases as ignored.
+- **Vocs Engine provider readiness (ENG-09):** `node scripts/engine-check.mjs readiness` builds the real worker and CLI on Windows or Linux and checks invalid authentication with fake CLIs only, no turn dispatch and no secret leakage. The normal Rust suite leaves this case ignored.
+- **Vocs Engine package (ENG-01, ENG-08):** `node scripts/package-engine.mjs` builds the standalone package under `dist/engine-package/`, then `node scripts/engine-smoke.mjs dist/engine-package/vocs-engine-<version>-<os>-<arch>` smokes a copy outside the checkout with a disposable home and a fake desktop profile. No network or provider. Add `--package <package-dir>` to `engine-check.mjs test`, `pi` or `readiness` to run the CLI suites against the package's binary and worker instead of the Cargo build. CI runs the package, the smoke, and `test` and `readiness` with `--package` on Windows and Linux in `engine-core.yml`; see [ENGINE.md](ENGINE.md).
 - On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
   runs.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
