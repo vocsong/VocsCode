@@ -82,10 +82,10 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     // The turn's work sits behind its header — one per stretch of work around the approval.
     for (const head of await win.locator('.work-head').all()) await head.click();
     expect(await win.locator('.tool-card').count()).toBe(2);
-    expect(await win.locator('.tool-name').allTextContents()).toEqual(['write_file', 'grep']);
+    expect(await win.locator('.tool-name').allTextContents()).toEqual(['Write file', 'Search files']);
     // Successful cards no longer show a status badge; the rendered state still distinguishes done from errors.
     expect(await win.locator('.tool-card.tool-done').count()).toBe(2);
-    const grep = win.locator('.tool-card').filter({ has: win.locator('.tool-name', { hasText: /^grep$/ }) });
+    const grep = win.locator('.tool-card').filter({ has: win.locator('.tool-name', { hasText: /^Search files$/ }) });
     await grep.getByRole('button').first().click();
     expect(await grep.innerText()).toContain('approved by vocs code');
     await win.getByRole('button', { name: 'Changes', exact: true }).click();
