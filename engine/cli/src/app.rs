@@ -223,16 +223,21 @@ fn client(state: &Path, command: &str, action: &str, mut flags: Flags) -> Result
         let reply = mailbox
             .send(&frame, Some(&request.request_id), wait)
             .map_err(Failure::transport)?;
-        // No route checks means there is nothing to wait for. Errors are also final.
-        if !doctor
-            || !matches!(&reply.result, ReplyBody::Doctor { checks, readiness, .. }
-            if checks.len() > 5 && readiness.checked_ms.is_none_or(|ms| ms <= started_ms))
-        {
+        if !doctor || !awaiting_completion(&reply.result, started_ms) {
             return show_reply(&reply);
         }
         std::thread::sleep(remaining()?.min(Duration::from_millis(200)));
         request.request_id = local::random()?;
     }
+}
+
+/// Whether to ask a doctor again: the reply has route checks but no probe completion from the
+/// command's start onwards. No route checks means there is nothing to wait for, and errors are
+/// final. Wall-clock milliseconds are coarse, so a completion in the very millisecond the command
+/// started is current: a fast engine can admit the request and finish a failing probe within it.
+fn awaiting_completion(reply: &ReplyBody, started_ms: u64) -> bool {
+    matches!(reply, ReplyBody::Doctor { checks, readiness, .. }
+        if checks.len() > 5 && readiness.checked_ms.is_none_or(|ms| ms < started_ms))
 }
 
 fn show_reply(reply: &Reply) -> Result<u8> {
@@ -377,5 +382,71 @@ fn follow_events(
             }
             Err(error) => return Err(Failure::transport(error)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vocs_engine_protocol::{
+        CheckName, DoctorCheck, DoctorReadiness, Readiness, ReadinessState, ReplyBody,
+    };
+
+    use super::awaiting_completion;
+
+    fn doctor(routes: usize, checked_ms: Option<u64>) -> ReplyBody {
+        let names = [
+            CheckName::StateDirectory,
+            CheckName::Store,
+            CheckName::WorkerProgram,
+            CheckName::Containment,
+            CheckName::Harness,
+            CheckName::ClaudeCode,
+            CheckName::Antigravity,
+        ];
+        ReplyBody::Doctor {
+            target: "local".into(),
+            harness: "pi".into(),
+            checks: names[..5 + routes]
+                .iter()
+                .map(|&name| DoctorCheck {
+                    name,
+                    status: Readiness::Unknown,
+                    detail: None,
+                    auth: None,
+                    version: None,
+                })
+                .collect(),
+            readiness: DoctorReadiness {
+                state: ReadinessState::Fresh,
+                checked_ms,
+            },
+        }
+    }
+
+    #[test]
+    fn a_doctor_waits_only_for_a_completion_from_before_the_command() {
+        let started = 1_000;
+        assert!(
+            awaiting_completion(&doctor(2, None), started),
+            "no completion yet"
+        );
+        assert!(
+            awaiting_completion(&doctor(2, Some(started - 1)), started),
+            "older completion"
+        );
+        assert!(
+            !awaiting_completion(&doctor(2, Some(started)), started),
+            "a completion in the command's own millisecond is current"
+        );
+        assert!(!awaiting_completion(&doctor(2, Some(started + 1)), started));
+        assert!(
+            !awaiting_completion(&doctor(0, None), started),
+            "no routes, nothing to wait for"
+        );
+        let error = ReplyBody::Error {
+            code: vocs_engine_protocol::ErrorCode::NotAuthorized,
+            message: "no".into(),
+        };
+        assert!(!awaiting_completion(&error, started), "errors are final");
     }
 }
