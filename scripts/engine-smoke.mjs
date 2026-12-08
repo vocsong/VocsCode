@@ -222,7 +222,16 @@ try {
   const scope = serveClosed
     ? "all of serve's output"
     : serve ? "serve's output captured before it was abandoned" : 'no serve output (serve did not start)';
-  record('ENG-01', 'the grant token never reaches stderr or serve output', token && !stderrs.some(leaked) && !leaked(serveErr) && !leaked(serveOut), token ? `checked ${stderrs.length} commands' stderr and ${scope}` : 'no token was issued, so nothing could be checked');
+  // Every source is scanned, so the detail names every place the token was found.
+  const found = [
+    ...stderrs.flatMap((text, index) => (leaked(text) ? [`stderr of command ${index + 1}`] : [])),
+    ...(leaked(serveErr) ? ["serve's stderr"] : []),
+    ...(leaked(serveOut) ? ["serve's stdout"] : []),
+  ];
+  const detail = !token
+    ? 'no token was issued, so nothing could be checked'
+    : `checked ${stderrs.length} commands' stderr and ${scope}; ${found.length ? `token found in ${found.join(', ')}` : 'token not found'}`;
+  record('ENG-01', 'the grant token never reaches stderr or serve output', token && found.length === 0, detail);
   if (!keep) {
     try {
       rmSync(root, { recursive: true, force: true, maxRetries: 5 });
