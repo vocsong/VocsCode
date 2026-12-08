@@ -1156,7 +1156,7 @@ Ready first: CE1. Then CE2 and CE3 in parallel. CTX-M3 onward starts only after 
 
 - [x] CE1 Capability audit, trace types and the read-only observer
 - [ ] CE2 Normalized context events, the Inspector and export
-- [ ] CE3 Offline benchmark runner and baseline manifests
+- [x] CE3 Offline benchmark runner and baseline manifests
 
 ### CTX-M0 capability audit (CE1)
 
@@ -1181,6 +1181,12 @@ Deviations from H19 and CA02:
 - The observer can never stop a session. A missing observer file, or a missing `context-trace.ts` beside it, leaves tracing off with a warning. An observer that fails to load (for example, one that throws while Pi imports it) is dropped by the SDK worker, which starts the session without it; every other extension keeps the worker's rule that a load failure is fatal. Its registration is guarded as well.
 - Records carry no identifier other than their `sequence`: an inference ID supplied by the worker could not be verified, so the host would be storing a value it cannot check.
 - With tracing off, a notice that happens to start with the trace marker is handled exactly as before tracing existed (shown as information), so sessions that did not opt in are unchanged (CTX-08).
+
+### CE3 notes
+
+- The runner, tasks and first reference results are described in [docs/CONTEXT-BENCHMARK.md](../CONTEXT-BENCHMARK.md).
+- vstack has not published the shared evaluation record yet (vstack slice DI4). Until it does, `runs.jsonl` uses the H10.5 shape plus `variable`, `grade` and `startedAt`, at `schemaVersion: 1`. Per-category context bytes are flat `metrics` entries (`bytes.<category>`), so `metrics` stays numbers or `null`. Missing usage is an `invalid` outcome with the reason in `limitations`, since H10.5 has no separate missing-data outcome. When DI4 lands, this record is aligned to it and the schema version bumped; the record is never changed in place.
+- The scripted provider reports a quarter of each request body's bytes as its prompt tokens, so token numbers are reproducible but not realistic. Bytes are measured.
 
 ### Open
 
