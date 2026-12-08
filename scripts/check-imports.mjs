@@ -55,6 +55,41 @@ export const MAIN_ELECTRON_IMPORTERS = [
   'src/main/windows-shell-identity.ts',
 ];
 
+/** The renderer entry: everything statically reachable from it is parsed before the window paints. */
+export const RENDERER_ENTRY = 'src/renderer/src/main.tsx';
+
+/**
+ * Modules that must stay off the renderer's first-paint import graph because of what they cost to
+ * parse, not because of where they sit in the layers. Each is behind an explicit navigation — a
+ * non-chat view, a dialog, a panel tab — so its chunk is read on demand. Reachability is computed
+ * over static value imports only; a dynamic import is a chunk boundary, so it does not count.
+ */
+export const FIRST_PAINT_DEFERRED = [
+  // xterm.js and its addons — the terminal panel and the shortcuts that open it.
+  'src/renderer/src/terminal/host.ts',
+  // The automation schema, which pulls zod, and the local-control wire beside it.
+  'src/shared/control.ts',
+  'src/shared/local-control.ts',
+  // Views reached only by switching the main pane.
+  'src/renderer/src/components/SettingsView.tsx',
+  'src/renderer/src/components/AnalyticsDashboard.tsx',
+  'src/renderer/src/components/SkillsView.tsx',
+  'src/renderer/src/components/McpView.tsx',
+  'src/renderer/src/components/analytics/charts.tsx',
+  'src/renderer/src/components/analytics/model.ts',
+  // Dialogs and overlays reached only by opening them.
+  'src/renderer/src/components/NewSessionDialog.tsx',
+  'src/renderer/src/components/HousekeepDialog.tsx',
+  'src/renderer/src/components/OnboardingWizard.tsx',
+  'src/renderer/src/components/FilePreviewPane.tsx',
+  'src/renderer/src/components/bots/BotsView.tsx',
+  'src/renderer/src/components/Vesta.tsx',
+  // Panel tabs other than the default Changes view.
+  'src/renderer/src/components/KnowledgeTab.tsx',
+  'src/renderer/src/components/ProcessesTab.tsx',
+  'src/renderer/src/components/SessionUsage.tsx',
+];
+
 const SCOPE = ['src', 'relay/src'];
 const SOURCE_EXT = /\.(ts|tsx|mts|cts)$/;
 const isTestFile = (rel) => /\.test\.(ts|tsx)$/.test(rel);
@@ -114,8 +149,8 @@ export function importsOf(fileName, text) {
   const kind = fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, kind);
   const found = [];
-  const add = (node, typeOnly) => {
-    if (node && ts.isStringLiteralLike(node)) found.push({ spec: node.text, typeOnly, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
+  const add = (node, typeOnly, dynamic = false) => {
+    if (node && ts.isStringLiteralLike(node)) found.push({ spec: node.text, typeOnly, dynamic, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
   };
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) add(node.moduleSpecifier, !!node.importClause?.isTypeOnly);
@@ -125,7 +160,8 @@ export function importsOf(fileName, text) {
     else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       let specifier = node.arguments[0];
       while (specifier && ts.isParenthesizedExpression(specifier)) specifier = specifier.expression;
-      add(specifier, false);
+      // A dynamic import is a chunk boundary, not first-paint work.
+      add(specifier, false, true);
     }
     ts.forEachChild(node, visit);
   };
@@ -148,7 +184,7 @@ export function buildGraph(root = REPO_ROOT, files = listFiles(root)) {
     const abs = path.join(root, rel);
     for (const ref of importsOf(rel, readFileSync(abs, 'utf8'))) {
       const spec = ref.spec.replace(/\?.*$/, '');
-      const edge = { from: rel, spec: ref.spec, typeOnly: ref.typeOnly, line: ref.line, external: false, unresolved: false };
+      const edge = { from: rel, spec: ref.spec, typeOnly: ref.typeOnly, dynamic: ref.dynamic, line: ref.line, external: false, unresolved: false };
       const key = `${configRel}\0${path.dirname(abs)}\0${spec}`;
       let target = cache.get(key);
       if (target === undefined) {
@@ -202,6 +238,40 @@ export function layerViolations(edges, allowlist = WEB_RENDERER_ALLOWLIST, elect
     if (edge.unresolved) flag(edge, 'import does not resolve');
   }
   return out;
+}
+
+/**
+ * Modules the entry parses before it can paint: static value imports, transitively. A type-only edge
+ * and a dynamic-import edge both stop the walk, because neither loads the module on the first paint.
+ */
+export function firstPaintModules(edges, entry = RENDERER_ENTRY) {
+  const out = new Map();
+  const graph = new Map();
+  for (const e of edges) {
+    if (e.typeOnly || e.dynamic || !e.to || !SOURCE_EXT.test(e.to)) continue;
+    if (!graph.has(e.from)) graph.set(e.from, []);
+    graph.get(e.from).push(e);
+  }
+  const queue = [entry];
+  while (queue.length) {
+    const from = queue.shift();
+    for (const edge of graph.get(from) ?? []) {
+      if (out.has(edge.to)) continue;
+      // The first edge that reaches a module is the one a reviewer needs to see.
+      out.set(edge.to, edge);
+      queue.push(edge.to);
+    }
+  }
+  return out;
+}
+
+/** Deferred modules the renderer still loads statically, one entry per offending import. */
+export function firstPaintViolations(edges, entry = RENDERER_ENTRY, deferred = FIRST_PAINT_DEFERRED) {
+  const eager = firstPaintModules(edges, entry);
+  return deferred.flatMap((deferredModule) => {
+    const edge = eager.get(deferredModule);
+    return edge ? [{ rule: 'loads on first paint; reach it lazily instead', from: edge.from, line: edge.line, spec: edge.spec, to: deferredModule }] : [];
+  });
 }
 
 /** Runtime import cycles (strongly connected components), each as one example path. */
@@ -265,25 +335,32 @@ export function cycles(edges) {
 
 export function checkImports(root = REPO_ROOT, allowlist = WEB_RENDERER_ALLOWLIST) {
   const { files, edges } = buildGraph(root);
-  return { files: files.length, edges: edges.length, violations: layerViolations(edges, allowlist), cycles: cycles(edges) };
+  return {
+    files: files.length,
+    edges: edges.length,
+    violations: layerViolations(edges, allowlist),
+    firstPaint: firstPaintViolations(edges),
+    cycles: cycles(edges)
+  };
 }
 
 export function formatResult(result) {
   const lines = [];
   for (const v of result.violations) lines.push(`${v.from}:${v.line}  ${v.rule}  (imports '${v.spec}'${v.to && v.to !== v.spec ? ` -> ${v.to}` : ''})`);
+  for (const v of result.firstPaint ?? []) lines.push(`${v.from}:${v.line}  ${v.to} ${v.rule}  (from '${v.spec}')`);
   for (const c of result.cycles) lines.push(`runtime import cycle: ${c.loop.join(' -> ')}${c.members.length > c.loop.length - 1 ? ` (${c.members.length} files in the cycle)` : ''}`);
-  if (lines.length) lines.push('Break a cycle by moving the shared piece into its own module or by making a type-only edge `import type`. The layer rules are in scripts/check-imports.mjs; the web allowlist is WEB_RENDERER_ALLOWLIST and the Electron shell list is MAIN_ELECTRON_IMPORTERS there (extend either only on purpose, in review).');
+  if (lines.length) lines.push('Break a cycle by moving the shared piece into its own module or by making a type-only edge `import type`. The layer rules are in scripts/check-imports.mjs; the web allowlist is WEB_RENDERER_ALLOWLIST and the Electron shell list is MAIN_ELECTRON_IMPORTERS there (extend either only on purpose, in review). For a first-paint hit, reach the module from a `lazy` boundary instead — FIRST_PAINT_DEFERRED lists what must stay deferred.');
   return lines.join('\n');
 }
 
 function main() {
   const result = checkImports();
-  if (result.violations.length || result.cycles.length) {
+  if (result.violations.length || result.firstPaint.length || result.cycles.length) {
     console.error(formatResult(result));
     process.exitCode = 1;
     return;
   }
-  console.log(`check-imports: ${result.files} files, ${result.edges} imports, no cycles, layers clean.`);
+  console.log(`check-imports: ${result.files} files, ${result.edges} imports, no cycles, layers clean, first paint deferred.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

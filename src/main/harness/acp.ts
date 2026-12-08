@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import * as acp from '@agentclientprotocol/sdk';
+import type * as acp from '@agentclientprotocol/sdk';
 import { assertPermissionModeOffered, isEffortLevel } from '../../shared/harness-meta';
 import type { AcpAgentPreset, ApprovalOption, EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { errorMessage, shortId, withTimeout } from '../util/async';
@@ -122,11 +122,15 @@ export class AcpAdapter implements HarnessAdapter {
     });
 
     try {
-      this.conn = connectAcp(child, () => this.clientHandlers(child));
+      const [{ PROTOCOL_VERSION }, conn] = await Promise.all([
+        import('@agentclientprotocol/sdk'),
+        connectAcp(child, () => this.clientHandlers(child))
+      ]);
+      this.conn = conn;
 
       const init = await withTimeout(
         this.conn.initialize({
-          protocolVersion: acp.PROTOCOL_VERSION,
+          protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: false, elicitation: { form: {} } },
           clientInfo: { name: 'vocs-code', title: 'Vocs Code', version: '0.1.0' }
         } as unknown as acp.InitializeRequest),

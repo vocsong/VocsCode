@@ -8,7 +8,7 @@ import { usageForEvidence, usageForPacket } from '../intelligence/usage-observat
 import { sessionIdSchema, type HandlerContext } from './context';
 
 export function registerKnowledgeTerminalHandlers(ctx: HandlerContext): void {
-  const { deps, handle, knowledgeScopeOf } = ctx;
+  const { deps, handle, knowledgeScopeOf, sessionFor, workspaceMeta } = ctx;
   const { sessions, terminals } = deps;
 
   // Layer 2 project knowledge. Every channel resolves its scope from the session, never from a
@@ -221,8 +221,7 @@ export function registerKnowledgeTerminalHandlers(ctx: HandlerContext): void {
   });
   handle('intelligence:reflect', ({ sessionId }) => {
     const intelCtx = intelligenceContextOf(sessionId);
-    const m = sessions.get(intelCtx.sessionId);
-    if (!m) throw new Error('Session not found');
+    const m = sessionFor(intelCtx.sessionId);
     return intelligenceOf().reflect(intelCtx, { title: m.title }, 'manual');
   });
   handle('intelligence:promote', async ({ sessionId, pageId, recordId: record, to, collectionId }) => {
@@ -279,6 +278,7 @@ export function registerKnowledgeTerminalHandlers(ctx: HandlerContext): void {
   handle('terminal:screen', ({ terminalId, lines }) => terminals.screenText(String(terminalId ?? ''), typeof lines === 'number' ? lines : undefined));
   handle('terminal:shells', () => terminals.shells());
   handle('terminal:create', ({ sessionId, shell, cols, rows }) => {
+    workspaceMeta(sessionId);
     sessions.assertNotHousekeeping?.(sessionId);
     return terminals.create(sessionId, { shell, cols, rows });
   });

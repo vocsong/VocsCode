@@ -43,14 +43,36 @@ export class SessionStreamController {
    */
   async flushLive(sessionId: string, active: ActiveSession, settle = false): Promise<void> {
     if (settle) this.resetCheckpoints(active);
-    const writes = [];
+    const writes: Array<{
+      id: string;
+      item: TranscriptItem;
+      saved: TranscriptItem;
+      streaming: boolean;
+      rev: number | undefined;
+      result: Promise<{ ok: true } | { ok: false; error: unknown }>;
+    }> = [];
     // Register the entire accepted flush before a store read can capture its write barrier.
     for (const id of active.dirty) {
       const item = active.liveItems.get(id);
       // A reentrant observer can request a flush while an outer upsert is still unpublished.
       if (!item || !active.firstUpsertSeq?.has(id)) continue;
-      const streaming = item.kind === 'assistant' && item.streaming;
+      const streaming = Boolean(item.kind === 'assistant' && item.streaming);
       if (streaming && !settle) continue;
+      const rev = active.itemRevisions?.get(id);
+      if (!streaming && rev !== undefined && active.persistedRevisions?.get(id) === rev) {
+        active.dirty.delete(id);
+        continue;
+      }
+      const inFlight = !streaming && rev !== undefined ? active.inFlightWrites?.get(id) : undefined;
+      if (inFlight && inFlight.rev === rev) {
+        // The exact current settled revision is already being persisted; await it instead of writing twice.
+        const result = inFlight.promise.then(
+          () => ({ ok: true } as const),
+          (error: unknown) => ({ ok: false, error } as const)
+        );
+        writes.push({ id, item, saved: item, streaming: false, rev, result });
+        continue;
+      }
       const saved = structuredClone(item);
       if (saved.kind === 'assistant' && streaming) saved.streaming = false;
       // Observe every rejection immediately, but process outcomes in settlement order.
@@ -58,15 +80,17 @@ export class SessionStreamController {
         () => ({ ok: true } as const),
         (error: unknown) => ({ ok: false, error } as const)
       );
-      writes.push({ id, item, saved, streaming, result });
+      writes.push({ id, item, saved, streaming, rev, result });
     }
-    for (const { id, item, saved, streaming, result } of writes) {
+    for (const { id, item, saved, streaming, rev, result } of writes) {
       const outcome = await result;
       if (!outcome.ok) throw outcome.error;
       // Keep a new upsert or delta dirty for the next flush, rather than settling a stale copy.
       if (active.liveItems.get(id) !== item) continue;
       if (item.kind === 'assistant' && saved.kind === 'assistant' && (item.text !== saved.text || item.thinking !== saved.thinking)) continue;
       if (item.kind === 'tool' && saved.kind === 'tool' && item.output !== saved.output) continue;
+      if (rev !== undefined && active.itemRevisions?.get(id) !== rev) continue;
+      if (rev !== undefined) (active.persistedRevisions ??= new Map()).set(id, rev);
       active.dirty.delete(id);
       if (streaming) {
         active.liveItems.set(id, saved);
