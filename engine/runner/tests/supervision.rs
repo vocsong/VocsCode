@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
-use vocs_engine_protocol::worker::{EngineMessage, Finish, Start, WorkerMessage, decode_engine};
+use vocs_engine_protocol::worker::{
+    EngineMessage, Finish, RouteName, RouteProbe, Start, WorkerMessage, decode_engine,
+};
 use vocs_engine_protocol::{Decision, ErrorCode, Object, TurnInput};
 use vocs_engine_runner::{
-    Limits, Observation, OutputEnd, ProcessStart, ReadinessFailure, SendError, StartError,
-    Termination, Worker, WorkerIdentity, WorkerSpec,
+    Limits, Observation, OutputEnd, ProbeFailure, ProcessStart, ReadinessFailure, SendError,
+    StartError, Termination, Worker, WorkerIdentity, WorkerSpec, probe,
 };
 
 const RECEIVE: Duration = Duration::from_secs(3);
@@ -83,6 +85,115 @@ fn log_payload(worker: &mut Worker) -> serde_json::Value {
     let event = event(worker);
     assert_eq!(event["type"], "log");
     serde_json::from_str(event["message"].as_str().unwrap()).unwrap()
+}
+
+fn routes() -> Vec<RouteProbe> {
+    [RouteName::Antigravity, RouteName::ClaudeCode]
+        .into_iter()
+        .map(|route| RouteProbe {
+            route,
+            binary: None,
+        })
+        .collect()
+}
+
+#[test]
+fn probe_observes_one_ordered_reply_eof_and_clean_exit() {
+    let mut spec = spec("doctor");
+    spec.env = vec![("VOCS_FIXTURE_SAMPLE".into(), "explicit probe env".into())];
+    let report = probe(spec, routes(), Limits::default().start_timeout, limits()).unwrap();
+    let result = report.result.unwrap();
+    assert_eq!(
+        result.iter().map(|row| row.route).collect::<Vec<_>>(),
+        [RouteName::Antigravity, RouteName::ClaudeCode]
+    );
+    assert_eq!(
+        result[0].status,
+        vocs_engine_protocol::Readiness::SignInNeeded
+    );
+    assert_eq!(
+        result[1].auth,
+        Some(vocs_engine_protocol::worker::RouteAuth::ApiKey)
+    );
+    assert!(
+        result[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .ends_with("explicit probe env")
+    );
+    assert_eq!(report.output_end, Some(OutputEnd::Eof));
+    assert!(report.exit.status.unwrap().success());
+    assert!(!report.exit.force_requested);
+    assert_eq!(report.exit.tree, Termination::Proven);
+    assert_eq!(process_state(&report.identity), ProcessState::Gone);
+}
+
+#[test]
+fn probe_timeout_ends_the_tree_and_reports_observed_cleanup() {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Scratch(std::env::temp_dir().join(format!(
+        "vocs-probe-{}-{}",
+        std::process::id(),
+        SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    )));
+    std::fs::create_dir(&dir.0).unwrap();
+    let mut spec = spec("doctor-timeout");
+    spec.cwd.clone_from(&dir.0);
+    let before = Instant::now();
+    // Reserve startup time for two real processes; the fixture itself waits 15 s.
+    let report = probe(spec, routes(), Duration::from_secs(5), limits()).unwrap();
+    assert!(before.elapsed() < Duration::from_secs(9));
+    assert_eq!(report.result, Err(ProbeFailure::Timeout));
+    assert!(report.exit.force_requested);
+    assert!(!report.exit.status.unwrap().success());
+    assert_eq!(process_state(&report.identity), ProcessState::Gone);
+    let pid = std::fs::read_to_string(dir.0.join("descendant.pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    match probe_process(pid) {
+        None => {
+            if cfg!(windows) {
+                assert_eq!(report.exit.tree, Termination::Proven);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Some((_, ProcessState::Zombie)) => {
+            assert!(matches!(report.exit.tree, Termination::Unproven(_)))
+        }
+        Some(other) => panic!("probe left a live descendant: {other:?}"),
+    }
+}
+
+#[test]
+fn probe_refuses_wrong_extra_or_reordered_replies_and_unclean_exit() {
+    for (mode, expected) in [
+        ("doctor-wrong-type", ProbeFailure::WrongReply),
+        ("doctor-extra", ProbeFailure::WrongReply),
+        ("doctor-swapped", ProbeFailure::WrongReply),
+        ("doctor-nonzero", ProbeFailure::UncleanExit),
+        ("doctor-no-exit", ProbeFailure::Timeout),
+    ] {
+        let wait = if mode == "doctor-no-exit" {
+            Duration::from_secs(5)
+        } else {
+            Limits::default().start_timeout
+        };
+        let report = probe(spec(mode), routes(), wait, limits()).unwrap();
+        assert_eq!(report.result, Err(expected), "{mode}");
+        assert!(report.exit.status.is_some(), "{mode}");
+        assert_eq!(report.exit.tree, Termination::Proven, "{mode}");
+        if mode == "doctor-no-exit" {
+            assert!(report.exit.force_requested, "{mode}");
+        }
+        // On bad output the leader may already be exiting or need escalation. Both are valid.
+    }
 }
 
 #[test]
@@ -493,23 +604,30 @@ fn recorded_start_time_matches_the_operating_system() {
 
 #[cfg(windows)]
 fn probe_process(pid: u32) -> Option<(ProcessStart, ProcessState)> {
-    let result = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
-            "$ErrorActionPreference = \"Stop\"; $p = Get-Process | Where-Object Id -eq {pid}; if ($p) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }}; exit 0"
-        )]).output().unwrap();
-    assert!(
-        result.status.success(),
-        "process probe: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let text = std::str::from_utf8(&result.stdout).unwrap().trim();
-    if text.is_empty() {
-        return None;
+    // A process that is exiting can still be listed with no readable start time. Wait briefly for it
+    // to disappear; a listed process whose start time stays unreadable is never reported as gone.
+    for _ in 0..40 {
+        let result = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
+                "$ErrorActionPreference = \"Stop\"; $p = Get-Process | Where-Object Id -eq {pid}; if ($p) {{ if ($p.StartTime) {{ $p.StartTime.ToUniversalTime().ToFileTimeUtc() }} else {{ 'NOSTART' }} }}; exit 0"
+            )]).output().unwrap();
+        assert!(
+            result.status.success(),
+            "process probe: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        match std::str::from_utf8(&result.stdout).unwrap().trim() {
+            "" => return None,
+            "NOSTART" => std::thread::sleep(Duration::from_millis(50)),
+            text => {
+                return Some((
+                    ProcessStart::WindowsFileTime(text.parse().unwrap()),
+                    ProcessState::Live,
+                ));
+            }
+        }
     }
-    Some((
-        ProcessStart::WindowsFileTime(text.parse().unwrap()),
-        ProcessState::Live,
-    ))
+    panic!("process {pid} is listed but its start time cannot be read")
 }
 
 #[cfg(target_os = "linux")]

@@ -1,5 +1,9 @@
 //! Worker messages are framed as one bounded UTF-8 JSON object followed by LF.
-use crate::{Decision, ErrorCode, Object, SessionKind, TurnInput, VERSION, Version, line_body};
+use crate::{
+    Decision, ErrorCode, Object, Readiness, SessionKind, TurnInput, VERSION, Version, line_body,
+};
+
+pub const MAX_DOCTOR_ROUTES: usize = 8;
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +28,47 @@ pub enum EngineMessage {
     ApprovalDecision { handle: String, outcome: Decision },
     #[serde(rename = "stop")]
     Stop {},
+    #[serde(rename = "doctor")]
+    Doctor {
+        cwd: String,
+        routes: Vec<RouteProbe>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RouteName {
+    ClaudeCode,
+    Antigravity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteProbe {
+    pub route: RouteName,
+    #[serde(deserialize_with = "nullable")]
+    pub binary: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteAuth {
+    Subscription,
+    ApiKey,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteReadiness {
+    pub route: RouteName,
+    pub status: Readiness,
+    #[serde(deserialize_with = "nullable")]
+    pub auth: Option<RouteAuth>,
+    #[serde(deserialize_with = "nullable")]
+    pub version: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +155,8 @@ pub enum WorkerMessage {
         #[serde(deserialize_with = "nullable")]
         reason: Option<String>,
     },
+    #[serde(rename = "doctor.result")]
+    DoctorResult { routes: Vec<RouteReadiness> },
     #[serde(rename = "fatal")]
     Fatal { code: FatalCode, message: String },
 }
@@ -175,6 +222,14 @@ impl EngineMessage {
                     .iter()
                     .all(|path| absolute(path))
             }
+            Self::Doctor { cwd, routes } => {
+                let path = |value: &str| absolute(value) && !value.contains('\0');
+                path(cwd)
+                    && routes.len() <= MAX_DOCTOR_ROUTES
+                    && routes
+                        .iter()
+                        .all(|route| route.binary.as_deref().is_none_or(path))
+            }
             Self::Turn { input, .. } => !input.text.is_empty(),
             _ => true,
         };
@@ -208,7 +263,17 @@ pub fn decode_engine(line: &[u8]) -> Result<EngineMessage, ErrorCode> {
     Ok(msg)
 }
 pub fn decode_worker(line: &[u8]) -> Result<WorkerMessage, ErrorCode> {
-    decode(line)
+    let message = decode(line)?;
+    validate_worker(&message)?;
+    Ok(message)
+}
+
+fn validate_worker(message: &WorkerMessage) -> Result<(), ErrorCode> {
+    if matches!(message, WorkerMessage::DoctorResult { routes } if routes.len() > MAX_DOCTOR_ROUTES)
+    {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    Ok(())
 }
 
 /// Tracks the shared start/ready/turn ordering of a worker connection.
@@ -218,11 +283,19 @@ pub struct EngineDecoder {
     kind: Option<SessionKind>,
     ready: bool,
     active_attempt: Option<String>,
+    doctor: Option<Vec<RouteName>>,
+    doctor_replied: bool,
 }
 impl EngineDecoder {
     pub fn decode(&mut self, line: &[u8]) -> Result<EngineMessage, ErrorCode> {
         let msg = decode_engine(line)?;
+        if self.doctor.is_some() {
+            return Err(ErrorCode::InvalidRequest);
+        }
         match &msg {
+            EngineMessage::Doctor { routes, .. } if self.kind.is_none() => {
+                self.doctor = Some(routes.iter().map(|entry| entry.route).collect());
+            }
             EngineMessage::Start(start) if self.kind.is_none() => {
                 self.kind = Some(start.session.kind)
             }
@@ -240,7 +313,21 @@ impl EngineDecoder {
 
     /// Observe the outbound worker line before accepting any dependent inbound line.
     pub fn observe(&mut self, message: &WorkerMessage) -> Result<(), ErrorCode> {
+        if let Some(expected) = &self.doctor {
+            if let WorkerMessage::DoctorResult { routes } = message
+                && !self.doctor_replied
+                && routes
+                    .iter()
+                    .map(|entry| entry.route)
+                    .eq(expected.iter().copied())
+            {
+                self.doctor_replied = true;
+                return Ok(());
+            }
+            return Err(ErrorCode::InvalidRequest);
+        }
         match message {
+            WorkerMessage::DoctorResult { .. } => return Err(ErrorCode::InvalidRequest),
             WorkerMessage::Ready { .. } if self.kind.is_some() && !self.ready => self.ready = true,
             WorkerMessage::TurnFinished { attempt_id, .. }
                 if self.active_attempt.as_ref() == Some(attempt_id) =>
@@ -264,6 +351,7 @@ pub fn encode_engine(message: &EngineMessage) -> Result<Vec<u8>, ErrorCode> {
 }
 
 pub fn encode_worker(message: &WorkerMessage) -> Result<Vec<u8>, ErrorCode> {
+    validate_worker(message)?;
     encode(message)
 }
 

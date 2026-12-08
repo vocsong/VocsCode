@@ -26,7 +26,7 @@ use crate::{
     },
     config::{self, Config},
     local::{self, Grant, IdSource, RunMarker, now_ms},
-    print,
+    print, readiness,
     supervise::{Closed, Notice, Supervisor},
 };
 
@@ -40,6 +40,7 @@ struct Engine {
     store: Store,
     workers: BTreeMap<SessionId, Slot>,
     containment: wire::Readiness,
+    readiness: readiness::Cache,
     store_unusable: Option<&'static str>,
 }
 
@@ -84,6 +85,7 @@ pub fn run(state: &Path, config_path: &Path) -> Result<()> {
         store,
         workers: BTreeMap::new(),
         containment: wire::Readiness::Unknown,
+        readiness: readiness::Cache::default(),
         store_unusable: None,
     };
     print(&json!({"outcome":"serving"}))?;
@@ -314,35 +316,41 @@ impl Engine {
         Ok((body, None))
     }
 
-    fn doctor(&self) -> ReplyBody {
+    fn doctor(&mut self) -> ReplyBody {
         use wire::{CheckName::*, Readiness::*};
         let check = |name, status, detail: Option<&str>| wire::DoctorCheck {
             name,
             status,
             detail: detail.map(str::to_owned),
+            auth: None,
+            version: None,
         };
+        let mut checks = vec![
+            check(StateDirectory, Ready, None),
+            check(Store, Ready, None),
+            check(
+                WorkerProgram,
+                if self.config.program_present() {
+                    Ready
+                } else {
+                    Missing
+                },
+                None,
+            ),
+            check(
+                Containment,
+                self.containment,
+                Some("checked at worker launch"),
+            ),
+            check(Harness, Unknown, Some("sign-in is not probed")),
+        ];
+        let (routes, readiness) = self.readiness.request(&self.root, &self.config);
+        checks.extend(routes);
         ReplyBody::Doctor {
             target: config::TARGET.into(),
             harness: config::HARNESS.into(),
-            checks: [
-                check(StateDirectory, Ready, None),
-                check(Store, Ready, None),
-                check(
-                    WorkerProgram,
-                    if self.config.program_present() {
-                        Ready
-                    } else {
-                        Missing
-                    },
-                    None,
-                ),
-                check(
-                    Containment,
-                    self.containment,
-                    Some("checked at worker launch"),
-                ),
-                check(Harness, Unknown, Some("sign-in is not probed")),
-            ],
+            checks,
+            readiness,
         }
     }
 
@@ -753,6 +761,9 @@ impl Engine {
                         "worker protocol violation: turn.finished does not name the active attempt"
                     }
                     WorkerMessage::Ready { .. } => "worker protocol violation: duplicate ready",
+                    WorkerMessage::DoctorResult { .. } => {
+                        "worker protocol violation: doctor.result in a Session"
+                    }
                     WorkerMessage::Fatal { .. } => "worker reported fatal during a turn",
                     _ => unreachable!("other messages were handled"),
                 };
@@ -805,6 +816,7 @@ impl Engine {
     }
 
     fn shutdown(&mut self) {
+        self.readiness.cancel();
         let when = SystemTime::now();
         for slot in self.workers.values_mut() {
             slot.stop(when);
@@ -814,5 +826,6 @@ impl Engine {
                 std::thread::sleep(IDLE);
             }
         }
+        self.readiness.shutdown();
     }
 }
