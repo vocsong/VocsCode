@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
+import { types } from 'node:util';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  attributeMessages, attributeSystemPrompt, attributeTools, categoryUsage, CONTEXT_TRACE_MARKER, parseContextTrace,
+  attributeContext, categoryUsage, CONTEXT_TRACE_MARKER, jsonBytes, parseContextTrace,
   type ContextInferenceTrace, type ContextTrace,
 } from '../resources/pi/context-trace';
 import vocsCodeContext, { observeContext, type PiObserverHost } from '../resources/pi/vocs-code-context';
@@ -45,39 +46,79 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+/** A leading system message as Pi renders it: named sections and the tools it declares. */
+const systemMessage = (sections: Record<string, string>, tools: Array<{ name: string; description: string; parameters: unknown }>) =>
+  ({ role: 'system', content: '', sections, toolsAdded: tools, timestamp: 1 });
+const readTool = { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } };
+
 describe('attribution', () => {
-  it('splits the rendered system prompt into app, project, skill and harness bytes', () => {
-    const append = 'APP RULES';
-    const file = 'PROJECT RULES FROM AGENTS.md';
-    const skill = { name: 'vbugfix', description: 'fix a bug' };
-    const harness = 'You are Pi.';
-    const bytes = attributeSystemPrompt({
-      systemPrompt: `${harness}${append}${file}${JSON.stringify(skill)}`,
-      appendSystemPrompt: append, contextFiles: [{ content: file }], skills: [skill],
-    });
-    expect(bytes).toEqual({
-      'application-instructions': { segments: 1, bytes: append.length },
-      'project-instructions': { segments: 1, bytes: file.length },
-      skills: { segments: 1, bytes: JSON.stringify(skill).length },
-      'harness-system': { segments: 1, bytes: harness.length },
-    });
+  it('splits the system prompt by section and counts declared tools', () => {
+    const { bytes, systemSeen } = attributeContext([systemMessage({
+      preamble: 'You are Pi.', tools: '<tools>read</tools>', addendum: '<addendum>APP RULES</addendum>',
+      project_context: '<project_context>AGENTS rules</project_context>', skills: '<skills>vbugfix</skills>', custom: '<custom>x</custom>',
+    }, [readTool])]);
+    expect(systemSeen).toBe(true);
+    expect(bytes['harness-system']).toEqual({ segments: 2, bytes: 'You are Pi.'.length + '<tools>read</tools>'.length });
+    expect(bytes['application-instructions']).toEqual({ segments: 1, bytes: '<addendum>APP RULES</addendum>'.length });
+    expect(bytes['project-instructions']).toEqual({ segments: 1, bytes: '<project_context>AGENTS rules</project_context>'.length });
+    expect(bytes.skills).toEqual({ segments: 1, bytes: '<skills>vbugfix</skills>'.length });
+    expect(bytes.unattributed).toEqual({ segments: 1, bytes: '<custom>x</custom>'.length });
+    expect(bytes['tool-schemas']).toEqual({ segments: 1, bytes: JSON.stringify(readTool).length });
+  });
+
+  it('replays later system messages: sections replaced or removed, tools added or removed', () => {
+    const { bytes } = attributeContext([
+      systemMessage({ preamble: 'P', addendum: 'old addendum' }, [readTool, { name: 'write', description: 'w', parameters: {} }]),
+      { role: 'user', content: 'hi', timestamp: 2 },
+      { role: 'system', content: 'extra', sections: { addendum: 'new', preamble: null }, toolsRemoved: [{ name: 'write' }], timestamp: 3 },
+    ]);
+    expect(bytes['application-instructions']).toEqual({ segments: 1, bytes: 3 });
+    expect(bytes['harness-system']).toBeUndefined();
+    expect(bytes.unattributed).toEqual({ segments: 1, bytes: 5 });
+    expect(bytes['tool-schemas']?.segments).toBe(1);
   });
 
   it('counts UTF-8 bytes, roles, tool results, checkpoints and images by category', () => {
-    const bytes = attributeMessages([
+    const { bytes, systemSeen } = attributeContext([
       { role: 'user', content: [{ type: 'text', text: 'héllo' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }] },
       { role: 'assistant', content: [{ type: 'text', text: 'ok' }, { type: 'toolCall', id: 'c1', name: 'read', arguments: {} }] },
       { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'file body' }] },
       { role: 'compactionSummary', summary: 'earlier work' },
       { role: 'something-new', anything: 1 },
     ]);
+    expect(systemSeen).toBe(false);
     expect(bytes['user-messages']).toEqual({ segments: 1, bytes: 6 });
     expect(bytes.media).toEqual({ segments: 1, bytes: 4 });
     expect(bytes['assistant-messages']?.bytes).toBeGreaterThan(2);
     expect(bytes['tool-results']).toEqual({ segments: 1, bytes: 9 });
     expect(bytes.checkpoints).toEqual({ segments: 1, bytes: 12 });
     expect(bytes.unattributed?.segments).toBe(1);
-    expect(attributeTools([{ name: 'read', description: 'Read a file', parameters: { type: 'object' } }])['tool-schemas']?.segments).toBe(1);
+  });
+
+  it('runs no getter, Proxy trap or toJSON anywhere in what it measures', () => {
+    let touched = 0;
+    const trap = <T extends object>(target: T) => new Proxy(target, {
+      get(o, k, r) { touched++; return Reflect.get(o, k, r); }, ownKeys(o) { touched++; return Reflect.ownKeys(o); },
+      getOwnPropertyDescriptor(o, k) { touched++; return Reflect.getOwnPropertyDescriptor(o, k); }, has(o, k) { touched++; return Reflect.has(o, k); },
+    });
+    const tool = { name: 'live', description: 'd', parameters: trap({ type: 'object' }) };
+    const sections = { preamble: 'P', get addendum() { touched++; return 'rendered on access'; } };
+    const result = attributeContext([
+      { role: 'system', content: '', sections, toolsAdded: [tool], timestamp: 1 },
+      trap({ role: 'user', content: 'hidden' }),
+      { role: 'user', content: [{ type: 'text', text: 'ok', toJSON() { touched++; return {}; } }] },
+    ], { isOpaque: (value) => types.isProxy(value) });
+    expect(touched).toBe(0);
+    expect(result.opaque).toBeGreaterThanOrEqual(2);
+    expect(result.bytes['application-instructions']).toBeUndefined();
+    expect(jsonBytes(trap({ a: 1 }), { isOpaque: (value) => types.isProxy(value) })).toBe(0);
+    expect(touched).toBe(0);
+  });
+
+  it('counts a very long string by length instead of scanning it', () => {
+    const long = 'é'.repeat(70_000);
+    expect(attributeContext([{ role: 'user', content: long }]).bytes['user-messages']?.bytes).toBe(70_000);
+    expect(attributeContext([{ role: 'user', content: 'é'.repeat(10) }]).bytes['user-messages']?.bytes).toBe(20);
   });
 
   it('scales byte shares to the measured input and labels every number an estimate', () => {
@@ -91,8 +132,8 @@ describe('attribution', () => {
 });
 
 const inference = (overrides: Record<string, unknown> = {}) => ({
-  schemaVersion: 1, kind: 'inference', inferenceId: 'abc-1', sequence: 1, harness: 'pi', runtime: 'sdk',
-  timestamp: 1, observationLevel: 'provider-payload', coverage: 'partial',
+  schemaVersion: 1, kind: 'inference', inferenceId: 'abcdef01-1', sequence: 1, harness: 'pi', runtime: 'sdk',
+  timestamp: 1, observationLevel: 'logical', coverage: 'partial',
   categories: [{ category: 'user-messages', segments: 1, bytes: 10, estimatedTokens: 3, quality: 'estimated' }],
   inputBytes: 10, payloadHookCalls: 1, costBasis: 'unknown', status: 'completed', warnings: [], observerErrors: 0,
   ...overrides,
@@ -110,6 +151,8 @@ describe('parseContextTrace', () => {
     ['free text as an inference ID', { inferenceId: `openai ${SECRET}` }],
     ['a path as an inference ID', { inferenceId: 'profiles/private.json' }],
     ['a credential as an inference ID', { inferenceId: 'sk-demo-credential-123' }],
+    ['a short word as an inference ID', { inferenceId: 'fixturepin-2468' }],
+    ['a provider-payload claim', { observationLevel: 'provider-payload' }],
     ['an unknown category', { categories: [{ category: 'prompt', segments: 1, bytes: 1, estimatedTokens: 1, quality: 'estimated' }] }],
     ['an unknown warning', { warnings: [SECRET] }],
     ['a negative count', { inputBytes: -1 }],
@@ -127,12 +170,10 @@ describe('parseContextTrace', () => {
 });
 
 type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
-function fakePi(tools = [{ name: 'read', description: 'Read', parameters: { type: 'object' } }, { name: 'hidden', description: 'x', parameters: {} }]) {
+function fakePi() {
   const handlers = new Map<string, Handler[]>();
   const pi: PiObserverHost = {
     on: (name, handler) => { handlers.set(name, [...(handlers.get(name) ?? []), handler as unknown as Handler]); },
-    getAllTools: () => tools,
-    getActiveTools: () => ['read'],
   };
   const ctx = { model: { provider: 'sdk-loopback', id: 'fixture-model', contextWindow: 65_536 }, ui: { notify: vi.fn() } };
   const fire = (name: string, event: Record<string, unknown>) => (handlers.get(name) ?? []).map((handler) => handler(event, ctx));
@@ -148,31 +189,31 @@ describe('observeContext', () => {
     const { pi, fire } = fakePi();
     const records: ContextTrace[] = [];
     let clock = 1_000;
-    observeContext(pi, { emit: (_ctx, record) => records.push(record), now: () => clock, tag: 'test' });
-    const start = deepFreeze({ systemPrompt: `You are Pi. ${SECRET}`, systemPromptOptions: { appendSystemPrompt: SECRET, contextFiles: [{ path: '/repo/AGENTS.md', content: 'rules' }], skills: [] } });
-    const first = deepFreeze({ messages: [userTurn] });
+    observeContext(pi, { emit: (_ctx, record) => records.push(record), now: () => clock, tag: 'feedc0de' });
+    const system = systemMessage({ preamble: `You are Pi. ${SECRET}`, addendum: SECRET, project_context: '<project_context>/repo/AGENTS.md rules</project_context>' }, [readTool]);
+    const first = deepFreeze({ messages: [system, userTurn] });
     const payload = deepFreeze({ model: 'fixture-model', messages: [{ role: 'user', content: SECRET }] });
-    const toolTurn = deepFreeze({ messages: [userTurn, assistant('toolUse'), { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: SECRET }] }] });
+    const toolTurn = deepFreeze({ messages: [system, userTurn, assistant('toolUse'), { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: SECRET }] }] });
     const results = [
-      ...fire('before_agent_start', start), ...fire('context', first), ...fire('before_provider_request', { payload }),
+      ...fire('context_with_system', first), ...fire('before_provider_request', { payload }),
       ...fire('message_end', deepFreeze({ message: assistant('toolUse') })),
       ...fire('message_end', deepFreeze({ message: { role: 'toolResult' } })),
-      ...fire('context', toolTurn), ...fire('before_provider_request', { payload }),
+      ...fire('context_with_system', toolTurn), ...fire('before_provider_request', { payload }),
     ];
     clock = 1_250;
     results.push(...fire('message_end', deepFreeze({ message: assistant('stop', 200) })));
     expect(results.every((result) => result === undefined)).toBe(true);
     expect(records).toHaveLength(2);
     const [one, two] = records as ContextInferenceTrace[];
-    expect(one).toMatchObject({ kind: 'inference', inferenceId: 'test-1', sequence: 1, status: 'completed',
-      contextWindow: 65_536, observationLevel: 'provider-payload', coverage: 'partial', payloadHookCalls: 1,
+    expect(one).toMatchObject({ kind: 'inference', inferenceId: 'feedc0de-1', sequence: 1, status: 'completed',
+      contextWindow: 65_536, observationLevel: 'logical', coverage: 'partial', payloadHookCalls: 1,
       inputTokens: 120, outputTokens: 7, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.25, costBasis: 'api-equivalent-estimate',
       warnings: [], observerErrors: 0 });
-    expect(two).toMatchObject({ inferenceId: 'test-2', sequence: 2, status: 'completed', inputTokens: 200, latencyMs: 250 });
+    expect(two).toMatchObject({ inferenceId: 'feedc0de-2', sequence: 2, status: 'completed', inputTokens: 200, latencyMs: 250 });
     // Estimated shares add up to everything the provider counted as prompt (input + cache read).
     expect(one.categories.reduce((sum, entry) => sum + entry.estimatedTokens, 0)).toBeCloseTo(150, -1);
     expect(one.categories.map((entry) => entry.category)).toEqual(expect.arrayContaining(['harness-system', 'application-instructions', 'project-instructions', 'tool-schemas', 'user-messages']));
-    expect(one.categories.find((entry) => entry.category === 'tool-schemas')?.segments).toBe(1); // Only the active tool.
+    expect(one.categories.find((entry) => entry.category === 'tool-schemas')?.segments).toBe(1);
     expect(two.categories.map((entry) => entry.category)).toEqual(expect.arrayContaining(['assistant-messages', 'tool-results']));
     for (const record of records) {
       expect(parseContextTrace(record)).toEqual(record);
@@ -185,11 +226,11 @@ describe('observeContext', () => {
     const { pi, fire } = fakePi();
     const records: ContextTrace[] = [];
     observeContext(pi, { emit: (_ctx, record) => records.push(record) });
-    fire('context', { messages: [userTurn] });
-    fire('context', { messages: [userTurn] });
+    fire('context_with_system', { messages: [userTurn] });
+    fire('context_with_system', { messages: [userTurn] });
     fire('message_end', { message: { role: 'assistant', stopReason: 'aborted' } });
     expect(records.map((record) => (record as ContextInferenceTrace).status)).toEqual(['unknown', 'cancelled']);
-    expect((records[0] as ContextInferenceTrace).warnings).toEqual(expect.arrayContaining(['superseded-before-completion', 'no-provider-payload', 'usage-missing', 'system-prompt-unobserved']));
+    expect((records[0] as ContextInferenceTrace).warnings).toEqual(expect.arrayContaining(['superseded-before-completion', 'payload-hook-not-fired', 'usage-missing', 'system-prompt-unobserved']));
   });
 
   it('keeps the session unaffected when the observer itself fails, and counts the failures', () => {
@@ -197,23 +238,23 @@ describe('observeContext', () => {
     const records: ContextTrace[] = [];
     let fail = true;
     observeContext(pi, { emit: (_ctx, record) => { if (fail) throw new Error('emit failed'); records.push(record); } });
-    expect([...fire('context', { messages: [userTurn] }), ...fire('message_end', { message: assistant('stop') })]).toEqual([undefined, undefined]);
+    expect([...fire('context_with_system', { messages: [userTurn] }), ...fire('message_end', { message: assistant('stop') })]).toEqual([undefined, undefined]);
     fail = false;
-    fire('context', { messages: [userTurn] });
+    fire('context_with_system', { messages: [userTurn] });
     fire('message_end', { message: assistant('stop') });
     expect(records).toHaveLength(1);
     expect((records[0] as ContextInferenceTrace).observerErrors).toBe(1);
   });
 
   it('contains a handler that throws and counts it in the next record', () => {
-    const { pi, fire } = fakePi();
+    const { pi, fire, ctx } = fakePi();
     const records: ContextTrace[] = [];
     observeContext(pi, { emit: (_ctx, record) => records.push(record) });
-    const tools = pi.getAllTools;
-    pi.getAllTools = () => { throw new Error('tool registry failed'); };
-    expect(fire('context', { messages: [userTurn] })).toEqual([undefined]);
-    pi.getAllTools = tools;
-    fire('context', { messages: [userTurn] });
+    const model = ctx.model;
+    Object.defineProperty(ctx, 'model', { configurable: true, get() { throw new Error('model unavailable'); } });
+    expect(fire('context_with_system', { messages: [userTurn] })).toEqual([undefined]);
+    Object.defineProperty(ctx, 'model', { configurable: true, value: model });
+    fire('context_with_system', { messages: [userTurn] });
     fire('message_end', { message: assistant('stop') });
     expect(records.map((record) => (record as ContextInferenceTrace).observerErrors)).toEqual([1]);
   });
@@ -229,7 +270,7 @@ describe('observeContext', () => {
       getOwnPropertyDescriptor(object, key) { touched++; return Reflect.getOwnPropertyDescriptor(object, key); },
       has(object, key) { touched++; return Reflect.has(object, key); },
     });
-    fire('context', { messages: [userTurn] });
+    fire('context_with_system', { messages: [userTurn] });
     expect(fire('before_provider_request', { payload })).toEqual([undefined]);
     expect(touched).toBe(0);
     expect(target.model).toBe('fixture-model');
@@ -240,7 +281,7 @@ describe('observeContext', () => {
     const records: ContextTrace[] = [];
     observeContext(pi, { emit: (_ctx, record) => records.push(record) });
     // Pi's OpenAI-compatible path leaves usage at its zero initial values when none arrives.
-    fire('context', { messages: [userTurn] });
+    fire('context_with_system', { messages: [userTurn] });
     fire('message_end', { message: { role: 'assistant', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } } });
     const [record] = records as ContextInferenceTrace[];
     expect(record?.warnings).toContain('usage-missing');
@@ -267,7 +308,7 @@ describe('observeContext', () => {
     observeContext(pi, { emit: (_ctx, record) => records.push(record) });
     const hostile = { reason: 'manual', get aborted(): boolean { throw new Error('getter failed'); } };
     expect(fire('session_compact_failed', hostile)).toEqual([undefined]);
-    fire('context', { messages: [userTurn] });
+    fire('context_with_system', { messages: [userTurn] });
     fire('message_end', { message: assistant('stop') });
     expect((records.at(-1) as ContextInferenceTrace).observerErrors).toBe(1);
   });
@@ -284,7 +325,7 @@ describe('observeContext', () => {
     vi.stubEnv('VOCS_CODE_PI_NONCE', 'nonce-1');
     const { pi, ctx, fire } = fakePi();
     vocsCodeContext(pi);
-    fire('context', { messages: [userTurn] });
+    fire('context_with_system', { messages: [userTurn] });
     fire('message_end', { message: assistant('stop') });
     const message = ctx.ui.notify.mock.calls[0]?.[0] as string;
     expect(message.startsWith(CONTEXT_TRACE_MARKER)).toBe(true);
@@ -373,6 +414,39 @@ describe('JsonlContextTraceStore', () => {
     expect(store.dropped).toBe(2);
     expect(log).toHaveBeenCalledWith(expect.stringContaining('tracing stopped'));
   });
+
+  it('cuts a torn last line back when a session reopens its file, before appending', async () => {
+    const file = path.join(await tempRoot(), 'context-trace.jsonl');
+    await fs.writeFile(file, JSON.stringify(inference({ sequence: 1 })) + '\n' + '{"torn');
+    const store = new JsonlContextTraceStore(file);
+    store.append(parseContextTrace(inference({ sequence: 2 }))!);
+    await store.flush();
+    const lines = (await fs.readFile(file, 'utf8')).split('\n').filter(Boolean);
+    expect(lines.map((line) => JSON.parse(line).sequence)).toEqual([1, 2]);
+  });
+
+  it('runs one drain at a time however records arrive', async () => {
+    const file = path.join(await tempRoot(), 'context-trace.jsonl');
+    let sizes = 0;
+    const holder: { store?: JsonlContextTraceStore } = {};
+    const io = {
+      // Each size check lets one more record arrive, as a busy session would.
+      size: async (name: string) => { sizes++; if (sizes < 6) holder.store?.append(parseContextTrace(inference({ sequence: 10 + sizes }))!); return fs.stat(name).then((st) => st.size, () => 0); },
+      append: (name: string, text: string) => fs.appendFile(name, text),
+      truncate: (name: string, size: number) => fs.truncate(name, size),
+    };
+    const store = new JsonlContextTraceStore(file, () => {}, undefined, io);
+    holder.store = store;
+    const drains = vi.spyOn(store as unknown as { drain(): Promise<void> }, 'drain');
+    store.append(parseContextTrace(inference({ sequence: 1 }))!);
+    await store.flush();
+    // The running drain took every record; no further drain was started for them.
+    expect(drains).toHaveBeenCalledTimes(1);
+    const lines = (await fs.readFile(file, 'utf8')).split('\n').filter(Boolean);
+    expect(lines).toHaveLength(6);
+    // One size check per batch written, no idle drains on top.
+    expect(sizes).toBe(6);
+  });
 });
 
 describe('launch and adapter', () => {
@@ -383,11 +457,12 @@ describe('launch and adapter', () => {
     expect(piContextTraceMode('sdk', { VOCS_CODE_CONTEXT_TRACE: '1' })).toBe('off');
   });
 
-  async function host(runtime: 'sdk' | 'cli', options: { observer?: boolean; lateRecord?: unknown } = {}) {
-    const root = await tempRoot();
+  async function host(runtime: 'sdk' | 'cli', options: { observer?: boolean; lateRecord?: unknown; keepRoot?: string } = {}) {
+    const root = options.keepRoot ?? await tempRoot();
     if (options.observer !== false) {
       await fs.mkdir(path.join(root, 'resources', 'pi'), { recursive: true });
       await fs.writeFile(path.join(root, 'resources', 'pi', 'vocs-code-context.ts'), 'export default () => {};');
+      await fs.writeFile(path.join(root, 'resources', 'pi', 'context-trace.ts'), 'export {};');
     }
     const logs: string[] = [];
     vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'pi-agent'));
@@ -462,6 +537,17 @@ describe('launch and adapter', () => {
     await h.adapter.dispose();
     const stored = await fs.readFile(path.join(h.root, 'context-trace.jsonl'), 'utf8');
     expect(stored.trim().split('\n').map((line) => JSON.parse(line).sequence)).toEqual([9]);
+  });
+
+  it('starts the session with tracing off when the observer cannot import its module', async () => {
+    vi.stubEnv('VOCS_CODE_CONTEXT_TRACE', 'metadata');
+    const h = await host('sdk', { observer: true });
+    await h.adapter.dispose();
+    await fs.rm(path.join(h.root, 'resources', 'pi', 'context-trace.ts'));
+    const again = await host('sdk', { observer: false, keepRoot: h.root });
+    expect(JSON.stringify(JSON.parse(again.launch[1].at(-1)).extensionPaths)).not.toContain('vocs-code-context');
+    expect(again.launch[2].env.VOCS_CODE_CONTEXT_TRACE).toBe('off');
+    await again.adapter.dispose();
   });
 
   it('starts the session with tracing off when the observer file is missing', async () => {

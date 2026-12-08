@@ -52,6 +52,7 @@ export class JsonlContextTraceStore implements ContextTraceStore {
   private writing: Promise<void> = Promise.resolve();
   private records = 0;
   private broken = false;
+  private draining = false;
   private sized: Promise<void>;
   dropped = 0;
 
@@ -59,8 +60,18 @@ export class JsonlContextTraceStore implements ContextTraceStore {
     private readonly limits: { records: number; bytes: number; queued: number } = CONTEXT_TRACE_LIMITS,
     private readonly io: TraceFileIo = nodeIo) {
     // A resumed session continues its file; count what is already there against the limits.
-    this.sized = fs.readFile(file, 'utf8').then((text) => {
-      this.records = text.split('\n').filter(Boolean).length;
+    // A torn last line from an earlier failure is cut back first, so new lines never join it.
+    this.sized = fs.readFile(file, 'utf8').then(async (text) => {
+      const whole = text.endsWith('\n') ? text : text.slice(0, text.lastIndexOf('\n') + 1);
+      if (whole.length !== text.length) {
+        try {
+          await this.io.truncate(file, Buffer.byteLength(whole, 'utf8'));
+        } catch {
+          this.broken = true;
+          this.log('could not repair a torn context trace; tracing stopped for this session');
+        }
+      }
+      this.records = whole.split('\n').filter(Boolean).length;
     }, () => undefined);
   }
 
@@ -74,11 +85,27 @@ export class JsonlContextTraceStore implements ContextTraceStore {
       return;
     }
     this.queue.push(JSON.stringify(record) + '\n');
-    if (this.queue.length === 1) this.writing = this.writing.then(() => this.drain());
+    this.startDrain();
   }
 
-  flush(): Promise<void> {
-    return this.writing;
+  /** One drain at a time; a running drain picks up whatever arrives while it writes. */
+  private startDrain(): void {
+    if (this.draining) return;
+    this.draining = true;
+    this.writing = this.writing.then(() => this.drain()).finally(() => {
+      this.draining = false;
+      // A record queued after the loop ended but before this ran still gets written.
+      if (this.queue.length) this.startDrain();
+    });
+  }
+
+  async flush(): Promise<void> {
+    // A drain can restart itself as it finishes; wait until none is left.
+    let current: Promise<void>;
+    do {
+      current = this.writing;
+      await current;
+    } while (current !== this.writing || this.draining);
   }
 
   private async drain(): Promise<void> {

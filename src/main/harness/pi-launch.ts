@@ -245,8 +245,9 @@ export async function preparePiLaunch(
   let contextTrace = piContextTraceMode(selected.mode);
   const observer = ctx.runtime.resource('pi', 'vocs-code-context.ts');
   // The SDK worker refuses to start when any requested extension fails to load. A missing
-  // observer must leave tracing off, never stop the session.
-  if (contextTrace === 'metadata' && !await fs.stat(observer).then((stat) => stat.isFile(), () => false)) {
+  // observer, or the module it imports, must leave tracing off, never stop the session.
+  const present = (file: string) => fs.stat(file).then((stat) => stat.isFile(), () => false);
+  if (contextTrace === 'metadata' && !(await present(observer) && await present(ctx.runtime.resource('pi', 'context-trace.ts')))) {
     ctx.log('warn', '[pi] context tracing is on but the observer extension is missing; tracing stays off');
     contextTrace = 'off';
   }

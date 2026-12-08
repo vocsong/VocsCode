@@ -144,8 +144,11 @@ it.runIf(Boolean(packageDir))('stores metadata-only context traces for a traced 
     const stored = await fs.readFile(traceFile(sdk), 'utf8');
     const records = stored.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(records.map((record) => [record.kind, record.status, record.inputTokens, record.observationLevel, record.coverage]))
-      .toEqual([['inference', 'completed', 500, 'provider-payload', 'partial'], ['inference', 'completed', 500, 'provider-payload', 'partial']]);
-    for (const leak of [key, provider, model, project, 'write the traced file']) expect(stored).not.toContain(leak);
+      .toEqual([['inference', 'completed', 500, 'logical', 'partial'], ['inference', 'completed', 500, 'logical', 'partial']]);
+    // Raw and JSON-escaped spellings, since the file is JSON lines.
+    for (const leak of [key, provider, model, project, JSON.stringify(project).slice(1, -1), project.replaceAll('\\', '/'), 'write the traced file']) {
+      expect(stored).not.toContain(leak);
+    }
     expect(JSON.stringify(await invoke(win, 'sessions:transcript', { id: sdk }))).not.toContain('VCODE_PI_CONTEXT::');
 
     // The same opt-in never traces Pi CLI.

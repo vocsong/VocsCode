@@ -7,24 +7,26 @@
  * catch their own failures: an observer error is counted in the next record, never surfaced to
  * the session. Records carry sizes and token numbers only (see `context-trace.ts`).
  *
- * Pi runs handlers in extension load order, and profile, project and built-in extensions load
- * after this one, so what it sees is not guaranteed to be final. Records say `partial`. It reads
- * the system prompt, tool definitions and Pi's per-call copy of the conversation; it never reads
- * the provider payload, and it records no provider or model identifier.
+ * What it reads: the messages of `context_with_system`, which are Pi's full logical request for
+ * this model call (system prompt sections and tool declarations included), as plain data; the
+ * assistant message's usage; compaction events. It reads own data properties only, skips
+ * proxies, and never reads the provider payload or anything that renders on access, so no other
+ * extension's code runs because of it. Pi runs handlers in extension load order, and profile,
+ * project and built-in extensions load after this one, so what it sees is not guaranteed to be
+ * final. Records say `logical` and `partial`. No provider or model identifier is recorded.
  */
 import { randomUUID } from 'node:crypto';
+import { types } from 'node:util';
 import {
-  attributeMessages, attributeSystemPrompt, attributeTools, categoryUsage, CONTEXT_TRACE_MARKER, CONTEXT_TRACE_MAX_BYTES,
-  CONTEXT_TRACE_SCHEMA, type CategoryBytes, type ContextCompactionTrace, type ContextInferenceTrace,
-  type ContextTrace, type ContextTraceWarning, type InferenceStatus, type ToolShape,
+  attributeContext, categoryUsage, CONTEXT_TRACE_MARKER, CONTEXT_TRACE_MAX_BYTES, CONTEXT_TRACE_SCHEMA,
+  type CategoryBytes, type ContextCompactionTrace, type ContextInferenceTrace, type ContextTrace, type ContextTraceWarning,
+  type InferenceStatus,
 } from './context-trace';
 
 interface ModelLike { contextWindow?: unknown }
 interface ContextLike { model?: ModelLike; ui: { notify(message: string, type?: string): void } }
 interface UsageLike { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: { total?: unknown } }
 interface EventLike {
-  systemPrompt?: unknown;
-  systemPromptOptions?: { appendSystemPrompt?: unknown; contextFiles?: unknown; skills?: unknown };
   messages?: unknown;
   message?: { role?: unknown; stopReason?: unknown; usage?: UsageLike };
   reason?: unknown;
@@ -33,18 +35,16 @@ interface EventLike {
 }
 export interface PiObserverHost {
   on(name: string, handler: (event: EventLike, ctx: ContextLike) => unknown): unknown;
-  getAllTools(): ToolShape[] & Array<{ name?: unknown }>;
-  getActiveTools(): string[];
 }
 export interface ObserverOptions {
   emit(ctx: ContextLike, record: ContextTrace): void;
   now?: () => number;
+  /** Eight hex digits that prefix this process's inference IDs. */
   tag?: string;
 }
 
 const tokens = (value: unknown): number | undefined => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
-const copy = (bytes: CategoryBytes): CategoryBytes =>
-  Object.fromEntries(Object.entries(bytes).map(([category, entry]) => [category, { ...entry! }])) as CategoryBytes;
+const isOpaque = (value: object): boolean => types.isProxy(value);
 
 interface Pending {
   id: string;
@@ -53,6 +53,7 @@ interface Pending {
   contextWindow?: number;
   payloadHookCalls: number;
   systemSeen: boolean;
+  opaque: number;
 }
 
 /** Register the observer's handlers on `pi`. Exported separately so tests can supply `emit`. */
@@ -61,7 +62,6 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
   const tag = options.tag ?? randomUUID().slice(0, 8);
   let sequence = 0;
   let errors = 0;
-  let system: CategoryBytes | undefined;
   let pending: Pending | undefined;
 
   const send = (ctx: ContextLike, record: ContextTrace) => {
@@ -91,16 +91,16 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
     const categories = categoryUsage(done.bytes, measured);
     const record: ContextInferenceTrace = {
       schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'inference', inferenceId: `${tag}-${done.id}`, sequence: ++sequence,
-      harness: 'pi', runtime: 'sdk', timestamp: done.startedAt,
-      observationLevel: done.payloadHookCalls ? 'provider-payload' : 'logical', coverage: 'partial', categories,
+      harness: 'pi', runtime: 'sdk', timestamp: done.startedAt, observationLevel: 'logical', coverage: 'partial', categories,
       inputBytes: categories.reduce((sum, entry) => sum + entry.bytes, 0), payloadHookCalls: done.payloadHookCalls,
       costBasis: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? 'api-equivalent-estimate' : 'unknown',
       status, observerErrors: errors,
       warnings: [...new Set<ContextTraceWarning>([
         ...warnings,
-        ...(done.payloadHookCalls ? [] : ['no-provider-payload' as const]),
+        ...(done.payloadHookCalls ? [] : ['payload-hook-not-fired' as const]),
         ...(input === undefined ? ['usage-missing' as const] : []),
         ...(done.systemSeen ? [] : ['system-prompt-unobserved' as const]),
+        ...(done.opaque ? ['opaque-values-skipped' as const] : []),
       ])],
       ...(done.contextWindow !== undefined ? { contextWindow: done.contextWindow } : {}),
       ...(input !== undefined ? { inputTokens: input } : {}),
@@ -122,25 +122,13 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
     return undefined;
   };
 
-  pi.on('before_agent_start', guard((event) => {
-    const options = event.systemPromptOptions ?? {};
-    system = attributeSystemPrompt({
-      systemPrompt: typeof event.systemPrompt === 'string' ? event.systemPrompt : '',
-      appendSystemPrompt: typeof options.appendSystemPrompt === 'string' ? options.appendSystemPrompt : undefined,
-      contextFiles: Array.isArray(options.contextFiles) ? options.contextFiles : undefined,
-      skills: Array.isArray(options.skills) ? options.skills : undefined,
-    });
-  }));
-  pi.on('context', guard((event, ctx) => {
+  pi.on('context_with_system', guard((event, ctx) => {
     // A new model call before the last one finished: retried or replaced; its outcome is unknown.
     if (pending) finish(ctx, 'unknown', undefined, ['superseded-before-completion']);
-    const bytes = system ? copy(system) : {};
-    const active = new Set(pi.getActiveTools());
-    attributeTools(pi.getAllTools().filter((tool) => typeof tool.name === 'string' && active.has(tool.name)), bytes);
-    attributeMessages(Array.isArray(event.messages) ? event.messages : [], bytes);
+    const { bytes, systemSeen, opaque } = attributeContext(event.messages, { isOpaque });
     const window = tokens(ctx.model?.contextWindow);
     pending = {
-      id: String(sequence + 1), startedAt: now(), bytes, payloadHookCalls: 0, systemSeen: !!system,
+      id: String(sequence + 1), startedAt: now(), bytes, payloadHookCalls: 0, systemSeen, opaque,
       ...(window !== undefined ? { contextWindow: window } : {}),
     };
   }));
@@ -172,7 +160,12 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
 export default function vocsCodeContext(pi: PiObserverHost): void {
   const nonce = process.env.VOCS_CODE_PI_NONCE;
   if (process.env.VOCS_CODE_CONTEXT_TRACE !== 'metadata' || !nonce) return;
-  observeContext(pi, {
-    emit: (ctx, record) => ctx.ui.notify(CONTEXT_TRACE_MARKER + JSON.stringify({ version: 1, nonce, record }), 'info'),
-  });
+  // Registration is guarded too: an optional observer that cannot register leaves the session as it was.
+  try {
+    observeContext(pi, {
+      emit: (ctx, record) => ctx.ui.notify(CONTEXT_TRACE_MARKER + JSON.stringify({ version: 1, nonce, record }), 'info'),
+    });
+  } catch {
+    // Nothing registered, nothing traced.
+  }
 }

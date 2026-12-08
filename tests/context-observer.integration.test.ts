@@ -130,8 +130,10 @@ async function toolLoop(observer: 'off' | 'on' | 'failing') {
   const extensions = [...['tools', 'fast-mode', ...(observer === 'on' ? ['context'] : [])]
     .map((name) => path.join(resources, 'pi', `vocs-code-${name}.ts`)),
   ...(observer === 'failing' ? [path.resolve('tests', 'fixtures', 'context-observer-failing.ts')] : [])];
+  const witness = path.join(f.root, 'failing-observer-witness.txt');
   const session = rpc(f, { mode: 'session', sessionDir: f.sessionDir, model: { provider: PROVIDER, model: MODEL },
-    extensionPaths: extensions, appendSystemPromptFiles: [f.appended] }, { VOCS_CODE_CONTEXT_TRACE: observer === 'off' ? 'off' : 'metadata' });
+    extensionPaths: extensions, appendSystemPromptFiles: [f.appended] }, {
+    VOCS_CODE_CONTEXT_TRACE: observer === 'off' ? 'off' : 'metadata', CTX_FAILING_OBSERVER_WITNESS: witness });
   await session.request('get_state');
   const from = session.frames.length;
   await session.request('prompt', { message: `Write the file please. ${SECRET}` });
@@ -142,7 +144,8 @@ async function toolLoop(observer: 'off' | 'on' | 'failing') {
   const errors = session.frames.filter((frame) => frame.type === 'extension_error');
   const notices = session.frames.filter((frame) => frame.type === 'extension_ui_request' && frame.method === 'notify').map((frame) => String(frame.message));
   expect(await session.close()).toBe(0);
-  return { bodies: server.bodies, written, errors, notices, raw: session.raw, root: f.root };
+  const failures = existsSync(witness) ? (await readFile(witness, 'utf8')).split('\n').filter(Boolean) : [];
+  return { bodies: server.bodies, written, errors, notices, raw: session.raw, root: f.root, failures, stderr: session.stderr() };
 }
 
 /** Only the fixture's own temp folder differs between sessions; everything else compares byte for byte. */
@@ -163,7 +166,9 @@ test.runIf(Boolean(packageDir))('sends the same provider requests through a tool
   // CTX-01: byte-for-byte the same request bodies, apart from the fixture's own temp folder.
   expect(normalize(on.bodies, on.root)).toEqual(normalize(off.bodies, off.root));
   expect(normalize(failing.bodies, failing.root)).toEqual(normalize(off.bodies, off.root));
-  // A failing observer emits nothing and breaks nothing.
+  // The failing observer really ran inside Pi and failed both ways, yet emitted nothing and broke nothing.
+  expect(failing.failures).toEqual(expect.arrayContaining(['handler', 'emit']));
+  expect(on.failures).toEqual([]);
   expect(failing.notices.filter((message) => message.startsWith(CONTEXT_TRACE_MARKER))).toEqual([]);
 
   const markers = on.notices.filter((message) => message.startsWith(CONTEXT_TRACE_MARKER));
@@ -179,13 +184,17 @@ test.runIf(Boolean(packageDir))('sends the same provider requests through a tool
   // Per call, not cumulative: the provider reported 401 prompt tokens for the first request and 402 for the second.
   expect(records.map((record) => record.inputTokens)).toEqual([401, 402]);
   for (const record of records) {
-    expect(record).toMatchObject({ observationLevel: 'provider-payload', coverage: 'partial', payloadHookCalls: 1, observerErrors: 0,
+    expect(record).toMatchObject({ observationLevel: 'logical', coverage: 'partial', payloadHookCalls: 1, observerErrors: 0,
       outputTokens: 5, warnings: [] });
     expect(record.categories.map((entry) => entry.category)).toEqual(expect.arrayContaining(['harness-system', 'application-instructions', 'tool-schemas', 'user-messages']));
   }
   expect(records[1]!.categories.map((entry) => entry.category)).toEqual(expect.arrayContaining(['assistant-messages', 'tool-results']));
   // Secret sentinels were in the prompt, the appended instructions, the tool arguments and result, and the environment.
   expect(JSON.stringify(on.bodies)).toContain(SECRET);
-  // Nor the API key, the provider and model names, or the fixture's folder.
-  for (const message of markers) for (const leak of [SECRET, KEY, PROVIDER, MODEL, on.root]) expect(message).not.toContain(leak);
+  // Nor the API key, the provider and model names, or the fixture's folder in any spelling.
+  const leaks = [SECRET, KEY, PROVIDER, MODEL, on.root, JSON.stringify(on.root).slice(1, -1), on.root.replaceAll('\\', '/')];
+  for (const message of markers) for (const leak of leaks) expect(message).not.toContain(leak);
+  // Tracing adds nothing to the worker's diagnostics that the untraced run did not already have.
+  const added = on.stderr.split('\n').filter((line) => line && !off.stderr.includes(line));
+  for (const line of added) for (const leak of [SECRET, KEY]) expect(line).not.toContain(leak);
 }, 60_000);
