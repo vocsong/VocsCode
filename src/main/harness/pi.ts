@@ -146,7 +146,14 @@ export class PiAdapter implements HarnessAdapter {
     const splitter = new LineSplitter((line) => { if (this.child === child) this.handleLine(line); });
     child.stdout?.on('data', (d: Buffer) => splitter.push(d));
     let sdkStderrTail = Buffer.alloc(0);
-    const cliStderr = new LineSplitter((line) => this.ctx.log('debug', `[pi] ${line}`));
+    // Pi prints why it refused to start (an extension that failed to load, a bad flag) on stderr.
+    const cliStderrTail: string[] = [];
+    const cliStderr = new LineSplitter((line) => {
+      this.ctx.log('debug', `[pi] ${line}`);
+      if (ready) return;
+      cliStderrTail.push(line);
+      if (cliStderrTail.length > 8) cliStderrTail.shift();
+    });
     child.stderr?.on('data', (d: Buffer) => {
       if (launch.mode === 'cli') cliStderr.push(d);
       else if (!ready) sdkStderrTail = Buffer.concat([sdkStderrTail, d.subarray(-2048)]).subarray(-2048);
@@ -196,6 +203,7 @@ export class PiAdapter implements HarnessAdapter {
       this.refreshCommands();
     } catch (error) {
       const checkFolder = startupErrno === 'ENOENT' && error === this.transportError;
+      if (launch.mode === 'cli' && cliStderrTail.length) this.ctx.log('warn', `[pi] stderr before startup failed:\n${cliStderrTail.join('\n')}`);
       await this.dispose();
       if (checkFolder && await checkMissingPiSessionDir(meta.cwd)) {
         throw new Error(`Pi could not start: session folder is missing or not a directory: ${meta.cwd}. Restore the folder or use an existing worktree.`);

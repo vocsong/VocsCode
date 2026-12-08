@@ -28,9 +28,11 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
-async function setup(capabilities: string[], extensionError = false, options: { appendSystemPrompt?: string; piPath?: string; appInstructions?: string; mcpServers?: ResolvedServer[]; commands?: unknown[]; piRuntime?: 'sdk' } = {}) {
+async function setup(capabilities: string[], extensionError = false, options: { appendSystemPrompt?: string; piPath?: string; appInstructions?: string; mcpServers?: ResolvedServer[]; commands?: unknown[]; piRuntime?: 'sdk'; log?: (level: string, message: string) => void } = {}) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'vocs-pi-startup-'));
   roots.push(root);
+  // Never read the real machine's Pi profile.
+  vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'pi-agent'));
   const events: SessionEvent[] = [];
   const scriptedCommands = options.commands;
   const meta: Partial<SessionMeta> = { cwd: root, usage: {} as SessionMeta['usage'], harnessRef: {}, config: { harness: 'pi', projectRoot: root, permissionMode: 'ask', piRuntime: options.piRuntime, appendSystemPrompt: options.appendSystemPrompt ?? 'Keep my custom instructions.' } };
@@ -71,7 +73,7 @@ async function setup(capabilities: string[], extensionError = false, options: { 
     runtime: { resolve: () => ({ path: options.piPath ?? '/fake/pi' }), resource: (...segments: string[]) => path.join(root, 'resources', ...segments) },
     sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey, mcpServers: async () => options.mcpServers ?? [], ownedMcpIds: () => [],
     ...(options.appInstructions ? { appInstructions: async () => options.appInstructions } : {}),
-    emit: (event: SessionEvent) => events.push(event), log: () => {}, updateRef: () => {}, updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
+    emit: (event: SessionEvent) => events.push(event), log: options.log ?? (() => {}), updateRef: () => {}, updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
   });
   return { adapter: new PiAdapter(ctx), events, commands, children, root, meta, getApiKey };
 }
@@ -188,6 +190,51 @@ describe('Pi adapter startup capability boundary', () => {
     expect(appends).toHaveLength(2);
     expect(appends[0]).toBe('Keep my custom instructions.');
     expect(appends[1]).toContain('timeout_ms explicitly means milliseconds');
+    await adapter.dispose();
+  });
+  it.each([
+    ['a top-level copy', 'builder-wake.ts'],
+    ['a folder extension', path.join('watchers', 'index.ts')]
+  ])('leaves the builder watcher to the Pi profile when it already registers builder_watch (%s)', async (_label, file) => {
+    const { adapter, root } = await setup(['approvals', 'tools', 'subagents']);
+    // Pi exits at startup when two extensions register one tool. vstack installs this copy itself.
+    const profileCopy = path.join(root, 'pi-agent', 'extensions', file);
+    await fs.mkdir(path.dirname(profileCopy), { recursive: true });
+    await fs.writeFile(profileCopy, "pi.registerTool({ name: 'builder_watch' });", 'utf8');
+    await adapter.send({ text: 'accepted' });
+    const args = spawn.spawnTool.mock.calls[0][1] as string[];
+    const extensions = args.flatMap((arg, index) => arg === '-e' ? [args[index + 1]] : []);
+    expect(extensions.some((ext) => ext.endsWith('builder-wake.ts'))).toBe(false);
+    expect(extensions.some((ext) => ext.endsWith('vocs-code-approvals.ts'))).toBe(true);
+    await adapter.dispose();
+  });
+  it('keeps the bundled builder watcher when profile extensions do not register builder_watch', async () => {
+    const { adapter, root } = await setup(['approvals', 'tools', 'subagents']);
+    const other = path.join(root, 'pi-agent', 'extensions', 'goal.ts');
+    await fs.mkdir(path.dirname(other), { recursive: true });
+    await fs.writeFile(other, "pi.registerTool({ name: 'goal' });", 'utf8');
+    await adapter.send({ text: 'accepted' });
+    const args = spawn.spawnTool.mock.calls[0][1] as string[];
+    expect(args).toContain(path.join(root, 'resources', 'skills', 'vfeature', 'pi', 'builder-wake.ts'));
+    await adapter.dispose();
+  });
+  it('logs why Pi refused to start at warn level, not just its exit code', async () => {
+    const logs: [string, string][] = [];
+    const { adapter } = await setup(['approvals', 'tools', 'subagents'], false, { log: (level, message) => logs.push([level, message]) });
+    spawn.spawnTool.mockImplementation(() => {
+      const child = new EventEmitter();
+      const stderr = new PassThrough();
+      Object.assign(child, { stdout: new PassThrough(), stderr, stdin: new Writable({ write(_chunk, _encoding, done) { done(); } }) });
+      queueMicrotask(() => {
+        stderr.write('Error: Failed to load extension "x.ts": Tool "builder_watch" conflicts with y.ts\nHint: Start without extensions using "pi -ne".\n');
+        setImmediate(() => child.emit('close', 1));
+      });
+      return child;
+    });
+    await expect(adapter.send({ text: 'never sent' })).rejects.toThrow('pi exited (1)');
+    const warn = logs.find(([level, message]) => level === 'warn' && message.includes('stderr before startup failed'));
+    expect(warn?.[1]).toContain('Tool "builder_watch" conflicts with y.ts');
+    expect(warn?.[1]).toContain('Hint: Start without extensions');
     await adapter.dispose();
   });
   it('puts the app instruction layer ahead of the session prompt', async () => {

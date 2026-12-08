@@ -1,7 +1,8 @@
 /** Pi child-process launch preparation: argv/extension assembly, MCP config splitting, effort/mode files, and sanitized env. */
-import { promises as fs } from 'node:fs';
+import { promises as fs, type Dirent } from 'node:fs';
 import path from 'node:path';
 import type { EffortLevel, ModelRef, PermissionMode } from '../../shared/types';
+import { piAgentDir } from '../harness-homes';
 import { GATEWAY_SERVERS, isGatewayDefinition } from '../mcp/gateway-servers';
 import { installPiAgentOverrides } from '../pi-agents';
 import { withSessionId } from '../session-env';
@@ -68,6 +69,41 @@ export async function writePiPermissionMode(ctx: HarnessContext, modeFile: strin
   }
 }
 
+const BUILDER_WATCH_TOOL = /["'`]builder_watch["'`]/;
+
+/**
+ * Pi refuses to start when two extensions register the same tool. vstack's installer and the
+ * vfeature playbook copy the builder watcher into the Pi profile, so when a global extension there
+ * already registers `builder_watch`, that copy wins and the bundled one is left out. This follows
+ * Pi's own discovery: `<agentDir>/extensions/*.ts|*.js` and `<agentDir>/extensions/<dir>/index.ts|index.js`.
+ */
+export async function piProfileProvidesBuilderWatch(agentDir: string, log: (message: string) => void): Promise<boolean> {
+  const dir = path.join(agentDir, 'extensions');
+  // A profile without that folder, or a folder extension without an index file, is normal.
+  const absent = (e: unknown) => ['ENOENT', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    if (!absent(e)) log(`could not list Pi profile extensions: ${errorMessage(e)}`);
+    return false;
+  }
+  const candidates = entries.flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if ((entry.isFile() || entry.isSymbolicLink()) && /\.(ts|js)$/.test(entry.name)) return [full];
+    if (entry.isDirectory() || entry.isSymbolicLink()) return [path.join(full, 'index.ts'), path.join(full, 'index.js')];
+    return [];
+  });
+  for (const file of candidates) {
+    try {
+      if (BUILDER_WATCH_TOOL.test(await fs.readFile(file, 'utf8'))) return true;
+    } catch (e) {
+      if (!absent(e)) log(`could not read Pi profile extension ${file}: ${errorMessage(e)}`);
+    }
+  }
+  return false;
+}
+
 export interface PreparedPiLaunch {
   mode: 'sdk' | 'cli';
   command: string;
@@ -105,11 +141,15 @@ export async function preparePiLaunch(
   const gatewayServers = mcpServers.filter((server) => GATEWAY_SERVERS.some((gateway) => isGatewayDefinition(server, gateway)));
   const ephemeral = gatewayServers;
   const persisted = mcpServers.filter((server) => !gatewayServers.includes(server));
-  const extensionPaths = [
-    ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
-      .map((name) => ctx.runtime.resource('pi', name)),
-    ctx.runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts'),
-  ];
+  const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
+  const extensionPaths = ['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
+    .map((name) => ctx.runtime.resource('pi', name));
+  const agentDir = piAgentDir({ env: baseEnv });
+  if (await piProfileProvidesBuilderWatch(agentDir, (message) => ctx.log('warn', `[pi] ${message}`))) {
+    ctx.log('info', `[pi] using the builder watcher from ${path.join(agentDir, 'extensions')}; skipping the bundled copy`);
+  } else {
+    extensionPaths.push(ctx.runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts'));
+  }
   const mcpExtension = mcpServers.length ? ctx.runtime.resource('pi', 'vocs-code-mcp.ts') : undefined;
   const mcpConfigFile = path.join(sessionDir, 'mcp.json');
   if (persisted.length) await fs.writeFile(mcpConfigFile, JSON.stringify({ servers: persisted }, null, 2) + '\n', 'utf8');
@@ -122,7 +162,6 @@ export async function preparePiLaunch(
   const effortFile = path.join(sessionDir, 'reasoning-effort.json');
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
 
-  const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
   const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
