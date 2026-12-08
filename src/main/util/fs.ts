@@ -86,8 +86,8 @@ const writeChain = new Map<string, Promise<void>>();
  * make the loser fail with EPERM. The rename is also retried for transient locks (antivirus, indexer).
  * Serializes `data` synchronously before queuing so concurrent mutations cannot bleed into a pending snapshot.
  */
-export async function writeJson(file: string, data: unknown, options: { mode?: number } = {}): Promise<void> {
-  const text = JSON.stringify(data, null, 2);
+export async function writeJson(file: string, data: unknown, options: { mode?: number; serialized?: string } = {}): Promise<void> {
+  const text = options.serialized ?? JSON.stringify(data, null, 2);
   const run = (writeChain.get(file) ?? Promise.resolve()).then(
     () => writeJsonTextOnce(file, text, options.mode),
     () => writeJsonTextOnce(file, text, options.mode)
