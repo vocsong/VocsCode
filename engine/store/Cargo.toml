@@ -1,0 +1,15 @@
+[package]
+name = "vocs-engine-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+vocs-engine-core.workspace = true
+vocs-engine-protocol.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
