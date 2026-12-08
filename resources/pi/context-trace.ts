@@ -3,8 +3,10 @@
  * content. Shared by the Pi observer extension and the host, so it imports nothing outside Node.
  *
  * Every count here is metadata: byte sizes, token numbers, enums and local IDs. No prompt text,
- * message text, tool arguments, paths or headers ever enter a record. `parseContextTrace` is an
- * allowlist: a field it does not name never survives, so a record cannot smuggle content through.
+ * message text, tool arguments, paths, headers or provider and model identifiers ever enter a
+ * record; the session's own metadata already names its model. `parseContextTrace` is an
+ * allowlist of numbers, enums and the observer's own local IDs: a field it does not name never
+ * survives, and no free-text field exists, so a record cannot smuggle content through.
  */
 export const CONTEXT_TRACE_MARKER = 'VCODE_PI_CONTEXT::';
 export const CONTEXT_TRACE_SCHEMA = 1;
@@ -37,18 +39,17 @@ export interface ContextInferenceTrace {
   sequence: number;
   harness: 'pi';
   runtime: 'sdk';
-  provider?: string;
-  modelId?: string;
   timestamp: number;
   observationLevel: ObservationLevel;
   /** `complete-at-hook` is never claimed: later profile, project and built-in extensions may still change the request. */
   coverage: 'partial' | 'unavailable';
   categories: CategoryUsage[];
   inputBytes: number;
-  /** Provider payload size as this observer saw it, when the provider path exposes one. */
-  payloadBytes?: number;
-  /** Provider requests seen for this inference; more than one means a retry. */
-  payloadRequests: number;
+  /**
+   * Times Pi's provider-payload hook fired for this inference. Not an attempt count: a provider
+   * retry inside Pi resends the same payload without firing the hook again.
+   */
+  payloadHookCalls: number;
   contextWindow?: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -71,6 +72,9 @@ export interface ContextCompactionTrace {
   reason: 'manual' | 'threshold' | 'overflow';
   status: 'completed' | 'failed' | 'cancelled';
   tokensBefore?: number;
+  /** Usage Pi reports for the whole compaction, which may span several summary calls. */
+  summaryInputTokens?: number;
+  summaryOutputTokens?: number;
 }
 
 export type ContextTrace = ContextInferenceTrace | ContextCompactionTrace;
@@ -128,6 +132,7 @@ export function jsonBytes(value: unknown): number {
     let bytes = 2;
     let fields = 0;
     for (const key of Object.keys(object)) {
+      if (budget < 0) break;
       const descriptor = Object.getOwnPropertyDescriptor(object, key);
       if (!descriptor || !('value' in descriptor) || typeof descriptor.value === 'function' || descriptor.value === undefined) continue;
       bytes += size(descriptor.value, depth + 1) + (Array.isArray(object) ? 0 : utf8(key) + 3) + (fields++ ? 1 : 0);
@@ -141,18 +146,6 @@ export function jsonBytes(value: unknown): number {
   }
 }
 
-const SECRET_SHAPE = /^(sk-|sk_|pk_|rk_|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|eyJ)/i;
-
-/**
- * A provider or model identifier, never free text. Short labels only; no absolute or deep paths,
- * no credential prefixes and no long token-like runs, so a misconfigured value can't carry a
- * secret or a path into a record.
- */
-export function isTraceLabel(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 96 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(value) &&
-    !/^[A-Za-z]:/.test(value) && value.split('/').length <= 3 && !value.includes('//') &&
-    !/(^|\/)\.{1,2}(\/|$)/.test(value) && !SECRET_SHAPE.test(value) && !/[A-Za-z0-9]{40,}/.test(value);
-}
 
 export interface SystemPromptShape {
   systemPrompt: string;
@@ -244,7 +237,8 @@ export function categoryUsage(bytes: CategoryBytes, measuredInput?: number): Cat
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const amount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const label = isTraceLabel;
+/** The observer's own inference ID: a short random tag and a counter, nothing else. */
+const localId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9]{1,16}-[0-9]{1,9}$/.test(value);
 const optional = <T>(value: unknown, check: (v: unknown) => v is T): T | undefined | null =>
   value === undefined ? undefined : check(value) ? value : null;
 
@@ -256,19 +250,20 @@ const optional = <T>(value: unknown, check: (v: unknown) => v is T): T | undefin
 export function parseContextTrace(value: unknown): ContextTrace | null {
   if (!isRecord(value) || value.schemaVersion !== CONTEXT_TRACE_SCHEMA || !count(value.sequence) || !count(value.timestamp)) return null;
   if (value.kind === 'compaction') {
-    const tokensBefore = optional(value.tokensBefore, count);
+    const numbers = { tokensBefore: optional(value.tokensBefore, count), summaryInputTokens: optional(value.summaryInputTokens, count),
+      summaryOutputTokens: optional(value.summaryOutputTokens, count) };
     if (!['manual', 'threshold', 'overflow'].includes(value.reason as string) ||
-        !['completed', 'failed', 'cancelled'].includes(value.status as string) || tokensBefore === null) return null;
+        !['completed', 'failed', 'cancelled'].includes(value.status as string) || Object.values(numbers).some((n) => n === null)) return null;
     return { schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'compaction', sequence: value.sequence, timestamp: value.timestamp,
       reason: value.reason as ContextCompactionTrace['reason'], status: value.status as ContextCompactionTrace['status'],
-      ...(tokensBefore !== undefined ? { tokensBefore } : {}) };
+      ...Object.fromEntries(Object.entries(numbers).filter(([, n]) => n !== undefined)) };
   }
-  if (value.kind !== 'inference' || value.harness !== 'pi' || value.runtime !== 'sdk' || !label(value.inferenceId) ||
+  if (value.kind !== 'inference' || value.harness !== 'pi' || value.runtime !== 'sdk' || !localId(value.inferenceId) ||
       !['logical', 'provider-payload'].includes(value.observationLevel as string) ||
       !['partial', 'unavailable'].includes(value.coverage as string) ||
       !['completed', 'failed', 'cancelled', 'unknown'].includes(value.status as string) ||
       !['api-equivalent-estimate', 'unknown'].includes(value.costBasis as string) ||
-      !count(value.inputBytes) || !count(value.payloadRequests) || !count(value.observerErrors) ||
+      !count(value.inputBytes) || !count(value.payloadHookCalls) || !count(value.observerErrors) ||
       !Array.isArray(value.categories) || value.categories.length > CONTEXT_CATEGORIES.length ||
       !Array.isArray(value.warnings) || value.warnings.length > CONTEXT_TRACE_WARNINGS.length) return null;
   const categories: CategoryUsage[] = [];
@@ -281,8 +276,7 @@ export function parseContextTrace(value: unknown): ContextTrace | null {
   }
   if (!value.warnings.every((warning) => CONTEXT_TRACE_WARNINGS.includes(warning as ContextTraceWarning))) return null;
   const fields = {
-    provider: optional(value.provider, label), modelId: optional(value.modelId, label),
-    payloadBytes: optional(value.payloadBytes, count), contextWindow: optional(value.contextWindow, count),
+    contextWindow: optional(value.contextWindow, count),
     inputTokens: optional(value.inputTokens, count), outputTokens: optional(value.outputTokens, count),
     cacheReadTokens: optional(value.cacheReadTokens, count), cacheWriteTokens: optional(value.cacheWriteTokens, count),
     costUsd: optional(value.costUsd, amount), latencyMs: optional(value.latencyMs, count),
@@ -293,7 +287,7 @@ export function parseContextTrace(value: unknown): ContextTrace | null {
     schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'inference', inferenceId: value.inferenceId, sequence: value.sequence,
     harness: 'pi', runtime: 'sdk', timestamp: value.timestamp,
     observationLevel: value.observationLevel as ObservationLevel, coverage: value.coverage as ContextInferenceTrace['coverage'],
-    categories, inputBytes: value.inputBytes, payloadRequests: value.payloadRequests,
+    categories, inputBytes: value.inputBytes, payloadHookCalls: value.payloadHookCalls,
     costBasis: value.costBasis as ContextInferenceTrace['costBasis'], status: value.status as InferenceStatus,
     warnings: [...new Set(value.warnings as ContextTraceWarning[])], observerErrors: value.observerErrors,
     ...present,

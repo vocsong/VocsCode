@@ -8,27 +8,28 @@
  * the session. Records carry sizes and token numbers only (see `context-trace.ts`).
  *
  * Pi runs handlers in extension load order, and profile, project and built-in extensions load
- * after this one, so what it sees is not guaranteed to be final. Records say `partial`.
+ * after this one, so what it sees is not guaranteed to be final. Records say `partial`. It reads
+ * the system prompt, tool definitions and Pi's per-call copy of the conversation; it never reads
+ * the provider payload, and it records no provider or model identifier.
  */
 import { randomUUID } from 'node:crypto';
 import {
   attributeMessages, attributeSystemPrompt, attributeTools, categoryUsage, CONTEXT_TRACE_MARKER, CONTEXT_TRACE_MAX_BYTES,
-  CONTEXT_TRACE_SCHEMA, isTraceLabel, jsonBytes, type CategoryBytes, type ContextCompactionTrace, type ContextInferenceTrace,
+  CONTEXT_TRACE_SCHEMA, type CategoryBytes, type ContextCompactionTrace, type ContextInferenceTrace,
   type ContextTrace, type ContextTraceWarning, type InferenceStatus, type ToolShape,
 } from './context-trace';
 
-interface ModelLike { provider?: unknown; id?: unknown; contextWindow?: unknown }
+interface ModelLike { contextWindow?: unknown }
 interface ContextLike { model?: ModelLike; ui: { notify(message: string, type?: string): void } }
 interface UsageLike { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: { total?: unknown } }
 interface EventLike {
   systemPrompt?: unknown;
   systemPromptOptions?: { appendSystemPrompt?: unknown; contextFiles?: unknown; skills?: unknown };
   messages?: unknown;
-  payload?: unknown;
   message?: { role?: unknown; stopReason?: unknown; usage?: UsageLike };
   reason?: unknown;
   aborted?: unknown;
-  compactionEntry?: { tokensBefore?: unknown };
+  compactionEntry?: { tokensBefore?: unknown; usage?: UsageLike };
 }
 export interface PiObserverHost {
   on(name: string, handler: (event: EventLike, ctx: ContextLike) => unknown): unknown;
@@ -42,7 +43,6 @@ export interface ObserverOptions {
 }
 
 const tokens = (value: unknown): number | undefined => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
-const labelOf = (value: unknown): string | undefined => isTraceLabel(value) ? value : undefined;
 const copy = (bytes: CategoryBytes): CategoryBytes =>
   Object.fromEntries(Object.entries(bytes).map(([category, entry]) => [category, { ...entry! }])) as CategoryBytes;
 
@@ -50,11 +50,8 @@ interface Pending {
   id: string;
   startedAt: number;
   bytes: CategoryBytes;
-  provider?: string;
-  modelId?: string;
   contextWindow?: number;
-  payloadBytes?: number;
-  payloadRequests: number;
+  payloadHookCalls: number;
   systemSeen: boolean;
 }
 
@@ -80,32 +77,34 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
     const done = pending;
     pending = undefined;
     if (!done) return;
-    const input = tokens(usage?.input);
-    const cacheRead = tokens(usage?.cacheRead);
-    const cacheWrite = tokens(usage?.cacheWrite);
+    // Pi's OpenAI-compatible path starts usage at zero and keeps it there when the provider sends
+    // none. A model call with no prompt tokens at all did not report usage; it is not a measured zero.
+    const rawInput = tokens(usage?.input);
+    const reported = rawInput !== undefined && rawInput + (tokens(usage?.cacheRead) ?? 0) + (tokens(usage?.cacheWrite) ?? 0) > 0;
+    const input = reported ? rawInput : undefined;
+    const cacheRead = reported ? tokens(usage?.cacheRead) : undefined;
+    const cacheWrite = reported ? tokens(usage?.cacheWrite) : undefined;
+    const output = reported ? tokens(usage?.output) : undefined;
     // Scale shares to everything the provider counted as prompt: uncached, cache reads and cache writes.
     const measured = input === undefined ? undefined : input + (cacheRead ?? 0) + (cacheWrite ?? 0);
-    const cost = usage?.cost?.total;
+    const cost = reported ? usage?.cost?.total : undefined;
     const categories = categoryUsage(done.bytes, measured);
     const record: ContextInferenceTrace = {
       schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'inference', inferenceId: `${tag}-${done.id}`, sequence: ++sequence,
       harness: 'pi', runtime: 'sdk', timestamp: done.startedAt,
-      observationLevel: done.payloadRequests ? 'provider-payload' : 'logical', coverage: 'partial', categories,
-      inputBytes: categories.reduce((sum, entry) => sum + entry.bytes, 0), payloadRequests: done.payloadRequests,
+      observationLevel: done.payloadHookCalls ? 'provider-payload' : 'logical', coverage: 'partial', categories,
+      inputBytes: categories.reduce((sum, entry) => sum + entry.bytes, 0), payloadHookCalls: done.payloadHookCalls,
       costBasis: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? 'api-equivalent-estimate' : 'unknown',
       status, observerErrors: errors,
       warnings: [...new Set<ContextTraceWarning>([
         ...warnings,
-        ...(done.payloadRequests ? [] : ['no-provider-payload' as const]),
+        ...(done.payloadHookCalls ? [] : ['no-provider-payload' as const]),
         ...(input === undefined ? ['usage-missing' as const] : []),
         ...(done.systemSeen ? [] : ['system-prompt-unobserved' as const]),
       ])],
-      ...(done.provider ? { provider: done.provider } : {}),
-      ...(done.modelId ? { modelId: done.modelId } : {}),
-      ...(done.payloadBytes !== undefined ? { payloadBytes: done.payloadBytes } : {}),
       ...(done.contextWindow !== undefined ? { contextWindow: done.contextWindow } : {}),
       ...(input !== undefined ? { inputTokens: input } : {}),
-      ...(tokens(usage?.output) !== undefined ? { outputTokens: tokens(usage?.output) } : {}),
+      ...(output !== undefined ? { outputTokens: output } : {}),
       ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
       ...(cacheWrite !== undefined ? { cacheWriteTokens: cacheWrite } : {}),
       ...(typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? { costUsd: cost } : {}),
@@ -141,30 +140,33 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
     attributeMessages(Array.isArray(event.messages) ? event.messages : [], bytes);
     const window = tokens(ctx.model?.contextWindow);
     pending = {
-      id: String(sequence + 1), startedAt: now(), bytes, payloadRequests: 0, systemSeen: !!system,
-      provider: labelOf(ctx.model?.provider), modelId: labelOf(ctx.model?.id),
+      id: String(sequence + 1), startedAt: now(), bytes, payloadHookCalls: 0, systemSeen: !!system,
       ...(window !== undefined ? { contextWindow: window } : {}),
     };
   }));
-  pi.on('before_provider_request', guard((event) => {
-    if (!pending) return;
-    pending.payloadRequests++;
-    pending.payloadBytes = jsonBytes(event.payload);
+  // Counts only. The payload is never read: even reading a value Pi passes through can run code on it.
+  pi.on('before_provider_request', guard(() => {
+    if (pending) pending.payloadHookCalls++;
   }));
   pi.on('message_end', guard((event, ctx) => {
     if (event.message?.role !== 'assistant') return;
     const reason = event.message.stopReason;
     finish(ctx, reason === 'error' ? 'failed' : reason === 'aborted' ? 'cancelled' : 'completed', event.message.usage);
   }));
-  const compaction = (status: ContextCompactionTrace['status']) => guard((event, ctx) => {
+  const compaction = (statusOf: (event: EventLike) => ContextCompactionTrace['status']) => guard((event, ctx) => {
     const reason = event.reason;
     if (reason !== 'manual' && reason !== 'threshold' && reason !== 'overflow') return;
     const tokensBefore = tokens(event.compactionEntry?.tokensBefore);
-    send(ctx, { schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'compaction', sequence: ++sequence, timestamp: now(), reason, status,
-      ...(tokensBefore !== undefined ? { tokensBefore } : {}) });
+    // Aggregate usage of the summary call or calls, as Pi stores it on the entry.
+    const summaryInputTokens = tokens(event.compactionEntry?.usage?.input);
+    const summaryOutputTokens = tokens(event.compactionEntry?.usage?.output);
+    send(ctx, { schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'compaction', sequence: ++sequence, timestamp: now(), reason, status: statusOf(event),
+      ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+      ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
+      ...(summaryOutputTokens !== undefined ? { summaryOutputTokens } : {}) });
   });
-  pi.on('session_compact', compaction('completed'));
-  pi.on('session_compact_failed', (event, ctx) => compaction(event.aborted === true ? 'cancelled' : 'failed')(event, ctx));
+  pi.on('session_compact', compaction(() => 'completed'));
+  pi.on('session_compact_failed', compaction((event) => event.aborted === true ? 'cancelled' : 'failed'));
 }
 
 export default function vocsCodeContext(pi: PiObserverHost): void {

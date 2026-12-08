@@ -182,7 +182,8 @@ export type ContextTraceMode = 'metadata' | 'off';
 
 /**
  * Context tracing is a developer opt-in until it has a setting: `VOCS_CODE_CONTEXT_TRACE=metadata`
- * in the app's environment. Only Pi SDK sessions load the read-only observer; Pi CLI never does.
+ * in the app's environment. The host adds the read-only observer only to Pi SDK sessions; a Pi CLI
+ * child always gets `off`, so even an observer the user loads by hand stays inert.
  */
 export function piContextTraceMode(mode: 'sdk' | 'cli', env: NodeJS.ProcessEnv = process.env): ContextTraceMode {
   return mode === 'sdk' && env.VOCS_CODE_CONTEXT_TRACE === 'metadata' ? 'metadata' : 'off';
@@ -241,7 +242,14 @@ export async function preparePiLaunch(
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
   // Explicit too, so a child never inherits another process's tracing choice.
-  const contextTrace = piContextTraceMode(selected.mode);
+  let contextTrace = piContextTraceMode(selected.mode);
+  const observer = ctx.runtime.resource('pi', 'vocs-code-context.ts');
+  // The SDK worker refuses to start when any requested extension fails to load. A missing
+  // observer must leave tracing off, never stop the session.
+  if (contextTrace === 'metadata' && !await fs.stat(observer).then((stat) => stat.isFile(), () => false)) {
+    ctx.log('warn', '[pi] context tracing is on but the observer extension is missing; tracing stays off');
+    contextTrace = 'off';
+  }
   env.VOCS_CODE_CONTEXT_TRACE = contextTrace;
   // Never inherit another session's MCP config or gateway capabilities.
   const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG',
@@ -277,7 +285,7 @@ export async function preparePiLaunch(
   // Keep SDK prompt text out of the worker's serialized request and process argv.
   if (mcpExtension) extensionPaths.push(mcpExtension);
   // Last of the host's extensions, so it sees every bundled rewrite; profile extensions still follow.
-  if (contextTrace === 'metadata') extensionPaths.push(ctx.runtime.resource('pi', 'vocs-code-context.ts'));
+  if (contextTrace === 'metadata') extensionPaths.push(observer);
   const promptDir = await fs.mkdtemp(path.join(sessionDir, 'prompt-'));
   const removePromptFiles = () => fs.rm(promptDir, { recursive: true, force: true }).catch(() => {
     ctx.log('warn', 'Could not remove private Pi launch prompt files.');

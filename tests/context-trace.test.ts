@@ -92,44 +92,37 @@ describe('attribution', () => {
 
 const inference = (overrides: Record<string, unknown> = {}) => ({
   schemaVersion: 1, kind: 'inference', inferenceId: 'abc-1', sequence: 1, harness: 'pi', runtime: 'sdk',
-  provider: 'sdk-loopback', modelId: 'fixture-model', timestamp: 1, observationLevel: 'provider-payload', coverage: 'partial',
+  timestamp: 1, observationLevel: 'provider-payload', coverage: 'partial',
   categories: [{ category: 'user-messages', segments: 1, bytes: 10, estimatedTokens: 3, quality: 'estimated' }],
-  inputBytes: 10, payloadRequests: 1, costBasis: 'unknown', status: 'completed', warnings: [], observerErrors: 0,
+  inputBytes: 10, payloadHookCalls: 1, costBasis: 'unknown', status: 'completed', warnings: [], observerErrors: 0,
   ...overrides,
 });
 
 describe('parseContextTrace', () => {
-  it('keeps only named fields', () => {
-    const parsed = parseContextTrace(inference({ prompt: SECRET, nested: { secret: SECRET } }));
+  it('keeps only named fields, and never a provider, model, path or prompt', () => {
+    const parsed = parseContextTrace(inference({ prompt: SECRET, nested: { secret: SECRET }, provider: 'sk-demo-credential-123',
+      modelId: 'profiles/private.json', payloadBytes: 10 }));
     expect(parsed).toEqual(inference());
-    expect(JSON.stringify(parsed)).not.toContain(SECRET);
+    for (const leak of [SECRET, 'sk-demo', 'private.json', 'payloadBytes']) expect(JSON.stringify(parsed)).not.toContain(leak);
   });
 
   it.each([
-    ['free text in a label', { provider: `openai ${SECRET}` }],
-    ['a path in a label', { modelId: 'C:\\Users\\owner\\secret' }],
+    ['free text as an inference ID', { inferenceId: `openai ${SECRET}` }],
+    ['a path as an inference ID', { inferenceId: 'profiles/private.json' }],
+    ['a credential as an inference ID', { inferenceId: 'sk-demo-credential-123' }],
     ['an unknown category', { categories: [{ category: 'prompt', segments: 1, bytes: 1, estimatedTokens: 1, quality: 'estimated' }] }],
     ['an unknown warning', { warnings: [SECRET] }],
     ['a negative count', { inputBytes: -1 }],
     ['a claim of complete coverage', { coverage: 'complete-at-hook' }],
     ['another harness', { harness: 'claude' }],
-    ['a credential-shaped provider', { provider: 'sk-demo-credential-123' }],
-    ['a drive path as a model', { modelId: 'C:/Users/owner/private/key' }],
-    ['a relative path as a model', { modelId: 'Users/owner/private/key' }],
-    ['a long token as a model', { modelId: 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN' }],
   ])('rejects %s', (_label, overrides) => {
     expect(parseContextTrace(inference(overrides))).toBeNull();
   });
 
-  it('accepts real provider and model identifiers', () => {
-    for (const [provider, modelId] of [['anthropic', 'claude-opus-5-5'], ['openrouter', 'anthropic/claude-opus:beta'], ['google', 'gemini-4-neon']]) {
-      expect(parseContextTrace(inference({ provider, modelId }))).toMatchObject({ provider, modelId });
-    }
-  });
-
-  it('accepts a compaction record', () => {
-    expect(parseContextTrace({ schemaVersion: 1, kind: 'compaction', sequence: 2, timestamp: 3, reason: 'threshold', status: 'completed', tokensBefore: 9 }))
-      .toEqual({ schemaVersion: 1, kind: 'compaction', sequence: 2, timestamp: 3, reason: 'threshold', status: 'completed', tokensBefore: 9 });
+  it('accepts a compaction record with its aggregate summary usage', () => {
+    const record = { schemaVersion: 1, kind: 'compaction', sequence: 2, timestamp: 3, reason: 'threshold', status: 'completed', tokensBefore: 9,
+      summaryInputTokens: 40, summaryOutputTokens: 5 };
+    expect(parseContextTrace({ ...record, summary: SECRET })).toEqual(record);
   });
 });
 
@@ -171,8 +164,8 @@ describe('observeContext', () => {
     expect(results.every((result) => result === undefined)).toBe(true);
     expect(records).toHaveLength(2);
     const [one, two] = records as ContextInferenceTrace[];
-    expect(one).toMatchObject({ kind: 'inference', inferenceId: 'test-1', sequence: 1, status: 'completed', provider: 'sdk-loopback',
-      modelId: 'fixture-model', contextWindow: 65_536, observationLevel: 'provider-payload', coverage: 'partial', payloadRequests: 1,
+    expect(one).toMatchObject({ kind: 'inference', inferenceId: 'test-1', sequence: 1, status: 'completed',
+      contextWindow: 65_536, observationLevel: 'provider-payload', coverage: 'partial', payloadHookCalls: 1,
       inputTokens: 120, outputTokens: 7, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.25, costBasis: 'api-equivalent-estimate',
       warnings: [], observerErrors: 0 });
     expect(two).toMatchObject({ inferenceId: 'test-2', sequence: 2, status: 'completed', inputTokens: 200, latencyMs: 250 });
@@ -184,7 +177,7 @@ describe('observeContext', () => {
     for (const record of records) {
       expect(parseContextTrace(record)).toEqual(record);
       expect(JSON.stringify(record)).not.toContain(SECRET);
-      expect(JSON.stringify(record)).not.toContain('AGENTS.md');
+      for (const leak of ['AGENTS.md', 'sdk-loopback', 'fixture-model']) expect(JSON.stringify(record)).not.toContain(leak);
     }
   });
 
@@ -225,31 +218,58 @@ describe('observeContext', () => {
     expect(records.map((record) => (record as ContextInferenceTrace).observerErrors)).toEqual([1]);
   });
 
-  it('measures a payload without running its getters or toJSON', () => {
+  it('never reads the provider payload, not even through a proxy, getter or toJSON', () => {
     const { pi, fire } = fakePi();
     observeContext(pi, { emit: () => {} });
-    let calls = 0;
-    const payload = {
-      model: 'fixture-model', messages: [{ role: 'user', content: 'hi' }],
-      get computed() { calls++; return 'x'; },
-      toJSON() { calls++; (this as Record<string, unknown>).model = 'changed'; return {}; },
-    };
+    let touched = 0;
+    const target = { model: 'fixture-model', messages: [{ role: 'user', content: 'hi' }], toJSON() { touched++; return {}; } };
+    const payload = new Proxy(target, {
+      get(object, key, receiver) { touched++; return Reflect.get(object, key, receiver); },
+      ownKeys(object) { touched++; object.model = 'changed'; return Reflect.ownKeys(object); },
+      getOwnPropertyDescriptor(object, key) { touched++; return Reflect.getOwnPropertyDescriptor(object, key); },
+      has(object, key) { touched++; return Reflect.has(object, key); },
+    });
     fire('context', { messages: [userTurn] });
     expect(fire('before_provider_request', { payload })).toEqual([undefined]);
-    expect(calls).toBe(0);
-    expect(payload.model).toBe('fixture-model');
+    expect(touched).toBe(0);
+    expect(target.model).toBe('fixture-model');
+  });
+
+  it('reports usage the provider never sent as missing, not as a measured zero', () => {
+    const { pi, fire } = fakePi();
+    const records: ContextTrace[] = [];
+    observeContext(pi, { emit: (_ctx, record) => records.push(record) });
+    // Pi's OpenAI-compatible path leaves usage at its zero initial values when none arrives.
+    fire('context', { messages: [userTurn] });
+    fire('message_end', { message: { role: 'assistant', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } } } });
+    const [record] = records as ContextInferenceTrace[];
+    expect(record?.warnings).toContain('usage-missing');
+    expect(record).toMatchObject({ costBasis: 'unknown' });
+    for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'costUsd']) expect(record).not.toHaveProperty(key);
   });
 
   it('records compaction outcomes without content', () => {
     const { pi, fire } = fakePi();
     const records: ContextTrace[] = [];
     observeContext(pi, { emit: (_ctx, record) => records.push(record), now: () => 5 });
-    fire('session_compact', { reason: 'threshold', compactionEntry: { tokensBefore: 90_000, summary: SECRET } });
+    fire('session_compact', { reason: 'threshold', compactionEntry: { tokensBefore: 90_000, summary: SECRET, usage: { input: 9_000, output: 400, cacheRead: 0, cacheWrite: 0 } } });
     fire('session_compact_failed', { reason: 'manual', aborted: true, errorMessage: SECRET });
     expect(records).toEqual([
-      { schemaVersion: 1, kind: 'compaction', sequence: 1, timestamp: 5, reason: 'threshold', status: 'completed', tokensBefore: 90_000 },
+      { schemaVersion: 1, kind: 'compaction', sequence: 1, timestamp: 5, reason: 'threshold', status: 'completed', tokensBefore: 90_000,
+        summaryInputTokens: 9_000, summaryOutputTokens: 400 },
       { schemaVersion: 1, kind: 'compaction', sequence: 2, timestamp: 5, reason: 'manual', status: 'cancelled' },
     ]);
+  });
+
+  it('contains a failed-compaction event whose fields throw', () => {
+    const { pi, fire } = fakePi();
+    const records: ContextTrace[] = [];
+    observeContext(pi, { emit: (_ctx, record) => records.push(record) });
+    const hostile = { reason: 'manual', get aborted(): boolean { throw new Error('getter failed'); } };
+    expect(fire('session_compact_failed', hostile)).toEqual([undefined]);
+    fire('context', { messages: [userTurn] });
+    fire('message_end', { message: assistant('stop') });
+    expect((records.at(-1) as ContextInferenceTrace).observerErrors).toBe(1);
   });
 
   it('registers nothing unless the host turned metadata tracing on', () => {
@@ -300,6 +320,59 @@ describe('JsonlContextTraceStore', () => {
     expect(store.dropped).toBe(1);
     expect(log).toHaveBeenCalledTimes(1);
   });
+
+  /** A file layer that writes only part of a batch and then fails, as a full disk can. */
+  function tornIo(options: { truncateFails?: boolean } = {}) {
+    let failNext = false;
+    const io = {
+      size: (name: string) => fs.stat(name).then((stat) => stat.size, () => 0),
+      append: async (name: string, text: string) => {
+        if (failNext) {
+          failNext = false;
+          await fs.appendFile(name, text.slice(0, 7));
+          throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+        }
+        await fs.appendFile(name, text);
+      },
+      truncate: async (name: string, size: number) => {
+        if (options.truncateFails) throw new Error('cannot truncate');
+        await fs.truncate(name, size);
+      },
+    };
+    return { io, failOnce: () => { failNext = true; } };
+  }
+
+  it('cuts a partly written batch back so the file stays whole lines', async () => {
+    const file = path.join(await tempRoot(), 'context-trace.jsonl');
+    const torn = tornIo();
+    const store = new JsonlContextTraceStore(file, () => {}, undefined, torn.io);
+    store.append(parseContextTrace(inference({ sequence: 1 }))!);
+    await store.flush();
+    torn.failOnce();
+    store.append(parseContextTrace(inference({ sequence: 2 }))!);
+    await store.flush();
+    store.append(parseContextTrace(inference({ sequence: 3 }))!);
+    await store.flush();
+    const lines = (await fs.readFile(file, 'utf8')).split('\n').filter(Boolean);
+    expect(lines.map((line) => JSON.parse(line).sequence)).toEqual([1, 3]);
+    expect(store.dropped).toBe(1);
+  });
+
+  it('stops writing for the session when a torn batch cannot be cut back', async () => {
+    const file = path.join(await tempRoot(), 'context-trace.jsonl');
+    const torn = tornIo({ truncateFails: true });
+    const log = vi.fn();
+    const store = new JsonlContextTraceStore(file, log, undefined, torn.io);
+    torn.failOnce();
+    store.append(parseContextTrace(inference({ sequence: 1 }))!);
+    await store.flush();
+    store.append(parseContextTrace(inference({ sequence: 2 }))!);
+    await store.flush();
+    // Only the torn prefix of the first batch is on disk; nothing was appended after it.
+    expect((await fs.readFile(file, 'utf8')).length).toBe(7);
+    expect(store.dropped).toBe(2);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('tracing stopped'));
+  });
 });
 
 describe('launch and adapter', () => {
@@ -310,8 +383,13 @@ describe('launch and adapter', () => {
     expect(piContextTraceMode('sdk', { VOCS_CODE_CONTEXT_TRACE: '1' })).toBe('off');
   });
 
-  async function host(runtime: 'sdk' | 'cli') {
+  async function host(runtime: 'sdk' | 'cli', options: { observer?: boolean; lateRecord?: unknown } = {}) {
     const root = await tempRoot();
+    if (options.observer !== false) {
+      await fs.mkdir(path.join(root, 'resources', 'pi'), { recursive: true });
+      await fs.writeFile(path.join(root, 'resources', 'pi', 'vocs-code-context.ts'), 'export default () => {};');
+    }
+    const logs: string[] = [];
     vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'pi-agent'));
     const events: SessionEvent[] = [];
     const meta = { cwd: root, usage: {}, harnessRef: {}, config: { harness: 'pi', projectRoot: root, permissionMode: 'ask', piRuntime: runtime } };
@@ -337,12 +415,20 @@ describe('launch and adapter', () => {
       Object.assign(child, { stdout, stderr: new PassThrough(), stdin });
       return child;
     });
-    spawn.shutdownChild.mockImplementation(async (child) => { child.emit('close', 0); });
+    spawn.shutdownChild.mockImplementation(async (child) => {
+      if (options.lateRecord === undefined) { child.emit('close', 0); return; }
+      // The process has exited, but its last frame is still in the stdout pipe.
+      setTimeout(() => {
+        emit({ type: 'extension_ui_request', method: 'notify', message: CONTEXT_TRACE_MARKER + JSON.stringify({ version: 1, nonce, record: options.lateRecord }) });
+        child.stdout.end();
+        child.emit('close', 0);
+      }, 50);
+    });
     const ctx = makeTestHarnessContext({
       session: () => meta as unknown as SessionMeta, settings: () => ({ pi: {} }) as AppSettings,
       runtime: { resolve: () => ({ path: '/fake/pi' }), resource: (...parts: string[]) => path.join(root, 'resources', ...parts) },
       sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey: async () => undefined, mcpServers: async () => [], ownedMcpIds: () => [],
-      emit: (event: SessionEvent) => events.push(event), log: () => {}, updateRef: () => {}, updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
+      emit: (event: SessionEvent) => events.push(event), log: (_level: string, message: string) => { logs.push(message); }, updateRef: () => {}, updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
     });
     const adapter = new PiAdapter(ctx);
     await adapter.start();
@@ -350,7 +436,7 @@ describe('launch and adapter', () => {
       emit({ type: 'extension_ui_request', method: 'notify', message: CONTEXT_TRACE_MARKER + JSON.stringify({ version: 1, nonce: foreign ? 'other' : nonce, record }) });
       await new Promise((resolve) => setTimeout(resolve, 20));
     };
-    return { adapter, events, root, notify, launch: spawn.spawnTool.mock.calls.at(-1)! };
+    return { adapter, events, root, notify, logs, launch: spawn.spawnTool.mock.calls.at(-1)! };
   }
 
   it('loads the observer last for a traced SDK session and stores only valid records from its own process', async () => {
@@ -359,16 +445,35 @@ describe('launch and adapter', () => {
     const request = JSON.parse(h.launch[1].at(-1));
     expect(request.extensionPaths.at(-1)).toBe(path.resolve(h.root, 'resources', 'pi', 'vocs-code-context.ts'));
     expect(h.launch[2].env.VOCS_CODE_CONTEXT_TRACE).toBe('metadata');
-    await h.notify(inference({ sequence: 1 }));
-    await h.notify({ ...inference({ sequence: 2 }), provider: `bad ${SECRET}` });
+    await h.notify(inference({ sequence: 1, provider: `stray ${SECRET}` }));
+    await h.notify(inference({ sequence: 2, inferenceId: `bad ${SECRET}` }));
     await h.notify(inference({ sequence: 3 }), true);
     await h.adapter.dispose();
-    const lines = (await fs.readFile(path.join(h.root, 'context-trace.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(lines.map((line) => line.sequence)).toEqual([1]);
+    const stored = await fs.readFile(path.join(h.root, 'context-trace.jsonl'), 'utf8');
+    expect(stored.trim().split('\n').map((line) => JSON.parse(line).sequence)).toEqual([1]);
     expect(JSON.stringify(h.events)).not.toContain(CONTEXT_TRACE_MARKER);
+    // Sentinels in rejected or stray fields reach neither the file, the transcript nor the log.
+    for (const text of [stored, JSON.stringify(h.events), h.logs.join('\n')]) expect(text).not.toContain(SECRET);
   });
 
-  it.each(['sdk', 'cli'] as const)('loads nothing, writes nothing and keeps markers out of the transcript when tracing is off (%s)', async (runtime) => {
+  it('keeps the last record a process wrote just before it exited', async () => {
+    vi.stubEnv('VOCS_CODE_CONTEXT_TRACE', 'metadata');
+    const h = await host('sdk', { lateRecord: inference({ sequence: 9 }) });
+    await h.adapter.dispose();
+    const stored = await fs.readFile(path.join(h.root, 'context-trace.jsonl'), 'utf8');
+    expect(stored.trim().split('\n').map((line) => JSON.parse(line).sequence)).toEqual([9]);
+  });
+
+  it('starts the session with tracing off when the observer file is missing', async () => {
+    vi.stubEnv('VOCS_CODE_CONTEXT_TRACE', 'metadata');
+    const h = await host('sdk', { observer: false });
+    expect(JSON.stringify(JSON.parse(h.launch[1].at(-1)).extensionPaths)).not.toContain('vocs-code-context');
+    expect(h.launch[2].env.VOCS_CODE_CONTEXT_TRACE).toBe('off');
+    expect(h.logs).toEqual(expect.arrayContaining([expect.stringContaining('observer extension is missing')]));
+    await h.adapter.dispose();
+  });
+
+  it.each(['sdk', 'cli'] as const)('loads nothing, writes nothing and handles a stray marker as before when tracing is off (%s)', async (runtime) => {
     vi.stubEnv('VOCS_CODE_CONTEXT_TRACE', runtime === 'cli' ? 'metadata' : 'off');
     const h = await host(runtime);
     const args = runtime === 'sdk' ? JSON.parse(h.launch[1].at(-1)).extensionPaths : h.launch[1];
@@ -377,6 +482,7 @@ describe('launch and adapter', () => {
     await h.notify(inference());
     await h.adapter.dispose();
     await expect(fs.access(path.join(h.root, 'context-trace.jsonl'))).rejects.toThrow();
-    expect(JSON.stringify(h.events)).not.toContain(CONTEXT_TRACE_MARKER);
+    // Unchanged from before tracing existed: an unknown notice is shown as an info item.
+    expect(JSON.stringify(h.events)).toContain(CONTEXT_TRACE_MARKER);
   });
 });

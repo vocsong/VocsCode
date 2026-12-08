@@ -287,7 +287,12 @@ export class PiAdapter implements HarnessAdapter {
       } else if (ev.success === false) this.ctx.log('warn', `[pi] ${formatEventValue(ev.command)}: ${formatEventValue(ev.error)}`);
       return;
     }
-    if (this.stopping) return;
+    if (this.stopping) {
+      // A trace record written just before exit still counts; it changes nothing in the session.
+      if (this.contextTrace && type === 'extension_ui_request' && ev.method === 'notify' && typeof ev.message === 'string' &&
+          ev.message.startsWith(CONTEXT_TRACE_MARKER)) this.handleExtensionNotification(ev.message);
+      return;
+    }
     // A new extension-started run can arrive while the old run's stats are in flight. Do not
     // mix its usage/stop reason into the old turn or let old bookkeeping publish a stale idle.
     const customMessage = (type === 'message_start' || type === 'message_end') && (ev.message as { role?: string } | undefined)?.role === 'custom';
@@ -641,7 +646,9 @@ export class PiAdapter implements HarnessAdapter {
       this.handleSubagentEvent(message.slice(PI_SUBAGENT_MARKER.length));
       return true;
     }
-    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, SUBAGENT_CONTROL_MARKER, CONTEXT_TRACE_MARKER].find((prefix) => message.startsWith(prefix));
+    // Trace markers are ours only while tracing is on; otherwise the notice is handled as before.
+    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, SUBAGENT_CONTROL_MARKER,
+      ...(this.contextTrace ? [CONTEXT_TRACE_MARKER] : [])].find((prefix) => message.startsWith(prefix));
     if (!marker) return false;
     try {
       const payload = JSON.parse(message.slice(marker.length)) as Record<string, unknown>;
@@ -663,11 +670,10 @@ export class PiAdapter implements HarnessAdapter {
       } else if (marker === PI_TOOL_INPUT_MARKER) {
         this.updateToolInput(payload.toolCallId, payload.toolName, payload.input);
       } else if (marker === CONTEXT_TRACE_MARKER) {
-        // Consumed either way: a trace record is never transcript text. Kept only if tracing is on.
         const store = this.contextTrace;
-        const record = store ? parseContextTrace(payload.record) : null;
+        const record = parseContextTrace(payload.record);
         if (store && record) store.append(record);
-        else if (store) this.ctx.log('warn', 'pi: dropped a malformed context trace record');
+        else this.ctx.log('warn', 'pi: dropped a malformed context trace record');
       }
     } catch {
       this.ctx.log('warn', 'pi: malformed extension capability notification');
@@ -997,6 +1003,16 @@ export class PiAdapter implements HarnessAdapter {
       // The graceful stdin-EOF shutdown.
       try {
         if (child) await shutdownChild(child, 1500);
+        // Exit can arrive before Pi's stdout drains. With tracing on, read the last frames (the
+        // final trace record among them) before the store is flushed; bounded, never a hang.
+        const stdout = child?.stdout;
+        if (this.contextTrace && stdout && !stdout.destroyed && !stdout.readableEnded) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 1_000);
+            stdout.once('close', () => { clearTimeout(timer); resolve(); });
+            stdout.once('end', () => { clearTimeout(timer); resolve(); });
+          });
+        }
       } finally {
         await this.removePromptFiles?.();
         this.removePromptFiles = undefined;

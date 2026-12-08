@@ -42,7 +42,7 @@ async function makeTempRoot(prefix: string) {
   return fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), prefix));
 }
 
-async function launchDesktop(userData: string, home: string) {
+async function launchDesktop(userData: string, home: string, extraEnv: Record<string, string> = {}) {
   const appData = path.join(home, 'AppData', 'Roaming');
   const localAppData = path.join(home, 'AppData', 'Local');
   await Promise.all([appData, localAppData].map((dir) => fs.mkdir(dir, { recursive: true })));
@@ -57,9 +57,109 @@ async function launchDesktop(userData: string, home: string) {
     TMPDIR: path.dirname(home), TMP: path.dirname(home), TEMP: path.dirname(home),
     APPDATA: appData, LOCALAPPDATA: localAppData, PI_CODING_AGENT_DIR: '~/fixture-pi', PI_OFFLINE: '1', PI_TELEMETRY: '0',
     VOCS_CODE_E2E_UI: '1', VOCS_CODE_E2E_VISIBLE: process.env.VOCS_CODE_E2E_VISIBLE ?? '',
-    VOCS_CODE_USER_DATA: userData, VOCS_CODE_UPDATER_DISABLE: '1',
+    VOCS_CODE_USER_DATA: userData, VOCS_CODE_UPDATER_DISABLE: '1', ...extraEnv,
   }, timeout: 60_000 });
 }
+
+it.runIf(Boolean(packageDir))('stores metadata-only context traces for a traced Pi SDK session and none for Pi CLI', async () => {
+  expect(process.env.VOCS_CODE_E2E_UI).toBe('1');
+  const tmp = await makeTempRoot('vocs-pi-context-trace-');
+  const userData = path.join(tmp, 'userData'), project = path.join(tmp, 'project'), home = path.join(tmp, 'home');
+  const profile = path.join(home, 'fixture-pi');
+  const provider = 'trace-ui-loopback', model = 'trace-ui-model', key = 'trace-ui-fixture-key-sentinel';
+  const file = path.join(project, 'traced.txt');
+  const requests: string[] = [];
+  let app: ElectronApplication | undefined;
+  const server = createServer(async (req, res) => {
+    if (req.url !== '/v1/chat/completions' || req.headers.authorization !== `Bearer ${key}`) { res.writeHead(401).end(); return; }
+    let payload = '';
+    for await (const data of req) payload += data;
+    requests.push(payload);
+    const last = (JSON.parse(payload) as { messages: { role: string; content?: unknown }[] }).messages.at(-1);
+    const text = typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const chunk = (delta: object, finish: string | null = null) => res.write(`data: ${JSON.stringify({
+      id: 'trace-ui', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason: finish }],
+      ...(finish ? { usage: { prompt_tokens: 500, completion_tokens: 3, total_tokens: 503 } } : {}),
+    })}\n\n`);
+    if (last?.role === 'user' && text?.includes('write the traced file')) {
+      chunk({ tool_calls: [{ index: 0, id: 'trace-write', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: file, content: 'traced' }) } }] });
+      chunk({}, 'tool_calls');
+    } else {
+      chunk({ content: 'traced reply' });
+      chunk({}, 'stop');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  try {
+    await new Promise<void>((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No loopback address');
+    await Promise.all([profile, userData, project].map((p) => fs.mkdir(p, { recursive: true })));
+    await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ [provider]: { type: 'api_key', key } }));
+    await fs.writeFile(path.join(profile, 'models.json'), JSON.stringify({ providers: { [provider]: {
+      baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', models: [{ id: model, name: 'Trace UI fixture' }],
+    } } }));
+    await fs.writeFile(path.join(profile, 'settings.json'), JSON.stringify({ retry: { enabled: false } }));
+    const { binary } = await installedPi();
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+      defaultHarness: 'pi', defaultUseWorktree: false, defaultPermissionMode: 'ask', binaries: { pi: binary }, mcpDisabledBuiltins: MCP_BUILTIN_IDS,
+    }));
+    app = await launchDesktop(userData, home, { VOCS_CODE_CONTEXT_TRACE: 'metadata' });
+    const win = await app.firstWindow();
+    await win.waitForSelector('.brand');
+    const createSession = async (mode: PiRuntime) => {
+      const known = new Set((await invoke(win, 'sessions:list', undefined)).map(({ id }) => id));
+      await openNewSession(win);
+      if (mode === 'sdk') await newSessionHarness(win, 'Pi (SDK)').click();
+      await pickModel(win, `${provider}/${model}`);
+      await win.getByRole('button', { name: /^Start session/ }).click();
+      await expect.poll(async () => (await invoke(win, 'sessions:list', undefined)).filter(({ id }) => !known.has(id)).length).toBe(1);
+      const [session] = (await invoke(win, 'sessions:list', undefined)).filter(({ id }) => !known.has(id));
+      if (!session) throw new Error(`No ${mode} session`);
+      expect(session.config).toMatchObject({ piRuntime: mode });
+      return session.id;
+    };
+    const send = async (text: string) => {
+      await win.locator('.composer textarea').fill(text);
+      await win.locator('.composer').getByRole('button', { name: 'Send', exact: true }).click();
+    };
+    const turns = (id: string, expected: string[]) => expect.poll(async () => {
+      const items = await invoke(win, 'sessions:transcript', { id });
+      return items.flatMap((row) => row.kind === 'turn' ? [row.status] : []);
+    }, { timeout: 25_000 }).toEqual(expected);
+    const traceFile = (id: string) => path.join(userData, 'sessions', id, 'context-trace.jsonl');
+
+    const sdk = await createSession('sdk');
+    const before = requests.length;
+    await send('write the traced file');
+    await win.locator('.approval.pending').getByRole('button', { name: 'Allow once', exact: true }).click();
+    await turns(sdk, ['completed']);
+    expect(await fs.readFile(file, 'utf8')).toBe('traced');
+    const sdkRequests = requests.length - before;
+    expect(sdkRequests).toBe(2);
+    // The adapter writes records as they arrive; wait for both rather than racing the store.
+    await expect.poll(async () => (await fs.readFile(traceFile(sdk), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length,
+      { timeout: 10_000 }).toBe(sdkRequests);
+    const stored = await fs.readFile(traceFile(sdk), 'utf8');
+    const records = stored.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(records.map((record) => [record.kind, record.status, record.inputTokens, record.observationLevel, record.coverage]))
+      .toEqual([['inference', 'completed', 500, 'provider-payload', 'partial'], ['inference', 'completed', 500, 'provider-payload', 'partial']]);
+    for (const leak of [key, provider, model, project, 'write the traced file']) expect(stored).not.toContain(leak);
+    expect(JSON.stringify(await invoke(win, 'sessions:transcript', { id: sdk }))).not.toContain('VCODE_PI_CONTEXT::');
+
+    // The same opt-in never traces Pi CLI.
+    const cli = await createSession('cli');
+    await send('a plain cli turn');
+    await turns(cli, ['completed']);
+    await expect(fs.access(traceFile(cli))).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await app?.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}, 120_000);
 
 it.runIf(Boolean(packageDir))('runs default Pi CLI and opted-in SDK concurrently, resumes both, and refuses SDK fallback', async () => {
   expect(process.env.VOCS_CODE_E2E_UI).toBe('1');

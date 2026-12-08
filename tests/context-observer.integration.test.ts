@@ -1,7 +1,8 @@
 /**
  * CTX-01 with the real pinned Pi SDK: the read-only context observer must not change what reaches
- * the provider. A loopback OpenAI-compatible server records every request body on the wire; the
- * same multi-step tool loop runs with the observer off and on, and the bodies must match.
+ * the provider. A loopback OpenAI-compatible server records every request body on the wire, as raw
+ * bytes; the same multi-step tool loop runs with the observer off, on, and deliberately failing,
+ * and the bodies must match byte for byte.
  * Opt-in like the other real-SDK suites: set VOCS_CODE_PI_SDK_PACKAGE_DIR.
  */
 import { spawn } from 'node:child_process';
@@ -27,13 +28,14 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 type Frame = Record<string, any>;
 
 async function provider() {
-  const bodies: unknown[] = [];
+  const bodies: string[] = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     if (req.headers.authorization !== `Bearer ${KEY}`) { res.writeHead(401).end(); return; }
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    bodies.push(body);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    bodies.push(raw);
+    const body = JSON.parse(raw);
     const last = body.messages.at(-1);
     const chunk = (delta: object, finish: string | null = null) => res.write(`data: ${JSON.stringify({
       id: 'fixture', object: 'chat.completion.chunk', model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }],
@@ -119,16 +121,17 @@ function rpc(f: Awaited<ReturnType<typeof fixture>>, request: PiSdkRequest, env:
 }
 
 /** One session: a prompt that makes the model call `write`, an approval, then the follow-up answer. */
-async function toolLoop(observer: boolean) {
+async function toolLoop(observer: 'off' | 'on' | 'failing') {
   const server = await provider();
   const f = await fixture(server.url);
   // Fast mode and the effort handler rewrite the payload, so they load first, as in the app. The
   // subagents extension is left out: its agent and tool order varies between two sessions even with
   // no observer, which would hide or fake a difference. It does not rewrite payloads.
-  const extensions = ['tools', 'fast-mode', ...(observer ? ['context'] : [])]
-    .map((name) => path.join(resources, 'pi', `vocs-code-${name}.ts`));
+  const extensions = [...['tools', 'fast-mode', ...(observer === 'on' ? ['context'] : [])]
+    .map((name) => path.join(resources, 'pi', `vocs-code-${name}.ts`)),
+  ...(observer === 'failing' ? [path.resolve('tests', 'fixtures', 'context-observer-failing.ts')] : [])];
   const session = rpc(f, { mode: 'session', sessionDir: f.sessionDir, model: { provider: PROVIDER, model: MODEL },
-    extensionPaths: extensions, appendSystemPromptFiles: [f.appended] }, { VOCS_CODE_CONTEXT_TRACE: observer ? 'metadata' : 'off' });
+    extensionPaths: extensions, appendSystemPromptFiles: [f.appended] }, { VOCS_CODE_CONTEXT_TRACE: observer === 'off' ? 'off' : 'metadata' });
   await session.request('get_state');
   const from = session.frames.length;
   await session.request('prompt', { message: `Write the file please. ${SECRET}` });
@@ -142,22 +145,26 @@ async function toolLoop(observer: boolean) {
   return { bodies: server.bodies, written, errors, notices, raw: session.raw, root: f.root };
 }
 
-/** Nothing in a request body depends on the session's folder or ID, so whole bodies compare. */
-const normalize = (bodies: unknown[], root: string) => JSON.parse([root.replaceAll('\\', '\\\\'), root.replaceAll('\\', '/')]
-  .reduce((text, spelling) => text.split(spelling).join('<root>'), JSON.stringify(bodies)));
+/** Only the fixture's own temp folder differs between sessions; everything else compares byte for byte. */
+const normalize = (bodies: string[], root: string) => bodies.map((raw) => [root.replaceAll('\\', '\\\\'), root.replaceAll('\\', '/')]
+  .reduce((text, spelling) => text.split(spelling).join('<root>'), raw));
 
 test.runIf(Boolean(packageDir))('sends the same provider requests through a tool loop with the observer off and on, and traces each inference', async () => {
-  const off = await toolLoop(false);
-  const on = await toolLoop(true);
+  const off = await toolLoop('off');
+  const on = await toolLoop('on');
+  const failing = await toolLoop('failing');
 
   // The loop really ran: two model calls, an approved write, no extension errors.
   expect(off.bodies).toHaveLength(2);
   expect(off.written).toBe(`written ${SECRET}`);
   expect(on.written).toBe(off.written);
-  expect(off.errors).toEqual([]);
-  expect(on.errors).toEqual([]);
+  expect(failing.written).toBe(off.written);
+  for (const run of [off, on, failing]) expect(run.errors).toEqual([]);
   // CTX-01: byte-for-byte the same request bodies, apart from the fixture's own temp folder.
   expect(normalize(on.bodies, on.root)).toEqual(normalize(off.bodies, off.root));
+  expect(normalize(failing.bodies, failing.root)).toEqual(normalize(off.bodies, off.root));
+  // A failing observer emits nothing and breaks nothing.
+  expect(failing.notices.filter((message) => message.startsWith(CONTEXT_TRACE_MARKER))).toEqual([]);
 
   const markers = on.notices.filter((message) => message.startsWith(CONTEXT_TRACE_MARKER));
   expect(off.notices.filter((message) => message.startsWith(CONTEXT_TRACE_MARKER))).toEqual([]);
@@ -169,14 +176,16 @@ test.runIf(Boolean(packageDir))('sends the same provider requests through a tool
   // One record per model call, none doubled, each matching its request.
   expect(records).toHaveLength(on.bodies.length);
   expect(records.map((record) => [record.kind, record.sequence, record.status])).toEqual([['inference', 1, 'completed'], ['inference', 2, 'completed']]);
+  // Per call, not cumulative: the provider reported 401 prompt tokens for the first request and 402 for the second.
+  expect(records.map((record) => record.inputTokens)).toEqual([401, 402]);
   for (const record of records) {
-    expect(record).toMatchObject({ provider: PROVIDER, modelId: MODEL, observationLevel: 'provider-payload', coverage: 'partial', payloadRequests: 1, observerErrors: 0 });
-    expect(record.payloadBytes).toBeGreaterThan(0);
-    expect(record.inputTokens).toBeGreaterThan(400);
+    expect(record).toMatchObject({ observationLevel: 'provider-payload', coverage: 'partial', payloadHookCalls: 1, observerErrors: 0,
+      outputTokens: 5, warnings: [] });
     expect(record.categories.map((entry) => entry.category)).toEqual(expect.arrayContaining(['harness-system', 'application-instructions', 'tool-schemas', 'user-messages']));
   }
   expect(records[1]!.categories.map((entry) => entry.category)).toEqual(expect.arrayContaining(['assistant-messages', 'tool-results']));
   // Secret sentinels were in the prompt, the appended instructions, the tool arguments and result, and the environment.
   expect(JSON.stringify(on.bodies)).toContain(SECRET);
-  for (const message of markers) expect(message).not.toContain(SECRET);
+  // Nor the API key, the provider and model names, or the fixture's folder.
+  for (const message of markers) for (const leak of [SECRET, KEY, PROVIDER, MODEL, on.root]) expect(message).not.toContain(leak);
 }, 60_000);
