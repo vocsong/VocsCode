@@ -108,19 +108,20 @@ const env = {
     : { XDG_CONFIG_HOME: appData }),
 };
 let token;
-// Sticky: a leak in any command, including a retried one, fails the token case.
-let anyStderrLeak = false;
+// Every command's stderr, kept so the token case, recorded last, can check all of them, including
+// commands run before the token existed and retried ones.
+const stderrs = [];
 const leaked = (text) => Boolean(token && text.includes(token));
 function engine(commandArgs, expected = 0) {
   const result = spawnSync(exe, commandArgs, { env, encoding: 'utf8', timeout: 90_000, windowsHide: true });
   const stdout = result.stdout ?? '';
   const stderr = result.stderr ?? '';
+  stderrs.push(stderr);
   let json = null;
   try { json = stdout.trim() ? JSON.parse(stdout) : null; } catch { /* json stays null and the case fails */ }
   // init prints the token it issues on stdout, its one intended place; it must not reach stderr.
   const own = typeof json?.token === 'string' ? json.token : token;
   const stderrLeak = Boolean(own && stderr.includes(own));
-  anyStderrLeak ||= stderrLeak;
   const ok = result.status === expected && json !== null && !stderrLeak;
   return { code: result.status, json, stdout, stderr: stderrLeak ? '[stderr withheld: it contains the grant token]' : stderr, ok };
 }
@@ -195,7 +196,6 @@ try {
   const exit = await closed();
   if (exit !== 'timeout') serve = undefined;
   record('ENG-01', 'stop ends serve cleanly', stop.ok && exit === 0, { stop: stop.code, serve: exit });
-  record('ENG-01', 'the grant token never reaches stderr or serve output', token && !anyStderrLeak && !leaked(serveErr) && !leaked(serveOut), 'checked init, every client command including retries, and all of serve\'s output');
 
   // ENG-08: legacy desktop data is never a pilot target and is left exactly as it was.
   const inside = engine(['init', '--state', join(desktop, 'engine-state')], 2);
@@ -214,9 +214,11 @@ try {
       serve.kill('SIGKILL');
       exit = await closed(10_000);
     }
-    record('smoke', 'serve was still running and had to be killed', false, { exit, pid: serve.pid });
+    record('smoke', 'serve was still running and had to be killed', false, { exit, pid: serve.pid, root });
     if (exit === 'timeout') keep = true;
   }
+  // Last, so it covers every command and all of serve's output, including during cleanup.
+  record('ENG-01', 'the grant token never reaches stderr or serve output', token && !stderrs.some(leaked) && !leaked(serveErr) && !leaked(serveOut), `checked ${stderrs.length} commands' stderr and all of serve's output`);
   if (!keep) {
     try {
       rmSync(root, { recursive: true, force: true, maxRetries: 5 });
