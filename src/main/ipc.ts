@@ -2,6 +2,8 @@
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import { z } from 'zod';
 import { isBotsChannel } from '../shared/bots';
+import { PUSH_CHANNELS } from '../shared/ipc';
+import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
 import type { KeepAwake } from './keep-awake';
@@ -135,7 +137,11 @@ function desktopBridge(deps: IpcDeps): DesktopBridge {
   };
 }
 
-export function registerIpc(deps: IpcDeps): HandlerRegistry {
+export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): HandlerRegistry {
+  const trustedDocument = (contents: BrowserWindow['webContents']) => {
+    const frame = contents.mainFrame;
+    return frame && !frame.detached && !!deps.localControlDocument && frame.url.split('#', 1)[0] === deps.localControlDocument;
+  };
   const registry = createHandlerRegistry({
     vocsAccount: deps.vocsAccount,
     settings: deps.settings,
@@ -167,6 +173,9 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
       deps.broadcast?.(channel, payload);
     },
     desktop: desktopBridge(deps)
+  }, scripted, (event) => {
+    const window = deps.getWindow();
+    if (window && !window.isDestroyed() && trustedDocument(window.webContents)) pushToRenderer(window, PUSH_CHANNELS.botsSessionEvent, event);
   });
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
     const intelligenceOwner = isIntelligenceOwnerRequest(channel, req);
@@ -175,8 +184,7 @@ export function registerIpc(deps: IpcDeps): HandlerRegistry {
     if (botsOwner || channel.startsWith('sharedSkills:')) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
-      if (!contents || event.sender !== contents || !frame || frame !== contents.mainFrame || frame.detached ||
-          !deps.localControlDocument || frame.url.split('#', 1)[0] !== deps.localControlDocument) {
+      if (!contents || event.sender !== contents || !frame || frame !== contents.mainFrame || !trustedDocument(contents)) {
         throw new Error(`${botsOwner ? 'Vocs Bots' : 'Shared skills'} requires the local desktop owner in the trusted desktop page.`);
       }
     }

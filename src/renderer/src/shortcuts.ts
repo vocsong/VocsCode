@@ -2,7 +2,7 @@
 import { accelFromEvent, type ShortcutCommand } from '../../shared/shortcuts';
 import { invoke } from './api';
 import { useStore } from './store';
-import { createTerminal } from './terminal/host';
+import { createTerminal } from './terminal/actions';
 import { archiveSession } from './sessionActions';
 
 /** Runs one bound command; session commands are a no-op when no session is active. */

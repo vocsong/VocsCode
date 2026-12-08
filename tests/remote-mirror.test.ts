@@ -55,6 +55,26 @@ function harness(opts: { secret: string; puts: Put[]; cleared: () => void; relay
 }
 
 describe('offline mirror builder', () => {
+  it('never reads or seals managed rows during initial sync or later notification', async () => {
+    const secret = randomKeyB64();
+    const puts: Put[] = [];
+    const host = harness({ secret, puts, cleared: () => undefined });
+    const id = 'managed_4bb2478e-93ce-4d5a-aee1-98042184f994';
+    const transcript = vi.fn(async () => [item('sentinel')]);
+    const mirror = new RemoteMirror({ host: () => host, sessions: () => [session(id, 6), session('s1', 5)],
+      focus: () => id, transcript, enabled: () => true, debounceMs: 5, log: () => undefined });
+    try {
+      mirror.sync();
+      await vi.waitFor(() => expect(puts.some((p) => p.kind === 'session' && p.id === 's1')).toBe(true));
+      mirror.notify(id);
+      await sleep(45);
+      expect(transcript.mock.calls).toEqual([['s1']]);
+      const key = await importAesKey(secret);
+      for (const put of puts.filter((p) => p.kind === 'index')) {
+        await expect(openBlob<MirrorIndex>(key, put.blob)).resolves.toMatchObject({ focus: null, sessions: [{ id: 's1' }] });
+      }
+    } finally { mirror.stop(); }
+  });
   it('debounces a session snapshot and seals it under the host key', async () => {
     const secret = randomKeyB64();
     const puts: Put[] = [];

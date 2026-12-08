@@ -2,9 +2,12 @@
 import { parseGitHubPullRequestUrl } from '../../shared/github-pull-request';
 import type { GitComment, GitCommentList, GitIssue, GitIssueList, GitPrInfo, GitPullRequest, GitPullRequestDetail, GitPullRequestList, SessionPullRequest } from '../../shared/types';
 import { runCapture, which } from '../runtime';
-import { BASE_BRANCHES, gh, ghBin, GH_REQUIRED, git, gitRoot, timedOut, type PrResult } from './exec';
+import { BASE_BRANCHES, canonicalDir, gh, ghBin, GH_REQUIRED, git, gitRoot, timedOut, type PrResult } from './exec';
+import { SingleFlight } from './singleflight';
 
 import { githubPrChecks, githubPrReadiness } from './pr-status';
+
+const listPrsFlight = new SingleFlight<PrInfo[] | undefined>();
 
 const PR_URL = /https:\/\/[^\s/"]+\/[^\s]+\/pull\/\d+/;
 const PR_FIELDS = 'number,state,headRefName,baseRefName,url,title';
@@ -58,22 +61,25 @@ export interface SessionPrQuery {
 }
 
 async function listPrs(opts: { cwd: string; repo?: string }): Promise<PrInfo[] | undefined> {
-  const bin = which('gh');
-  if (!bin) return undefined;
-  const args = ['pr', 'list', '--state', 'all', '--limit', '50', '--json', PR_FIELDS];
-  if (opts.repo) args.push('-R', opts.repo);
-  const r = await runCapture(bin, args, {
-    cwd: opts.cwd,
-    timeoutMs: 15_000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+  const key = opts.repo ? `repo:${opts.repo.toLowerCase()}` : `cwd:${await canonicalDir(opts.cwd)}`;
+  return listPrsFlight.run(key, async () => {
+    const bin = which('gh');
+    if (!bin) return undefined;
+    const args = ['pr', 'list', '--state', 'all', '--limit', '50', '--json', PR_FIELDS];
+    if (opts.repo) args.push('-R', opts.repo);
+    const r = await runCapture(bin, args, {
+      cwd: opts.cwd,
+      timeoutMs: 15_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    });
+    if (r.code !== 0 || r.truncated || timedOut(r)) return undefined;
+    try {
+      const prs = JSON.parse(r.stdout);
+      return Array.isArray(prs) ? prs : undefined;
+    } catch {
+      return undefined;
+    }
   });
-  if (r.code !== 0 || r.truncated || timedOut(r)) return undefined;
-  try {
-    const prs = JSON.parse(r.stdout);
-    return Array.isArray(prs) ? prs : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 async function localBranches(root: string): Promise<Set<string>> {

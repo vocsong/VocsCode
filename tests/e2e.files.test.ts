@@ -135,6 +135,7 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
         '[Send mail](mailto:help@example.com)',
         '[Section anchor](#section)',
       ].join(' · '),
+      'Prose refs: tests/artifacts/ and src/sample.ts:12.',
     ].join('\n\n');
     const item: TranscriptItem = { id: 'answer', kind: 'assistant', ts: 1, text };
     await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([meta]));
@@ -176,6 +177,11 @@ describe.runIf(enabled)('workspace file previews and editing', () => {
       return action.evaluate((el) => getComputedStyle(el).color);
     }));
     expect(new Set(colors).size).toBe(actions.length);
+    const proseFolder = markdown.getByRole('link', { name: 'tests/artifacts/', exact: true });
+    const proseFile = markdown.getByRole('link', { name: 'src/sample.ts:12', exact: true });
+    expect(await proseFolder.getAttribute('data-link-kind')).toBe('folder');
+    expect(await proseFile.getAttribute('data-link-kind')).toBe('file');
+    expect(await proseFile.getAttribute('data-line')).toBe('12');
     for (const name of ['Send mail', 'Section anchor']) {
       const plain = markdown.getByText(name, { exact: true });
       expect(await markdown.getByRole('link', { name, exact: true }).count()).toBe(0);

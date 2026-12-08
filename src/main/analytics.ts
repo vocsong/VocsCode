@@ -23,9 +23,9 @@ import { modelKeyLabel, UNKNOWN_MODEL_KEY } from '../shared/model-names';
 import { sanitizePersistedContextUsage } from '../shared/compaction';
 import { addCounters, addFileUsage, addSlice, addToolUsage, COUNTER_FIELDS, emptyCounters, emptyDimensions, emptyFileUsage, emptyToolUsage, emptySlice, harnessModelKey } from '../shared/usage-rollup';
 import { addSpeed, addTotals, dayKey, emptySpeed, hasUsageSliceActivity, sessionModelKey, summarize, type UsageSummary } from '../shared/analytics/usage-summary';
-import { buildAnalyticsSnapshot, SNAPSHOT_RANGES, type AnalyticsSnapshot, type AnalyticsSnapshotMeta, type SnapshotReports } from '../shared/analytics/snapshot';
+import { buildAnalyticsSnapshot, SNAPSHOT_RANGES, type AnalyticsSnapshot, type AnalyticsSnapshotMeta, type AnalyticsSnapshotSource, type SnapshotReports } from '../shared/analytics/snapshot';
 import { codeOutputReport, type CodeOutputReport } from '../shared/analytics/code-output';
-import type { ExecutionRecord } from '../shared/analytics/records';
+import type { ExecutionRecord, TurnRecord } from '../shared/analytics/records';
 import { emptyPullRequestStatus, mergePullRequestRecords, pullRequestReport, type PullRequestRecord, type PullRequestRefreshStatus } from '../shared/analytics/pull-requests';
 import { reliabilityReport, type ReliabilityReport } from '../shared/analytics/reliability';
 import { ExecutionLog, type ExecutionContext, type ExecutionQuery } from './analytics-executions';
@@ -272,6 +272,17 @@ export interface AnalyticsLoadOptions {
    * since the last persisted scan.
    */
   transcriptStamp?: TranscriptStampReader;
+}
+
+/** A snapshot source with no usage data, for projecting reports on their own. */
+const EMPTY_SNAPSHOT_SOURCE: Omit<AnalyticsSnapshotSource, 'reports'> = { days: {}, sessions: [], tools: {}, modelTools: {}, harnessTools: {}, harnessModelTools: {}, pullRequests: [] };
+
+/** The execution log as reports read it, fixed at one moment. */
+interface ReportInputs {
+  records: ExecutionRecord[];
+  turns: TurnRecord[];
+  retention: { maxRecords: number; maxDays: number };
+  retainedFirstTs: number | undefined;
 }
 
 export class AnalyticsStore {
@@ -936,30 +947,28 @@ export class AnalyticsStore {
     return { ...summarize(sessions, this.data.days, this.data.tools, this.data.modelTools, this.data.harnessModelTools, this.data.files, dayLimit, now, this.data.harnessTools), reliability: this.reliability(dayLimit, now), codeOutput: this.codeOutput(dayLimit, now), pullRequests: { ...pullRequestReport(this.pullRequestRecords(), dayLimit, now), status: this.prStatus } };
   }
 
+  private reportKey(dayLimit: number, now: number): string {
+    return `${this.executions.version}:${dayLimit}:${dayKey(now)}`;
+  }
+
+  private reportInputs(): ReportInputs {
+    return { records: this.executions.all() as ExecutionRecord[], turns: [...this.executions.allTurns()], retention: this.executions.retention, retainedFirstTs: this.executions.retainedFirstTs() };
+  }
+
   /** The reliability report for a range, rebuilt only when the log or the day changed. */
   reliability(dayLimit = 30, now = Date.now()): ReliabilityReport {
-    const key = `${this.executions.version}:${dayLimit}:${dayKey(now)}`;
+    const key = this.reportKey(dayLimit, now);
     if (this.reliabilityCache?.key === key) return this.reliabilityCache.report;
-    const report = reliabilityReport(this.executions.all() as ExecutionRecord[], [...this.executions.allTurns()], {
-      now,
-      rangeDays: dayLimit,
-      retention: this.executions.retention,
-      retainedFirstTs: this.executions.retainedFirstTs()
-    });
+    const report = buildReliability(this.reportInputs(), dayLimit, now);
     this.reliabilityCache = { key, report };
     return report;
   }
 
   /** The code-output report for a range, rebuilt only when the log or the day changed. */
   codeOutput(dayLimit = 30, now = Date.now()): CodeOutputReport {
-    const key = `${this.executions.version}:${dayLimit}:${dayKey(now)}`;
+    const key = this.reportKey(dayLimit, now);
     if (this.codeOutputCache?.key === key) return this.codeOutputCache.report;
-    const report = codeOutputReport(this.executions.all() as ExecutionRecord[], [...this.executions.allTurns()], {
-      now,
-      rangeDays: dayLimit,
-      retention: this.executions.retention,
-      retainedFirstTs: this.executions.retainedFirstTs()
-    });
+    const report = buildCodeOutput(this.reportInputs(), dayLimit, now);
     this.codeOutputCache = { key, report };
     return report;
   }
@@ -971,7 +980,68 @@ export class AnalyticsStore {
   snapshot(meta: Omit<AnalyticsSnapshotMeta, 'generatedAt'>, now = Date.now()): AnalyticsSnapshot {
     const reports: Record<string, SnapshotReports> = {};
     for (const range of SNAPSHOT_RANGES) reports[String(range)] = { reliability: this.reliability(range, now), codeOutput: this.codeOutput(range, now) };
-    const d = this.data;
-    return buildAnalyticsSnapshot({ days: d.days, sessions: Object.values(d.sessions), tools: d.tools, modelTools: d.modelTools, harnessTools: d.harnessTools, harnessModelTools: d.harnessModelTools, reports, pullRequests: this.pullRequestRecords() }, { ...meta, generatedAt: now });
+    return this.buildSnapshot(this.snapshotSource(), meta, now, reports);
   }
+
+  /**
+   * Exactly the snapshot `snapshot(meta, now)` returns at the moment this is called, but built one
+   * range at a time with `pause` in between, so the main process keeps handling input while a large
+   * log is summarised. Everything it reads is fixed before the first pause: the execution records,
+   * the turns (their rows change in place when a turn ends) and the usage data, which is projected
+   * at once (the projection copies every value it keeps). Work recorded during the build, including
+   * after sharing is turned off, waits for the next sync.
+   *
+   * The report cache behaves as if the synchronous build had run at that moment: the first range may
+   * be served from it, anything asking during the build finds it emptied (the synchronous build would
+   * have replaced its entry) and rebuilds at its own time, and the last range is left in it unless
+   * something else filled it meanwhile.
+   */
+  async snapshotAsync(meta: Omit<AnalyticsSnapshotMeta, 'generatedAt'>, now = Date.now(), pause: () => Promise<void> = () => new Promise((resolve) => setImmediate(resolve))): Promise<AnalyticsSnapshot> {
+    const inputs: ReportInputs = { ...this.reportInputs(), turns: this.executions.allTurns().map((t) => ({ ...t })) };
+    inputs.records = [...inputs.records];
+    const version = this.executions.version;
+    const snapshot = this.buildSnapshot(this.snapshotSource(), meta, now, {});
+    const keyOf = (range: number) => `${version}:${range}:${dayKey(now)}`;
+    const firstKey = keyOf(SNAPSHOT_RANGES[0]);
+    const cachedReliability = this.reliabilityCache?.key === firstKey ? this.reliabilityCache.report : undefined;
+    const cachedCodeOutput = this.codeOutputCache?.key === firstKey ? this.codeOutputCache.report : undefined;
+    this.reliabilityCache = undefined;
+    this.codeOutputCache = undefined;
+    const reports: Record<string, SnapshotReports> = {};
+    let last: { range: number; reports: SnapshotReports } | undefined;
+    for (const [i, range] of SNAPSHOT_RANGES.entries()) {
+      if (i > 0) await pause();
+      const built: SnapshotReports = {
+        reliability: (i === 0 ? cachedReliability : undefined) ?? buildReliability(inputs, range, now),
+        codeOutput: (i === 0 ? cachedCodeOutput : undefined) ?? buildCodeOutput(inputs, range, now)
+      };
+      reports[String(range)] = built;
+      last = { range, reports: built };
+    }
+    if (last && this.executions.version === version) {
+      this.reliabilityCache ??= { key: keyOf(last.range), report: last.reports.reliability };
+      this.codeOutputCache ??= { key: keyOf(last.range), report: last.reports.codeOutput };
+    }
+    // The reports, projected the same way, take the place the usage-only build left for them.
+    snapshot.reports = this.buildSnapshot(EMPTY_SNAPSHOT_SOURCE, meta, now, reports).reports;
+    return snapshot;
+  }
+
+  /** The usage side of the snapshot, as `buildAnalyticsSnapshot` reads it. */
+  private snapshotSource(): Omit<AnalyticsSnapshotSource, 'reports'> {
+    const d = this.data;
+    return { days: d.days, sessions: Object.values(d.sessions), tools: d.tools, modelTools: d.modelTools, harnessTools: d.harnessTools, harnessModelTools: d.harnessModelTools, pullRequests: this.pullRequestRecords() };
+  }
+
+  private buildSnapshot(source: Omit<AnalyticsSnapshotSource, 'reports'>, meta: Omit<AnalyticsSnapshotMeta, 'generatedAt'>, now: number, reports: Record<string, SnapshotReports>): AnalyticsSnapshot {
+    return buildAnalyticsSnapshot({ ...source, reports }, { ...meta, generatedAt: now });
+  }
+}
+
+function buildReliability(inputs: ReportInputs, dayLimit: number, now: number): ReliabilityReport {
+  return reliabilityReport(inputs.records, inputs.turns, { now, rangeDays: dayLimit, retention: inputs.retention, retainedFirstTs: inputs.retainedFirstTs });
+}
+
+function buildCodeOutput(inputs: ReportInputs, dayLimit: number, now: number): CodeOutputReport {
+  return codeOutputReport(inputs.records, inputs.turns, { now, rangeDays: dayLimit, retention: inputs.retention, retainedFirstTs: inputs.retainedFirstTs });
 }

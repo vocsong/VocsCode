@@ -178,4 +178,35 @@ describe('transcript link destinations', () => {
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe('const foo = 1;'));
     expect(host.invoke).not.toHaveBeenCalled();
   });
+
+  it('turns PR #N shorthand into a purple in-app PR link when the session repo is known', async () => {
+    const user = userEvent.setup();
+    host.invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'git:repoSlug') return 'example/repo';
+      return {};
+    });
+    mount('Waiting on **PR #27** and plain prose docs/wiki/ plus src/app.ts:42.');
+    const pr = await screen.findByRole('link', { name: 'PR #27' });
+    expect(kind(pr)).toBe('pr');
+    expect(pr.getAttribute('href')).toBe('https://github.com/example/repo/pull/27');
+    expect(kind(link('docs/wiki/'))).toBe('folder');
+    expect(kind(link('src/app.ts:42'))).toBe('file');
+    expect(link('src/app.ts:42').getAttribute('data-line')).toBe('42');
+
+    await user.click(pr);
+    expect(useStore.getState()).toMatchObject({
+      panelTab: 'branches',
+      gitPanelView: 'prs',
+      gitPullRequestPreview: { number: 27, sessionId: session.id, url: 'https://github.com/example/repo/pull/27' }
+    });
+    expect(host.invoke).toHaveBeenCalledWith('git:repoSlug', { sessionId: session.id });
+    expect(host.invoke).toHaveBeenCalledWith('git:pullRequest', { sessionId: session.id, url: 'https://github.com/example/repo/pull/27' });
+  });
+
+  it('leaves PR #N plain when the session has no GitHub remote', async () => {
+    host.invoke.mockImplementation(async (channel: string) => (channel === 'git:repoSlug' ? null : {}));
+    mount('See PR #27 for context.');
+    await waitFor(() => expect(host.invoke).toHaveBeenCalledWith('git:repoSlug', { sessionId: session.id }));
+    expect(screen.queryByRole('link', { name: 'PR #27' })).toBeNull();
+  });
 });
