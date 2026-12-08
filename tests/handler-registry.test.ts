@@ -205,7 +205,11 @@ it('opens private bot management without enabling chat or job execution', async 
   await expect(invoke('start', { draft: { ...draft, origin: 'desktop', ownerId: botId }, actionId: 'forged' })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
   await expect(invoke('chat', { botId, expectedVersion: 1, text: 'fixture', billingRoute: 'subscription' })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
   await expect(invoke('preflight', draft)).resolves.toEqual({ ok: true, value: preflight });
-  await expect(invoke('start', { draft, actionId: 'click-1' })).resolves.toEqual({ ok: true, value: { status: 'blocked', preflight } });
+  const started = await invoke('start', { draft, actionId: 'click-1' });
+  expect(started).toMatchObject({ ok: true, value: { status: 'blocked', preflight,
+    receipt: { actionId: 'click-1', sessionId: null }, job: { state: 'blocked', binding: null, sessionId: null, workspaceRef: null } } });
+  await expect(invoke('start', { draft, actionId: 'click-1' })).resolves.toEqual(started);
+  await expect(invoke('start', { draft: { ...draft, projectId: 'different' }, actionId: 'click-1' })).resolves.toMatchObject({ ok: false, error: { code: 'action_conflict' } });
   await expect(invoke('chat', { botId, expectedVersion: 1, text: 'Think this through' })).resolves.toMatchObject({ ok: true, value: { status: 'blocked', text: 'Think this through' } });
   await expect(invoke('snapshot')).resolves.toMatchObject({ ok: true, value: { capabilities: { execution: 'blocked', runners: [] }, conversations: [] } });
   for (const spy of [create, send, resolve, availability, secret, list, createAdapter, listHarnessModels, readHarnessSetup]) expect(spy).not.toHaveBeenCalled();
@@ -907,6 +911,27 @@ describe('handler registry', () => {
       capture.mockRestore();
       which.mockRestore();
       getSession.mockRestore();
+    }
+  });
+
+  it('resolves and caches the GitHub repo slug per checkout, retries null lookups, and stays desktop-only', async () => {
+    const { registry } = stubDeps();
+    const channel = 'git:repoSlug';
+    const capture = vi.spyOn(runtime, 'runCapture')
+      .mockResolvedValueOnce({ code: 2, stdout: '', stderr: 'fatal: No such remote' })
+      .mockResolvedValue({ code: 0, stdout: 'https://github.com/example/project.git\n', stderr: '' });
+    try {
+      await expect(registry.invoke(channel, { sessionId: 's_missing' }, 'desktop')).rejects.toThrow();
+      await expect(registry.invoke(channel, { sessionId: 's_test', extra: true }, 'desktop')).rejects.toThrow();
+      // A missing/failed remote is not permanently cached as null.
+      await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBeNull();
+      await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBe('example/project');
+      await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBe('example/project');
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(isRemoteChannel(channel)).toBe(false);
+      expect(agentChannels()).not.toContain(channel);
+    } finally {
+      capture.mockRestore();
     }
   });
 

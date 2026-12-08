@@ -92,6 +92,7 @@ Coverage these areas must retain:
 - **Remote controller MCP:** the separate gateway repos own their OAuth/consent tests; actual
   Dots/Muse and two real computers are rollout gates, not implied by offline success.
 - **Web dashboard:** review `tests/artifacts/web-dashboard-*.png` after web visual changes.
+- **Vocs Bots gated preview:** `node scripts/e2e-guard.mjs tests/e2e.bots-preview.test.ts` (normal build PREVIEW-01/02), `npm run test:e2e:bots-scripted` (isolated test-only scripted build PREVIEW-03/06, never bundled in `out/`), and `tests/e2e.packaged.test.ts` (packaged refusal PREVIEW-07). Scripted runs are not evidence of live runner qualification.
 
 Opt-in runs:
 

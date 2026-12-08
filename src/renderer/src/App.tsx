@@ -1,34 +1,40 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { invoke } from './api';
+import { updateBotsPreview, useBotsEnabled } from './bots-preview';
 import { useActiveSession, useStore, toastError } from './store';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
-import { Vesta } from './components/Vesta';
-import { AnalyticsDashboard } from './components/AnalyticsDashboard';
-import { CommandPalette } from './components/CommandPalette';
-import { FilePreviewPane } from './components/FilePreviewPane';
-import { HousekeepDialog } from './components/HousekeepDialog';
-import { SkillPackNotice } from './components/SkillPackControls';
-import { NewSessionDialog } from './components/NewSessionDialog';
-import { OnboardingWizard } from './components/OnboardingWizard';
 import { RightPanel } from './components/RightPanel';
-import { SearchModal } from './components/SearchModal';
-import { SettingsView } from './components/SettingsView';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
-import { McpView } from './components/McpView';
-import { SkillsView } from './components/SkillsView';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
 import { Button, ConfirmHost, Icon, Spinner } from './components/ui';
 import { Welcome } from './components/Welcome';
 import { ContextMenuHost } from './components/ContextMenu';
 import { handleCustomShortcut } from './shortcuts';
-import { createTerminal } from './terminal/host';
+import { createTerminal } from './terminal/actions';
 import { applyTheme, applyTypography, applyUiMode } from './theme';
 import { useReportDesktopFocus, useSessionViewing } from './desktop-focus';
 import { activeComposer } from './panes';
 import { GitPanelCache } from './git-panel-cache';
 import { canHousekeepHere, HOUSEKEEP_OPEN, type HousekeepOpenOptions } from './housekeep';
+import { clearRequestedSettingsSection } from './settings-nav';
+import { takeRequestedHarnessRow } from './components/setup/harness-row-request';
+
+const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then(({ AnalyticsDashboard }) => ({ default: AnalyticsDashboard })));
+const BotsView = lazy(() => import('./components/bots/BotsView').then(({ BotsView }) => ({ default: BotsView })));
+const CommandPalette = lazy(() => import('./components/CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
+const McpView = lazy(() => import('./components/McpView').then(({ McpView }) => ({ default: McpView })));
+const OnboardingWizard = lazy(() => import('./components/OnboardingWizard').then(({ OnboardingWizard }) => ({ default: OnboardingWizard })));
+const SearchModal = lazy(() => import('./components/SearchModal').then(({ SearchModal }) => ({ default: SearchModal })));
+const SettingsView = lazy(() => import('./components/SettingsView').then(({ SettingsView }) => ({ default: SettingsView })));
+const SkillsView = lazy(() => import('./components/SkillsView').then(({ SkillsView }) => ({ default: SkillsView })));
+// Overlays the shell does not need until something opens them.
+const NewSessionDialog = lazy(() => import('./components/NewSessionDialog').then(({ NewSessionDialog }) => ({ default: NewSessionDialog })));
+const HousekeepDialog = lazy(() => import('./components/HousekeepDialog').then(({ HousekeepDialog }) => ({ default: HousekeepDialog })));
+const Vesta = lazy(() => import('./components/Vesta').then(({ Vesta }) => ({ default: Vesta })));
+const SkillPackNotice = lazy(() => import('./components/SkillPackControls').then(({ SkillPackNotice }) => ({ default: SkillPackNotice })));
+const FilePreviewPane = lazy(() => import('./components/FilePreviewPane').then(({ FilePreviewPane }) => ({ default: FilePreviewPane })));
 
 export function App() {
   const [gitPanelCache] = useState(() => new GitPanelCache());
@@ -40,10 +46,21 @@ export function App() {
     return () => window.removeEventListener(HOUSEKEEP_OPEN, open);
   }, []);
   const booted = useStore((s) => s.booted);
+  const botsEnabled = useBotsEnabled();
   const bootError = useStore((s) => s.bootError);
   const boot = useStore((s) => s.boot);
   const settings = useStore((s) => s.settings);
   const view = useStore((s) => s.view);
+  useEffect(() => {
+    // Leaving before the deferred Settings module mounts abandons its pending deep link.
+    if (view === 'settings') {
+      return () => {
+        clearRequestedSettingsSection();
+        takeRequestedHarnessRow();
+      };
+    }
+    return undefined;
+  }, [view]);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const panelOpen = useStore((s) => s.panelOpen);
@@ -69,6 +86,14 @@ export function App() {
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  useEffect(() => {
+    if (booted) void updateBotsPreview();
+  }, [booted]);
+
+  useEffect(() => {
+    if (!botsEnabled) useStore.getState().removeViewFromHistory('bots');
+  }, [view, botsEnabled]);
 
   useEffect(() => {
     applyTheme(settings?.theme ?? 'system', settings?.palette);
@@ -217,30 +242,37 @@ export function App() {
         {sidebarOpen && <div className="sidebar-backdrop" onClick={toggleSidebar} />}
         {sidebarOpen && <Sidebar />}
         <main className="main">
-          {view === 'settings' ? (
-            <SettingsView />
-          ) : view === 'analytics' ? (
-            <AnalyticsDashboard />
-          ) : view === 'skills' ? (
-            <SkillsView />
-          ) : view === 'mcp' ? (
-            <McpView />
-          ) : (
+          {view === 'settings' || view === 'analytics' || view === 'skills' || view === 'mcp' ? (
+            <Suspense key={view} fallback={<div className="pad row gap8" role="status"><Spinner /> Loading view…</div>}>
+              {view === 'settings' ? <SettingsView /> : view === 'analytics' ? <AnalyticsDashboard /> : view === 'skills' ? <SkillsView /> : <McpView />}
+            </Suspense>
+          ) : view !== 'bots' || !botsEnabled ? (
             <SessionPanes empty={<Welcome />} />
-          )}
+          ) : null}
+          {botsEnabled && <Suspense fallback={null}><BotsView visible={view === 'bots'} /></Suspense>}
         </main>
         {showPanel && <RightPanel session={panelSession} gitPanelCache={gitPanelCache} />}
-        <FilePreviewPane visible={showPanel} />
+        <Suspense fallback={null}><FilePreviewPane visible={showPanel} /></Suspense>
       </div>
-      {newSessionOpen && <NewSessionDialog />}
-      {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />}
-      {paletteOpen && <CommandPalette />}
-      {searchOpen && <SearchModal />}
-      {housekeepOpen && <HousekeepDialog key={housekeepOpen.recentDaysOverride ?? 'configured'} {...housekeepOpen} onClose={() => setHousekeepOpen(null)} />}
+      {newSessionOpen && <Suspense fallback={null}><NewSessionDialog /></Suspense>}
+      {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && (
+        <Suspense fallback={null}>
+          <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />
+        </Suspense>
+      )}
+      {paletteOpen && <Suspense fallback={null}><CommandPalette /></Suspense>}
+      {searchOpen && <Suspense fallback={null}><SearchModal /></Suspense>}
+      {housekeepOpen && (
+        <Suspense fallback={null}>
+          <HousekeepDialog key={housekeepOpen.recentDaysOverride ?? 'configured'} {...housekeepOpen} onClose={() => setHousekeepOpen(null)} />
+        </Suspense>
+      )}
       <ConfirmHost />
       <ContextMenuHost />
-      {settings.onboardingDone && <Vesta />}
-      {settings.onboardingDone && <SkillPackNotice />}
+      <Suspense fallback={null}>
+        {settings.onboardingDone && <Vesta />}
+        {settings.onboardingDone && <SkillPackNotice />}
+      </Suspense>
       <Toasts />
     </div>
   );

@@ -3,6 +3,22 @@ export const BOT_SCHEMA_VERSION = 1;
 export const BOT_AUDIT_LIMIT = 10_000;
 export const isBotsChannel = (channel: string): boolean => channel.startsWith('bots:');
 
+export interface BotManagedHistory {
+  session: import('./session-types').SessionMeta;
+  runner: 'scripted';
+  items: import('./transcript-types').TranscriptItem[];
+  seq: number;
+}
+
+export interface BotManagedStopResult { status: 'requested' | 'not_running' | 'cancelled' | 'interrupted' }
+export interface BotRevokeGrantRequest { sessionId: string; grantId: string; expectedVersion: number }
+export type BotStopReason = 'owner_stop' | 'profile_changed' | 'grant_revoked' | 'preview_disabled';
+
+export interface BotManagedSessionEvent {
+  runner: 'scripted';
+  envelope: import('./session-types').SessionEventEnvelope;
+}
+
 export interface BotOwner {
   id: string;
   defaultHostId: string;
@@ -140,6 +156,7 @@ export interface BotBoundJob extends BotJobBase {
   sessionId: string;
   state: BotJobState;
   checkRequired: boolean;
+  stopReason?: BotStopReason;
 }
 
 /** A durable refusal need not have a resolvable project, runner or session. */
@@ -186,7 +203,7 @@ export type BotJobStartResult =
 
 export type BotChatResult =
   | { status: 'blocked'; text: string; selection: BotSelection; reasons: BotBlockReason[] }
-  | { status: 'accepted'; conversation: BotConversation };
+  | { status: 'accepted'; conversation: BotConversation; state: 'running' | 'cancelled' };
 
 export interface BotRunnerCapability {
   hostId: string;
@@ -207,7 +224,11 @@ export interface BotCapabilityStatus {
   runners: readonly BotRunnerCapability[];
 }
 
-export type BotAuditKind = 'profile_created' | 'profile_edited' | 'profile_archived' | 'memory_edited' | 'memory_forgotten' | 'chat_blocked' | 'job_blocked';
+export const BOT_LIFECYCLE_STATES = ['queued', 'starting', 'running', 'awaiting_owner', 'completed', 'blocked', 'failed', 'cancelled', 'interrupted'] as const;
+export const BOT_STOP_REASONS = ['owner_stop', 'profile_changed', 'grant_revoked', 'preview_disabled'] as const satisfies readonly BotStopReason[];
+export const BOT_AUDIT_KINDS = ['profile_created', 'profile_edited', 'profile_archived', 'memory_edited', 'memory_forgotten', 'chat_blocked', 'job_blocked', 'job_transition', 'stop_outcome', 'grant_revoked', 'job_reconciled', 'check_cleared'] as const;
+export const BOT_AUDIT_REASONS = ['archived', 'brief_required', 'project_required', 'selection_required', 'host_unavailable', 'runner_unqualified', ...BOT_LIFECYCLE_STATES, ...BOT_STOP_REASONS, 'stop_confirmed', 'stop_unconfirmed', 'restart'] as const;
+export type BotAuditKind = typeof BOT_AUDIT_KINDS[number];
 
 export interface BotAuditEvent {
   sequence: number;
@@ -218,10 +239,10 @@ export interface BotAuditEvent {
   kind: BotAuditKind;
   at: number;
   policyVersion: number;
-  reason: BotBlockReason | null;
+  reason: typeof BOT_AUDIT_REASONS[number] | null;
 }
 
-export type BotErrorCode = 'preview_off' | 'invalid_request' | 'not_found' | 'version_conflict' | 'archived' | 'skill_unavailable' | 'store_unavailable' | 'unsupported_schema' | 'write_failed' | 'action_conflict';
+export type BotErrorCode = 'preview_off' | 'invalid_request' | 'not_found' | 'version_conflict' | 'archived' | 'skill_unavailable' | 'store_unavailable' | 'unsupported_schema' | 'write_failed' | 'follow_up_failed' | 'action_conflict' | 'session_unavailable' | 'check_required';
 export interface BotError {
   code: BotErrorCode;
   message: string;
