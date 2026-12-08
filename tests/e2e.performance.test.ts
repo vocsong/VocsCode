@@ -48,6 +48,10 @@ describe.skipIf(process.env.VOCS_CODE_E2E_UI !== '1')('performance boundaries in
       }, session.id);
       const expected = 'Streaming fixture: ' + Array.from({ length: 100 }, (_, i) => `${i},`).join('');
       await win.getByText(expected, { exact: true }).waitFor();
+      await win.getByRole('button', { name: 'Settings', exact: true }).click();
+      await win.getByRole('searchbox', { name: 'Search settings' }).waitFor();
+      await win.getByRole('button', { name: 'Back to workspace', exact: true }).click();
+      await win.getByText(expected, { exact: true }).waitFor();
       await app.evaluate(({ BrowserWindow }, id) => {
         const contents = BrowserWindow.getAllWindows()[0]!.webContents;
         for (let i = 0; i < 100; i++) contents.send('push:sessionEvent', {
