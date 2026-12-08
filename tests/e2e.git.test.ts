@@ -239,7 +239,7 @@ describe.runIf(enabled)('git panel PR details', () => {
       tag: `pr-link-${uiMode}`,
       panelWidth: 420,
       uiMode,
-      assistantText: `Merged [#560](${LINKED_PR_URL}) into develop. See [issue #12](${LINKED_ISSUE_URL}).`,
+      assistantText: `Merged [#560](${LINKED_PR_URL}) into develop (also tracked as PR #560). See [issue #12](${LINKED_ISSUE_URL}).`,
       seedRepo: (_project, git) => git('remote', 'add', 'origin', 'https://github.com/acme/repo.git')
     });
     await app.evaluate(({ shell }) => {
@@ -262,6 +262,12 @@ describe.runIf(enabled)('git panel PR details', () => {
     }
     await win.getByRole('link', { name: 'issue #12', exact: true }).click();
     await expect.poll(opened, { timeout: 10_000 }).toEqual([LINKED_ISSUE_URL]);
+
+    // Bare PR shorthand resolves through git:repoSlug from the checkout's origin remote.
+    const shorthand = win.getByRole('link', { name: 'PR #560', exact: true });
+    await shorthand.waitFor({ timeout: 10_000 });
+    expect(await shorthand.getAttribute('href')).toBe(LINKED_PR_URL);
+    expect(await shorthand.getAttribute('data-link-kind')).toBe('pr');
 
     await win.getByRole('link', { name: '#560', exact: true }).click();
     const dialog = win.getByRole('dialog', { name: '#560 Ship the usage toggle', exact: true });

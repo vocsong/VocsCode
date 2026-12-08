@@ -12,11 +12,13 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import './xterm.css';
-import { DEFAULT_TERMINAL_SETTINGS, type ShellKind, type TerminalInfo, type TerminalSettings } from '../../../shared/terminal';
+import { DEFAULT_TERMINAL_SETTINGS, type TerminalInfo, type TerminalSettings } from '../../../shared/terminal';
 import { ansiFromTokens, parseHex, withAlpha, type AnsiPalette } from '../../../shared/ansi';
 import { invoke, isMac, on, platform } from '../api';
 import { useStore } from '../store';
+import { affectsActiveWorkspace } from '../store/helpers';
 import { activeScheme } from '../theme';
+export { createTerminal, runInTerminal } from './actions';
 
 interface Instance {
   id: string;
@@ -50,7 +52,7 @@ function init(): void {
       return;
     }
     write(inst, data);
-    bumpChangesSoon();
+    bumpChangesSoon(terminalId);
   });
   // Terminals closed elsewhere (another tab's ×, a deleted session, a clean `exit`) release their instance.
   useStore.subscribe((s, prev) => {
@@ -171,46 +173,6 @@ export function recentOutput(id: string, maxLines = 80): string {
   return out.join('\n').trim();
 }
 
-/** Opens a terminal for the session, selects it and shows the Terminal tab; errors surface as a toast. */
-export async function createTerminal(sessionId: string, shell?: ShellKind): Promise<TerminalInfo | null> {
-  const st = useStore.getState();
-  try {
-    const info = await invoke('terminal:create', { sessionId, shell });
-    st.setActiveTerminal(sessionId, info.id);
-    st.setPanelTab('terminal');
-    st.focusTerminal();
-    return info;
-  } catch (e) {
-    st.toast(`Could not open a terminal: ${String((e as Error).message ?? e)}`, 'error');
-    return null;
-  }
-}
-
-/**
- * Runs a command in the session's shell: switches to the Terminal tab, reuses the active tab or
- * opens one, and types the command in. Used by `!cmd` drafts and the guided Git setup.
- */
-export async function runInTerminal(sessionId: string, command: string): Promise<void> {
-  const st = useStore.getState();
-  const mine = st.terminals.filter((t) => t.sessionId === sessionId);
-  const active = st.activeTerminal[sessionId];
-  let terminalId = mine.some((t) => t.id === active) ? active : mine[mine.length - 1]?.id;
-  if (terminalId) {
-    st.setActiveTerminal(sessionId, terminalId);
-    st.setPanelTab('terminal');
-    st.focusTerminal();
-  } else {
-    const info = await createTerminal(sessionId); // opens the tab and toasts on failure
-    if (!info) return;
-    terminalId = info.id;
-  }
-  try {
-    await invoke('terminal:input', { terminalId, data: command.replace(/\r?\n/g, '\r') + '\r' });
-  } catch (e) {
-    st.toast(`Could not run the command: ${String((e as Error).message ?? e)}`, 'error');
-  }
-}
-
 function create(id: string, host: HTMLElement): Instance {
   const ts = settings();
   const term = new Terminal({
@@ -301,12 +263,19 @@ function reconcile(list: TerminalInfo[]): void {
   for (const id of [...instances.keys()]) if (!alive.has(id)) dispose(id);
 }
 
-/** Output stopped for a moment: the user probably ran something; let the Changes tab pick it up. */
-function bumpChangesSoon(): void {
+/** Output stopped for a moment: invalidate Changes only when this terminal belongs to the active checkout. */
+function bumpChangesSoon(terminalId: string): void {
+  const st = useStore.getState();
+  const term = st.terminals.find((t) => t.id === terminalId);
+  if (term && !affectsActiveWorkspace(st, term.sessionId)) return;
   if (idleTimer !== null) window.clearTimeout(idleTimer);
   idleTimer = window.setTimeout(() => {
     idleTimer = null;
-    useStore.setState((s) => ({ changesVersion: s.changesVersion + 1 }));
+    useStore.setState((s) => {
+      const currentTerm = s.terminals.find((t) => t.id === terminalId);
+      if (currentTerm && !affectsActiveWorkspace(s, currentTerm.sessionId)) return s;
+      return { changesVersion: s.changesVersion + 1 };
+    });
   }, 1500);
 }
 

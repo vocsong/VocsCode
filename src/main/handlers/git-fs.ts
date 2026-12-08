@@ -35,6 +35,7 @@ import {
   gitUpdateBranch,
   gitWorktrees,
   removeWorktree,
+  repoSlug,
   type SessionPrQuery
 } from '../git';
 import { BotPrivateFiles } from '../bots/private-files';
@@ -49,17 +50,41 @@ import {
   validateWorkspaceFileTarget,
   writeWorkspaceText
 } from '../workspace-files';
+import { isManagedSession } from '../managed-session';
 import { fuzzyMatch, localAbsolutePath, sessionIdSchema, type HandlerContext } from './context';
 
 export function registerGitFsHandlers(ctx: HandlerContext): void {
-  const { deps, handle, cwdOf, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
+  const { deps, handle, cwdOf, ordinaryMeta, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
   const { settings, sessions } = deps;
   const privateFiles = () => new BotPrivateFiles(deps.desktop.userDataPath());
+  // Cache resolved `owner/repo` slugs per checkout cwd so transcript PR shorthand does not spawn
+  // git repeatedly; null/failed lookups are never cached so a newly added remote is seen immediately.
+  const repoSlugCache = new Map<string, Promise<string | null>>();
+  const cachedRepoSlug = (cwd: string): Promise<string | null> => {
+    let pending = repoSlugCache.get(cwd);
+    if (!pending) {
+      pending = repoSlug(cwd)
+        .then((slug) => {
+          if (!slug) {
+            if (repoSlugCache.get(cwd) === pending) repoSlugCache.delete(cwd);
+            return null;
+          }
+          return slug;
+        })
+        .catch(() => {
+          if (repoSlugCache.get(cwd) === pending) repoSlugCache.delete(cwd);
+          return null;
+        });
+      repoSlugCache.set(cwd, pending);
+    }
+    return pending;
+  };
 
   // Neither probe takes a session id, so both gate on a folder the app already knows about (or one
   // the local user just picked): a paired browser must not be able to walk the host's disk.
   const knownFolder = (projectRoot: string) =>
-    pickedFolders.has(projectRoot) || settings.get().folders.includes(projectRoot) || sessions.list().some((s) => s.config.projectRoot === projectRoot);
+    !!projectRoot?.trim() && (pickedFolders.has(projectRoot) || settings.get().folders.includes(projectRoot) ||
+      sessions.list({ refreshGit: false }).some((s) => !isManagedSession(s) && s.config.projectRoot === projectRoot));
 
   handle('git:folderBranch', ({ projectRoot }) => (knownFolder(projectRoot) ? gitFolderBranch(projectRoot) : {}));
   // The new-session dialog disables worktree isolation for a folder that has no repository, because
@@ -87,7 +112,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
         detail: r.output.slice(-600),
         at: new Date().toISOString()
       });
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'commit');
     }
     return r;
@@ -99,7 +124,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   // not be attributed to this one; transcript PR references, the other sessions' branch names
   // and the activity window keep the fallback honest.
   const prQueryOf = async (sessionId: string): Promise<SessionPrQuery> => {
-    const m = sessions.get(sessionId);
+    const m = ordinaryMeta(sessionId);
     if (!m) return {};
     return {
       prRefs: await sessions.sessionPrRefs(sessionId),
@@ -118,7 +143,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     else deps.log('warn', `[${sessionId}] PR creation failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
     if (r.ok) sessions.refreshGitState(sessionId);
     if (r.ok) {
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'pull-request');
       // PR reflection: the commits and a bounded patch are reflected over the whole wiki, then
       // ingested automatically. Gathering evidence is best-effort; the PR itself already succeeded.
@@ -146,7 +171,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     else deps.log('warn', `[${sessionId}] PR merge failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
     if (r.ok) {
       sessions.refreshGitState(sessionId);
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'merge');
       void deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
         kind: 'merge',
@@ -167,15 +192,24 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:setupStatus', ({ sessionId }) => gitSetupStatus(cwdOf(sessionId)));
   handle('git:init', ({ sessionId }) => gitInit(cwdOf(sessionId)));
   handle('git:initialCommit', ({ sessionId, message }) => gitCommit(cwdOf(sessionId), message, privateFiles(), { initial: true }));
-  handle('git:setRemote', ({ sessionId, url }) => gitSetRemote(cwdOf(sessionId), url));
+  handle('git:setRemote', async ({ sessionId, url }) => {
+    const cwd = cwdOf(sessionId);
+    const r = await gitSetRemote(cwd, url);
+    if (r.ok) repoSlugCache.delete(cwd);
+    return r;
+  });
   handle('git:push', async ({ sessionId }) => {
     const r = await gitPush(cwdOf(sessionId));
     if (r.ok) sessions.refreshGitState(sessionId);
     return r;
   });
   handle('git:createGitHubRepo', async ({ sessionId, name, private: isPrivate }) => {
-    const r = await gitCreateGitHubRepo(cwdOf(sessionId), name, !!isPrivate);
-    if (r.ok) sessions.refreshGitState(sessionId);
+    const cwd = cwdOf(sessionId);
+    const r = await gitCreateGitHubRepo(cwd, name, !!isPrivate);
+    if (r.ok) {
+      repoSlugCache.delete(cwd);
+      sessions.refreshGitState(sessionId);
+    }
     return r;
   });
   handle('git:setIdentity', ({ sessionId, name, email, global }) => gitSetIdentity(cwdOf(sessionId), name, email, !!global));
@@ -200,8 +234,12 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:pullRequests', ({ sessionId }) => gitPullRequests(cwdOf(sessionId)));
   handle('git:pullRequest', (input) => {
     const { sessionId, url } = z.strictObject({ sessionId: z.string(), url: z.string() }).parse(input);
-    if (!sessions.get(sessionId)) throw new Error('Session not found');
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
     return gitPullRequest(url);
+  });
+  handle('git:repoSlug', (input) => {
+    const { sessionId } = z.strictObject({ sessionId: sessionIdSchema }).parse(input);
+    return cachedRepoSlug(cwdOf(sessionId));
   });
   handle('git:issues', ({ sessionId }) => gitIssues(cwdOf(sessionId)));
   handle('git:issueComments', ({ sessionId, number }) => gitIssueComments(cwdOf(sessionId), number));
