@@ -104,8 +104,47 @@ function linkProsePaths(text: string, web: boolean): string {
   return out + linkPrShorthand(text.slice(at), web);
 }
 
+const ALERT_LABELS: Record<string, string> = {
+  note: 'Note',
+  tip: 'Tip',
+  important: 'Important',
+  warning: 'Warning',
+  caution: 'Caution'
+};
+// Intentionally accepts both GitHub's standalone-marker form (`> [!NOTE]\n> body`) and inline text
+// (`> [!NOTE] body`) because models frequently emit the inline form in chat transcripts.
+const ALERT_PREFIX = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]*\r?\n|[ \t]+|$)/i;
+
 function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
   return {
+    blockquote(token: Tokens.Blockquote) {
+      const first = token.tokens?.[0];
+      if (first?.type === 'paragraph' && first.tokens?.length) {
+        const lead = first.tokens[0];
+        if (lead?.type === 'text') {
+          const match = ALERT_PREFIX.exec(lead.text);
+          const kind = match?.[1]?.toLowerCase();
+          if (match && kind) {
+            const label = ALERT_LABELS[kind];
+            if (label) {
+              const remainder = lead.text.slice(match[0].length);
+              let restInline = first.tokens.slice(1);
+              if (remainder) {
+                restInline = [{ ...lead, text: remainder, raw: remainder, tokens: undefined }, ...restInline];
+              } else if (restInline[0]?.type === 'br') {
+                restInline = restInline.slice(1);
+              }
+              const blocks = restInline.length
+                ? [{ ...first, tokens: restInline }, ...token.tokens.slice(1)]
+                : token.tokens.slice(1);
+              const body = this.parser.parse(blocks);
+              return `<div class="md-alert md-alert-${kind}" role="note"><div class="md-alert-title">${label}</div>${body}</div>\n`;
+            }
+          }
+        }
+      }
+      return Renderer.prototype.blockquote.call(this, token);
+    },
     table(token) {
       // Keep Marked's native table (including alignments and inline tokens) inside a scrollport.
       return `<div class="md-table" role="region" aria-label="Scrollable table" tabindex="0">${Renderer.prototype.table.call(this, token)}</div>\n`;

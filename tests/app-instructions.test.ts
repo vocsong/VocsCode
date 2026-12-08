@@ -154,6 +154,8 @@ describe('composing a session prompt', () => {
     expect(TRANSCRIPT_LINK_PROMPT).toContain('file:///');
     expect(TRANSCRIPT_LINK_PROMPT).toContain('https://github.com/');
     expect(TRANSCRIPT_LINK_PROMPT).toContain('![alt](path.png)');
+    expect(TRANSCRIPT_LINK_PROMPT).toContain('```mermaid');
+    expect(TRANSCRIPT_LINK_PROMPT).toContain('[!WARNING]');
 
     // User instructions come after the built-in default so they can override it.
     await layer.write('global', 'Always be concise.\n');
