@@ -69,6 +69,7 @@ import { RemoteMirror } from './remote/mirror';
 import { createSharedPush } from './managed-content';
 import { bootstrapSessions } from './bootstrap-sessions';
 import { recoverBotsAtStartup } from './handlers/bots';
+import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
@@ -80,11 +81,6 @@ scrubInheritedSessionId();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL;
-const rendererFile = path.join(here, '../renderer/index.html');
-const rendererEntry = new URL(isDev ? process.env.ELECTRON_RENDERER_URL! : pathToFileURL(rendererFile));
-const rendererDocument = rendererEntry.href.split('#', 1)[0];
-const localControlDocument = !isDev || (rendererEntry.protocol === 'http:' && !rendererEntry.username && !rendererEntry.password &&
-  ['localhost', '127.0.0.1', '[::1]'].includes(rendererEntry.hostname)) ? rendererDocument : undefined;
 const APP_NAME = 'Vocs Code';
 
 // The e2e suites drive real windows. Park them outside every display and never activate them, so a
@@ -132,25 +128,46 @@ let log: Logger = (level, message) => {
   else console.log(line);
 };
 
-// Install before the async startup chain so failures while loading settings, secrets, or the
-// window are captured by the console fallback and then automatically use the file logger.
-installProcessErrorHandlers();
-
-if (!app.requestSingleInstanceLock()) {
-  log('warn', 'another Vocs Code instance is already running for this user-data directory; quitting');
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    log('info', 'a second launch was redirected to this instance');
-    windowController?.focus();
-  });
-  app.whenReady().then(main).catch((e) => {
-    log('error', `startup failed: ${describeError(e)}`);
-    app.quit();
-  });
+export interface DesktopAppOptions {
+  /** Test-only scripted runner; production builds never pass this option. */
+  scriptedBots?: ScriptedBotRunner;
+  /** Override the directory holding preload/renderer siblings for a separate test main bundle. */
+  assetDir?: string;
 }
 
-async function main(): Promise<void> {
+declare const __VOCS_BOTS_TEST_ENTRY__: boolean | undefined;
+
+export function startDesktopApp(options?: DesktopAppOptions): void {
+  // Install before the async startup chain so failures while loading settings, secrets, or the
+  // window are captured by the console fallback and then automatically use the file logger.
+  installProcessErrorHandlers();
+
+  if (!app.requestSingleInstanceLock()) {
+    log('warn', 'another Vocs Code instance is already running for this user-data directory; quitting');
+    app.quit();
+  } else {
+    app.on('second-instance', () => {
+      log('info', 'a second launch was redirected to this instance');
+      windowController?.focus();
+    });
+    app.whenReady().then(() => main(options)).catch((e) => {
+      log('error', `startup failed: ${describeError(e)}`);
+      app.quit();
+    });
+  }
+}
+
+if (typeof __VOCS_BOTS_TEST_ENTRY__ === 'undefined' || !__VOCS_BOTS_TEST_ENTRY__) {
+  startDesktopApp();
+}
+
+async function main(options?: DesktopAppOptions): Promise<void> {
+  const assetDir = options?.assetDir ?? here;
+  const activeRendererFile = path.join(assetDir, '../renderer/index.html');
+  const activeRendererEntry = new URL(isDev ? process.env.ELECTRON_RENDERER_URL! : pathToFileURL(activeRendererFile));
+  const activeRendererDocument = activeRendererEntry.href.split('#', 1)[0] ?? activeRendererEntry.href;
+  const activeLocalControlDocument = !isDev || (activeRendererEntry.protocol === 'http:' && !activeRendererEntry.username && !activeRendererEntry.password &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(activeRendererEntry.hostname)) ? activeRendererDocument : undefined;
   // Test hooks: optionally quit after a delay. (The user-data override is applied before the lock above.)
   if (process.env.VOCS_CODE_AUTOQUIT) setTimeout(() => app.quit(), Number(process.env.VOCS_CODE_AUTOQUIT));
   const userData = app.getPath('userData');
@@ -696,7 +713,7 @@ async function main(): Promise<void> {
     remote: remoteHost,
     control,
     localControl,
-    localControlDocument,
+    localControlDocument: activeLocalControlDocument,
     desktopFocus,
     remoteMirror: { sync: () => remoteMirror?.sync(), disable: () => void remoteMirror?.disable() },
     analyticsSync,
@@ -708,7 +725,7 @@ async function main(): Promise<void> {
     },
     getWindow: currentWindow,
     log
-  });
+  }, options?.scriptedBots);
   registryRef = registry;
   // Reconcile persisted bot jobs even if the owner never opens the preview after restart.
   void recoverBotsAtStartup(() => registry.invoke('bots:status', undefined, 'desktop'), log);
@@ -746,10 +763,10 @@ async function main(): Promise<void> {
   const winController = new MainWindowController({
     appName: APP_NAME,
     appRoot,
-    preloadPath: resolvePreloadPath(here),
-    rendererFile,
-    rendererEntry,
-    rendererDocument,
+    preloadPath: resolvePreloadPath(assetDir),
+    rendererFile: activeRendererFile,
+    rendererEntry: activeRendererEntry,
+    rendererDocument: activeRendererDocument,
     isDev,
     e2eQuiet,
     identity,
