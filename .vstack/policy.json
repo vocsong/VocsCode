@@ -1294,6 +1294,21 @@
       "ci": "suggested",
       "description": "Permission gating, secrets handling, OAuth, and device pairing",
       "rationale": "Security-sensitive boundaries require V3 controls and independent review."
+    },
+    {
+      "id": "engine",
+      "paths": [
+        "engine/**",
+        "scripts/engine-check.mjs"
+      ],
+      "level": "V1",
+      "require": [
+        "static.engine",
+        "offline.engine"
+      ],
+      "ci": "none",
+      "description": "Vocs Engine Rust workspace and its check wrapper.",
+      "rationale": "Spec amendment A08: engine files get the Rust checks through the Node wrapper instead of only the JavaScript checks the unmapped-file fallback requires."
     }
   ],
   "fallback": {
@@ -1363,6 +1378,27 @@
       "report": "exit",
       "description": "Run tsc across all 6 tsconfig projects plus strict-index ratchet.",
       "rationale": "Catch type regressions across desktop, web, relay, and tests."
+    },
+    {
+      "id": "static.engine",
+      "kinds": [
+        "lint",
+        "types"
+      ],
+      "level": "V0",
+      "source": "run",
+      "needs": [
+        "rust"
+      ],
+      "argv": [
+        "node",
+        "scripts/engine-check.mjs",
+        "static"
+      ],
+      "timeoutMs": 900000,
+      "report": "exit",
+      "description": "Check the Vocs Engine workspace formatting and run Clippy with warnings denied.",
+      "rationale": "Spec amendment A08; needs the pinned Rust toolchain from engine/rust-toolchain.toml."
     },
     {
       "id": "offline.changed-tests",
@@ -2753,6 +2789,26 @@
       "procedure": "Verify failure-injection, restart/recovery, and cancellation/timeout resilience per docs/TESTING.md and attest against the candidate SHA.",
       "description": "Resilience and recovery verification for V3 changes.",
       "rationale": "V3 changes require explicit resilience control evidence."
+    },
+    {
+      "id": "offline.engine",
+      "kinds": [
+        "build"
+      ],
+      "level": "V4",
+      "source": "run",
+      "needs": [
+        "rust"
+      ],
+      "argv": [
+        "node",
+        "scripts/engine-check.mjs",
+        "test"
+      ],
+      "timeoutMs": 900000,
+      "report": "exit",
+      "description": "Run the locked Vocs Engine Rust test suite, including the CLI process tests.",
+      "rationale": "Spec amendment A08; cargo reports only an exit code, so like windows.offline this is an exit-reported check. The opt-in Pi and readiness proofs stay outside it."
     }
   ],
   "keys": []
