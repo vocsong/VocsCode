@@ -48,11 +48,20 @@ describe.skipIf(process.env.VOCS_CODE_E2E_UI !== '1')('performance boundaries in
       }, session.id);
       const expected = 'Streaming fixture: ' + Array.from({ length: 100 }, (_, i) => `${i},`).join('');
       await win.getByText(expected, { exact: true }).waitFor();
+      await app.evaluate(({ BrowserWindow }, id) => {
+        const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+        for (let i = 0; i < 100; i++) contents.send('push:sessionEvent', {
+          sessionId: id, ts: 4_000 + i, event: { type: 'item.upsert', item: { id: `append-${i}`, kind: 'assistant', ts: 4_000 + i, text: `New answer ${i}` } },
+        });
+        contents.send('push:sessionEvent', { sessionId: id, ts: 4_100,
+          event: { type: 'item.delta', id: 'append-99', textDelta: ' completed' } });
+      }, session.id);
+      await win.getByText('New answer 99 completed', { exact: true }).waitFor();
       expect(await win.locator('.msg-assistant').count()).toBeLessThan(100);
       await win.getByRole('button', { name: 'Settings', exact: true }).click();
       await win.getByRole('searchbox', { name: 'Search settings' }).waitFor();
       await win.getByRole('button', { name: 'Back to workspace', exact: true }).click();
-      await win.getByText(expected, { exact: true }).waitFor();
+      await win.getByText('New answer 99 completed', { exact: true }).waitFor();
       await openAnalytics(win);
       await win.getByRole('button', { name: 'Skills', exact: true }).click();
       await win.getByRole('tablist', { name: 'Skill libraries' }).waitFor();

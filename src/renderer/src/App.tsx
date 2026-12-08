@@ -27,6 +27,7 @@ import { useReportDesktopFocus, useSessionViewing } from './desktop-focus';
 import { activeComposer } from './panes';
 import { GitPanelCache } from './git-panel-cache';
 import { canHousekeepHere, HOUSEKEEP_OPEN, type HousekeepOpenOptions } from './housekeep';
+import { clearRequestedSettingsSection } from './settings-nav';
 
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard })));
@@ -48,6 +49,11 @@ export function App() {
   const boot = useStore((s) => s.boot);
   const settings = useStore((s) => s.settings);
   const view = useStore((s) => s.view);
+  useEffect(() => {
+    // Leaving before the deferred Settings module mounts abandons its pending deep link.
+    if (view === 'settings') return clearRequestedSettingsSection;
+    return undefined;
+  }, [view]);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const panelOpen = useStore((s) => s.panelOpen);
@@ -229,19 +235,13 @@ export function App() {
         {sidebarOpen && <div className="sidebar-backdrop" onClick={toggleSidebar} />}
         {sidebarOpen && <Sidebar />}
         <main className="main">
-          <Suspense fallback={<div className="pad row gap8" role="status"><Spinner /> Loading view…</div>}>
-          {view === 'settings' ? (
-            <SettingsView />
-          ) : view === 'analytics' ? (
-            <AnalyticsDashboard />
-          ) : view === 'skills' ? (
-            <SkillsView />
-          ) : view === 'mcp' ? (
-            <McpView />
+          {view === 'settings' || view === 'analytics' || view === 'skills' || view === 'mcp' ? (
+            <Suspense key={view} fallback={<div className="pad row gap8" role="status"><Spinner /> Loading view…</div>}>
+              {view === 'settings' ? <SettingsView /> : view === 'analytics' ? <AnalyticsDashboard /> : view === 'skills' ? <SkillsView /> : <McpView />}
+            </Suspense>
           ) : view !== 'bots' || !botsEnabled ? (
             <SessionPanes empty={<Welcome />} />
           ) : null}
-          </Suspense>
           {botsEnabled && <BotsView visible={view === 'bots'} />}
         </main>
         {showPanel && <RightPanel session={panelSession} gitPanelCache={gitPanelCache} />}

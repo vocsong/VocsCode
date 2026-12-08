@@ -152,7 +152,7 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
             const batch = rt.pendingDeltas.splice(0);
             if (!batch.length) return;
             set((s) => {
-              const touched = new Map<string, { list: TranscriptItem[]; indices: ReadonlyMap<string, number>; cloned: Set<number> }>();
+              const touched = new Map<string, { list: TranscriptItem[]; indices: ReturnType<typeof transcriptIndex>; cloned: Set<number> }>();
               for (const d of batch) {
                 const ev = d.event;
                 if (ev.type !== 'item.delta') continue;

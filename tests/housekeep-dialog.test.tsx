@@ -107,7 +107,7 @@ describe('/housekeep', () => {
     expect(composer.value).toBe('');
     fireEvent.click(button('Housekeep settings'));
     expect(screen.queryByRole('dialog', { name: 'Housekeep sessions' })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Housekeep' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Housekeep' })).toBeTruthy();
   });
 
   it.each([3, 0])('opens a one-time %i-day review without sending a message, applying, or saving settings', async (days) => {

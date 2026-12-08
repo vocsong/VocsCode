@@ -15,6 +15,44 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it('appends new rows without copying the warmed history lookup', () => {
+  store.getState().replaceTranscript('s', Array.from({ length: 20_000 }, (_, i) => assistant(`old-${i}`)));
+  delta('old-0', 'warm'); flush();
+  const entries = Map.prototype.entries;
+  let copied = 0;
+  const iteration = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function* (this: Map<unknown, unknown>) {
+    for (const entry of entries.call(this)) { copied++; yield entry; }
+    return undefined;
+  });
+  try {
+    for (let i = 0; i < 100; i++) {
+      store.getState().applyEvent({ sessionId: 's', ts: 2, event: { type: 'item.upsert', item: assistant(`new-${i}`, 'new') } });
+    }
+  } finally { iteration.mockRestore(); }
+  expect(store.getState().transcripts.s).toHaveLength(20_100);
+  expect(store.getState().transcripts.s.at(-1)).toEqual(assistant('new-99', 'new'));
+  expect(copied).toBe(0);
+});
+
+it('keeps retained snapshots isolated when append histories fork', () => {
+  const original = [assistant('original')];
+  const append = (id: string) => store.getState().applyEvent({ sessionId: 's', ts: 2, event: { type: 'item.upsert', item: assistant(id) } });
+  store.getState().replaceTranscript('s', original);
+  append('future');
+  const firstBranch = store.getState().transcripts.s;
+  store.getState().replaceTranscript('s', original);
+  delta('future', 'must not exist'); flush();
+  expect(store.getState().transcripts.s).toEqual([assistant('original')]);
+  append('alternate'); append('future');
+  delta('future', 'second branch'); flush();
+  expect(store.getState().transcripts.s).toEqual([assistant('original'), assistant('alternate'), assistant('future', 'second branch')]);
+  store.getState().replaceTranscript('s', firstBranch);
+  delta('future', 'first branch'); flush();
+  expect(store.getState().transcripts.s).toEqual([assistant('original'), assistant('future', 'first branch')]);
+  expect(original).toEqual([assistant('original')]);
+  expect(firstBranch).toEqual([assistant('original'), assistant('future')]);
+});
+
 it('does not rebuild the closed history lookup across streaming frames and full upserts', () => {
   let reads = 0;
   const history = Array.from({ length: 20_000 }, (_, i): TranscriptItem => ({
