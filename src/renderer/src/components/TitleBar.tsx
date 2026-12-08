@@ -15,7 +15,7 @@ import { ForkIntoItems } from './ForkInto';
 import { SwitchHarnessItems } from './SwitchHarness';
 import { SessionTitle } from './SessionTitle';
 import { openSettings } from '../settings-nav';
-import { VestaLauncher } from './Vesta';
+import { VestaLauncher } from './VestaLauncher';
 import { setUiMode, useMinimalUi, useUiMode } from '../ui-mode';
 import { UI_MODES } from '../../../shared/ui-modes';
 
