@@ -44,6 +44,8 @@ export class SessionStore {
   private sessions: SessionMeta[] = [];
   /** O(1) session lookup kept in sync with `sessions`. */
   private sessionsById = new Map<string, SessionMeta>();
+  /** Per-row serialized JSON cache so updating 1 of 500 sessions only stringifies that row. */
+  private rowJsonCache = new Map<string, string>();
   private writeQueue: Promise<void> = Promise.resolve();
   /** One shared generation waiting to start, in addition to any in-flight snapshot. */
   private pendingIndexWrite: Promise<void> | null = null;
@@ -106,7 +108,13 @@ export class SessionStore {
 
   private rebuildSessionMap(): void {
     this.sessionsById.clear();
+    this.rowJsonCache.clear();
     for (const s of this.sessions) this.sessionsById.set(s.id, s);
+  }
+
+  /** Invalidate a cached serialized row when a caller mutates a live SessionMeta before upserting. */
+  markDirty(id: string): void {
+    this.rowJsonCache.delete(id);
   }
 
   list(): SessionMeta[] {
@@ -128,9 +136,10 @@ export class SessionStore {
     if (!readManagedProvenance(meta)) throw new Error('Invalid managed session provenance');
     const run = this.writeQueue.then(async () => {
       if (this.get(meta.id)) throw new Error('Managed session identity already exists');
-      await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
+      await this.writeIndexSnapshot([meta, ...this.sessions]);
       this.sessions.unshift(meta);
       this.sessionsById.set(meta.id, meta);
+      this.rowJsonCache.delete(meta.id);
     });
     this.writeQueue = run.catch(() => undefined);
     await run;
@@ -148,6 +157,7 @@ export class SessionStore {
       this.sessions.unshift(meta);
     }
     this.sessionsById.set(meta.id, meta);
+    this.rowJsonCache.delete(meta.id);
     await this.flushIndex();
   }
 
@@ -158,8 +168,9 @@ export class SessionStore {
     const run = this.writeQueue.then(async () => {
       if (this.get(current.id) !== current) throw new Error('Session changed before the update could be saved');
       const snapshot = this.sessions.map((meta) => (meta === current ? { ...meta, ...patch } : meta));
-      await writeJson(this.indexFile, this.persistedSnapshot(snapshot));
+      await this.writeIndexSnapshot(snapshot);
       Object.assign(current, patch);
+      this.rowJsonCache.delete(current.id);
     });
     this.writeQueue = run.then(() => undefined, () => undefined);
     await run;
@@ -183,9 +194,10 @@ export class SessionStore {
             await writeText(path.join(dir, 'fork-context.md'), context);
             // Do not expose the new metadata to concurrent snapshots until its index write succeeds.
             const publish = this.writeQueue.then(async () => {
-              await writeJson(this.indexFile, this.persistedSnapshot([meta, ...this.sessions]));
+              await this.writeIndexSnapshot([meta, ...this.sessions]);
               this.sessions.unshift(meta);
               this.sessionsById.set(meta.id, meta);
+              this.rowJsonCache.delete(meta.id);
             });
             this.writeQueue = publish.then(() => undefined, () => undefined);
             await publish;
@@ -207,6 +219,7 @@ export class SessionStore {
    * the load-time usage repair corrects `usage` in place on the live list.
    */
   async persist(): Promise<void> {
+    this.rowJsonCache.clear();
     await this.flushIndex();
   }
 
@@ -255,6 +268,7 @@ export class SessionStore {
       const original = this.sessions[position];
       this.sessions = this.sessions.filter((s) => s.id !== id);
       this.sessionsById.delete(id);
+      this.rowJsonCache.delete(id);
       try {
         await this.flushIndex();
       } catch (error) {
@@ -263,6 +277,7 @@ export class SessionStore {
         if (original && this.imports.get(id) !== 'queued' && !this.get(id)) {
           this.sessions.splice(position, 0, original);
           this.sessionsById.set(original.id, original);
+          this.rowJsonCache.delete(original.id);
         }
         throw error;
       }
@@ -286,13 +301,24 @@ export class SessionStore {
     return next;
   }
 
-  /** Strip ephemeral live fields before persisting `sessions.json` (`writeJson` serializes synchronously). */
-  private persistedSnapshot(list: readonly SessionMeta[]): SessionMeta[] {
-    return list.map((s) => {
-      if (s.ongoing === undefined && s.pullRequest === undefined) return s;
-      const { ongoing: _ongoing, pullRequest: _pullRequest, ...rest } = s;
-      return rest;
-    });
+  /** Strip ephemeral live fields and build compact JSON reusing cached strings for unchanged rows. */
+  private writeIndexSnapshot(list: readonly SessionMeta[]): Promise<void> {
+    const parts: string[] = [];
+    for (const s of list) {
+      const committed = this.sessionsById.get(s.id) === s;
+      let row = committed ? this.rowJsonCache.get(s.id) : undefined;
+      if (row === undefined) {
+        if (s.ongoing === undefined && s.pullRequest === undefined) {
+          row = JSON.stringify(s);
+        } else {
+          const { ongoing: _ongoing, pullRequest: _pullRequest, ...rest } = s;
+          row = JSON.stringify(rest);
+        }
+        if (committed) this.rowJsonCache.set(s.id, row);
+      }
+      parts.push(row);
+    }
+    return writeJson(this.indexFile, list, { serialized: `[${parts.join(',')}]` });
   }
 
   private flushIndex(): Promise<void> {
@@ -300,7 +326,7 @@ export class SessionStore {
     if (this.pendingIndexWrite) return this.pendingIndexWrite;
     const run = this.writeQueue.then(() => {
       this.pendingIndexWrite = null;
-      return writeJson(this.indexFile, this.persistedSnapshot(this.sessions));
+      return this.writeIndexSnapshot(this.sessions);
     });
     this.pendingIndexWrite = run;
     // Reject this generation's callers visibly, without blocking queued or future generations.

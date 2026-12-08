@@ -269,6 +269,7 @@ export class SessionManager {
   /** Debounced per session; a persist never resurrects a session deleted in the meantime. */
   private schedulePersist(meta: SessionMeta): void {
     meta.updatedAt = Date.now();
+    this.deps.store.markDirty?.(meta.id);
     const prev = this.persistTimers.get(meta.id);
     if (prev) clearTimeout(prev);
     this.persistTimers.set(

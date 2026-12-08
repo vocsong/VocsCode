@@ -10,8 +10,8 @@
   ],
   "ceilings": {
     "asUnknownAs": 44,
-    "nonNull": 229,
-    "swallowedCatch": 164,
+    "nonNull": 224,
+    "swallowedCatch": 163,
     "commentOnlyCatch": 92,
     "emptyCatch": 0,
     "any": 0,
@@ -368,7 +368,7 @@
       "commentOnlyCatch": 1
     },
     "src/main/store.ts": {
-      "swallowedCatch": 5
+      "swallowedCatch": 4
     },
     "src/main/subagent-runs.ts": {
       "swallowedCatch": 3
@@ -465,7 +465,7 @@
       "swallowedCatch": 1
     },
     "src/renderer/src/components/Transcript.tsx": {
-      "nonNull": 5
+      "nonNull": 3
     },
     "src/renderer/src/components/TranscriptFind.tsx": {
       "asUnknownAs": 1,
@@ -526,7 +526,7 @@
       "nonNull": 4
     },
     "src/renderer/src/components/transcript/grouping.ts": {
-      "nonNull": 7
+      "nonNull": 4
     },
     "src/renderer/src/desktop-focus.ts": {
       "swallowedCatch": 3

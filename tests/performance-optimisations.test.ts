@@ -105,6 +105,19 @@ describe('whole-app performance optimisations', () => {
         expect(performanceFingerprint({ bootFingerprint, outputs })).toBe(
           '91675c245fa52f56204ebedbddbcfb33866800776d50c70047f9361d186b8240'
         );
+
+        // Row-cached serialization: updating 1 session out of 499 stringifies only that 1 row.
+        const stringifySpy = vi.spyOn(JSON, 'stringify');
+        const other = store.get('perf-session-10');
+        expect(other).toBeDefined();
+        if (other) {
+          await store.upsert({ ...other, title: 'single row cached write' });
+          expect(stringifySpy).toHaveBeenCalledTimes(1);
+          const reloaded = new SessionStore(dir);
+          await reloaded.load();
+          expect(reloaded.get('perf-session-10')?.title).toBe('single row cached write');
+        }
+        stringifySpy.mockRestore();
       } finally {
         db?.close();
         search.close();
@@ -390,6 +403,7 @@ describe('whole-app performance optimisations', () => {
             snapshots++;
             return [];
           },
+          commandLines: async () => new Map(),
           close: () => undefined
         },
         rootPid: 1,
