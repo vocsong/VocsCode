@@ -83,6 +83,7 @@ export const FIRST_PAINT_DEFERRED = [
   'src/renderer/src/components/OnboardingWizard.tsx',
   'src/renderer/src/components/FilePreviewPane.tsx',
   'src/renderer/src/components/bots/BotsView.tsx',
+  'src/renderer/src/components/Vesta.tsx',
   // Panel tabs other than the default Changes view.
   'src/renderer/src/components/KnowledgeTab.tsx',
   'src/renderer/src/components/ProcessesTab.tsx',
@@ -266,9 +267,9 @@ export function firstPaintModules(edges, entry = RENDERER_ENTRY) {
 /** Deferred modules the renderer still loads statically, one entry per offending import. */
 export function firstPaintViolations(edges, entry = RENDERER_ENTRY, deferred = FIRST_PAINT_DEFERRED) {
   const eager = firstPaintModules(edges, entry);
-  return deferred.flatMap((module) => {
-    const edge = eager.get(module);
-    return edge ? [{ rule: 'loads on first paint; reach it lazily instead', from: edge.from, line: edge.line, spec: edge.spec, to: module }] : [];
+  return deferred.flatMap((deferredModule) => {
+    const edge = eager.get(deferredModule);
+    return edge ? [{ rule: 'loads on first paint; reach it lazily instead', from: edge.from, line: edge.line, spec: edge.spec, to: deferredModule }] : [];
   });
 }
 

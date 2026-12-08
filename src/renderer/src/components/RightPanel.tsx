@@ -180,7 +180,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {tab === 'files' && <FilesTab key={`${session.id}:${session.cwd}`} session={session} />}
           {tab === 'branches' && <BranchesTab session={session} cache={cache} />}
           {tab === 'goal' && <GoalTab session={session} />}
-          {tab === 'routines' && routinesBridge && routines && <Suspense fallback={null}><RoutinesTab routines={routines} bridge={routinesBridge} /></Suspense>}
+          {tab === 'routines' && routinesBridge && routines && <Suspense fallback={<Spinner />}><RoutinesTab routines={routines} bridge={routinesBridge} /></Suspense>}
           {tab === 'usage' && <Suspense fallback={<Spinner />}><UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} /></Suspense>}
           {tab === 'terminal' && <Suspense fallback={<Spinner />}><TerminalPanel session={session} /></Suspense>}
         </div>
@@ -200,11 +200,11 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           </div>
         )}
         <div className="panel-body">
-          {bottomTab === 'mcp' && opened.includes('mcp') && <Suspense fallback={null}><McpTab session={session} /></Suspense>}
-          {bottomTab === 'desktop' && opened.includes('desktop') && <Suspense fallback={null}><DesktopTab session={session} /></Suspense>}
-          {bottomTab === 'subagents' && opened.includes('subagents') && <Suspense fallback={null}><SubagentsTab session={session} /></Suspense>}
+          {bottomTab === 'mcp' && opened.includes('mcp') && <Suspense fallback={<Spinner />}><McpTab session={session} /></Suspense>}
+          {bottomTab === 'desktop' && opened.includes('desktop') && <Suspense fallback={<Spinner />}><DesktopTab session={session} /></Suspense>}
+          {bottomTab === 'subagents' && opened.includes('subagents') && <Suspense fallback={<Spinner />}><SubagentsTab session={session} /></Suspense>}
           {bottomTab === 'knowledge' && opened.includes('knowledge') && <Suspense fallback={<Spinner />}><KnowledgeTab session={session} /></Suspense>}
-          {bottomTab === 'processes' && opened.includes('processes') && <Suspense fallback={null}><ProcessesTab session={session} /></Suspense>}
+          {bottomTab === 'processes' && opened.includes('processes') && <Suspense fallback={<Spinner />}><ProcessesTab session={session} /></Suspense>}
         </div>
       </div>
       <Resizer target="panel" />
