@@ -27,11 +27,11 @@ function yieldBundledWatcher(result, extensionPaths) {
     return owner !== undefined && (isBundled(file) || isBundled(owner));
   });
   if (!conflicts.length) return result;
-  return {
-    ...result,
-    extensions: result.extensions.filter((extension) => !isBundled(extension.path) && !isBundled(extension.resolvedPath)),
-    errors: result.errors.filter((error) => !conflicts.includes(error)),
-  };
+  const extensions = result.extensions.filter((extension) => !isBundled(extension.path) && !isBundled(extension.resolvedPath));
+  // Yield only to a single remaining copy. Two other watchers still conflict with each other.
+  const owners = (tool) => extensions.filter((extension) => extension.tools?.has?.(tool)).length;
+  if (owners('builder_watch') > 1 || owners('builder_unwatch') > 1) return result;
+  return { ...result, extensions, errors: result.errors.filter((error) => !conflicts.includes(error)) };
 }
 
 async function loadPi(root) {

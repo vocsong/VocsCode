@@ -148,10 +148,15 @@ export async function piCliProfileProvidesBuilderWatch(
     if (!isAbsent(e)) log(`could not list Pi profile extensions: ${errorMessage(e)}`);
     return false;
   }
+  // Pi 1.8 first resolves a manifest or index at the folder root; 0.85 lists the children. Check
+  // both: a missed copy fails startup, while an extra skip only loses the watcher.
+  const groups = [await folderExtensionEntries(dir, log)];
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
-    const files = (entry.isFile() || entry.isSymbolicLink()) && /\.(ts|js)$/.test(entry.name) ? [full]
-      : entry.isDirectory() || entry.isSymbolicLink() ? await folderExtensionEntries(full, log) : [];
+    groups.push((entry.isFile() || entry.isSymbolicLink()) && /\.(ts|js)$/.test(entry.name) ? [full]
+      : entry.isDirectory() || entry.isSymbolicLink() ? await folderExtensionEntries(full, log) : []);
+  }
+  for (const files of groups) {
     for (const file of files) {
       if (BUILDER_WATCH_TOOL.test((await readIfPresent(file, log)) ?? '')) return true;
     }

@@ -149,6 +149,11 @@ describe('Pi CLI profile builder watcher detection', () => {
       'agent/extensions/pkg/package.json': JSON.stringify({ pi: { extensions: ['./src/watch.ts'] } }),
       'agent/extensions/pkg/src/watch.ts': WATCHER
     }))).toBe(true);
+    // Pi 1.8 resolves a manifest at the extensions root itself.
+    expect(await detect(await profile({
+      'agent/extensions/package.json': JSON.stringify({ pi: { extensions: ['./src/watch.ts'] } }),
+      'agent/extensions/src/watch.ts': WATCHER
+    }))).toBe(true);
   });
   it('follows Pi’s entry precedence: a manifest or index.ts hides a stale index.js', async () => {
     expect(await detect(await profile({ 'agent/extensions/w/index.ts': 'export {};', 'agent/extensions/w/index.js': WATCHER }))).toBe(false);

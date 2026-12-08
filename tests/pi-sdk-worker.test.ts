@@ -401,6 +401,17 @@ test.runIf(Boolean(packageDir))('starts with the profile copy of the builder wat
   expect(await child.close()).toBe(0);
 });
 
+test.runIf(Boolean(packageDir))('still refuses to start when two watchers remain after the bundled one yields', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  await mkdir(path.join(f.profile, 'extensions'), { recursive: true });
+  await copyFile(bundledWatcher, path.join(f.profile, 'extensions', 'builder-wake.ts'));
+  await copyFile(bundledWatcher, path.join(f.profile, 'extensions', 'another-watcher.ts'));
+  const result = await capture(workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF, extensionPaths: [bundledWatcher] }), f);
+  expect(result.code).toBe(1);
+  expect(result.stderr.trimEnd().split(/\r?\n/).at(-1)).toMatch(/^A Pi extension could not load\./);
+});
+
 test.runIf(Boolean(packageDir))('still refuses to start on any other extension tool conflict', async () => {
   const f = await fixture();
   await configureProfile(f, 'http://127.0.0.1:1/v1');
