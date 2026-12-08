@@ -1,6 +1,6 @@
 /** Claude Code provider routing, launch env scrubbing, project instructions, commands, and pre-session model discovery. */
 import path from 'node:path';
-import { query, type SDKUserMessage, type SettingSource, type SlashCommand } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKUserMessage, SettingSource, SlashCommand } from '@anthropic-ai/claude-agent-sdk';
 import { assertEndpointUrl } from '../../shared/endpoint-policy';
 import type { HarnessCommand } from '../../shared/harness-commands';
 import { anthropicAuthFor, anthropicBaseUrlFor, ANTHROPIC_DEFAULT_BASE_URL, isClaudeCapableProvider } from '../../shared/providers';
@@ -161,6 +161,7 @@ export async function listClaudeModels(
   const env = scrubClaudeLaunchEnv(process.env);
   Object.assign(env, envOverlay);
 
+  const { query } = await import('@anthropic-ai/claude-agent-sdk');
   const q = query({
     prompt: input,
     options: {

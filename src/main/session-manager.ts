@@ -40,6 +40,8 @@ import { emptyUsage, enrichModelsFromProviders } from './models/static-models';
 import { applyModelOverrides } from '../shared/model-overrides';
 import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
+import { finalizeTranscriptPage, resolvePageBounds, type ByteSpan } from './transcript-index';
+import type { TranscriptPage } from '../shared/transcript-page';
 import { generateBranchName, generateSessionTitle, titleFromPrompt } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { representsChatImport } from './chat-import-identity';
@@ -267,6 +269,7 @@ export class SessionManager {
   /** Debounced per session; a persist never resurrects a session deleted in the meantime. */
   private schedulePersist(meta: SessionMeta): void {
     meta.updatedAt = Date.now();
+    this.deps.store.markDirty?.(meta.id);
     const prev = this.persistTimers.get(meta.id);
     if (prev) clearTimeout(prev);
     this.persistTimers.set(
@@ -992,6 +995,90 @@ export class SessionManager {
       if (item) ordered.push({ ...item });
     }
     return { items: ordered, seq: this.seq };
+  }
+
+  /**
+   * Serves one transcript page via the disposable byte-offset index without reading or decoding
+   * historical items outside the requested window, while preserving live overlay and `seq` floor.
+   */
+  async transcriptPage(
+    id: string,
+    request: { start?: unknown; end?: unknown; limit?: unknown }
+  ): Promise<TranscriptPage & { seq: number }> {
+    assertOrdinarySession(this.get(id), id);
+    if (!this.get(id)) throw new Error('Session not found');
+    const beforeActive = this.active.get(id);
+    const beforeSeq = this.seq;
+    const prefixBytesPromise = beforeActive?.transcriptPrefixBytes;
+    const diskIndex = await this.deps.store.getTranscriptIndex(id);
+    const prefixBytes = prefixBytesPromise ? await prefixBytesPromise : undefined;
+    const prefixIds =
+      diskIndex && prefixBytes !== undefined
+        ? await this.deps.store.readTranscriptPrefixIds(id, diskIndex, prefixBytes)
+        : undefined;
+    const active = this.active.get(id);
+    const live = active?.liveItems;
+    const activeStable = !!active && active === beforeActive && active.transcriptPrefixBytes === prefixBytesPromise;
+    const firstUpserts = activeStable ? active.firstUpsertSeq : undefined;
+
+    if (!activeStable || !firstUpserts?.size) {
+      const seq = activeStable ? this.seq : beforeSeq;
+      if (!diskIndex || diskIndex.orderedIds.length === 0) return { items: [], start: 0, total: 0, seq };
+      const { start, end, total } = resolvePageBounds(diskIndex.orderedIds.length, request);
+      if (start >= end) return { items: [], start, total, seq };
+      const raw = await this.deps.store.readTranscriptSpans(id, diskIndex.spans.slice(start, end));
+      const settled = raw.map((item) => (item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item));
+      return { ...finalizeTranscriptPage(settled, start, total), seq };
+    }
+
+    // Build logical slot descriptors without reading disk items outside the requested window.
+    type Slot = { kind: 'disk'; span: ByteSpan } | { kind: 'live'; item: TranscriptItem };
+    const slots: Slot[] = [];
+    if (diskIndex) {
+      for (let i = 0; i < diskIndex.orderedIds.length; i++) {
+        const itemId = diskIndex.orderedIds[i];
+        const span = diskIndex.spans[i];
+        if (!itemId || !span) continue;
+        const current = active.liveItems.get(itemId);
+        if (!current) {
+          slots.push({ kind: 'disk', span });
+        } else if (prefixIds?.has(itemId)) {
+          slots.push({ kind: 'live', item: { ...current } });
+        }
+      }
+    }
+    for (const liveId of firstUpserts.keys()) {
+      if (prefixIds?.has(liveId)) continue;
+      const current = active.liveItems.get(liveId);
+      if (current) slots.push({ kind: 'live', item: { ...current } });
+    }
+    const seq = this.seq;
+    const { start, end, total } = resolvePageBounds(slots.length, request);
+    if (start >= end) return { items: [], start, total, seq };
+
+    const slice = slots.slice(start, end);
+    const diskPositions: number[] = [];
+    const diskSpans: ByteSpan[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'disk') {
+        diskPositions.push(i);
+        diskSpans.push(slot.span);
+      }
+    }
+    const loadedDisk = diskSpans.length ? await this.deps.store.readTranscriptSpans(id, diskSpans) : [];
+    const windowItems: TranscriptItem[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'live') windowItems[i] = slot.item;
+    }
+    for (let i = 0; i < diskPositions.length; i++) {
+      const pos = diskPositions[i];
+      const item = loadedDisk[i];
+      if (pos === undefined || !item) continue;
+      windowItems[pos] = item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item;
+    }
+    return { ...finalizeTranscriptPage(windowItems, start, total), seq };
   }
 
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
@@ -2200,6 +2287,8 @@ export class SessionManager {
         const item = event.item;
         if (active) {
           active.liveItems.set(item.id, item);
+          const revisions = (active.itemRevisions ??= new Map());
+          revisions.set(item.id, (revisions.get(item.id) ?? 0) + 1);
           active.dirty.add(item.id);
           if (item.kind === 'assistant' && item.text) active.lastAssistantText = item.text;
         }
@@ -2232,7 +2321,11 @@ export class SessionManager {
             if (event.thinkingDelta) item.thinking = (item.thinking ?? '') + event.thinkingDelta;
             if (item.streaming) this.stream.checkpointStream(sessionId, active!, item);
           } else if (item.kind === 'tool' && event.outputDelta) item.output = (item.output ?? '') + event.outputDelta;
-          active?.dirty.add(event.id);
+          if (active) {
+            const revisions = (active.itemRevisions ??= new Map());
+            revisions.set(event.id, (revisions.get(event.id) ?? 0) + 1);
+            active.dirty.add(event.id);
+          }
         }
         break;
       }
@@ -2405,7 +2498,10 @@ export class SessionManager {
       if (persistUpsert) {
         if (active && item.kind === 'assistant' && item.streaming) {
           if (first) void this.deps.store.reserveTranscriptPosition(sessionId, item).catch((e) => this.deps.log('warn', `[${sessionId}] transcript reservation failed (${item.id}): ${errorMessage(e)}`));
-        } else this.appendTranscript(sessionId, item);
+        } else {
+          const rev = active?.itemRevisions?.get(item.id);
+          this.appendTranscript(sessionId, item, active, rev);
+        }
       }
     }
     this.deps.pushEvent(env);
@@ -2416,8 +2512,28 @@ export class SessionManager {
   }
 
   /** Transcript appends must never reject into the void; log a warning instead. */
-  private appendTranscript(sessionId: string, item: TranscriptItem): void {
-    this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)).catch((e) => this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`));
+  private appendTranscript(sessionId: string, item: TranscriptItem, active?: ActiveSession, rev?: number): void {
+    const raw = this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item));
+    let flightEntry: { rev: number; promise: Promise<void> } | undefined;
+    if (active && rev !== undefined) {
+      const inFlight = (active.inFlightWrites ??= new Map());
+      flightEntry = { rev, promise: raw };
+      inFlight.set(item.id, flightEntry);
+    }
+    raw.then(
+      () => {
+        if (active && rev !== undefined) {
+          if (flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+          const persisted = (active.persistedRevisions ??= new Map());
+          if ((persisted.get(item.id) ?? 0) < rev) persisted.set(item.id, rev);
+          if (active.itemRevisions?.get(item.id) === rev) active.dirty.delete(item.id);
+        }
+      },
+      (e) => {
+        if (active && flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+        this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`);
+      }
+    );
   }
 
   private onTurnFinished(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>): void {

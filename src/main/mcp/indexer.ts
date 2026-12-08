@@ -34,9 +34,11 @@ interface PendingRun {
 
 export interface GitnexusIndexerOptions {
   /** Resolved `gitnexus`/`gitnexus.cmd`, or npx when no install exists. */
-  command: string | null;
+  command?: string | null;
   /** Empty for gitnexus; `['-y', 'gitnexus@latest']` for npx. */
   baseArgs?: string[];
+  /** Lazy command resolver so startup never performs synchronous PATH scans before indexing runs. */
+  resolve?: () => { command: string | null; baseArgs: string[] };
   /** Passive work respects the app-wide and per-project built-in switches. */
   enabled?: (projectRoot: string) => boolean;
   /** Passive hooks refresh existing indexes only; the first index remains an explicit user action. */
@@ -105,7 +107,10 @@ export class GitnexusIndexer {
   }
 
   private async execute(request: GitnexusIndexRequest, reasons: GitnexusIndexReason[]): Promise<GitnexusIndexResult> {
-    if (!this.opts.command) return { ok: false, error: 'GitNexus is not available. Install gitnexus or npx, then try again.' };
+    const resolved = this.opts.resolve?.();
+    const command = resolved ? resolved.command : (this.opts.command ?? null);
+    const baseArgs = resolved ? resolved.baseArgs : (this.opts.baseArgs ?? []);
+    if (!command) return { ok: false, error: 'GitNexus is not available. Install gitnexus or npx, then try again.' };
     const label = reasons.join(', ');
     if (!reasons.includes('manual') && this.opts.indexed && !(await this.opts.indexed(request))) {
       this.opts.log?.('debug', `gitnexus index skipped (${label}): ${request.projectRoot} has no index yet`);
@@ -115,8 +120,8 @@ export class GitnexusIndexer {
     let result: CaptureResult;
     try {
       result = await (this.opts.run ?? runCapture)(
-        this.opts.command,
-        [...(this.opts.baseArgs ?? []), 'analyze', '--skip-agents-md'],
+        command,
+        [...baseArgs, 'analyze', '--skip-agents-md'],
         { cwd: request.cwd, timeoutMs: this.opts.timeoutMs ?? 120_000 }
       );
     } catch (error) {
