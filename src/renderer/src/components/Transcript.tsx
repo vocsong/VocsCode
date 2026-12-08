@@ -5,7 +5,7 @@ import { canInvoke, invoke, isWeb } from '../api';
 import { useTranscriptCapabilities } from '../capabilities';
 import { installMarkdownHandlers } from '../markdown';
 import { useStore } from '../store';
-import { findCachedTranscriptAncestor } from '../transcript-delta';
+import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
 import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
@@ -122,6 +122,17 @@ function countPendingApprovals(items: readonly TranscriptItem[]): number {
 /** `active` is false for a split pane the user is not working in: it keeps streaming, but window-wide keys skip it. */
 export function Transcript({ session, active = true }: { session: SessionMeta; active?: boolean }) {
   const items = useStore((s) => s.transcripts[session.id] ?? EMPTY);
+  // If a transcript snapshot was replaced outside `sessions-slice` (e.g. direct store updates),
+  // establish the delta edge via reference equality alone without touching closed item properties.
+  const prevItemsRef = useRef<readonly TranscriptItem[] | null>(null);
+  if (prevItemsRef.current && prevItemsRef.current !== items && !hasTranscriptDelta(items)) {
+    const prev = prevItemsRef.current;
+    const minLen = Math.min(prev.length, items.length);
+    let firstDiff = 0;
+    while (firstDiff < minLen && items[firstDiff] === prev[firstDiff]) firstDiff++;
+    if (firstDiff > 0) recordTranscriptDelta(items, prev, firstDiff);
+  }
+  prevItemsRef.current = items;
   const sessionProcesses = useStore((s) => (isWeb ? EMPTY : (s.processSummary?.bySession?.[session.id] ?? EMPTY)));
   const loaded = useStore((s) => s.loaded[session.id]);
   const transcriptError = useStore((s) => s.transcriptErrors[session.id]);
