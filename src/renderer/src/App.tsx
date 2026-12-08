@@ -1,9 +1,11 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from './api';
+import { updateBotsPreview, useBotsEnabled } from './bots-preview';
 import { useActiveSession, useStore, toastError } from './store';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { Vesta } from './components/Vesta';
+import { BotsView } from './components/bots/BotsView';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { CommandPalette } from './components/CommandPalette';
 import { FilePreviewPane } from './components/FilePreviewPane';
@@ -40,6 +42,7 @@ export function App() {
     return () => window.removeEventListener(HOUSEKEEP_OPEN, open);
   }, []);
   const booted = useStore((s) => s.booted);
+  const botsEnabled = useBotsEnabled();
   const bootError = useStore((s) => s.bootError);
   const boot = useStore((s) => s.boot);
   const settings = useStore((s) => s.settings);
@@ -69,6 +72,14 @@ export function App() {
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  useEffect(() => {
+    if (booted) void updateBotsPreview();
+  }, [booted]);
+
+  useEffect(() => {
+    if (!botsEnabled) useStore.getState().removeViewFromHistory('bots');
+  }, [view, botsEnabled]);
 
   useEffect(() => {
     applyTheme(settings?.theme ?? 'system', settings?.palette);
@@ -225,9 +236,10 @@ export function App() {
             <SkillsView />
           ) : view === 'mcp' ? (
             <McpView />
-          ) : (
+          ) : view !== 'bots' || !botsEnabled ? (
             <SessionPanes empty={<Welcome />} />
-          )}
+          ) : null}
+          {botsEnabled && <BotsView visible={view === 'bots'} />}
         </main>
         {showPanel && <RightPanel session={panelSession} gitPanelCache={gitPanelCache} />}
         <FilePreviewPane visible={showPanel} />

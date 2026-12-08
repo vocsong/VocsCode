@@ -29,7 +29,7 @@ export const DEFAULT_PANEL_TAB: PanelTab = 'changes';
 export type GitPanelView = 'branches' | 'worktrees' | 'prs' | 'issues';
 /** The panel's lower half: live session services rather than workspace views. */
 export type PanelBottomTab = 'mcp' | 'subagents' | 'knowledge' | 'desktop' | 'processes';
-export type View = 'chat' | 'settings' | 'analytics' | 'skills' | 'mcp';
+export type View = 'chat' | 'settings' | 'analytics' | 'skills' | 'mcp' | 'bots';
 export type AnalyticsTab = 'overview' | 'spend' | 'tokens' | 'activity' | 'tools' | 'code' | 'pullRequests' | 'reliability' | 'sessions';
 /** Days in the analytics range; 0 is all time. */
 export type AnalyticsRange = 7 | 30 | 90 | 0;
@@ -218,6 +218,7 @@ export interface State {
   setSessions(list: SessionMeta[]): void;
   setView(v: View): void;
   setAnalyticsView(patch: { tab?: AnalyticsTab; range?: AnalyticsRange }): void;
+  removeViewFromHistory(view: Exclude<View, 'chat'>): void;
   navBack(): Promise<void>;
   navForward(): Promise<void>;
   toggleSidebar(): void;
