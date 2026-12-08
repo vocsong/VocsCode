@@ -26,6 +26,8 @@ import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/on
 import { validateQuestionResponse } from '../shared/question-response';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../shared/shared-skills';
 import { createAdapter } from './harness/registry';
+import { assertOrdinarySession, isManagedSession, readManagedProvenance } from './managed-session';
+import type { ManagedSessionProvenance } from '../shared/session-types';
 import { ownedAdapter } from './process-context';
 import { renderForkContext } from './fork-context';
 import { promptWithFiles, retainMessageFiles } from './message-files';
@@ -101,6 +103,7 @@ type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillRecei
 
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
+  private managedRuns = new Map<string, AbortController>();
   /** Reserved synchronously, including preparation and the terminal persistence barrier. */
   private controlled = new Map<string, ControlledTurn>();
   private controlledCreations = new Map<string, { hash: string; promise: Promise<SessionMeta> }>();
@@ -171,7 +174,7 @@ export class SessionManager {
       log: (level, message) => this.deps.log(level, message)
     });
     this.goals = new SessionGoalController({
-      listSessions: () => this.deps.store.list(),
+      listSessions: () => this.deps.store.list().filter((meta) => !isManagedSession(meta)),
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       isControlled: (id) => this.controlled.has(id),
@@ -203,7 +206,7 @@ export class SessionManager {
   list({ refreshGit = true }: { refreshGit?: boolean } = {}): SessionMeta[] {
     const list = this.deps.store.list();
     if (!refreshGit) return list;
-    this.gitState.scheduleRestoredChecks(list);
+    this.gitState.scheduleRestoredChecks(list.filter((meta) => !isManagedSession(meta)));
     return list;
   }
 
@@ -289,6 +292,7 @@ export class SessionManager {
 
   /** Appends a persistent info line to a session's transcript (renderer-visible, survives restart). */
   note(id: string, text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
+    assertOrdinarySession(this.get(id), id);
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
   }
 
@@ -334,6 +338,7 @@ export class SessionManager {
           for (const { candidate, items } of chats) {
             const existing = this.deps.store.list().find((session) => representsChatImport(session, candidate));
             if (existing) {
+              assertOrdinarySession(existing);
               // A previous batch may have saved the session but failed to register its project.
               if (existing.config?.projectRoot) roots.add(existing.config.projectRoot);
               skipped++;
@@ -342,7 +347,9 @@ export class SessionManager {
             // Repair must never recreate a chat deleted since its preview was shown.
             if (options.repairOnly) throw new Error('This conversation is no longer in Vocs Code. Scan again before repairing registration.');
             const id = `import_${createHash('sha256').update(`${candidate.source}\0${candidate.sourceSessionId}`).digest('hex').slice(0, 32)}`;
-            if (this.deps.store.get(id)) throw new Error('Imported session identifier is already in use');
+            const collision = this.deps.store.get(id);
+            assertOrdinarySession(collision, id);
+            if (collision) throw new Error('Imported session identifier is already in use');
             const harness = candidate.source;
             const model = this.settings().defaultModelByHarness[harness];
             const meta: SessionMeta = {
@@ -382,6 +389,57 @@ export class SessionManager {
     });
     this.importQueue = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  /** The bot store commits the association before calling this path. No ordinary runtime or project is created. */
+  async admitManagedRun(
+    id: string, managed: ManagedSessionProvenance, harness: HarnessId, model: string, text: string,
+    run: (emit: (event: Extract<SessionEvent, { type: 'item.upsert' }>) => Promise<void>, signal: AbortSignal) => Promise<void>,
+    publish: (envelope: SessionEventEnvelope) => void,
+    controller = new AbortController()
+  ): Promise<(() => Promise<void>) | undefined> {
+    if (controller.signal.aborted) return;
+    const at = Date.now();
+    await this.deps.store.admitManaged({
+      id, managed, title: 'Vocs Bots · Scripted', createdAt: at, updatedAt: at, status: 'idle', queued: 0,
+      config: { harness, model: { provider: 'scripted', model }, projectRoot: '', permissionMode: 'ask' },
+      cwd: '', harnessRef: {}, usage: emptyUsage()
+    });
+    return async () => {
+      if (controller.signal.aborted) return;
+      this.managedRuns.set(id, controller);
+      const emit = async (event: Extract<SessionEvent, { type: 'item.upsert' }>) => {
+        if (this.managedRuns.get(id) !== controller || controller.signal.aborted) return;
+        await this.deps.store.appendTranscript(id, event.item);
+        if (this.managedRuns.get(id) === controller && !controller.signal.aborted) publish({ sessionId: id, event, ts: Date.now(), seq: ++this.seq });
+      };
+      try {
+        await emit({ type: 'item.upsert', item: { kind: 'user', id: shortId('u_'), text, ts: at } });
+        if (!controller.signal.aborted) await run(emit, controller.signal);
+      } finally {
+        this.managedRuns.delete(id);
+      }
+    };
+  }
+
+  private matchingManaged(id: string, expected: ManagedSessionProvenance): SessionMeta | undefined {
+    const meta = this.get(id);
+    return meta && isDeepStrictEqual(readManagedProvenance(meta), expected) ? meta : undefined;
+  }
+
+  async managedHistory(id: string, expected: ManagedSessionProvenance) {
+    const session = this.matchingManaged(id, expected);
+    if (!session) return undefined;
+    const seq = this.seq;
+    return { session, runner: expected.runner, items: await this.deps.store.readTranscript(id), seq };
+  }
+
+  requestManagedStop(id: string, expected: ManagedSessionProvenance): 'requested' | 'not_running' | undefined {
+    if (!this.matchingManaged(id, expected)) return undefined;
+    const controller = this.managedRuns.get(id);
+    if (!controller) return 'not_running';
+    controller.abort();
+    return 'requested';
   }
 
   async create(req: CreateSessionRequest): Promise<SessionMeta> {
@@ -641,6 +699,7 @@ export class SessionManager {
   }
 
   async patch(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
+    if (Object.hasOwn(patch, 'managed')) throw new Error('Managed provenance is set only by Vocs Bots admission.');
     return this.withoutControlled(id, () => this.patchUncontrolled(id, patch));
   }
 
@@ -663,6 +722,7 @@ export class SessionManager {
    * reordering pins must not reshuffle the rest of the list.
    */
   async setPinned(id: string, pinned: boolean): Promise<SessionMeta> {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotHousekeeping(id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
@@ -683,6 +743,7 @@ export class SessionManager {
    * tray's Recent list. Like pinning, it must not bump updatedAt — viewing must not reorder rows.
    */
   async markViewed(id: string): Promise<SessionMeta> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     // Every return to the window re-views what is on screen. With no mark to clear and a fresh
@@ -705,6 +766,7 @@ export class SessionManager {
 
   /** Persists a pinned-section drag reorder: ids in display order get ascending pin stamps. */
   async setPinOrder(ids: string[]): Promise<void> {
+    for (const id of ids) assertOrdinarySession(this.get(id), id);
     let changed = false;
     for (let i = 0; i < ids.length; i++) {
       const meta = this.get(ids[i]);
@@ -726,6 +788,7 @@ export class SessionManager {
 
   private housekeepIdle(id: string): boolean {
     const meta = this.get(id);
+    if (isManagedSession(meta)) return false;
     if (!meta || meta.archived || meta.pinned || hasOngoingWork(meta) || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
         this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) || this.harnessSwitches.has(id)) return false;
     const activity = this.activity(id);
@@ -816,6 +879,7 @@ export class SessionManager {
    * so the panel reads the run files instead; a missing session or directory is simply "none".
    */
   async subagentRuns(id: string): Promise<SubagentRunSummary[]> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) return [];
     // The panel is often opened after a restart, when nothing is running: runs whose process is gone
@@ -825,6 +889,7 @@ export class SessionManager {
 
   /** One subagent run with its transcript and per-call rows, or null when it is gone. */
   async subagentRun(id: string, runId: string): Promise<SubagentRun | null> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) return null;
     return readSubagentRun(this.deps.store.sessionDir(id), meta.config.harness, runId, { live: this.active.has(id) });
@@ -835,6 +900,7 @@ export class SessionManager {
    * them, so an idle session answers with none rather than starting one to ask.
    */
   async subagentTypes(id: string): Promise<AgentTypeInfo[]> {
+    assertOrdinarySession(this.get(id), id);
     const adapter = this.active.get(id)?.adapter;
     if (!adapter?.listAgents) return [];
     return adapter.listAgents().catch(() => []);
@@ -881,6 +947,7 @@ export class SessionManager {
   }
 
   housekeepTranscript(id: string): Promise<TranscriptItem[]> {
+    assertOrdinarySession(this.get(id), id);
     return this.deps.store.readHousekeepTranscript(id);
   }
 
@@ -888,6 +955,7 @@ export class SessionManager {
    *  the floor beside the snapshot and applies only later events, so the stream that follows can
    *  neither double the text the snapshot already has nor lose an event the snapshot missed. */
   async transcriptSnapshot(id: string): Promise<{ items: TranscriptItem[]; seq: number }> {
+    assertOrdinarySession(this.get(id), id);
     if (!this.get(id)) throw new Error('Session not found');
     const beforeActive = this.active.get(id);
     const beforeSeq = this.seq;
@@ -1016,6 +1084,7 @@ export class SessionManager {
   }
 
   private async ensureActive(id: string, beforeStart?: () => void): Promise<ActiveSession> {
+    assertOrdinarySession(this.get(id), id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
     const existing = this.active.get(id);
     if (existing) {
@@ -1221,6 +1290,7 @@ export class SessionManager {
   }
 
   private assertNotControlled(id: string): void {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotHousekeeping(id);
     this.assertNotSwitchingHarness(id);
     if (this.controlled.has(id)) throw new Error('Session is busy with a controlled turn');
@@ -1235,6 +1305,7 @@ export class SessionManager {
   }
 
   private async withConfigDispatch<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    assertOrdinarySession(this.get(id), id);
     this.configDispatches.set(id, (this.configDispatches.get(id) ?? 0) + 1);
     try {
       return await operation();
@@ -1449,6 +1520,7 @@ export class SessionManager {
 
   private routineStateDuringDispatch(id: string, ownDispatches: number): RoutineSessionState {
     const meta = this.get(id);
+    if (isManagedSession(meta)) return 'unsupported';
     if (!meta || meta.archived) return 'missing';
     if (meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
     const active = this.active.get(id);
@@ -1466,6 +1538,7 @@ export class SessionManager {
   }
 
   async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
+    assertOrdinarySession(this.get(id), id);
     delivery?.signal.throwIfAborted();
     const receipt = { provenance: { id: routine.id, name: routine.name }, delivery };
     this.assertRoutineDispatch(id, mode, 0);
@@ -1811,6 +1884,7 @@ export class SessionManager {
   }
 
   async interrupt(id: string): Promise<void> {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotSwitchingHarness(id);
     const skill = this.sharedSkillAdmissions.get(id);
     if (skill) skill.canceled = true;
@@ -2043,6 +2117,7 @@ export class SessionManager {
   }
 
   async respondApproval(sessionId: string, requestId: string, decision: ApprovalDecision): Promise<void> {
+    assertOrdinarySession(this.get(sessionId), sessionId);
     const active = this.active.get(sessionId);
     const d = active?.approvals.get(requestId);
     if (!active || !d) {
@@ -2711,6 +2786,7 @@ export class SessionManager {
   }
 
   async exportMarkdown(id: string): Promise<string> {
+    assertOrdinarySession(this.get(id), id);
     return exportSessionMarkdown(this.get(id), await this.transcript(id));
   }
 

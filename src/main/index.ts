@@ -8,7 +8,6 @@ import { BrowserWindow, Menu, Notification, app, ipcMain, nativeTheme, net, powe
 import { PUSH_CHANNELS } from '../shared/ipc';
 import { hasOngoingWork } from '../shared/ongoing';
 import { sessionTitleText } from '../shared/session-title';
-import type { SessionEventEnvelope, SessionMeta } from '../shared/types';
 import { AnalyticsStore } from './analytics';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
@@ -67,6 +66,9 @@ import { windowsLocalPipe } from './control/windows-pipe';
 import type { ControlResourceGuard } from './control/workspace';
 import { RemoteAudit } from './remote/audit';
 import { RemoteMirror } from './remote/mirror';
+import { createSharedPush } from './managed-content';
+import { bootstrapSessions } from './bootstrap-sessions';
+import { recoverBotsAtStartup } from './handlers/bots';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
@@ -177,12 +179,13 @@ async function main(): Promise<void> {
   void vocsHub.restore();
   const store = new SessionStore(userData, logTo);
   await store.load();
+  const ordinary = bootstrapSessions(store);
   // The app's own instruction layer (Settings → Instructions), shared by the session manager and
   // the settings handlers so both read the same files.
   const appInstructions = new AppInstructions(userData, logTo);
   const analytics = new AnalyticsStore(userData, { log: logTo });
   const providers = settings.get().providers;
-  await analytics.load(store.list(), (id) => store.readTranscript(id), providers, {
+  await analytics.load(ordinary.list(), ordinary.transcript, providers, {
     transcriptStamp: (id) => store.transcriptStamp(id)
   });
 
@@ -258,7 +261,7 @@ async function main(): Promise<void> {
   // Layer 2 project knowledge: the wiki store, its background jobs, and the digest every new
   // session may be primed with. The MCP server it feeds is a built-in, materialized per session.
   const transcriptLines = async (sessionId: string): Promise<string[]> => {
-    const items = await store.readTranscript(sessionId);
+    const items = await ordinary.transcript(sessionId);
     const lines: string[] = [];
     for (const item of items.slice(-60)) {
       if (item.kind === 'user') lines.push(`user: ${item.text.slice(0, 500)}`);
@@ -320,7 +323,7 @@ async function main(): Promise<void> {
     registry: projectRegistry,
     memory: memoryStore,
     graph: graphify,
-    sessions: () => store.list().map((s) => ({ id: s.id, title: s.title, projectRoot: s.config.projectRoot, ...(s.archived ? { archived: true } : {}) })),
+    sessions: ordinary.knowledgeSessions,
     history: (query, sessionIds, limit, opts) => search.recall({ q: query, sessionIds, limit, strict: opts?.strict }),
     transcript: transcriptLines,
     completer: knowledgeCompleter,
@@ -333,7 +336,7 @@ async function main(): Promise<void> {
   const intelligenceCore = intelligence;
   passiveLearning = new PassiveLearning({
     enabled: () => memoryStore.available && settings.get().intelligence?.reflection === 'local',
-    session: (id) => store.get(id),
+    session: ordinary.passiveSession,
     capture: async (ctx, observation, current) => {
       if (await intelligenceCore.captureLocalTurn(ctx, observation, current)) {
         pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: ctx.sessionId });
@@ -342,10 +345,7 @@ async function main(): Promise<void> {
     failed: () => log('warn', 'intelligence: could not save a local learning note')
   });
   const graphSettings = () => resolveIntelligenceSettings(settings.get().intelligence).graphify;
-  const graphSession = (id: string) => {
-    const meta = store.get(id);
-    return meta && !meta.archived && !meta.controlCreation && meta.cwd && meta.config?.projectRoot ? meta : null;
-  };
+  const graphSession = ordinary.graphSession;
   const graphScheduler = new GraphScheduler({
     enabled: () => graphSettings().enabled && graphCommand() !== null,
     refresh: async (id, signal) => {
@@ -364,8 +364,8 @@ async function main(): Promise<void> {
     // Scope comes from live app state. Plans can read but not write, and widening scope only
     // queues a request. Deleting durable memory is a desktop-owner action.
     session: (sessionId) => {
-      const meta = store.get(sessionId);
-      if (!meta || meta.archived) return null;
+      const meta = ordinary.intelligenceSession(sessionId);
+      if (!meta) return null;
       return {
         sessionId,
         projectRoot: meta.config.projectRoot,
@@ -382,12 +382,12 @@ async function main(): Promise<void> {
   const memoryGateway = intelligenceGateway;
   // Session-end reflection, when the user chose `auto`: archiving a session or merging its PR is the
   // signal that it is finished. Remembered per session so a restart does not reflect on old ones.
-  const reflectedStates = new Map(store.list().map((session) => [session.id, session.archived === true || session.status === 'merged']));
+  const reflectedStates = new Map(ordinary.list().map((session) => [session.id, session.archived === true || session.status === 'merged']));
 
   // Git state can change outside the app (an agent may run `gh` itself). Remember the last state so
   // the existing PR/merge poll becomes a passive indexing hook too, without re-indexing old parked
   // sessions at every app start.
-  const indexedGitStates = new Map(store.list().map((session) => [session.id, session.status]));
+  const indexedGitStates = new Map(ordinary.list().map((session) => [session.id, session.status]));
 
   // Fan-out hooks that need to run on every sessions change (the update prompt waits for idle).
   const sessionsChangedHooks: Array<() => void> = [];
@@ -402,7 +402,7 @@ async function main(): Promise<void> {
   const readBuilderActivity = createBuilderActivityReader({
     resolveCheckout: resolveBuilderCheckout, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: process.platform
   });
-  const builderLeads = () => store.list().filter((session) => !session.archived).map(({ id, cwd }) => ({ id, cwd }));
+  const builderLeads = ordinary.builderLeads;
   const leadsUnchanged = (leads: ReturnType<typeof builderLeads>) => {
     const current = new Map(builderLeads().map(({ id, cwd }) => [id, cwd]));
     return current.size === leads.length && leads.every(({ id, cwd }) => current.get(id) === cwd);
@@ -446,14 +446,14 @@ async function main(): Promise<void> {
     restrictMemoryGateway: (sessionId) => memoryGateway.restrictToRead(sessionId),
     appInstructions: (harness) => appInstructions.sessionPrompt(harness),
     knowledgeDigest: (scope) => knowledge.digest(scope, { seedIfEmpty: true }),
-    pushEvent: (env: SessionEventEnvelope) => {
+    pushEvent: ordinary.pushEvent((env) => {
       pushAll(PUSH_CHANNELS.sessionEvent, env);
       remoteMirror?.notify(env.sessionId);
       if (env.event.type === 'status' && (env.event.status === 'idle' || env.event.status === 'stopped')) {
         processesRef?.soon(300);
       }
-    },
-    pushSessions: (list: SessionMeta[]) => {
+    }),
+    pushSessions: ordinary.pushSessions((list) => {
       keepAwake.sync(list);
       search.syncMeta(list);
       const liveIds = new Set(list.map((session) => session.id));
@@ -484,7 +484,7 @@ async function main(): Promise<void> {
       remoteMirror?.notifyIndex();
       analyticsSync?.notify();
       pushAll(PUSH_CHANNELS.sessionsChanged, list);
-    },
+    }),
     notify: (sessionId, title, body, soundEvent) => {
       // Suppress notification cues and banners for off-screen test windows.
       if (e2eQuiet) return;
@@ -517,17 +517,17 @@ async function main(): Promise<void> {
   const sessionsRef = sessions;
 
   // One push fan-out for the window and web clients alike.
-  const pushAll = (channel: string, payload: unknown) => {
+  const pushAll = createSharedPush((id) => store.get(id), (channel, payload) => {
     pushToRenderer(currentWindow(), channel, payload);
     webServer?.broadcast(channel, payload);
     void remoteHost?.broadcastPush(channel, payload);
-  };
+  });
 
   // Which session the desktop window is on, pushed to paired browsers so they can open the same
   // one. The window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a
   // target that was deleted or archived since it was reported.
   const desktopFocus = new DesktopFocusTracker({
-    hasSession: (id) => !!sessionsRef.get(id),
+    hasSession: ordinary.hasSession,
     push: (focus) => {
       selectGraphSession(focus.sessionId);
       pushAll(PUSH_CHANNELS.desktopFocus, focus);
@@ -653,7 +653,7 @@ async function main(): Promise<void> {
   // Seeded analytics runs must not contact GitHub or overwrite their cached PRs.
   const pullRequests = process.env.VOCS_CODE_PR_ANALYTICS_DISABLE === '1' ? undefined : new PullRequestService({
     store: analytics,
-    projectFolders: () => [...settings.get().folders, ...sessionsRef.list().map((session) => session.config.projectRoot)],
+    projectFolders: () => [...settings.get().folders, ...ordinary.projectRoots()],
     changed: () => pushAll(PUSH_CHANNELS.sessionsChanged, sessionsRef.list()),
     log
   });
@@ -710,6 +710,8 @@ async function main(): Promise<void> {
     log
   });
   registryRef = registry;
+  // Reconcile persisted bot jobs even if the owner never opens the preview after restart.
+  void recoverBotsAtStartup(() => registry.invoke('bots:status', undefined, 'desktop'), log);
 
   // Resume remote access across restarts when it was left enabled; the relay is always relayUrl().
   const remoteConfig = settings.get().remote;
@@ -801,7 +803,10 @@ async function main(): Promise<void> {
   // History written before a fork stopped inheriting its source's spend is corrected here rather
   // than in `analytics.load` with the other repairs: this one reads every transcript, so it runs
   // asynchronously once the window is up.
-  if (analytics.forkSweepPending) void reconcileForkInheritance(analytics, store, logTo);
+  if (analytics.forkSweepPending) void reconcileForkInheritance(analytics, {
+    list: ordinary.list, readTranscript: ordinary.transcript,
+    repriceTurns: store.repriceTurns.bind(store), persist: store.persist.bind(store)
+  }, logTo);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) winController.open();
