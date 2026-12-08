@@ -121,15 +121,22 @@ function rpc(f: Awaited<ReturnType<typeof fixture>>, request: PiSdkRequest, env:
 }
 
 /** One session: a prompt that makes the model call `write`, an approval, then the follow-up answer. */
-async function toolLoop(observer: 'off' | 'on' | 'failing') {
+async function toolLoop(observer: 'off' | 'on' | 'failing' | 'broken') {
   const server = await provider();
   const f = await fixture(server.url);
+  // An observer that throws while Pi imports it: the worker must drop it and start anyway.
+  const broken = path.join(f.root, 'broken', 'vocs-code-context.ts');
+  if (observer === 'broken') {
+    await mkdir(path.dirname(broken), { recursive: true });
+    await writeFile(broken, "throw new Error('deliberate import failure');\nexport default () => {};\n");
+  }
   // Fast mode and the effort handler rewrite the payload, so they load first, as in the app. The
   // subagents extension is left out: its agent and tool order varies between two sessions even with
   // no observer, which would hide or fake a difference. It does not rewrite payloads.
   const extensions = [...['tools', 'fast-mode', ...(observer === 'on' ? ['context'] : [])]
     .map((name) => path.join(resources, 'pi', `vocs-code-${name}.ts`)),
-  ...(observer === 'failing' ? [path.resolve('tests', 'fixtures', 'context-observer-failing.ts')] : [])];
+  ...(observer === 'failing' ? [path.resolve('tests', 'fixtures', 'context-observer-failing.ts')] : []),
+  ...(observer === 'broken' ? [broken] : [])];
   const witness = path.join(f.root, 'failing-observer-witness.txt');
   const session = rpc(f, { mode: 'session', sessionDir: f.sessionDir, model: { provider: PROVIDER, model: MODEL },
     extensionPaths: extensions, appendSystemPromptFiles: [f.appended] }, {
@@ -156,16 +163,19 @@ test.runIf(Boolean(packageDir))('sends the same provider requests through a tool
   const off = await toolLoop('off');
   const on = await toolLoop('on');
   const failing = await toolLoop('failing');
+  const broken = await toolLoop('broken');
 
   // The loop really ran: two model calls, an approved write, no extension errors.
   expect(off.bodies).toHaveLength(2);
   expect(off.written).toBe(`written ${SECRET}`);
   expect(on.written).toBe(off.written);
   expect(failing.written).toBe(off.written);
-  for (const run of [off, on, failing]) expect(run.errors).toEqual([]);
+  expect(broken.written).toBe(off.written);
+  for (const run of [off, on, failing, broken]) expect(run.errors).toEqual([]);
   // CTX-01: byte-for-byte the same request bodies, apart from the fixture's own temp folder.
   expect(normalize(on.bodies, on.root)).toEqual(normalize(off.bodies, off.root));
   expect(normalize(failing.bodies, failing.root)).toEqual(normalize(off.bodies, off.root));
+  expect(normalize(broken.bodies, broken.root)).toEqual(normalize(off.bodies, off.root));
   // The failing observer really ran inside Pi and failed both ways, yet emitted nothing and broke nothing.
   expect(failing.failures).toEqual(expect.arrayContaining(['handler', 'emit']));
   expect(on.failures).toEqual([]);
@@ -194,6 +204,9 @@ test.runIf(Boolean(packageDir))('sends the same provider requests through a tool
   // Nor the API key, the provider and model names, or the fixture's folder in any spelling.
   const leaks = [SECRET, KEY, PROVIDER, MODEL, on.root, JSON.stringify(on.root).slice(1, -1), on.root.replaceAll('\\', '/')];
   for (const message of markers) for (const leak of leaks) expect(message).not.toContain(leak);
+  // Tracing adds no notice to the RPC stream other than its own trace markers.
+  const offNotices = new Set(off.notices.map((message) => message.replaceAll(off.root, '<root>')));
+  expect(on.notices.filter((message) => !message.startsWith(CONTEXT_TRACE_MARKER) && !offNotices.has(message.replaceAll(on.root, '<root>')))).toEqual([]);
   // Tracing adds nothing to the worker's diagnostics that the untraced run did not already have.
   const added = on.stderr.split('\n').filter((line) => line && !off.stderr.includes(line));
   for (const line of added) for (const leak of [SECRET, KEY]) expect(line).not.toContain(leak);

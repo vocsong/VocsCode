@@ -35,8 +35,7 @@ export interface CategoryUsage {
 export interface ContextInferenceTrace {
   schemaVersion: typeof CONTEXT_TRACE_SCHEMA;
   kind: 'inference';
-  /** Local to one observer process; never a provider or account identifier. */
-  inferenceId: string;
+  /** Order within the session's trace. There is no other identifier: nothing a record names can carry content. */
   sequence: number;
   harness: 'pi';
   runtime: 'sdk';
@@ -152,6 +151,7 @@ function sizeOf(m: Measure, value: unknown, depth = 0): number {
   }
   const object = value as object;
   if (m.isOpaque(object)) { m.opaque++; return 0; }
+  if (m.budget < 0) return 0;
   let bytes = 2;
   let fields = 0;
   for (const key of Object.keys(object)) {
@@ -178,11 +178,19 @@ const SECTION_CATEGORIES: Record<string, ContextCategory> = {
   addendum: 'application-instructions', project_context: 'project-instructions', skills: 'skills',
 };
 
+/** An array's own length, read only when the array is plain data; a proxy is skipped before anything on it is read. */
+function lengthOf(m: Measure, value: unknown): number | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (m.isOpaque(value)) { m.opaque++; return 0; }
+  return value.length;
+}
+
 function textBytes(m: Measure, content: unknown): number {
   if (typeof content === 'string') return utf8(content);
-  if (!Array.isArray(content)) return sizeOf(m, content);
+  const length = lengthOf(m, content);
+  if (length === undefined) return sizeOf(m, content);
   let bytes = 0;
-  for (let i = 0; i < content.length; i++) {
+  for (let i = 0; i < length && --m.budget >= 0; i++) {
     const part = own(m, content, String(i));
     const text = own(m, part, 'text');
     bytes += typeof text === 'string' ? utf8(text) : sizeOf(m, part);
@@ -191,12 +199,13 @@ function textBytes(m: Measure, content: unknown): number {
 }
 
 function partBytes(m: Measure, content: unknown, into: CategoryBytes, category: ContextCategory): void {
-  if (!Array.isArray(content)) {
+  const length = lengthOf(m, content);
+  if (length === undefined) {
     add(into, typeof content === 'string' ? category : 'unattributed', typeof content === 'string' ? utf8(content) : sizeOf(m, content));
     return;
   }
   let bytes = 0;
-  for (let i = 0; i < content.length; i++) {
+  for (let i = 0; i < length && --m.budget >= 0; i++) {
     const part = own(m, content, String(i));
     const type = own(m, part, 'type');
     if (type === 'image') {
@@ -226,8 +235,9 @@ export function attributeContext(messages: unknown, options: MeasureOptions = {}
   const tools = new Map<string, unknown>();
   let systemSeen = false;
   let extraInstructions = 0;
-  const list = Array.isArray(messages) && !m.isOpaque(messages) ? messages : [];
-  for (let i = 0; i < list.length; i++) {
+  const count = lengthOf(m, messages) ?? 0;
+  for (let i = 0; i < count && --m.budget >= 0; i++) {
+    const list = messages as unknown[];
     const message = own(m, list, String(i));
     const role = own(m, message, 'role');
     if (role === 'system') {
@@ -245,20 +255,24 @@ export function attributeContext(messages: unknown, options: MeasureOptions = {}
           else if (value !== undefined) sections.set(name, value);
         }
       }
-      const added = own(m, message, 'toolsAdded');
-      if (Array.isArray(added) && !m.isOpaque(added)) {
-        for (let t = 0; t < added.length; t++) {
-          const tool = own(m, added, String(t));
-          const name = own(m, tool, 'name');
-          if (typeof name === 'string') tools.set(name, tool);
-        }
-      }
+      // Same order as Pi's own replay (pi-ai getCurrentTools): removals, then additions, so a
+      // tool removed and redeclared in one message stays.
       const removed = own(m, message, 'toolsRemoved');
-      if (Array.isArray(removed) && !m.isOpaque(removed)) {
-        for (let t = 0; t < removed.length; t++) {
+      const removedCount = lengthOf(m, removed) ?? 0;
+      if (removedCount) {
+        for (let t = 0; t < removedCount && --m.budget >= 0; t++) {
           const ref = own(m, removed, String(t));
           const name = typeof ref === 'string' ? ref : own(m, ref, 'name');
           if (typeof name === 'string') tools.delete(name);
+        }
+      }
+      const added = own(m, message, 'toolsAdded');
+      const addedCount = lengthOf(m, added) ?? 0;
+      if (addedCount) {
+        for (let t = 0; t < addedCount && --m.budget >= 0; t++) {
+          const tool = own(m, added, String(t));
+          const name = own(m, tool, 'name');
+          if (typeof name === 'string') tools.set(name, tool);
         }
       }
       continue;
@@ -303,8 +317,6 @@ export function categoryUsage(bytes: CategoryBytes, measuredInput?: number): Cat
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const amount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-/** The observer's own inference ID: a short random tag and a counter, nothing else. */
-const localId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9]{1,9}$/.test(value);
 const optional = <T>(value: unknown, check: (v: unknown) => v is T): T | undefined | null =>
   value === undefined ? undefined : check(value) ? value : null;
 
@@ -324,7 +336,7 @@ export function parseContextTrace(value: unknown): ContextTrace | null {
       reason: value.reason as ContextCompactionTrace['reason'], status: value.status as ContextCompactionTrace['status'],
       ...Object.fromEntries(Object.entries(numbers).filter(([, n]) => n !== undefined)) };
   }
-  if (value.kind !== 'inference' || value.harness !== 'pi' || value.runtime !== 'sdk' || !localId(value.inferenceId) ||
+  if (value.kind !== 'inference' || value.harness !== 'pi' || value.runtime !== 'sdk' ||
       value.observationLevel !== 'logical' ||
       !['partial', 'unavailable'].includes(value.coverage as string) ||
       !['completed', 'failed', 'cancelled', 'unknown'].includes(value.status as string) ||
@@ -350,7 +362,7 @@ export function parseContextTrace(value: unknown): ContextTrace | null {
   if (Object.values(fields).some((field) => field === null)) return null;
   const present = Object.fromEntries(Object.entries(fields).filter(([, field]) => field !== undefined));
   return {
-    schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'inference', inferenceId: value.inferenceId, sequence: value.sequence,
+    schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'inference', sequence: value.sequence,
     harness: 'pi', runtime: 'sdk', timestamp: value.timestamp,
     observationLevel: value.observationLevel as ObservationLevel, coverage: value.coverage as ContextInferenceTrace['coverage'],
     categories, inputBytes: value.inputBytes, payloadHookCalls: value.payloadHookCalls,

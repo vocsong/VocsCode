@@ -160,7 +160,8 @@ it.runIf(Boolean(packageDir))('stores metadata-only context traces for a traced 
     await app?.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await fs.rm(tmp, { recursive: true, force: true });
+    // Electron can hold its profile lock briefly after close; cleanup must not mask the result.
+    await fs.rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
   }
 }, 120_000);
 

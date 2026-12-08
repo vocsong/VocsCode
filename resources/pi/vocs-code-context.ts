@@ -15,7 +15,6 @@
  * project and built-in extensions load after this one, so what it sees is not guaranteed to be
  * final. Records say `logical` and `partial`. No provider or model identifier is recorded.
  */
-import { randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 import {
   attributeContext, categoryUsage, CONTEXT_TRACE_MARKER, CONTEXT_TRACE_MAX_BYTES, CONTEXT_TRACE_SCHEMA,
@@ -39,15 +38,12 @@ export interface PiObserverHost {
 export interface ObserverOptions {
   emit(ctx: ContextLike, record: ContextTrace): void;
   now?: () => number;
-  /** Eight hex digits that prefix this process's inference IDs. */
-  tag?: string;
 }
 
 const tokens = (value: unknown): number | undefined => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
 const isOpaque = (value: object): boolean => types.isProxy(value);
 
 interface Pending {
-  id: string;
   startedAt: number;
   bytes: CategoryBytes;
   contextWindow?: number;
@@ -59,7 +55,6 @@ interface Pending {
 /** Register the observer's handlers on `pi`. Exported separately so tests can supply `emit`. */
 export function observeContext(pi: PiObserverHost, options: ObserverOptions): void {
   const now = options.now ?? Date.now;
-  const tag = options.tag ?? randomUUID().slice(0, 8);
   let sequence = 0;
   let errors = 0;
   let pending: Pending | undefined;
@@ -90,7 +85,7 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
     const cost = reported ? usage?.cost?.total : undefined;
     const categories = categoryUsage(done.bytes, measured);
     const record: ContextInferenceTrace = {
-      schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'inference', inferenceId: `${tag}-${done.id}`, sequence: ++sequence,
+      schemaVersion: CONTEXT_TRACE_SCHEMA, kind: 'inference', sequence: ++sequence,
       harness: 'pi', runtime: 'sdk', timestamp: done.startedAt, observationLevel: 'logical', coverage: 'partial', categories,
       inputBytes: categories.reduce((sum, entry) => sum + entry.bytes, 0), payloadHookCalls: done.payloadHookCalls,
       costBasis: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? 'api-equivalent-estimate' : 'unknown',
@@ -128,7 +123,7 @@ export function observeContext(pi: PiObserverHost, options: ObserverOptions): vo
     const { bytes, systemSeen, opaque } = attributeContext(event.messages, { isOpaque });
     const window = tokens(ctx.model?.contextWindow);
     pending = {
-      id: String(sequence + 1), startedAt: now(), bytes, payloadHookCalls: 0, systemSeen, opaque,
+      startedAt: now(), bytes, payloadHookCalls: 0, systemSeen, opaque,
       ...(window !== undefined ? { contextWindow: window } : {}),
     };
   }));

@@ -78,6 +78,14 @@ describe('attribution', () => {
     expect(bytes['tool-schemas']?.segments).toBe(1);
   });
 
+  it('keeps a tool that one system message removes and redeclares, as Pi does', () => {
+    const { bytes } = attributeContext([
+      systemMessage({ preamble: 'P' }, [readTool]),
+      { role: 'system', content: '', toolsRemoved: [{ name: 'read' }], toolsAdded: [readTool], timestamp: 2 },
+    ]);
+    expect(bytes['tool-schemas']?.segments).toBe(1);
+  });
+
   it('counts UTF-8 bytes, roles, tool results, checkpoints and images by category', () => {
     const { bytes, systemSeen } = attributeContext([
       { role: 'user', content: [{ type: 'text', text: 'héllo' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }] },
@@ -115,6 +123,17 @@ describe('attribution', () => {
     expect(touched).toBe(0);
   });
 
+  it('skips a proxied content array before reading even its length', () => {
+    let touched = 0;
+    const content = new Proxy([{ type: 'text', text: 'hi' }], {
+      get(o, k, r) { touched++; return Reflect.get(o, k, r); }, ownKeys(o) { touched++; return Reflect.ownKeys(o); },
+      getOwnPropertyDescriptor(o, k) { touched++; return Reflect.getOwnPropertyDescriptor(o, k); },
+    });
+    const result = attributeContext([{ role: 'user', content }, { role: 'system', content, sections: {}, toolsAdded: content }], { isOpaque: (value) => types.isProxy(value) });
+    expect(touched).toBe(0);
+    expect(result.opaque).toBeGreaterThanOrEqual(2);
+  });
+
   it('counts a very long string by length instead of scanning it', () => {
     const long = 'é'.repeat(70_000);
     expect(attributeContext([{ role: 'user', content: long }]).bytes['user-messages']?.bytes).toBe(70_000);
@@ -132,7 +151,7 @@ describe('attribution', () => {
 });
 
 const inference = (overrides: Record<string, unknown> = {}) => ({
-  schemaVersion: 1, kind: 'inference', inferenceId: 'abcdef01-1', sequence: 1, harness: 'pi', runtime: 'sdk',
+  schemaVersion: 1, kind: 'inference', sequence: 1, harness: 'pi', runtime: 'sdk',
   timestamp: 1, observationLevel: 'logical', coverage: 'partial',
   categories: [{ category: 'user-messages', segments: 1, bytes: 10, estimatedTokens: 3, quality: 'estimated' }],
   inputBytes: 10, payloadHookCalls: 1, costBasis: 'unknown', status: 'completed', warnings: [], observerErrors: 0,
@@ -142,16 +161,12 @@ const inference = (overrides: Record<string, unknown> = {}) => ({
 describe('parseContextTrace', () => {
   it('keeps only named fields, and never a provider, model, path or prompt', () => {
     const parsed = parseContextTrace(inference({ prompt: SECRET, nested: { secret: SECRET }, provider: 'sk-demo-credential-123',
-      modelId: 'profiles/private.json', payloadBytes: 10 }));
+      modelId: 'profiles/private.json', payloadBytes: 10, inferenceId: 'deadbeef-2468' }));
     expect(parsed).toEqual(inference());
-    for (const leak of [SECRET, 'sk-demo', 'private.json', 'payloadBytes']) expect(JSON.stringify(parsed)).not.toContain(leak);
+    for (const leak of [SECRET, 'sk-demo', 'private.json', 'payloadBytes', 'deadbeef']) expect(JSON.stringify(parsed)).not.toContain(leak);
   });
 
   it.each([
-    ['free text as an inference ID', { inferenceId: `openai ${SECRET}` }],
-    ['a path as an inference ID', { inferenceId: 'profiles/private.json' }],
-    ['a credential as an inference ID', { inferenceId: 'sk-demo-credential-123' }],
-    ['a short word as an inference ID', { inferenceId: 'fixturepin-2468' }],
     ['a provider-payload claim', { observationLevel: 'provider-payload' }],
     ['an unknown category', { categories: [{ category: 'prompt', segments: 1, bytes: 1, estimatedTokens: 1, quality: 'estimated' }] }],
     ['an unknown warning', { warnings: [SECRET] }],
@@ -189,7 +204,7 @@ describe('observeContext', () => {
     const { pi, fire } = fakePi();
     const records: ContextTrace[] = [];
     let clock = 1_000;
-    observeContext(pi, { emit: (_ctx, record) => records.push(record), now: () => clock, tag: 'feedc0de' });
+    observeContext(pi, { emit: (_ctx, record) => records.push(record), now: () => clock });
     const system = systemMessage({ preamble: `You are Pi. ${SECRET}`, addendum: SECRET, project_context: '<project_context>/repo/AGENTS.md rules</project_context>' }, [readTool]);
     const first = deepFreeze({ messages: [system, userTurn] });
     const payload = deepFreeze({ model: 'fixture-model', messages: [{ role: 'user', content: SECRET }] });
@@ -205,11 +220,11 @@ describe('observeContext', () => {
     expect(results.every((result) => result === undefined)).toBe(true);
     expect(records).toHaveLength(2);
     const [one, two] = records as ContextInferenceTrace[];
-    expect(one).toMatchObject({ kind: 'inference', inferenceId: 'feedc0de-1', sequence: 1, status: 'completed',
+    expect(one).toMatchObject({ kind: 'inference', sequence: 1, status: 'completed',
       contextWindow: 65_536, observationLevel: 'logical', coverage: 'partial', payloadHookCalls: 1,
       inputTokens: 120, outputTokens: 7, cacheReadTokens: 30, cacheWriteTokens: 0, costUsd: 0.25, costBasis: 'api-equivalent-estimate',
       warnings: [], observerErrors: 0 });
-    expect(two).toMatchObject({ inferenceId: 'feedc0de-2', sequence: 2, status: 'completed', inputTokens: 200, latencyMs: 250 });
+    expect(two).toMatchObject({ sequence: 2, status: 'completed', inputTokens: 200, latencyMs: 250 });
     // Estimated shares add up to everything the provider counted as prompt (input + cache read).
     expect(one.categories.reduce((sum, entry) => sum + entry.estimatedTokens, 0)).toBeCloseTo(150, -1);
     expect(one.categories.map((entry) => entry.category)).toEqual(expect.arrayContaining(['harness-system', 'application-instructions', 'project-instructions', 'tool-schemas', 'user-messages']));
@@ -425,6 +440,17 @@ describe('JsonlContextTraceStore', () => {
     expect(lines.map((line) => JSON.parse(line).sequence)).toEqual([1, 2]);
   });
 
+  it('stops writing when an existing trace cannot be read, rather than append to a line it cannot see', async () => {
+    const file = path.join(await tempRoot(), 'context-trace.jsonl');
+    await fs.mkdir(file); // Reading a directory fails like an unreadable file does.
+    const log = vi.fn();
+    const store = new JsonlContextTraceStore(file, log);
+    store.append(parseContextTrace(inference())!);
+    await store.flush();
+    expect(store.dropped).toBe(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('could not read the existing context trace'));
+  });
+
   it('runs one drain at a time however records arrive', async () => {
     const file = path.join(await tempRoot(), 'context-trace.jsonl');
     let sizes = 0;
@@ -521,7 +547,7 @@ describe('launch and adapter', () => {
     expect(request.extensionPaths.at(-1)).toBe(path.resolve(h.root, 'resources', 'pi', 'vocs-code-context.ts'));
     expect(h.launch[2].env.VOCS_CODE_CONTEXT_TRACE).toBe('metadata');
     await h.notify(inference({ sequence: 1, provider: `stray ${SECRET}` }));
-    await h.notify(inference({ sequence: 2, inferenceId: `bad ${SECRET}` }));
+    await h.notify(inference({ sequence: 2, inputBytes: -1, note: SECRET }));
     await h.notify(inference({ sequence: 3 }), true);
     await h.adapter.dispose();
     const stored = await fs.readFile(path.join(h.root, 'context-trace.jsonl'), 'utf8');

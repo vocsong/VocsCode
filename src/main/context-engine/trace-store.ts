@@ -72,7 +72,12 @@ export class JsonlContextTraceStore implements ContextTraceStore {
         }
       }
       this.records = whole.split('\n').filter(Boolean).length;
-    }, () => undefined);
+    }, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return;
+      // A file we cannot read may end in a torn line we cannot see; never append to it.
+      this.broken = true;
+      this.log('could not read the existing context trace; tracing stopped for this session');
+    });
   }
 
   static forSession(sessionDir: string, log?: (message: string) => void): JsonlContextTraceStore {
