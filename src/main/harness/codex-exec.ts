@@ -1,5 +1,5 @@
 /** Codex exec SDK adapter. It cannot ask for approval, so the sandbox mode is the only boundary; prefer the app-server adapter for interactive work. */
-import { Codex, type CodexOptions, type ModelReasoningEffort, type SandboxMode, type Thread, type ThreadEvent, type ThreadItem, type UserInput as CodexInput } from '@openai/codex-sdk';
+import type { Codex, CodexOptions, ModelReasoningEffort, SandboxMode, Thread, ThreadEvent, ThreadItem, UserInput as CodexInput } from '@openai/codex-sdk';
 import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { errorMessage, shortId, truncate } from '../util/async';
 import { toCodex } from '../mcp/effective';
@@ -101,7 +101,7 @@ export class CodexExecAdapter implements HarnessAdapter {
     const config = Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : undefined;
     this.ctx.log('info', `codex exec SDK: ${exe ? `${exe.path} (${exe.source} runtime${bin && bin.path !== exe.path ? `, in place of the shim ${bin.path}` : ''})` : 'SDK-bundled binary'}${config ? `, ${mcp.length} MCP server(s)` : ''}`);
     this.codexOptions = { codexPathOverride: override, env, config };
-    this.configureFastMode(this.fastMode);
+    await this.configureFastMode(this.fastMode);
     this.effort = this.ctx.effort();
     this.usage = new TurnUsageTracker(meta.usage);
     this.ensureThread();
@@ -313,12 +313,13 @@ export class CodexExecAdapter implements HarnessAdapter {
     });
   }
 
-  private configureFastMode(enabled: boolean): void {
+  private async configureFastMode(enabled: boolean): Promise<void> {
     if (!this.codexOptions) throw new Error('Codex exec is not ready.');
     const support = this.fastModeCapability();
     const fast = enabled && support.supported;
     const tier = codexFastServiceTier(this.model, this.models, this.speedTiers);
     const options = { ...this.codexOptions, config: { ...this.codexOptions.config, features: { fast_mode: fast }, service_tier: fast ? tier : 'default' } };
+    const { Codex } = await import('@openai/codex-sdk');
     const codex = new Codex(options);
     this.codexOptions = options;
     this.codex = codex;
@@ -331,14 +332,14 @@ export class CodexExecAdapter implements HarnessAdapter {
     if (enabled) await this.listModels();
     const support = this.fastModeCapability();
     if (enabled && !support.supported) throw new Error(support.reason);
-    this.configureFastMode(enabled);
+    await this.configureFastMode(enabled);
   }
 
   async setModel(model: ModelRef): Promise<void> {
     this.model = model.model;
     this.modelProvider = model.provider;
     this.thread = null; // rebuilt with the new model on the next turn (resumes the same thread id)
-    if (this.codexOptions) this.configureFastMode(this.fastMode);
+    if (this.codexOptions) await this.configureFastMode(this.fastMode);
     this.ctx.updateMeta({ activeModel: model });
   }
 

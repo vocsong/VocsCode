@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { isManagedSession, isManagedSessionId } from './managed-session';
 import type { SearchFilters, SearchResponse, SearchResult, SessionMeta, TranscriptItem } from '../shared/types';
 
 const require_ = createRequire(import.meta.url);
@@ -94,6 +95,9 @@ export class SearchIndex {
   private resync = new Set<string>();
   private flushTimer: NodeJS.Timeout | null = null;
   private statements = new Map<string, unknown>();
+  /** Last synced metadata per session, so unchanged pushes execute zero SQL statements. */
+  private metaCache = new Map<string, { title: string; goal: string; context: string }>();
+  private inInitTransaction = false;
 
   constructor(
     private readonly userData: string,
@@ -170,11 +174,27 @@ export class SearchIndex {
           size INTEGER NOT NULL
         );
       `);
-      this.syncMeta(this.deps.store.list());
+      this.inInitTransaction = true;
+      try {
+        this.metaCache.clear();
+        for (const row of this.db.prepare('SELECT sessionId, title, goal, context FROM session_meta').all() as Array<{
+          sessionId: string;
+          title: string;
+          goal: string;
+          context: string;
+        }>) {
+          this.metaCache.set(row.sessionId, { title: row.title, goal: row.goal, context: row.context });
+        }
+        this.syncMeta(this.deps.store.list());
+      } finally {
+        this.inInitTransaction = false;
+      }
       this.db.exec('COMMIT');
     } catch (e) {
       this.db?.close();
       this.db = null;
+      this.metaCache.clear();
+      this.statements.clear();
       this.deps.log('warn', `search index failed to open: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
@@ -186,13 +206,15 @@ export class SearchIndex {
     this.flushNow();
     this.db?.close();
     this.db = null;
+    this.metaCache.clear();
+    this.statements.clear();
   }
 
   // -- incremental updates -------------------------------------------------
 
   /** Queues one transcript item (last write wins per item id); drained on a debounce. */
   indexItem(sessionId: string, item: TranscriptItem): void {
-    if (!this.db) return;
+    if (!this.db || this.privateSession(sessionId)) return;
     let coverage = this.coverage.get(sessionId);
     if (!coverage) {
       // Existing transcripts are registered before startup backfill yields. A new session has
@@ -214,7 +236,7 @@ export class SearchIndex {
 
   /** A transcript was rewritten (clear, fork); re-sync that session from disk after a beat. */
   resyncSession(sessionId: string): void {
-    if (!this.db) return;
+    if (!this.db || this.privateSession(sessionId)) return;
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
     this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
@@ -228,27 +250,62 @@ export class SearchIndex {
     this.pending.delete(sessionId);
     this.coverage.delete(sessionId);
     this.resync.delete(sessionId);
-    this.db.prepare('DELETE FROM items WHERE sessionId = ?').run(sessionId);
-    this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
-    this.db.prepare('DELETE FROM files WHERE sessionId = ?').run(sessionId);
+    this.metaCache.delete(sessionId);
+    this.stmt('DELETE FROM items WHERE sessionId = ?').run(sessionId);
+    this.stmt('DELETE FROM session_meta WHERE sessionId = ?').run(sessionId);
+    this.stmt('DELETE FROM files WHERE sessionId = ?').run(sessionId);
   }
 
   /** Keeps the meta tier in sync with the current session list (called on every pushSessions). */
   syncMeta(list: SessionMeta[]): void {
     if (!this.db) return;
+    const alive = new Set<string>();
+    const toUpsert: Array<{ id: string; title: string; goal: string; context: string }> = [];
+    for (const s of list) {
+      if (isManagedSession(s)) {
+        if (this.metaCache.has(s.id) || this.coverage.has(s.id)) this.dropSession(s.id);
+        continue;
+      }
+      alive.add(s.id);
+      const title = s.title;
+      const goal = s.goal?.objective ?? '';
+      const context = s.statusLabel ? `${s.statusLabel}\n${s.config.projectRoot}` : s.config.projectRoot;
+      const cached = this.metaCache.get(s.id);
+      if (cached && cached.title === title && cached.goal === goal && cached.context === context) continue;
+      toUpsert.push({ id: s.id, title, goal, context });
+    }
+    const toDelete: string[] = [];
+    for (const id of this.metaCache.keys()) {
+      if (!alive.has(id)) toDelete.push(id);
+    }
+    if (!toUpsert.length && !toDelete.length) return;
     const upsert = this.stmt(
       `INSERT INTO session_meta(sessionId, title, goal, context) VALUES (?, ?, ?, ?)
        ON CONFLICT(sessionId) DO UPDATE SET title = excluded.title, goal = excluded.goal, context = excluded.context
        WHERE title <> excluded.title OR goal <> excluded.goal OR context <> excluded.context`
     );
-    const alive = new Set<string>();
-    for (const s of list) {
-      alive.add(s.id);
-      upsert.run(s.id, s.title, s.goal?.objective ?? '', [s.statusLabel, s.config.projectRoot].filter(Boolean).join('\n'));
-    }
-    // Meta rows for deleted sessions go too.
-    for (const r of this.db.prepare('SELECT sessionId FROM session_meta').all() as { sessionId: string }[]) {
-      if (!alive.has(r.sessionId)) this.db.prepare('DELETE FROM session_meta WHERE sessionId = ?').run(r.sessionId);
+    const remove = this.stmt('DELETE FROM session_meta WHERE sessionId = ?');
+    const useTx = !this.inInitTransaction && toUpsert.length + toDelete.length > 1;
+    if (useTx) this.db.exec('BEGIN');
+    try {
+      for (const row of toUpsert) {
+        upsert.run(row.id, row.title, row.goal, row.context);
+        this.metaCache.set(row.id, { title: row.title, goal: row.goal, context: row.context });
+      }
+      for (const id of toDelete) {
+        remove.run(id);
+        this.metaCache.delete(id);
+      }
+      if (useTx) this.db.exec('COMMIT');
+    } catch (e) {
+      if (useTx) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch (rollbackError) {
+          this.deps.log('debug', `search meta rollback skipped: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+        }
+      }
+      throw e;
     }
   }
 
@@ -315,7 +372,7 @@ export class SearchIndex {
    */
   recall({ q, sessionIds, limit, strict }: { q: string; sessionIds: string[]; limit?: number; strict?: boolean }): { available: boolean; partial: boolean; results: SearchResult[] } {
     if (!this.db) return { available: false, partial: false, results: [] };
-    const ids = [...new Set(sessionIds)].slice(0, 2000);
+    const ids = [...new Set(sessionIds)].filter((id) => !this.privateSession(id)).slice(0, 2000);
     const terms = (q ?? '')
       .split(/[^\p{L}\p{N}_]+/u)
       .filter((t) => t.length > 1)
@@ -356,12 +413,17 @@ export class SearchIndex {
     }
   }
 
+  private privateSession(id: string): boolean {
+    return isManagedSessionId(id) || isManagedSession(this.deps.store.get(id));
+  }
+
   /** The set of session ids a query may touch; archived sessions stay out unless opted in. */
   private sessionScope(filters?: SearchFilters): Set<string> {
     const f = filters;
     return new Set(
       this.deps.store
         .list()
+        .filter((s) => !isManagedSession(s))
         .filter((s) => (f?.archived ? true : !s.archived))
         .filter((s) => !f?.harness || s.config.harness === f.harness)
         .filter((s) => !f?.projectRoot || s.config.projectRoot === f.projectRoot)
@@ -431,6 +493,7 @@ export class SearchIndex {
 
   /** Validates an existing stamp or reindexes the transcript from disk. */
   private async syncSessionFromDisk(sessionId: string): Promise<void> {
+    if (this.privateSession(sessionId)) return;
     const db = this.db;
     if (!db) return;
     const coverage = this.coverage.get(sessionId) ?? { validated: false, version: 0 };
@@ -497,7 +560,7 @@ export class SearchIndex {
     const db = this.db;
     if (!db) return;
     try {
-      const alive = new Set(this.deps.store.list().map((s) => s.id));
+      const alive = new Set(this.deps.store.list().filter((s) => !isManagedSession(s)).map((s) => s.id));
       for (const id of alive) this.coverage.set(id, { validated: false, version: 0 });
       const known = db.prepare('SELECT sessionId FROM files').all() as { sessionId: string }[];
       for (const { sessionId } of known) {

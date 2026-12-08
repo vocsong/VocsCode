@@ -153,6 +153,12 @@ export interface ActiveSession {
   ongoingSettleTimer: NodeJS.Timeout | null;
   approvals: Map<string, Deferred<ApprovalDecision>>;
   liveItems: Map<string, TranscriptItem>;
+  /** Monotonic per-item mutation revision so settled items are persisted once per revision. */
+  itemRevisions?: Map<string, number>;
+  /** Highest revision durably written to transcript.jsonl for each live item. */
+  persistedRevisions?: Map<string, number>;
+  /** In-flight append promises keyed by item ID, so flushLive awaits instead of double-writing. */
+  inFlightWrites?: Map<string, { rev: number; promise: Promise<void> }>;
   /** First published upsert for each live item, in ascending sequence order. */
   firstUpsertSeq?: Map<string, number>;
   /** Size of the durable history that predates the live upsert sequence. */

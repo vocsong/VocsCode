@@ -1,5 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
 import type { ModelInfo, ProviderConfig } from '../../shared/types';
 import { isEffortLevel } from '../../shared/harness-meta';
 import { assertEndpointUrl, credentialFetch } from '../../shared/endpoint-policy';
@@ -67,6 +65,7 @@ export async function fetchProviderModels(provider: ProviderConfig, apiKey: stri
           'For a newer model, add its id under Models.'
       );
     }
+    const { default: Anthropic } = await import('@anthropic-ai/sdk');
     const client = new Anthropic({ apiKey, baseURL: provider.baseUrl, defaultHeaders: provider.headers, fetch: credentialFetch() });
     const out: ModelInfo[] = [];
     for await (const m of client.models.list({ limit: 100 })) {
@@ -123,6 +122,7 @@ export async function fetchProviderModels(provider: ProviderConfig, apiKey: stri
       .sort((a, b) => a.id.localeCompare(b.id));
   }
   // Generic OpenAI-compatible /models
+  const { default: OpenAI } = await import('openai');
   const client = new OpenAI({ apiKey: apiKey || 'not-needed', baseURL: provider.baseUrl, defaultHeaders: provider.headers, maxRetries: 1, fetch: credentialFetch() });
   const out: ModelInfo[] = [];
   const page = await client.models.list();

@@ -62,8 +62,14 @@ export interface SessionPullRequest {
   merge: 'ready' | 'blocked' | 'unknown';
 }
 
+export type ManagedSessionProvenance = { version: 1; botId: string; runner: 'scripted' } & (
+  { conversationId: string; jobId?: never } | { jobId: string; conversationId?: never }
+);
+
 export interface SessionMeta {
   id: string;
+  /** Main-owned origin. Presence is restrictive even when the stored value is invalid. */
+  readonly managed?: ManagedSessionProvenance;
   /** Stable provenance for local chat imports; also prevents importing the same conversation twice. */
   importedFrom?: { source: 'claude' | 'codex'; sessionId: string };
   title: string;
