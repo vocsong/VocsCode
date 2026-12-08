@@ -82,17 +82,18 @@ describe('analytics report cache', () => {
     expect(store.reliability(7, NOW).coverage.records).toBe(2);
     let pauses = 0;
     let duringWeek = -1;
-    let duringMonth = -1;
+    let duringMonth: ReturnType<AnalyticsStore['reliability']> | undefined;
     await store.snapshotAsync(META, NOW, async () => {
       if (++pauses !== 1) return;
       duringWeek = store.summary(7, NOW + 1).reliability.coverage.records;
-      duringMonth = store.summary(30, NOW + 2).reliability.coverage.records;
+      duringMonth = store.summary(30, NOW + 2).reliability;
     });
     // The synchronous build would have run first and replaced the cached seven-day report.
     expect(duringWeek).toBe(1);
-    expect(duringMonth).toBe(3);
-    // The snapshot's own 30-day report (at NOW, four records) did not replace the newer one.
-    expect(store.summary(30, NOW + 2).reliability.coverage.records).toBe(3);
+    expect(duringMonth?.coverage.records).toBe(3);
+    // The snapshot's own 30-day report (at NOW, four records) neither replaced nor evicted the
+    // newer one: the very report the refresh cached is still the one served.
+    expect(store.reliability(30, NOW + 2)).toBe(duringMonth);
   });
 
   it('builds the relay snapshot one range at a time, and it equals the synchronous snapshot', async () => {
