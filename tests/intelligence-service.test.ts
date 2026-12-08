@@ -492,6 +492,29 @@ describe('intelligence core on disk', () => {
     expect(await f.knowledge.store.hasWiki(a)).toBe(false);
   });
 
+  it('reads live collection grants once per federated search, not once per shared wiki', async () => {
+    /** A collection of `sharers` wiki-sharing members, and how many registry reads one search costs. */
+    const readsFor = async (sharers: number): Promise<number> => {
+      const f = await fixture();
+      const a = await f.checkout('reader');
+      const others = await Promise.all(Array.from({ length: sharers }, (_, i) => f.checkout(`sharer-${sharers}-${i}`)));
+      const [pa, ...shared] = await Promise.all([a, ...others].map((ctx) => f.service.project(ctx)));
+      await f.service.saveCollection({ name: `Guild of ${sharers}`, members: [member(pa.id), ...shared.map((p) => member(p.id, 'wiki'))] });
+      for (const ctx of others) {
+        await f.service.record(ctx, { title: 'Marjoram wiki', claim: 'Marjoram guidance.', body: 'Body.', kind: 'decision' }, 'agent:test');
+      }
+      const grants = vi.spyOn(f.registry, 'grantsFor');
+      const result = await f.service.search(a, { query: 'marjoram', ...federation, includeHistorical: true });
+      // Results merge across members, so what the test pins is the read count, not the row count.
+      expect(result.results.length).toBeGreaterThan(0);
+      expect(new Set(result.results.map((r) => r.provider))).toEqual(new Set(['collection']));
+      return grants.mock.calls.length;
+    };
+    // The federated scan resolves visibility once for every candidate it considers; asking the
+    // registry again per shared wiki would make the cost grow with the size of the collection.
+    expect(await readsFor(3)).toBe(await readsFor(1));
+  });
+
   it('does not make a failed registry write visible and can retry the operation', async () => {
     const f = await fixture();
     const a = await f.checkout('author');
