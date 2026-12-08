@@ -5,6 +5,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { listPiModels, PiAdapter } from '../src/main/harness/pi';
+import { piCliProfileProvidesBuilderWatch } from '../src/main/harness/pi-launch';
 import { MEMORY_GATEWAY_TOKEN_ENV, MEMORY_GATEWAY_URL_ENV, vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import type { ResolvedServer } from '../src/main/mcp/effective';
 import { installPiAgentOverrides } from '../src/main/pi-agents';
@@ -127,6 +128,51 @@ describe('Pi MCP credential handoff', () => {
   });
 });
 
+describe('Pi CLI profile builder watcher detection', () => {
+  const WATCHER = "pi.registerTool({ name: 'builder_watch', label: 'Watch builders' });";
+  async function profile(files: Record<string, string>) {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'vocs-pi-profile-'));
+    roots.push(root);
+    for (const [file, text] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+      await fs.writeFile(path.join(root, file), text, 'utf8');
+    }
+    return root;
+  }
+  const detect = (root: string, extraArgs: string[] = [], agentDir = path.join(root, 'agent')) =>
+    piCliProfileProvidesBuilderWatch({ env: { PI_CODING_AGENT_DIR: agentDir }, cwd: root, extraArgs, log: () => {} });
+
+  it('finds a direct file, a folder index and a package.json pi.extensions entry', async () => {
+    expect(await detect(await profile({ 'agent/extensions/builder-wake.ts': WATCHER }))).toBe(true);
+    expect(await detect(await profile({ 'agent/extensions/w/index.js': WATCHER }))).toBe(true);
+    expect(await detect(await profile({
+      'agent/extensions/pkg/package.json': JSON.stringify({ pi: { extensions: ['./src/watch.ts'] } }),
+      'agent/extensions/pkg/src/watch.ts': WATCHER
+    }))).toBe(true);
+  });
+  it('follows Pi’s entry precedence: a manifest or index.ts hides a stale index.js', async () => {
+    expect(await detect(await profile({ 'agent/extensions/w/index.ts': 'export {};', 'agent/extensions/w/index.js': WATCHER }))).toBe(false);
+    expect(await detect(await profile({
+      'agent/extensions/pkg/package.json': JSON.stringify({ pi: { extensions: ['./main.ts'] } }),
+      'agent/extensions/pkg/main.ts': 'export {};', 'agent/extensions/pkg/index.ts': WATCHER
+    }))).toBe(false);
+  });
+  it('ignores a mention of the tool name that is not its registration, and files Pi does not load', async () => {
+    expect(await detect(await profile({ 'agent/extensions/notes.ts': "// call 'builder_watch' after dispatch" }))).toBe(false);
+    expect(await detect(await profile({ 'agent/extensions/builder-wake.md': WATCHER }))).toBe(false);
+    expect(await detect(await profile({ 'agent/extensions/a/b/index.ts': WATCHER }))).toBe(false);
+  });
+  it('scans the profile Pi will load: --agent-dir wins, relative to the session folder; --no-extensions loads none', async () => {
+    const root = await profile({ 'other/extensions/builder-wake.ts': WATCHER, 'agent/extensions/builder-wake.ts': WATCHER });
+    expect(await detect(root, ['--agent-dir', 'other'], path.join(root, 'empty'))).toBe(true);
+    expect(await detect(root, ['--agent-dir=other'], path.join(root, 'empty'))).toBe(true);
+    expect(await detect(root, [], 'agent')).toBe(true);
+    expect(await detect(root, ['--agent-dir', 'missing'])).toBe(false);
+    expect(await detect(root, ['--no-extensions'])).toBe(false);
+    expect(await detect(root, ['-ne'])).toBe(false);
+  });
+});
+
 describe('Pi command publishing', () => {
   it('publishes extension commands, prompt templates and skills from get_commands, minus the app’s own bridge commands', async () => {
     const { adapter, commands, meta } = await setup(['approvals', 'tools', 'subagents'], false, {
@@ -226,7 +272,8 @@ describe('Pi adapter startup capability boundary', () => {
       const stderr = new PassThrough();
       Object.assign(child, { stdout: new PassThrough(), stderr, stdin: new Writable({ write(_chunk, _encoding, done) { done(); } }) });
       queueMicrotask(() => {
-        stderr.write('Error: Failed to load extension "x.ts": Tool "builder_watch" conflicts with y.ts\nHint: Start without extensions using "pi -ne".\n');
+        // The last line has no newline: it must still reach the log.
+        stderr.write('Error: Failed to load extension "x.ts": Tool "builder_watch" conflicts with y.ts\nHint: Start without extensions using "pi -ne".');
         setImmediate(() => child.emit('close', 1));
       });
       return child;

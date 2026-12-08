@@ -160,6 +160,7 @@ export class PiAdapter implements HarnessAdapter {
     });
     child.on('close', (code) => {
       if (this.child !== child) return;
+      if (launch.mode === 'cli') cliStderr.flush(); // Keep a last line Pi wrote without a newline.
       this.exited = true;
       this.extensionCapabilities.clear();
       this._busy = false;

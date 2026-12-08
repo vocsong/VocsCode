@@ -387,6 +387,32 @@ test.runIf(Boolean(packageDir))('keeps real package-install subprocess output ou
   expect(child.badLines).toEqual([]);
 });
 
+const bundledWatcher = path.resolve('node_modules', 'vstack', 'skills', 'vfeature', 'pi', 'builder-wake.ts');
+
+test.runIf(Boolean(packageDir))('starts with the profile copy of the builder watcher when the bundled one duplicates it', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  // vstack's installer puts this exact file in the Pi profile; Pi reports each shared tool as a conflict.
+  await mkdir(path.join(f.profile, 'extensions'), { recursive: true });
+  await copyFile(bundledWatcher, path.join(f.profile, 'extensions', 'builder-wake.ts'));
+  const child = rpc(f, process.execPath, workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF, extensionPaths: [bundledWatcher] }));
+  await child.request('get_state');
+  expect(child.stderr()).not.toContain('could not load');
+  expect(await child.close()).toBe(0);
+});
+
+test.runIf(Boolean(packageDir))('still refuses to start on any other extension tool conflict', async () => {
+  const f = await fixture();
+  await configureProfile(f, 'http://127.0.0.1:1/v1');
+  const tool = "export default function (pi) { pi.registerTool({ name: 'dup_fixture', label: 'Dup', description: 'Dup', parameters: { type: 'object', properties: {} }, execute: () => ({ content: [], details: {} }) }); }\n";
+  await mkdir(path.join(f.profile, 'extensions'), { recursive: true });
+  await writeFile(path.join(f.profile, 'extensions', 'first.ts'), tool);
+  await writeFile(path.join(f.profile, 'extensions', 'second.ts'), tool);
+  const result = await capture(workerArgs({ mode: 'session', sessionDir: f.sessionDir, model: MODEL_REF, extensionPaths: [bundledWatcher] }), f);
+  expect(result.code).toBe(1);
+  expect(result.stderr.trimEnd().split(/\r?\n/).at(-1)).toMatch(/^A Pi extension could not load\./);
+});
+
 test.runIf(Boolean(packageDir))('shows interactive Pi recovery for /mcp login without starting a model turn', async () => {
   const f = await fixture();
   // No MCP servers or MCP credentials: this exercises help text only.
