@@ -102,7 +102,7 @@ Every response states a stable result or error code and enough safe detail to ac
 ```json
 {"v":1,"request_id":"rq_17","intent_id":"intent_42","op":"turn.submit","session_id":"s_01","controller_generation":3,"expected_revision":12,"input":{"text":"Run the offline fixture"}}
 {"v":1,"request_id":"rq_17","outcome":"accepted","operation_id":"op_42","session_id":"s_01","revision":13}
-{"v":1,"session_id":"s_01","seq":14,"kind":"approval.requested","data":{"approval_id":"a_09","revision":1,"attempt_id":"r_02"}}
+{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"worker","id":"r_02"},"kind":"approval.requested","data":{"approval_id":"a_09","attempt_id":"r_02","request":{"title":"Write file"}}}
 ```
 
 ### Transport and persistence
@@ -247,7 +247,7 @@ Findings from checking this spec and draft PR 920 against the code. Where an ame
 | A05 | **Events carry an actor and engine time.** Every event records the client or worker that caused it and a timestamp from an injectable clock. | The owner-local trail in section 6 and counters such as approval wait time need both. |
 | A06 | **Identifiers.** The engine issues opaque string IDs for Sessions, operations, approvals and attempts. A client supplies an `intent_id` of at most 200 characters. An exact retry is recognised by comparing the stored canonical request, so no hash is needed. | Section 4's examples already use string IDs; PR 920 uses per-Session counters. |
 | A07 | **The worker protocol is part of the contract.** The engine and a worker exchange versioned NDJSON on the worker's stdin and stdout; stderr carries diagnostics. The engine issues approval IDs; the worker keeps its harness's own dialog handle private. See [Worker protocol](#worker-protocol). | Today `approval.request` events are produced by the desktop's session manager, not by the adapter, so a headless worker needs its own host for them. |
-| A08 | **Engine checks are first-class.** The check policy gets an `engine/**` rule whose commands run through a Node wrapper, with `static.engine` and `offline.engine` IDs that need a Rust toolchain. The engine workflow stays separate from the release-gating CI workflow until the engine ships. | The planner reports every engine file as uncovered and requires only `npm test`; policy commands must be `node` or `npm`. |
+| A08 | **Engine checks are first-class.** The check policy (`.vstack/policy.json`) gets an `engine/**` rule whose commands run through a Node wrapper, with `static.engine` and `offline.engine` IDs that need a Rust toolchain. Policy changes are held for the owner, so the rule lands as its own change; until then the engine workflow runs the same wrapper on every engine pull request. The engine workflow stays separate from the release-gating CI workflow until the engine ships. | Without a rule the planner treats every engine file as unmapped and requires only the JavaScript checks. |
 | A09 | **One pinned toolchain.** `engine/rust-toolchain.toml` pins the toolchain for developers and CI. | PR 920 repeats `+1.89.0` in every workflow step. 1.89 is the minimum `rusqlite` supports. |
 
 ## 12. Implementation plan
@@ -275,7 +275,7 @@ All are Rust crates used only by the engine. None enters the Electron app, and n
 |---|---|---|
 | `rusqlite` with bundled SQLite | store | Transactional storage (section 4). Already in PR 920. |
 | `serde`, `serde_json` | protocol, worker protocol, CLI output | The JSON contract. |
-| `getrandom` | core | Unpredictable IDs and grant tokens. |
+| `getrandom` | engine process | Unpredictable IDs and grant tokens. |
 | `windows-sys` (Windows only) | transport, runner | Owner, ACL and drive-type checks on the state directory; Job Objects to end a worker's process tree. Needs `unsafe` in two small modules; every other crate forbids it. |
 | `rustix` (Unix only) | transport, runner | Effective user ID and process-group signals without `unsafe`. |
 
@@ -286,7 +286,7 @@ No async runtime, argument parser or hashing crate.
 | id | slice | depends on | owns | acceptance | layers |
 |---|---|---|---|---|---|
 | S0 | Spec, glossary and baselines | — | `docs/specs/2026-12-06-vocs-engine.md`, `docs/GLOSSARY.md` | Doc links resolve | L0 |
-| S1a | Workspace skeleton, core state machine, protocol v1, repo gates | S0 | `engine/Cargo.*`, `engine/rust-toolchain.toml`, `engine/core/**`, `engine/protocol/**`, manifests of the other crates, `scripts/engine-check.mjs`, `scripts/check-policy.json`, `.github/workflows/engine-core.yml` | Reducer cases from PR 920 plus A01–A03 and A05–A06; golden JSON for every operation and error code; ENG-13 at the reducer | L0 L1 |
+| S1a | Workspace skeleton, core state machine, protocol v1, repo gates | S0 | `engine/Cargo.*`, `engine/rust-toolchain.toml`, `engine/core/**`, `engine/protocol/**`, manifests of the other crates, `scripts/engine-check.mjs`, `.github/workflows/engine-core.yml` | Reducer cases from PR 920 plus A01–A03 and A05–A06; golden JSON for every operation and error code; ENG-13 at the reducer | L0 L1 |
 | S3a | Node worker for the offline Pi adapter | S0 | `src/engine-worker/**`, its build config and tests | A plain-Node child runs one scripted turn with a tool approval, allow and deny, and emits the worker protocol | L0 L1 |
 | S1b | SQLite store | S1a | `engine/store/**` | ENG-05; duplicate receipt; cross-process single writer; migration; foreign file refused | L0 L1 |
 | S2a | File-mailbox transport and private state directory | S1a | `engine/transport/**` | Atomic publish and reply; rejects network, redirected, foreign-owned and oversized input (part of ENG-07) | L0 L1 |
