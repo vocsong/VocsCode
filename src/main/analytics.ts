@@ -1008,18 +1008,19 @@ export class AnalyticsStore {
     this.reliabilityCache = undefined;
     this.codeOutputCache = undefined;
     const reports: Record<string, SnapshotReports> = {};
+    let last: { range: number; reports: SnapshotReports } | undefined;
     for (const [i, range] of SNAPSHOT_RANGES.entries()) {
       if (i > 0) await pause();
-      reports[String(range)] = {
+      const built: SnapshotReports = {
         reliability: (i === 0 ? cachedReliability : undefined) ?? buildReliability(inputs, range, now),
         codeOutput: (i === 0 ? cachedCodeOutput : undefined) ?? buildCodeOutput(inputs, range, now)
       };
+      reports[String(range)] = built;
+      last = { range, reports: built };
     }
-    const last = SNAPSHOT_RANGES[SNAPSHOT_RANGES.length - 1];
-    const lastReports = reports[String(last)];
-    if (lastReports && this.executions.version === version) {
-      this.reliabilityCache ??= { key: keyOf(last), report: lastReports.reliability };
-      this.codeOutputCache ??= { key: keyOf(last), report: lastReports.codeOutput };
+    if (last && this.executions.version === version) {
+      this.reliabilityCache ??= { key: keyOf(last.range), report: last.reports.reliability };
+      this.codeOutputCache ??= { key: keyOf(last.range), report: last.reports.codeOutput };
     }
     // The reports, projected the same way, take the place the usage-only build left for them.
     snapshot.reports = this.buildSnapshot(EMPTY_SNAPSHOT_SOURCE, meta, now, reports).reports;
