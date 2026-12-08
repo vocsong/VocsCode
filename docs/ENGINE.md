@@ -128,4 +128,9 @@ Results are recorded against the source commit that produced the package. A late
 
 | Run | Source commit | Host and versions | Cases | Result |
 | --- | --- | --- | --- | --- |
+| [VocsCode · Actions run 47977030402](https://github.com/vocsong/VocsCode/actions/runs/47977030402), `package` job | `1c3449ed` | GitHub `ubuntu-latest` x64, Node 22.23.5, Rust 1.99.1 | Smoke 11 of 11 (ENG-01, ENG-08). `test --package` 163 passed, 0 failed, only the 4 opt-in cases ignored, including `desktop_profile` 6 and `process` 29 (ENG-03 to ENG-08, ENG-12, ENG-13). `readiness --package` 1 of 1 (ENG-09). | Pass |
+| Same run, `package` job | `1c3449ed` | GitHub `windows-latest` x64, Node 22.23.5, Rust 1.99.1 | Smoke 11 of 11. `test --package` 169 passed, 0 failed, 4 opt-in ignored (Windows has six more transport tests). `readiness --package` 1 of 1. | Pass |
+| Owner's Windows host | `1c3449ed`, clean checkout | Windows 11 x64, Node 22.23.5, Rust 1.99.1, Pi SDK 1.8.0. Package `manifest.json` SHA-256 `801489cdfb8eb1d2…`, `vocs-engine.exe` `7f0e4c42b3908074…`, `worker.mjs` `45b25f66be806a07…` | Smoke 11 of 11. `test --package` 169 passed, 0 failed, 4 opt-in ignored. `readiness --package` 1 of 1. `pi --package` 3 of 3 (ENG-02, and ENG-03 with a real write, allow once and deny). | Pass |
 | Voxy's cloud computer | — | — | — | Not run (see above) |
+
+With these runs, the offline baseline (ENG-01 to ENG-09, ENG-12, ENG-13) has a recorded pass from the packaged artifact on Windows and Linux, with three exceptions: ENG-02 and the real-write half of ENG-03 are Windows only, and ENG-08 covers the engine half only.
