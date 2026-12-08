@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use vocs_engine_protocol::worker::{RouteAuth, RouteName, RouteReadiness};
 use vocs_engine_protocol::{CheckName, DoctorCheck, DoctorReadiness, Readiness, ReadinessState};
-use vocs_engine_runner::{ProbeFailure, StartError, Termination, probe_cancellable};
+use vocs_engine_runner::{Limits, ProbeFailure, StartError, Termination, probe_cancellable};
 use vocs_engine_transport::PrivateDir;
 
 use crate::{config::Config, local};
@@ -242,6 +242,13 @@ fn public_text(raw: Option<&str>, config: &Config) -> Option<String> {
     )
 }
 
+/// A probe never waits longer than `CLEANUP_CAP` for its tree to end, whatever a Session allows.
+fn probe_limits(limits: &Limits) -> Limits {
+    let mut limits = limits.clone();
+    limits.termination_grace = limits.termination_grace.min(CLEANUP_CAP);
+    limits
+}
+
 fn observe(
     root: &Path,
     config: &Config,
@@ -255,13 +262,11 @@ fn observe(
         .map_err(|_| "Could not prepare a private probe directory.")?;
     let path = state.path().to_owned();
     let spec = config.spec(path.clone(), &path);
-    let mut limits = config.limits.clone();
-    limits.termination_grace = limits.termination_grace.min(CLEANUP_CAP);
     let report = probe_cancellable(
         spec,
         config.readiness.clone(),
         probe_timeout(),
-        limits,
+        probe_limits(&config.limits),
         cancelled,
     );
     drop(state);
@@ -309,6 +314,27 @@ mod tests {
         let worst_ms = (acp_ms + exit_ms + kill_ms).max(2 * ms("claude_command_ms") + kill_ms);
         assert!(probe_timeout() > Duration::from_millis(worst_ms));
         assert!(Duration::from_millis(CLIENT_WAIT_MS) > MAX_AGE + probe_timeout() + CLEANUP_CAP);
+    }
+
+    #[test]
+    fn a_probe_caps_its_cleanup_wait_but_keeps_a_shorter_one() {
+        let long = Limits {
+            termination_grace: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        assert_eq!(
+            probe_limits(&long).termination_grace,
+            Duration::from_secs(2)
+        );
+        let short = Limits {
+            termination_grace: Duration::from_millis(500),
+            ..Limits::default()
+        };
+        assert_eq!(
+            probe_limits(&short).termination_grace,
+            Duration::from_millis(500)
+        );
+        assert_eq!(probe_limits(&long).start_timeout, long.start_timeout);
     }
 
     #[test]
