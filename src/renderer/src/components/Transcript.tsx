@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { SessionMeta } from '../../../shared/types';
-import { invoke, isWeb } from '../api';
+import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
+import type { SessionMeta, TranscriptItem } from '../../../shared/types';
+import { canInvoke, invoke, isWeb } from '../api';
 import { useTranscriptCapabilities } from '../capabilities';
 import { installMarkdownHandlers } from '../markdown';
 import { useStore } from '../store';
-import { chunkKey, estimateChunkHeight, windowRange } from '../transcript-window';
+import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
+import { chunkKey, estimateChunkHeight, windowRange, type RenderChunk } from '../transcript-window';
 import { isEditableTarget, showContextMenu, type ContextMenuItem } from './ContextMenu';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { OngoingActivityStrip } from './OngoingActivityStrip';
@@ -12,6 +14,7 @@ import { TranscriptFind } from './TranscriptFind';
 import { ApprovalCard } from './transcript/ApprovalCard';
 import {
   canOpenTranscriptPullRequest,
+  chunkDeltaStart,
   groupCommands,
   groupTranscript,
   imageSrc,
@@ -41,9 +44,95 @@ const EMPTY: never[] = [];
 /** Below this many chunks the reconciliation cost is small enough to skip windowing entirely. */
 const VIRTUALIZE_MIN = 150;
 
+/** Memoize PR-shorthand checks per immutable assistant item so streaming only scans the live item. */
+const prShorthandMemo = new WeakMap<TranscriptItem, boolean>();
+const listPrShorthandMemo = new WeakMap<readonly TranscriptItem[], boolean>();
+const listPendingApprovalsMemo = new WeakMap<readonly TranscriptItem[], number>();
+
+function itemHasPrShorthand(item: TranscriptItem): boolean {
+  if (item.kind !== 'assistant') return false;
+  const cached = prShorthandMemo.get(item);
+  if (cached !== undefined) return cached;
+  const hit = containsPullRequestShorthand(item.text);
+  prShorthandMemo.set(item, hit);
+  return hit;
+}
+
+function listHasPrShorthand(items: readonly TranscriptItem[]): boolean {
+  const exact = listPrShorthandMemo.get(items);
+  if (exact !== undefined) return exact;
+  const ancestor = findCachedTranscriptAncestor(items, (list) => listPrShorthandMemo.get(list));
+  if (ancestor) {
+    // Only check items from minChangedIndex onward; if an unchanged prefix already matched, keep true.
+    let hit = ancestor.cached;
+    if (!hit) {
+      for (let i = ancestor.minChangedIndex; i < items.length; i++) {
+        const item = items[i];
+        if (item && itemHasPrShorthand(item)) {
+          hit = true;
+          break;
+        }
+      }
+    } else if (ancestor.minChangedIndex < ancestor.ancestor.length) {
+      // Only re-verify if a previously matching item itself could have been mutated.
+      let mutatedOldMatch = false;
+      for (let i = ancestor.minChangedIndex; i < ancestor.ancestor.length; i++) {
+        const prevItem = ancestor.ancestor[i];
+        if (prevItem && itemHasPrShorthand(prevItem)) {
+          mutatedOldMatch = true;
+          break;
+        }
+      }
+      if (mutatedOldMatch) hit = items.some(itemHasPrShorthand);
+    }
+    listPrShorthandMemo.set(items, hit);
+    return hit;
+  }
+  const hit = items.some(itemHasPrShorthand);
+  listPrShorthandMemo.set(items, hit);
+  return hit;
+}
+
+function countPendingApprovals(items: readonly TranscriptItem[]): number {
+  const exact = listPendingApprovalsMemo.get(items);
+  if (exact !== undefined) return exact;
+  const ancestor = findCachedTranscriptAncestor(items, (list) => listPendingApprovalsMemo.get(list));
+  if (ancestor) {
+    let count = ancestor.cached;
+    for (let i = ancestor.minChangedIndex; i < ancestor.ancestor.length; i++) {
+      const old = ancestor.ancestor[i];
+      if (old && old.kind === 'approval' && !old.decision) count--;
+    }
+    for (let i = ancestor.minChangedIndex; i < items.length; i++) {
+      const cur = items[i];
+      if (cur && cur.kind === 'approval' && !cur.decision) count++;
+    }
+    listPendingApprovalsMemo.set(items, count);
+    return count;
+  }
+  let count = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item && item.kind === 'approval' && !item.decision) count++;
+  }
+  listPendingApprovalsMemo.set(items, count);
+  return count;
+}
+
 /** `active` is false for a split pane the user is not working in: it keeps streaming, but window-wide keys skip it. */
 export function Transcript({ session, active = true }: { session: SessionMeta; active?: boolean }) {
   const items = useStore((s) => s.transcripts[session.id] ?? EMPTY);
+  // If a transcript snapshot was replaced outside `sessions-slice` (e.g. direct store updates),
+  // establish the delta edge via reference equality alone without touching closed item properties.
+  const prevItemsRef = useRef<readonly TranscriptItem[] | null>(null);
+  if (prevItemsRef.current && prevItemsRef.current !== items && !hasTranscriptDelta(items)) {
+    const prev = prevItemsRef.current;
+    const minLen = Math.min(prev.length, items.length);
+    let firstDiff = 0;
+    while (firstDiff < minLen && items[firstDiff] === prev[firstDiff]) firstDiff++;
+    if (firstDiff > 0) recordTranscriptDelta(items, prev, firstDiff);
+  }
+  prevItemsRef.current = items;
   const sessionProcesses = useStore((s) => (isWeb ? EMPTY : (s.processSummary?.bySession?.[session.id] ?? EMPTY)));
   const loaded = useStore((s) => s.loaded[session.id]);
   const transcriptError = useStore((s) => s.transcriptErrors[session.id]);
@@ -57,7 +146,28 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // rows never run `s.sessions.find(...)` on every session status/usage push.
   const storeCwd = useStore((s) => s.sessions.find((candidate) => candidate.id === session.id)?.cwd);
   const canOpenPr = useStore((s) => !isWeb && s.activeId === session.id && s.sessions.some((candidate) => candidate.id === session.id));
-  const sessionCtx = useMemo(() => ({ cwd: storeCwd, canOpenPr }), [storeCwd, canOpenPr]);
+  const prRepo = githubRepoFromUrl(session.pullRequest?.url);
+  const needsRepoSlug = useMemo(
+    () => !prRepo && !isWeb && listHasPrShorthand(items),
+    [prRepo, items]
+  );
+  const [resolvedRepo, setResolvedRepo] = useState<{ sessionId: string; cwd: string; slug: string | undefined } | null>(null);
+  useEffect(() => {
+    if (!needsRepoSlug || !canInvoke('git:repoSlug')) return;
+    let activeLookup = true;
+    void invoke('git:repoSlug', { sessionId: session.id })
+      .then((slug) => {
+        if (!activeLookup) return;
+        const normalized = slug ?? undefined;
+        setResolvedRepo({ sessionId: session.id, cwd: session.cwd, slug: isGithubRepoSlug(normalized) ? normalized : undefined });
+      })
+      .catch(() => {
+        if (activeLookup) setResolvedRepo({ sessionId: session.id, cwd: session.cwd, slug: undefined });
+      });
+    return () => { activeLookup = false; };
+  }, [needsRepoSlug, session.id, session.cwd]);
+  const githubRepo = prRepo ?? (resolvedRepo?.sessionId === session.id && resolvedRepo.cwd === session.cwd ? resolvedRepo.slug : undefined);
+  const sessionCtx = useMemo(() => ({ cwd: storeCwd, canOpenPr, githubRepo }), [storeCwd, canOpenPr, githubRepo]);
   const caps = useTranscriptCapabilities();
   const ref = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
@@ -71,6 +181,9 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   const [viewportH, setViewportH] = useState(0);
   const [measureVersion, setMeasureVersion] = useState(0);
   const heights = useRef(new Map<string, number>());
+  const dirtyMeasuredKeys = useRef(new Set<string>());
+  const topsCache = useRef<{ chunks: RenderChunk[]; measureVersion: number; tops: number[] } | null>(null);
+  const userChunksCache = useRef<{ chunks: RenderChunk[]; indices: number[] } | null>(null);
   const rowObserver = useRef<ResizeObserver | null>(null);
   const scrollFrame = useRef(0);
   /** The reader's distance from the bottom, so prepending older items does not move the view. */
@@ -116,6 +229,14 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   }, []);
 
   useEffect(() => {
+    heights.current.clear();
+    dirtyMeasuredKeys.current.clear();
+    topsCache.current = null;
+    userChunksCache.current = null;
+  }, [session.id]);
+
+  useEffect(() => {
+    if (heights.current.size <= chunks.length + 128) return;
     const keys = new Set(chunks.map(chunkKey));
     for (const k of heights.current.keys()) if (!keys.has(k)) heights.current.delete(k);
   }, [chunks]);
@@ -135,6 +256,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
           const h = (entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height) + gap;
           if (h > 0 && Math.abs((heights.current.get(k) ?? -1) - h) > 0.5) {
             heights.current.set(k, h);
+            dirtyMeasuredKeys.current.add(k);
             changed = true;
           }
         }
@@ -146,6 +268,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     const initial = el.getBoundingClientRect().height + gap;
     if (initial > 0 && Math.abs((heights.current.get(key) ?? -1) - initial) > 0.5) {
       heights.current.set(key, initial);
+      dirtyMeasuredKeys.current.add(key);
       setMeasureVersion((v) => v + 1);
     }
     return () => rowObserver.current?.unobserve(el);
@@ -153,14 +276,45 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   useEffect(() => () => rowObserver.current?.disconnect(), []);
 
   const tops = useMemo(() => {
-    const list = Array.from({ length: chunks.length + 1 }, () => 0);
+    const prev = topsCache.current;
+    const dirtyKeys = dirtyMeasuredKeys.current;
+    let startAt = 0;
+    let list: number[];
     let acc = 0;
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i]!;
+    if (prev) {
+      const delta = chunkDeltaStart(chunks, prev.chunks);
+      if (delta >= 0) {
+        let canReuse = prev.measureVersion === measureVersion || dirtyKeys.size === 0;
+        if (!canReuse && dirtyKeys.size > 0) {
+          // If only rows in the changed tail resized (e.g. the streaming reply growing), keep the prefix.
+          let remaining = dirtyKeys.size;
+          for (let i = delta; i < chunks.length && remaining > 0; i++) {
+            const c = chunks[i];
+            if (c && dirtyKeys.has(chunkKey(c))) remaining--;
+          }
+          canReuse = remaining === 0;
+        }
+        if (canReuse && delta <= prev.tops.length - 1) {
+          startAt = delta;
+          list = prev.tops.slice(0, delta);
+          acc = prev.tops[delta] ?? 0;
+        } else {
+          list = [];
+        }
+      } else {
+        list = [];
+      }
+    } else {
+      list = [];
+    }
+    dirtyKeys.clear();
+    for (let i = startAt; i < chunks.length; i++) {
+      const chunk = chunks[i];
       list[i] = acc;
-      acc += heights.current.get(chunkKey(chunk)) ?? estimateChunkHeight(chunk);
+      if (chunk) acc += heights.current.get(chunkKey(chunk)) ?? estimateChunkHeight(chunk);
     }
     list[chunks.length] = acc;
+    topsCache.current = { chunks, measureVersion, tops: list };
     return list;
   }, [chunks, measureVersion]);
 
@@ -279,16 +433,52 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // Your message for the stretch being read floats at the top once it scrolls away. Row offsets
   // cover unmounted rows too, so this works the same with windowing on.
   // App-written rows never become the pinned prompt.
-  const userChunks = useMemo(() => chunks.flatMap((c, i) => (c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine ? [i] : [])), [chunks]);
+  const userChunks = useMemo(() => {
+    const prev = userChunksCache.current;
+    const isUserChunk = (c: RenderChunk | undefined) =>
+      !!c && c.kind === 'single' && c.item.kind === 'user' && !c.item.origin && !c.item.routine;
+    let indices: number[];
+    let startAt = 0;
+    if (prev) {
+      const delta = chunkDeltaStart(chunks, prev.chunks);
+      if (delta >= 0) {
+        let keep = prev.indices.length;
+        while (keep > 0 && (prev.indices[keep - 1] ?? 0) >= delta) keep--;
+        let tailMatches = keep === prev.indices.length;
+        const added: number[] = [];
+        for (let i = delta; i < chunks.length; i++) {
+          if (isUserChunk(chunks[i])) {
+            added.push(i);
+            tailMatches = false;
+          }
+        }
+        if (tailMatches) {
+          userChunksCache.current = { chunks, indices: prev.indices };
+          return prev.indices;
+        }
+        indices = keep === prev.indices.length ? [...prev.indices, ...added] : [...prev.indices.slice(0, keep), ...added];
+        startAt = chunks.length;
+      } else {
+        indices = [];
+      }
+    } else {
+      indices = [];
+    }
+    for (let i = startAt; i < chunks.length; i++) {
+      if (isUserChunk(chunks[i])) indices.push(i);
+    }
+    userChunksCache.current = { chunks, indices };
+    return indices;
+  }, [chunks]);
   const [pinned, setPinned] = useState(-1);
   const rowBase = useRef(0);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !userChunks.length) return setPinned(-1);
     const first = el.querySelector<HTMLElement>(':scope > .transcript-row');
-    if (first) rowBase.current = first.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - tops[range.start]!;
+    if (first) rowBase.current = first.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - (tops[range.start] ?? 0);
     setPinned(pinnedPromptIndex(userChunks, tops, rowBase.current, el.scrollTop));
-  });
+  }, [userChunks, tops, range.start, scrollTop]);
   const pinnedChunk = chunks[pinned];
   const pinnedItem = pinnedChunk?.kind === 'single' && pinnedChunk.item.kind === 'user' ? pinnedChunk.item : null;
 
@@ -325,7 +515,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     flashTimer.current = setTimeout(() => target.classList.remove('prompt-jump-hl'), 1600);
   });
 
-  const pendingApprovals = useMemo(() => items.filter((i) => i.kind === 'approval' && !i.decision).length, [items]);
+  const pendingApprovals = useMemo(() => countPendingApprovals(items), [items]);
   // Count what arrived since the reader left the bottom; switching sessions in this pane starts over.
   // Anchored on the last item seen rather than a length, so `loadEarlier` prepending a page of
   // history does not read as new arrivals.
@@ -333,8 +523,10 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   useEffect(() => setUnseenAfter(null), [session.id]);
   const unseen = useMemo(() => {
     if (unseenAfter === null) return 0;
-    const at = items.findIndex((i) => i.id === unseenAfter);
-    return at < 0 ? 0 : items.length - 1 - at;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]?.id === unseenAfter) return items.length - 1 - i;
+    }
+    return 0;
   }, [items, unseenAfter]);
 
   const copyText = async (text: string, what: string) => {

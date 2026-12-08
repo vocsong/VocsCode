@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildGraph, checkImports, cycles, formatResult, importsOf, layerViolations } from '../scripts/check-imports.mjs';
+import { buildGraph, checkImports, cycles, FIRST_PAINT_DEFERRED, firstPaintModules, firstPaintViolations, formatResult, importsOf, layerViolations, RENDERER_ENTRY } from '../scripts/check-imports.mjs';
 
 const dirs: string[] = [];
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -166,6 +166,57 @@ describe('import rules on a throwaway tree', () => {
     ]));
     expect(found).toHaveLength(3);
     expect(found.find((c: { members: string[] }) => c.members.length === 3)?.loop).toEqual(['src/main/a.ts', 'src/main/b.ts', 'src/main/c.ts', 'src/main/a.ts']);
+  });
+});
+
+describe('renderer first paint', () => {
+  it('follows static value imports and stops at type-only and dynamic edges', () => {
+    const root = tree({
+      'src/renderer/src/main.tsx': [
+        "import { shell } from './shell';",
+        "import type { Types } from './types';",
+        "const heavy = import('./heavy');",
+        'export const app = [shell, heavy];',
+      ].join('\n'),
+      'src/renderer/src/shell.ts': "import { deeper } from './deeper';\nexport const shell = deeper;",
+      'src/renderer/src/deeper.ts': 'export const deeper = 1;',
+      'src/renderer/src/types.ts': 'export type Types = 1;',
+      'src/renderer/src/heavy.ts': "import { leaf } from './leaf';\nexport const heavy = leaf;",
+      'src/renderer/src/leaf.ts': 'export const leaf = 1;',
+    });
+    const eager = firstPaintModules(buildGraph(root).edges);
+    expect([...eager.keys()].sort((a, b) => a.localeCompare(b))).toEqual([
+      'src/renderer/src/deeper.ts',
+      'src/renderer/src/shell.ts',
+    ]);
+  });
+
+  it('flags a deferred module reached statically and names the import to change', () => {
+    const root = tree({
+      'src/renderer/src/main.tsx': "import { view } from './view';\nexport const app = view;",
+      'src/renderer/src/view.tsx': "import { panel } from './terminal/host';\nexport const view = panel;",
+      'src/renderer/src/terminal/host.ts': 'export const panel = 1;',
+    });
+    const { edges } = buildGraph(root);
+    expect(firstPaintViolations(edges, RENDERER_ENTRY, ['src/renderer/src/terminal/host.ts'])).toEqual([
+      { rule: 'loads on first paint; reach it lazily instead', from: 'src/renderer/src/view.tsx', line: 1, spec: './terminal/host', to: 'src/renderer/src/terminal/host.ts' },
+    ]);
+    // The same module behind a dynamic edge is exactly what the rule asks for.
+    const lazy = tree({
+      'src/renderer/src/main.tsx': "const view = import('./view');\nexport const app = view;",
+      'src/renderer/src/view.tsx': "import { panel } from './terminal/host';\nexport const view = panel;",
+      'src/renderer/src/terminal/host.ts': 'export const panel = 1;',
+    });
+    expect(firstPaintViolations(buildGraph(lazy).edges, RENDERER_ENTRY, ['src/renderer/src/terminal/host.ts'])).toEqual([]);
+  });
+
+  it('keeps the listed deferred modules off the renderer entry', () => {
+    const result = checkImports();
+    expect(result.firstPaint, formatResult(result)).toEqual([]);
+    // The rule is only meaningful if the entry actually resolves and reaches the chat shell.
+    const eager = firstPaintModules(buildGraph().edges);
+    expect(eager.has('src/renderer/src/App.tsx')).toBe(true);
+    expect(FIRST_PAINT_DEFERRED.length).toBeGreaterThan(10);
   });
 });
 

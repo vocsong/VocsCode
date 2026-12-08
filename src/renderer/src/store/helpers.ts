@@ -74,6 +74,24 @@ export function pushHistory(rt: StoreRuntime, set: Setter, get: Getter, entry: N
   set({ history: next, historyIndex: next.length - 1 });
 }
 
+export function removeViewFromHistory(set: Setter, get: Getter, removed: Exclude<State['view'], 'chat'>): void {
+  const { view, activeId, history, historyIndex } = get();
+  const kept = history.filter((entry) => entry.view !== removed);
+  if (kept.length === history.length && view !== removed) return;
+  let index = history.slice(0, historyIndex + 1).filter((entry) => entry.view !== removed).length - 1;
+  if (view === removed && activeId !== null && (kept[index]?.view !== 'chat' || kept[index]?.sessionId !== activeId)) {
+    kept.splice(++index, 0, { view: 'chat', sessionId: activeId });
+  }
+  const collapsed: NavEntry[] = [];
+  let collapsedIndex = -1;
+  kept.forEach((entry, i) => {
+    const previous = collapsed.at(-1);
+    if (previous?.view !== entry.view || previous.sessionId !== entry.sessionId) collapsed.push(entry);
+    if (i === index) collapsedIndex = collapsed.length - 1;
+  });
+  set({ history: collapsed, historyIndex: collapsedIndex, view: view === removed ? 'chat' : view });
+}
+
 export async function applyNav(rt: StoreRuntime, set: Setter, get: Getter, entry: NavEntry, index: number): Promise<void> {
   rt.navigating = true;
   set({ historyIndex: index });

@@ -84,6 +84,51 @@ describe.runIf(enabled)('shell layout', () => {
     expect((await box(win, '.main')).width).toBe(820);
   }, 180_000);
 
+  it('fits all four destinations in the default-width sidebar in Standard and Zen', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-code-sidebar-destinations-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData);
+    await fs.mkdir(project);
+    await fs.mkdir(shots, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { sidebarWidth: 280, uiMode: 'standard' }));
+    app = await electron.launch({ executablePath: require('electron') as string, args: [path.join(root, 'out', 'main', 'index.js')], env: isolatedEnv(userData), timeout: 60_000 });
+    const win = await app.firstWindow();
+    await win.setViewportSize({ width: 1280, height: 800 });
+    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
+    const preview = win.getByRole('checkbox', { name: 'Vocs Bots preview' });
+    await expect.poll(() => preview.isEnabled()).toBe(true);
+    await preview.press('Space');
+    const row = win.locator('.sidebar-views');
+    await row.getByRole('button', { name: 'Vocs Bots', exact: true }).waitFor();
+
+    const checkDestinations = async (mode: 'standard' | 'zen') => {
+      const links = row.getByRole('button');
+      expect((await links.allTextContents()).map((label) => label.trim())).toEqual(['Analytics', 'Skills', 'MCP', 'Vocs Bots']);
+      const bounds = await links.evaluateAll((buttons) => buttons.map((button) => {
+        const range = document.createRange();
+        range.selectNode(button.lastChild!);
+        const { left, right } = range.getBoundingClientRect();
+        const { left: start, right: end, top } = button.getBoundingClientRect();
+        return { label: button.textContent!.trim(), left, right, start, end, top };
+      }));
+      for (const { label, left, right, start, end } of bounds) {
+        expect(left, `${mode}: ${label} fits inside its button`).toBeGreaterThanOrEqual(start);
+        expect(right, `${mode}: ${label} fits inside its button`).toBeLessThanOrEqual(end);
+      }
+      if (mode === 'zen') expect(new Set(bounds.map(({ top }) => top)).size).toBe(4);
+      await win.locator('.sidebar').screenshot({ path: path.join(shots, `layout-destinations-${mode}.png`), animations: 'disabled' });
+    };
+    expect((await box(win, '.sidebar')).width).toBe(280);
+    await checkDestinations('standard');
+    await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Appearance', exact: true }).click();
+    await win.getByRole('button', { name: 'Zen interface', exact: true }).click();
+    await win.locator('html[data-ui="zen"]').waitFor();
+    await win.locator('.sidebar').hover({ position: { x: 8, y: 40 } });
+    await expect.poll(async () => (await box(win, '.sidebar')).width).toBe(280);
+    await checkDestinations('zen');
+  }, 120_000);
+
   it('finds settings by task, saves moved defaults across a restart and keeps navigation usable at compact widths', async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-settings-redesign-'));
     const userData = path.join(tmp, 'userData');

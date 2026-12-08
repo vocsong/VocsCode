@@ -261,3 +261,41 @@ it.concurrent.each([
   expect(reply).toMatchObject({ v: 1, type: 'fatal', code: 'INVALID_MESSAGE' });
   expect(logs).toEqual({ claude: [], agy: [] });
 });
+
+it('exits non-zero when the event loop drains before the worker settles', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'vocs-worker-drain-'));
+  try {
+    // An input that never ends and holds no handle: nothing keeps the process alive.
+    // `beforeExit` fires only when the loop drains, so the marker shows the worker loaded and waited.
+    const preload = path.join(dir, 'stdin.cjs');
+    const marker = path.join(dir, 'drained');
+    await writeFile(preload, `
+      const { Readable } = require('node:stream');
+      Object.defineProperty(process, 'stdin', { value: new Readable({ read() {} }) });
+      process.once('beforeExit', () => require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.exitCode)));
+    `);
+    const result = spawnSync(process.execPath, ['--require', preload, path.join(outDir, 'worker.mjs')],
+      { encoding: 'utf8', timeout: 20_000, windowsHide: true });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(await readFile(marker, 'utf8')).toBe('1');
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 30_000);
+
+it.each([
+  ['a top-level await', 'await Promise.resolve();'],
+  ['a block-scoped await using', '{ await using handle = { async [Symbol.asyncDispose]() {} }; void handle; }'],
+])('refuses to build a worker entry with %s', async (_label, source) => {
+  const dir = await mkdtemp(path.resolve('dist/doctor-guard-'));
+  try {
+    const entry = path.join(dir, 'entry.mjs');
+    await writeFile(entry, `${source}
+export {};
+`);
+    await expect(buildEngineWorker(path.join(dir, 'out'), { logLevel: 'silent', entry })).rejects.toThrow('must not use top-level await');
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 30_000);
