@@ -26,14 +26,14 @@ import { writeText } from '../util/fs';
 import type { HandlerContext } from './context';
 
 export function registerMcpCuaHandlers(ctx: HandlerContext): void {
-  const { deps, handle, onShutdown } = ctx;
-  const { settings, secrets, sessions } = deps;
+  const { deps, handle, onShutdown, workspaceFor, workspaceMeta } = ctx;
+  const { settings, secrets } = deps;
 
   // MCP. Every definition coming back from the renderer goes through normalizeMcpServers first,
   // so a malformed (or hostile) entry can never reach a harness or a file on disk.
   const mcpScope = (sessionId: string) => {
-    const m = sessions.get(sessionId);
-    if (!m) throw new Error('Session not found');
+    const m = workspaceFor(sessionId);
+    if (!m.config.projectRoot?.trim()) throw new Error('Session has no project workspace');
     return { settings: settings.get(), cwd: m.cwd, projectRoot: m.config.projectRoot, harness: m.config.harness, readOnly: m.config.permissionMode === 'plan' };
   };
 
@@ -55,22 +55,23 @@ export function registerMcpCuaHandlers(ctx: HandlerContext): void {
     return projectInfo({ ...scope, settings: settings.get() });
   });
   handle('mcp:project:index', async ({ sessionId }) => {
-    const session = sessions.get(sessionId);
+    const session = workspaceMeta(sessionId);
     if (!session) return { ok: false, error: 'Session not found' };
     if (!deps.gitnexusIndexer) return { ok: false, error: 'GitNexus indexing is unavailable in this run.' };
     return deps.gitnexusIndexer.index({ cwd: session.config.projectRoot || session.cwd, projectRoot: session.config.projectRoot, reason: 'manual' });
   });
   handle('mcp:inspect', async ({ def, sessionId }) => {
+    const cwd = sessionId === undefined ? undefined : workspaceFor(sessionId).cwd;
     const [checked] = normalizeMcpServers([def]);
     if (!checked) return { ok: false, error: 'Incomplete server definition', tools: [], durationMs: 0 };
     const resolved = await resolveVars(checked, { env: process.env, secret: (name) => secrets.get(secretKeyFor(name)) });
-    const cwd = sessionId ? sessions.get(sessionId)?.cwd : undefined;
     const result = await inspectServer(normalizeStdio(resolved.def, { which: (cmd) => which(cmd) }), { cwd });
     if (result.ok) deps.log('debug', `mcp ${checked.id}: inspected in ${result.durationMs}ms, ${result.tools.length} tool(s)`);
     else deps.log('warn', `mcp ${checked.id}: inspect failed after ${result.durationMs}ms: ${result.error ?? 'unknown error'}`);
     return result;
   });
   handle('mcp:import', async ({ servers, to, sessionId }) => {
+    if (sessionId !== undefined) workspaceFor(sessionId);
     const incoming = normalizeMcpServers(servers);
     // Sentence punctuation also avoids electron-vite's ESM shim mistaking this literal for an import.
     if (!incoming.length) return { ok: false, error: 'No MCP servers to import.' };

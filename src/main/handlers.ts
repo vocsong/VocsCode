@@ -11,6 +11,7 @@ import type { IpcChannel, IpcRequest, IpcResponse } from '../shared/ipc';
 import { isBotsChannel } from '../shared/bots';
 import { SharedSkillsStore } from './shared-skills';
 import { registerBotHandlers } from './handlers/bots';
+import type { ScriptedBotRunner, PublishScriptedEvent } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
 import { spawnTool } from './harness/spawn';
@@ -18,6 +19,7 @@ import type { GitnexusIndexReason } from './mcp';
 import { ModelCatalogCache } from './model-catalog-cache';
 import { clearRuntimeProbeCache, which } from './runtime';
 import { errorMessage } from './util/async';
+import { assertOrdinarySession } from './managed-session';
 import { registerAccountRemoteHandlers } from './handlers/account-remote';
 import { registerAppHandlers } from './handlers/app';
 import {
@@ -40,7 +42,7 @@ import { registerSettingsProviderHandlers } from './handlers/settings-providers'
 
 export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, SaveDialogOptions };
 
-export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
+export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotRunner, publishScripted?: PublishScriptedEvent): HandlerRegistry {
   const { settings, sessions } = deps;
   const handlers = new Map<IpcChannel, (req: never) => unknown>();
   const shutdownHooks: Array<() => Promise<void> | void> = [];
@@ -77,21 +79,35 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     handlers.set(channel, fn as (req: never) => unknown);
   }
 
+  const ordinaryMeta = (id: string) => {
+    const session = sessions.get(id);
+    assertOrdinarySession(session, id);
+    return session;
+  };
+
+  const workspaceMeta = (id: string) => {
+    const session = ordinaryMeta(id);
+    if (session && !session.cwd?.trim()) throw new Error('Session has no workspace');
+    return session;
+  };
+
   const sessionFor = (id: unknown): SessionMeta => {
-    const session = sessions.get(sessionIdSchema.parse(id));
+    const session = ordinaryMeta(sessionIdSchema.parse(id));
     if (!session) throw new Error('Session not found');
     return session;
   };
 
-  const cwdOf = (sessionId: string): string => {
-    const m = sessions.get(sessionId);
-    if (!m) throw new Error('Session not found');
-    return m.cwd;
+  const workspaceFor = (id: string): SessionMeta => {
+    const session = workspaceMeta(id);
+    if (!session) throw new Error('Session not found');
+    return session;
   };
 
+  const cwdOf = (sessionId: string): string => workspaceFor(sessionId).cwd;
+
   const knowledgeScopeOf = (sessionId: string) => {
-    const m = sessions.get(sessionId);
-    if (!m) throw new Error('Session not found');
+    const m = workspaceFor(sessionId);
+    if (!m.config.projectRoot?.trim()) throw new Error('Session has no project workspace');
     return { projectRoot: m.config.projectRoot, cwd: m.cwd, ...(m.worktreeBranch ? { branch: m.worktreeBranch } : {}) };
   };
 
@@ -118,7 +134,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   function guardAgentBoundary(channel: string, input: unknown): void {
     if (channel === 'app:fileSaveAs') throw new Error('User export cannot originate from an agent tool.');
     const req = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-    if (channel === 'sessions:send' && typeof req.id === 'string' && sessions.get(req.id)?.config.harness === 'antigravity') {
+    if (channel === 'sessions:send' && typeof req.id === 'string' && ordinaryMeta(req.id)?.config.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
     if (channel === 'sessions:switchHarness' && req.harness === 'antigravity') {
@@ -169,6 +185,9 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     deps,
     handle,
     invokeChannel,
+    ordinaryMeta,
+    workspaceMeta,
+    workspaceFor,
     sessionFor,
     cwdOf,
     knowledgeScopeOf,
@@ -200,7 +219,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   let sharedSkills = deps.sharedSkills;
   const skills = () => sharedSkills ??= new SharedSkillsStore(path.join(deps.desktop.userDataPath(), 'shared-skills.json'));
   registerSharedSkillHandlers(ctx, skills);
-  registerBotHandlers(ctx, skills);
+  registerBotHandlers(ctx, skills, scripted, publishScripted);
   registerMcpCuaHandlers(ctx);
   registerSessionHandlers(ctx);
   registerGitFsHandlers(ctx);
