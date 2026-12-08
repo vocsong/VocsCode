@@ -7,6 +7,7 @@ import { invoke } from '../api';
 import * as panes from '../panes';
 import { affectsActiveWorkspace, dropPendingDeltas, replayBuffered, replacementFor, sameUsageTotals } from './helpers';
 import { getStoreOptions } from './runtime';
+import { inheritTranscriptIndex, transcriptIndex } from './transcript-index';
 import { COMPOSER_HISTORY_LIMIT, type Getter, type Setter, type State, type StoreRuntime } from './types';
 
 type SessionsSliceKeys =
@@ -151,25 +152,29 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
             const batch = rt.pendingDeltas.splice(0);
             if (!batch.length) return;
             set((s) => {
-              const touched = new Map<string, { list: TranscriptItem[]; indices: Map<string, number>; cloned: Set<number> }>();
+              const touched = new Map<string, { list: TranscriptItem[]; indices: ReadonlyMap<string, number>; cloned: Set<number> }>();
               for (const d of batch) {
                 const ev = d.event;
                 if (ev.type !== 'item.delta') continue;
                 let session = touched.get(d.sessionId);
                 if (!session) {
                   const list = s.transcripts[d.sessionId] ?? [];
-                  const indices = new Map<string, number>();
-                  // One history scan per session, preserving the first match for duplicate ids.
-                  list.forEach((item, index) => {
-                    const id = item.id;
-                    if (!indices.has(id)) indices.set(id, index);
-                  });
-                  session = { list, indices, cloned: new Set() };
+                  session = { list, indices: transcriptIndex(list), cloned: new Set() };
                   touched.set(d.sessionId, session);
                 }
                 const idx = session.indices.get(ev.id);
                 if (idx === undefined) continue;
-                if (!session.cloned.size) session.list = [...session.list];
+                const current = session.list[idx];
+                if (!current) continue;
+                // A saturated tool or irrelevant/empty delta must not wake every subscriber.
+                const changes = current.kind === 'assistant' ? !!(ev.textDelta || ev.thinkingDelta)
+                  : current.kind === 'tool' && !!ev.outputDelta && (current.output?.length ?? 0) < 30_000;
+                if (!changes) continue;
+                if (!session.cloned.size) {
+                  const next = [...session.list];
+                  inheritTranscriptIndex(session.list, next);
+                  session.list = next;
+                }
                 if (!session.cloned.has(idx)) {
                   session.list[idx] = { ...session.list[idx] };
                   session.cloned.add(idx);
@@ -204,12 +209,13 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           set((s) => {
             const list = s.transcripts[sessionId];
             if (!list) return {};
-            const idx = list.findIndex((i) => i.id === event.requestId);
-            if (idx < 0 || list[idx].kind !== 'approval') return {};
-            const cur = list[idx] as Extract<TranscriptItem, { kind: 'approval' }>;
+            const idx = transcriptIndex(list).get(event.requestId);
+            const cur = idx === undefined ? undefined : list[idx];
+            if (idx === undefined || cur?.kind !== 'approval') return s;
             if (cur.decision) return {};
             const next = [...list];
             next[idx] = { ...cur, decision: event.decision, decidedAt: Date.now() };
+            inheritTranscriptIndex(list, next);
             return { transcripts: { ...s.transcripts, [sessionId]: next } };
           });
           break;
@@ -218,10 +224,12 @@ export function createSessionsSlice(rt: StoreRuntime, toastError: (error: unknow
           // The upsert carries the item's full state; drop deltas still waiting in the batch for it.
           dropPendingDeltas(rt, sessionId, event.item.id);
           set((s) => {
-            const list = [...(s.transcripts[sessionId] ?? [])];
-            const idx = list.findIndex((i) => i.id === event.item.id);
-            if (idx >= 0) list[idx] = event.item;
+            const previous = s.transcripts[sessionId] ?? [];
+            const list = [...previous];
+            const idx = transcriptIndex(previous).get(event.item.id);
+            if (idx !== undefined) list[idx] = event.item;
             else list.push(event.item);
+            inheritTranscriptIndex(previous, list, idx === undefined ? event.item.id : undefined);
             const bump = event.item.kind === 'tool' && event.item.status !== 'running' && affectsActiveWorkspace(s, sessionId) ? s.changesVersion + 1 : s.changesVersion;
             return { transcripts: { ...s.transcripts, [sessionId]: list }, changesVersion: bump };
           });
