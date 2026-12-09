@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  afterCleanup, approvalDecision, behaviourDigest, recordedCriterion, categoryBytes, categoryMetrics, inheritedInstructions, parseArgs, runMetrics, stable, stopWorker,
+  afterCleanup, approvalDecision, behaviourDigest, evalRunProblems, evalRunRecord, outputScope, recordedCriterion, categoryBytes, categoryMetrics, inheritedInstructions, parseArgs, runMetrics, stable, stopWorker,
   storedTraces, summarize, traceProblem,
 } from '../scripts/benchmark-context.mjs';
 import { TASKS } from './fixtures/context-benchmarks/tasks.mjs';
@@ -95,6 +95,167 @@ describe('traceProblem and storedTraces', () => {
     expect((await storedTraces(out, record)).problem).toMatch(/no longer matches/);
     await writeFile(path.join(out, 'traces', 't.jsonl'), '{"kind":"inference","note":"x"}\n');
     expect((await storedTraces(out, record)).problem).toMatch(/not a valid record/);
+  });
+});
+
+describe('evalRunRecord', () => {
+  const sha = (char: string) => `sha256:${char.repeat(64)}`;
+  const commit = 'c'.repeat(40);
+  const run = (taskId: string, repeatIndex: number, outcome: string, extra: Record<string, unknown> = {}) => ({
+    experimentId: 'ctx-m2-baseline', runId: `${taskId}-r${repeatIndex}-abcdef`, taskId, taskVersion: '1', repeatIndex, variable: 'context-profile',
+    variantId: 'A-native', profileVersion: 'native', baseCommit: commit, harness: 'pi', runtime: 'sdk', harnessVersion: '1.8.0',
+    toolSetRef: sha('1'), environmentRef: sha('2'), outcome, limitations: [] as string[],
+    metrics: { inferences: 2, inputTokens: 700, outputTokens: 16, cacheReadTokens: 0, providerRequests: 2, wallMs: 900 } as Record<string, number | null>,
+    ...extra,
+  });
+  const plan = (tasks: string[], trialsPerTask: number, extra: Record<string, unknown> = {}) => ({
+    planId: '0a1b2c3d', tasks: tasks.map((id) => ({ id, version: '1' })), trialsPerTask, custom: false,
+    digests: { suite: sha('a'), grader: sha('b'), fixtures: sha('d') }, ...extra,
+  });
+  const input = (records: Array<ReturnType<typeof run>>, thePlan: ReturnType<typeof plan>, provenance: Record<string, unknown> = {}) => ({
+    records, plan: thePlan, producerVersion: '0.14.0',
+    provenance: { baseCommit: commit, worktreeDirty: false, route: { provider: 'ctx-bench', model: 'scripted', api: 'openai-completions', endpoint: 'loopback' }, ...provenance },
+    traces: Object.fromEntries(records.map((record) => [record.runId, sha('e')])),
+  });
+  const two = ['read-and-report', 'write-new-file'];
+  const mixed = () => [run('read-and-report', 0, 'pass'), run('read-and-report', 1, 'fail'),
+    run('write-new-file', 0, 'invalid', { metrics: { providerRequests: 0, wallMs: 900, inputTokens: null }, limitations: ['Missing data: 1 model call(s) reported no usage.'] }),
+    run('write-new-file', 1, 'timeout', { metrics: { providerRequests: 1, wallMs: 60_000 } })];
+
+  it('writes one vstack evaluation record: the fixed plan, one baseline profile and a trial per run', () => {
+    const { record, skipped } = evalRunRecord(input(mixed(), plan(two, 2)));
+    expect(skipped).toBeUndefined();
+    expect(record).toMatchObject({
+      schemaVersion: 1, id: 'ctx-m2-baseline.cccccccccccc.0a1b2c3d', producer: { name: 'vocs-code/benchmark-context', version: '0.14.0' },
+      suite: { id: 'vocs-code/context-fixtures', digest: sha('a'), heldOut: false },
+      variable: { kind: 'context-profile', name: 'context-profile' },
+      grader: { id: 'vocs-code/context-fixture-graders', digest: sha('b'), kind: 'deterministic', independent: true },
+      environment: { isolation: 'native', snapshot: commit, fixturesDigest: sha('d') },
+      live: { calls: false },
+      plan: { trialsPerTask: 2, tasks: two, successThreshold: 1 },
+    });
+    expect(record!.profiles).toEqual([{ id: 'A-native', role: 'baseline', pins: {
+      harness: 'pi/sdk 1.8.0', adapterVersion: 'vocs-code 0.14.0 at cccccccccccc', modelRoute: 'ctx-bench/scripted (openai-completions, loopback)', reasoning: 'off',
+      contextProfile: 'native', tools: sha('1'), permissionProfile: 'ask; fixture approvals inside the project only',
+      skillRevision: 'none', ruleRevision: 'none', controlRevision: 'none',
+    } }]);
+    // Usage holds what the runner counted itself, never the scripted provider's synthetic tokens.
+    expect(record!.trials).toEqual([
+      { task: 'read-and-report', profile: 'A-native', trial: 1, status: 'passed', usage: { modelCalls: 2, elapsedMs: 900 }, measurementRef: sha('e') },
+      { task: 'read-and-report', profile: 'A-native', trial: 2, status: 'failed', category: 'fail', usage: { modelCalls: 2, elapsedMs: 900 }, measurementRef: sha('e') },
+      { task: 'write-new-file', profile: 'A-native', trial: 1, status: 'blocked', category: 'missing-data', usage: { modelCalls: 0, elapsedMs: 900 }, measurementRef: sha('e') },
+      { task: 'write-new-file', profile: 'A-native', trial: 2, status: 'blocked', category: 'timeout', usage: { modelCalls: 1, elapsedMs: 60_000 }, measurementRef: sha('e') },
+    ]);
+    expect(evalRunProblems(record!)).toEqual([]);
+  });
+
+  it('keeps an unsupported run as unsupported', () => {
+    const { record } = evalRunRecord(input([run('read-and-report', 0, 'unsupported')], plan(['read-and-report'], 1)));
+    expect(record!.trials).toEqual([{ task: 'read-and-report', profile: 'A-native', trial: 1, status: 'unsupported', category: 'unsupported', usage: { modelCalls: 2, elapsedMs: 900 }, measurementRef: sha('e') }]);
+  });
+
+  it('reads an outcome this runner never writes as invalid, whatever the ledger says', () => {
+    // "constructor" and "toString" exist on every object; neither may be looked up as a status.
+    for (const outcome of ['constructor', 'toString', 'passed', '']) {
+      const { record } = evalRunRecord(input([run('read-and-report', 0, outcome)], plan(['read-and-report'], 1)));
+      expect(record!.trials[0]).toMatchObject({ status: 'blocked', category: 'invalid' });
+      expect(evalRunProblems(record!)).toEqual([]);
+    }
+  });
+
+  it('reads a run whose trace no longer checks out as blocked, as the manifest reads it as invalid', () => {
+    // A pass in the ledger, but no trusted trace behind it: never exported as passed, and no trace is cited.
+    const { record } = evalRunRecord({ ...input([run('read-and-report', 0, 'pass')], plan(['read-and-report'], 1)), traces: {} });
+    expect(record!.trials).toEqual([{ task: 'read-and-report', profile: 'A-native', trial: 1, status: 'blocked', category: 'invalid', usage: { modelCalls: 2, elapsedMs: 900 } }]);
+  });
+
+  it.each([
+    ['uncommitted changes', { worktreeDirty: true, baseCommit: `${'c'.repeat(40)}+dirty.0123456789abcdef` }, /uncommitted changes/],
+    ['an unknown commit', { baseCommit: 'unknown', worktreeDirty: null }, /commit/],
+  ])('writes no record for %s, and says why', (_label, provenance, reason) => {
+    const result = evalRunRecord(input([run('read-and-report', 0, 'pass')], plan(['read-and-report'], 1), provenance));
+    expect(result.record).toBeUndefined();
+    expect(result.skipped).toMatch(reason);
+  });
+
+  it('writes no record unless the folder holds exactly one run for every planned trial', () => {
+    const one = plan(['read-and-report'], 1);
+    expect(evalRunRecord(input([], one)).skipped).toMatch(/no runs/);
+    // A planned trial with no run yet, an extra repeat, a task outside the plan, and a doubled run.
+    expect(evalRunRecord(input([run('read-and-report', 0, 'pass')], plan(two, 1))).skipped).toMatch(/every planned trial/);
+    expect(evalRunRecord(input([run('read-and-report', 0, 'pass'), run('read-and-report', 1, 'pass')], one)).skipped).toMatch(/every planned trial/);
+    expect(evalRunRecord(input([run('write-new-file', 0, 'pass')], one)).skipped).toMatch(/every planned trial/);
+    expect(evalRunRecord(input([run('read-and-report', 0, 'pass'), run('read-and-report', 0, 'pass')], plan(['read-and-report'], 2))).skipped).toMatch(/every planned trial/);
+  });
+
+  it('writes no record when the runs disagree on what ran', () => {
+    const one = plan(['read-and-report'], 2);
+    const pair = (extra: Record<string, unknown>) => [run('read-and-report', 0, 'pass'), run('read-and-report', 1, 'pass', extra)];
+    // One row from another harness version, profile, tool set or commit would be reported under the first row's pins.
+    for (const extra of [{ harnessVersion: '9.9.9' }, { variantId: 'B-other' }, { toolSetRef: sha('9') }, { environmentRef: sha('9') }, { baseCommit: 'd'.repeat(40) }, { profileVersion: 'other' }]) {
+      expect(evalRunRecord(input(pair(extra), one)).skipped).toMatch(/do not all share one profile, harness, tool set and commit/);
+    }
+    // Every row agrees with the others, but not with the commit this run is from.
+    expect(evalRunRecord(input(pair({}), one, { baseCommit: 'd'.repeat(40) })).skipped).toMatch(/do not all share/);
+    expect(evalRunRecord(input(pair({ taskVersion: '999' }), one)).skipped).toMatch(/task version the plan does not name/);
+    expect(evalRunRecord(input(pair({}), one)).record).toBeDefined();
+  });
+
+  it('writes no record when the checkout changed while the benchmark ran', () => {
+    const result = evalRunRecord({ ...input([run('read-and-report', 0, 'pass')], plan(['read-and-report'], 1)), unchanged: false });
+    expect(result.record).toBeUndefined();
+    expect(result.skipped).toMatch(/checkout changed while the benchmark ran/);
+  });
+
+  it('writes no record for a custom task module, whose graders it cannot vouch for', () => {
+    expect(evalRunRecord(input([run('read-and-report', 0, 'pass')], plan(['read-and-report'], 1, { custom: true }))).skipped).toMatch(/custom task module/);
+  });
+
+  it.each([
+    ['a task ID that is not a string', () => ({ records: [run(42 as unknown as string, 0, 'pass')], thePlan: plan([42 as unknown as string], 1) })],
+    ['a task ID with a space', () => ({ records: [run('has space', 0, 'pass')], thePlan: plan(['has space'], 1) })],
+    ['a harness version over 200 characters', () => ({ records: [run('read-and-report', 0, 'pass', { harnessVersion: 'v'.repeat(201) })], thePlan: plan(['read-and-report'], 1) })],
+    ['more than 1,000 trials per task', () => ({ records: Array.from({ length: 1001 }, (_, index) => run('read-and-report', index, 'pass')), thePlan: plan(['read-and-report'], 1001) })],
+  ])('writes no record that would break the shared schema: %s', (_label, make) => {
+    const { records, thePlan } = make();
+    const result = evalRunRecord(input(records, thePlan));
+    expect(result.record).toBeUndefined();
+    expect(result.skipped).toMatch(/break the shared schema/);
+  });
+
+  it('leaves a count out of usage when it is beyond what the schema can hold', () => {
+    const records = [run('read-and-report', 0, 'pass', { metrics: { providerRequests: 2, wallMs: 1_000_000_000_001 } })];
+    expect(evalRunRecord(input(records, plan(['read-and-report'], 1))).record!.trials[0].usage).toEqual({ modelCalls: 2 });
+  });
+
+  it('names each field the runner writes that breaks a schema rule', () => {
+    const { record } = evalRunRecord(input([run('read-and-report', 0, 'pass')], plan(['read-and-report'], 1)));
+    expect(evalRunProblems(record!)).toEqual([]);
+    const broken = structuredClone(record!);
+    broken.id = 'has space';
+    broken.suite.digest = 'sha256:short';
+    broken.environment.snapshot = 'c'.repeat(39);
+    broken.profiles[0].pins.reasoning = '';
+    broken.trials[0].trial = 0;
+    broken.trials[0].status = 'done';
+    broken.trials[0].category = 'not a name';
+    broken.trials[0].usage.modelCalls = -1;
+    expect(evalRunProblems(broken)).toEqual(['id', 'suite', 'environment', 'pin reasoning', 'trials[0].trial', 'trials[0].status', 'trials[0].category', 'trials[0].usage']);
+    const { status: _status, ...withoutStatus } = record!.trials[0];
+    expect(evalRunProblems({ ...record!, trials: [withoutStatus] })).toEqual(['trials[0].status']);
+  });
+});
+
+describe('outputScope', () => {
+  const inside = path.join('out', 'bench');
+
+  it('leaves the output folder out of the dirty check only when it is inside the checkout and holds no tracked file', () => {
+    expect(outputScope(inside, false)).toEqual(['--', '.', ':(exclude)out/bench']);
+    // A folder with tracked files stays in: leaving it out would hide changes to them.
+    expect(outputScope(inside, true)).toEqual([]);
+    expect(outputScope(path.join('..', 'elsewhere'), false)).toEqual([]);
+    expect(outputScope(path.resolve('elsewhere'), false)).toEqual([]);
+    expect(outputScope('', false)).toEqual([]);
   });
 });
 
