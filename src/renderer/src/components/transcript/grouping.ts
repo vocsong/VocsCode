@@ -1,7 +1,7 @@
 /** Pure transcript grouping, chunk comparison, link-kind routing, and scroll-pinning helpers. */
 import { imageMimeType } from '../../../../shared/image-files';
 import type { SessionMeta, TranscriptItem } from '../../../../shared/types';
-import { isWeb, platform } from '../../api';
+import { platform } from '../../api';
 import { workspaceRelativePath } from '../../file-refs';
 import { findCachedTranscriptAncestor } from '../../transcript-delta';
 import type { RenderChunk } from '../../transcript-window';
@@ -41,7 +41,7 @@ export function pinnedPromptIndex(userChunks: number[], tops: number[], base: nu
 }
 
 export function canOpenTranscriptPullRequest(session: SessionMeta | undefined, activeId: string | null): boolean {
-  return !isWeb && !!session && session.id === activeId;
+  return !!session && session.id === activeId;
 }
 
 /** Mirrors revealFile's routing without reading or resolving files ahead of a click. */

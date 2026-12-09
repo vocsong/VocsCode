@@ -2,8 +2,8 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
 import type { TranscriptItem } from '../../../../shared/types';
-import { invoke, isWeb } from '../../api';
-import { useCanInvoke, useTranscriptCapabilities } from '../../capabilities';
+import { invoke } from '../../api';
+import { useCanInvoke } from '../../capabilities';
 import { useStore } from '../../store';
 import { useMarkdownImages } from '../../use-markdown-images';
 import { useStreamingMarkdown } from '../../use-streaming-markdown';
@@ -134,7 +134,7 @@ export function AssistantMessage(props: AssistantMessageProps) {
 /** Fallback when a WorkGroup/ToolGroup is rendered outside `<Transcript>` (such as unit tests). */
 function StandaloneAssistantMessage(props: AssistantMessageProps) {
   const cwd = useStore((s) => s.sessions.find((candidate) => candidate.id === props.sessionId)?.cwd);
-  const canOpenPr = useStore((s) => !isWeb && s.activeId === props.sessionId && s.sessions.some((candidate) => candidate.id === props.sessionId));
+  const canOpenPr = useStore((s) => s.activeId === props.sessionId && s.sessions.some((candidate) => candidate.id === props.sessionId));
   const githubRepo = useStore((s) => githubRepoFromUrl(s.sessions.find((candidate) => candidate.id === props.sessionId)?.pullRequest?.url));
   return <AssistantMessageBody {...props} cwd={cwd} canOpenPr={canOpenPr} githubRepo={githubRepo} />;
 }
@@ -151,16 +151,15 @@ function AssistantMessageBody({
   // open === null means the user has not toggled; then reasoning shows only while it is being written.
   const [open, setOpen] = useState<boolean | null>(null);
   const html = useStreamingMarkdown(item.text, item.streaming, githubRepo);
-  // React must leave the hydrated DOM alone when only the active pane or link capability changes.
+  // React must leave the hydrated DOM alone when only the active pane changes.
   const markup = useMemo(() => ({ __html: html }), [html]);
-  const { openFile } = useTranscriptCapabilities();
   const toast = useStore((s) => s.toast);
   const canRevealOutside = useCanInvoke('app:showInFolder');
   const canReadOutside = useCanInvoke('fs:readExternal');
   const canOpenDocument = useCanInvoke('app:openLocalDocument');
   // Any way out of the session folder is enough to colour the reference; the click picks one.
   const canOpenOutside = canRevealOutside || canReadOutside || canOpenDocument;
-  const root = !isWeb && openFile && cwd !== undefined ? cwd : undefined;
+  const root = cwd;
   const body = useMarkdownImages(html, sessionId, cwd, onImageExpand);
   useLayoutEffect(() => {
     // Use only the sanitized targets, not labels or Markdown-supplied link-kind attributes.
@@ -200,7 +199,7 @@ function AssistantMessageBody({
   // own: open while it streams with no prose yet, one collapsed toggle once it is done.
   const thinkingLive = !item.text && !!item.thinking && !!item.streaming;
   const expanded = open ?? thinkingLive;
-  const copyable = !isWeb && !item.streaming && item.text.trim() !== '';
+  const copyable = !item.streaming && item.text.trim() !== '';
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(item.text);

@@ -24,7 +24,6 @@ vi.mock('../src/renderer/src/api', () => ({
   isMac: false,
   modKey: 'Ctrl',
   canInvoke: () => true,
-  isWeb: false,
 }));
 vi.mock('../src/renderer/src/dictation', async (original) => ({
   ...(await original<typeof import('../src/renderer/src/dictation')>()),

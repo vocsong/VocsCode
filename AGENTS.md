@@ -28,4 +28,4 @@ Use GitNexus for symbols, callers and blast radius (the working tree wins over a
 
 ## Reference
 
-[Testing](docs/TESTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Conventions](docs/CONVENTIONS.md) · [Glossary](docs/GLOSSARY.md) · [Releasing and merge holds](docs/RELEASING.md#merging-integration-prs) · [Memory](docs/MEMORY.md) · [Operations](docs/OPERATIONS.md) · [Remote access](docs/REMOTE-ACCESS.md) · [playbook overlay](.vstack/)
+[Testing](docs/TESTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Conventions](docs/CONVENTIONS.md) · [Glossary](docs/GLOSSARY.md) · [Releasing and merge holds](docs/RELEASING.md#merging-integration-prs) · [Memory](docs/MEMORY.md) · [Operations](docs/OPERATIONS.md) · [Relay connection](docs/RELAY.md) · [Remote access record](docs/REMOTE-ACCESS.md) · [playbook overlay](.vstack/)
