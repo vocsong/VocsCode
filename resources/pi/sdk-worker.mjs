@@ -36,6 +36,24 @@ function yieldBundledWatcher(result, extensionPaths) {
   return { ...result, extensions, errors: result.errors.filter((error) => !conflicts.includes(error)) };
 }
 
+// The read-only context observer is optional: if the host asked for it and it fails to load,
+// start without it rather than refuse the session. Every other extension keeps the fatal rule.
+const CONTEXT_OBSERVER = /[\\/]vocs-code-context\.ts$/;
+
+function dropFailedObserver(result, extensionPaths) {
+  const requested = extensionPaths.find((file) => CONTEXT_OBSERVER.test(file));
+  if (!requested) return result;
+  const key = (file) => (process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file));
+  const isObserver = (file) => typeof file === 'string' && key(file) === key(requested);
+  const failed = result.errors.filter(({ path: file }) => isObserver(file));
+  if (!failed.length) return result;
+  return {
+    ...result,
+    extensions: result.extensions.filter((extension) => !isObserver(extension.path) && !isObserver(extension.resolvedPath)),
+    errors: result.errors.filter((error) => !failed.includes(error)),
+  };
+}
+
 async function loadPi(root) {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 19)) {
@@ -194,7 +212,7 @@ async function start() {
           appendSystemPromptOverride: () => [...appendedPrompts],
         } : {}),
         extensionsOverride: (loaded) => {
-          const result = yieldBundledWatcher(loaded, extensionPaths);
+          const result = dropFailedObserver(yieldBundledWatcher(loaded, extensionPaths), extensionPaths);
           if (requiredApprovals && !result.extensions.some(({ path: extensionPath, handlers }) =>
             extensionPath === requiredApprovals && handlers.get('tool_call')?.length && handlers.get('session_start')?.length)) {
             throw new StartupError('Vocs Code’s required Pi approvals extension did not load. No prompt was accepted. Reinstall Vocs Code.');

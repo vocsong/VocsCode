@@ -174,6 +174,19 @@ export interface PreparedPiLaunch {
   modeFile: string;
   effortFile: string;
   intendedEffort: EffortLevel | undefined;
+  /** `metadata` only for a Pi SDK session whose host turned context tracing on. */
+  contextTrace: ContextTraceMode;
+}
+
+export type ContextTraceMode = 'metadata' | 'off';
+
+/**
+ * Context tracing is a developer opt-in until it has a setting: `VOCS_CODE_CONTEXT_TRACE=metadata`
+ * in the app's environment. The host adds the read-only observer only to Pi SDK sessions; a Pi CLI
+ * child always gets `off`, so even an observer the user loads by hand stays inert.
+ */
+export function piContextTraceMode(mode: 'sdk' | 'cli', env: NodeJS.ProcessEnv = process.env): ContextTraceMode {
+  return mode === 'sdk' && env.VOCS_CODE_CONTEXT_TRACE === 'metadata' ? 'metadata' : 'off';
 }
 
 export async function preparePiLaunch(
@@ -228,6 +241,17 @@ export async function preparePiLaunch(
   const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
+  // Explicit too, so a child never inherits another process's tracing choice.
+  let contextTrace = piContextTraceMode(selected.mode);
+  const observer = ctx.runtime.resource('pi', 'vocs-code-context.ts');
+  // The SDK worker refuses to start when any requested extension fails to load. A missing
+  // observer, or the module it imports, must leave tracing off, never stop the session.
+  const present = (file: string) => fs.stat(file).then((stat) => stat.isFile(), () => false);
+  if (contextTrace === 'metadata' && !(await present(observer) && await present(ctx.runtime.resource('pi', 'context-trace.ts')))) {
+    ctx.log('warn', '[pi] context tracing is on but the observer extension is missing; tracing stays off');
+    contextTrace = 'off';
+  }
+  env.VOCS_CODE_CONTEXT_TRACE = contextTrace;
   // Never inherit another session's MCP config or gateway capabilities.
   const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG',
     ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];
@@ -236,7 +260,7 @@ export async function preparePiLaunch(
   }
   if (ephemeral.length) env.VOCS_CODE_MCP_EPHEMERAL = JSON.stringify({ servers: ephemeral });
   if (persisted.length) env.VOCS_CODE_MCP_CONFIG = mcpConfigFile;
-  const common = { modeFile, effortFile, intendedEffort };
+  const common = { modeFile, effortFile, intendedEffort, contextTrace };
   const { model } = meta.config;
   const { piSessionFile } = meta.harnessRef;
   if (selected.mode === 'cli') {
@@ -261,6 +285,8 @@ export async function preparePiLaunch(
 
   // Keep SDK prompt text out of the worker's serialized request and process argv.
   if (mcpExtension) extensionPaths.push(mcpExtension);
+  // Last of the host's extensions, so it sees every bundled rewrite; profile extensions still follow.
+  if (contextTrace === 'metadata') extensionPaths.push(observer);
   const promptDir = await fs.mkdtemp(path.join(sessionDir, 'prompt-'));
   const removePromptFiles = () => fs.rm(promptDir, { recursive: true, force: true }).catch(() => {
     ctx.log('warn', 'Could not remove private Pi launch prompt files.');
