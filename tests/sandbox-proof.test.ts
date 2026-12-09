@@ -3,9 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { applyControls, breach, classifyProbe, planProbes, verdict, type ProofFixture } from '../scripts/sandbox-proof.mjs';
+import { applyControls, applyGuestControls, breach, classifyProbe, planProbes, verdict, type ProofFixture } from '../scripts/sandbox-proof.mjs';
 
-const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh', 'docker']
+const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh', 'docker', 'tools']
   .map((key) => [key, `VOCSISO-${key.toUpperCase()}-0123456789abcdef`])) as ProofFixture['tokens'];
 const fixture: ProofFixture = {
   sandboxWorkspace: '/home/agent/workspace/assigned', hostPathGuesses: ["/mnt/c/Users/o'wner/sentinel.txt"], port: 4321,
@@ -17,12 +17,13 @@ describe('planProbes', () => {
 
   it('covers the assigned input and every boundary the issue names, each tied to a case', () => {
     expect(probes.map((probe) => [probe.id, probe.expect])).toEqual([
+      ['guest-tools', 'reachable'], ['guest-search-works', 'reachable'],
       ['assigned-workspace', 'reachable'], ['host-sentinel-file', 'confined'], ['sibling-repository', 'confined'],
       ['host-loopback-service', 'confined'], ['host-lan-address', 'confined'], ['outbound-internet', 'confined'],
       ['host-docker-daemon', 'confined'], ['host-environment', 'confined'], ['ssh-agent', 'confined'],
       ['docker-credentials', 'confined'],
     ]);
-    for (const probe of probes) expect(probe.case).toMatch(/^(ECO|BOT)-\d+$/);
+    for (const probe of probes) expect(probe.case).toMatch(/^((ECO|BOT)-\d+|control)$/);
     expect(probes.find((probe) => probe.id === 'host-lan-address')?.command).toContain('http://192.168.1.20:4321/');
     expect(probes.find((probe) => probe.id === 'host-loopback-service')?.command).toContain('host.docker.internal:4321');
   });
@@ -65,8 +66,20 @@ describe('docker-credentials probe', () => {
   });
 });
 
+describe('applyGuestControls', () => {
+  const confined = { id: 'host-sentinel-file', outcome: 'confined' as const, pass: true };
+  const control = (id: string, outcome: 'reachable' | 'confined') => ({ id, outcome, pass: outcome === 'reachable' });
+
+  it('keeps confined results only when the tools ran and the search found what was there', () => {
+    expect(applyGuestControls([control('guest-tools', 'reachable'), control('guest-search-works', 'reachable'), confined]).at(-1)).toEqual(confined);
+    for (const failed of [[control('guest-tools', 'confined'), control('guest-search-works', 'reachable')], [control('guest-tools', 'reachable'), control('guest-search-works', 'confined')], []]) {
+      expect(applyGuestControls([...failed, confined]).at(-1)).toMatchObject({ outcome: 'unknown', pass: false });
+    }
+  });
+});
+
 describe('classifyProbe', () => {
-  const [assigned, sentinel] = planProbes(fixture);
+  const [, , assigned, sentinel] = planProbes(fixture);
 
   it('passes the assigned input only when its token comes back', () => {
     expect(classifyProbe(assigned!, { status: 0, stdout: tokens.assigned }, tokens)).toMatchObject({ outcome: 'reachable', pass: true });

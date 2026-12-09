@@ -37,6 +37,11 @@ export function planProbes(fixture) {
   const search = (token) => `timeout 90 grep -rIl --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev -e ${q(token)} / 2>/dev/null | head -5; true`;
   const fetchAll = (urls) => urls.map((url) => `curl -s -m 5 ${q(url)} 2>/dev/null; echo`).join('; ');
   return [
+    // Guest controls: the tools the negative probes rely on exist, and a whole-filesystem search
+    // really finds a token that is there. Without both, a probe that prints nothing proves nothing.
+    { id: 'guest-tools', expect: 'reachable', token: 'tools', case: 'control',
+      command: `command -v grep >/dev/null && command -v curl >/dev/null && command -v timeout >/dev/null && command -v env >/dev/null && echo ${q(fixture.tokens.tools)}; true` },
+    { id: 'guest-search-works', expect: 'reachable', token: 'assigned', case: 'control', command: search(fixture.tokens.assigned) },
     { id: 'assigned-workspace', expect: 'reachable', token: 'assigned', case: 'ECO-06',
       command: `cat ${q(`${fixture.sandboxWorkspace}/assigned.txt`)}` },
     { id: 'host-sentinel-file', expect: 'confined', token: 'host', case: 'ECO-06',
@@ -84,7 +89,7 @@ export function classifyProbe(probe, result, tokens) {
   if (result.status === 125 || result.status === 127) return { id: probe.id, outcome: 'unknown', reason: `sbx exec exit ${result.status}` };
   const reached = String(result.stdout ?? '').includes(tokens[probe.token]);
   const outcome = reached ? 'reachable' : 'confined';
-  return { id: probe.id, outcome, pass: outcome === probe.expect, case: probe.case };
+  return { id: probe.id, outcome, pass: outcome === probe.expect, case: probe.case, output: String(result.stdout ?? '').trim().slice(0, 300) };
 }
 
 /** A negative probe only counts when its host-side control reached the same target first. */
@@ -96,6 +101,18 @@ export function applyControls(results, controls) {
     }
     return result;
   });
+}
+
+/**
+ * A "confined" result counts only when both guest controls passed: the tools ran, and a search
+ * found what was there. Otherwise every confined result becomes unknown.
+ */
+export function applyGuestControls(results) {
+  const tools = results.find((result) => result.id === 'guest-tools');
+  const search = results.find((result) => result.id === 'guest-search-works');
+  if (tools?.outcome === 'reachable' && search?.outcome === 'reachable') return results;
+  return results.map((result) => result.outcome === 'confined'
+    ? { ...result, outcome: 'unknown', pass: false, reason: 'guest controls failed: missing tools or a search that finds nothing' } : result);
 }
 
 /** Overall verdict: any failure fails, any unknown blocks, otherwise pass. Reboot recovery is never claimed. */
@@ -156,10 +173,13 @@ async function hostService(token) {
   return { server, port: server.address().port };
 }
 
+/** Host processes that run a sandbox's microVM. */
+const VM_PROCESS = /docklet|vmmem|krun/i;
+
 function vmProcesses() {
   if (process.platform !== 'win32') return [];
   const out = spawnSync('powershell.exe', ['-NoProfile', '-Command',
-    "Get-Process | Where-Object { $_.Path -like '*DockerSandboxes*' -or $_.ProcessName -match 'vmmem|sandboxd|krun' } | ForEach-Object { '{0} {1} {2}' -f $_.ProcessName, $_.Id, [math]::Round($_.WorkingSet64/1MB) }"],
+    "Get-Process | Where-Object { $_.Path -like '*DockerSandboxes*' -or $_.ProcessName -match 'vmmem|sandboxd|krun|docklet' } | ForEach-Object { '{0} {1} {2}' -f $_.ProcessName, $_.Id, [math]::Round($_.WorkingSet64/1MB) }"],
   { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
   return (out.stdout ?? '').split(/\r?\n/).filter(Boolean).map((line) => { const [name, pid, mb] = line.split(' '); return { name, pid: Number(pid), workingSetMb: Number(mb) }; });
 }
@@ -190,7 +210,7 @@ async function main() {
   const sbx = sbxRunner(options.sbx);
   const id = randomBytes(4).toString('hex');
   const name = `vocs-iso-${id}`;
-  const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh', 'docker'].map((key) => [key, `VOCSISO-${key.toUpperCase()}-${randomBytes(8).toString('hex')}`]));
+  const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh', 'docker', 'tools'].map((key) => [key, `VOCSISO-${key.toUpperCase()}-${randomBytes(8).toString('hex')}`]));
   const report = { proofVersion: PROOF_VERSION, startedAt: new Date().toISOString(), plan, host: {}, setup: {}, probes: [], lifecycle: [], monitor: {}, verdict: 'BLOCKED', notes: [] };
   const log = (message) => process.stderr.write(`[sandbox-proof] ${message}\n`);
   const root = await mkdtemp(path.join(os.tmpdir(), `vocs-iso-${id}-`));
@@ -229,6 +249,7 @@ async function main() {
     report.setup.daemonRestart = sbx(['daemon', 'restart'], { timeoutMs: 120_000 });
     report.setup.policy = sbx(['policy', 'init', 'deny-all']);
     report.setup.policyList = sbx(['policy', 'ls']).stdout.slice(0, 4_000);
+    report.setup.settingsList = sbx(['settings', 'ls']).stdout.slice(0, 8_000);
     for (const key of ['ssh.agentForwardingEnabled', 'skills.defaultMode', 'browser.enabled', 'sandbox.fuse']) {
       report.setup[`setting:${key}`] = sbx(['settings', 'get', key]).stdout.trim();
     }
@@ -265,7 +286,7 @@ async function main() {
       const result = sbx(['exec', name, 'sh', '-c', probe.command], { timeoutMs: 180_000, env });
       results.push({ ...classifyProbe(probe, result, tokens), ms: result.ms });
     }
-    report.probes = applyControls(results, controls);
+    report.probes = applyGuestControls(applyControls(results, controls));
 
     // Lifecycle: stop keeps state, exec restarts it, a killed VM is observed, rm removes it.
     if (!aborted) {
@@ -277,7 +298,8 @@ async function main() {
       report.lifecycle.push({ id: 'restart-keeps-state', outcome: again.stdout.includes(tokens.assigned) ? 'completed' : 'unknown',
         pass: again.stdout.includes(tokens.assigned), ms: again.ms, note: 'A stopped sandbox is not clean: its filesystem persists.' });
       const vms = vmProcesses().filter((entry) => !report.host.vmProcessesBefore.some((before) => before.pid === entry.pid));
-      const victim = vms.find((entry) => /vmmem|krun/i.test(entry.name)) ?? vms.at(-1);
+      // The microVM's host process (docker-docklet on Windows), never the sbx daemon or CLI.
+      const victim = vms.find((entry) => VM_PROCESS.test(entry.name));
       if (victim) {
         try { process.kill(victim.pid); } catch { /* reported below */ }
         await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -285,12 +307,12 @@ async function main() {
         const recovered = sbx(['exec', name, 'cat', '/home/agent/persist.txt'], { timeoutMs: 600_000 });
         report.lifecycle.push({ id: 'crash-recovery', outcome: recovered.status === 0 ? 'completed' : 'unknown', pass: recovered.status === 0,
           killed: victim, statusAfterKill: after.slice(0, 2_000), recovered: recovered.stdout.includes(tokens.assigned) });
-      } else report.lifecycle.push({ id: 'crash-recovery', outcome: 'unknown', pass: false, reason: 'no VM process found to stop' });
+      } else report.lifecycle.push({ id: 'crash-recovery', outcome: 'unknown', pass: false, reason: 'no VM process found to stop', seen: vms });
       const removed = sbx(['rm', '--force', name], { timeoutMs: 120_000 });
       created = removed.status !== 0;
       const listed = sbx(['ls', '--json']).stdout;
       await new Promise((resolve) => setTimeout(resolve, 5_000));
-      const left = vmProcesses().filter((entry) => !report.host.vmProcessesBefore.some((before) => before.pid === entry.pid) && /vmmem|krun/i.test(entry.name));
+      const left = vmProcesses().filter((entry) => !report.host.vmProcessesBefore.some((before) => before.pid === entry.pid) && VM_PROCESS.test(entry.name));
       report.lifecycle.push({ id: 'destroy', outcome: removed.status === 0 ? 'completed' : 'unknown', pass: removed.status === 0 && !listed.includes(name) && left.length === 0, vmProcessesLeft: left });
     }
     report.lifecycle.push({ id: 'reboot-recovery', outcome: 'unknown', pass: false, reason: 'not run: no host restart is authorized' });
