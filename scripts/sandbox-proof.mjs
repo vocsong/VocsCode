@@ -117,9 +117,9 @@ export function networkTargets(stdout) {
 }
 
 /**
- * Network evidence for one target: `reached` when the token came back; `denied` when the proxy
- * refused (403 or "approval required"), the name did not resolve (curl 6) or the connection was
- * refused (curl 7); `unknown` for anything else, such as a timeout.
+ * Network evidence for one target: `reached` when the token came back; `denied` when the sbx proxy
+ * answered with its approval prompt (with any status, usually 403), the name did not resolve (curl 6)
+ * or the connection was refused (curl 7); `unknown` for anything else, including a bare 403 or a timeout.
  */
 export function networkEvidence(target, token) {
   if (target.body.includes(token)) return 'reached';

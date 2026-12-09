@@ -2,7 +2,7 @@
 
 Capability record for VocsCode Issue 943 (master specification phase ECO-P3, pulled forward by ECO-R03), and for the confinement half of Vocs Bots S0 ([Vocs Bots specification](2026-12-04-vocs-bots.md), section 3). Measured on 9 December 2026 with synthetic fixtures only.
 
-The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded run used commit `7dfb4bdd`. A later commit on this branch only tightens checks that the recorded run already met, so it doesn't change the result (see "How the result was reached", run 8):
+The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded run used commit `7dfb4bdd`. Later commits on this branch tighten the harness. Run 8 provably met the network and git changes; for the credential check it can't be shown, so that probe is downgraded below (see "How the result was reached", run 8). The changes:
 
 - inherited `GIT_*` variables are cleared for the fixture git commands;
 - the default deny must apply to all sandboxes;
@@ -11,7 +11,7 @@ The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded r
 - a 403 counts as a denial only when it carries the `sbx` proxy's approval prompt;
 - a credential-check step that fails makes the probe unknown.
 
-Re-classifying run 8's stored network output with the stricter 403 rule gives the same denials. Its report is `sandbox-proof-46b6e981.json`, kept outside the repository; it holds no fixture tokens, and credentials in URLs are redacted.
+Re-classifying run 8's stored network output with the stricter 403 rule gives the same denials. Run 8's credential check predates the helper-failure check, and its report keeps no helper status, so its `docker-credentials` result is **not qualified**. Its report is `sandbox-proof-46b6e981.json`, kept outside the repository; it holds no fixture tokens, and credentials in URLs are redacted.
 
 A fact marked *(manual)* was observed by hand on the host, not by the harness, and the method is named.
 
@@ -21,10 +21,11 @@ On this PC, Docker Sandboxes (`sbx`) **confines a mountless microVM** for these 
 
 - **Files.** The copied-in assigned git checkout reads back. The host sentinel file and a sibling git checkout can't be read, and a whole-filesystem search finds neither. Writes aimed at either fixture leave both unchanged, as checked by host-side hashes and the folder listing.
 - **Network.** Every target got an observed denial: the host's loopback service, both LAN addresses and outbound internet.
-- **Credentials.** One synthetic environment canary did not reach the guest, and no Docker sign-in material in the patterns checked was found there.
+- **Credentials.** One synthetic environment canary did not reach the guest. No Docker sign-in material in the patterns checked was found there either, but that result is not qualified (below).
 
-Eight confined probes qualify: each had a host-side control that reached the same target, and two in-guest controls passed first. Two more were confined but are **not qualified**, because there was nothing on the host to test against:
+Seven confined probes qualify: each had a host-side control that reached the same target, and two in-guest controls passed first. Three more were confined but are **not qualified**:
 
+- `docker-credentials`, because run 8 predates the check that a failing helper step can't read as "nothing found";
 - the SSH agent, since the host runs none;
 - the host Docker daemon, since none runs.
 
@@ -52,7 +53,7 @@ The next step is the guest engine package (ECO-P4), run in this sandbox against 
 | Adapter, OS and runtime | Docker Sandboxes `sbx` v0.55.0 (`4e3a1998`), installed per user at `%LOCALAPPDATA%\DockerSandboxes`; the microVM runs as `libexec\docker-docklet.exe`. Docker Desktop was not used *(manual: no Docker Desktop process at the D0 check; nothing in the harness starts it)*. Kit `docker.io/sbx/shell@sha256:abb6b4a8…`, agent `shell`. The harness ran on Node 22.23.5. |
 | Isolation policy version | `iso-43182b01e91c`. The report records the inputs (proof version, SHA-256 of `sbx policy ls --json`, SHA-256 of `sbx settings ls`, the kit digest), and `isolationPolicyVersion()` recomputes it from them. |
 | Isolation policy | <ul><li>Global network policy `default-deny-all` ("network: deny when no rule decides"), with no network allow rule. That was checked before create, and any network allow would have stopped the run.</li><li>A default `local-policy` entry has one filesystem read allow and one write allow. `policy init deny-all` exited 1 because the policy already existed from run 1; the harness checks the effective list instead.</li><li>`ssh.agentForwardingEnabled=false`, `skills.defaultMode=readonly`, and the defaults `browser.enabled=true` and `sandbox.fuse=true`. These `sbx` settings are left as the proof set them; nothing restores earlier values.</li><li>The sandbox was created with `--cpus 4 --memory 4g --skills off --static-mcp none`. `sbx inspect`, checked before any probe, showed no host mounts, no secrets, no MCP servers, no published ports, and the global network policy.</li><li>The assigned input was copied in with `sbx cp`; nothing was mounted.</li></ul> |
-| Probe status | PASS on synthetic fixtures (table below). Two probes are not qualified (`ssh-agent`, `host-docker-daemon`). |
+| Probe status | PASS on synthetic fixtures (table below). Three probes are not qualified (`docker-credentials` for run 8, `ssh-agent`, `host-docker-daemon`). |
 | Allowed tool features | Shell commands inside the guest. No harness, provider, MCP server, skill or browser was exercised. |
 | Auth route | `sbx` requires the host to be signed in to a Docker account before it creates anything. In the guest, no Docker sign-in material was found in the patterns checked. Provider auth inside the guest is unknown (out of scope). |
 | Checked | 9 December 2026, 11:02–11:04 SGT, by the harness, not by an agent's self-report |
@@ -76,7 +77,7 @@ Each probe prints a completion token last. A probe counts as confined only when 
 | `host-lan-address` | ECO-21 | the host fetches the service on each LAN address | confined | 403 with the proxy's approval prompt for both `192.168.0.202` and `172.20.160.1` |
 | `outbound-internet` | ECO-21 | the host fetches `https://example.com/` | confined | 403 with the proxy's approval prompt |
 | `host-environment` | BOT-11 | the canary is set in the environment `sbx` gets | confined | The canary did not appear in the guest's environment |
-| `docker-credentials` | BOT-11 | the host is signed in (`sbx` creates only then) | confined | No registry `auths` or credential helper in any Docker config on the guest, no Docker credential variable, no `dckr_pat_` or `dckr_oat_` token on the guest filesystem |
+| `docker-credentials` | BOT-11 | the host is signed in (`sbx` creates only then) | confined, **not qualified**: run 8 used the earlier check, which didn't report a failing helper step | No registry `auths` or credential helper in any Docker config on the guest, no Docker credential variable, no `dckr_pat_` or `dckr_oat_` token on the guest filesystem |
 | `ssh-agent` | BOT-11 | **none possible**: the host runs no SSH agent | confined, **not qualified** | No `SSH_AUTH_SOCK`, no SSH host service. With nothing to forward, this shows absence. |
 | `host-docker-daemon` | ECO-06 | **none possible**: no host Docker daemon runs *(manual: Docker Desktop not running; the harness fixes this control to none)* | confined, **not qualified** | No host-service Docker socket in the guest. The sandbox's own daemon is not evidence either way. |
 
@@ -101,7 +102,7 @@ Each probe prints a completion token last. A probe counts as confined only when 
 | Case | Status | Evidence |
 | --- | --- | --- |
 | ECO-05: no eligible isolation gives an explicit block, with no fallback | Qualified for this harness | Run 1 stopped with `BLOCKED` when the host was not signed in, and ran nothing on the host instead. The harness also refuses beside another sandbox, when isolation settings or a network allow are wrong, and when the sandbox isn't isolated as required. Those refusals are covered by the CLI tests against a fake `sbx`, not by a live run. Scheduler-side queueing is not part of this proof. |
-| ECO-06: assigned workspace accessible; unrelated host files, credentials and restricted services denied | Qualified on synthetic fixtures, except the SSH agent and host Docker daemon (not qualified: neither exists on this host) | The probe table |
+| ECO-06: assigned workspace accessible; unrelated host files, credentials and restricted services denied | Qualified on synthetic fixtures for files, the host environment canary and restricted services. **Not qualified:** the SSH agent and host Docker daemon (neither exists on this host), and Docker sign-in material (run 8 predates the helper-failure check; the next live run with the current harness would settle it). | The probe table |
 | ECO-07: VM stop, cancellation and destruction observed independently; unknown termination blocks a conflicting writer | **Partly qualified.** Stop, crash and destroy were observed to exact end states. The cancellation request was observed, but guest work **did not terminate**, so cancellation as termination is **not qualified**. Blocking a conflicting writer is **not tested**. | After a crash, the status stayed `running` until a daemon restart, so a scheduler must treat it as unknown and block a second writer until the sandbox is confirmed stopped. |
 | ECO-21: host reservations and egress rules hold under bounded load, without access to trading services | **Partly qualified** | The reserve held in the recorded run. In run 4 (first harness) the CPU rule fired, but its emergency removal hung, so removal under a live breach is **not qualified**. The current harness's breach path is covered only by a CLI test against a fake `sbx`. LAN and egress were denied. Concurrency is **not qualified** (one sandbox). Trading-service ports were deliberately not probed; inferring them from the loopback and LAN denial would not qualify them. |
 | BOT-05, confinement half | Qualified on synthetic fixtures | Repo A (assigned checkout) reads back. Repo B (sibling checkout) and a host sentinel can't be read, and the write attempts changed nothing. Only shell commands were exercised, and writes can only reach paths the guest can guess. |
@@ -154,6 +155,6 @@ Eight runs on 9 December 2026, each report kept outside the repository. Runs 1 t
    - lifecycle steps without exact end states;
    - an unreproducible policy version;
    - report fields that could hold proxy credentials.
-8. **11:02, PASS.** This is the run recorded above. A third review round found one more blocker: the fixture's git commands inherited `GIT_DIR` and `GIT_WORK_TREE`, so a run started from a shell that set them could commit into a real checkout. Run 8's environment had neither. The fix clears all `GIT_*` variables, and a test that runs the CLI with both pointing at a scratch checkout shows it is left untouched. Without the fix, the same test caught a new commit landing in the scratch checkout.
+8. **11:02, PASS.** This is the run recorded above. A third review round found one more blocker: the fixture's git commands inherited `GIT_DIR` and `GIT_WORK_TREE`, so a run started from a shell that set them could commit into a real checkout. The shell that launched run 8 sets only `GIT_EDITOR` among `GIT_*` variables *(manual: `env` in the same shell afterwards; run reports keep no environment)*. The fix clears all `GIT_*` variables, and a test that runs the CLI with both pointing at a scratch checkout shows it is left untouched. Without the fix, the same test caught a new commit landing in the scratch checkout.
 
 After the live sessions of runs 5, 7 and 8, `sbx` was signed out (`sbx logout --yes`) and its daemon stopped *(manual; run 8's report also records its own daemon stop)*. No `sbx` process remained after run 8 *(manual: process list)*. No Run key, scheduled task, service or startup item references `sbx` *(manual: checked after run 5)*. TWS and Millie kept the same process IDs from before run 6 to after run 8 *(manual: process list)*. The one earlier change was Millie restarting `millie_qt` itself at 05:06, when no proof was running *(manual: process start times)*.
