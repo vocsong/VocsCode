@@ -66,7 +66,8 @@ describe.runIf(enabled)('MCP control settings', () => {
       timeout: 60_000
     });
     const win = await app.firstWindow();
-    await expect.poll(() => fs.access(retiredAudit).then(() => true, () => false)).toBe(false);
+    // Only "no such file" proves removal: an access error would leave the file in place.
+    await expect.poll(() => fs.access(retiredAudit).then(() => 'present', (e: NodeJS.ErrnoException) => e.code ?? 'error')).toBe('ENOENT');
     await openMcpControl(win);
     await win.getByText('Vocs relay connection', { exact: true }).waitFor();
     // The retired paired-browser access offers nothing on this page.

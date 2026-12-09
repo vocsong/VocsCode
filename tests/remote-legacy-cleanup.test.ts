@@ -9,6 +9,16 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RemoteHost } from '../src/main/remote/host';
 import { retireLegacyRemoteState } from '../src/main/remote/legacy-cleanup';
+import { SecretStore } from '../src/main/secrets';
+
+// The real SecretStore in plain node: a stand-in for Electron's OS encryption.
+const safeStorageMock = vi.hoisted(() => ({
+  isEncryptionAvailable: () => true,
+  getSelectedStorageBackend: () => 'gnome_libsecret',
+  encryptString: (s: string) => Buffer.concat([Buffer.from('enc|'), Buffer.from(s, 'utf8')]),
+  decryptString: (b: Buffer) => b.toString('utf8').slice(4)
+}));
+vi.mock('electron', () => ({ safeStorage: safeStorageMock }));
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -103,6 +113,33 @@ describe('retired paired-browser state on an upgraded computer', () => {
     rmSync(p.audit, { recursive: true, force: true });
     await p.run();
     expect(p.vault.has('remote-enroll')).toBe(false);
+  });
+
+  it('survives a failed secret-store write: the next start reloads the secret from disk and clears it', async () => {
+    const userData = mkdtempSync(path.join(tmpdir(), 'vocs-legacy-secret-'));
+    dirs.push(userData);
+    const open = async () => {
+      const store = new SecretStore(userData, () => undefined, { sessionOnly: ['remote-host', 'remote-enroll'] });
+      await store.load();
+      return store;
+    };
+    const host = { dropLegacyCredentialFields: async () => undefined };
+    const logs: Array<{ level: string; message: string }> = [];
+    const log = (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void logs.push({ level, message });
+    // What the earlier build left on disk.
+    await (await open()).set('remote-enroll', 'old-enroll-secret');
+
+    // The upgraded build starts, and its one write fails (a full disk, a locked file).
+    const started = await open();
+    vi.spyOn(started as unknown as { persist(): Promise<void> }, 'persist').mockRejectedValueOnce(new Error('disk full'));
+    await retireLegacyRemoteState({ secrets: started, host, userData, log });
+    expect(logs.some((l) => l.level === 'warn' && l.message.includes('legacy enrollment secret'))).toBe(true);
+
+    // Relaunch: the profile still holds the secret, and this start removes it for good.
+    const relaunched = await open();
+    expect(relaunched.has('remote-enroll')).toBe(true);
+    await retireLegacyRemoteState({ secrets: relaunched, host, userData, log });
+    expect((await open()).has('remote-enroll')).toBe(false);
   });
 
   it('leaves a computer that never used paired-browser access untouched', async () => {

@@ -159,8 +159,26 @@ it.each([
     const cross = await pairRequest(accountB, a.hostId);
     expect(cross.status).toBe(409);
     expect(await cross.json()).toMatchObject({ error: 'host-offline' });
-    // And A's code lives only in A's Hub: B's signed-in session cannot claim it.
-    await expect(b.owner.pair({ relayBase: origin, code: minted.code as string, deviceName: 'Wrong account' })).rejects.toThrow('claim failed: 401');
+    // A pending code A's computer mints (as released desktops do) lives only in A's Hub. Routed to
+    // A's Hub, B's claim of a pending code would succeed; isolated, it finds nothing.
+    const started = await fetch(`${origin}/v1/pair/start?device=${encodeURIComponent(a.hostId)}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${aAccess}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Account A PC', platform: 'test' })
+    });
+    expect(started.status).toBe(200);
+    const pending = await started.json() as { code?: unknown };
+    expect(typeof pending.code).toBe('string');
+    const claim = async (accountId: string) => makeOwnerFetch(accountId)(`${origin}/v1/pair/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: pending.code, webPub: publicOf(await generateKeyIdentity()), name: 'Legacy browser' })
+    });
+    expect((await claim(accountB)).status).toBe(401);
+    // Control: the same code was claimable all along, in its own account.
+    const ownClaim = await claim(accountA);
+    expect(ownClaim.status).toBe(200);
+    expect(typeof (await ownClaim.json() as { pollToken?: unknown }).pollToken).toBe('string');
   } finally {
     await a.owner.revokeDevice(a.hostId).catch(() => undefined);
     await b.owner.revokeDevice(b.hostId).catch(() => undefined);

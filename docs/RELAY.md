@@ -170,8 +170,8 @@ set, and the delete is retried on the next connect. Log lines: `remote: deleted 
 an earlier version left at the relay` and `remote: could not delete the old transcript mirror yet;
 retrying on the next connect`. A computer that never connects again leaves its copy at the relay.
 Thirty days after the last upload (`MIRROR_TTL_MS` in `relay/src/mirror-store.ts`) the relay stops
-serving it, but it deletes expired entries only when a read, list or upload touches them; there is
-no scheduled purge, so an untouched copy can stay stored, sealed and unserved. No shipped client
+serving it, but it deletes an expired entry only when a targeted read or an upload touches it
+(listing only filters it out); there is no scheduled purge, so an untouched copy can stay stored, sealed and unserved. No shipped client
 reads mirrors any more: the browser client was removed in v0.12.0. The relay follow-up that removes
 the mirror routes should delete stored mirrors with them.
 
