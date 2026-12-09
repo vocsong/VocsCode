@@ -1,6 +1,15 @@
 # Vocs relay
 
-The routing service for Vocs Code remote access (see [docs/REMOTE-ACCESS.md](../docs/REMOTE-ACCESS.md)).
+The service behind the desktop's relay connection (see [docs/RELAY.md](../docs/RELAY.md)): Connect
+with Vocs registration, External MCP control and the analytics dashboard.
+
+**Paired-browser access is retired on the desktop.** From the first release after v0.14.0, desktops
+no longer pair browsers, relay end-to-end encrypted browser sessions or upload transcript mirrors.
+The relay's pairing, mirror, `/v1/ws/client`, `/v1/ws/ticket`, `/v1/owner/hosts` and
+`/v1/owner/pair-request` routes stay only because released desktops (v0.14.0 and older) still call
+them; they are removed in a follow-up once those desktops are gone
+([docs/RELAY.md](../docs/RELAY.md#retired-paired-browser-access)). Their decisions of record are in
+[docs/REMOTE-ACCESS.md](../docs/REMOTE-ACCESS.md).
 
 ## Deploy and recovery
 
@@ -51,11 +60,12 @@ Then, by hand:
 
 - Test sign-in, callback, session expiry and sign-out in a browser, and confirm a valid cookie
   serves `/dashboard/` with CSP; unauthenticated assets and code claims must still be refused.
-- Run `npm run test:remote-live` against the incumbent account (it must execute, not skip), then
-  the two-account isolation check before admitting more accounts.
+- Connect a desktop on the released version from **Settings → MCP control**: it shows `online`,
+  lists itself under Your computers and appears on the dashboard. Then run the two-account isolation
+  check before admitting more accounts.
 - Confirm the relay's `workers.dev` hostname does not answer.
-- Still owed (owner): revoke orphaned host devices and smoke leftovers in Settings → Remote access
-  (Revoke all if in doubt), after updating each desktop.
+- Still owed (owner): remove orphaned host devices and smoke leftovers in Settings → MCP control
+  (Remove all if in doubt), after updating each desktop.
 
 ## Request budgets
 
@@ -66,7 +76,7 @@ See `src/edge.ts` (limits in `wrangler.jsonc`, checks in `tests/relay-edge.test.
 `ENROLL_TOKEN` is described in the [secret inventory](#secret-inventory). New accounts enroll via
 **Connect with Vocs**; never give them the incumbent's manual secret. A leaked secret can request
 pairing codes (a desktop still approves), so rotate it. Rotation does not revoke devices: to cut
-off a lost or compromised device use Revoke, or Settings → Remote access → Revoke all.
+off a lost or compromised device use Remove, or Settings → MCP control → Remove all.
 
 To rotate it:
 
@@ -76,12 +86,13 @@ To rotate it:
    prompt. An unauthenticated `/v1/pair/start` must still answer 403.
 3. In the vocs.io repo, run `npx wrangler secret put RELAY_ENROLL_TOKEN -c code/wrangler.jsonc` with
    the same value; owner routes refuse requests if the copies differ.
-4. A desktop the relay no longer recognizes (revoked, or pointed at a different relay) may need the
-   current value to re-enroll. Start one pairing, then let the code expire or deny it, and confirm
+4. A desktop the relay no longer recognizes (revoked, or pointed at a different relay) registers
+   again with Connect with Vocs. Current desktops have no field for the secret; only released
+   desktops (v0.14.0 and older) on the legacy account that never paired could still use it. Confirm
    no temporary device remains in the device list.
 
-If a rollout goes wrong, re-enter the new value on the affected desktop; do not roll back to a
-value suspected of compromise. A Worker code rollback does not restore an old secret.
+If a rollout goes wrong, re-enter the new value on the affected released desktop (or update it and
+use Connect with Vocs); do not roll back to a value suspected of compromise. A Worker code rollback does not restore an old secret.
 
 ## Account routing secrets
 

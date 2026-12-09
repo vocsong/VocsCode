@@ -1,7 +1,7 @@
 /** Settings workspace shell: section navigation, search, and page routing. */
 import { useEffect, useRef, useState } from 'react';
 import type { AppSettings } from '../../../shared/types';
-import { invoke, isMac, isWeb } from '../api';
+import { invoke, isMac } from '../api';
 import { SETTINGS_GROUPS, SETTINGS_PAGES, searchSettings, type SettingsSection } from '../settings-catalog';
 import { clearRequestedSettingsSection, openSettings, peekRequestedSettingsSection, subscribeSettingsSection } from '../settings-nav';
 import { useStore } from '../store';
@@ -20,7 +20,7 @@ import { BotsPreviewSection } from './settings/BotsPreviewSection';
 import { GeneralSection, HousekeepSection } from './settings/GeneralSection';
 import { AcpAgentsSection, HarnessesSection } from './settings/HarnessesSection';
 import { ProvidersSection } from './settings/ProvidersSection';
-import { RemoteSection } from './settings/RemoteSection';
+import { RelayConnectionSection } from './settings/RelayConnectionSection';
 import { BackgroundModelFields, SessionDefaultsSection } from './settings/SessionDefaultsSection';
 import { ShortcutsSection } from './settings/ShortcutsSection';
 import { SoundSection } from './settings/SoundSection';
@@ -33,7 +33,7 @@ export { openSettings };
 
 type Section = SettingsSection;
 
-const availableSection = (section: Section) => section === 'sound' && isWeb ? 'general' : section;
+const availableSection = (section: Section) => section;
 
 export function SettingsView() {
   const settings = useStore((s) => s.settings)!;
@@ -153,9 +153,9 @@ export function SettingsView() {
               {section === 'terminal' && <TerminalSection settings={settings} update={update} />}
               {section === 'account' && <VocsAccountSettings />}
               {section === 'providers' && <ProvidersSection settings={settings} />}
-              {section === 'sound' && !isWeb && <SoundSection settings={settings} update={update} />}
+              {section === 'sound' && <SoundSection settings={settings} update={update} />}
               {section === 'voice' && <>
-                {!isWeb && <Button variant="ghost" onClick={() => navigate('sound', 'sound-microphone', true)}>Choose microphone in Sound</Button>}
+                <Button variant="ghost" onClick={() => navigate('sound', 'sound-microphone', true)}>Choose microphone in Sound</Button>
                 <VoiceSection settings={settings} />
               </>}
               {section === 'harnesses' && <HarnessesSection settings={settings} update={update} />}
@@ -165,7 +165,7 @@ export function SettingsView() {
               {section === 'pi' && <PiSection />}
               {section === 'acp' && <AcpAgentsSection settings={settings} update={update} />}
               {section === 'remote' && <>
-                <SettingsGroup id="remote-browser" title="Browser access" icon="globe"><RemoteSection settings={settings} update={update} /></SettingsGroup>
+                <SettingsGroup id="remote-connection" title="Vocs relay connection" icon="globe"><RelayConnectionSection settings={settings} /></SettingsGroup>
                 <SettingsGroup id="remote-controllers" title="External MCP control" description="Experimental · Connect a controller with explicit desktop grants." icon="shield"><ControlSettings /></SettingsGroup>
                 <LocalControlSettings />
               </>}

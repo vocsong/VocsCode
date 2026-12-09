@@ -9,7 +9,7 @@ import { modelName as formatModelName } from '../../../shared/model-names';
 import { rememberedModel, resolveNewSessionDefaults, withFolderSessionDefaults } from '../../../shared/session-defaults';
 import { harnessRoutedText, type HarnessCommand } from '../../../shared/harness-commands';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../../../shared/shared-skills';
-import { canInvoke, invoke, isWeb, modKey } from '../api';
+import { canInvoke, invoke, modKey } from '../api';
 import { extractDroppedFiles, isFileDrag, readAttachments } from '../attachments';
 import { rememberEffort, rememberWithoutEffort } from '../sessionActions';
 import { useStore } from '../store';
@@ -314,7 +314,7 @@ export function NewSessionDialog() {
     };
   }, [wantsSuggestion, promptText]);
   const ready = !!projectRoot && !modelsLoading && folderIsRepo !== undefined && (!isolate || !!branchPrefix);
-  const canStartShared = !isWeb && canInvoke('sharedSkills:startSession') && sharedSkillSupported(harness);
+  const canStartShared = canInvoke('sharedSkills:startSession') && sharedSkillSupported(harness);
   const sharedBlocked = !!(images.length || files.length || goal.trim());
   const listShared = canStartShared && canInvoke('sharedSkills:list') && !sharedBlocked;
   const canSearchProject = !!projectRoot && canInvoke('fs:searchProject');
@@ -322,7 +322,7 @@ export function NewSessionDialog() {
     if (sharedPin && parseSharedSkillCommand(next)?.name !== sharedPin.name) setSharedPin(undefined);
     setPrompt(next);
   };
-  const canListPi = harness === 'pi' && !!projectRoot && !isWeb && canInvoke('pi:firstPromptCommands');
+  const canListPi = harness === 'pi' && !!projectRoot && canInvoke('pi:firstPromptCommands');
   const [piCommands, setPiCommands] = useState<{ projectRoot: string; piRuntime: PiRuntime; entries: HarnessCommand[]; failed?: boolean }>();
   const piCommandsMatch = canListPi && piCommands?.projectRoot === projectRoot && piCommands.piRuntime === piRuntime;
   const localCommands = piCommandsMatch ? piCommands.entries : [];

@@ -157,10 +157,10 @@ switches are read in `tests/smoke.live.test.ts`.
   status, and no error/stopped outcome.
 - If the runtime is unavailable, record the gap and leave the PR open unless it has a valid
   [owner waiver](RELEASING.md#owner-waiver-for-manual-live-checks).
-- Deployed relay smoke (`npm run test:remote-live`; inputs in the header of
-  `tests/smoke.remote-live.test.ts`): never run it against a shared account without authorization.
-  A failed run can still leave devices when neither side receives credentials; inspect/revoke them
-  through an existing authenticated desktop before rerunning.
+- Deployed relay checks: after an authorized relay deploy, run the
+  [live verification checklist](RELAY.md#live-verification). Never run it against a shared account
+  without authorization, and remove any test computer it registers from **Settings → MCP control**.
+  The paired-browser smoke (`test:remote-live`) was retired with paired-browser access.
 
 ### Pi OAuth parity (manual sign-in, two live prompts)
 

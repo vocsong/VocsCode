@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { containsPullRequestShorthand, githubRepoFromUrl, isGithubRepoSlug } from '../../../shared/github-pull-request';
 import type { SessionMeta, TranscriptItem } from '../../../shared/types';
-import { canInvoke, invoke, isWeb } from '../api';
-import { useTranscriptCapabilities } from '../capabilities';
+import { canInvoke, invoke } from '../api';
 import { installMarkdownHandlers } from '../markdown';
 import { useStore } from '../store';
 import { findCachedTranscriptAncestor, hasTranscriptDelta, recordTranscriptDelta } from '../transcript-delta';
@@ -133,7 +132,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     if (firstDiff > 0) recordTranscriptDelta(items, prev, firstDiff);
   }
   prevItemsRef.current = items;
-  const sessionProcesses = useStore((s) => (isWeb ? EMPTY : (s.processSummary?.bySession?.[session.id] ?? EMPTY)));
+  const sessionProcesses = useStore((s) => s.processSummary?.bySession?.[session.id] ?? EMPTY);
   const loaded = useStore((s) => s.loaded[session.id]);
   const transcriptError = useStore((s) => s.transcriptErrors[session.id]);
   const loadTranscript = useStore((s) => s.loadTranscript);
@@ -145,10 +144,10 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   // Subscribe once at the transcript level with primitive selectors so individual AssistantMessage
   // rows never run `s.sessions.find(...)` on every session status/usage push.
   const storeCwd = useStore((s) => s.sessions.find((candidate) => candidate.id === session.id)?.cwd);
-  const canOpenPr = useStore((s) => !isWeb && s.activeId === session.id && s.sessions.some((candidate) => candidate.id === session.id));
+  const canOpenPr = useStore((s) => s.activeId === session.id && s.sessions.some((candidate) => candidate.id === session.id));
   const prRepo = githubRepoFromUrl(session.pullRequest?.url);
   const needsRepoSlug = useMemo(
-    () => !prRepo && !isWeb && listHasPrShorthand(items),
+    () => !prRepo && listHasPrShorthand(items),
     [prRepo, items]
   );
   const [resolvedRepo, setResolvedRepo] = useState<{ sessionId: string; cwd: string; slug: string | undefined } | null>(null);
@@ -168,7 +167,6 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   }, [needsRepoSlug, session.id, session.cwd]);
   const githubRepo = prRepo ?? (resolvedRepo?.sessionId === session.id && resolvedRepo.cwd === session.cwd ? resolvedRepo.slug : undefined);
   const sessionCtx = useMemo(() => ({ cwd: storeCwd, canOpenPr, githubRepo }), [storeCwd, canOpenPr, githubRepo]);
-  const caps = useTranscriptCapabilities();
   const ref = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
   const activeRef = useRef(active);
@@ -204,7 +202,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     },
     [session.id]
   );
-  const canEdit = caps.editAndResend && session.config.harness === 'native' && session.status === 'idle';
+  const canEdit = session.config.harness === 'native' && session.status === 'idle';
 
   const chunks = useMemo(() => groupTranscript(items, showThinking), [items, showThinking]);
   const running = session.status === 'running' || session.status === 'starting';
@@ -348,8 +346,8 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
       if (canOpenTranscriptPullRequest(session, state.activeId) && state.openPullRequestLink(session.id, url)) return;
       void invoke('app:openExternal', { url });
     };
-    return installMarkdownHandlers(el, openLink, !isWeb && caps.openFile ? openFile : undefined);
-  }, [openFile, caps.openFile, session]);
+    return installMarkdownHandlers(el, openLink, openFile);
+  }, [openFile, session]);
 
   // While the find bar is open, follow-the-stream would keep yanking the view away from matches.
   useEffect(() => {
@@ -572,7 +570,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
   return (
     <div className="transcript-wrap">
       <TranscriptSessionContext.Provider value={sessionCtx}>
-        <div className={`transcript ${virtual ? 'virtual' : ''} ${caps.openFile ? '' : 'no-file-links'}`} ref={ref} onScroll={onScroll} onContextMenu={caps.contextMenu ? onContextMenu : undefined}>
+        <div className={`transcript ${virtual ? 'virtual' : ''}`} ref={ref} onScroll={onScroll} onContextMenu={onContextMenu}>
           {!loaded && !transcriptError && <div className="transcript-loading"><Spinner /> Loading…</div>}
           {!loaded && transcriptError && (
             <div className="transcript-error callout warn" role="alert">
@@ -590,7 +588,6 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
             </div>
           )}
           {virtual && range.start > 0 && <div className="transcript-spacer" style={{ height: tops[range.start] }} aria-hidden />}
-          {caps.header}
           {loaded && transcriptStart > 0 && (
             <div className="transcript-more">
               <Button size="sm" variant="ghost" icon="chevron" onClick={() => void loadEarlier(session.id)}>
