@@ -2,7 +2,12 @@
 
 Capability record for VocsCode Issue 943 (master specification phase ECO-P3, pulled forward by ECO-R03), and for the confinement half of Vocs Bots S0 ([Vocs Bots specification](2026-12-04-vocs-bots.md), section 3). Measured on 9 December 2026 with synthetic fixtures only.
 
-The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded run used commit `7dfb4bdd`. Its report is `sandbox-proof-46b6e981.json`, kept outside the repository; it holds no fixture tokens, and credentials in URLs are redacted.
+The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded run used commit `7dfb4bdd`. A later commit on this branch only tightens checks that the recorded run already met, so it doesn't change the result (see "How the result was reached", run 8):
+
+- inherited `GIT_*` variables are cleared for the fixture git commands;
+- the default deny must apply to all sandboxes;
+- the cancel client must exit after the kill is sent;
+- proxy settings are masked whole in the report. Its report is `sandbox-proof-46b6e981.json`, kept outside the repository; it holds no fixture tokens, and credentials in URLs are redacted.
 
 A fact marked *(manual)* was observed by hand on the host, not by the harness, and the method is named.
 
@@ -50,7 +55,7 @@ The next step is the guest engine package (ECO-P4), run in this sandbox against 
 
 ## Probe results
 
-The probes ran only after two guest controls passed:
+Every probe's classification depends on two guest controls; if either fails, every confined result becomes unknown. All probes run, and the controls are applied when the results are read:
 
 - `guest-tools`: every tool the probes use exists (`grep`, `curl`, `timeout`, `env`, `find`, `cat`, `head`, `tr`, `ls`, `printf`).
 - `guest-search-works`: a whole-filesystem search found the assigned token.
@@ -83,9 +88,9 @@ Each probe prints a completion token last. A probe counts as confined only when 
 | Crash | The microVM process (`docker-docklet`, PID 28716, from the `sbx` install) was killed and confirmed gone. `sbx` still listed the sandbox as `running` 33.5 s later. A daemon restart (11.6 s) then showed `stopped`, and an `exec` that exited 0 restarted the sandbox with its state. |
 | Destroy | `rm --force` succeeded on the first attempt. Absence was confirmed twice, 5 s apart, and no VM process remained. |
 | Reboot recovery | Not run: no host restart is authorized |
-| Host memory | 29.7 GiB free before, at least 26.8 GiB throughout, 30.7 GiB after. The VM process used about 760 MB working set against the 4 GiB cap. |
+| Host memory | Sampled throughout: 29.7 GiB free before, at least 26.8 GiB throughout, 30.7 GiB after. The VM process used about 760 MB working set against the 4 GiB cap. |
 | Host CPU | At most 43%, never above 50%, over 50 samples. The monitor runs on its own thread every 2 s; on a breach it makes one removal attempt, and the run stops at its next check between `sbx` calls. It can't interrupt a call already in progress. |
-| Disk | About 2.4 GB on C: *(manual: folder sizes of `%LOCALAPPDATA%\DockerSandboxes` after the run)*: 2.0 GB of `sbx` images and state, with two kit digests seen across the runs, plus 402 MB of binaries. The work drive G: was not used. |
+| Disk | **Not measured during provisioning (D1), so not qualified.** After the runs, `sbx` used about 2.4 GB on C: *(manual: folder sizes of `%LOCALAPPDATA%\DockerSandboxes`)*: 2.0 GB of images and state, with two kit digests seen across the runs, plus 402 MB of binaries. The work drive G: was not used. |
 
 ## Acceptance
 
@@ -103,6 +108,24 @@ Each probe prints a completion token last. A probe counts as confined only when 
 - **Other forms of the host's Docker token.** The probe never sends the real token in to search for it, so the token in another encoding or form isn't ruled out. Likewise, only one environment canary was tested.
 - **Default settings with a mount.** The effect of the `local-policy` filesystem allows, `browser.enabled` and `sandbox.fuse` on a sandbox that has a workspace mount isn't known.
 - **Untested scope.** Reboot recovery, mounted workspaces, more than one sandbox at a time, and any harness or provider inside the guest.
+
+## Limits of the harness
+
+These are recorded rather than fixed, because `sbx` exposes nothing better to check against.
+
+- **VM ownership is inferred, not bound.** `sbx` doesn't link a VM process to its sandbox. The crash step kills the VM process only when all of these hold:
+  - it is the only one on the machine;
+  - it runs from the `sbx` install;
+  - it started after this run's create;
+  - `sbx` lists only this sandbox, running, before and after the scan.
+
+  Another tool creating a sandbox in that window would defeat this.
+- **The daemon isn't exclusive.** The run refuses to start beside another sandbox, but it can't stop another invocation from creating one later on the same daemon.
+- **Settings are hashed from `sbx settings ls`,** which abbreviates long values. A change hidden behind an abbreviation wouldn't change the policy version.
+- **A 403 is read as the proxy's denial.** That holds because neither the host fixture service nor `https://example.com/` returns 403 itself.
+- **A search that errors (other than a timeout) and finds nothing reads as confined.** Full scans hit unreadable files routinely. The guest search control, which must find a planted token, is what guards against a search that can't run at all.
+- **A create still running in the daemon after the CLI timed out** is treated as removed once two listings 5 s apart don't show it.
+- **The reserve monitor makes one removal attempt on a breach.** It can't interrupt an `sbx` call already in progress; the run stops at its next check. Its CLI test shows the run stopping with no sandbox left, not that the monitor's own removal did it.
 
 ## How the result was reached
 
@@ -128,6 +151,6 @@ Eight runs on 9 December 2026, each report kept outside the repository. Runs 1 t
    - lifecycle steps without exact end states;
    - an unreproducible policy version;
    - report fields that could hold proxy credentials.
-8. **11:02, PASS.** This is the run recorded above.
+8. **11:02, PASS.** This is the run recorded above. A third review round found one more blocker: the fixture's git commands inherited `GIT_DIR` and `GIT_WORK_TREE`, so a run started from a shell that set them could commit into a real checkout. Run 8's environment had neither. The fix clears all `GIT_*` variables, and a test that runs the CLI with both pointing at a scratch checkout shows it is left untouched. Without the fix, the same test caught a new commit landing in the scratch checkout.
 
 After each live session, `sbx` was signed out (`sbx logout --yes`) and its daemon stopped. No `sbx` process remained after run 8 *(manual: process list)*. No Run key, scheduled task, service or startup item references `sbx` *(manual: checked after run 5)*. TWS and Millie kept the same process IDs from before run 6 to after run 8 *(manual: process list)*. The one earlier change was Millie restarting `millie_qt` itself at 05:06, when no proof was running.

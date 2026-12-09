@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   applyControls, applyGuestControls, breach, classifyProbe, inspectProblems, networkEvidence, networkTargets, ownedVmProcess, planProbes,
-  isolationPolicyVersion, redactSecrets, REQUIRED_LIFECYCLE, settingProblems, statusOf, TOKEN_KEYS, verdict, type ProofFixture, type ProbeResult, type TokenKey,
+  fixtureGitEnv, isolationPolicyVersion, redactSecrets, REQUIRED_LIFECYCLE, settingProblems, statusOf, TOKEN_KEYS, verdict, type ProofFixture, type ProbeResult, type TokenKey,
 } from '../scripts/sandbox-proof.mjs';
 
 const tokens = Object.fromEntries(TOKEN_KEYS.map((key) => [key, `VOCSISO-${key.toUpperCase()}-0123456789abcdef`])) as Record<TokenKey, string>;
@@ -192,6 +192,9 @@ describe('ownership and isolation checks', () => {
     expect(settingProblems({ sshSetting: 'false', policyList: 'default-deny-all local all network: deny when no rule decides\nlocal-policy local all network: 1 allow' }))
       .toEqual(['a network allow rule is in effect']);
     expect(settingProblems({ sshSetting: 'false', policyList: 'default-deny-all local all network: deny', statuses: { 'daemon restart': 1 } })).toEqual(['daemon restart exited 1']);
+    // A deny that applies to one other sandbox is not a global deny.
+    expect(settingProblems({ sshSetting: 'false', policyList: 'POLICY SOURCE APPLIES TO SUMMARY\nsbx-deny-all local other-box network: deny' }))
+      .toEqual(['no deny-all network policy is in effect for all sandboxes']);
   });
 
   it('makes the isolation policy version from its recorded inputs alone', () => {
@@ -201,8 +204,16 @@ describe('ownership and isolation checks', () => {
     expect(isolationPolicyVersion({ ...inputs, settingsSha256: 'c'.repeat(64) })).not.toBe(isolationPolicyVersion(inputs));
   });
 
+  it('runs the fixture git commands with no inherited GIT_ variables', () => {
+    const env = fixtureGitEnv({ PATH: 'p', GIT_DIR: '/real/.git', GIT_WORK_TREE: '/real', GIT_INDEX_FILE: '/real/.git/index', git_dir: 'x' }, path.resolve('fixture-root'));
+    expect(Object.keys(env).filter((key) => /^GIT_/i.test(key)).sort()).toEqual(['GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']);
+    expect(env.PATH).toBe('p');
+  });
+
   it('redacts credentials in URLs before they reach the report', () => {
-    expect(redactSecrets('proxy http://user:s3cret@proxy.invalid:3128 and https://plain.example/')).toBe('proxy http://<redacted>@proxy.invalid:3128 and https://plain.example/');
+    expect(redactSecrets('source http://user:s3cret@host.invalid:3128 and https://plain.example/')).toBe('source http://<redacted>@host.invalid:3128 and https://plain.example/');
+    // A proxy setting is masked whole, even when the listing cut its URL short before the credentials end.
+    expect(redactSecrets('  proxy.sandbox   http://user:s3cr…\nkit.trustedSigners  x')).toBe('  proxy.sandbox   <redacted>\nkit.trustedSigners  x');
   });
 
   it('requires a sandbox with no mounts, secrets, MCP servers or published ports on the global policy', () => {
@@ -222,14 +233,14 @@ describe('ownership and isolation checks', () => {
 
 describe('the CLI against a fake sbx', () => {
   const fakeSbx = path.resolve('tests', 'fixtures', 'fake-sbx.mjs');
-  const runProof = (scenario: string, extra: string[] = []) => {
+  const runProof = (scenario: string, extra: string[] = [], extraEnv: Record<string, string> = {}) => {
     const dir = tempDir('iso-cli-');
     const log = path.join(dir, 'calls.log');
     const stateFile = path.join(dir, 'state.json');
     writeFileSync(log, '');
     const out = path.join(dir, 'out');
     const result = spawnSync(process.execPath, ['scripts/sandbox-proof.mjs', '--run', '--out', out, '--sbx', fakeSbx, '--min-free-gb', '0', '--max-cpu', '101', ...extra], {
-      encoding: 'utf8', timeout: 170_000, env: { ...process.env, FAKE_SBX_SCENARIO: scenario, FAKE_SBX_LOG: log, FAKE_SBX_STATE: stateFile },
+      encoding: 'utf8', timeout: 170_000, env: { ...process.env, ...extraEnv, FAKE_SBX_SCENARIO: scenario, FAKE_SBX_LOG: log, FAKE_SBX_STATE: stateFile },
     });
     const [file] = readdirSync(out);
     // No state file means the fake never created anything.
@@ -269,6 +280,23 @@ describe('the CLI against a fake sbx', () => {
     expect(report.notes.join(' ')).toMatch(/cleanup could not remove vocs-iso-[0-9a-f]+; remove it with: sbx rm --force/);
     expect(state().sandboxes).toHaveLength(1);
   }, 180_000);
+
+  it('never touches a real checkout that GIT_DIR and GIT_WORK_TREE point at', () => {
+    const real = tempDir('iso-real-repo-');
+    const git = (...args: string[]) => spawnSync('git', ['-C', real, '-c', 'user.name=t', '-c', 'user.email=t@invalid', ...args], { encoding: 'utf8' });
+    writeFileSync(path.join(real, 'keep.txt'), 'real');
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'real');
+    const head = git('rev-parse', 'HEAD').stdout.trim();
+    writeFileSync(path.join(real, 'untracked.txt'), 'must stay untracked');
+    // The run makes its fixture checkouts before refusing; inherited GIT_ variables must not redirect them.
+    const { report } = runProof('settings-off', [], { GIT_DIR: path.join(real, '.git'), GIT_WORK_TREE: real });
+    // The real checkout first: no new commit, and its untracked file is still untracked.
+    expect(git('rev-parse', 'HEAD').stdout.trim()).toBe(head);
+    expect(git('status', '--porcelain').stdout).toContain('?? untracked.txt');
+    expect(report.notes.join(' ')).toContain('isolation settings not in effect');
+  }, 120_000);
 
   it('stops before create when the isolation settings are not in effect', () => {
     const { report, calls } = runProof('settings-off');

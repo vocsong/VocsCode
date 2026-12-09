@@ -36,5 +36,6 @@ export function statusOf(listJson: string, name: string): string | null;
 export function ownedVmProcess(processes: HostProcess[] | null, since: number, installDir: string): { process?: HostProcess; reason?: string };
 export function settingProblems(input: { sshSetting: string; policyList: string; statuses?: Record<string, number | null> }): string[];
 export function redactSecrets(text: string): string;
+export function fixtureGitEnv(env: NodeJS.ProcessEnv, root: string): NodeJS.ProcessEnv;
 export function inspectProblems(inspect: string): string[];
 export function isolationPolicyVersion(inputs: { proofVersion: number; policyRulesSha256: string; settingsSha256: string; kit: string | null }): string;

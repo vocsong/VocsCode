@@ -370,10 +370,21 @@ export function settingProblems({ sshSetting, policyList, statuses = {} }) {
   const problems = [];
   for (const [step, status] of Object.entries(statuses)) if (status !== 0) problems.push(`${step} exited ${String(status)}`);
   if (!/^\s*false\s*$/i.test(sshSetting)) problems.push('ssh.agentForwardingEnabled is not false');
-  if (!/deny-all/i.test(policyList) || !/network: deny/i.test(policyList)) problems.push('no deny-all network policy is in effect');
+  // The default deny must apply to all sandboxes (POLICY, SOURCE, APPLIES TO, SUMMARY columns).
+  if (!/^\s*\S*deny-all\s+\S+\s+all\s+network: deny/im.test(policyList)) problems.push('no deny-all network policy is in effect for all sandboxes');
   // A network allow anywhere could decide before the default deny.
   if (/network:[^\n]*\ballow/i.test(policyList)) problems.push('a network allow rule is in effect');
   return problems;
+}
+
+/**
+ * The environment for the fixture's git commands: every inherited GIT_* variable removed (GIT_DIR,
+ * GIT_WORK_TREE, GIT_INDEX_FILE and the rest would otherwise point git at a real checkout), and no
+ * user or system configuration.
+ */
+export function fixtureGitEnv(env, root) {
+  const clean = Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/i.test(key)));
+  return { ...clean, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'no-gitconfig'), GIT_CEILING_DIRECTORIES: path.dirname(root), HOME: root, USERPROFILE: root };
 }
 
 /** The isolation policy version from its recorded inputs, so anyone can recompute it from a report. */
@@ -384,7 +395,10 @@ export function isolationPolicyVersion(inputs) {
 
 /** Credentials in URLs (`scheme://user:secret@host`) are replaced before anything is written to the report. */
 export function redactSecrets(text) {
-  return String(text).replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1<redacted>@');
+  return String(text)
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1<redacted>@')
+    // Any proxy setting's value, whole: a listing can cut a URL short before its credentials end.
+    .replace(/^(\s*\S*proxy\S*\s+)\S.*$/gim, '$1<redacted>');
 }
 export function inspectProblems(inspect) {
   const field = (label) => (inspect.match(new RegExp(`^\\s*${label}:\\s*(.+)$`, 'mi')) ?? [])[1]?.trim() ?? null;
@@ -439,7 +453,7 @@ async function main() {
   // Ctrl+C or a terminate request: remove the sandbox and stop the daemon before exiting, synchronously.
   const interrupt = (signal) => {
     process.stderr.write(`[sandbox-proof] ${signal}: removing ${name} before exiting\n`);
-    if (mayExist) removeSandbox(sbx, name);
+    if (mayExist && !removeSandbox(sbx, name).removed) process.stderr.write(`[sandbox-proof] could not remove ${name}; remove it with: sbx rm --force ${name}\n`);
     if (touchedDaemon) sbx(['daemon', 'stop'], { timeoutMs: 60_000 });
     spawnSync(process.execPath, ['-e', `require('node:fs').rmSync(${JSON.stringify(root)}, { recursive: true, force: true })`]);
     process.exit(130);
@@ -471,7 +485,7 @@ async function main() {
     await writeFile(path.join(workspace, 'assigned.txt'), tokens.assigned);
     const siblingFile = path.join(sibling, 'README.md');
     await writeFile(siblingFile, tokens.sibling);
-    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'no-gitconfig'), HOME: root, USERPROFILE: root };
+    const gitEnv = fixtureGitEnv(process.env, root);
     for (const repo of [workspace, sibling]) {
       for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '-q', '-m', 'fixture']]) {
         const git = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true, env: gitEnv, timeout: 60_000 });
@@ -578,8 +592,10 @@ async function main() {
     const workload = spawnSync(process.execPath, ['-e', `
       const { spawn } = require('node:child_process');
       const child = spawn(${JSON.stringify(command.file)}, [...${JSON.stringify(command.args)}, '--no-input', 'exec', ${JSON.stringify(name)}, 'sh', '-c', 'echo $$ > /home/agent/workload.pid; exec sleep 600'], { stdio: 'ignore', windowsHide: true });
-      child.once('exit', (code, signal) => { process.stdout.write(JSON.stringify({ code, signal })); process.exit(0); });
-      setTimeout(() => { if (!child.kill()) { process.stdout.write('{"killFailed":true}'); process.exit(3); } }, 8000);
+      let killSent = false;
+      // Exit 0 only when the client exited after the kill was sent; an earlier exit cancelled nothing.
+      child.once('exit', (code, signal) => { process.stdout.write(JSON.stringify({ code, signal, killSent })); process.exit(killSent ? 0 : 5); });
+      setTimeout(() => { killSent = child.kill(); if (!killSent) { process.stdout.write('{"killFailed":true}'); process.exit(3); } }, 8000);
       setTimeout(() => { process.stdout.write('{"exitTimedOut":true}'); process.exit(4); }, 30000);`], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
     stopIfAborted();
     const after = sbx(['exec', name, 'sh', '-c', 'p=$(cat /home/agent/workload.pid 2>/dev/null); [ -n "$p" ] || { echo NO_WORKLOAD; exit 0; }; kill -0 "$p" 2>/dev/null && echo STILL_RUNNING || echo TERMINATED'], { timeoutMs: 120_000 });
