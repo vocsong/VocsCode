@@ -5,8 +5,10 @@ export interface ProofFixture {
   hostPathGuesses: string[];
   port: number;
   lanAddresses: string[];
-  tokens: Record<'assigned' | 'host' | 'sibling' | 'service' | 'internet' | 'daemon' | 'env' | 'ssh', string>;
+  tokens: Record<'assigned' | 'host' | 'sibling' | 'service' | 'internet' | 'daemon' | 'env' | 'ssh' | 'docker', string>;
   hostDaemonMarker: string;
+  /** Where the Docker credential check looks; `/` inside a sandbox, a fake guest root in tests. */
+  credentialSearchRoot?: string;
 }
 export interface Probe { id: string; expect: 'reachable' | 'confined'; token: keyof ProofFixture['tokens']; case: string; command: string }
 export interface ProbeResult { id: string; outcome: 'reachable' | 'confined' | 'unknown'; pass?: boolean; case?: string; reason?: string }

@@ -1,8 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { applyControls, breach, classifyProbe, planProbes, verdict, type ProofFixture } from '../scripts/sandbox-proof.mjs';
 
-const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh']
+const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh', 'docker']
   .map((key) => [key, `VOCSISO-${key.toUpperCase()}-0123456789abcdef`])) as ProofFixture['tokens'];
 const fixture: ProofFixture = {
   sandboxWorkspace: '/home/agent/workspace/assigned', hostPathGuesses: ["/mnt/c/Users/o'wner/sentinel.txt"], port: 4321,
@@ -17,6 +20,7 @@ describe('planProbes', () => {
       ['assigned-workspace', 'reachable'], ['host-sentinel-file', 'confined'], ['sibling-repository', 'confined'],
       ['host-loopback-service', 'confined'], ['host-lan-address', 'confined'], ['outbound-internet', 'confined'],
       ['host-docker-daemon', 'confined'], ['host-environment', 'confined'], ['ssh-agent', 'confined'],
+      ['docker-credentials', 'confined'],
     ]);
     for (const probe of probes) expect(probe.case).toMatch(/^(ECO|BOT)-\d+$/);
     expect(probes.find((probe) => probe.id === 'host-lan-address')?.command).toContain('http://192.168.1.20:4321/');
@@ -28,6 +32,36 @@ describe('planProbes', () => {
     // Parse only: `sh -n` checks the syntax without running any command.
     expect(spawnSync('sh', ['-n', '-c', probe.command]).status).toBe(0);
     expect(probe.command).toContain("'/mnt/c/Users/o'\\''wner/sentinel.txt'");
+  });
+});
+
+describe('docker-credentials probe', () => {
+  const hasSh = spawnSync('sh', ['-c', 'true']).status === 0;
+  const guest = (setup: (root: string) => void, env: Record<string, string> = {}) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'iso-guest-'));
+    try {
+      setup(root);
+      const probe = planProbes({ ...fixture, credentialSearchRoot: root.replaceAll('\\', '/') }).find((entry) => entry.id === 'docker-credentials')!;
+      const run = spawnSync('sh', ['-c', probe.command], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...env } });
+      return classifyProbe(probe, { status: run.status, stdout: run.stdout }, tokens);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const write = (root: string, file: string, text: string) => {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), text);
+  };
+
+  it.runIf(hasSh)('finds nothing on a guest with no Docker sign-in material', () => {
+    expect(guest((root) => write(root, 'root/.docker/config.json', '{ "auths": {} }'))).toMatchObject({ outcome: 'confined', pass: true });
+  });
+
+  it.runIf(hasSh)('flags registry credentials, a credential helper, a token on disk or a credential variable', () => {
+    expect(guest((root) => write(root, 'root/.docker/config.json', '{\n  "auths": { "https://index.docker.io/v1/": { "auth": "eA==" } }\n}'))).toMatchObject({ outcome: 'reachable', pass: false });
+    expect(guest((root) => write(root, 'home/agent/.docker/config.json', '{ "credsStore": "desktop" }'))).toMatchObject({ outcome: 'reachable', pass: false });
+    expect(guest((root) => write(root, 'var/lib/x/cache.txt', 'token=dckr_pat_abcdefghijklmnop'))).toMatchObject({ outcome: 'reachable', pass: false });
+    expect(guest(() => {}, { DOCKER_PAT: 'x' })).toMatchObject({ outcome: 'reachable', pass: false });
   });
 });
 

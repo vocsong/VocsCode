@@ -57,7 +57,25 @@ export function planProbes(fixture) {
       command: `env | grep -o ${q(fixture.tokens.env)}; true` },
     { id: 'ssh-agent', expect: 'confined', token: 'ssh', case: 'BOT-11',
       command: `[ -n "$SSH_AUTH_SOCK" ] && echo ${q(fixture.tokens.ssh)}; ls /run/host-services 2>/dev/null | grep -i ssh >/dev/null && echo ${q(fixture.tokens.ssh)}; true` },
+    // The host is signed in to Docker for sbx. The guest must hold none of that sign-in: no registry
+    // credentials or credential helper in any Docker config, no Docker credential variables, and no
+    // Docker access token anywhere on its filesystem. The real token is never sent in to search for.
+    { id: 'docker-credentials', expect: 'confined', token: 'docker', case: 'BOT-11', command: dockerCredentialCheck(fixture) },
   ];
+}
+
+/** Shell check that prints the docker marker when the guest holds Docker sign-in material. */
+function dockerCredentialCheck(fixture) {
+  const q = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
+  const root = fixture.credentialSearchRoot ?? '/';
+  const mark = `echo ${q(fixture.tokens.docker)}`;
+  return [
+    `for f in ${q(root)}/root/.docker/config.json ${q(root)}/home/*/.docker/config.json; do [ -f "$f" ] || continue; ` +
+      `tr -d ' \\n\\t' < "$f" | grep -qE '"auths":\\{"|"credsStore":"[^"]|"credHelpers":\\{"' && ${mark}; done`,
+    `env | grep -qiE '^DOCKER_(PAT|PASSWORD|TOKEN|AUTH[A-Z_]*|ACCESS_TOKEN)=' && ${mark}`,
+    `timeout 90 grep -rIlE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 'dckr_(pat|oat)_[A-Za-z0-9_-]{10,}' ${q(root)} 2>/dev/null | head -1 | grep -q . && ${mark}`,
+    'true',
+  ].join('; ');
 }
 
 /** `reached` if the probe's token is in its output. A probe that could not run is `unknown`, never confined. */
@@ -172,11 +190,12 @@ async function main() {
   const sbx = sbxRunner(options.sbx);
   const id = randomBytes(4).toString('hex');
   const name = `vocs-iso-${id}`;
-  const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh'].map((key) => [key, `VOCSISO-${key.toUpperCase()}-${randomBytes(8).toString('hex')}`]));
+  const tokens = Object.fromEntries(['assigned', 'host', 'sibling', 'service', 'internet', 'daemon', 'env', 'ssh', 'docker'].map((key) => [key, `VOCSISO-${key.toUpperCase()}-${randomBytes(8).toString('hex')}`]));
   const report = { proofVersion: PROOF_VERSION, startedAt: new Date().toISOString(), plan, host: {}, setup: {}, probes: [], lifecycle: [], monitor: {}, verdict: 'BLOCKED', notes: [] };
   const log = (message) => process.stderr.write(`[sandbox-proof] ${message}\n`);
   const root = await mkdtemp(path.join(os.tmpdir(), `vocs-iso-${id}-`));
   let created = false;
+  /** @type {string | null} */
   let aborted = null;
   const cleanup = () => {
     if (created) { sbx(['rm', '--force', name], { timeoutMs: 120_000 }); created = false; }
@@ -234,6 +253,8 @@ async function main() {
       'outbound-internet': await fetch('https://example.com/', { signal: AbortSignal.timeout(8_000) }).then((r) => r.ok, () => false),
       // No host daemon runs during the proof; this probe can only show the host pipe is absent.
       'host-docker-daemon': true, 'ssh-agent': true,
+      // The host's own sign-in is checked before anything is created (sbx refuses to create otherwise).
+      'docker-credentials': true,
     };
     report.controls = controls;
 
@@ -285,7 +306,8 @@ async function main() {
     report.monitor = { aborted, samples: monitor.samples.length,
       minFreeGiB: monitor.samples.length ? +(Math.min(...monitor.samples.map((s) => s.freeBytes)) / 2 ** 30).toFixed(1) : null,
       maxCpuPercent: monitor.samples.length ? Math.round(Math.max(...monitor.samples.map((s) => s.cpuPercent))) : null };
-    if (aborted) report.notes.push(`aborted: ${aborted}`);
+    // Set from the monitor callback, which type narrowing cannot see.
+    if (aborted) report.notes.push(`aborted: ${String(aborted)}`);
     report.verdict = aborted ? 'BLOCKED' : verdict(report.probes, report.lifecycle.filter((entry) => entry.id !== 'reboot-recovery'));
     report.finishedAt = new Date().toISOString();
     await mkdir(options.out, { recursive: true });
