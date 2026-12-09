@@ -11,9 +11,12 @@
  * path and the context it assembles, not model quality.
  *
  * Writes, under --out (default: a new temp directory):
- *   runs.jsonl          one record per run (the H10.5 shape; vstack owns the shared schema, CA06)
+ *   runs.jsonl          one record per run (the H10.5 shape): the detail behind each trial
  *   traces/<run>.jsonl  the observer's records for that run, each passed through the allowlist parser
  *   manifest.json       provenance and a behaviour digest per run, rebuilt from runs.jsonl every time
+ *   plan.json           the plan fixed before the first run: tasks, repeat count and digests
+ *   eval-run.json       the shared evaluation record that `vstack eval --run` ingests; written when
+ *                       every planned trial has a run, from a clean working tree and the shipped tasks
  *   summary.md          a table for people
  *
  * --resume continues an output folder only when it was written by the same code (commit plus any
@@ -27,7 +30,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -159,7 +162,7 @@ function resolveReal(file) {
 }
 
 /** Path spellings Pi rewrites before using them (`@` prefix, `~`, `file:` URLs, Unicode spaces, MSYS drives). */
-const REWRITTEN_PATH = /^[@~]|^file:|[  -   　]/;
+const REWRITTEN_PATH = /^[@~]|^file:|[\u00A0\u2000-\u200A\u202F\u205F\u3000]/;
 /** Tool names a denial may name; anything else is "a tool", so a denial never carries free text. */
 const KNOWN_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls']);
 
@@ -265,11 +268,39 @@ export async function stopWorker(child, closed) {
  * and removes its temp folder instead of leaving them behind.
  */
 const inFlight = new Set();
+/** The lock file this process holds on its output folder, if any. */
+let folderLock;
 function cleanUpAndExit(code) {
   for (const interrupt of inFlight) {
     try { interrupt(); } catch { /* best effort on the way out */ }
   }
+  if (folderLock) rmSync(folderLock, { force: true });
   process.exit(code);
+}
+
+export const LOCK_FILE = 'benchmark.lock';
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
+};
+
+/**
+ * Take the output folder for this process. Two runs writing one folder could each remove and
+ * rewrite the shared record around the other's runs, so only one may hold it. The lock is created
+ * in one exclusive step and never taken over: two runs taking over the same abandoned lock could
+ * both end up holding the folder. A lock left by a run that is gone is reported, to be deleted by hand.
+ */
+async function lockFolder(out) {
+  const file = path.join(out, LOCK_FILE);
+  try {
+    await writeFile(file, String(process.pid), { flag: 'wx' });
+    return file;
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+    const holder = Number(await readFile(file, 'utf8').catch(() => ''));
+    throw new Error(Number.isSafeInteger(holder) && holder > 0 && alive(holder)
+      ? `${out} is in use by another benchmark run (process ${holder})`
+      : `${out} holds a lock left by a run that is gone; delete ${LOCK_FILE} there and run again`);
+  }
 }
 
 /** A failure the runner describes itself, in fixed words, so a record never carries foreign text. */
@@ -415,7 +446,7 @@ async function runOnce(task, repeatIndex, { sdk, out, runsFile, provenance, reso
     else if (last?.stopReason === 'aborted') { outcome = 'aborted'; limitations.push('The turn was aborted.'); }
     else if (!last || last.stopReason === 'error') { outcome = 'fail'; limitations.push('The turn ended on an error.'); }
     else if (traceProblem(traces, provider.requests())) { outcome = 'invalid'; limitations.push(traceProblem(traces, provider.requests())); }
-    else if (usageMissing) { outcome = 'invalid'; limitations.push(`Missing data: ${usageMissing} model call(s) reported no usage.`); }
+    else if (usageMissing) { outcome = 'invalid'; limitations.push(`${MISSING_DATA} ${usageMissing} model call(s) reported no usage.`); }
     else if (!exitedCleanly) { outcome = 'invalid'; limitations.push('The worker did not exit cleanly.'); }
     else outcome = grade?.pass === true ? 'pass' : 'fail';
   } catch (error) {
@@ -456,6 +487,136 @@ export function recordMetrics(traces, { providerRequests, wallMs }) {
   return { ...runMetrics(traces), ...categoryMetrics(traces), providerRequests, wallMs };
 }
 
+/** vstack's rules for the shared record's names, labels, digests and counts (`schemas/eval-run.schema.json`). */
+const EVAL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,119}$/;
+const EVAL_DIGEST = /^sha256:[0-9a-f]{64}$/;
+const isName = (value) => typeof value === 'string' && EVAL_NAME.test(value);
+const isLabel = (value) => typeof value === 'string' && value.length >= 1 && value.length <= 200;
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000;
+const isTrialNumber = (value) => Number.isSafeInteger(value) && value >= 1 && value <= 1000;
+/** How each outcome this runner writes reads as a trial status in the shared record; anything that is not a graded result is `blocked`. */
+const TRIAL_STATUS = new Map([['pass', 'passed'], ['fail', 'failed'], ['unsupported', 'unsupported'], ['timeout', 'blocked'], ['aborted', 'blocked'], ['invalid', 'blocked']]);
+const TRIAL_STATUSES = new Set(TRIAL_STATUS.values());
+/** What every run of one experiment shares. The shared record states these once, so every run must agree on them. */
+const RUN_IDENTITY = ['experimentId', 'variable', 'variantId', 'profileVersion', 'baseCommit', 'harness', 'runtime', 'harnessVersion', 'provider', 'modelId', 'toolSetRef', 'environmentRef'];
+/** The fixed opening of the limitation a run gets when a model call reported no usage. */
+const MISSING_DATA = 'Missing data:';
+
+/**
+ * What in a record would break the shared schema; empty when it conforms. vstack's schema cannot
+ * be imported here, so this repeats its rule for every field the runner writes.
+ */
+export function evalRunProblems(record) {
+  const problems = [];
+  const check = (ok, what) => { if (!ok) problems.push(what); };
+  check(isName(record.id), 'id');
+  check(isName(record.producer.name) && isLabel(record.producer.version), 'producer');
+  check(isName(record.suite.id) && isLabel(record.suite.version) && EVAL_DIGEST.test(record.suite.digest), 'suite');
+  check(isLabel(record.variable.name), 'variable.name');
+  check(isName(record.grader.id) && isLabel(record.grader.version) && EVAL_DIGEST.test(record.grader.digest), 'grader');
+  check(/^[0-9a-f]{40}$/.test(record.environment.snapshot) && EVAL_DIGEST.test(record.environment.fixturesDigest), 'environment');
+  check(isTrialNumber(record.plan.trialsPerTask), 'plan.trialsPerTask');
+  check(record.plan.tasks.length >= 1 && record.plan.tasks.every(isName) && new Set(record.plan.tasks).size === record.plan.tasks.length, 'plan.tasks');
+  for (const profile of record.profiles) {
+    check(isName(profile.id), 'profile id');
+    for (const [pin, value] of Object.entries(profile.pins)) check(isLabel(value), `pin ${pin}`);
+  }
+  check(record.trials.length >= 1, 'trials');
+  for (const [index, trial] of record.trials.entries()) {
+    check(isName(trial.task) && isName(trial.profile), `trials[${index}] names`);
+    check(isTrialNumber(trial.trial), `trials[${index}].trial`);
+    check(TRIAL_STATUSES.has(trial.status), `trials[${index}].status`);
+    check(trial.category === undefined || isName(trial.category), `trials[${index}].category`);
+    check(Object.values(trial.usage).every(isCount), `trials[${index}].usage`);
+    check(trial.measurementRef === undefined || EVAL_DIGEST.test(trial.measurementRef), `trials[${index}].measurementRef`);
+  }
+  return problems;
+}
+
+/**
+ * The folder's runs as one shared evaluation record: vstack's `schemas/eval-run.schema.json`,
+ * schemaVersion 1 (spec amendment CA06; vstack owns the schema). One record per experiment: the
+ * plan fixed before the run, the pinned baseline profile, and a trial per run, each tied to its
+ * trace by digest. `runs.jsonl` stays the per-run detail behind the trials.
+ *
+ * `traces` holds a digest for every run whose trace still checks out. A run without one is
+ * read as `invalid`, as the manifest reads it, and cites no trace.
+ *
+ * Returns `{ record }`, or `{ skipped }` with the reason when no honest record can be written:
+ * the tree has uncommitted changes (the record must name the one commit the code ran from), the
+ * task module is not the one in the commit, a planned trial has no run yet, the runs disagree on
+ * what ran, the checkout changed during the run (`unchanged` is false), or a value would break
+ * the schema.
+ *
+ * These checks catch accidents: mixed folders, interrupted runs, damaged files. The output folder
+ * itself is trusted and nothing in it is signed, so a deliberately edited ledger can still
+ * produce a wrong record.
+ */
+export function evalRunRecord({ records, plan, provenance, producerVersion, traces, unchanged = true }) {
+  if (!records.length) return { skipped: 'there are no runs' };
+  if (!unchanged) return { skipped: 'the checkout changed while the benchmark ran, so no single commit describes the code that ran' };
+  if (plan.custom) return { skipped: 'a custom task module is outside the commit, so its tasks and graders cannot be vouched for' };
+  if (provenance.worktreeDirty !== false || !/^[0-9a-f]{40}$/.test(provenance.baseCommit)) {
+    return { skipped: provenance.worktreeDirty ? 'the working tree has uncommitted changes, so no single commit describes the code that ran' : 'the commit the code ran from is unknown' };
+  }
+  // Exactly one run for every planned trial, and no others: the plan was fixed before the run.
+  const expected = plan.tasks.flatMap((task) => Array.from({ length: plan.trialsPerTask }, (_, index) => `${task.id}#${index}`));
+  const actual = records.map((record) => `${record.taskId}#${record.repeatIndex}`);
+  if (actual.length !== expected.length || new Set(actual).size !== actual.length || expected.some((key) => !actual.includes(key))) {
+    return { skipped: 'the folder does not hold exactly one run for every planned trial' };
+  }
+  const [first] = records;
+  // The record names one profile, harness, tool set and commit for all its trials, so every run must share them.
+  const identity = (run) => stable(RUN_IDENTITY.map((key) => run[key] ?? null));
+  if (first.baseCommit !== provenance.baseCommit || records.some((run) => identity(run) !== identity(first))) {
+    return { skipped: 'the runs do not all share one profile, harness, tool set and commit' };
+  }
+  const versions = new Map(plan.tasks.map((task) => [task.id, task.version]));
+  if (records.some((run) => String(run.taskVersion) !== versions.get(run.taskId))) return { skipped: 'a run was made with a task version the plan does not name' };
+  const profile = first.variantId;
+  const commit = provenance.baseCommit.slice(0, 12);
+  const short = (digest) => digest.slice('sha256:'.length, 'sha256:'.length + 12);
+  const route = provenance.route;
+  const record = {
+    schemaVersion: 1,
+    // Fixed with the plan: the same for a resumed folder, different for another run of the same code.
+    id: `${first.experimentId}.${commit}.${plan.planId}`,
+    producer: { name: 'vocs-code/benchmark-context', version: producerVersion },
+    suite: { id: 'vocs-code/context-fixtures', version: `tasks ${short(plan.digests.suite)}`, digest: plan.digests.suite, heldOut: false },
+    variable: { kind: 'context-profile', name: first.variable },
+    // The shipped graders read the fixture project after the run; the agent under test never sees them.
+    grader: { id: 'vocs-code/context-fixture-graders', version: `graders ${short(plan.digests.grader)}`, digest: plan.digests.grader, kind: 'deterministic', independent: true },
+    environment: { isolation: 'native', snapshot: provenance.baseCommit, fixturesDigest: plan.digests.fixtures },
+    live: { calls: false },
+    plan: { trialsPerTask: plan.trialsPerTask, tasks: plan.tasks.map((task) => task.id), successThreshold: 1 },
+    profiles: [{ id: profile, role: 'baseline', pins: {
+      harness: `${first.harness}/${first.runtime} ${first.harnessVersion}`, adapterVersion: `vocs-code ${producerVersion} at ${commit}`,
+      // The scripted model declares no reasoning, so Pi runs it with reasoning off.
+      modelRoute: `${route.provider}/${route.model} (${route.api}, ${route.endpoint})`, reasoning: 'off',
+      contextProfile: first.profileVersion, tools: first.toolSetRef, permissionProfile: 'ask; fixture approvals inside the project only',
+      skillRevision: 'none', ruleRevision: 'none', controlRevision: 'none',
+    } }],
+    trials: records.map((run) => {
+      const trace = traces[run.runId];
+      // A run without a trusted trace, or with an outcome this runner never writes, is read as invalid.
+      const outcome = trace && TRIAL_STATUS.has(run.outcome) ? run.outcome : 'invalid';
+      const status = TRIAL_STATUS.get(outcome);
+      const metrics = run.metrics ?? {};
+      const missingData = outcome === 'invalid' && Boolean(trace) && (run.limitations ?? []).some((line) => String(line).startsWith(MISSING_DATA));
+      return {
+        task: run.taskId, profile, trial: run.repeatIndex + 1, status,
+        ...(status === 'passed' ? {} : { category: missingData ? 'missing-data' : outcome }),
+        // Only what the runner itself counted: the provider's requests and the wall time. The scripted
+        // provider's token numbers are synthetic, so they stay in runs.jsonl and never enter this record.
+        usage: Object.fromEntries([['modelCalls', metrics.providerRequests], ['elapsedMs', metrics.wallMs]].filter(([, value]) => isCount(value))),
+        ...(trace ? { measurementRef: trace } : {}),
+      };
+    }),
+  };
+  const problems = evalRunProblems(record);
+  return problems.length ? { skipped: `the record would break the shared schema (${problems.slice(0, 3).join(', ')})` } : { record };
+}
+
 /**
  * The outcome once cleanup has run. A worker still alive after SIGKILL, or a disposable folder
  * left behind, means the run did not clean up safely (H10.5): it is `invalid`, whatever it was.
@@ -488,12 +649,23 @@ async function hashTree(dir, base = dir) {
   return files;
 }
 
+/**
+ * The git pathspec that leaves the benchmark's own output out of the dirty check, or none. The
+ * output folder is left out only when it is inside the checkout and holds no tracked file: leaving
+ * out a folder with tracked files would hide changes to them.
+ */
+export function outputScope(relativeOut, tracksFiles) {
+  const inside = Boolean(relativeOut) && !relativeOut.startsWith('..') && !path.isAbsolute(relativeOut);
+  return inside && !tracksFiles ? ['--', '.', `:(exclude)${relativeOut.split(path.sep).join('/')}`] : [];
+}
+
 async function provenanceFor(out, sdk) {
   const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  // The benchmark's own output is never part of the code under test, even when --out is inside the checkout.
+  // The benchmark's own output is not part of the code under test. A folder that holds files tracked
+  // in the index or in HEAD stays in the check, and a listing that fails counts as tracked files.
   const relativeOut = path.relative(root, out);
-  const scope = relativeOut && !relativeOut.startsWith('..') && !path.isAbsolute(relativeOut)
-    ? ['--', '.', `:(exclude)${relativeOut.split(path.sep).join('/')}`] : [];
+  const listings = [git('ls-files', '--', out), git('ls-tree', '-r', '--name-only', 'HEAD', '--', relativeOut.split(path.sep).join('/') || '.')];
+  const scope = outputScope(relativeOut, listings.some((listing) => listing.status !== 0 || listing.stdout.trim().length > 0));
   const head = git('rev-parse', 'HEAD');
   const status = git('status', '--porcelain', ...scope);
   const dirty = status.status === 0 ? status.stdout.trim().length > 0 : null;
@@ -538,7 +710,9 @@ export async function storedTraces(out, record) {
   const file = path.join(out, record.traceRefs?.[0] ?? '');
   if (!record.traceRefs?.[0] || !existsSync(file)) return { problem: 'its trace file is missing' };
   const traces = [];
-  for (const line of (await readFile(file, 'utf8')).split('\n').filter(Boolean)) {
+  let text;
+  try { text = await readFile(file, 'utf8'); } catch { return { problem: 'its trace file cannot be read' }; }
+  for (const line of text.split('\n').filter(Boolean)) {
     let parsed = null;
     try { parsed = parseContextTrace(JSON.parse(line)); } catch { /* reported below */ }
     if (!parsed) return { problem: 'its trace file holds a line that is not a valid record' };
@@ -564,6 +738,48 @@ async function writeManifest(out, provenance, catalog, records) {
     tasks: catalog.filter((task) => ids.has(task.id)).map((task) => ({ id: task.id, version: task.version, category: task.category })), runs };
   await writeFile(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return manifest;
+}
+
+export const EVAL_RUN_FILE = 'eval-run.json';
+export const PLAN_FILE = 'plan.json';
+
+/**
+ * The experiment's plan, fixed before any run: the tasks, the repeat count, and digests of the
+ * task module, the graders and the fixture files. A resumed folder must match it exactly.
+ */
+async function planFor(tasks, trialsPerTask, tasksModule, custom) {
+  const suite = sha256(await readFile(tasksModule));
+  return {
+    schemaVersion: RECORD_SCHEMA, tasks: tasks.map((task) => ({ id: task.id, version: String(task.version) })), trialsPerTask, custom,
+    digests: {
+      suite: `sha256:${suite}`,
+      // The graders are the task module's checks plus this runner's outcome rules.
+      grader: `sha256:${sha256(stable({ tasksModule: suite, runner: sha256(await readFile(fileURLToPath(import.meta.url))) }))}`,
+      fixtures: `sha256:${sha256(stable(tasks.map((task) => ({ id: task.id, version: task.version, files: task.files }))))}`,
+    },
+  };
+}
+
+/**
+ * Write the shared evaluation record beside the manifest, rebuilt from what is on disk, in one
+ * rename so a reader never sees half a file. When no honest record can be written, any earlier
+ * one is removed and the reason is returned.
+ */
+async function writeEvalRun(out, provenance, plan, records, unchanged) {
+  const traces = {};
+  for (const record of records) {
+    // Only a trace that still checks out is cited; the record reads a run without one as invalid.
+    if ((await storedTraces(out, record)).traces) traces[record.runId] = `sha256:${sha256(await readFile(path.join(out, record.traceRefs[0])))}`;
+  }
+  const result = evalRunRecord({ records, plan, provenance, traces, unchanged,
+    producerVersion: JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version });
+  const file = path.join(out, EVAL_RUN_FILE);
+  if (result.record) {
+    const temp = `${file}.${process.pid}.tmp`;
+    await writeFile(temp, JSON.stringify(result.record, null, 2) + '\n');
+    await rename(temp, file);
+  } else await rm(file, { force: true });
+  return result;
 }
 
 /** Pi's own path resolver from the SDK under test, or undefined when the SDK is not the pinned version. */
@@ -600,6 +816,18 @@ async function main() {
   // A fresh run writes only into an empty folder, so it never mixes with, or overwrites, anything else.
   if (!options.resume && (await readdir(out).catch(() => [])).length) throw new Error(`${out} is not empty; pass --resume or choose an empty folder`);
   await mkdir(path.join(out, 'traces'), { recursive: true });
+  // One run per folder at a time.
+  folderLock = await lockFolder(out);
+  try {
+    await runIn(out, { options, tasks, planned, catalog: TASKS, tasksModule, sdk });
+  } finally {
+    await rm(folderLock, { force: true });
+    folderLock = undefined;
+  }
+}
+
+/** Run the planned trials that are missing from `out`, then rebuild its manifest, summary and shared record. */
+async function runIn(out, { options, tasks, planned, catalog, tasksModule, sdk }) {
   const runsFile = path.join(out, 'runs.jsonl');
   const provenance = await provenanceFor(out, sdk);
   // Only a missing ledger means "no runs yet". Any other read failure stops here, before the
@@ -615,10 +843,30 @@ async function main() {
   const foreign = existing.filter((record) => record.baseCommit !== provenance.baseCommit || record.environmentRef !== provenance.environmentRef ||
     record.toolSetRef !== provenance.toolSetRef);
   if (foreign.length) throw new Error(`${foreign.length} existing run(s) in ${out} came from another commit, environment or tool set; use a new folder`);
+  // The plan is fixed before the first run. A resumed folder continues that plan and no other:
+  // another task set, repeat count or task module is another experiment and needs a new folder.
+  const wanted = await planFor(tasks, options.repeat, tasksModule, Boolean(options.tasksModule));
+  const planFile = path.join(out, PLAN_FILE);
+  const stored = await readFile(planFile, 'utf8').then((text) => JSON.parse(text), () => null);
+  let plan;
+  if (stored) {
+    const { planId: _planId, ...kept } = stored;
+    if (stable(kept) !== stable(wanted)) throw new Error(`${out} was planned for a different task set, repeat count or task module; use a new folder`);
+    plan = stored;
+  } else if (existing.length || traceFiles.length) {
+    throw new Error(`${out} holds runs but no readable ${PLAN_FILE}; use a new folder`);
+  } else {
+    plan = { planId: randomBytes(4).toString('hex'), ...wanted };
+    await writeFile(planFile, JSON.stringify(plan, null, 2) + '\n');
+  }
   // A kept run is only as good as its trace: re-check every one before trusting it.
   for (const record of existing) {
     const { problem } = await storedTraces(out, record);
-    if (problem) throw new Error(`run ${record.runId} in ${out} cannot be resumed: ${problem}; use a new folder`);
+    if (problem) {
+      // The shared record cites that trace, so it can no longer be trusted either.
+      await rm(path.join(out, EVAL_RUN_FILE), { force: true });
+      throw new Error(`run ${record.runId} in ${out} cannot be resumed: ${problem}; its shared record was removed; use a new folder`);
+    }
   }
   // A trace written just before an interruption, with no run row, belongs to a run that will be redone.
   const referenced = new Set(existing.flatMap((record) => record.traceRefs ?? []).map((ref) => path.basename(ref)));
@@ -630,18 +878,29 @@ async function main() {
   const resolveTool = await piResolver(sdk);
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => cleanUpAndExit(130));
   const done = new Set(existing.map((record) => `${record.taskId}#${record.taskVersion}#${record.repeatIndex}`));
-  for (const plan of planned) {
-    if (done.has(`${plan.task}#${plan.version}#${plan.repeatIndex}`)) continue;
-    const task = tasks.find((entry) => entry.id === plan.task);
-    const record = await runOnce(task, plan.repeatIndex, { sdk, out, runsFile, provenance, resolveTool });
+  let started = false;
+  for (const item of planned) {
+    if (done.has(`${item.task}#${item.version}#${item.repeatIndex}`)) continue;
+    // The shared record describes a finished folder. Drop the last one before adding a run, so an
+    // interruption or a failure from here on cannot leave a record that misses the new runs.
+    if (!started) await rm(path.join(out, EVAL_RUN_FILE), { force: true });
+    started = true;
+    const task = tasks.find((entry) => entry.id === item.task);
+    const record = await runOnce(task, item.repeatIndex, { sdk, out, runsFile, provenance, resolveTool });
     await appendFile(runsFile, JSON.stringify(record) + '\n');
     process.stderr.write(`[context-benchmark] ${record.taskId} #${record.repeatIndex}: ${record.outcome}\n`);
   }
   const records = (await readFile(runsFile, 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
-  const manifest = await writeManifest(out, provenance, TASKS, records);
+  const manifest = await writeManifest(out, provenance, catalog, records);
   await writeFile(path.join(out, 'summary.md'), summarize(records));
+  // The record names the commit and tool set captured before the first run. Take them again: if
+  // the checkout no longer matches, some run may have used other code.
+  const now = await provenanceFor(out, sdk);
+  const unchanged = ['baseCommit', 'worktreeDirty', 'toolSetRef', 'environmentRef'].every((key) => now[key] === provenance[key]);
+  const evalRun = await writeEvalRun(out, provenance, plan, records, unchanged);
+  if (evalRun.skipped) process.stderr.write(`[context-benchmark] ${EVAL_RUN_FILE} not written: ${evalRun.skipped}\n`);
   const passed = manifest.runs.filter((run) => run.outcome === 'pass').length;
-  process.stdout.write(`${JSON.stringify({ out, runs: manifest.runs.length, passed })}\n`);
+  process.stdout.write(`${JSON.stringify({ out, runs: manifest.runs.length, passed, evalRun: evalRun.record ? EVAL_RUN_FILE : null })}\n`);
   if (passed !== manifest.runs.length) process.exitCode = 1;
 }
 
