@@ -117,6 +117,9 @@ Opt-in runs:
 - **Context observer parity (CTX-01, no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/context-observer.integration.test.ts`.
   Runs the same approved-write tool loop through the real Pi 1.8.0 SDK worker with the read-only context observer off and on, compares every request body a loopback provider receives, and checks one metadata record per model call with no secret sentinel in any record. The observer's unit and adapter cases in `tests/context-trace.test.ts` run without the SDK.
+- **Context benchmark (CTX-M2, no Electron):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/context-benchmark.integration.test.ts`.
+  Runs every offline fixture task twice through the real Pi 1.8.0 SDK worker and requires every run to pass with identical behaviour digests and content-free traces. It also drives writes outside the project through Pi's approval dispatch and checks they are denied and never land, and checks that resume refuses foreign, edited or emptied runs and recovers an interrupted one. The dry-run case, the fake-SDK cases (unsupported SDK, mixed SDKs, unreadable ledger) and `tests/context-benchmark.test.ts` run without the SDK. The runner itself is `node scripts/benchmark-context.mjs` ([guide](CONTEXT-BENCHMARK.md)).
 - **Vocs Engine Pi worker (no Electron):**
   `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/engine-worker.integration.test.ts`.
   Checks allow, deny and stop at a held write against the scripted Pi 1.8.0 provider and verifies that fake credentials never reach Pi. The auth-store refusal case runs without the SDK.
