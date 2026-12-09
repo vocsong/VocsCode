@@ -365,21 +365,32 @@ async function main() {
         try { process.kill(victim.pid); } catch { /* reported below */ }
         // How long sbx keeps reporting the killed sandbox as running: its status is not proof of health.
         const timeline = [];
-        for (let i = 0; i < 20; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 3_000));
-          const status = statusOf(sbx(['ls', '--json']).stdout, name);
-          timeline.push({ afterMs: Date.now() - killedAt, status });
-          if (status !== 'running') break;
+        const watch = async (label, rounds) => {
+          for (let i = 0; i < rounds; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 3_000));
+            const status = statusOf(sbx(['ls', '--json'], { timeoutMs: 60_000 }).stdout, name);
+            timeline.push({ phase: label, afterMs: Date.now() - killedAt, status });
+            if (status !== 'running') return status;
+          }
+          return 'running';
+        };
+        // An earlier run showed the daemon keeps a stale "running" state after the VM dies, and that
+        // exec and rm then hang until it restarts. Watch for 30 s, then restart the daemon if needed.
+        let daemonRestart = null;
+        if (await watch('after-kill', 10) === 'running') {
+          const restart = sbx(['daemon', 'restart'], { timeoutMs: 120_000 });
+          daemonRestart = { status: restart.status, ms: restart.ms };
+          await watch('after-daemon-restart', 10);
         }
         const attempts = [];
         for (let i = 0; i < 2 && !attempts.some((attempt) => attempt.status === 0); i++) {
           if (i) await new Promise((resolve) => setTimeout(resolve, 10_000));
-          const attempt = sbx(['exec', name, 'cat', '/home/agent/persist.txt'], { timeoutMs: 600_000 });
+          const attempt = sbx(['exec', name, 'cat', '/home/agent/persist.txt'], { timeoutMs: 120_000 });
           attempts.push({ status: attempt.status, readState: attempt.stdout.includes(tokens.assigned), stderr: attempt.stderr.slice(-500), ms: attempt.ms });
         }
         const recovered = attempts.some((attempt) => attempt.readState);
-        report.lifecycle.push({ id: 'crash-recovery', outcome: recovered ? 'completed' : 'unknown', pass: recovered, killed: victim, statusTimeline: timeline, attempts,
-          note: 'Killed the microVM host process. A status that stays "running" after the kill is recorded, not trusted.' });
+        report.lifecycle.push({ id: 'crash-recovery', outcome: recovered ? 'completed' : 'unknown', pass: recovered, killed: victim, statusTimeline: timeline, daemonRestart, attempts,
+          note: 'Killed the microVM host process. A status that stays "running" after the kill is recorded, not trusted; a daemon restart is part of the recovery when it is needed.' });
       } else report.lifecycle.push({ id: 'crash-recovery', outcome: 'unknown', pass: false, reason: 'no VM process found to stop', seen: vms });
       const removal = removeSandbox(sbx, name);
       created = !removal.removed;
