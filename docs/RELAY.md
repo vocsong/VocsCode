@@ -53,8 +53,8 @@ relay has no sign-in, so it cannot register a new computer.
 Connect with Vocs is the only way to register a computer.
 
 1. The desktop generates a one-time secret (32 random bytes) and opens
-   `<relay>/dashboard?connect=<its SHA-256>` in the default browser. The secret itself never leaves
-   the desktop. Released desktops open `/app?connect=…`, which the relay redirects to `/dashboard`
+   `<relay>/dashboard?connect=<its SHA-256>` in the default browser. The browser link carries only
+   the hash; the secret itself goes only from the desktop to the relay, in step 4. Released desktops open `/app?connect=…`, which the relay redirects to `/dashboard`
    with the query kept (`relay/src/legacy-app.ts`).
 2. After sign-in (the link survives the login redirect), the page shows a check code derived from
    the hash, which the desktop shows too (`connectCheckCode`), and asks before it grants anything.
@@ -152,17 +152,26 @@ relay see readable content.
 
 ## Upgrading from paired-browser builds
 
-On startup the desktop clears a stored `remote-enroll` secret (the legacy enrollment secret, which
-only ever registered a computer through a browser approving a pairing) and deletes
-`<userData>/remote-audit.jsonl`.
+On every startup, whether or not the relay connection is on, `retireLegacyRemoteState`
+(`src/main/remote/legacy-cleanup.ts`) does three local steps, each logged and retried on the next
+start if it fails:
 
-`loadCreds` reads an older `remote-host` record and drops `clients` (paired-browser trust anchors),
-`mirrorKey` and `enrollToken`; they are gone from the next save. If the record had a mirror key it
-sets `legacyMirror`. On each connect while that marker is set, the desktop sends one
-`DELETE /v1/mirror`. A 2xx or 404 clears the marker; any other answer or a network failure leaves it
+- clears a stored `remote-enroll` secret (the legacy enrollment secret, which only ever registered a
+  computer through a browser approving a pairing);
+- deletes `<userData>/remote-audit.jsonl`;
+- rewrites an older `remote-host` record without `clients` (paired-browser trust anchors),
+  `mirrorKey` and `enrollToken` (`RemoteHost.dropLegacyCredentialFields`). If the record had a
+  mirror key it sets `legacyMirror`. `loadCreds` drops the same fields when a connection starts.
+
+The relay copy of an old transcript mirror is deleted on the next connect, not at startup: a computer
+whose connection is off sends nothing to the relay, and the cleanup does not override that. On each
+connect while `legacyMirror` is set, the desktop sends one `DELETE /v1/mirror`. A 2xx or 404 clears the marker; any other answer or a network failure leaves it
 set, and the delete is retried on the next connect. Log lines: `remote: deleted the transcript mirror
 an earlier version left at the relay` and `remote: could not delete the old transcript mirror yet;
-retrying on the next connect`.
+retrying on the next connect`. A computer that never connects again leaves the copy until the
+relay's mirror retention drops it, 30 days after its last upload (`MIRROR_TTL_MS` in
+`relay/src/mirror-store.ts`). No shipped client reads mirrors any more: the browser client was
+removed in v0.12.0.
 
 ## Deploy
 
@@ -172,7 +181,9 @@ The relay and the landing are separate deployments.
   builds the installers, after the [release tag gate](RELEASING.md#release-tag-gate), and publishes
   after approval in the protected `relay-production` environment (release tags only). It typechecks
   the relay, runs the relay, relay-connection and control suites (including
-  `tests/control-relay-workerd.test.ts` against this checkout's Worker in local workerd) and
+  `tests/control-relay-workerd.test.ts` and the account boundary of the routes released desktops
+  still call in `tests/relay-tenant-workerd.test.ts`, both against this checkout's Worker in local
+  workerd) and
   `npm run test:relay-do`, builds the dashboard (`npm run build:web`, checks
   `relay/public/dashboard/index.html`), and dry-runs. Production therefore follows releases, not
   `develop`. Redeploy a release with `gh workflow run deploy-relay.yml --ref vX.Y.Z`. Manual
@@ -229,7 +240,8 @@ curl -sI "$B/dashboard/" | grep -iE '^(x-frame|referrer|x-content|cross-origin|p
 ```
 
 Then, signed in: the dashboard loads under its CSP with no violations; a desktop on the released
-version connects from **Settings → MCP control**, shows `online`, lists itself under Your computers
+version connects from **Settings → MCP control** (**Settings → Remote access** on v0.14.0 and
+older), shows `online`, lists itself under Your computers
 and appears on the dashboard; and the relay's `*.workers.dev` hostname does not answer. Before
 admitting another login, check that a second account sees only its own computers.
 
@@ -251,8 +263,9 @@ from the desktop:
   `terminal:watch`/`unwatch`/`watchAck`, and the `audit` field of `remote:get`.
 
 The browser client itself was replaced by the dashboard in v0.12.0
-([WEB-DASHBOARD.md](WEB-DASHBOARD.md)). Browsers paired earlier stay on the account until removed;
-Remove all clears them.
+([WEB-DASHBOARD.md](WEB-DASHBOARD.md)). Browsers paired earlier stay on the account until removed:
+one at a time under **Browsers paired by an earlier version** in Settings → MCP control, or all
+at once with Remove all.
 
 The relay is deliberately unchanged: released desktops (v0.14.0 and older) still call its pairing,
 mirror and browser routes, and the relay deploys only from release tags. `relay/src/web-client.ts`

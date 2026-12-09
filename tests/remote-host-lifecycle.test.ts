@@ -119,6 +119,44 @@ describe('Connect with Vocs registration', () => {
     expect(await d.host.isRegistered()).toBe(false);
   });
 
+  it('stays off when the connection is turned off while the new credential is being saved', async () => {
+    const { relay: r, base } = await relay();
+    const secrets = new Map<string, string>();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let holding = false;
+    let online = 0;
+    const opened: string[] = [];
+    const host = new RemoteHost({
+      secrets: {
+        get: async (key) => secrets.get(key),
+        set: async (key, value) => {
+          // Hold the first write that carries the relay-issued credential, as a slow keychain would.
+          if (key === 'remote-host' && value.includes('deviceToken') && !holding) {
+            holding = true;
+            await held;
+          }
+          secrets.set(key, value);
+        }
+      },
+      pushState: () => undefined,
+      log: () => undefined,
+      onOnline: () => { online++; }
+    });
+    desktops.push(host);
+    await host.signIn(base, async (url) => void opened.push(url));
+    await owner().addComputer(base, new URL(opened[0]).searchParams.get('connect')!);
+    await until(() => holding, 'the credential write to start');
+    await host.disable();
+    release();
+    await sleep(500);
+    // Disconnect wins: the registration is kept for next time, but nothing connects now.
+    expect(host.state().status).toBe('off');
+    expect(r.connected()).toEqual([]);
+    expect(online).toBe(0);
+    expect(await host.isRegistered()).toBe(true);
+  });
+
   it('tells an unregistered computer to connect with Vocs instead of retrying', async () => {
     const { relay: r, base } = await relay();
     const d = desktop();

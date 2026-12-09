@@ -22,6 +22,7 @@ interface LegacyCredentialFields {
   clients?: unknown;
   mirrorKey?: unknown;
 }
+const LEGACY_CREDENTIAL_FIELDS = ['enrollToken', 'clients', 'mirrorKey'] as const;
 
 export class RemoteHost implements RemoteHostPort {
   private creds: HostCredentials | null = null;
@@ -83,6 +84,29 @@ export class RemoteHost implements RemoteHostPort {
   async isRegistered(): Promise<boolean> {
     const creds = this.creds ?? (await this.loadCreds());
     return !!(creds?.deviceId && creds.deviceToken);
+  }
+
+  /** Rewrites a credential an older build stored with paired-browser fields (browser trust anchors,
+   *  the mirror key, an embedded enrollment secret) without them. Local only, so it is safe at
+   *  start-up while the connection is off; the `legacyMirror` marker keeps the relay delete owed
+   *  for the next connect. Does nothing once a connection has loaded the credential, since that
+   *  load already saves it stripped. */
+  async dropLegacyCredentialFields(): Promise<void> {
+    if (this.creds) return;
+    const raw = await this.deps.secrets.get('remote-host');
+    if (!raw) return;
+    let stored: unknown;
+    try {
+      stored = JSON.parse(raw);
+    } catch {
+      return; // unreadable: the next connect reports it and generates a new identity
+    }
+    if (!stored || typeof stored !== 'object' || !LEGACY_CREDENTIAL_FIELDS.some((field) => field in stored)) return;
+    const creds = await this.loadCreds();
+    // A connection that started meanwhile owns the credential and saves it itself.
+    if (!creds || this.creds) return;
+    await this.deps.secrets.set('remote-host', JSON.stringify(creds));
+    this.deps.log('info', 'remote: removed paired-browser keys an earlier version kept with this computer\'s credential');
   }
 
   /** Connects as an already registered computer (start-up resume). */

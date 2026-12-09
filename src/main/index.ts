@@ -1,7 +1,6 @@
 /** Electron entry point: app lifecycle, service composition, logging, and graceful shutdown. */
 import { scrubInheritedSessionId } from './session-env';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -72,6 +71,7 @@ import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
+import { retireLegacyRemoteState } from './remote/legacy-cleanup';
 import { MainWindowController, resolvePreloadPath } from './window';
 import { registerAppUserModelId } from './windows-shell-identity';
 
@@ -186,11 +186,6 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS] });
   const store = new SessionStore(userData, logTo);
   await Promise.all([settings.load(), secrets.load(), store.load()]);
-  // The legacy relay enrollment secret only ever registered a computer through browser pairing,
-  // which is gone: drop a stored copy rather than keep a credential nothing reads.
-  if (secrets.has('remote-enroll')) {
-    await secrets.clear('remote-enroll').catch((e) => logTo('warn', `remote: could not clear the legacy enrollment secret: ${describeError(e)}`));
-  }
   // Vocs MCP Hub connections: a refresh token in the keychain, access tokens in memory, and a
   // loopback proxy for sessions. Restoring reads the vault only; the first proxied call renews.
   const vocsHub = createVocsHub({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), log: logTo });
@@ -639,9 +634,6 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   });
   const terminalsReady = terminals.load();
 
-  // The audit trail of the retired paired-browser access; nothing reads it any more.
-  void rm(path.join(userData, 'remote-audit.jsonl'), { force: true })
-    .catch((e) => log('debug', `remote: could not remove the retired audit trail: ${describeError(e)}`));
   // The control resource guard needs the registry lazily, since registerIpc consumes the control
   // service and the relay host.
   let registryRef: import('./handlers').HandlerRegistry | null = null;
@@ -668,6 +660,9 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     log,
     onOnline: () => analyticsSync?.connected()
   });
+  // What the retired paired-browser access left on this computer: local cleanup only, before the
+  // deferred relay resume, so a computer whose connection is off stays off.
+  await retireLegacyRemoteState({ secrets, host: remoteHost, userData, log });
 
   // Seeded analytics runs must not contact GitHub or overwrite their cached PRs.
   const pullRequests = process.env.VOCS_CODE_PR_ANALYTICS_DISABLE === '1' ? undefined : new PullRequestService({

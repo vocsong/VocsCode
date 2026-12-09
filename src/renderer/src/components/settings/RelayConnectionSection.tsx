@@ -29,6 +29,8 @@ export function RelayConnectionSection({ settings }: { settings: AppSettings }) 
   const [signInAvailable, setSignInAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  // A failed status refresh; the next successful one clears it, unlike an action's error.
+  const [pollError, setPollError] = useState<string | undefined>();
 
   const apply = (r: RemoteSnapshot) => {
     setState(r.state);
@@ -41,8 +43,11 @@ export function RelayConnectionSection({ settings }: { settings: AppSettings }) 
   useEffect(() => {
     const refresh = () => {
       void invoke('remote:get', undefined)
-        .then((r) => apply(r))
-        .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+        .then((r) => {
+          apply(r);
+          setPollError(undefined);
+        })
+        .catch((e: unknown) => setPollError(e instanceof Error ? e.message : String(e)));
     };
     refresh();
     const un = on('push:remoteState', (s) => setState(s));
@@ -73,8 +78,9 @@ export function RelayConnectionSection({ settings }: { settings: AppSettings }) 
   const statusLine = state ? `${state.status}${state.detail ? ` — ${state.detail}` : ''}` : 'unknown';
   const computers = devices.filter((d) => d.kind === 'host');
   // Browsers an older version paired: they can no longer reach this computer, but stay on the
-  // account until revoked.
+  // account until removed, one at a time here or all at once with the kill switch.
   const legacyBrowsers = devices.filter((d) => d.kind === 'web');
+  const shownError = error ?? pollError;
 
   return (
     <div className="settings-relay">
@@ -116,7 +122,7 @@ export function RelayConnectionSection({ settings }: { settings: AppSettings }) 
       <p className="muted small" data-testid="remote-status">
         Status: <strong>{statusLine}</strong>
       </p>
-      {error && <p className="small" style={{ color: 'var(--red, #d00)' }}>{error}</p>}
+      {shownError && <p className="small" style={{ color: 'var(--red, #d00)' }}>{shownError}</p>}
 
       {config.enabled && (
         <Field label="Analytics dashboard" hint="Upload this computer's usage analytics so code.vocs.io shows every computer in one dashboard. Sent: spend, tokens, models, tools, reliability, session titles and project folder names. Never sent: file paths, full project paths, prompts or transcripts. Turning this off deletes the uploaded copy.">
@@ -146,10 +152,25 @@ export function RelayConnectionSection({ settings }: { settings: AppSettings }) 
         </>
       )}
       {legacyBrowsers.length > 0 && (
-        <p className="muted small" data-testid="remote-legacy-browsers">
-          {legacyBrowsers.length === 1 ? 'A browser' : `${legacyBrowsers.length} browsers`} paired by an earlier version {legacyBrowsers.length === 1 ? 'is' : 'are'} still
-          on your account. Browser access has been retired, so {legacyBrowsers.length === 1 ? 'it' : 'they'} can no longer reach this computer; Remove all clears {legacyBrowsers.length === 1 ? 'it' : 'them'}.
-        </p>
+        <div data-testid="remote-legacy-browsers">
+          <h3>Browsers paired by an earlier version</h3>
+          <p className="muted small">
+            Browser access has been retired, so these can no longer reach this computer. They stay on your account until you remove them.
+          </p>
+          {legacyBrowsers.map((d) => (
+            <Field key={d.deviceId} label={d.name} hint={`last seen ${new Date(d.lastSeen).toLocaleString()}`}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                data-testid={`remote-legacy-browser-remove-${d.deviceId}`}
+                onClick={() => void act(() => invoke('remote:revoke', { deviceId: d.deviceId }))}
+              >
+                Remove
+              </Button>
+            </Field>
+          ))}
+        </div>
       )}
       {devices.length > 1 && (
         <Field label="Remove every other device" hint="The kill switch: signs out every other computer on your account, and any browser an earlier version paired. This computer stays connected.">

@@ -107,11 +107,35 @@ describe('Settings → MCP control', () => {
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('remote:revoke', { deviceId: 'h_2' }));
   });
 
-  it('tells the owner about browsers an earlier version paired, without listing them as computers', async () => {
+  it('lists browsers an earlier version paired apart from the computers, and removes one on its own', async () => {
     renderPanel(remoteResult({ devices: [computers[0], { deviceId: 'w_1', kind: 'web', name: 'Chrome', platform: 'web', lastSeen: Date.now() }] }));
-    expect((await screen.findByTestId('remote-legacy-browsers')).textContent).toMatch(/A browser paired by an earlier version is still\s+on your account/);
-    expect(screen.queryByText('Chrome')).toBeNull();
-    expect(screen.getAllByText('Remove')).toHaveLength(1);
+    const legacy = await screen.findByTestId('remote-legacy-browsers');
+    expect(legacy.textContent).toMatch(/Browsers paired by an earlier version/);
+    expect(legacy.textContent).toContain('Chrome');
+    expect(legacy.textContent).not.toContain('Work PC');
+    // Removing one browser must not take the other computers with it, unlike Remove all.
+    fireEvent.click(screen.getByTestId('remote-legacy-browser-remove-w_1'));
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('remote:revoke', { deviceId: 'w_1' }));
+    expect(invokeMock).not.toHaveBeenCalledWith('remote:revokeAll', undefined);
+  });
+
+  it('shows a failed status refresh and clears it once the relay answers again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let fail = true;
+      invokeMock.mockImplementation((channel: string) => channel !== 'remote:get' ? Promise.resolve({})
+        : fail ? Promise.reject(new Error('relay unreachable')) : Promise.resolve(remoteResult()));
+      useStore.setState({ settings: baseSettings });
+      render(<><SettingsView /><ConfirmHost /></>);
+      fireEvent.click(screen.getByText('MCP control'));
+      expect(await screen.findByText('relay unreachable')).toBeTruthy();
+      fail = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(screen.queryByText('relay unreachable')).toBeNull());
+      expect(screen.getByTestId('remote-status').textContent).toContain('online');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('pulls the kill switch only after the confirmation dialog', async () => {

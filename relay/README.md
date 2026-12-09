@@ -60,7 +60,8 @@ Then, by hand:
 
 - Test sign-in, callback, session expiry and sign-out in a browser, and confirm a valid cookie
   serves `/dashboard/` with CSP; unauthenticated assets and code claims must still be refused.
-- Connect a desktop on the released version from **Settings → MCP control**: it shows `online`,
+- Connect a desktop on the released version from **Settings → MCP control** (**Settings → Remote
+  access** on v0.14.0 and older): it shows `online`,
   lists itself under Your computers and appears on the dashboard. Then run the two-account isolation
   check before admitting more accounts.
 - Confirm the relay's `workers.dev` hostname does not answer.
@@ -114,7 +115,7 @@ without a versioned device-id migration makes existing non-legacy device ids unr
 | `ENROLL_TOKEN` | relay Worker secret; the landing holds a copy as `RELAY_ENROLL_TOKEN` | legacy `vocs-v1` manual enrollment and signed owner routes | [runbook](#enrollment-secret); paired desktops keep working |
 | `ACCOUNT_ASSERTION_SECRET` | identical secret on landing `vocs-code` and relay `vocs-relay` | signed account assertions | rotate both Workers together; a mismatch fails closed |
 | `DEVICE_ROUTE_SECRET` | relay `vocs-relay` only | MACed tenant routing hints in new device ids | do not rotate without a versioned device-id migration |
-| Device refresh credentials | desktop secret store | buying access tokens, with a device-key signature | revoke the device; re-pair |
+| Device refresh credentials | desktop secret store | buying access tokens, with a device-key signature | revoke the device; Connect with Vocs again |
 | `SESSION_SECRET` | landing `vocs-code` Worker secret | session and OAuth state signing | invalidates all sessions |
 | `VOCS_ACCOUNTS` | landing Worker secret | existing mappings `<vocs subject>=<relay account id>`; the owner maps to `vocs-v1` | never remap an account without a data migration; revoke devices separately |
 | `vocs-code-web` SSO client | Vocs Login `vocs_sso_client` row | the landing's sign-in handoff | disable the row to stop new sign-ins |

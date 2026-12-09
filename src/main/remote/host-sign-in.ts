@@ -68,6 +68,9 @@ export class HostSignIn {
           creds.deviceId = body.hostDeviceId;
           creds.deviceToken = token;
           await this.deps.saveCreds();
+          // Turned off while the credential was being saved: keep the registration for next time,
+          // but do not connect, or the saved "off" setting would be overridden.
+          if (gen !== this.deps.generation() || this.deps.getCreds() !== creds) return;
           this.signingIn = undefined;
           this.deps.setDetail(undefined);
           this.deps.log('info', `remote: this computer was added in the browser (device ${body.hostDeviceId})`);
