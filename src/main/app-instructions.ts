@@ -32,6 +32,23 @@ export const TRANSCRIPT_LINK_PROMPT = [
   '- Embed local workspace images with `![alt](path.png)` so they render inline.'
 ].join('\n');
 
+/**
+ * Built-in guidance teaching every harness the visual blocks the transcript draws as cards
+ * (`mermaid-diagrams.ts`, `visual-blocks.ts`, `chart-svg.ts` in the renderer), and nudging agents
+ * to use them. Plain fenced blocks rather than a tool, so every harness can use them, they survive
+ * in history and export, and an engine that ignores the guidance loses nothing.
+ */
+export const TRANSCRIPT_VISUALS_PROMPT = [
+  'Transcript visuals (Vocs Code draws these fenced blocks as interactive cards with Code and Expand buttons). Show, don\'t just tell: when a reply explains structure, flow, sequence, state, architecture, a comparison of numbers or a UI, include the matching visual alongside the prose instead of describing it only in words. One clear visual beats a long paragraph; skip them for one-line answers.',
+  '- ```mermaid — diagrams: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt, timeline, mindmap. Use for call paths, data flow, module dependencies, request lifecycles, state machines and plans.',
+  '- ```chart — data charts from JSON: {"type":"bar|line|area|scatter|pie|donut","title":"…","x":["Q1","Q2"],"series":[{"name":"Revenue","data":[12,18]}],"unit":"ms","stacked":false,"xLabel":"…","yLabel":"…"}. Up to 6 series; "stacked" applies to bar and area; null leaves a gap; scatter data is [[x,y],…] with no "x"; pie/donut use one series and show up to 6 slices (the rest fold into Other). Colors come from the theme. Use for benchmarks, sizes, counts, timings, test results and before/after comparisons, only with real numbers you measured or read.',
+  '- ```html-preview — static HTML and CSS rendered live in a sandbox (no scripts, no network, no external images; inline SVG and data: images work; https links open in the system browser when clicked). Theme variables are available: var(--fg), var(--fg-muted), var(--bg-elev), var(--border), var(--accent), var(--chart-1)…var(--chart-6). Use for UI mockups, layout comparisons, annotated illustrations and styled summaries. Plain ```html stays a code sample.',
+  '- Markdown tables for structured comparisons, and task lists (- [ ] / - [x]) for checklists.'
+].join('\n');
+
+/** Every built-in block the app layer adds ahead of user-authored instructions. */
+export const BUILTIN_APP_PROMPT = [TRANSCRIPT_LINK_PROMPT, TRANSCRIPT_VISUALS_PROMPT].join('\n\n');
+
 export class AppInstructions {
   private readonly root: string;
 
@@ -77,12 +94,12 @@ export class AppInstructions {
   }
 
   /**
-   * The full app-layer prompt passed to every harness session: built-in transcript link guidance
-   * followed by any user-authored global and harness-family instructions.
+   * The full app-layer prompt passed to every harness session: built-in transcript link and visual
+   * guidance followed by any user-authored global and harness-family instructions.
    */
   async sessionPrompt(harness: HarnessId): Promise<string> {
     const user = await this.effective(harness);
-    return user ? `${TRANSCRIPT_LINK_PROMPT}\n\n${user}` : TRANSCRIPT_LINK_PROMPT;
+    return user ? `${BUILTIN_APP_PROMPT}\n\n${user}` : BUILTIN_APP_PROMPT;
   }
 
   private fileFor(scope: AppInstructionScope): string {

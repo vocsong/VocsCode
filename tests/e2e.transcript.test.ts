@@ -752,4 +752,139 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
 
     expect(blocked).toEqual([]);
   }, 120_000);
+
+  it('draws chart and html-preview blocks as visual cards, sandboxes the preview, and expands a card', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-visuals-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { theme: 'light', windowBounds: RUNNER_WINDOW }));
+
+    const sid = 's_visuals_e2e';
+    const session: SessionMeta = {
+      id: sid,
+      title: 'Visual blocks',
+      createdAt: T,
+      updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      cwd: project,
+      status: 'idle',
+      harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 1 }
+    };
+    const chart = JSON.stringify({ type: 'bar', title: 'Cold start', x: ['before', 'after'], unit: 'ms', series: [{ name: 'p50', data: [840, 310] }, { name: 'p95', data: [1400, 520] }] });
+    const preview = [
+      '<style>.tile{padding:16px;border:1px solid var(--border);border-radius:8px;color:var(--fg)} .tile b{color:var(--accent)}</style>',
+      '<div class="tile"><b>Mockup</b> card<p style="height:180px">Tall enough to need a fitted frame.</p><a href="https://example.com/docs">Docs</a></div>',
+      '<div style="min-height:100vh">Fills the viewport, which must not grow an expanded frame.</div>',
+      '<img alt="beacon" src="https://beacon.invalid/pixel.png">',
+      '<script>document.body.dataset.ran = "yes"</script>'
+    ].join('\n');
+    const text = ['Startup got faster:', '```chart', chart, '```', 'And the new tile:', '```html-preview', preview, '```'].join('\n');
+    const items: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T, text: 'Show the results.' },
+      { id: 'a1', kind: 'assistant', ts: T + 1, text },
+      { id: 't1', kind: 'turn', ts: T + 2, status: 'completed', durationMs: 2000 }
+    ];
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    await fs.mkdir(path.join(userData, 'sessions', sid), { recursive: true });
+    await fs.writeFile(path.join(userData, 'sessions', sid, 'transcript.jsonl'), items.map((i) => JSON.stringify(i)).join('\n') + '\n');
+
+    await app?.close().catch(() => undefined);
+    const packaged = process.env.HARNESS_E2E_EXE;
+    app = await electron.launch({
+      executablePath: packaged || (require('electron') as string),
+      args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+      env: isolatedEnv(userData),
+      timeout: 60_000
+    });
+    const win: Page = await app.firstWindow();
+    const blocked: string[] = [];
+    win.on('console', (message) => {
+      if (/Content Security Policy/i.test(message.text())) blocked.push(message.text());
+    });
+    // Nothing in a preview may reach the network: any request to the beacon host is a leak.
+    const leaked: string[] = [];
+    win.on('request', (request) => {
+      if (request.url().includes('beacon.invalid')) leaked.push(request.url());
+    });
+    await win.waitForSelector('.brand', { timeout: 60_000 });
+    await expectQuietWindow(app);
+    // A preview link opens through the system browser, stubbed here to record the URL.
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = [];
+      (globalThis as unknown as { __openedPreviewLinks: string[] }).__openedPreviewLinks = opened;
+      shell.openExternal = async (url: string) => void opened.push(url);
+    });
+    const opened = () => app!.evaluate(() => (globalThis as unknown as { __openedPreviewLinks: string[] }).__openedPreviewLinks);
+    await fs.mkdir(shots, { recursive: true });
+
+    // The chart: a labelled card with one bar per value, painted from the theme's series slots.
+    const chartCard = win.locator('.msg-assistant .codeblock[data-visual-kind="chart"]');
+    await chartCard.waitFor({ timeout: 30_000 });
+    expect(await chartCard.locator('.codeblock-lang').innerText()).toBe('Chart');
+    const bars = chartCard.locator('.codeblock-diagram svg rect');
+    expect(await bars.count()).toBe(4);
+    expect(await bars.first().evaluate((el) => getComputedStyle(el).fill)).toBe('rgb(42, 120, 214)');
+    expect(await chartCard.locator('.vchart-legend').innerText()).toContain('p95');
+    expect(await chartCard.locator('pre').isVisible()).toBe(false);
+    // Drawn at the column's own width, so axis text keeps its size instead of shrinking to fit.
+    const scale = await chartCard.locator('.codeblock-diagram svg').evaluate((el) => (el as SVGSVGElement).getBoundingClientRect().width / (el as SVGSVGElement).viewBox.baseVal.width);
+    expect(scale).toBeCloseTo(1, 1);
+
+    // The preview: rendered in a frame fitted to its content, styled from the theme, scripts inert.
+    const previewCard = win.locator('.msg-assistant .codeblock[data-visual-kind="preview"]');
+    await previewCard.waitFor({ timeout: 30_000 });
+    expect(await previewCard.locator('.codeblock-lang').innerText()).toBe('Preview');
+    const frameEl = previewCard.locator('iframe.visual-preview');
+    expect(await frameEl.getAttribute('sandbox')).toBe('allow-same-origin');
+    const frame = previewCard.frameLocator('iframe.visual-preview');
+    await frame.getByText('Tall enough to need a fitted frame.').waitFor({ state: 'visible', timeout: 10_000 });
+    await expect.poll(async () => (await frameEl.boundingBox())?.height ?? 0, { timeout: 10_000 }).toBeGreaterThan(200);
+    expect(await frame.locator('body').getAttribute('data-ran')).toBeNull();
+    expect(await frame.locator('.tile b').evaluate((el) => getComputedStyle(el).color)).not.toBe('rgb(0, 0, 0)');
+    // The inline frame is capped, however tall its content asks to be.
+    expect((await frameEl.boundingBox())!.height).toBeLessThanOrEqual(561);
+    // The remote image lost its source before framing, and no request left for it.
+    expect(await frame.locator('img[alt="beacon"]').getAttribute('src')).toBeNull();
+    // A link leaves the frame only through the system browser; the frame itself stays put.
+    await frame.getByRole('link', { name: 'Docs' }).click();
+    await expect.poll(opened, { timeout: 10_000 }).toEqual(['https://example.com/docs']);
+    await frame.getByText('Tall enough to need a fitted frame.').waitFor({ state: 'visible' });
+    expect(leaked).toEqual([]);
+    await win.screenshot({ path: path.join(shots, 'transcript-11-visual-cards.png') });
+
+    // An expanded preview fills the dialog and settles: 100vh content does not grow it.
+    await previewCard.getByRole('button', { name: 'Expand', exact: true }).click();
+    const previewDialog = win.locator('dialog.visual-dialog');
+    await previewDialog.waitFor({ state: 'visible' });
+    const bigFrame = previewDialog.locator('iframe.visual-preview');
+    await previewDialog.frameLocator('iframe.visual-preview').getByText('Fills the viewport').waitFor({ state: 'visible', timeout: 10_000 });
+    const firstHeight = (await bigFrame.boundingBox())!.height;
+    await win.waitForTimeout(600);
+    expect((await bigFrame.boundingBox())!.height).toBe(firstHeight);
+    const dialogBox = (await previewDialog.boundingBox())!;
+    expect(firstHeight).toBeLessThanOrEqual(dialogBox.height);
+    expect(firstHeight).toBeGreaterThan(dialogBox.height * 0.8);
+    await previewDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => previewDialog.count()).toBe(0);
+
+    // Expand opens a larger copy in a modal dialog; Close removes it.
+    await chartCard.getByRole('button', { name: 'Expand', exact: true }).click();
+    const dialog = win.locator('dialog.visual-dialog');
+    await dialog.waitFor({ state: 'visible' });
+    expect(await dialog.locator('svg rect').count()).toBe(4);
+    const big = await dialog.locator('svg').boundingBox();
+    const small = await chartCard.locator('.codeblock-diagram svg').boundingBox();
+    expect(big!.width).toBeGreaterThan(small!.width);
+    // Drawn again at the dialog's width, not scaled up from the column's.
+    const bigScale = await dialog.locator('svg').evaluate((el) => (el as SVGSVGElement).getBoundingClientRect().width / (el as SVGSVGElement).viewBox.baseVal.width);
+    expect(bigScale).toBeCloseTo(1, 1);
+    await win.screenshot({ path: path.join(shots, 'transcript-12-visual-expanded.png') });
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => dialog.count()).toBe(0);
+
+    expect(blocked).toEqual([]);
+  }, 120_000);
 });

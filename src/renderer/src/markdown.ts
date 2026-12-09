@@ -4,6 +4,7 @@ import { Marked, Renderer, type RendererObject, type Tokens } from 'marked';
 import { isGithubRepoSlug, matchPullRequestShorthand } from '../../shared/github-pull-request';
 import { joinRelative, parseFileLink, parseFileRef, type FileRef } from './file-refs';
 import { installMermaidDiagrams } from './mermaid-diagrams';
+import { installVisualBlocks } from './visual-blocks';
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -106,6 +107,11 @@ function buildRenderer(fileLinks: boolean): RendererObject {
     table(token) {
       // Keep Marked's native table (including alignments and inline tokens) inside a scrollport.
       return `<div class="md-table" role="region" aria-label="Scrollable table" tabindex="0">${Renderer.prototype.table.call(this, token)}</div>\n`;
+    },
+    checkbox({ checked }) {
+      // A task-list box. Marked's own <input type="checkbox"> would be stripped with every
+      // <input>, leaving a checklist with no state; a drawn box keeps it and has nothing to submit.
+      return `<span class="md-task${checked ? ' md-task-done' : ''}" role="img" aria-label="${checked ? 'Done' : 'Not done'}"></span> `;
     },
     code({ text, lang }) {
       const language = (lang ?? '').split(/\s+/)[0];
@@ -245,7 +251,8 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
  * Delegated handlers for copy buttons, file references and links inside rendered markdown.
  * Every anchor click is intercepted: http(s) links open in the system browser, file references go
  * to `openFile` when the caller supplied one, and anything else is ignored so the app window never
- * navigates away from the renderer page. Mermaid code blocks under `root` are drawn as diagrams.
+ * navigates away from the renderer page. Mermaid, chart and html-preview code blocks under `root`
+ * are drawn as visual cards (`mermaid-diagrams.ts`, `visual-blocks.ts`).
  */
 export function installMarkdownHandlers(root: HTMLElement, openExternal: (url: string) => void, openFile?: (path: string, line?: number) => void): () => void {
   const activate = (el: HTMLElement | null): boolean => {
@@ -297,8 +304,10 @@ export function installMarkdownHandlers(root: HTMLElement, openExternal: (url: s
   root.addEventListener('auxclick', onAuxClick);
   if (openFile) root.addEventListener('keydown', onKeyDown);
   const stopDiagrams = installMermaidDiagrams(root);
+  const stopVisuals = installVisualBlocks(root, openExternal);
   return () => {
     stopDiagrams();
+    stopVisuals();
     root.removeEventListener('click', onClick);
     root.removeEventListener('auxclick', onAuxClick);
     root.removeEventListener('keydown', onKeyDown);
