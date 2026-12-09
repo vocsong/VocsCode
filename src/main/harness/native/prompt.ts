@@ -19,6 +19,7 @@ export async function buildSystemPrompt(cwd: string, opts: { planMode: boolean; 
       '- Follow read continuation offsets and search truncation notices; omitted output is not evidence of absence. Search uses smart-case; ripgrep and JavaScript fallback regex engines differ for advanced syntax.',
       '- Shell timeout_ms is in milliseconds. Check the returned exit code and timeout status; long output retains its head and tail with an omitted count. Never blindly retry a timed-out mutation: inspect state first.',
       '- Use bash for builds, tests, git and package managers. Check results and fix failures you introduced.',
+      '- For multi-step tasks, call update_plan to maintain a short live checklist of pending, in_progress, and completed steps.',
       '- Paths are relative to the working directory unless absolute.',
       '- When the task is complete, summarize what changed and how you verified it. Mention anything left undone.',
       '- Ask a short clarifying question only when the request is genuinely ambiguous and a wrong guess would be costly.'
