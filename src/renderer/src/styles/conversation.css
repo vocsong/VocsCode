@@ -1348,6 +1348,204 @@
   max-width: 100%;
   height: auto;
 }
+/* Task lists (- [ ] / - [x]) from markdown.ts: a drawn box per item, no bullet. */
+:is(.md, .markdown) li:has(> .md-task, > p > .md-task) {
+  list-style: none;
+}
+.md-task {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin: 0 6px 0 -19px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 3px;
+  vertical-align: -2px;
+}
+.md-task-done {
+  border-color: var(--accent);
+  background: var(--accent) center / 9px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 8'%3E%3Cpath d='M1 4l3 3 5-6' fill='none' stroke='white' stroke-width='1.8'/%3E%3C/svg%3E");
+}
+/* A drawn diagram, chart or preview (visual-blocks.ts) reads as a figure, not as source code. */
+.codeblock-visual {
+  background: var(--bg-elev);
+  border-color: var(--border-strong);
+}
+.codeblock-visual > .codeblock-bar {
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--fg-muted);
+  background: var(--bg-sunken);
+}
+.codeblock-visual > .codeblock-bar .codeblock-lang::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 2px;
+  background: var(--accent);
+  vertical-align: 1px;
+}
+.codeblock-expand {
+  margin-left: 0;
+}
+.codeblock-preview {
+  padding: 0;
+  text-align: initial;
+}
+.visual-preview {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+}
+/* ```chart (chart-svg.ts): series colors are the theme's categorical slots, never the spec's. */
+.vchart {
+  margin: 0;
+}
+.vchart-title {
+  margin-bottom: 6px;
+  font-weight: 600;
+  color: var(--fg);
+  text-align: left;
+}
+.vchart-svg {
+  width: 100%;
+  font-size: 11px;
+  overflow: visible;
+}
+.vchart-pie {
+  max-width: 320px;
+}
+.vchart-axis text,
+.vchart-total {
+  fill: var(--fg-muted);
+}
+.vchart-axis-label {
+  fill: var(--fg-faint);
+}
+.vchart-total {
+  font-size: 18px;
+  font-weight: 600;
+}
+.vchart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.vchart-zero {
+  stroke: var(--border-strong);
+}
+.vchart-hole {
+  fill: var(--bg-elev);
+}
+.vchart-slice {
+  stroke: var(--bg-elev);
+  stroke-width: 2;
+}
+.vchart-line {
+  fill: none !important;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.vchart-area {
+  fill-opacity: 0.2;
+  stroke: none !important;
+}
+.vchart-marks :is(rect, circle, path):hover {
+  opacity: 0.82;
+}
+.vchart .vchart-s1 { fill: var(--chart-1); stroke: var(--chart-1); }
+.vchart .vchart-s2 { fill: var(--chart-2); stroke: var(--chart-2); }
+.vchart .vchart-s3 { fill: var(--chart-3); stroke: var(--chart-3); }
+.vchart .vchart-s4 { fill: var(--chart-4); stroke: var(--chart-4); }
+.vchart .vchart-s5 { fill: var(--chart-5); stroke: var(--chart-5); }
+.vchart .vchart-s6 { fill: var(--chart-6); stroke: var(--chart-6); }
+.vchart .vchart-other { fill: var(--chart-other); stroke: var(--chart-other); }
+/* Scoped to chart figures: other SVG charts in the app (Analytics) style their own markers. */
+.vchart :is(rect, path.vchart-slice, circle:not(.vchart-dot)) {
+  stroke-width: 0;
+}
+.vchart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.vchart-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.vchart-key i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.vchart-key i.vchart-s1 { background: var(--chart-1); }
+.vchart-key i.vchart-s2 { background: var(--chart-2); }
+.vchart-key i.vchart-s3 { background: var(--chart-3); }
+.vchart-key i.vchart-s4 { background: var(--chart-4); }
+.vchart-key i.vchart-s5 { background: var(--chart-5); }
+.vchart-key i.vchart-s6 { background: var(--chart-6); }
+.vchart-key i.vchart-other { background: var(--chart-other); }
+.vchart-key b {
+  font-weight: 600;
+  color: var(--fg);
+}
+/* Expand (visual-blocks.ts): a copy of the visual in a modal dialog. */
+.visual-dialog {
+  width: min(1200px, 92vw);
+  height: min(860px, 88vh);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  overflow: hidden;
+}
+.visual-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.visual-dialog::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+.visual-dialog-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 8px 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  border-bottom: 1px solid var(--border);
+}
+.visual-dialog-body {
+  flex: 1;
+  overflow: auto;
+  padding: 20px;
+}
+/* Mermaid pins its natural width inline; the enlarged copy fills the dialog instead. */
+.visual-dialog-body > svg,
+.visual-dialog-body .vchart-svg {
+  width: 100%;
+  max-width: 100% !important;
+  height: auto;
+  max-height: 100%;
+}
+.visual-dialog-body:has(> .visual-preview) {
+  padding: 0;
+  overflow: hidden;
+}
+/* The expanded preview fills the dialog and scrolls inside itself; it is never fitted. */
+.visual-preview-fill {
+  height: 100%;
+}
 .thinking {
   margin: 2px 0 6px;
 }
