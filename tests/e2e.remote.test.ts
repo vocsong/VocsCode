@@ -55,6 +55,10 @@ async function openMcpControl(page: Page): Promise<void> {
 describe.runIf(enabled)('MCP control settings', () => {
   it('grants and revokes External MCP control from the native owner, with no browser access left', async () => {
     const { userData, project } = await seedProfile('mcp-control');
+    // What an earlier version's paired-browser access left in the profile. The relay connection is
+    // off in this profile, so this also proves the startup cleanup runs while disconnected.
+    const retiredAudit = path.join(userData, 'remote-audit.jsonl');
+    await fs.writeFile(retiredAudit, `${JSON.stringify({ at: 1, action: 'pair-start' })}\n`);
     app = await electron.launch({
       executablePath: require('electron') as string,
       args: [path.join(root, 'out', 'main', 'index.js')],
@@ -62,6 +66,7 @@ describe.runIf(enabled)('MCP control settings', () => {
       timeout: 60_000
     });
     const win = await app.firstWindow();
+    await expect.poll(() => fs.access(retiredAudit).then(() => true, () => false)).toBe(false);
     await openMcpControl(win);
     await win.getByText('Vocs relay connection', { exact: true }).waitFor();
     // The retired paired-browser access offers nothing on this page.

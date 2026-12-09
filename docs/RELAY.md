@@ -24,8 +24,8 @@ Code: `src/main/remote/` — `host.ts` (`RemoteHost`: lifecycle, socket, revocat
 
 - **Vocs relay connection:** Connect with Vocs (or **Connect** once registered), Disconnect, the
   status line, **Share analytics with code.vocs.io**, the **Your computers** list with Remove per
-  computer, and **Remove all** (the kill switch). A note counts browsers an earlier version paired
-  that are still on the account.
+  computer, **Browsers paired by an earlier version** (listed only while any remain on the account,
+  each with its own Remove), and **Remove all** (the kill switch).
 - **External MCP control:** the controller grants ([CONTROL-MCP.md](CONTROL-MCP.md#owner-setup-after-a-separately-approved-rollout)).
 - **Local CLI & MCP discovery:** Windows only ([LOCAL-CONTROL.md](LOCAL-CONTROL.md)).
 
@@ -168,10 +168,12 @@ whose connection is off sends nothing to the relay, and the cleanup does not ove
 connect while `legacyMirror` is set, the desktop sends one `DELETE /v1/mirror`. A 2xx or 404 clears the marker; any other answer or a network failure leaves it
 set, and the delete is retried on the next connect. Log lines: `remote: deleted the transcript mirror
 an earlier version left at the relay` and `remote: could not delete the old transcript mirror yet;
-retrying on the next connect`. A computer that never connects again leaves the copy until the
-relay's mirror retention drops it, 30 days after its last upload (`MIRROR_TTL_MS` in
-`relay/src/mirror-store.ts`). No shipped client reads mirrors any more: the browser client was
-removed in v0.12.0.
+retrying on the next connect`. A computer that never connects again leaves its copy at the relay.
+Thirty days after the last upload (`MIRROR_TTL_MS` in `relay/src/mirror-store.ts`) the relay stops
+serving it, but it deletes expired entries only when a read, list or upload touches them; there is
+no scheduled purge, so an untouched copy can stay stored, sealed and unserved. No shipped client
+reads mirrors any more: the browser client was removed in v0.12.0. The relay follow-up that removes
+the mirror routes should delete stored mirrors with them.
 
 ## Deploy
 
@@ -241,7 +243,7 @@ curl -sI "$B/dashboard/" | grep -iE '^(x-frame|referrer|x-content|cross-origin|p
 
 Then, signed in: the dashboard loads under its CSP with no violations; a desktop on the released
 version connects from **Settings → MCP control** (**Settings → Remote access** on v0.14.0 and
-older), shows `online`, lists itself under Your computers
+older), shows `online`, lists itself under Your computers (Paired devices on v0.14.0 and older)
 and appears on the dashboard; and the relay's `*.workers.dev` hostname does not answer. Before
 admitting another login, check that a second account sees only its own computers.
 

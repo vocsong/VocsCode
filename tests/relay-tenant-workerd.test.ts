@@ -14,7 +14,7 @@ import { memoryVault, RelayClient } from '../relay/src/web-client';
 import { ACCOUNT_ASSERTION_HEADER, createAccountAssertion, INTERNAL_ACCOUNT_AUTH_HEADER, INTERNAL_ACCOUNT_ID_HEADER } from '../relay/src/account';
 import { RemoteHost } from '../src/main/remote/host';
 import type { HostCredentials } from '../src/main/remote/relay-client';
-import { sign, tokenProofPayload } from '../src/shared/crypto';
+import { generateKeyIdentity, publicOf, sign, tokenProofPayload } from '../src/shared/crypto';
 import { startLocalRelay, type LocalRelay } from './support/local-relay';
 
 let relay: LocalRelay;
@@ -143,8 +143,24 @@ it.each([
     });
     expect(mismatchedAccount.status).toBe(403);
 
-    // The legacy owner pair request still refuses another account's computer.
-    await expect(b.owner.pairWithHost({ relayBase: origin, hostDeviceId: a.hostId, deviceName: 'Cross-account' })).rejects.toThrow();
+    // The legacy owner pair request, which released desktops answer, still works for the owner's own
+    // online computer: it mints a code and a poll capability. (This desktop ignores the request.)
+    const pairRequest = async (accountId: string, hostDeviceId: string) => makeOwnerFetch(accountId)(`${origin}/v1/owner/pair-request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostDeviceId, webPub: publicOf(await generateKeyIdentity()), name: 'Legacy browser' })
+    });
+    const own = await pairRequest(accountA, a.hostId);
+    expect(own.status).toBe(200);
+    const minted = await own.json() as { code?: unknown; pollToken?: unknown };
+    expect(typeof minted.code).toBe('string');
+    expect(typeof minted.pollToken).toBe('string');
+    // Another account cannot reach that computer: its Hub has no socket for it.
+    const cross = await pairRequest(accountB, a.hostId);
+    expect(cross.status).toBe(409);
+    expect(await cross.json()).toMatchObject({ error: 'host-offline' });
+    // And A's code lives only in A's Hub: B's signed-in session cannot claim it.
+    await expect(b.owner.pair({ relayBase: origin, code: minted.code as string, deviceName: 'Wrong account' })).rejects.toThrow('claim failed: 401');
   } finally {
     await a.owner.revokeDevice(a.hostId).catch(() => undefined);
     await b.owner.revokeDevice(b.hostId).catch(() => undefined);

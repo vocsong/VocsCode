@@ -62,7 +62,7 @@ Then, by hand:
   serves `/dashboard/` with CSP; unauthenticated assets and code claims must still be refused.
 - Connect a desktop on the released version from **Settings → MCP control** (**Settings → Remote
   access** on v0.14.0 and older): it shows `online`,
-  lists itself under Your computers and appears on the dashboard. Then run the two-account isolation
+  lists itself under Your computers (Paired devices on v0.14.0 and older) and appears on the dashboard. Then run the two-account isolation
   check before admitting more accounts.
 - Confirm the relay's `workers.dev` hostname does not answer.
 - Still owed (owner): remove orphaned host devices and smoke leftovers in Settings → MCP control
