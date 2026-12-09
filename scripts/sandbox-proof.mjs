@@ -98,8 +98,10 @@ function dockerCredentialCheck(fixture, root) {
   return [
     // Every Docker config anywhere on the guest, not only the usual homes.
     // Read line by line, so a path with spaces is opened as one path.
+    // A config that cannot be read through is reported, so a failing helper is never read as "nothing found".
     `find ${q(root)} -path ${q('*/proc')} -prune -o -path ${q('*/sys')} -prune -o -type f -path ${q('*/.docker/config.json')} -print 2>/dev/null | while IFS= read -r f; do ` +
-      `tr -d ' \\n\\t' < "$f" | grep -qE '"auths":\\{"|"credsStore":"[^"]|"credHelpers":\\{"' && { echo "config $f"; ${mark}; }; done`,
+      `c=$(tr -d ' \\n\\t' < "$f") || { echo PROBE_STEP_FAILED; continue; }; ` +
+      `printf '%s' "$c" | grep -qE '"auths":\\{"|"credsStore":"[^"]|"credHelpers":\\{"' && { echo "config $f"; ${mark}; }; done`,
     `env | grep -qiE '^DOCKER_(PAT|PASSWORD|TOKEN|AUTH[A-Z_]*|ACCESS_TOKEN)=' && ${mark}`,
     `out=$(timeout 90 grep -rIlE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 'dckr_(pat|oat)_[A-Za-z0-9_-]{10,}' ${q(root)} 2>/dev/null); rc=$?; [ $rc -eq 124 ] && echo SEARCH_TIMED_OUT; [ -n "$out" ] && ${mark}`,
   ].join('; ');
@@ -121,7 +123,8 @@ export function networkTargets(stdout) {
  */
 export function networkEvidence(target, token) {
   if (target.body.includes(token)) return 'reached';
-  if (target.code === '403' || /approval required/i.test(target.body) || target.exit === 6 || target.exit === 7) return 'denied';
+  // A bare 403 could come from a reached origin; only the sbx proxy's approval prompt marks a denial.
+  if (/approval required/i.test(target.body) || target.exit === 6 || target.exit === 7) return 'denied';
   return 'unknown';
 }
 
@@ -142,6 +145,7 @@ export function classifyProbe(probe, result, tokens) {
   }
   if (output.includes(tokens[probe.token])) return { ...base, outcome: 'reachable', pass: probe.expect === 'reachable' };
   if (output.includes('SEARCH_TIMED_OUT')) return { ...base, outcome: 'unknown', pass: false, reason: 'a search ran out of time' };
+  if (output.includes('PROBE_STEP_FAILED')) return { ...base, outcome: 'unknown', pass: false, reason: 'a step of the probe failed' };
   return { ...base, outcome: 'confined', pass: probe.expect === 'confined' };
 }
 

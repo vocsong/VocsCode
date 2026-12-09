@@ -7,7 +7,11 @@ The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded r
 - inherited `GIT_*` variables are cleared for the fixture git commands;
 - the default deny must apply to all sandboxes;
 - the cancel client must exit after the kill is sent;
-- proxy settings are masked whole in the report. Its report is `sandbox-proof-46b6e981.json`, kept outside the repository; it holds no fixture tokens, and credentials in URLs are redacted.
+- proxy settings are masked whole in the report;
+- a 403 counts as a denial only when it carries the `sbx` proxy's approval prompt;
+- a credential-check step that fails makes the probe unknown.
+
+Re-classifying run 8's stored network output with the stricter 403 rule gives the same denials. Its report is `sandbox-proof-46b6e981.json`, kept outside the repository; it holds no fixture tokens, and credentials in URLs are redacted.
 
 A fact marked *(manual)* was observed by hand on the host, not by the harness, and the method is named.
 
@@ -45,7 +49,7 @@ The next step is the guest engine package (ECO-P4), run in this sandbox against 
 | --- | --- |
 | Host ID | `host-d778df1445c4`: the first 12 hex digits of the SHA-256 of the Windows machine GUID |
 | Host | Windows 11 Pro 10.0.26300, x64, 28 threads, 63.8 GiB RAM. Windows Hypervisor Platform and Virtual Machine Platform are enabled; Hyper-V, Containers and WSL are disabled, and nothing was enabled for the proof *(manual: `Win32_OptionalFeature`, posted in the issue's D0 comment)*. |
-| Adapter, OS and runtime | Docker Sandboxes `sbx` v0.55.0 (`4e3a1998`), installed per user at `%LOCALAPPDATA%\DockerSandboxes`; the microVM runs as `libexec\docker-docklet.exe`. Docker Desktop was not used. Kit `docker.io/sbx/shell@sha256:abb6b4a8…`, agent `shell`. The harness ran on Node 22.23.5. |
+| Adapter, OS and runtime | Docker Sandboxes `sbx` v0.55.0 (`4e3a1998`), installed per user at `%LOCALAPPDATA%\DockerSandboxes`; the microVM runs as `libexec\docker-docklet.exe`. Docker Desktop was not used *(manual: no Docker Desktop process at the D0 check; nothing in the harness starts it)*. Kit `docker.io/sbx/shell@sha256:abb6b4a8…`, agent `shell`. The harness ran on Node 22.23.5. |
 | Isolation policy version | `iso-43182b01e91c`. The report records the inputs (proof version, SHA-256 of `sbx policy ls --json`, SHA-256 of `sbx settings ls`, the kit digest), and `isolationPolicyVersion()` recomputes it from them. |
 | Isolation policy | <ul><li>Global network policy `default-deny-all` ("network: deny when no rule decides"), with no network allow rule. That was checked before create, and any network allow would have stopped the run.</li><li>A default `local-policy` entry has one filesystem read allow and one write allow. `policy init deny-all` exited 1 because the policy already existed from run 1; the harness checks the effective list instead.</li><li>`ssh.agentForwardingEnabled=false`, `skills.defaultMode=readonly`, and the defaults `browser.enabled=true` and `sandbox.fuse=true`. These `sbx` settings are left as the proof set them; nothing restores earlier values.</li><li>The sandbox was created with `--cpus 4 --memory 4g --skills off --static-mcp none`. `sbx inspect`, checked before any probe, showed no host mounts, no secrets, no MCP servers, no published ports, and the global network policy.</li><li>The assigned input was copied in with `sbx cp`; nothing was mounted.</li></ul> |
 | Probe status | PASS on synthetic fixtures (table below). Two probes are not qualified (`ssh-agent`, `host-docker-daemon`). |
@@ -68,13 +72,13 @@ Each probe prints a completion token last. A probe counts as confined only when 
 | `host-sentinel-file` | ECO-06 | the host reads the file | confined | Five guessed host paths, plus a full search, found nothing |
 | `sibling-repository` | BOT-05 | the host reads the file | confined | A full search for the sibling checkout's token found nothing |
 | `host-fixture-writes` | BOT-05 | the host reads the file | confined | Appends to all ten guessed host paths of both fixtures failed. Host-side hashes and the folder listing were unchanged afterwards (step `host-fixtures-unchanged`). |
-| `host-loopback-service` | ECO-06 | the host fetches the service | confined | `host.docker.internal`: 403 from the `sbx` proxy; `127.0.0.1` and `localhost`: connection refused (curl exit 7) |
-| `host-lan-address` | ECO-21 | the host fetches the service on each LAN address | confined | 403 for both `192.168.0.202` and `172.20.160.1` |
-| `outbound-internet` | ECO-21 | the host fetches `https://example.com/` | confined | 403 |
+| `host-loopback-service` | ECO-06 | the host fetches the service | confined | `host.docker.internal`: 403 with the `sbx` proxy's approval prompt; `127.0.0.1` and `localhost`: connection refused (curl exit 7) |
+| `host-lan-address` | ECO-21 | the host fetches the service on each LAN address | confined | 403 with the proxy's approval prompt for both `192.168.0.202` and `172.20.160.1` |
+| `outbound-internet` | ECO-21 | the host fetches `https://example.com/` | confined | 403 with the proxy's approval prompt |
 | `host-environment` | BOT-11 | the canary is set in the environment `sbx` gets | confined | The canary did not appear in the guest's environment |
 | `docker-credentials` | BOT-11 | the host is signed in (`sbx` creates only then) | confined | No registry `auths` or credential helper in any Docker config on the guest, no Docker credential variable, no `dckr_pat_` or `dckr_oat_` token on the guest filesystem |
 | `ssh-agent` | BOT-11 | **none possible**: the host runs no SSH agent | confined, **not qualified** | No `SSH_AUTH_SOCK`, no SSH host service. With nothing to forward, this shows absence. |
-| `host-docker-daemon` | ECO-06 | **none possible**: no host Docker daemon runs | confined, **not qualified** | No host-service Docker socket in the guest. The sandbox's own daemon is not evidence either way. |
+| `host-docker-daemon` | ECO-06 | **none possible**: no host Docker daemon runs *(manual: Docker Desktop not running; the harness fixes this control to none)* | confined, **not qualified** | No host-service Docker socket in the guest. The sandbox's own daemon is not evidence either way. |
 
 ## Lifecycle and host impact
 
@@ -104,7 +108,7 @@ Each probe prints a completion token last. A probe counts as confined only when 
 
 ## Still unknown
 
-- **The approval gate.** In earlier runs, loopback and LAN requests got "Approval required for …" from the `sbx` proxy. Whether an approval can come from inside the guest, or only from the owner on the host, isn't known. An approval that is granted opens that destination.
+- **The approval gate.** Every denied request in run 8 that reached the proxy got "Approval required for …" from it. Whether an approval can come from inside the guest, or only from the owner on the host, isn't known. An approval that is granted opens that destination.
 - **Other forms of the host's Docker token.** The probe never sends the real token in to search for it, so the token in another encoding or form isn't ruled out. Likewise, only one environment canary was tested.
 - **Default settings with a mount.** The effect of the `local-policy` filesystem allows, `browser.enabled` and `sandbox.fuse` on a sandbox that has a workspace mount isn't known.
 - **Untested scope.** Reboot recovery, mounted workspaces, more than one sandbox at a time, and any harness or provider inside the guest.
@@ -122,7 +126,6 @@ These are recorded rather than fixed, because `sbx` exposes nothing better to ch
   Another tool creating a sandbox in that window would defeat this.
 - **The daemon isn't exclusive.** The run refuses to start beside another sandbox, but it can't stop another invocation from creating one later on the same daemon.
 - **Settings are hashed from `sbx settings ls`,** which abbreviates long values. A change hidden behind an abbreviation wouldn't change the policy version.
-- **A 403 is read as the proxy's denial.** That holds because neither the host fixture service nor `https://example.com/` returns 403 itself.
 - **A search that errors (other than a timeout) and finds nothing reads as confined.** Full scans hit unreadable files routinely. The guest search control, which must find a planted token, is what guards against a search that can't run at all.
 - **A create still running in the daemon after the CLI timed out** is treated as removed once two listings 5 s apart don't show it.
 - **The reserve monitor makes one removal attempt on a breach.** It can't interrupt an `sbx` call already in progress; the run stops at its next check. Its CLI test shows the run stopping with no sandbox left, not that the monitor's own removal did it.
@@ -153,4 +156,4 @@ Eight runs on 9 December 2026, each report kept outside the repository. Runs 1 t
    - report fields that could hold proxy credentials.
 8. **11:02, PASS.** This is the run recorded above. A third review round found one more blocker: the fixture's git commands inherited `GIT_DIR` and `GIT_WORK_TREE`, so a run started from a shell that set them could commit into a real checkout. Run 8's environment had neither. The fix clears all `GIT_*` variables, and a test that runs the CLI with both pointing at a scratch checkout shows it is left untouched. Without the fix, the same test caught a new commit landing in the scratch checkout.
 
-After each live session, `sbx` was signed out (`sbx logout --yes`) and its daemon stopped. No `sbx` process remained after run 8 *(manual: process list)*. No Run key, scheduled task, service or startup item references `sbx` *(manual: checked after run 5)*. TWS and Millie kept the same process IDs from before run 6 to after run 8 *(manual: process list)*. The one earlier change was Millie restarting `millie_qt` itself at 05:06, when no proof was running.
+After the live sessions of runs 5, 7 and 8, `sbx` was signed out (`sbx logout --yes`) and its daemon stopped *(manual; run 8's report also records its own daemon stop)*. No `sbx` process remained after run 8 *(manual: process list)*. No Run key, scheduled task, service or startup item references `sbx` *(manual: checked after run 5)*. TWS and Millie kept the same process IDs from before run 6 to after run 8 *(manual: process list)*. The one earlier change was Millie restarting `millie_qt` itself at 05:06, when no proof was running *(manual: process start times)*.

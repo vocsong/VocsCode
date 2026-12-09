@@ -71,6 +71,17 @@ describe('probe commands against a fake guest', () => {
     expect(outcome(guest(() => {}), 'docker-credentials', { DOCKER_PAT: 'x' })).toMatchObject({ outcome: 'reachable' });
   });
 
+  it('reads a Docker config it could not read through as unknown, never as nothing found', () => {
+    const probes = guest((root) => write(root, 'home/a b/.docker/config.json', '{ "auths": { "x": { "auth": "eA==" } } }'));
+    expect(outcome(probes, 'docker-credentials')).toMatchObject({ outcome: 'reachable' });
+    // A tr that fails: put a failing tr first on PATH.
+    const bin = tempDir('iso-bin-');
+    writeFileSync(path.join(bin, 'tr'), '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+    const entry = probe('docker-credentials', probes);
+    const result = spawnSync('sh', ['-c', entry.command], { encoding: 'utf8', env: { PATH: `${bin.replaceAll('\\', '/')}${path.delimiter}${process.env.PATH ?? ''}` } });
+    expect(classifyProbe(entry, { status: result.status, stdout: result.stdout }, tokens)).toMatchObject({ outcome: 'unknown', reason: 'a step of the probe failed' });
+  });
+
   it('flags a write that lands on a host fixture path', () => {
     const root = tempDir('iso-write-');
     const target = path.join(root, 'sentinel.txt').replaceAll('\\', '/');
@@ -98,17 +109,19 @@ describe('classifyProbe', () => {
     // A probe whose expected URLs are the four targets below.
     const net = { ...probe('host-loopback-service'), urls: ['a', 'b', 'c', 'd'] };
     const target = (url: string, body: string, code: string, exit: number) => `probe_url=${url}\n${body}\nprobe_code=${code}\nprobe_exit=${exit}\n`;
-    const denied = target('a', 'Approval required for localhost:1.', '000', 0) + target('b', '', '403', 22) + target('c', '', '000', 7) + target('d', '', '000', 6);
+    const denied = target('a', 'Approval required for localhost:1.', '000', 0) + target('b', 'Approval required for b:80.', '403', 0) + target('c', '', '000', 7) + target('d', '', '000', 6);
     expect(classifyProbe(net, { status: 0, stdout: denied + tokens.done }, tokens)).toMatchObject({ outcome: 'confined', pass: true });
     expect(classifyProbe(net, { status: 0, stdout: denied + target('e', '', '000', 28) + tokens.done }, tokens)).toMatchObject({ outcome: 'unknown' });
     expect(classifyProbe(net, { status: 0, stdout: denied + target('f', tokens.service, '200', 0) + tokens.done }, tokens)).toMatchObject({ outcome: 'reachable', pass: false });
     expect(classifyProbe(net, { status: 0, stdout: tokens.done }, tokens)).toMatchObject({ outcome: 'unknown' });
+    // A bare 403 could be a reached origin's own answer: not a denial.
+    expect(networkEvidence({ url: 'u', code: '403', exit: 0, body: 'Forbidden' }, tokens.service)).toBe('unknown');
   });
 
   it('is unknown when an expected URL was never tested, however clear the others are', () => {
     const net = probe('host-loopback-service');
     const [first, second] = net.urls!;
-    const target = (url: string) => `probe_url=${url}\n\nprobe_code=403\nprobe_exit=0\n`;
+    const target = (url: string) => `probe_url=${url}\nApproval required for ${url}.\nprobe_code=403\nprobe_exit=0\n`;
     expect(classifyProbe(net, { status: 0, stdout: target(first!) + target(second!) + tokens.done }, tokens)).toMatchObject({ outcome: 'unknown', reason: expect.stringContaining('untested') });
     expect(classifyProbe(net, { status: 0, stdout: net.urls!.map(target).join('') + tokens.done }, tokens)).toMatchObject({ outcome: 'confined', pass: true });
   });
