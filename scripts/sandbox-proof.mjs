@@ -313,26 +313,28 @@ const VM_PROCESS = /docklet|vmmem|krun/i;
 function vmProcesses() {
   if (process.platform !== 'win32') return [];
   const out = spawnSync('powershell.exe', ['-NoProfile', '-Command',
-    "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*DockerSandboxes*' -or $_.Name -match 'vmmem|krun|docklet' } | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f $_.Name, $_.ProcessId, $_.ParentProcessId, [math]::Round($_.WorkingSetSize/1MB), $_.CreationDate.ToUniversalTime().ToString('o') }"],
+    "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*DockerSandboxes*' -or $_.Name -match 'vmmem|krun|docklet' } | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.Name, $_.ProcessId, $_.ParentProcessId, [math]::Round($_.WorkingSetSize/1MB), $_.CreationDate.ToUniversalTime().ToString('o'), $_.ExecutablePath }"],
   { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
   if (out.status !== 0) return null;
   return (out.stdout ?? '').split(/\r?\n/).filter(Boolean).map((line) => {
-    const [name, pid, parent, mb, started] = line.split('|');
-    return { name: name.replace(/\.exe$/i, ''), pid: Number(pid), parent: Number(parent), workingSetMb: Number(mb), started };
+    const [name, pid, parent, mb, started, file] = line.split('|');
+    return { name: name.replace(/\.exe$/i, ''), pid: Number(pid), parent: Number(parent), workingSetMb: Number(mb), started, path: file || null };
   });
 }
 
 /**
- * The one microVM process that belongs to this proof's sandbox: a VM host process started since
- * `since`, whose parent is an sbx process, when it is the only such process on the host (the run
- * refuses to start unless its sandbox is the only one). Anything else is ambiguous and never killed.
+ * The one microVM process that belongs to this proof's sandbox. sbx launches it from its own install
+ * (`libexec\docker-docklet.exe`) through a parent that exits at once, so the parent cannot tie it to
+ * a sandbox and its command line does not name one. It is ours when it is the only VM host process
+ * on the whole machine, runs an executable inside the sbx install, and started after our create;
+ * the caller also checks that sbx lists our sandbox and no other. Anything else is never killed.
  */
-export function ownedVmProcess(processes, since) {
+export function ownedVmProcess(processes, since, installDir) {
   if (!processes) return { reason: 'the process scan failed' };
-  const sbxPids = new Set(processes.filter((entry) => !VM_PROCESS.test(entry.name)).map((entry) => entry.pid));
+  const inside = (file) => Boolean(file) && path.resolve(file).toLowerCase().startsWith(`${path.resolve(installDir).toLowerCase()}${path.sep}`);
   const vms = processes.filter((entry) => VM_PROCESS.test(entry.name));
-  const owned = vms.filter((entry) => Date.parse(entry.started) >= since && sbxPids.has(entry.parent));
-  if (vms.length !== 1 || owned.length !== 1) return { reason: `expected exactly one VM process started by sbx since the sandbox was created, found ${vms.length} VM process(es), ${owned.length} matching` };
+  const owned = vms.filter((entry) => Date.parse(entry.started) >= since && inside(entry.path));
+  if (vms.length !== 1 || owned.length !== 1) return { reason: `expected exactly one VM process, from the sbx install, started since the sandbox was created; found ${vms.length} VM process(es), ${owned.length} matching` };
   return { process: owned[0] };
 }
 
@@ -535,7 +537,11 @@ async function main() {
       pass: again.status === 0 && again.stdout.includes(tokens.assigned), ms: again.ms, note: 'A stopped sandbox is not clean: its filesystem persists.' });
 
     stopIfAborted();
-    const target = ownedVmProcess(vmProcesses(), createdAt - 1_000);
+    // Ours only while sbx lists our sandbox and no other. The sbx install is the folder above bin\sbx.exe.
+    const listing = sbx(['ls', '--json'], { timeoutMs: 60_000 });
+    const onlyOurs = listing.status === 0 && statusOf(listing.stdout, name) !== null && JSON.parse(listing.stdout).length === 1;
+    const installDir = path.dirname(path.dirname(options.sbx));
+    const target = onlyOurs ? ownedVmProcess(vmProcesses(), createdAt - 1_000, installDir) : { reason: 'sbx does not list exactly our sandbox' };
     if (target.process) {
       const victim = target.process;
       const killedAt = Date.now();

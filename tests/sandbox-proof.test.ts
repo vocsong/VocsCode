@@ -160,16 +160,20 @@ describe('breach', () => {
 });
 
 describe('ownership and isolation checks', () => {
-  const sbxProcess = { name: 'sbx', pid: 10, parent: 1, workingSetMb: 100, started: '2026-12-09T01:00:00Z' };
-  const vm = (pid: number, parent: number, started: string) => ({ name: 'docker-docklet', pid, parent, workingSetMb: 700, started });
+  const install = path.resolve('fake-install', 'DockerSandboxes');
+  const sbxProcess = { name: 'sbx', pid: 10, parent: 1, workingSetMb: 100, started: '2026-12-09T01:00:00Z', path: path.join(install, 'bin', 'sbx.exe') };
+  const vm = (pid: number, started: string, file = path.join(install, 'libexec', 'docker-docklet.exe')) =>
+    ({ name: 'docker-docklet', pid, parent: 999, workingSetMb: 700, started, path: file });
   const since = Date.parse('2026-12-09T01:00:30Z');
 
-  it('kills only the one VM process started by sbx since the sandbox was created', () => {
-    expect(ownedVmProcess([sbxProcess, vm(20, 10, '2026-12-09T01:00:40Z')], since).process?.pid).toBe(20);
-    expect(ownedVmProcess([sbxProcess, vm(20, 10, '2026-12-09T01:00:40Z'), vm(21, 10, '2026-12-09T01:00:41Z')], since).reason).toMatch(/exactly one/);
-    expect(ownedVmProcess([sbxProcess, vm(20, 99, '2026-12-09T01:00:40Z')], since).reason).toMatch(/exactly one/);
-    expect(ownedVmProcess([sbxProcess, vm(20, 10, '2026-12-09T00:59:00Z')], since).reason).toMatch(/exactly one/);
-    expect(ownedVmProcess(null, since).reason).toBe('the process scan failed');
+  it('kills only the one VM process, from the sbx install, started since the sandbox was created', () => {
+    // The real launcher exits at once, so the VM's parent is gone: ownership cannot rest on it.
+    expect(ownedVmProcess([sbxProcess, vm(20, '2026-12-09T01:00:40Z')], since, install).process?.pid).toBe(20);
+    expect(ownedVmProcess([sbxProcess, vm(20, '2026-12-09T01:00:40Z'), vm(21, '2026-12-09T01:00:41Z')], since, install).reason).toMatch(/exactly one/);
+    expect(ownedVmProcess([sbxProcess, vm(20, '2026-12-09T01:00:40Z', path.resolve('elsewhere', 'docker-docklet.exe'))], since, install).reason).toMatch(/exactly one/);
+    expect(ownedVmProcess([sbxProcess, vm(20, '2026-12-09T01:00:40Z', path.resolve('fake-install', 'DockerSandboxes-evil', 'x.exe'))], since, install).reason).toMatch(/exactly one/);
+    expect(ownedVmProcess([sbxProcess, vm(20, '2026-12-09T00:59:00Z')], since, install).reason).toMatch(/exactly one/);
+    expect(ownedVmProcess(null, since, install).reason).toBe('the process scan failed');
   });
 
   it('requires forwarding off and a deny-all policy before anything is created', () => {

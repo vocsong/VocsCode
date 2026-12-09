@@ -21,7 +21,7 @@ export interface ProbeResult {
 }
 export interface ExecResult { status: number | null; stdout?: string; stderr?: string; error?: string }
 export interface Sample { at: number; freeBytes: number; cpuPercent: number }
-export interface HostProcess { name: string; pid: number; parent: number; workingSetMb: number; started: string }
+export interface HostProcess { name: string; pid: number; parent: number; workingSetMb: number; started: string; path: string | null }
 
 export function planProbes(fixture: ProofFixture): Probe[];
 export function networkTargets(stdout: string): NetworkTarget[];
@@ -33,6 +33,6 @@ export function verdict(probes: Array<{ id: string; outcome: string; pass?: bool
 export function breach(samples: Sample[], limits: { minFreeBytes: number; maxCpuPercent: number; windowMs: number }): string | null;
 export function sbxCommand(sbxPath: string): { file: string; args: string[] };
 export function statusOf(listJson: string, name: string): string | null;
-export function ownedVmProcess(processes: HostProcess[] | null, since: number): { process?: HostProcess; reason?: string };
+export function ownedVmProcess(processes: HostProcess[] | null, since: number, installDir: string): { process?: HostProcess; reason?: string };
 export function settingProblems(input: { sshSetting: string; policyList: string }): string[];
 export function inspectProblems(inspect: string): string[];
