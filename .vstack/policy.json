@@ -310,21 +310,6 @@
       "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'updater-phases'."
     },
     {
-      "id": "remote-terminal-streams",
-      "paths": [
-        "src/main/remote/terminal-streams.ts",
-        "src/shared/remote-terminal.ts",
-        "tests/formal-remote-terminal-streams.test.ts"
-      ],
-      "level": "V1",
-      "require": [
-        "formal.remote-terminal-streams"
-      ],
-      "ci": "none",
-      "description": "Ported rule: remote-terminal-streams",
-      "rationale": "Preserves exact path-to-check mapping from legacy check-policy rule 'remote-terminal-streams'."
-    },
-    {
       "id": "control-journal-idempotency",
       "paths": [
         "src/main/control/journal.ts",
@@ -689,9 +674,7 @@
         "relay/src/entry.ts",
         "src/main/control/**",
         "src/shared/control.ts",
-        "src/shared/qr.ts",
-        "src/renderer/**/settings/RemoteSection.tsx",
-        "src/renderer/**/PairingQr.tsx",
+        "src/renderer/**/settings/RelayConnectionSection.tsx",
         "src/renderer/**/ControlSettings.tsx",
         "src/renderer/**/LocalControlSettings.tsx",
         "scripts/vocs-code.mjs",
@@ -711,11 +694,7 @@
         "relay/src/worker.ts",
         "relay/src/hub.ts",
         "relay/src/web-client.ts",
-        "src/main/remote/host-pairing.ts",
-        "src/main/remote/relay-client.ts",
-        "src/main/remote/mirror.ts",
-        "src/main/remote/mirror-transport.ts",
-        "tests/smoke.remote-live.test.ts"
+        "src/main/remote/relay-client.ts"
       ],
       "level": "V1",
       "require": [
@@ -1884,30 +1863,6 @@
       "report": "junit",
       "minTests": 1,
       "description": "Formal suite: tests/formal-updater-phases.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
-      "rationale": "L3 model-checked invariants with reproducible seed."
-    },
-    {
-      "id": "formal.remote-terminal-streams",
-      "kinds": [
-        "formal"
-      ],
-      "level": "V4",
-      "source": "run",
-      "argv": [
-        "node",
-        "scripts/test-formal.mjs",
-        "tests/formal-remote-terminal-streams.test.ts",
-        "--",
-        "--reporter=junit",
-        "--outputFile={report}",
-        "--configLoader",
-        "runner",
-        "--no-cache"
-      ],
-      "timeoutMs": 300000,
-      "report": "junit",
-      "minTests": 1,
-      "description": "Formal suite: tests/formal-remote-terminal-streams.test.ts (with fixed CI seed via scripts/test-formal.mjs).",
       "rationale": "L3 model-checked invariants with reproducible seed."
     },
     {

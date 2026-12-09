@@ -65,5 +65,5 @@ The contract is held by `tests/permission-tiers.test.ts` and the per-harness `te
 - Pi has no in-app sign-in UI and no separate credential store.
 - Old run and verification records are not migrated, and records are not signed.
 - Builders count as full background work (owner's call). The strip cannot stop a Builder and shows no progress beyond running/stalled.
-- Activity tray: a paired browser viewing a session does not clear its mark; no "mark all as seen"; no shortcut.
+- Activity tray: no "mark all as seen"; no shortcut.
 - Playbooks v1 excludes personas, telemetry, deploy/canary steps, a browser daemon and issue-based specs.

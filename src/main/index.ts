@@ -64,8 +64,6 @@ import { LocalControl } from './control/local';
 import { ControlService } from './control/service';
 import { windowsLocalPipe } from './control/windows-pipe';
 import type { ControlResourceGuard } from './control/workspace';
-import { RemoteAudit } from './remote/audit';
-import { RemoteMirror } from './remote/mirror';
 import { createSharedPush } from './managed-content';
 import { bootstrapSessions } from './bootstrap-sessions';
 import { recoverBotsAtStartup } from './handlers/bots';
@@ -73,7 +71,7 @@ import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
-import { WebServer } from './web-server';
+import { retireLegacyRemoteState } from './remote/legacy-cleanup';
 import { MainWindowController, resolvePreloadPath } from './window';
 import { registerAppUserModelId } from './windows-shell-identity';
 
@@ -114,7 +112,6 @@ if (!app.isPackaged || process.env.VOCS_CODE_USER_DATA) app.setPath('userData', 
 let windowController: MainWindowController | null = null;
 let sessions: SessionManager | null = null;
 let terminals: TerminalManager | null = null;
-let webServer: WebServer | null = null;
 let remoteHost: RemoteHost | null = null;
 let updater: UpdateService | null = null;
 let processErrorHandlersInstalled = false;
@@ -184,9 +181,8 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   setGitLog(logTo);
   installAppProcessHandlers();
   const settings = new SettingsStore(userData, logTo);
-  // Remote-access identity and enrollment secrets, a Vocs sign-in kept on this computer and a Vocs
-  // MCP Hub connection never fall back to obfuscated storage on disk: without a real OS keychain
-  // they live for this run only.
+  // The relay identity, a Vocs sign-in kept on this computer and a Vocs MCP Hub connection never
+  // fall back to obfuscated storage on disk: without a real OS keychain they live for this run only.
   const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS] });
   const store = new SessionStore(userData, logTo);
   await Promise.all([settings.load(), secrets.load(), store.load()]);
@@ -422,9 +418,8 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   // Fan-out hooks that need to run on every sessions change (the update prompt waits for idle).
   const sessionsChangedHooks: Array<() => void> = [];
   const keepAwake = new KeepAwake(powerSaveBlocker, log);
-  // Declared before the manager so the push callbacks can mirror transcripts; assigned once the
-  // remote host exists (the callbacks only fire on real activity, long after boot).
-  let remoteMirror: RemoteMirror | null = null;
+  // Declared before the manager so the push callbacks can reach it; assigned once the relay host
+  // exists (the callbacks only fire on real activity, long after boot).
   let analyticsSync: AnalyticsSync | null = null;
   let processesRef: ProcessTracker | null = null;
   let quitting = false;
@@ -478,7 +473,6 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     knowledgeDigest: (scope) => knowledge.digest(scope, { seedIfEmpty: true }),
     pushEvent: ordinary.pushEvent((env) => {
       pushAll(PUSH_CHANNELS.sessionEvent, env);
-      remoteMirror?.notify(env.sessionId);
       if (env.event.type === 'status') {
         if (env.event.status === 'idle' || env.event.status === 'stopped') processesRef?.soon(300);
         else if (env.event.status === 'starting' || env.event.status === 'running') processesRef?.wake();
@@ -521,7 +515,6 @@ async function main(options?: DesktopAppOptions): Promise<void> {
         for (const id of reflectedStates.keys()) if (!liveIds.has(id)) reflectedStates.delete(id);
       }
       for (const hook of sessionsChangedHooks) hook();
-      remoteMirror?.notifyIndex();
       analyticsSync?.notify();
       pushAll(PUSH_CHANNELS.sessionsChanged, list);
     }),
@@ -556,22 +549,19 @@ async function main(options?: DesktopAppOptions): Promise<void> {
 
   const sessionsRef = sessions;
 
-  // One push fan-out for the window and web clients alike.
+  // One push fan-out to the window, with managed bot content kept out of it.
   const pushAll = createSharedPush((id) => store.get(id), (channel, payload) => {
     pushToRenderer(currentWindow(), channel, payload);
-    webServer?.broadcast(channel, payload);
-    void remoteHost?.broadcastPush(channel, payload);
   });
 
-  // Which session the desktop window is on, pushed to paired browsers so they can open the same
-  // one. The window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a
-  // target that was deleted or archived since it was reported.
+  // Which session the desktop window is on (unseen-turn marks, the graph's selected session). The
+  // window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a target that
+  // was deleted or archived since it was reported.
   const desktopFocus = new DesktopFocusTracker({
     hasSession: ordinary.hasSession,
     push: (focus) => {
       selectGraphSession(focus.sessionId);
       pushAll(PUSH_CHANNELS.desktopFocus, focus);
-      remoteMirror?.notifyIndex();
     }
   });
   sessionsChangedHooks.push(() => {
@@ -644,10 +634,8 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   });
   const terminalsReady = terminals.load();
 
-  // Remote access (docs/REMOTE-ACCESS.md): the host needs the registry lazily, since
-  // registerIpc itself consumes the host to bind the remote:* channels.
-  const remoteAudit = new RemoteAudit({ dir: userData, log });
-  const remoteAuditReady = remoteAudit.load();
+  // The control resource guard needs the registry lazily, since registerIpc consumes the control
+  // service and the relay host.
   let registryRef: import('./handlers').HandlerRegistry | null = null;
   const controlJournal = new ControlJournal(userData);
   const controlJournalReady = controlJournal.load().catch(() => log('warn', 'External control journal unavailable; automation is disabled.'));
@@ -663,33 +651,18 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     sessions: sessionsRef, guard: guardControlResource,
     open: windowsLocalPipe(runtime.resource('control', 'windows-pipe.ps1')),
   });
+  // The relay connection (docs/CONTROL-MCP.md): external MCP controllers reach this computer over it
+  // and the analytics dashboard receives snapshots through it.
   remoteHost = new RemoteHost({
     control,
-    registry: () => registryRef!,
     secrets: { get: (key) => secrets.get(key), set: (key, value) => secrets.set(key, value) },
     pushState: () => pushAll(PUSH_CHANNELS.remoteState, remoteHost!.state()),
     log,
-    broadcast: (channel, payload) => void remoteHost?.broadcastPush(channel, payload),
-    audit: remoteAudit,
-    // Read live: toggling view-only must apply to an already-connected browser without a reconnect.
-    viewOnly: () => settings.get().remote?.viewOnly === true,
-    // A re-keyed mirror must be re-sealed: the relay copy under the old key was just dropped.
-    onMirrorRotated: () => remoteMirror?.sync(),
-    onOnline: () => analyticsSync?.connected(),
-    // P3.5: a paired browser streams a terminal it watches; it never attaches the desktop's view.
-    terminals: () => terminals
+    onOnline: () => analyticsSync?.connected()
   });
-
-  // Offline mirror (P4): the desktop seals transcript snapshots for paired browsers to read while
-  // it is offline. Off unless the user opts in; the key lives in the host's secret-store creds.
-  remoteMirror = new RemoteMirror({
-    host: () => remoteHost,
-    sessions: () => sessionsRef.list(),
-    transcript: (id) => sessionsRef.transcript(id),
-    focus: () => desktopFocus.state().sessionId,
-    enabled: () => settings.get().remote?.mirror === true,
-    log
-  });
+  // What the retired paired-browser access left on this computer: local cleanup only, before the
+  // deferred relay resume, so a computer whose connection is off stays off.
+  await retireLegacyRemoteState({ secrets, host: remoteHost, userData, log });
 
   // Seeded analytics runs must not contact GitHub or overwrite their cached PRs.
   const pullRequests = process.env.VOCS_CODE_PR_ANALYTICS_DISABLE === '1' ? undefined : new PullRequestService({
@@ -739,14 +712,10 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     localControl,
     localControlDocument: activeLocalControlDocument,
     desktopFocus,
-    remoteMirror: { sync: () => remoteMirror?.sync(), disable: () => void remoteMirror?.disable() },
     analyticsSync,
     updater: updater ?? undefined,
     processes,
     skillPack,
-    broadcast: (channel, payload) => {
-      webServer?.broadcast(channel, payload);
-    },
     getWindow: currentWindow,
     log
   }, options?.scriptedBots);
@@ -760,21 +729,8 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     knowledgeUsageReady,
     gatewayReady,
     terminalsReady,
-    remoteAuditReady,
     controlJournalReady
   ]);
-
-  // Localhost web client (P1 dogfood, docs/REMOTE-ACCESS.md): explicit opt-in, dev-oriented.
-  // Serves the built renderer (npm run build first) and bridges the same handler registry to a browser tab.
-  if (process.env.VOCS_CODE_WEB === '1') {
-    webServer = new WebServer({
-      registry,
-      staticDir: path.join(appRoot, 'out', 'renderer'),
-      port: Number(process.env.VOCS_CODE_WEB_PORT) || 5177,
-      log
-    });
-    await webServer.start();
-  }
 
   const watchRenderer = (contents: Electron.WebContents) => {
     forgetVisibleOnRendererReset(contents, desktopFocus);
@@ -839,16 +795,15 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
 
   winController.open();
-  // Resume remote access across restarts AFTER opening the window so a slow/offline relay never
-  // blocks first paint; check quitting and current settings right before connecting so Disable/Quit wins.
+  // Resume the relay connection across restarts AFTER opening the window so a slow/offline relay
+  // never blocks first paint; check quitting and current settings right before connecting so
+  // Disable/Quit wins. The relay is always relayUrl().
   const activeRemoteHost = remoteHost;
   if (settings.get().remote?.enabled && activeRemoteHost) {
     void (async () => {
       try {
-        const enroll = (await secrets.get('remote-enroll')) ?? '';
         if (quitting || !settings.get().remote?.enabled) return;
-        await activeRemoteHost.enable(relayUrl(), enroll);
-        if (!quitting && settings.get().remote?.enabled && settings.get().remote?.mirror) remoteMirror?.sync();
+        await activeRemoteHost.enable(relayUrl());
       } catch (e) {
         log('warn', `remote reconnect after startup failed: ${describeError(e)}`);
       }
@@ -886,7 +841,6 @@ async function main(options?: DesktopAppOptions): Promise<void> {
       localControl,
       keepAwake,
       updater,
-      remoteMirror,
       analyticsSync,
       remoteHost,
       sessions,
@@ -899,7 +853,6 @@ async function main(options?: DesktopAppOptions): Promise<void> {
       passiveLearning,
       memoryStore,
       knowledgeUsage,
-      webServer,
       registry,
       sharedGitnexus,
       processes,

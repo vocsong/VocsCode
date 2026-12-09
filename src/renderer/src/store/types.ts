@@ -184,8 +184,6 @@ export interface State {
   desktopFocus: DesktopFocus | null;
   /** The sessions in the panes actually on screen (SessionPanes); empty while another view hides them. */
   visibleSessionIds: string[];
-  /** The host's remote policy, pushed over the e2e session; view-only gates write controls. */
-  remoteAccess: { viewOnly: boolean };
   /** Text another part of the UI wants Vesta's composer to start from. */
   agentPrefill: { text: string; nonce: number } | null;
   toasts: Toast[];

@@ -12,7 +12,7 @@ export function FolderPicker({ value, choices, onChoose, onBrowse }: {
   value: string;
   choices: FolderChoice[];
   onChoose: (root: string) => void;
-  /** Absent where the native picker is unavailable (the web client). */
+  /** Absent where the native picker is unavailable. */
   onBrowse?: () => void;
 }) {
   return (

@@ -73,12 +73,16 @@ See [Architecture & Harness Reference](ARCHITECTURE.md) and [the import notes](I
 
 | Preferred term | Meaning | Distinguish from |
 | --- | --- | --- |
-| **Pairing** | The desktop's authorization of a specific browser device for remote access. | **Sign-in** establishes account identity; **desktop enrollment** registers the computer to that account. Neither authorizes that browser to act on it. |
-| **Offline transcript mirror** | An opt-in encrypted copy of transcript snapshots that can be read while the desktop is unreachable. | A live connection, even in **view-only mode**. A mirror isn't proof the desktop is reachable. |
+| **Relay connection** | The desktop's optional outbound connection to the Vocs relay: registration, the host socket and the analytics upload. | An execution grant. Being connected lets nothing act on the computer by itself; **External MCP control** grants do. |
+| **Connect with Vocs** | The only way to register a computer: the owner signs in and adds it, and the desktop receives its own device credential. | **Pairing**, which authorized a browser rather than registering a computer. |
+| **MCP control** | The Settings page that holds the relay connection, External MCP control and local discovery. | **External MCP control** itself; the page name doesn't grant anything. |
+| **External MCP control** | Owner grants that let MCP clients such as Dots and Muse act on chosen projects through the relay. | The relay connection, which carries the requests but authorizes none of them. |
+| **Pairing** (legacy) | How desktops up to v0.14.0 authorized a specific browser device for remote access. Retired on the desktop; the relay keeps the routes for those releases. | **Connect with Vocs** registers a computer; **sign-in** establishes account identity. Neither authorizes a browser to act on it. |
+| **Offline transcript mirror** (legacy) | An opt-in encrypted copy of transcript snapshots that desktops up to v0.14.0 uploaded for paired browsers. Retired with pairing, along with **view-only mode**. | A live connection. A mirror was never proof the desktop is reachable. |
 | **Session history** | Searchable records of what happened in past project sessions. | The **project wiki**, which records project claims, decisions and invariants with provenance and review status. A history hit or recalled passive memory note isn't current guidance. |
 | **Knowledge draft** | A proposed lesson awaiting review. | A current wiki page. Accepting a draft makes it current; publishing to `docs/wiki/` is separate. |
 
-See [Remote access](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
+See [Relay connection](RELAY.md), [MCP control](CONTROL-MCP.md), the [remote access record](REMOTE-ACCESS.md) and [Project knowledge](MEMORY.md).
 
 ## Playbook terms
 

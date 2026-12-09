@@ -30,7 +30,6 @@ type HostSliceKeys =
   | 'updateState'
   | 'processSummary'
   | 'desktopFocus'
-  | 'remoteAccess'
   | 'agentPrefill'
   | 'toasts'
   | 'boot'
@@ -74,7 +73,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     updateState: { status: 'idle' },
     processSummary: null,
     desktopFocus: null,
-    remoteAccess: { viewOnly: false },
     agentPrefill: null,
     toasts: [],
 
@@ -106,7 +104,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:updateState', (s) => set({ updateState: s }));
             on('push:processSummary', (summary) => set({ processSummary: summary }));
             on('push:desktopFocus', (focus) => set({ desktopFocus: focus }));
-            on('push:remotePolicy', ({ viewOnly }) => set({ remoteAccess: { viewOnly } }));
             rt.subscribed = true;
           } catch {
             // No usable bridge (a torn-down test window, a failed preload): the invoke below reports
@@ -115,9 +112,9 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         }
         try {
           const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
-          // A web shell cannot list local terminals: ask only for what this host can serve.
+          // Ask only for what this host can serve.
           const terminals = canInvoke('terminal:list') ? await invoke('terminal:list', undefined) : [];
-          set({ settings, sessions, terminals, terminalsLoaded: true, booted: true, remoteAccess: { viewOnly: settings.remote?.viewOnly === true } });
+          set({ settings, sessions, terminals, terminalsLoaded: true, booted: true });
           // Refused channels are never invoked: a browser cannot update the app or read Vesta's state.
           if (canInvoke('update:state')) void invoke('update:state', undefined).then((s) => set({ updateState: s })).catch(() => undefined);
           if (canInvoke('agent:state')) void invoke('agent:state', undefined).then((s) => get().setAgentState(s)).catch(() => undefined);
@@ -154,8 +151,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       const generation = rt.storeGeneration;
       const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
       if (generation !== rt.storeGeneration) return;
-      // The remote policy is live (`push:remotePolicy`) and boot owns its initial value; a resync
-      // must not overwrite a newer push with a settings read that raced it.
       set({ settings, sessions });
       if (canInvoke('desktop:focus')) {
         void invoke('desktop:focus', undefined).then((focus) => {
@@ -201,7 +196,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         searchJump: null,
         processSummary: null,
         desktopFocus: null,
-        remoteAccess: { viewOnly: false },
         history: [],
         historyIndex: -1
       });

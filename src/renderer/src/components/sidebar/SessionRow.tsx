@@ -50,7 +50,7 @@ export const SessionRow = memo(function SessionRow({
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(s.title);
   // Live playbook builders for this row. A number, so process samples that change nothing else don't
-  // re-render it; OS processes are desktop-only, so paired web shells see harness work alone.
+  // re-render it.
   const builders = useSessionBuilders(s.id);
   const activity = archiving || s.statusLabel ? null : sessionActivityBadge(s, builders);
   const hasActiveRoutines = useRoutines((state) => state.bySession.get(s.id)?.some((routine) => !routine.paused) ?? false);
