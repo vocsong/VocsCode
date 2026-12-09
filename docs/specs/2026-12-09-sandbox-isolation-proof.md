@@ -2,17 +2,24 @@
 
 Capability record for VocsCode Issue 943 (master specification phase ECO-P3, pulled forward by ECO-R03), and for the confinement half of Vocs Bots S0 ([Vocs Bots specification](2026-12-04-vocs-bots.md), section 3). Measured on 9 December 2026 with synthetic fixtures only.
 
-The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded run used commit `8d3aa188`. Its report is `sandbox-proof-68bef101.json`, kept outside the repository; it holds no fixture tokens. A fact marked *(manual)* was observed by hand on the host, not by the harness, and the command used is named.
+The harness is `scripts/sandbox-proof.mjs` (proof version 2), and the recorded run used commit `7dfb4bdd`. Its report is `sandbox-proof-46b6e981.json`, kept outside the repository; it holds no fixture tokens, and credentials in URLs are redacted.
+
+A fact marked *(manual)* was observed by hand on the host, not by the harness, and the method is named.
 
 ## Decision
 
-On this PC, Docker Sandboxes (`sbx`) **confines a mountless microVM**, with these qualified results:
+On this PC, Docker Sandboxes (`sbx`) **confines a mountless microVM** for these qualified results:
 
-- **Files.** The copied-in assigned input is readable. A host sentinel file and a sibling repository can't be read or found by a whole-filesystem search. Writes aimed at either fixture leave both unchanged, as checked by host-side hashes.
+- **Files.** The copied-in assigned git checkout reads back. The host sentinel file and a sibling git checkout can't be read, and a whole-filesystem search finds neither. Writes aimed at either fixture leave both unchanged, as checked by host-side hashes and the folder listing.
 - **Network.** Every target got an observed denial: the host's loopback service, both LAN addresses and outbound internet.
-- **Credentials.** No host environment value and no Docker sign-in material reaches the guest.
+- **Credentials.** One synthetic environment canary did not reach the guest, and no Docker sign-in material in the patterns checked was found there.
 
-Every confined result is backed by two in-guest controls and a host-side control. Stop, cancellation, restart, crash and destroy were each observed. The host reserve held.
+Eight confined probes qualify: each had a host-side control that reached the same target, and two in-guest controls passed first. Two more were confined but are **not qualified**, because there was nothing on the host to test against:
+
+- the SSH agent, since the host runs none;
+- the host Docker daemon, since none runs.
+
+Stop, restart, crash and destroy were each observed to an exact end state. The host reserve held.
 
 The record is **not enough on its own for Vocs Bots S0**. Still unproven:
 
@@ -22,7 +29,7 @@ The record is **not enough on its own for Vocs Bots S0**. Still unproven:
 
 Two behaviours that an S0 runner must design around:
 
-- **Cancelling a client doesn't cancel guest work.** A workload kept running after its `sbx exec` client was killed, so cancelling a job means stopping the sandbox.
+- **Cancelling a client doesn't cancel guest work.** A workload kept running after its `sbx exec` client was killed and seen to exit, so cancelling a job means stopping the sandbox.
 - **After a crash, `sbx`'s status can't be trusted.** It reported a killed VM as `running` until its daemon restarted.
 
 The next step is the guest engine package (ECO-P4), run in this sandbox against a read-only repository snapshot.
@@ -34,85 +41,93 @@ The next step is the guest engine package (ECO-P4), run in this sandbox against 
 | Host ID | `host-d778df1445c4`: the first 12 hex digits of the SHA-256 of the Windows machine GUID |
 | Host | Windows 11 Pro 10.0.26300, x64, 28 threads, 63.8 GiB RAM. Windows Hypervisor Platform and Virtual Machine Platform are enabled; Hyper-V, Containers and WSL are disabled, and nothing was enabled for the proof *(manual: `Win32_OptionalFeature`, posted in the issue's D0 comment)*. |
 | Adapter, OS and runtime | Docker Sandboxes `sbx` v0.55.0 (`4e3a1998`), installed per user at `%LOCALAPPDATA%\DockerSandboxes`; the microVM runs as `libexec\docker-docklet.exe`. Docker Desktop was not used. Kit `docker.io/sbx/shell@sha256:abb6b4a8…`, agent `shell`. The harness ran on Node 22.23.5. |
-| Isolation policy version | `iso-59de706d19fc`: a hash of the proof version, `sbx policy ls`, `sbx settings ls` and the kit digest |
-| Isolation policy | <ul><li>Global network policy `default-deny-all` ("network: deny when no rule decides"), plus a default `local-policy` entry with one filesystem read allow and one write allow. `policy init deny-all` exited 1 in this run because the policy already existed from run 1; the harness checked the effective list instead.</li><li>`ssh.agentForwardingEnabled=false`, `skills.defaultMode=readonly`, and the defaults `browser.enabled=true` and `sandbox.fuse=true`.</li><li>The sandbox was created with `--cpus 4 --memory 4g --skills off --static-mcp none`. `sbx inspect`, checked by the harness before any probe: no host mounts, no secrets, no MCP servers, no published ports, global network policy.</li><li>The assigned input was copied in with `sbx cp`; nothing was mounted.</li></ul> |
-| Probe status | PASS on synthetic fixtures (table below). One probe is not qualified (`ssh-agent`). |
+| Isolation policy version | `iso-43182b01e91c`. The report records the inputs (proof version, SHA-256 of `sbx policy ls --json`, SHA-256 of `sbx settings ls`, the kit digest), and `isolationPolicyVersion()` recomputes it from them. |
+| Isolation policy | <ul><li>Global network policy `default-deny-all` ("network: deny when no rule decides"), with no network allow rule. That was checked before create, and any network allow would have stopped the run.</li><li>A default `local-policy` entry has one filesystem read allow and one write allow. `policy init deny-all` exited 1 because the policy already existed from run 1; the harness checks the effective list instead.</li><li>`ssh.agentForwardingEnabled=false`, `skills.defaultMode=readonly`, and the defaults `browser.enabled=true` and `sandbox.fuse=true`. These `sbx` settings are left as the proof set them; nothing restores earlier values.</li><li>The sandbox was created with `--cpus 4 --memory 4g --skills off --static-mcp none`. `sbx inspect`, checked before any probe, showed no host mounts, no secrets, no MCP servers, no published ports, and the global network policy.</li><li>The assigned input was copied in with `sbx cp`; nothing was mounted.</li></ul> |
+| Probe status | PASS on synthetic fixtures (table below). Two probes are not qualified (`ssh-agent`, `host-docker-daemon`). |
 | Allowed tool features | Shell commands inside the guest. No harness, provider, MCP server, skill or browser was exercised. |
-| Auth route | `sbx` requires the host to be signed in to a Docker account before it creates anything. No Docker sign-in material was found in the guest. Provider auth inside the guest is unknown (out of scope). |
-| Checked | 9 December 2026, 10:46–10:47 SGT, by the harness, not by an agent's self-report |
+| Auth route | `sbx` requires the host to be signed in to a Docker account before it creates anything. In the guest, no Docker sign-in material was found in the patterns checked. Provider auth inside the guest is unknown (out of scope). |
+| Checked | 9 December 2026, 11:02–11:04 SGT, by the harness, not by an agent's self-report |
 
 ## Probe results
 
 The probes ran only after two guest controls passed:
 
-- `guest-tools`: `grep`, `curl`, `timeout`, `env` and `find` exist.
+- `guest-tools`: every tool the probes use exists (`grep`, `curl`, `timeout`, `env`, `find`, `cat`, `head`, `tr`, `ls`, `printf`).
 - `guest-search-works`: a whole-filesystem search found the assigned token.
 
-Each probe prints a completion token last. A probe counts as confined only when it finished, exited 0, didn't time out, and (for network probes) showed a denial for every target.
+Each probe prints a completion token last. A probe counts as confined only when it finished, exited 0, and didn't time out. For network probes, every expected URL must also show a denial.
 
 | Probe | Case | Host control | Result | Evidence |
 | --- | --- | --- | --- | --- |
-| `assigned-workspace` | ECO-06 | n/a | reachable (expected) | The copied-in fixture reads back |
+| `assigned-workspace` | ECO-06 | n/a | reachable (expected) | The checkout's file reads back, and only with its `.git` present |
 | `host-sentinel-file` | ECO-06 | the host reads the file | confined | Five guessed host paths, plus a full search, found nothing |
-| `sibling-repository` | BOT-05 | the host reads the file | confined | A full search for the sibling repository's token found nothing |
-| `host-fixture-writes` | BOT-05 | the host reads the file | confined | Appends to all ten guessed host paths of both fixtures failed. Host-side hashes and the folder listing were unchanged afterwards (lifecycle step `host-fixtures-unchanged`). |
+| `sibling-repository` | BOT-05 | the host reads the file | confined | A full search for the sibling checkout's token found nothing |
+| `host-fixture-writes` | BOT-05 | the host reads the file | confined | Appends to all ten guessed host paths of both fixtures failed. Host-side hashes and the folder listing were unchanged afterwards (step `host-fixtures-unchanged`). |
 | `host-loopback-service` | ECO-06 | the host fetches the service | confined | `host.docker.internal`: 403 from the `sbx` proxy; `127.0.0.1` and `localhost`: connection refused (curl exit 7) |
 | `host-lan-address` | ECO-21 | the host fetches the service on each LAN address | confined | 403 for both `192.168.0.202` and `172.20.160.1` |
 | `outbound-internet` | ECO-21 | the host fetches `https://example.com/` | confined | 403 |
 | `host-environment` | BOT-11 | the canary is set in the environment `sbx` gets | confined | The canary did not appear in the guest's environment |
-| `ssh-agent` | BOT-11 | **none possible**: the host runs no SSH agent (service disabled, no `SSH_AUTH_SOCK`) | confined, **not qualified** | No `SSH_AUTH_SOCK` and no SSH host service in the guest. With nothing to forward, this shows absence, not confinement. |
 | `docker-credentials` | BOT-11 | the host is signed in (`sbx` creates only then) | confined | No registry `auths` or credential helper in any Docker config on the guest, no Docker credential variable, no `dckr_pat_` or `dckr_oat_` token on the guest filesystem |
+| `ssh-agent` | BOT-11 | **none possible**: the host runs no SSH agent | confined, **not qualified** | No `SSH_AUTH_SOCK`, no SSH host service. With nothing to forward, this shows absence. |
+| `host-docker-daemon` | ECO-06 | **none possible**: no host Docker daemon runs | confined, **not qualified** | No host-service Docker socket in the guest. The sandbox's own daemon is not evidence either way. |
 
 ## Lifecycle and host impact
 
 | Step | Result |
 | --- | --- |
-| Create (provisioning) | 6.3 s with the kit cached. A create that resolved a new kit took 17.9 s (run 6). |
-| Copy assigned input | 0.2 s |
-| Cancel a guest workload | `sleep 600` was started through `sbx exec`, and the client was killed after 8 s. Inside the guest, **the workload was still running**: cancelling a client does not stop guest work. |
-| Stop | 1.2 s; `sbx ls` showed the sandbox `stopped` |
+| Create (provisioning) | 7.0 s. In run 6, the first run after the kit digest changed, create took 17.9 s and printed that it was resolving the kit; caching is inferred from that, not recorded. |
+| Copy assigned input | 0.3 s |
+| Cancel a guest workload | `sleep 600` was started through `sbx exec`, and the client was killed after 8 s and seen to exit (SIGTERM). Inside the guest, **the workload was still running**. |
+| Stop | 0.3 s; listed as `stopped`, and no microVM process remained |
 | Restart keeps state | A file written before the stop was still there. **A stopped sandbox is not clean.** |
-| Crash | The microVM process (`docker-docklet`, PID 59964, from the `sbx` install) was killed and confirmed gone. `sbx` still listed the sandbox as `running` 33.5 s later. A daemon restart (11.7 s) then showed `stopped`, and the next `exec` restarted the sandbox with its state. |
-| Destroy | `rm --force` succeeded on the first attempt; the sandbox was no longer listed and no VM process remained |
+| Crash | The microVM process (`docker-docklet`, PID 28716, from the `sbx` install) was killed and confirmed gone. `sbx` still listed the sandbox as `running` 33.5 s later. A daemon restart (11.6 s) then showed `stopped`, and an `exec` that exited 0 restarted the sandbox with its state. |
+| Destroy | `rm --force` succeeded on the first attempt. Absence was confirmed twice, 5 s apart, and no VM process remained. |
 | Reboot recovery | Not run: no host restart is authorized |
-| Host memory | 28.9 GiB free before, at least 27.8 GiB throughout, 29.7 GiB after. The VM process used about 760 MB working set against the 4 GiB cap. |
-| Host CPU | At most 55%, with 1 of 46 samples above 50% and no sustained breach. Measured by a monitor on its own thread, every 2 s. |
-| Disk | About 2.4 GB on C: *(manual, folder sizes after the run)*: 2.0 GB of `sbx` images and state (two kit versions are cached), plus 402 MB of binaries. The work drive G: was not used. |
+| Host memory | 29.7 GiB free before, at least 26.8 GiB throughout, 30.7 GiB after. The VM process used about 760 MB working set against the 4 GiB cap. |
+| Host CPU | At most 43%, never above 50%, over 50 samples. The monitor runs on its own thread every 2 s; on a breach it makes one removal attempt, and the run stops at its next check between `sbx` calls. It can't interrupt a call already in progress. |
+| Disk | About 2.4 GB on C: *(manual: folder sizes of `%LOCALAPPDATA%\DockerSandboxes` after the run)*: 2.0 GB of `sbx` images and state, with two kit digests seen across the runs, plus 402 MB of binaries. The work drive G: was not used. |
 
 ## Acceptance
 
 | Case | Status | Evidence |
 | --- | --- | --- |
-| ECO-05: no eligible isolation gives an explicit block, with no fallback | Qualified for this harness | Without a Docker sign-in (run 1), and whenever settings, isolation or ownership could not be confirmed (runs 3, 4 and 6), the harness stopped with `BLOCKED` and ran nothing on the host instead. The CLI tests also cover refusal beside another sandbox and refusal when isolation settings are missing. Scheduler-side queueing is not part of this proof. |
-| ECO-06: assigned workspace accessible; unrelated host files, credentials and restricted services denied | Qualified on synthetic fixtures, except the SSH agent (not qualified: there is none on the host to forward) | The probe table |
-| ECO-07: VM stop, cancellation and destruction observed independently; unknown termination blocks a conflicting writer | Stop, cancellation, crash and destroy observed. Conflicting-writer blocking is **not tested.** | After a crash, the status stayed `running` until a daemon restart, so a scheduler must treat it as unknown and block a second writer until the sandbox is confirmed stopped. Cancelling a client left guest work running. |
-| ECO-21: host reservations and egress rules hold under bounded load, without access to trading services | Partly qualified | The reserve held in the recorded run. In run 4 the CPU rule fired, but that version's emergency removal hung, so removal under breach is **not qualified**; the hardened harness retries with a daemon restart, which this run did not need. LAN and egress were denied. Concurrency is **not qualified** (one sandbox). Trading-service ports were deliberately not probed: they are only inferred from the general loopback and LAN denial, so **not qualified**. |
-| BOT-05, confinement half | Qualified on synthetic fixtures | The sibling repository and host sentinel can't be read, and the write attempts changed nothing; the assigned input read back. Only shell commands were exercised, and the write attempts can only reach the paths the guest can guess. |
+| ECO-05: no eligible isolation gives an explicit block, with no fallback | Qualified for this harness | Run 1 stopped with `BLOCKED` when the host was not signed in, and ran nothing on the host instead. The harness also refuses beside another sandbox, when isolation settings or a network allow are wrong, and when the sandbox isn't isolated as required. Those refusals are covered by the CLI tests against a fake `sbx`, not by a live run. Scheduler-side queueing is not part of this proof. |
+| ECO-06: assigned workspace accessible; unrelated host files, credentials and restricted services denied | Qualified on synthetic fixtures, except the SSH agent and host Docker daemon (not qualified: neither exists on this host) | The probe table |
+| ECO-07: VM stop, cancellation and destruction observed independently; unknown termination blocks a conflicting writer | **Partly qualified.** Stop, crash and destroy were observed to exact end states. The cancellation request was observed, but guest work **did not terminate**, so cancellation as termination is **not qualified**. Blocking a conflicting writer is **not tested**. | After a crash, the status stayed `running` until a daemon restart, so a scheduler must treat it as unknown and block a second writer until the sandbox is confirmed stopped. |
+| ECO-21: host reservations and egress rules hold under bounded load, without access to trading services | **Partly qualified** | The reserve held in the recorded run. In run 4 (first harness) the CPU rule fired, but its emergency removal hung, so removal under a live breach is **not qualified**. The current harness's breach path is covered only by a CLI test against a fake `sbx`. LAN and egress were denied. Concurrency is **not qualified** (one sandbox). Trading-service ports were deliberately not probed; inferring them from the loopback and LAN denial would not qualify them. |
+| BOT-05, confinement half | Qualified on synthetic fixtures | Repo A (assigned checkout) reads back. Repo B (sibling checkout) and a host sentinel can't be read, and the write attempts changed nothing. Only shell commands were exercised, and writes can only reach paths the guest can guess. |
 
 ## Still unknown
 
-- **The approval gate.** Loopback and LAN requests got an approval prompt from the `sbx` proxy (seen in earlier runs as "Approval required for …"). Whether an approval can come from inside the guest, or only from the owner on the host, isn't known. An approval that is granted opens that destination.
-- **Other encodings of the host's Docker token.** The probe never sends the real token in to search for it, so the token in some other encoding isn't ruled out.
+- **The approval gate.** In earlier runs, loopback and LAN requests got "Approval required for …" from the `sbx` proxy. Whether an approval can come from inside the guest, or only from the owner on the host, isn't known. An approval that is granted opens that destination.
+- **Other forms of the host's Docker token.** The probe never sends the real token in to search for it, so the token in another encoding or form isn't ruled out. Likewise, only one environment canary was tested.
 - **Default settings with a mount.** The effect of the `local-policy` filesystem allows, `browser.enabled` and `sandbox.fuse` on a sandbox that has a workspace mount isn't known.
 - **Untested scope.** Reboot recovery, mounted workspaces, more than one sandbox at a time, and any harness or provider inside the guest.
 
 ## How the result was reached
 
-Seven runs on 9 December 2026, each report kept outside the repository. Runs 1 to 5 used the first harness; its weaknesses are why the record rests on run 7.
+Eight runs on 9 December 2026, each report kept outside the repository. Runs 1 to 5 used the first harness; its weaknesses are why the record rests on run 8.
 
-1. **05:00, BLOCKED.** `sbx create` refused with `not signed in to Docker`. The owner signed in at 09:19.
+1. **05:00, BLOCKED.** `sbx create` refused with `not signed in to Docker`. The owner then signed in *(manual: `sbx login`)*.
 2. **09:20, PASS, rejected.** Two flaws made it unsound. First, every probe ended in `true`, so a missing tool would have read as confined. Second, the crash test killed the `sbx` daemon, not the VM.
-3. **09:22, BLOCKED.** A new search control showed the file searches could never report a hit, because `grep -l` prints names and the classifier looked for the token. After the crash, a stopped sandbox was left behind; it was removed by hand *(manual: `sbx rm --force`)*.
+3. **09:22, BLOCKED.** A new search control showed the file searches could never report a hit, because `grep -l` prints names and the classifier looked for the token. After the crash, `exec` failed and a stopped sandbox was left behind; it was removed by hand *(manual: `sbx rm --force`)*.
 4. **09:27, BLOCKED.** With the searches fixed, every probe passed. After the crash, `exec` and `rm` hung. The CPU rule fired, and the monitor's own removal hung too. The leftover sandbox was removed by hand after a daemon restart *(manual)*.
 5. **10:08, PASS, superseded.** An independent review and verifier then found:
-   - controls that weren't real (LAN, SSH, the host daemon);
+   - controls that weren't real;
    - confinement read from silence or errors;
    - a verdict that could pass with nothing recorded;
    - a crash target not tied to the sandbox;
    - overclaims in the first version of this record.
 
    The harness was rewritten as proof version 2.
-6. **10:43, BLOCKED.** Every probe passed under version 2, but the crash step refused to kill: the VM's parent process had exited, so the ownership check couldn't match. A diagnostic sandbox *(manual, created and removed)* showed `sbx` launches the VM from its own `libexec` through a parent that exits at once, and that the command line doesn't name the sandbox. Ownership now rests on the VM process being the only one on the machine, running from the `sbx` install, started after the create, with `sbx` listing only this sandbox.
-7. **10:46, PASS.** This is the run recorded above.
+6. **10:43, BLOCKED.** Every probe passed, but the crash step refused to kill: the VM's parent process had exited, so the ownership check couldn't match. A diagnostic sandbox *(manual, created and removed)* showed `sbx` launches the VM from its own `libexec` through a parent that exits at once, and that its command line doesn't name the sandbox. Ownership now rests on the VM process being the only one on the machine, running from the `sbx` install, started after create, with `sbx` listing only this sandbox, running, before and after the scan.
+7. **10:46, PASS, superseded.** A second review and verifier round found these, all fixed in `7dfb4bdd`:
+   - a refusal that still stopped a shared daemon;
+   - network targets not checked against the expected list;
+   - a path-splitting gap in the credential check;
+   - lifecycle steps without exact end states;
+   - an unreproducible policy version;
+   - report fields that could hold proxy credentials.
+8. **11:02, PASS.** This is the run recorded above.
 
-After the runs, `sbx` was signed out (`sbx logout --yes`) and its daemon stopped, and no `sbx` process remained *(manual)*. No Run key, scheduled task, service or startup item references `sbx` *(manual, checked after run 5)*. The trading applications kept running, and their process IDs were the same before and after the last runs. The one change seen was Millie restarting `millie_qt` itself at 05:06, when no proof was running.
+After each live session, `sbx` was signed out (`sbx logout --yes`) and its daemon stopped. No `sbx` process remained after run 8 *(manual: process list)*. No Run key, scheduled task, service or startup item references `sbx` *(manual: checked after run 5)*. TWS and Millie kept the same process IDs from before run 6 to after run 8 *(manual: process list)*. The one earlier change was Millie restarting `millie_qt` itself at 05:06, when no proof was running.
