@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppInstructions, TRANSCRIPT_LINK_PROMPT } from '../src/main/app-instructions';
+import { AppInstructions, BUILTIN_APP_PROMPT } from '../src/main/app-instructions';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { sessionAppendPrompt } from '../src/main/harness/system-prompt';
 import { SessionManager, type SessionManagerDeps } from '../src/main/session-manager';
@@ -183,12 +183,12 @@ describe('session instruction preamble', () => {
     const { manager } = await fixture((harness) => instructions.sessionPrompt(harness));
     const codex = await manager.create({ config: config('codex', ''), title: 'Codex links' });
     await manager.send(codex.id, { text: 'Explain README' });
-    expect(script.sent[0].text).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nProject knowledge.\n\nExplain README`);
+    expect(script.sent[0].text).toBe(`${BUILTIN_APP_PROMPT}\n\nProject knowledge.\n\nExplain README`);
 
     const claude = await manager.create({ config: config('claude', ''), title: 'Claude links' });
     await manager.send(claude.id, { text: 'Explain README' });
     expect(script.sent[1].text).toBe('Explain README');
     const claudeCtx = script.contexts[1];
-    expect(sessionAppendPrompt(claudeCtx.session(), await claudeCtx.appInstructions?.())).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nProject knowledge.`);
+    expect(sessionAppendPrompt(claudeCtx.session(), await claudeCtx.appInstructions?.())).toBe(`${BUILTIN_APP_PROMPT}\n\nProject knowledge.`);
   });
 });

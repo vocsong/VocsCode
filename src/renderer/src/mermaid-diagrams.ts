@@ -10,6 +10,7 @@
 import DOMPurify from 'dompurify';
 import type { MermaidConfig } from 'mermaid';
 import { CHART_SERIES, variantFor, type ColorScheme } from '../../shared/themes';
+import { markVisual, unmarkVisual } from './visual-blocks';
 
 type Drawing = { id: string; svg: string } | { error: string; retry?: boolean };
 interface Look {
@@ -170,12 +171,14 @@ function show(block: HTMLElement, drawing: Drawing): void {
   if (copy) copy.before(toggle);
   else bar?.append(toggle);
   block.dataset.diagram = 'rendered';
+  markVisual(block, 'diagram');
   setView(block, 'diagram');
 }
 
 /** Back to the plain code block, ready to be drawn again. */
 function reset(block: HTMLElement): void {
   for (const el of block.querySelectorAll('.codeblock-diagram, .codeblock-note, [data-diagram-toggle]')) el.remove();
+  unmarkVisual(block);
   wanted.delete(block);
   delete block.dataset.diagram;
   delete block.dataset.view;
