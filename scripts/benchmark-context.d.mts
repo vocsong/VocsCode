@@ -27,3 +27,23 @@ export function afterCleanup(outcome: string, state: { workerStopped: boolean; f
 export function recordedCriterion(task: { criterion?: unknown }): string;
 export function stopWorker(child: import("node:child_process").ChildProcess, closed: Promise<unknown>): Promise<boolean>;
 export function recordMetrics(traces: Array<Record<string, any>>, extra: { providerRequests: number; wallMs: number }): Record<string, number | null>;
+export const EVAL_RUN_FILE: string;
+export const PLAN_FILE: string;
+export const LOCK_FILE: string;
+export function outputScope(relativeOut: string, tracksFiles: boolean): string[];
+export interface BenchmarkPlan {
+  planId: string;
+  tasks: Array<{ id: string; version: string }>;
+  trialsPerTask: number;
+  custom: boolean;
+  digests: { suite: string; grader: string; fixtures: string };
+}
+export function evalRunProblems(record: Record<string, any>): string[];
+export function evalRunRecord(input: {
+  records: Array<Record<string, any>>;
+  plan: BenchmarkPlan;
+  provenance: { baseCommit: string; worktreeDirty: boolean | null; route?: Record<string, string>; [key: string]: unknown };
+  producerVersion: string;
+  traces: Record<string, string>;
+  unchanged?: boolean;
+}): { record?: Record<string, any>; skipped?: string };
