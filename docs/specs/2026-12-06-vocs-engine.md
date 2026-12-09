@@ -306,18 +306,18 @@ Ready first: S0. Then in parallel: S1a, S3a. Then in parallel: S1b, S2a, S3b. Th
 
 S6 and S7 in section 8 stay later work with their own sign-off.
 
-- [ ] S0 Spec, glossary and baselines
-- [ ] S1a Workspace skeleton, core state machine, protocol v1, repo gates
-- [ ] S3a Node worker for the offline Pi adapter
-- [ ] S1b SQLite store
-- [ ] S1c Writer fence, private native reference, and readiness replies
-- [ ] S2a File-mailbox transport and private state directory
-- [ ] S3b Runner: worker supervision and process tree
-- [ ] S2b Engine process and CLI
-- [ ] S3c Offline Pi through the engine
-- [ ] S3d Provider readiness in `runner.doctor`
-- [ ] S4 Package, clean-host smoke and acceptance report
-- [ ] S5 Live providers (owner gate)
+- [x] S0 Spec, glossary and baselines (this specification)
+- [x] S1a Workspace skeleton, core state machine, protocol v1, repo gates (PR 924)
+- [x] S3a Node worker for the offline Pi adapter (PR 923)
+- [x] S1b SQLite store (PR 925)
+- [x] S1c Writer fence, private native reference, and readiness replies (PR 925)
+- [x] S2a File-mailbox transport and private state directory (PR 925)
+- [x] S3b Runner: worker supervision and process tree (PR 925)
+- [x] S2b Engine process and CLI (PR 925)
+- [x] S3c Offline Pi through the engine (PR 927)
+- [x] S3d Provider readiness in `runner.doctor` (PR 931)
+- [x] S4 Package, clean-host smoke and acceptance report (PR 939; the report is in [docs/ENGINE.md](../ENGINE.md))
+- [ ] S5 Live providers (owner gate). Not started. The worker runs Pi SDK turns only (`src/engine-worker/host.ts`), so S5 first needs Claude Code and Antigravity turn adapters in the worker; the readiness probes from S3d are already there. Owner decision, 9 December 2026: build those adapters after the guest engine package (ecosystem phase ECO-P4) is planned and before its first slice, then run the live verification runbook in section 5 on VOCS-PC, and on clean Linux after that.
 
 ### Test seams
 
