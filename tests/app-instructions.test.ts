@@ -7,7 +7,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AppInstructions, TRANSCRIPT_LINK_PROMPT } from '../src/main/app-instructions';
+import { AppInstructions, BUILTIN_APP_PROMPT, TRANSCRIPT_LINK_PROMPT, TRANSCRIPT_VISUALS_PROMPT } from '../src/main/app-instructions';
 import { sessionAppendPrompt } from '../src/main/harness/system-prompt';
 import { buildSystemPrompt } from '../src/main/harness/native/prompt';
 import { APP_INSTRUCTION_MAX_CHARS } from '../src/shared/app-instructions';
@@ -148,8 +148,9 @@ describe('composing a session prompt', () => {
     const { store: layer } = await store();
     // Even with no user instruction files on disk, every harness receives the built-in link guidance.
     for (const harness of ['pi', 'claude', 'codex', 'codex-exec', 'cursor', 'antigravity', 'acp', 'native'] as const) {
-      expect(await layer.sessionPrompt(harness)).toBe(TRANSCRIPT_LINK_PROMPT);
+      expect(await layer.sessionPrompt(harness)).toBe(BUILTIN_APP_PROMPT);
     }
+    expect(BUILTIN_APP_PROMPT).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\n${TRANSCRIPT_VISUALS_PROMPT}`);
     expect(TRANSCRIPT_LINK_PROMPT).toContain('[name](path)');
     expect(TRANSCRIPT_LINK_PROMPT).toContain('file:///');
     expect(TRANSCRIPT_LINK_PROMPT).toContain('https://github.com/');
@@ -158,9 +159,21 @@ describe('composing a session prompt', () => {
     // User instructions come after the built-in default so they can override it.
     await layer.write('global', 'Always be concise.\n');
     await layer.write('claude', 'Prefer ripgrep.\n');
-    expect(await layer.sessionPrompt('claude')).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nAlways be concise.\n\nPrefer ripgrep.`);
-    expect(await layer.sessionPrompt('codex')).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nAlways be concise.`);
+    expect(await layer.sessionPrompt('claude')).toBe(`${BUILTIN_APP_PROMPT}\n\nAlways be concise.\n\nPrefer ripgrep.`);
+    expect(await layer.sessionPrompt('codex')).toBe(`${BUILTIN_APP_PROMPT}\n\nAlways be concise.`);
     // The user-facing disk layer remains unchanged.
     expect(await layer.effective('codex')).toBe('Always be concise.');
+  });
+
+  it('teaches every visual block the transcript draws, with the fence names the renderer matches', () => {
+    // The fence names here are the renderer's selectors (mermaid-diagrams.ts, visual-blocks.ts):
+    // a prompt naming a fence the renderer does not draw would teach agents to write dead blocks.
+    for (const fence of ['```mermaid', '```chart', '```html-preview']) expect(TRANSCRIPT_VISUALS_PROMPT).toContain(fence);
+    for (const type of ['bar', 'line', 'area', 'scatter', 'pie', 'donut']) expect(TRANSCRIPT_VISUALS_PROMPT).toContain(type);
+    expect(TRANSCRIPT_VISUALS_PROMPT).toContain('"series"');
+    expect(TRANSCRIPT_VISUALS_PROMPT).toMatch(/no scripts/);
+    // It encourages use, not just documents syntax.
+    expect(TRANSCRIPT_VISUALS_PROMPT).toMatch(/Show, don't just tell/);
+    expect(BUILTIN_APP_PROMPT.length).toBeLessThan(4000);
   });
 });
