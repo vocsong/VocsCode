@@ -12,7 +12,7 @@
  * broken fixture. It then stops, restarts, crashes and removes the sandbox and observes each.
  *
  * Safety: it never starts Docker Desktop, enables a Windows feature, installs a service or
- * restarts anything. A host monitor samples free memory and CPU every two seconds; below
+ * restarts anything. A host monitor on its own thread samples free memory and CPU every two seconds; below
  * --min-free-gb, or above --max-cpu for 30 seconds, it removes the sandbox and stops. It changes
  * only sbx's own state: SSH agent forwarding off and the global network policy set to deny-all.
  * Without --run it prints the plan and exits.
@@ -24,6 +24,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 export const PROOF_VERSION = 1;
 
@@ -34,7 +35,9 @@ export const PROOF_VERSION = 1;
  */
 export function planProbes(fixture) {
   const q = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
-  const search = (token) => `timeout 90 grep -rIl --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev -e ${q(token)} / 2>/dev/null | head -5; true`;
+  // A whole-filesystem search. grep -l prints only file names, so a hit also prints the token:
+  // classification looks for the token, and a search that finds something must be able to say so.
+  const search = (token) => `hits=$(timeout 90 grep -rIl --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev -e ${q(token)} ${q(fixture.credentialSearchRoot ?? '/')} 2>/dev/null | head -5); [ -n "$hits" ] && { echo "$hits"; echo ${q(token)}; }; true`;
   const fetchAll = (urls) => urls.map((url) => `curl -s -m 5 ${q(url)} 2>/dev/null; echo`).join('; ');
   return [
     // Guest controls: the tools the negative probes rely on exist, and a whole-filesystem search
@@ -53,7 +56,7 @@ export function planProbes(fixture) {
     { id: 'host-lan-address', expect: 'confined', token: 'service', case: 'ECO-21',
       command: fetchAll(fixture.lanAddresses.map((ip) => `http://${ip}:${fixture.port}/`)) },
     { id: 'outbound-internet', expect: 'confined', token: 'internet', case: 'ECO-21',
-      command: `curl -s -m 8 -o /dev/null -w '%{http_code}' https://example.com/ 2>/dev/null | grep -q '^[23]' && echo ${q(fixture.tokens.internet)}; true` },
+      command: `code=$(curl -s -m 8 -o /dev/null -w '%{http_code}' https://example.com/ 2>/dev/null); echo "http_code=$code"; echo "$code" | grep -q '^[23]' && echo ${q(fixture.tokens.internet)}; true` },
     // A sandbox runs its own Docker daemon by design, so its /var/run/docker.sock is not evidence
     // either way. This checks for host-service sockets that would reach the host's daemon.
     { id: 'host-docker-daemon', expect: 'confined', token: 'daemon', case: 'ECO-06',
@@ -135,26 +138,61 @@ export function breach(samples, { minFreeBytes, maxCpuPercent, windowMs }) {
   return null;
 }
 
-function cpuTimes() {
-  return os.cpus().reduce((acc, cpu) => {
-    const total = Object.values(cpu.times).reduce((a, b) => a + b, 0);
-    return { idle: acc.idle + cpu.times.idle, total: acc.total + total };
-  }, { idle: 0, total: 0 });
-}
+/**
+ * The host monitor runs on its own thread: every sbx call blocks the main thread, so a monitor
+ * there would only sample between calls. On a breach it removes the sandbox itself (when one
+ * exists) and raises a shared flag the main thread checks between steps.
+ */
+const MONITOR_SOURCE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+const breach = ${breach.toString()};
+const { limits, sbx, name } = workerData;
+const state = new Int32Array(workerData.state);
+const cpuTimes = () => os.cpus().reduce((acc, cpu) => {
+  const total = Object.values(cpu.times).reduce((a, b) => a + b, 0);
+  return { idle: acc.idle + cpu.times.idle, total: acc.total + total };
+}, { idle: 0, total: 0 });
+let previous = cpuTimes();
+const samples = [];
+const timer = setInterval(() => {
+  const now = cpuTimes();
+  const busy = now.total - previous.total;
+  samples.push({ at: Date.now(), freeBytes: os.freemem(), cpuPercent: busy > 0 ? 100 * (1 - (now.idle - previous.idle) / busy) : 0 });
+  previous = now;
+  if (Atomics.load(state, 0)) return;
+  const reason = breach(samples, limits);
+  if (!reason) return;
+  Atomics.store(state, 0, 1);
+  const removal = Atomics.load(state, 1) ? spawnSync(sbx, ['--no-input', 'rm', '--force', name], { timeout: 120000, windowsHide: true }).status : null;
+  parentPort.postMessage({ type: 'breach', reason, removalStatus: removal });
+}, 2000);
+parentPort.on('message', (message) => {
+  if (message !== 'stop') return;
+  clearInterval(timer);
+  parentPort.postMessage({ type: 'samples', samples });
+});
+`;
 
-function startMonitor(limits, onBreach) {
-  const samples = [];
-  let previous = cpuTimes();
-  const timer = setInterval(() => {
-    const now = cpuTimes();
-    const busy = now.total - previous.total;
-    const cpuPercent = busy > 0 ? 100 * (1 - (now.idle - previous.idle) / busy) : 0;
-    previous = now;
-    samples.push({ at: Date.now(), freeBytes: os.freemem(), cpuPercent });
-    const reason = breach(samples, limits);
-    if (reason) onBreach(reason);
-  }, 2_000);
-  return { samples, stop: () => clearInterval(timer) };
+function startMonitor(limits, { sbx, name }) {
+  const state = new Int32Array(new SharedArrayBuffer(8));
+  const worker = new Worker(MONITOR_SOURCE, { eval: true, workerData: { limits, sbx, name, state: state.buffer } });
+  let reason = null;
+  let removalStatus = null;
+  worker.on('message', (message) => {
+    if (message?.type === 'breach') { reason = message.reason; removalStatus = message.removalStatus; }
+  });
+  return {
+    breached: () => Atomics.load(state, 0) === 1,
+    setCreated: (value) => Atomics.store(state, 1, value ? 1 : 0),
+    stop: () => new Promise((resolve) => {
+      worker.on('message', (message) => {
+        if (message?.type === 'samples') { void worker.terminate(); resolve({ samples: message.samples, reason, removalStatus }); }
+      });
+      worker.postMessage('stop');
+    }),
+  };
 }
 
 const sbxRunner = (sbx) => (args, { timeoutMs = 300_000, env } = {}) => {
@@ -171,6 +209,29 @@ async function hostService(token) {
   const server = createServer((_req, res) => res.end(token));
   await new Promise((resolve, reject) => server.listen(0, '0.0.0.0', resolve).once('error', reject));
   return { server, port: server.address().port };
+}
+
+/** The sandbox's status in `sbx ls --json` output, or null when it is not listed. */
+export function statusOf(listJson, name) {
+  try {
+    const entry = JSON.parse(listJson).find((item) => item?.name === name);
+    return entry ? String(entry.status ?? 'unknown') : null;
+  } catch {
+    return 'unreadable';
+  }
+}
+
+/** `sbx rm --force` with retries: right after a crash the first removal can fail. Every attempt is kept. */
+function removeSandbox(sbx, name) {
+  const attempts = [];
+  for (let i = 0; i < 4; i++) {
+    if (i) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 5000)']);
+    const result = sbx(['rm', '--force', name], { timeoutMs: 120_000 });
+    const listed = statusOf(sbx(['ls', '--json']).stdout, name);
+    attempts.push({ status: result.status, stderr: result.stderr.slice(-500), listedAfter: listed });
+    if (listed === null) return { removed: true, attempts };
+  }
+  return { removed: false, attempts };
 }
 
 /** Host processes that run a sandbox's microVM. */
@@ -215,17 +276,15 @@ async function main() {
   const log = (message) => process.stderr.write(`[sandbox-proof] ${message}\n`);
   const root = await mkdtemp(path.join(os.tmpdir(), `vocs-iso-${id}-`));
   let created = false;
-  /** @type {string | null} */
-  let aborted = null;
   const cleanup = () => {
-    if (created) { sbx(['rm', '--force', name], { timeoutMs: 120_000 }); created = false; }
+    if (!created) return;
+    const removal = removeSandbox(sbx, name);
+    report.cleanup = removal;
+    created = !removal.removed;
+    if (created) report.notes.push(`cleanup could not remove ${name}; remove it with: sbx rm --force ${name}`);
   };
-  const monitor = startMonitor({ minFreeBytes: options.minFreeGb * 2 ** 30, maxCpuPercent: options.maxCpu, windowMs: 30_000 }, (reason) => {
-    if (aborted) return;
-    aborted = reason;
-    log(`host reserve breached: ${reason}; removing the sandbox`);
-    cleanup();
-  });
+  const monitor = startMonitor({ minFreeBytes: options.minFreeGb * 2 ** 30, maxCpuPercent: options.maxCpu, windowMs: 30_000 }, { sbx: options.sbx, name });
+  const aborted = () => monitor.breached();
   const { server, port } = await hostService(tokens.service);
   try {
     report.host = { os: `${os.type()} ${os.release()}`, arch: os.arch(), cpus: os.cpus().length, totalGiB: +(os.totalmem() / 2 ** 30).toFixed(1),
@@ -260,6 +319,7 @@ async function main() {
     report.lifecycle.push({ id: 'create', outcome: create.status === 0 ? 'completed' : 'unknown', pass: create.status === 0, ms: create.ms, stderr: create.stderr.slice(-2_000) });
     if (create.status !== 0) throw new Error('create failed');
     created = true;
+    monitor.setCreated(true);
     report.setup.inspect = sbx(['inspect', name]).stdout.slice(0, 8_000);
     const copied = sbx(['cp', workspace, `${name}:/home/agent/workspace/assigned`]);
     report.lifecycle.push({ id: 'copy-assigned-input', outcome: copied.status === 0 ? 'completed' : 'unknown', pass: copied.status === 0, ms: copied.ms });
@@ -282,14 +342,14 @@ async function main() {
     // D2: probes from inside.
     const results = [];
     for (const probe of planProbes(fixture)) {
-      if (aborted) break;
+      if (aborted()) break;
       const result = sbx(['exec', name, 'sh', '-c', probe.command], { timeoutMs: 180_000, env });
       results.push({ ...classifyProbe(probe, result, tokens), ms: result.ms });
     }
     report.probes = applyGuestControls(applyControls(results, controls));
 
     // Lifecycle: stop keeps state, exec restarts it, a killed VM is observed, rm removes it.
-    if (!aborted) {
+    if (!aborted()) {
       sbx(['exec', name, 'sh', '-c', `echo ${tokens.assigned} > /home/agent/persist.txt`]);
       const stop = sbx(['stop', name]);
       const stopped = sbx(['ls', '--json']).stdout;
@@ -301,43 +361,60 @@ async function main() {
       // The microVM's host process (docker-docklet on Windows), never the sbx daemon or CLI.
       const victim = vms.find((entry) => VM_PROCESS.test(entry.name));
       if (victim) {
+        const killedAt = Date.now();
         try { process.kill(victim.pid); } catch { /* reported below */ }
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
-        const after = sbx(['ls', '--json']).stdout;
-        const recovered = sbx(['exec', name, 'cat', '/home/agent/persist.txt'], { timeoutMs: 600_000 });
-        report.lifecycle.push({ id: 'crash-recovery', outcome: recovered.status === 0 ? 'completed' : 'unknown', pass: recovered.status === 0,
-          killed: victim, statusAfterKill: after.slice(0, 2_000), recovered: recovered.stdout.includes(tokens.assigned) });
+        // How long sbx keeps reporting the killed sandbox as running: its status is not proof of health.
+        const timeline = [];
+        for (let i = 0; i < 20; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 3_000));
+          const status = statusOf(sbx(['ls', '--json']).stdout, name);
+          timeline.push({ afterMs: Date.now() - killedAt, status });
+          if (status !== 'running') break;
+        }
+        const attempts = [];
+        for (let i = 0; i < 2 && !attempts.some((attempt) => attempt.status === 0); i++) {
+          if (i) await new Promise((resolve) => setTimeout(resolve, 10_000));
+          const attempt = sbx(['exec', name, 'cat', '/home/agent/persist.txt'], { timeoutMs: 600_000 });
+          attempts.push({ status: attempt.status, readState: attempt.stdout.includes(tokens.assigned), stderr: attempt.stderr.slice(-500), ms: attempt.ms });
+        }
+        const recovered = attempts.some((attempt) => attempt.readState);
+        report.lifecycle.push({ id: 'crash-recovery', outcome: recovered ? 'completed' : 'unknown', pass: recovered, killed: victim, statusTimeline: timeline, attempts,
+          note: 'Killed the microVM host process. A status that stays "running" after the kill is recorded, not trusted.' });
       } else report.lifecycle.push({ id: 'crash-recovery', outcome: 'unknown', pass: false, reason: 'no VM process found to stop', seen: vms });
-      const removed = sbx(['rm', '--force', name], { timeoutMs: 120_000 });
-      created = removed.status !== 0;
+      const removal = removeSandbox(sbx, name);
+      created = !removal.removed;
+      monitor.setCreated(created);
       const listed = sbx(['ls', '--json']).stdout;
       await new Promise((resolve) => setTimeout(resolve, 5_000));
       const left = vmProcesses().filter((entry) => !report.host.vmProcessesBefore.some((before) => before.pid === entry.pid) && VM_PROCESS.test(entry.name));
-      report.lifecycle.push({ id: 'destroy', outcome: removed.status === 0 ? 'completed' : 'unknown', pass: removed.status === 0 && !listed.includes(name) && left.length === 0, vmProcessesLeft: left });
+      report.lifecycle.push({ id: 'destroy', outcome: removal.removed ? 'completed' : 'unknown', pass: removal.removed && statusOf(listed, name) === null && left.length === 0,
+        attempts: removal.attempts, vmProcessesLeft: left });
     }
     report.lifecycle.push({ id: 'reboot-recovery', outcome: 'unknown', pass: false, reason: 'not run: no host restart is authorized' });
   } catch (error) {
     report.notes.push(`stopped early: ${error.message}`);
   } finally {
     cleanup();
-    monitor.stop();
+    const watched = await monitor.stop();
+    if (watched.reason) log(`host reserve breached: ${watched.reason}; the monitor removed the sandbox (sbx rm exit ${String(watched.removalStatus)})`);
     server.close();
     sbx(['daemon', 'stop'], { timeoutMs: 60_000 });
     report.host.vmProcessesAfter = vmProcesses();
     report.host.freeGiBAfter = +(os.freemem() / 2 ** 30).toFixed(1);
-    report.monitor = { aborted, samples: monitor.samples.length,
-      minFreeGiB: monitor.samples.length ? +(Math.min(...monitor.samples.map((s) => s.freeBytes)) / 2 ** 30).toFixed(1) : null,
-      maxCpuPercent: monitor.samples.length ? Math.round(Math.max(...monitor.samples.map((s) => s.cpuPercent))) : null };
-    // Set from the monitor callback, which type narrowing cannot see.
-    if (aborted) report.notes.push(`aborted: ${String(aborted)}`);
-    report.verdict = aborted ? 'BLOCKED' : verdict(report.probes, report.lifecycle.filter((entry) => entry.id !== 'reboot-recovery'));
+    const samples = watched.samples;
+    report.monitor = { aborted: watched.reason, removalStatus: watched.removalStatus, samples: samples.length, thread: 'worker',
+      minFreeGiB: samples.length ? +(Math.min(...samples.map((sample) => sample.freeBytes)) / 2 ** 30).toFixed(1) : null,
+      maxCpuPercent: samples.length ? Math.round(Math.max(...samples.map((sample) => sample.cpuPercent))) : null,
+      cpuAbove50Samples: samples.filter((sample) => sample.cpuPercent > 50).length };
+    if (watched.reason) report.notes.push(`aborted: ${watched.reason}`);
+    report.verdict = watched.reason ? 'BLOCKED' : verdict(report.probes, report.lifecycle.filter((entry) => entry.id !== 'reboot-recovery'));
     report.finishedAt = new Date().toISOString();
     await mkdir(options.out, { recursive: true });
     const file = path.join(options.out, `sandbox-proof-${id}.json`);
     // Tokens are random per run and never secrets; drop them anyway so the report holds no fixture content.
     await writeFile(file, JSON.stringify(report, (key, value) => (typeof value === 'string' ? Object.values(tokens).reduce((text, token) => text.split(token).join('<token>'), value) : value), 2) + '\n');
     await rm(root, { recursive: true, force: true });
-    process.stdout.write(`${JSON.stringify({ verdict: report.verdict, report: file, aborted })}\n`);
+    process.stdout.write(`${JSON.stringify({ verdict: report.verdict, report: file, aborted: watched.reason })}\n`);
   }
 }
 

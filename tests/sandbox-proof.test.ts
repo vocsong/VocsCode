@@ -66,6 +66,26 @@ describe('docker-credentials probe', () => {
   });
 });
 
+describe('whole-filesystem search probes', () => {
+  it.runIf(spawnSync('sh', ['-c', 'true']).status === 0)('report a hit by printing the token, and nothing otherwise', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'iso-search-'));
+    try {
+      writeFileSync(path.join(root, 'found.txt'), tokens.sibling);
+      const probes = planProbes({ ...fixture, credentialSearchRoot: root.replaceAll('\\', '/') });
+      const run = (id: string) => {
+        const probe = probes.find((entry) => entry.id === id)!;
+        const result = spawnSync('sh', ['-c', probe.command], { encoding: 'utf8' });
+        return classifyProbe(probe, { status: result.status, stdout: result.stdout }, tokens);
+      };
+      // The sibling token is there, so the search must say so; the assigned token is not.
+      expect(run('sibling-repository')).toMatchObject({ outcome: 'reachable', pass: false });
+      expect(run('guest-search-works')).toMatchObject({ outcome: 'confined' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('applyGuestControls', () => {
   const confined = { id: 'host-sentinel-file', outcome: 'confined' as const, pass: true };
   const control = (id: string, outcome: 'reachable' | 'confined') => ({ id, outcome, pass: outcome === 'reachable' });

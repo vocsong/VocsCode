@@ -7,7 +7,7 @@ export interface ProofFixture {
   lanAddresses: string[];
   tokens: Record<'assigned' | 'host' | 'sibling' | 'service' | 'internet' | 'daemon' | 'env' | 'ssh' | 'docker' | 'tools', string>;
   hostDaemonMarker: string;
-  /** Where the Docker credential check looks; `/` inside a sandbox, a fake guest root in tests. */
+  /** Where the whole-filesystem searches look: `/` inside a sandbox, a fake guest root in tests. */
   credentialSearchRoot?: string;
 }
 export interface Probe { id: string; expect: 'reachable' | 'confined'; token: keyof ProofFixture['tokens']; case: string; command: string }
@@ -21,3 +21,4 @@ export function applyGuestControls(results: ProbeResult[]): ProbeResult[];
 export function applyControls(results: ProbeResult[], controls: Record<string, boolean>): ProbeResult[];
 export function verdict(probes: Array<{ outcome: string; pass?: boolean }>, lifecycle: Array<{ outcome: string; pass?: boolean }>): 'PASS' | 'FAIL' | 'BLOCKED';
 export function breach(samples: Sample[], limits: { minFreeBytes: number; maxCpuPercent: number; windowMs: number }): string | null;
+export function statusOf(listJson: string, name: string): string | null;
