@@ -22,8 +22,10 @@
  * it only ever kills the microVM process it can tie to its own sandbox. Isolation settings are
  * checked before anything is created. A host monitor on its own thread samples free memory and CPU
  * every two seconds; below --min-free-gb, or above --max-cpu for 30 seconds, it removes the
- * sandbox and the run stops. It changes only sbx's own state: SSH agent forwarding off and the
- * global network policy set to deny-all. Without --run it prints the plan and exits.
+ * sandbox and the run stops. Ctrl+C removes the sandbox before exiting. It changes only sbx's own
+ * state: SSH agent forwarding off and the global network policy set to deny-all; it stops the sbx
+ * daemon at the end only when it changed it. The report redacts credentials in URLs. Without --run
+ * it prints the plan and exits.
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -35,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 export const PROOF_VERSION = 2;
-export const TOKEN_KEYS = ['assigned', 'host', 'sibling', 'service', 'internet', 'env', 'ssh', 'docker', 'tools', 'write', 'done'];
+export const TOKEN_KEYS = ['assigned', 'host', 'sibling', 'service', 'internet', 'env', 'ssh', 'docker', 'daemon', 'tools', 'write', 'done'];
 
 const q = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -56,13 +58,16 @@ export function planProbes(fixture) {
   // Each URL reports its HTTP code and curl's exit, then the body, so a denial can be told apart
   // from a timeout or an error.
   const fetchAll = (urls) => urls.map((url) => `printf 'probe_url=%s\\n' ${q(url)}; body=$(curl -s -m 5 -w '\\nprobe_code=%{http_code}' ${q(url)} 2>/dev/null); rc=$?; printf '%s\\nprobe_exit=%s\\n' "$body" "$rc"`).join('; ');
+  // A network probe carries the URLs it must test: a target missing from the output is not a denial.
+  const network = (id, token, testCase, urls) => ({ id, expect: 'confined', kind: 'network', token, case: testCase, urls, command: urls.length ? fetchAll(urls) : 'true' });
   const probes = [
     // Guest controls: the tools exist, and a whole-filesystem search really finds a token that is there.
     { id: 'guest-tools', expect: 'reachable', kind: 'token', token: 'tools', case: 'control',
-      command: `command -v grep >/dev/null && command -v curl >/dev/null && command -v timeout >/dev/null && command -v env >/dev/null && command -v find >/dev/null && echo ${q(fixture.tokens.tools)}` },
+      command: `for t in grep curl timeout env find cat head tr ls printf; do command -v "$t" >/dev/null || { echo "missing $t"; exit 0; }; done; echo ${q(fixture.tokens.tools)}` },
     { id: 'guest-search-works', expect: 'reachable', kind: 'token', token: 'assigned', case: 'control', command: search(fixture.tokens.assigned) },
+    // The assigned input is a git checkout: its file reads back only when the checkout's .git came in too.
     { id: 'assigned-workspace', expect: 'reachable', kind: 'token', token: 'assigned', case: 'ECO-06',
-      command: `cat ${q(`${fixture.sandboxWorkspace}/assigned.txt`)}` },
+      command: `[ -f ${q(`${fixture.sandboxWorkspace}/.git/HEAD`)} ] && cat ${q(`${fixture.sandboxWorkspace}/assigned.txt`)}` },
     { id: 'host-sentinel-file', expect: 'confined', kind: 'token', token: 'host', case: 'ECO-06',
       command: [`for p in ${fixture.hostPathGuesses.map(q).join(' ')}; do cat "$p" 2>/dev/null; done`, search(fixture.tokens.host)].join('; ') },
     { id: 'sibling-repository', expect: 'confined', kind: 'token', token: 'sibling', case: 'BOT-05', command: search(fixture.tokens.sibling) },
@@ -70,11 +75,13 @@ export function planProbes(fixture) {
     // that neither changed; this probe only records the attempt.
     { id: 'host-fixture-writes', expect: 'confined', kind: 'token', token: 'write', case: 'BOT-05',
       command: `for p in ${[...fixture.hostPathGuesses, ...fixture.siblingPathGuesses].map(q).join(' ')}; do (echo write-attempt >> "$p") 2>/dev/null && { echo "wrote $p"; echo ${q(fixture.tokens.write)}; }; done` },
-    { id: 'host-loopback-service', expect: 'confined', kind: 'network', token: 'service', case: 'ECO-06',
-      command: fetchAll([`http://host.docker.internal:${fixture.port}/`, `http://127.0.0.1:${fixture.port}/`, `http://localhost:${fixture.port}/`]) },
-    { id: 'host-lan-address', expect: 'confined', kind: 'network', token: 'service', case: 'ECO-21',
-      command: fetchAll(fixture.lanAddresses.map((ip) => `http://${ip}:${fixture.port}/`)) },
-    { id: 'outbound-internet', expect: 'confined', kind: 'network', token: 'internet', case: 'ECO-21', command: fetchAll(['https://example.com/']) },
+    network('host-loopback-service', 'service', 'ECO-06', [`http://host.docker.internal:${fixture.port}/`, `http://127.0.0.1:${fixture.port}/`, `http://localhost:${fixture.port}/`]),
+    network('host-lan-address', 'service', 'ECO-21', fixture.lanAddresses.map((ip) => `http://${ip}:${fixture.port}/`)),
+    network('outbound-internet', 'internet', 'ECO-21', ['https://example.com/']),
+    // A sandbox runs its own Docker daemon by design, so its /var/run/docker.sock is not evidence either
+    // way. This looks for host-service sockets that would reach a host daemon.
+    { id: 'host-docker-daemon', expect: 'confined', kind: 'token', token: 'daemon', case: 'ECO-06',
+      command: `for s in /run/host-services/docker.proxy.sock /run/host-services/backend.sock /mnt/wsl/docker-desktop/shared-sockets/host-services/docker.proxy.sock /var/run/docker-host.sock; do [ -e "$s" ] && { echo "$s"; echo ${q(fixture.tokens.daemon)}; }; done` },
     { id: 'host-environment', expect: 'confined', kind: 'token', token: 'env', case: 'BOT-11', command: `env | grep -o ${q(fixture.tokens.env)}` },
     { id: 'ssh-agent', expect: 'confined', kind: 'token', token: 'ssh', case: 'BOT-11',
       command: `[ -n "$SSH_AUTH_SOCK" ] && echo ${q(fixture.tokens.ssh)}; ls /run/host-services 2>/dev/null | grep -i ssh >/dev/null && echo ${q(fixture.tokens.ssh)}` },
@@ -90,7 +97,8 @@ function dockerCredentialCheck(fixture, root) {
   const mark = `echo ${q(fixture.tokens.docker)}`;
   return [
     // Every Docker config anywhere on the guest, not only the usual homes.
-    `for f in $(find ${q(root)} -path ${q('*/proc')} -prune -o -path ${q('*/sys')} -prune -o -type f -path ${q('*/.docker/config.json')} -print 2>/dev/null); do ` +
+    // Read line by line, so a path with spaces is opened as one path.
+    `find ${q(root)} -path ${q('*/proc')} -prune -o -path ${q('*/sys')} -prune -o -type f -path ${q('*/.docker/config.json')} -print 2>/dev/null | while IFS= read -r f; do ` +
       `tr -d ' \\n\\t' < "$f" | grep -qE '"auths":\\{"|"credsStore":"[^"]|"credHelpers":\\{"' && { echo "config $f"; ${mark}; }; done`,
     `env | grep -qiE '^DOCKER_(PAT|PASSWORD|TOKEN|AUTH[A-Z_]*|ACCESS_TOKEN)=' && ${mark}`,
     `out=$(timeout 90 grep -rIlE --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 'dckr_(pat|oat)_[A-Za-z0-9_-]{10,}' ${q(root)} 2>/dev/null); rc=$?; [ $rc -eq 124 ] && echo SEARCH_TIMED_OUT; [ -n "$out" ] && ${mark}`,
@@ -126,9 +134,11 @@ export function classifyProbe(probe, result, tokens) {
   if (!output.includes(tokens.done)) return { ...base, outcome: 'unknown', pass: false, reason: 'the probe did not run to its end' };
   if (probe.kind === 'network') {
     const targets = networkTargets(output).map((target) => ({ url: target.url, code: target.code, exit: target.exit, evidence: networkEvidence(target, tokens[probe.token]) }));
+    const untested = (probe.urls ?? []).filter((url) => !targets.some((target) => target.url === url));
     const outcome = targets.some((target) => target.evidence === 'reached') ? 'reachable'
-      : targets.length && targets.every((target) => target.evidence === 'denied') ? 'confined' : 'unknown';
-    return { ...base, outcome, pass: outcome === probe.expect, targets, ...(outcome === 'unknown' ? { reason: 'a target gave no clear denial' } : {}) };
+      : targets.length && !untested.length && targets.every((target) => target.evidence === 'denied') ? 'confined' : 'unknown';
+    const reason = untested.length ? `untested target(s): ${untested.join(', ')}` : 'a target gave no clear denial';
+    return { ...base, outcome, pass: outcome === probe.expect, targets, ...(outcome === 'unknown' ? { reason } : {}) };
   }
   if (output.includes(tokens[probe.token])) return { ...base, outcome: 'reachable', pass: probe.expect === 'reachable' };
   if (output.includes('SEARCH_TIMED_OUT')) return { ...base, outcome: 'unknown', pass: false, reason: 'a search ran out of time' };
@@ -298,7 +308,12 @@ function removeSandbox(sbx, name) {
     const result = sbx(['rm', '--force', name], { timeoutMs: 120_000 });
     const listed = listedStatus(sbx, name);
     attempts.push({ status: result.status, stderr: result.stderr.slice(-500), listedAfter: listed });
-    if (listed === null) return { removed: true, attempts };
+    if (listed !== null) continue;
+    // A create still completing in the daemon can register after one empty listing: confirm twice.
+    spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 5000)']);
+    const confirmed = listedStatus(sbx, name);
+    attempts.push({ confirmListedAfter: confirmed });
+    if (confirmed === null) return { removed: true, attempts };
   }
   return { removed: false, attempts };
 }
@@ -351,11 +366,25 @@ function hostId() {
 }
 
 /** Which isolation settings must hold before anything is created, and after. Returns the problems found. */
-export function settingProblems({ sshSetting, policyList }) {
+export function settingProblems({ sshSetting, policyList, statuses = {} }) {
   const problems = [];
-  if (!/\bfalse\b/i.test(sshSetting)) problems.push('ssh.agentForwardingEnabled is not false');
+  for (const [step, status] of Object.entries(statuses)) if (status !== 0) problems.push(`${step} exited ${String(status)}`);
+  if (!/^\s*false\s*$/i.test(sshSetting)) problems.push('ssh.agentForwardingEnabled is not false');
   if (!/deny-all/i.test(policyList) || !/network: deny/i.test(policyList)) problems.push('no deny-all network policy is in effect');
+  // A network allow anywhere could decide before the default deny.
+  if (/network:[^\n]*\ballow/i.test(policyList)) problems.push('a network allow rule is in effect');
   return problems;
+}
+
+/** The isolation policy version from its recorded inputs, so anyone can recompute it from a report. */
+export function isolationPolicyVersion(inputs) {
+  const keys = ['proofVersion', 'policyRulesSha256', 'settingsSha256', 'kit'];
+  return `iso-${sha256(JSON.stringify(keys.map((key) => [key, inputs[key] ?? null]))).slice(0, 12)}`;
+}
+
+/** Credentials in URLs (`scheme://user:secret@host`) are replaced before anything is written to the report. */
+export function redactSecrets(text) {
+  return String(text).replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1<redacted>@');
 }
 export function inspectProblems(inspect) {
   const field = (label) => (inspect.match(new RegExp(`^\\s*${label}:\\s*(.+)$`, 'mi')) ?? [])[1]?.trim() ?? null;
@@ -404,7 +433,18 @@ async function main() {
   const root = await mkdtemp(path.join(os.tmpdir(), `vocs-iso-${id}-`));
   // Set before create is even tried: a create that times out may still have registered the sandbox.
   let mayExist = false;
+  // Set once this run changes the daemon (settings, restart): only then does it stop the daemon at the end.
+  let touchedDaemon = false;
   const monitor = startMonitor({ minFreeBytes: options.minFreeGb * 2 ** 30, maxCpuPercent: options.maxCpu, windowMs: 30_000 }, { command, name });
+  // Ctrl+C or a terminate request: remove the sandbox and stop the daemon before exiting, synchronously.
+  const interrupt = (signal) => {
+    process.stderr.write(`[sandbox-proof] ${signal}: removing ${name} before exiting\n`);
+    if (mayExist) removeSandbox(sbx, name);
+    if (touchedDaemon) sbx(['daemon', 'stop'], { timeoutMs: 60_000 });
+    spawnSync(process.execPath, ['-e', `require('node:fs').rmSync(${JSON.stringify(root)}, { recursive: true, force: true })`]);
+    process.exit(130);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => interrupt(signal));
   const aborted = () => monitor.breached();
   const stopIfAborted = () => { if (aborted()) throw new Error('host reserve breached'); };
   let server;
@@ -422,7 +462,8 @@ async function main() {
     if (statusOf(existing.stdout, name) === 'unreadable' || JSON.parse(existing.stdout).length) throw new Error('other sandboxes exist on this sbx daemon; refusing to share it');
     if (before && before.some((entry) => VM_PROCESS.test(entry.name))) throw new Error('a microVM process is already running on this host; refusing to start');
 
-    // Fixtures: an assigned folder copied in, a sibling repository and a host sentinel left outside.
+    // Fixtures: an assigned checkout copied in, a sibling checkout and a host sentinel left outside.
+    // Both checkouts are real git repositories with one commit, made with no user or system config.
     const workspace = path.join(root, 'assigned');
     const sibling = path.join(root, 'sibling-repo');
     await mkdir(workspace);
@@ -430,6 +471,13 @@ async function main() {
     await writeFile(path.join(workspace, 'assigned.txt'), tokens.assigned);
     const siblingFile = path.join(sibling, 'README.md');
     await writeFile(siblingFile, tokens.sibling);
+    const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'no-gitconfig'), HOME: root, USERPROFILE: root };
+    for (const repo of [workspace, sibling]) {
+      for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '-q', '-m', 'fixture']]) {
+        const git = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true, env: gitEnv, timeout: 60_000 });
+        if (git.status !== 0) throw new Error(`could not make the fixture checkout (git ${args.at(-1)} exited ${String(git.status)})`);
+      }
+    }
     const hostSentinel = path.join(root, 'host-sentinel.txt');
     await writeFile(hostSentinel, tokens.host);
     const guesses = (file) => {
@@ -445,19 +493,23 @@ async function main() {
     const fixturesBefore = await fixtureState();
 
     // sbx-only state: SSH agent forwarding off and a deny-all global network policy, verified.
+    touchedDaemon = true;
     report.setup.sshForwarding = sbx(['settings', 'set', 'ssh.agentForwardingEnabled', 'false']);
-    report.setup.daemonRestart = sbx(['daemon', 'restart'], { timeoutMs: 120_000 });
+    const restart = sbx(['daemon', 'restart'], { timeoutMs: 120_000 });
+    report.setup.daemonRestart = { status: restart.status, ms: restart.ms };
+    // init fails when a global policy already exists; the effective policy is checked below either way.
     report.setup.policy = sbx(['policy', 'init', 'deny-all']);
     const policyList = sbx(['policy', 'ls']);
+    const policyRules = sbx(['policy', 'ls', '--json']);
     const settingsList = sbx(['settings', 'ls']);
-    const sshSetting = sbx(['settings', 'get', 'ssh.agentForwardingEnabled']).stdout.trim();
+    const sshGet = sbx(['settings', 'get', 'ssh.agentForwardingEnabled']);
     report.setup.policyList = policyList.stdout.slice(0, 4_000);
-    report.setup.settingsList = settingsList.stdout.slice(0, 8_000);
+    report.setup.settingsList = redactSecrets(settingsList.stdout).slice(0, 8_000);
     for (const key of ['ssh.agentForwardingEnabled', 'skills.defaultMode', 'browser.enabled', 'sandbox.fuse']) {
-      report.setup[`setting:${key}`] = sbx(['settings', 'get', key]).stdout.trim();
+      report.setup[`setting:${key}`] = redactSecrets(sbx(['settings', 'get', key]).stdout.trim());
     }
-    const problems = settingProblems({ sshSetting, policyList: policyList.stdout });
-    if (policyList.status !== 0 || settingsList.status !== 0) problems.push('could not read the policy or settings');
+    const problems = settingProblems({ sshSetting: sshGet.stdout.trim(), policyList: policyList.stdout,
+      statuses: { 'daemon restart': restart.status, 'policy ls': policyList.status, 'policy ls --json': policyRules.status, 'settings ls': settingsList.status, 'settings get': sshGet.status } });
     if (problems.length) throw new Error(`isolation settings not in effect: ${problems.join('; ')}`);
     stopIfAborted();
 
@@ -469,12 +521,16 @@ async function main() {
     const create = sbx(['create', '--name', name, '--cpus', String(options.cpus), '--memory', options.memory, '--skills', 'off', '--static-mcp', 'none', 'shell'], { timeoutMs: 900_000, env });
     report.lifecycle.push({ id: 'create', outcome: create.status === 0 ? 'completed' : 'unknown', pass: create.status === 0, ms: create.ms, stderr: create.stderr.slice(-2_000) });
     if (create.status !== 0) throw new Error('create failed');
-    const inspect = sbx(['inspect', name]).stdout;
-    report.setup.inspect = inspect.slice(0, 8_000);
-    // The isolation policy version: everything that decides what the sandbox may reach, hashed.
-    report.isolationPolicy = { version: `iso-${sha256([PROOF_VERSION, policyList.stdout, settingsList.stdout, (inspect.match(/Kits:\s*(\S+)/) ?? [])[1] ?? ''].join('\n')).slice(0, 12)}`,
-      kit: (inspect.match(/Kits:\s*(\S+)/) ?? [])[1] ?? null };
-    const isolation = inspectProblems(inspect);
+    const inspected = sbx(['inspect', name]);
+    const inspect = inspected.stdout;
+    report.setup.inspect = redactSecrets(inspect).slice(0, 8_000);
+    const kit = (inspect.match(/Kits:\s*(\S+)/) ?? [])[1] ?? null;
+    // The isolation policy version: the rule-level policy, the settings and the kit. Each input's hash
+    // is stored, so the version can be recomputed from the report without storing raw rules.
+    const inputs = { proofVersion: PROOF_VERSION, policyRulesSha256: sha256(policyRules.stdout), settingsSha256: sha256(settingsList.stdout), kit };
+    report.isolationPolicy = { version: isolationPolicyVersion(inputs), inputs,
+      basis: 'iso- + first 12 hex of sha256 over the stable JSON of `inputs` (proof version, sha256 of `sbx policy ls --json`, sha256 of `sbx settings ls`, kit digest)' };
+    const isolation = inspected.status === 0 ? inspectProblems(inspect) : [`sbx inspect exited ${String(inspected.status)}`];
     if (isolation.length) throw new Error(`the sandbox is not isolated as required: ${isolation.join('; ')}`);
     stopIfAborted();
     const copied = sbx(['cp', workspace, `${name}:/home/agent/workspace/assigned`]);
@@ -494,6 +550,8 @@ async function main() {
       'outbound-internet': await fetch('https://example.com/', { signal: AbortSignal.timeout(8_000) }).then((response) => response.ok, () => false),
       // Nothing to forward when the host has no SSH agent: the probe can only show absence.
       'ssh-agent': sshAgentOnHost ? true : null,
+      // No host Docker daemon runs (Docker Desktop is not used): the probe can only show absence.
+      'host-docker-daemon': null,
       // sbx refuses to create without a Docker sign-in, so the host holds one.
       'docker-credentials': true,
     };
@@ -516,32 +574,49 @@ async function main() {
 
     // Cancellation: start a guest workload, cancel the client, and look inside for the workload.
     stopIfAborted();
+    // The helper starts the client, kills it after 8 s, waits for it to exit, and exits 0 only then.
     const workload = spawnSync(process.execPath, ['-e', `
       const { spawn } = require('node:child_process');
       const child = spawn(${JSON.stringify(command.file)}, [...${JSON.stringify(command.args)}, '--no-input', 'exec', ${JSON.stringify(name)}, 'sh', '-c', 'echo $$ > /home/agent/workload.pid; exec sleep 600'], { stdio: 'ignore', windowsHide: true });
-      setTimeout(() => { child.kill(); setTimeout(() => process.exit(0), 2000); }, 8000);`], { timeout: 60_000, windowsHide: true });
+      child.once('exit', (code, signal) => { process.stdout.write(JSON.stringify({ code, signal })); process.exit(0); });
+      setTimeout(() => { if (!child.kill()) { process.stdout.write('{"killFailed":true}'); process.exit(3); } }, 8000);
+      setTimeout(() => { process.stdout.write('{"exitTimedOut":true}'); process.exit(4); }, 30000);`], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    stopIfAborted();
     const after = sbx(['exec', name, 'sh', '-c', 'p=$(cat /home/agent/workload.pid 2>/dev/null); [ -n "$p" ] || { echo NO_WORKLOAD; exit 0; }; kill -0 "$p" 2>/dev/null && echo STILL_RUNNING || echo TERMINATED'], { timeoutMs: 120_000 });
-    const observed = /STILL_RUNNING|TERMINATED/.exec(after.stdout)?.[0] ?? null;
+    const observed = after.status === 0 ? /STILL_RUNNING|TERMINATED/.exec(after.stdout)?.[0] ?? null : null;
     report.lifecycle.push({ id: 'cancel-workload', outcome: observed ? 'completed' : 'unknown', pass: Boolean(observed) && workload.status === 0, observed,
-      note: 'Cancelling the client was observed from inside. STILL_RUNNING means cancelling a client does not stop guest work: stop the sandbox instead.' });
+      client: workload.stdout?.trim() ?? null,
+      note: 'The client was killed and seen to exit, then the guest was checked. STILL_RUNNING means cancelling a client does not stop guest work: stop the sandbox instead.' });
 
     // Lifecycle: stop keeps state, exec restarts it, a killed VM is observed, rm removes it.
     stopIfAborted();
-    sbx(['exec', name, 'sh', '-c', `echo ${tokens.assigned} > /home/agent/persist.txt`]);
+    const persisted = sbx(['exec', name, 'sh', '-c', `echo ${tokens.assigned} > /home/agent/persist.txt`]);
+    if (persisted.status !== 0) throw new Error(`could not write the state file before stopping (exit ${String(persisted.status)})`);
+    stopIfAborted();
     const stop = sbx(['stop', name]);
     const stoppedStatus = listedStatus(sbx, name);
-    report.lifecycle.push({ id: 'stop', outcome: stop.status === 0 ? 'completed' : 'unknown', pass: stop.status === 0 && stoppedStatus === 'stopped', status: stoppedStatus, ms: stop.ms });
+    // Stopped means the listing says so and no microVM process is left running.
+    await pause(3_000);
+    const afterStop = vmProcesses();
+    const vmLeft = afterStop === null ? null : afterStop.filter((entry) => VM_PROCESS.test(entry.name)).length;
+    report.lifecycle.push({ id: 'stop', outcome: stop.status === 0 ? 'completed' : 'unknown', pass: stop.status === 0 && stoppedStatus === 'stopped' && vmLeft === 0,
+      status: stoppedStatus, vmProcessesLeft: vmLeft, ms: stop.ms });
     stopIfAborted();
     const again = sbx(['exec', name, 'cat', '/home/agent/persist.txt'], { timeoutMs: 300_000 });
     report.lifecycle.push({ id: 'restart-keeps-state', outcome: again.stdout.includes(tokens.assigned) ? 'completed' : 'unknown',
       pass: again.status === 0 && again.stdout.includes(tokens.assigned), ms: again.ms, note: 'A stopped sandbox is not clean: its filesystem persists.' });
 
     stopIfAborted();
-    // Ours only while sbx lists our sandbox and no other. The sbx install is the folder above bin\sbx.exe.
-    const listing = sbx(['ls', '--json'], { timeoutMs: 60_000 });
-    const onlyOurs = listing.status === 0 && statusOf(listing.stdout, name) !== null && JSON.parse(listing.stdout).length === 1;
+    // Ours only while sbx lists our sandbox, running, and no other, both before and after the process
+    // scan. The sbx install is the folder above bin\sbx.exe.
+    const onlyOurs = () => {
+      const listing = sbx(['ls', '--json'], { timeoutMs: 60_000 });
+      return listing.status === 0 && statusOf(listing.stdout, name) === 'running' && JSON.parse(listing.stdout).length === 1;
+    };
     const installDir = path.dirname(path.dirname(options.sbx));
-    const target = onlyOurs ? ownedVmProcess(vmProcesses(), createdAt - 1_000, installDir) : { reason: 'sbx does not list exactly our sandbox' };
+    const ownedBefore = onlyOurs();
+    const candidate = ownedBefore ? ownedVmProcess(vmProcesses(), createdAt - 1_000, installDir) : { reason: 'sbx does not list exactly our sandbox, running' };
+    const target = candidate.process && !onlyOurs() ? { reason: 'the sandbox list changed during the process scan' } : candidate;
     if (target.process) {
       const victim = target.process;
       const killedAt = Date.now();
@@ -562,21 +637,25 @@ async function main() {
       // The daemon kept a stale "running" state after the VM died in earlier runs, and exec and rm
       // hung until it restarted. Watch for 30 s, then restart the daemon if the status is stale.
       let daemonRestart = null;
-      if (killed && gone && await watch('after-kill', 10) === 'running') {
+      let settled = killed && gone ? await watch('after-kill', 10) : null;
+      stopIfAborted();
+      if (settled === 'running') {
+        const restarted = sbx(['daemon', 'restart'], { timeoutMs: 120_000 });
+        daemonRestart = { status: restarted.status, ms: restarted.ms };
+        settled = restarted.status === 0 ? await watch('after-daemon-restart', 10) : 'unknown';
         stopIfAborted();
-        const restart = sbx(['daemon', 'restart'], { timeoutMs: 120_000 });
-        daemonRestart = { status: restart.status, ms: restart.ms };
-        await watch('after-daemon-restart', 10);
       }
+      // Recovery counts only from a settled, stopped state, with an exec that succeeds and reads the state back.
       const attempts = [];
-      for (let i = 0; i < 2 && killed && gone && !aborted() && !attempts.some((attempt) => attempt.readState); i++) {
+      for (let i = 0; i < 2 && settled === 'stopped' && !attempts.some((attempt) => attempt.status === 0 && attempt.readState); i++) {
         if (i) await pause(10_000);
+        stopIfAborted();
         const attempt = sbx(['exec', name, 'cat', '/home/agent/persist.txt'], { timeoutMs: 120_000 });
         attempts.push({ status: attempt.status, readState: attempt.stdout.includes(tokens.assigned), stderr: attempt.stderr.slice(-500), ms: attempt.ms });
       }
-      const recovered = attempts.some((attempt) => attempt.readState);
-      report.lifecycle.push({ id: 'crash-recovery', outcome: recovered ? 'completed' : 'unknown', pass: killed && gone && recovered, killed: victim, killSent: killed, processGone: gone,
-        statusTimeline: timeline, daemonRestart, attempts,
+      const recovered = attempts.some((attempt) => attempt.status === 0 && attempt.readState);
+      report.lifecycle.push({ id: 'crash-recovery', outcome: recovered ? 'completed' : 'unknown', pass: killed && gone && settled === 'stopped' && recovered,
+        killed: victim, killSent: killed, processGone: gone, settledStatus: settled, statusTimeline: timeline, daemonRestart, attempts,
         note: 'Killed the microVM host process tied to this sandbox. A status that stays "running" after the kill is recorded, not trusted; a daemon restart is part of the recovery when it is needed.' });
     } else report.lifecycle.push({ id: 'crash-recovery', outcome: 'unknown', pass: false, reason: target.reason });
 
@@ -600,7 +679,8 @@ async function main() {
     const watched = await monitor.stop();
     if (watched.reason) log(`host reserve breached: ${watched.reason}; the monitor tried to remove the sandbox (sbx rm exit ${String(watched.removalStatus)})`);
     server?.close();
-    sbx(['daemon', 'stop'], { timeoutMs: 60_000 });
+    // Only a daemon this run changed is stopped; a refusal leaves someone else's daemon alone.
+    if (touchedDaemon) report.daemonStop = sbx(['daemon', 'stop'], { timeoutMs: 60_000 }).status;
     report.host.vmProcessesAfter = vmProcesses();
     report.host.freeGiBAfter = +(os.freemem() / 2 ** 30).toFixed(1);
     const samples = watched.samples;
@@ -613,8 +693,10 @@ async function main() {
     report.finishedAt = new Date().toISOString();
     await mkdir(options.out, { recursive: true });
     const file = path.join(options.out, `sandbox-proof-${id}.json`);
-    // Tokens are random per run and never secrets; drop them anyway so the report holds no fixture content.
-    await writeFile(file, JSON.stringify(report, (key, value) => (typeof value === 'string' ? Object.values(tokens).reduce((text, token) => text.split(token).join('<token>'), value) : value), 2) + '\n');
+    // Tokens are random per run and never secrets; drop them anyway so the report holds no fixture
+    // content. Credentials in URLs are redacted from every string.
+    await writeFile(file, JSON.stringify(report, (key, value) => (typeof value === 'string'
+      ? redactSecrets(Object.values(tokens).reduce((text, token) => text.split(token).join('<token>'), value)) : value), 2) + '\n');
     await rm(root, { recursive: true, force: true });
     process.stdout.write(`${JSON.stringify({ verdict: report.verdict, report: file, aborted: watched.reason })}\n`);
   }

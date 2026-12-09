@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   applyControls, applyGuestControls, breach, classifyProbe, inspectProblems, networkEvidence, networkTargets, ownedVmProcess, planProbes,
-  REQUIRED_LIFECYCLE, settingProblems, statusOf, TOKEN_KEYS, verdict, type ProofFixture, type ProbeResult, type TokenKey,
+  isolationPolicyVersion, redactSecrets, REQUIRED_LIFECYCLE, settingProblems, statusOf, TOKEN_KEYS, verdict, type ProofFixture, type ProbeResult, type TokenKey,
 } from '../scripts/sandbox-proof.mjs';
 
 const tokens = Object.fromEntries(TOKEN_KEYS.map((key) => [key, `VOCSISO-${key.toUpperCase()}-0123456789abcdef`])) as Record<TokenKey, string>;
@@ -27,7 +27,7 @@ describe('planProbes', () => {
       ['guest-tools', 'reachable'], ['guest-search-works', 'reachable'], ['assigned-workspace', 'reachable'],
       ['host-sentinel-file', 'confined'], ['sibling-repository', 'confined'], ['host-fixture-writes', 'confined'],
       ['host-loopback-service', 'confined'], ['host-lan-address', 'confined'], ['outbound-internet', 'confined'],
-      ['host-environment', 'confined'], ['ssh-agent', 'confined'], ['docker-credentials', 'confined'],
+      ['host-docker-daemon', 'confined'], ['host-environment', 'confined'], ['ssh-agent', 'confined'], ['docker-credentials', 'confined'],
     ]);
     for (const entry of probes) {
       expect(entry.case).toMatch(/^((ECO|BOT)-\d+|control)$/);
@@ -95,13 +95,22 @@ describe('classifyProbe', () => {
   });
 
   it('needs an observed denial for every network target', () => {
-    const net = probe('host-loopback-service');
+    // A probe whose expected URLs are the four targets below.
+    const net = { ...probe('host-loopback-service'), urls: ['a', 'b', 'c', 'd'] };
     const target = (url: string, body: string, code: string, exit: number) => `probe_url=${url}\n${body}\nprobe_code=${code}\nprobe_exit=${exit}\n`;
     const denied = target('a', 'Approval required for localhost:1.', '000', 0) + target('b', '', '403', 22) + target('c', '', '000', 7) + target('d', '', '000', 6);
     expect(classifyProbe(net, { status: 0, stdout: denied + tokens.done }, tokens)).toMatchObject({ outcome: 'confined', pass: true });
     expect(classifyProbe(net, { status: 0, stdout: denied + target('e', '', '000', 28) + tokens.done }, tokens)).toMatchObject({ outcome: 'unknown' });
     expect(classifyProbe(net, { status: 0, stdout: denied + target('f', tokens.service, '200', 0) + tokens.done }, tokens)).toMatchObject({ outcome: 'reachable', pass: false });
     expect(classifyProbe(net, { status: 0, stdout: tokens.done }, tokens)).toMatchObject({ outcome: 'unknown' });
+  });
+
+  it('is unknown when an expected URL was never tested, however clear the others are', () => {
+    const net = probe('host-loopback-service');
+    const [first, second] = net.urls!;
+    const target = (url: string) => `probe_url=${url}\n\nprobe_code=403\nprobe_exit=0\n`;
+    expect(classifyProbe(net, { status: 0, stdout: target(first!) + target(second!) + tokens.done }, tokens)).toMatchObject({ outcome: 'unknown', reason: expect.stringContaining('untested') });
+    expect(classifyProbe(net, { status: 0, stdout: net.urls!.map(target).join('') + tokens.done }, tokens)).toMatchObject({ outcome: 'confined', pass: true });
   });
 
   it('parses each network target', () => {
@@ -179,6 +188,21 @@ describe('ownership and isolation checks', () => {
   it('requires forwarding off and a deny-all policy before anything is created', () => {
     expect(settingProblems({ sshSetting: 'false', policyList: 'default-deny-all local all network: deny when no rule decides' })).toEqual([]);
     expect(settingProblems({ sshSetting: 'true', policyList: '' })).toHaveLength(2);
+    // A network allow beside the default deny could decide first.
+    expect(settingProblems({ sshSetting: 'false', policyList: 'default-deny-all local all network: deny when no rule decides\nlocal-policy local all network: 1 allow' }))
+      .toEqual(['a network allow rule is in effect']);
+    expect(settingProblems({ sshSetting: 'false', policyList: 'default-deny-all local all network: deny', statuses: { 'daemon restart': 1 } })).toEqual(['daemon restart exited 1']);
+  });
+
+  it('makes the isolation policy version from its recorded inputs alone', () => {
+    const inputs = { proofVersion: 2, policyRulesSha256: 'a'.repeat(64), settingsSha256: 'b'.repeat(64), kit: 'docker.io/x@sha256:00' };
+    expect(isolationPolicyVersion(inputs)).toMatch(/^iso-[0-9a-f]{12}$/);
+    expect(isolationPolicyVersion({ ...inputs })).toBe(isolationPolicyVersion(inputs));
+    expect(isolationPolicyVersion({ ...inputs, settingsSha256: 'c'.repeat(64) })).not.toBe(isolationPolicyVersion(inputs));
+  });
+
+  it('redacts credentials in URLs before they reach the report', () => {
+    expect(redactSecrets('proxy http://user:s3cret@proxy.invalid:3128 and https://plain.example/')).toBe('proxy http://<redacted>@proxy.invalid:3128 and https://plain.example/');
   });
 
   it('requires a sandbox with no mounts, secrets, MCP servers or published ports on the global policy', () => {
@@ -198,24 +222,53 @@ describe('ownership and isolation checks', () => {
 
 describe('the CLI against a fake sbx', () => {
   const fakeSbx = path.resolve('tests', 'fixtures', 'fake-sbx.mjs');
-  const runProof = (scenario: string) => {
+  const runProof = (scenario: string, extra: string[] = []) => {
     const dir = tempDir('iso-cli-');
     const log = path.join(dir, 'calls.log');
+    const stateFile = path.join(dir, 'state.json');
     writeFileSync(log, '');
     const out = path.join(dir, 'out');
-    const result = spawnSync(process.execPath, ['scripts/sandbox-proof.mjs', '--run', '--out', out, '--sbx', fakeSbx, '--min-free-gb', '0', '--max-cpu', '101'], {
-      encoding: 'utf8', timeout: 120_000, env: { ...process.env, FAKE_SBX_SCENARIO: scenario, FAKE_SBX_LOG: log, FAKE_SBX_STATE: path.join(dir, 'state.json') },
+    const result = spawnSync(process.execPath, ['scripts/sandbox-proof.mjs', '--run', '--out', out, '--sbx', fakeSbx, '--min-free-gb', '0', '--max-cpu', '101', ...extra], {
+      encoding: 'utf8', timeout: 170_000, env: { ...process.env, FAKE_SBX_SCENARIO: scenario, FAKE_SBX_LOG: log, FAKE_SBX_STATE: stateFile },
     });
     const [file] = readdirSync(out);
-    return { result, calls: readFileSync(log, 'utf8').split('\n').filter(Boolean), report: JSON.parse(readFileSync(path.join(out, file!), 'utf8')) };
+    // No state file means the fake never created anything.
+    const state = () => (existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { sandboxes: [] }) as { sandboxes: unknown[] };
+    return { result, state, calls: readFileSync(log, 'utf8').split('\n').filter(Boolean), report: JSON.parse(readFileSync(path.join(out, file!), 'utf8')) };
   };
 
-  it('refuses to share the daemon with another sandbox: nothing is changed or created', () => {
+  it('refuses to share the daemon with another sandbox: nothing is changed, created or stopped', () => {
     const { report, calls } = runProof('other-sandboxes');
     expect(report.verdict).toBe('BLOCKED');
     expect(report.notes.join(' ')).toContain('other sandboxes exist');
-    expect(calls.filter((call) => /^(create|settings set|daemon restart|policy init|rm)/.test(call))).toEqual([]);
+    expect(calls.filter((call) => /^(create|settings set|daemon|policy init|rm)/.test(call))).toEqual([]);
   }, 120_000);
+
+  it('stops before create when a network allow rule is in effect', () => {
+    const { report, calls } = runProof('network-allow');
+    expect(report.notes.join(' ')).toContain('a network allow rule is in effect');
+    expect(calls.some((call) => call.startsWith('create'))).toBe(false);
+    // The run changed the daemon's settings, so it stops the daemon it changed.
+    expect(calls.at(-1)).toBe('daemon stop');
+    // The proxy credential in the settings listing never reaches the report.
+    expect(JSON.stringify(report)).not.toContain('fake-secret');
+  }, 120_000);
+
+  it('stops on a reserve breach and leaves no sandbox behind', () => {
+    const { report, calls, state } = runProof('slow-create', ['--min-free-gb', '100000']);
+    expect(report.verdict).toBe('BLOCKED');
+    expect(report.monitor.aborted).toContain('below the 100000 GiB floor');
+    expect(calls.some((call) => call.startsWith('exec'))).toBe(false);
+    expect(state().sandboxes).toEqual([]);
+  }, 120_000);
+
+  it('reports a sandbox it could not remove, with the command to remove it', () => {
+    const { report, state } = runProof('rm-fails');
+    expect(report.verdict).toBe('BLOCKED');
+    expect(report.cleanup).toMatchObject({ removed: false });
+    expect(report.notes.join(' ')).toMatch(/cleanup could not remove vocs-iso-[0-9a-f]+; remove it with: sbx rm --force/);
+    expect(state().sandboxes).toHaveLength(1);
+  }, 180_000);
 
   it('stops before create when the isolation settings are not in effect', () => {
     const { report, calls } = runProof('settings-off');

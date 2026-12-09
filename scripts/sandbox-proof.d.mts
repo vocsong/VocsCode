@@ -2,7 +2,7 @@ export const PROOF_VERSION: number;
 export const TOKEN_KEYS: string[];
 export const REQUIRED_LIFECYCLE: string[];
 
-export type TokenKey = 'assigned' | 'host' | 'sibling' | 'service' | 'internet' | 'env' | 'ssh' | 'docker' | 'tools' | 'write' | 'done';
+export type TokenKey = 'assigned' | 'host' | 'sibling' | 'service' | 'internet' | 'env' | 'ssh' | 'docker' | 'daemon' | 'tools' | 'write' | 'done';
 export interface ProofFixture {
   sandboxWorkspace: string;
   hostPathGuesses: string[];
@@ -13,7 +13,7 @@ export interface ProofFixture {
   /** Where the whole-filesystem searches look: `/` inside a sandbox, a fake guest root in tests. */
   searchRoot?: string;
 }
-export interface Probe { id: string; expect: 'reachable' | 'confined'; kind: 'token' | 'network'; token: TokenKey; case: string; command: string }
+export interface Probe { id: string; expect: 'reachable' | 'confined'; kind: 'token' | 'network'; token: TokenKey; case: string; command: string; urls?: string[] }
 export interface NetworkTarget { url: string; code: string | null; exit: number; body: string }
 export interface ProbeResult {
   id: string; outcome: 'reachable' | 'confined' | 'unknown'; pass?: boolean; case?: string; reason?: string; output?: string;
@@ -34,5 +34,7 @@ export function breach(samples: Sample[], limits: { minFreeBytes: number; maxCpu
 export function sbxCommand(sbxPath: string): { file: string; args: string[] };
 export function statusOf(listJson: string, name: string): string | null;
 export function ownedVmProcess(processes: HostProcess[] | null, since: number, installDir: string): { process?: HostProcess; reason?: string };
-export function settingProblems(input: { sshSetting: string; policyList: string }): string[];
+export function settingProblems(input: { sshSetting: string; policyList: string; statuses?: Record<string, number | null> }): string[];
+export function redactSecrets(text: string): string;
 export function inspectProblems(inspect: string): string[];
+export function isolationPolicyVersion(inputs: { proofVersion: number; policyRulesSha256: string; settingsSha256: string; kit: string | null }): string;
