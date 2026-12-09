@@ -1,6 +1,6 @@
 # Vocs Engine: headless session runtime
 
-**Status:** Signed off by the owner · 6 December 2026 · reviewed against the repository at `bc72102b` and draft PR 920; amendments in [section 11](#11-review-amendments), plan in [section 12](#12-implementation-plan)  
+**Status:** Signed off by the owner · 6 December 2026 · reviewed against the repository at `bc72102b` and draft PR 920; amendments in [section 11](#11-review-amendments) (A12 added 9 December 2026), plan in [section 12](#12-implementation-plan)  
 **Scope:** Standalone local pilot, with a contract that later supports Vocs Bots and other bot clients. This document does not authorize deployment, provider login, migration or unattended execution.
 
 ## 1. Outcome
@@ -251,6 +251,7 @@ Findings from checking this spec and draft PR 920 against the code. Where an ame
 | A09 | **One pinned toolchain.** `engine/rust-toolchain.toml` pins the toolchain for developers and CI. | PR 920 repeats `+1.89.0` in every workflow step. 1.89 is the minimum `rusqlite` supports. |
 | A10 | **A writer is fenced separately from an attempt.** Commit the writer intent before launch and fence it on channel loss or recovery until termination is confirmed. Writers are numbered per Session, and a report about a replaced or cleared writer is recorded as `writer.report_ignored` without changing the fence. A writer-only reconciliation records `writer.reconciled`. `session.stop_worker` ends an idle Session's worker; `session.stop` ends an attempt. A client must read the current revision before each `turn.submit`. | A terminal turn does not prove a worker or its process tree has stopped. |
 | A11 | **S4 scope.** S4 follows S3d as well as S3c (so it runs after S3d, not in parallel with it as the slice order below says), because the package carries the readiness probe and ENG-09 is in its baseline. Besides the packaging script, workflow jobs and `docs/ENGINE.md`, it owns: the self-contained worker build (`scripts/build-engine-worker.mjs`, every npm dependency inlined, the Cursor SDK stubbed, anything else left external failing the build) and the direct Pi adapter import in `src/engine-worker/index.ts`; the CLI's refusal of state or a Job workspace inside a desktop profile, failing closed when no profile root can be located; and `engine-check.mjs --package`, which runs the CLI suites against a package. It also closes three S3d follow-ups: the readiness cleanup cap moves into a tested `probe_limits` helper, the "no `version` on local checks" rule gets its test, and `doctor` accepts a probe completion from the millisecond the command started (the packaged release binary on Linux finished a failing probe within it, so the CLI waited for the next refresh). | Integrated acceptance must run from the packaged artifact (test seams), and ENG-08 needs an enforced boundary, not advice. |
+| A12 | **Digests are SHA-256 through `sha2`.** The owner approved the RustCrypto `sha2` crate on 9 December 2026 (see [Dependencies](#dependencies)). Engine digests are written `sha256:` followed by 64 lowercase hex characters. The first slice that computes a digest adds the crate and pins the version current then; until that slice no engine crate depends on it. The approval covers `sha2` and the dependencies it resolves to at that pin, and a later bump that adds a crate needs a new approval. A06 is unchanged: an exact retry still compares the stored canonical request. | Request digests, evidence digests and content-addressed artifacts arrive with guest evidence export, and comparing canonical requests cannot name content across a boundary. SHA-256 is what the package checksums and OCI digests already use. |
 
 ## 12. Implementation plan
 
@@ -271,7 +272,7 @@ Every line carries `v`. An unknown type or version ends the attempt as `failed`;
 
 ### Dependencies
 
-All are Rust crates used only by the engine. None enters the Electron app, and no npm dependency is added. The owner approved this list on 6 December 2026; any other crate needs a new approval.
+All are Rust crates used only by the engine. None enters the Electron app, and no npm dependency is added. The owner approved this list on 6 December 2026 and added `sha2` on 9 December 2026 (A12); any other crate needs a new approval.
 
 | Crate | Used by | Purpose |
 |---|---|---|
@@ -280,8 +281,9 @@ All are Rust crates used only by the engine. None enters the Electron app, and n
 | `getrandom` | engine process | Unpredictable IDs and grant tokens. |
 | `windows-sys` (Windows only) | transport, runner | Owner, ACL and drive-type checks on the state directory; Job Objects to end a worker's process tree. Needs `unsafe` in two small modules; every other crate forbids it. |
 | `rustix` (Unix only) | transport, runner | Effective user ID and process-group signals without `unsafe`. |
+| `sha2` | the crates that compute digests, from the first digest-bearing slice | SHA-256 for request digests, evidence digests and content-addressed artifacts (A12). Pure Rust with no build script; uses `unsafe` internally for its CPU-accelerated backends, as `rusqlite` does for SQLite. Not yet in `engine/Cargo.toml`. |
 
-No async runtime, argument parser or hashing crate.
+No async runtime or argument parser. `sha2` is the only hashing crate.
 
 ### Slices
 
