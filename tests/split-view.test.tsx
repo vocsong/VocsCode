@@ -425,7 +425,7 @@ describe('split view', () => {
     left.scrollTop = 100;
     fireEvent.scroll(left);
     await waitFor(() => expect(panes()[0]!.querySelector('.jump-bottom')?.textContent).toContain('Jump to latest'));
-    // Older items join the front of the list. Nothing arrived.
+    // What `loadEarlier` does: a page of older items joins the front of the list. Nothing arrived.
     act(() => {
       useStore.setState((s) => ({
         transcripts: { ...s.transcripts, s_a: [user('old_1', 'older one'), user('old_2', 'older two'), ...(s.transcripts.s_a ?? [])] }
