@@ -56,6 +56,7 @@ type HostSliceKeys =
   | 'clearComposerInsert';
 
 export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) => void) {
+  let manualUpdateRequest: number | undefined;
   return (set: Setter, get: Getter): Pick<State, HostSliceKeys> => ({
     booted: false,
     bootError: null,
@@ -265,24 +266,31 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     },
 
     async checkHarnessUpdates(background = false) {
+      if (background && manualUpdateRequest === rt.harnessUpdateRequest) return;
       const request = ++rt.harnessUpdateRequest;
-      const updates = (await invoke('harness:checkUpdates', { ids: ['claude', 'codex', 'pi'], ...(background ? { background } : {}) }).catch((error: unknown) => {
+      if (!background) manualUpdateRequest = request;
+      const ids = ['claude', 'codex', 'pi'] as const;
+      try {
+        const updates = await invoke('harness:checkUpdates', { ids: [...ids], ...(background ? { background } : {}) });
+        if (request !== rt.harnessUpdateRequest || updates === null) return;
+        if (!background) { set({ harnessUpdates: updates }); return; }
+        set((s) => {
+          const visible = { ...s.harnessUpdates };
+          for (const id of ids) {
+            const update = updates[id];
+            // Keep a previous result if this CLI's registry lookup failed, not if the CLI disappeared.
+            if (update?.error) continue;
+            if (update?.newer) visible[id] = update;
+            else delete visible[id];
+          }
+          return { harnessUpdates: Object.keys(visible).length ? visible : null };
+        });
+      } catch (error) {
         if (!background) throw error;
         // A background failure is advisory; preserve the last result. Manual checks report it.
-        return null;
-      })) ?? {};
-      if (request !== rt.harnessUpdateRequest) return;
-      if (!background) { set({ harnessUpdates: updates }); return; }
-      // Leave the last result alone if a silent check produced no usable answer for that CLI.
-      set((s) => {
-        const visible = { ...s.harnessUpdates };
-        for (const [id, update] of Object.entries(updates)) {
-          if (update.error) continue;
-          if (update.newer) visible[id as HarnessId] = update;
-          else delete visible[id as HarnessId];
-        }
-        return { harnessUpdates: Object.keys(visible).length ? visible : null };
-      });
+      } finally {
+        if (manualUpdateRequest === request) manualUpdateRequest = undefined;
+      }
     },
 
     async refreshAvailability() {

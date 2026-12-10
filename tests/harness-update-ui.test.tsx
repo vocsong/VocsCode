@@ -230,12 +230,32 @@ describe('harness login updates', () => {
     render(<HarnessUpdatePill />);
     await act(async () => useStore.getState().checkHarnessUpdates(true));
     expect(invokeMock).toHaveBeenCalledWith('harness:checkUpdates', { ids: ['claude', 'codex', 'pi'], background: true });
-    expect(screen.getByRole('button', { name: 'CLI updates' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'CLI updates' })).toBeNull();
     await openProviders();
     expect(screen.getByText(/0\.175\.0 is newer, but its binary path is pinned/)).toBeTruthy();
     expect(screen.queryByText(/registry offline/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Update to 0.175.0' })).toBeNull();
     expect(invokeMock.mock.calls.some(([channel]) => channel === 'harness:install')).toBe(false);
+  });
+
+  it('does not let the background check replace an in-flight manual result', async () => {
+    let complete!: (value: typeof checked) => void;
+    invokeMock.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    const manual = useStore.getState().checkHarnessUpdates();
+    await useStore.getState().checkHarnessUpdates(true);
+    const failed = { pi: { package: '@earendil-works/pi-coding-agent', current: '0.85.1', newer: false, updatable: true, error: 'registry offline' } };
+    complete(failed);
+    await manual;
+    expect(useStore.getState().harnessUpdates).toEqual(failed);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the update offer if a later check no longer finds the CLI', async () => {
+    await useStore.getState().checkHarnessUpdates(true);
+    expect(useStore.getState().harnessUpdates?.pi?.newer).toBe(true);
+    respond({ 'harness:checkUpdates': {} });
+    await useStore.getState().checkHarnessUpdates(true);
+    expect(useStore.getState().harnessUpdates).toBeNull();
   });
 
   it('checks on demand and offers the update only where the app can deliver it', async () => {

@@ -226,7 +226,7 @@ export interface IpcContract {
   ];
   'harness:install': [{ id: 'pi' | 'pi-sdk' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
   /** On-demand comparison of the installed harness CLIs against what each npm package publishes. */
-  'harness:checkUpdates': [{ ids?: HarnessId[]; background?: boolean } | void, Partial<Record<HarnessId, HarnessUpdate>>];
+  'harness:checkUpdates': [{ ids?: HarnessId[]; background?: boolean } | void, Partial<Record<HarnessId, HarnessUpdate>> | null];
 
   /** Global skills (SKILL.md folders) per harness, for the Skills page. */
   'skills:list': [void, SkillRootInfo[]];

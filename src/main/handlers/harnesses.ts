@@ -169,7 +169,7 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
 
   handle('harness:checkUpdates', async (req) => {
     // Honor the desktop updater opt-out for automatic traffic, not for an explicit check.
-    if (req?.background && process.env.VOCS_CODE_UPDATER_DISABLE) return {};
+    if (req?.background && process.env.VOCS_CODE_UPDATER_DISABLE) return null;
     const ids: HarnessId[] = req && 'ids' in req && req.ids?.length ? req.ids : ['claude', 'codex', 'pi', 'acp'];
     const updates = await runtime.checkUpdates(ids);
     for (const [id, u] of Object.entries(updates)) {

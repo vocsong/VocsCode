@@ -61,7 +61,7 @@ export function UpdatePill() {
 }
 
 export function HarnessUpdatePill() {
-  const available = useStore((s) => Object.values(s.harnessUpdates ?? {}).some((update) => update.newer));
+  const available = useStore((s) => Object.values(s.harnessUpdates ?? {}).some((update) => update.newer && update.updatable));
   if (!available) return null;
   return (
     <button type="button" className="update-pill" title="New harness CLI versions are available" onClick={() => openSettings('providers')}>
