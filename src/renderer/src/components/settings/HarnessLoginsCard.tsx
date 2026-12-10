@@ -20,7 +20,8 @@ export function HarnessLoginsCard() {
   const toast = useStore((s) => s.toast);
   const [refreshing, setRefreshing] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [updates, setUpdates] = useState<Partial<Record<HarnessId, HarnessUpdate>> | null>(null);
+  const updates = useStore((s) => s.harnessUpdates);
+  const check = useStore((s) => s.checkHarnessUpdates);
   const [updating, setUpdating] = useState<NpmLoginHarness | null>(null);
   const refreshModels = useStore((s) => s.refreshModelCatalog);
   const modelRefreshPending = useRef(new Set<NpmLoginHarness | 'cursor'>());
@@ -30,7 +31,7 @@ export function HarnessLoginsCard() {
   const checkUpdates = async () => {
     setChecking(true);
     try {
-      setUpdates((await invoke('harness:checkUpdates', { ids: [...NPM_LOGIN_HARNESSES] })) ?? {});
+      await check();
     } catch (e) {
       toast(`Could not check for harness updates: ${(e as Error).message}`, 'error');
     } finally {

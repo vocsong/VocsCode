@@ -1476,6 +1476,20 @@ describe('handler registry', () => {
     expect(asked[1]).toEqual(['claude', 'codex', 'pi']);
   });
 
+  it('skips only background harness updates when automatic updates are disabled', async () => {
+    const checkUpdates = vi.fn(async () => ({}));
+    const { registry } = stubDeps({ runtime: { checkUpdates } as unknown as RuntimeResolver });
+    vi.stubEnv('VOCS_CODE_UPDATER_DISABLE', '1');
+    try {
+      expect(await registry.invoke('harness:checkUpdates', { background: true })).toBeNull();
+      expect(checkUpdates).not.toHaveBeenCalled();
+      await registry.invoke('harness:checkUpdates', { ids: ['codex'] });
+      expect(checkUpdates).toHaveBeenCalledExactlyOnceWith(['codex']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('records renderer errors in the main log', async () => {
     const { registry, logs } = stubDeps();
     await registry.invoke('app:rendererError', { message: 'TypeError: boom', stack: 'Error: boom\n  at render', source: 'App.tsx:12' });

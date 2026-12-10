@@ -17,7 +17,7 @@ import { ActivityMenu } from './ActivityTray';
 import { Badge, Button, Icon } from './ui';
 import { groupSidebarFolders, nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, type SidebarNavFolder } from './sidebar/nav';
 import { SessionRow } from './sidebar/SessionRow';
-import { FolderStyleButton, UpdatePill } from './sidebar/SidebarPickers';
+import { FolderStyleButton, HarnessUpdatePill, UpdatePill } from './sidebar/SidebarPickers';
 import { useSidebarDnd } from './sidebar/useSidebarDnd';
 
 export { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, sortSessionRows, type SidebarNavFolder };
@@ -320,6 +320,7 @@ export function Sidebar() {
           <Icon name="settings" size={14} /> Settings
         </button>
         <UpdatePill />
+        <HarnessUpdatePill />
       </div>
       <Resizer target="sidebar" />
     </aside>

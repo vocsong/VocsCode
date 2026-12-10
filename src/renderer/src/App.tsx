@@ -1,6 +1,6 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { invoke } from './api';
+import { canInvoke, invoke } from './api';
 import { updateBotsPreview, useBotsEnabled } from './bots-preview';
 import { useActiveSession, useStore, toastError } from './store';
 import type { NotificationBannerPayload } from '@shared/notification-banners';
@@ -89,6 +89,15 @@ export function App() {
 
   useEffect(() => {
     if (booted) void updateBotsPreview();
+  }, [booted]);
+
+  useEffect(() => {
+    if (!booted || !canInvoke('harness:checkUpdates')) return;
+    const check = () => void useStore.getState().checkHarnessUpdates(true);
+    // Let startup and its availability probes take priority. Never install from this timer.
+    const initial = setTimeout(check, 10_000);
+    const repeat = setInterval(check, 24 * 60 * 60 * 1000);
+    return () => { clearTimeout(initial); clearInterval(repeat); };
   }, [booted]);
 
   useEffect(() => {

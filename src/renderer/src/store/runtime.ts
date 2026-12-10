@@ -33,6 +33,7 @@ export function createStoreRuntime(): StoreRuntime {
     persistLayout: false,
     fileNonce: 0,
     availabilityRequest: 0,
+    harnessUpdateRequest: 0,
     availabilityOverrides: {}
   };
 }
@@ -50,6 +51,7 @@ export function resetStoreRuntime(rt: StoreRuntime): void {
   rt.navigating = false;
   rt.persistLayout = false;
   rt.availabilityRequest++;
+  rt.harnessUpdateRequest++;
   rt.availabilityOverrides = {};
   if (rt.availabilityTimer) {
     clearTimeout(rt.availabilityTimer);

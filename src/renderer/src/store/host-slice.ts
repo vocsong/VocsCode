@@ -28,6 +28,8 @@ type HostSliceKeys =
   | 'onboardingHarness'
   | 'agent'
   | 'updateState'
+  | 'harnessUpdates'
+  | 'checkHarnessUpdates'
   | 'processSummary'
   | 'desktopFocus'
   | 'agentPrefill'
@@ -54,6 +56,7 @@ type HostSliceKeys =
   | 'clearComposerInsert';
 
 export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) => void) {
+  let manualUpdateRequest: number | undefined;
   return (set: Setter, get: Getter): Pick<State, HostSliceKeys> => ({
     booted: false,
     bootError: null,
@@ -71,6 +74,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     onboardingHarness: null,
     agent: EMPTY_AGENT_STATE,
     updateState: { status: 'idle' },
+    harnessUpdates: null,
     processSummary: null,
     desktopFocus: null,
     agentPrefill: null,
@@ -183,6 +187,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         modelCatalog: {},
         availability: {},
         availabilityError: null,
+        harnessUpdates: null,
         terminals: [],
         terminalsLoaded: false,
         activeTerminal: {},
@@ -203,13 +208,17 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
 
     setSettings(settings) {
       set((s) => {
+        const runtimeInputs = (value: AppSettings) => [value.binaries?.claude, value.binaries?.codex, value.binaries?.pi, value.claude?.runtime, value.codex?.runtime];
+        const runtimeChanged = !!s.settings && JSON.stringify(runtimeInputs(s.settings)) !== JSON.stringify(runtimeInputs(settings));
+        const base = runtimeChanged ? { settings, harnessUpdates: null } : { settings };
+        if (runtimeChanged) rt.harnessUpdateRequest++;
         // Discovery and its last-good fallback belong to this configuration. Do not resurrect a
         // removed endpoint or an old runtime's catalog after a settings change or in-flight probe.
         const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude];
         const stale = !!s.settings && JSON.stringify(catalogInputs(s.settings)) !== JSON.stringify(catalogInputs(settings));
-        if (stale) return { settings, modelCatalog: {} };
-        if ((s.settings?.pi?.sdkPath?.trim() || undefined) !== (settings.pi?.sdkPath?.trim() || undefined)) return { settings, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
-        return { settings };
+        if (stale) return { ...base, modelCatalog: {} };
+        if ((s.settings?.pi?.sdkPath?.trim() || undefined) !== (settings.pi?.sdkPath?.trim() || undefined)) return { ...base, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
+        return base;
       });
     },
 
@@ -254,6 +263,34 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       // result without discarding the old check's still-useful results for the other harnesses.
       rt.availabilityOverrides[harness] = rt.availabilityRequest;
       set((s) => ({ availability: { ...s.availability, [harness]: availability } }));
+    },
+
+    async checkHarnessUpdates(background = false) {
+      if (background && manualUpdateRequest === rt.harnessUpdateRequest) return;
+      const request = ++rt.harnessUpdateRequest;
+      if (!background) manualUpdateRequest = request;
+      const ids = ['claude', 'codex', 'pi'] as const;
+      try {
+        const updates = await invoke('harness:checkUpdates', { ids: [...ids], ...(background ? { background } : {}) });
+        if (request !== rt.harnessUpdateRequest || updates === null) return;
+        if (!background) { set({ harnessUpdates: updates }); return; }
+        set((s) => {
+          const visible = { ...s.harnessUpdates };
+          for (const id of ids) {
+            const update = updates[id];
+            // Keep a previous result if this CLI's registry lookup failed, not if the CLI disappeared.
+            if (update?.error) continue;
+            if (update?.newer) visible[id] = update;
+            else delete visible[id];
+          }
+          return { harnessUpdates: Object.keys(visible).length ? visible : null };
+        });
+      } catch (error) {
+        if (!background) throw error;
+        // A background failure is advisory; preserve the last result. Manual checks report it.
+      } finally {
+        if (manualUpdateRequest === request) manualUpdateRequest = undefined;
+      }
     },
 
     async refreshAvailability() {

@@ -14,7 +14,10 @@ limited to their reported providers, and ACP keeps its session-advertised list. 
 shows the error and retains the last usable catalog for the current provider/runtime configuration.
 Newly added credentials or runtime-only model changes may require restarting an existing harness
 process; discovery does not guarantee that process or account can use every listed model. **Refresh logins** checks runtime
-availability/sign-in only; **Check for updates** checks CLI versions.
+availability/sign-in only. The desktop checks Claude, Codex and Pi CLI versions shortly after startup
+and once a day while open. **CLI updates** in the sidebar opens **Harness logins** when Vocs Code
+can install a newer version. **Check for updates** still works on demand. Nothing is installed until you choose
+**Update to…**; pinned and bundled runtimes show why they cannot be updated here.
 
 ## Find the right page
 
