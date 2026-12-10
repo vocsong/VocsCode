@@ -124,6 +124,43 @@ async function launch(userData: string, catalog?: ModelInfo[]): Promise<Page> {
 }
 
 describe.runIf(enabled)('model picker before the first message', () => {
+  it('shows a background Codex CLI update without installing until clicked', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-harness-update-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { agent: { enabled: false } }), 'utf8');
+    const win = await launch(userData);
+    const app = apps[apps.length - 1]!;
+    const version = '0.175.0';
+    type UpdateFixture = typeof globalThis & { __updateInstalls: string[] };
+    await app.evaluate(({ ipcMain }, latest) => {
+      const installs = (globalThis as UpdateFixture).__updateInstalls = [] as string[];
+      ipcMain.removeHandler('harness:checkUpdates');
+      ipcMain.handle('harness:checkUpdates', () => ({ codex: {
+        package: '@openai/codex', current: installs.length ? latest : '0.159.0', latest, newer: !installs.length, updatable: true
+      } }));
+      ipcMain.removeHandler('harness:install');
+      ipcMain.handle('harness:install', (_event, { id }: { id: string }) => {
+        installs.push(id);
+        return { ok: true, log: '' };
+      });
+    }, version);
+    await win.reload();
+    const notice = win.getByRole('button', { name: 'CLI updates', exact: true });
+    await notice.waitFor({ timeout: 20_000 });
+    await notice.click();
+    const install = win.getByRole('button', { name: `Update to ${version}`, exact: true });
+    await install.waitFor();
+    const installs = () => app.evaluate(() => (globalThis as UpdateFixture).__updateInstalls);
+    expect(await installs()).toEqual([]);
+    await install.click();
+    await install.waitFor({ state: 'hidden' });
+    await notice.waitFor({ state: 'hidden' });
+    expect(await installs()).toEqual(['codex']);
+  });
+
   it.each([
     { size: 'short', height: 600 },
     { size: 'tall', height: 1000 }

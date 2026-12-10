@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { SessionMeta } from '../../../../shared/types';
 import { invoke } from '../../api';
 import { basename } from '../../format';
+import { openSettings } from '../../settings-nav';
 import { useStore } from '../../store';
 import { Button, Dropdown, Icon, MenuItem } from '../ui';
 
@@ -55,6 +56,16 @@ export function UpdatePill() {
   return (
     <button type="button" className="update-pill" title={title} disabled={!action} onClick={action ? () => void invoke(action, undefined) : undefined}>
       {label}
+    </button>
+  );
+}
+
+export function HarnessUpdatePill() {
+  const available = useStore((s) => Object.values(s.harnessUpdates ?? {}).some((update) => update.newer));
+  if (!available) return null;
+  return (
+    <button type="button" className="update-pill" title="New harness CLI versions are available" onClick={() => openSettings('providers')}>
+      CLI updates
     </button>
   );
 }

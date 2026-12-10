@@ -13,6 +13,7 @@ import type {
   GitPullRequestDetail,
   HarnessAvailability,
   HarnessId,
+  HarnessUpdate,
   ModelInfo,
   PiRuntime,
   SessionEventEnvelope,
@@ -178,6 +179,8 @@ export interface State {
   agent: AgentState;
   /** In-app auto-update state (issue #198); idle (never transitions) in dev and web builds. */
   updateState: UpdateState;
+  harnessUpdates: Partial<Record<HarnessId, HarnessUpdate>> | null;
+  checkHarnessUpdates(background?: boolean): Promise<void>;
   /** Tracked process counts, pushed as they change, for the Processes tab badge. */
   processSummary: ProcessSummary | null;
   /** Where the desktop window is looking, from desktop:focus / push:desktopFocus. */
@@ -307,5 +310,6 @@ export interface StoreRuntime {
   /** Numbers each file preview request, so opening the same file again still reloads it. */
   fileNonce: number;
   availabilityRequest: number;
+  harnessUpdateRequest: number;
   availabilityOverrides: Partial<Record<HarnessId, number>>;
 }

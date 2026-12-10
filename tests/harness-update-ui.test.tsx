@@ -12,6 +12,7 @@ const invokeMock = vi.fn();
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { SettingsView } from '../src/renderer/src/components/SettingsView';
+import { HarnessUpdatePill } from '../src/renderer/src/components/sidebar/SidebarPickers';
 import { useStore } from '../src/renderer/src/store';
 import type { AppSettings, HarnessAvailability, HarnessId, HarnessUpdate, ModelInfo } from '../src/shared/types';
 import { searchSettings } from '../src/renderer/src/settings-catalog';
@@ -84,7 +85,7 @@ beforeEach(() => {
     value: () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined })
   });
   respond();
-  useStore.setState({ availability, settings: { ...baseSettings } as AppSettings, modelCatalog: {}, toasts: [] });
+  useStore.setState({ availability, settings: { ...baseSettings } as AppSettings, modelCatalog: {}, harnessUpdates: null, toasts: [] });
 });
 
 afterEach(async () => {
@@ -221,6 +222,22 @@ describe('harness model catalog refresh', () => {
 });
 
 describe('harness login updates', () => {
+  it('keeps background registry failures quiet while showing a newer pinned runtime', async () => {
+    respond({ 'harness:checkUpdates': {
+      codex: { package: '@openai/codex', current: '0.159.0', latest: '0.175.0', newer: true, updatable: false, reason: 'its binary path is pinned under Settings → Harnesses' },
+      pi: { ...checked.pi, newer: false, error: 'registry offline' }
+    } });
+    render(<HarnessUpdatePill />);
+    await act(async () => useStore.getState().checkHarnessUpdates(true));
+    expect(invokeMock).toHaveBeenCalledWith('harness:checkUpdates', { ids: ['claude', 'codex', 'pi'], background: true });
+    expect(screen.getByRole('button', { name: 'CLI updates' })).toBeTruthy();
+    await openProviders();
+    expect(screen.getByText(/0\.175\.0 is newer, but its binary path is pinned/)).toBeTruthy();
+    expect(screen.queryByText(/registry offline/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update to 0.175.0' })).toBeNull();
+    expect(invokeMock.mock.calls.some(([channel]) => channel === 'harness:install')).toBe(false);
+  });
+
   it('checks on demand and offers the update only where the app can deliver it', async () => {
     await openAndCheck();
 
