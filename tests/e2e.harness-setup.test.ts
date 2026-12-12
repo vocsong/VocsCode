@@ -94,6 +94,16 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
       const r = el.getBoundingClientRect();
       return r.top >= 0 && r.bottom <= window.innerHeight;
     }), 'the requested row is scrolled into view').toBe(true);
+
+    // Opt-in auto-update toggle starts off, persists to settings, and toggles back off cleanly.
+    const autoUpdate = win.getByRole('checkbox', { name: 'Auto-update managed harness CLIs', exact: true });
+    const autoUpdateToggle = win.locator('label.toggle', { has: autoUpdate });
+    expect(await autoUpdate.isChecked()).toBe(false);
+    await autoUpdateToggle.click();
+    await expect.poll(() => win.evaluate(() => window.harness.invoke('settings:get', undefined).then((s) => s.autoUpdateManagedHarnesses))).toBe(true);
+    await autoUpdateToggle.click();
+    await expect.poll(() => win.evaluate(() => window.harness.invoke('settings:get', undefined).then((s) => s.autoUpdateManagedHarnesses))).toBe(false);
+
     expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
   }, 240_000);
 });

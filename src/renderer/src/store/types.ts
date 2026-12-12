@@ -13,6 +13,7 @@ import type {
   GitPullRequestDetail,
   HarnessAvailability,
   HarnessId,
+  HarnessUpdate,
   ModelInfo,
   PiRuntime,
   SessionEventEnvelope,
@@ -103,6 +104,8 @@ export interface State {
   /** Shared by all model pickers using the same harness and (for Pi) runtime. */
   modelCatalog: Partial<Record<ModelCatalogKey, ModelCatalogEntry>>;
   availability: Partial<Record<HarnessId, HarnessAvailability>>;
+  /** Latest installed-vs-published CLI update checks, shared by Settings and New Session. */
+  harnessUpdates: Partial<Record<HarnessId, HarnessUpdate>>;
   /** Set when the last availability check failed; setup surfaces a retry instead of an endless spinner. */
   availabilityError: string | null;
   /** Every session's terminals, as the main process reports them; the xterm instances live in terminal/host.ts. */
@@ -255,6 +258,8 @@ export interface State {
   openNotificationBanner(id: string): void;
   refreshAvailability(): Promise<void>;
   recordHarnessAvailability(harness: HarnessId, availability: HarnessAvailability): void;
+  setHarnessUpdates(updates: Partial<Record<HarnessId, HarnessUpdate>>): void;
+  checkHarnessUpdates(ids?: HarnessId[], opts?: { silent?: boolean; background?: boolean }): Promise<Partial<Record<HarnessId, HarnessUpdate>>>;
   /** Fetches a model catalog only when that lane has no cached or pending entry. */
   ensureModelCatalog(harness: HarnessId, piRuntime?: PiRuntime): Promise<void>;
   /** `refresh` skips main's 7-day catalog cache: the user's explicit recheck. */

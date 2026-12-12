@@ -1842,9 +1842,113 @@ describe('harness:models catalog cache', () => {
   const sonnet = { id: 'claude-sonnet-5-5', provider: 'anthropic', displayName: 'Sonnet 5.5' };
   const rig = (userData: string) => {
     const { bridge } = bridgeStub();
-    return stubDeps({ desktop: { ...bridge, userDataPath: () => userData } });
+    const fixture = stubDeps({ desktop: { ...bridge, userDataPath: () => userData } });
+    // A developer's provider credentials must not start live refreshes in cache tests.
+    for (const p of fixture.deps.settings.get().providers) if (p.envKey) vi.stubEnv(p.envKey, undefined);
+    return fixture;
   };
+  afterEach(() => vi.unstubAllEnvs());
   const ids = (r: unknown) => (r as { models: { id: string }[] }).models.map((m) => m.id);
+
+  it('does not join or restore a pre-install Codex probe during a forced Pi refresh', async () => {
+    const { registry, deps } = rig(tmpDir('pi-install'));
+    const codex = await import('../src/main/harness/codex-models');
+    const old = { ...opus, provider: 'openai', id: 'old' };
+    const fresh = { ...old, id: 'fresh' };
+    let finish!: (models: typeof old[]) => void;
+    const pending = new Promise<typeof old[]>((resolve) => { finish = resolve; });
+    const list = vi.spyOn(codex, 'listCodexModels').mockReturnValueOnce(pending).mockResolvedValue([fresh]);
+    vi.spyOn(deps.runtime, 'resolve').mockReturnValue({ path: 'codex' } as NonNullable<ReturnType<RuntimeResolver['resolve']>>);
+    vi.mocked(listHarnessModels).mockReset().mockImplementation(async (opts) => ({ models: [...(opts.codexModels ?? await opts.resolveCodexModels?.() ?? [])] }));
+    const request = { harness: 'pi', refresh: true };
+    try {
+      const before = registry.invoke('harness:models', request, 'desktop');
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      await registry.invoke('harness:install', { id: 'codex' }, 'desktop');
+      const after = registry.invoke('harness:models', request, 'desktop');
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(ids(await after)).toContain('fresh');
+      finish([old]);
+      await before;
+      expect(ids(await registry.invoke('harness:models', { harness: 'codex' }))).toContain('fresh');
+      expect(ids(await registry.invoke('harness:models', { harness: 'pi' }))).toContain('fresh');
+    } finally {
+      finish([old]);
+      list.mockRestore();
+    }
+  });
+
+  it('serves stale Codex models to Pi without waiting and pushes the refreshed Pi list', async () => {
+    const { registry, deps, pushes } = rig(tmpDir('pi-stale'));
+    await deps.settings.update({ providers: [], modelOverrides: { 'openai/fresh': { supportsImages: false } } });
+    const codex = await import('../src/main/harness/codex-models');
+    const old = { ...opus, provider: 'openai', id: 'old' };
+    const fresh = { ...old, id: 'fresh' };
+    let finish!: (models: typeof old[]) => void;
+    const pending = new Promise<typeof old[]>((resolve) => { finish = resolve; });
+    const list = vi.spyOn(codex, 'listCodexModels').mockReturnValue(pending);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    vi.spyOn(deps.runtime, 'resolve').mockReturnValue({ path: 'codex' } as NonNullable<ReturnType<RuntimeResolver['resolve']>>);
+    vi.mocked(listHarnessModels).mockReset().mockResolvedValueOnce({ models: [old] })
+      .mockImplementation(async (opts) => ({ models: [...(opts.codexModels ?? await opts.resolveCodexModels?.() ?? [])] }));
+    try {
+      await registry.invoke('harness:models', { harness: 'codex' });
+      clock.mockReturnValue(1000 + 6 * 60 * 60 * 1000);
+      expect(ids(await registry.invoke('harness:models', { harness: 'pi' }))).toEqual(['old']);
+      expect(list).toHaveBeenCalledTimes(1);
+      finish([fresh]);
+      await vi.waitFor(() => expect(pushes).toContainEqual(['push:modelCatalogChanged', expect.objectContaining({ harness: 'pi', models: [fresh] })]));
+      const corrected = { ...fresh, supportsImages: false, overridden: true };
+      const cached = await registry.invoke('harness:models', { harness: 'codex' }) as { models: unknown[] };
+      // Other enabled providers can also contribute their own models to the Codex picker.
+      expect(cached).toEqual({ models: expect.arrayContaining([corrected]) });
+      expect(pushes).toContainEqual(['push:modelCatalogChanged', { harness: 'codex', ...cached }]);
+    } finally {
+      finish([fresh]);
+      clock.mockRestore();
+      list.mockRestore();
+    }
+  });
+
+  it('ignores timestamps and unrelated providers but fingerprints the disabled Claude endpoint', async () => {
+    const { registry, deps } = rig(tmpDir('provider-fingerprint'));
+    const discover = vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });
+    const provider = { id: 'anthropic', name: 'Claude', kind: 'anthropic' as const, enabled: false, models: [], hasApiKey: false };
+    const load = async (baseUrl: string, modelsUpdatedAt: number) => {
+      await deps.settings.update({ providers: [{ ...provider, baseUrl, modelsUpdatedAt }, { ...provider, id: 'other', name: String(modelsUpdatedAt) }] });
+      await registry.invoke('harness:models', { harness: 'claude' });
+    };
+    await load('https://one.example', 1);
+    await load('https://one.example', 2);
+    expect(discover).toHaveBeenCalledTimes(1);
+    await load('https://two.example', 3);
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
+  it('never reads provider keys to refresh catalogs on behalf of an agent', async () => {
+    const { registry, deps } = rig(tmpDir('agent-provider'));
+    vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });
+    await deps.settings.update({ providers: [{ id: 'testprov', name: 'Test', kind: 'openai', enabled: true, baseUrl: 'https://test.example', models: [], hasApiKey: true }] });
+    const secret = vi.spyOn(deps.secrets, 'get').mockResolvedValue(undefined);
+    for (const refresh of [true, false]) await registry.invoke('harness:models', { harness: 'native', refresh }, 'agent');
+    expect(secret).not.toHaveBeenCalled();
+    await registry.invoke('harness:models', { harness: 'native', refresh: true }, 'desktop');
+    expect(secret).toHaveBeenCalled();
+  });
+
+  it('respects nonnumeric updater disable flags for background checks only', async () => {
+    const { registry, deps } = rig(tmpDir('updates-disabled'));
+    deps.runtime.checkUpdates = vi.fn().mockResolvedValue({});
+    vi.stubEnv('VOCS_CODE_UPDATER_DISABLE', 'true');
+    try {
+      await registry.invoke('harness:checkUpdates', { background: true }, 'desktop');
+      expect(deps.runtime.checkUpdates).not.toHaveBeenCalled();
+      await registry.invoke('harness:checkUpdates', undefined, 'desktop');
+      expect(deps.runtime.checkUpdates).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('reuses a clean catalog across dialog opens and restarts, and rediscovers only on an explicit refresh', async () => {
     const discover = vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });

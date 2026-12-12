@@ -44,7 +44,7 @@ export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, Sa
 
 export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotRunner, publishScripted?: PublishScriptedEvent): HandlerRegistry {
   const { settings, sessions } = deps;
-  const handlers = new Map<IpcChannel, (req: never) => unknown>();
+  const handlers = new Map<IpcChannel, (req: never, actor?: 'user' | 'agent' | 'desktop') => unknown>();
   const shutdownHooks: Array<() => Promise<void> | void> = [];
 
   const availabilityCache = new Map<HarnessId, { at: number; value: HarnessAvailability }>();
@@ -56,7 +56,7 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
   };
 
   // Built on first use: a registry that never lists models must not need a userData path.
-  let modelCatalogCache: ModelCatalogCache | undefined;
+  let modelCatalogCache: ModelCatalogCache | undefined = deps.modelCatalog;
   const modelCatalog = (): ModelCatalogCache => {
     if (modelCatalogCache) return modelCatalogCache;
     let dir: string | undefined;
@@ -75,8 +75,8 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
 
   let housekeepSettingsWrites = 0;
 
-  function handle<K extends IpcChannel>(channel: K, fn: (req: IpcRequest<K>) => Promise<IpcResponse<K>> | IpcResponse<K>): void {
-    handlers.set(channel, fn as (req: never) => unknown);
+  function handle<K extends IpcChannel>(channel: K, fn: (req: IpcRequest<K>, actor?: 'user' | 'agent' | 'desktop') => Promise<IpcResponse<K>> | IpcResponse<K>): void {
+    handlers.set(channel, fn as (req: never, actor?: 'user' | 'agent' | 'desktop') => unknown);
   }
 
   const ordinaryMeta = (id: string) => {
@@ -168,7 +168,7 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
     const t0 = Date.now();
     try {
       if (actor === 'agent') guardAgentBoundary(channel, req);
-      return await fn(req as never);
+      return await fn(req as never, actor);
     } catch (e) {
       // The renderer shows the message as a toast, but a toast is gone in seconds; the log line
       // is what a bug report has. Only the channel and the error — never the request, which for

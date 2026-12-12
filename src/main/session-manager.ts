@@ -216,6 +216,22 @@ export class SessionManager {
     return this.deps.store.get(id);
   }
 
+  /** True when any live or retiring adapter process is using one of `harnesses`. */
+  hasLiveHarness(harnesses: readonly HarnessId[]): boolean {
+    if (!harnesses.length) return false;
+    const set = new Set<HarnessId>(harnesses);
+    for (const id of this.active.keys()) {
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    for (const [id, retiring] of this.retiring.entries()) {
+      if (!retiring.size) continue;
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    return false;
+  }
+
   /** Replace the Builders source for every Lead, including those without a live adapter. */
   replaceBuilderActivity(bySession: ReadonlyMap<string, OngoingItem[]>): void {
     for (const id of new Set([...this.builderItems.keys(), ...bySession.keys()])) {
@@ -1087,6 +1103,7 @@ export class SessionManager {
     // A runtime always reads the live session: a permission mode tightened after start must still
     // govern the approvals it raises while it shuts down.
     const session = () => this.get(id) ?? meta;
+    const readCachedCodex = this.deps.cachedCodexModels;
     return {
       sessionId: id,
       session,
@@ -1097,6 +1114,7 @@ export class SessionManager {
       // the adapter runs the closest stricter tier, never a looser one.
       permissionMode: () => closestPermissionMode(session().config.harness, session().config.permissionMode),
       ...(this.deps.appInstructions ? { appInstructions: () => this.deps.appInstructions!(session().config.harness) } : {}),
+      ...(readCachedCodex ? { cachedCodexModels: () => readCachedCodex() } : {}),
       effort: () => {
         const m = session();
         // An explicit omission must not borrow the preference retained for effort-capable models.

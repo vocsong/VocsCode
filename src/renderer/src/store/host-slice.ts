@@ -17,6 +17,7 @@ type HostSliceKeys =
   | 'settings'
   | 'modelCatalog'
   | 'availability'
+  | 'harnessUpdates'
   | 'availabilityError'
   | 'terminals'
   | 'terminalsLoaded'
@@ -44,6 +45,8 @@ type HostSliceKeys =
   | 'openOnboarding'
   | 'dismissOnboarding'
   | 'recordHarnessAvailability'
+  | 'setHarnessUpdates'
+  | 'checkHarnessUpdates'
   | 'refreshAvailability'
   | 'ensureModelCatalog'
   | 'refreshModelCatalog'
@@ -60,6 +63,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     settings: null,
     modelCatalog: {},
     availability: {},
+    harnessUpdates: {},
     availabilityError: null,
     terminals: [],
     terminalsLoaded: false,
@@ -104,6 +108,12 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:updateState', (s) => set({ updateState: s }));
             on('push:processSummary', (summary) => set({ processSummary: summary }));
             on('push:desktopFocus', (focus) => set({ desktopFocus: focus }));
+            on('push:modelCatalogChanged', ({ harness, piRuntime, models }) => {
+              if (!Array.isArray(models) || !models.length) return;
+              const key = modelCatalogKey(harness, piRuntime);
+              set((s) => ({ modelCatalog: { ...s.modelCatalog, [key]: { models, loading: false } } }));
+            });
+            on('push:harnessUpdatesChanged', (updates) => get().setHarnessUpdates(updates));
             rt.subscribed = true;
           } catch {
             // No usable bridge (a torn-down test window, a failed preload): the invoke below reports
@@ -182,6 +192,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         models: {},
         modelCatalog: {},
         availability: {},
+        harnessUpdates: {},
         availabilityError: null,
         terminals: [],
         terminalsLoaded: false,
@@ -205,7 +216,13 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       set((s) => {
         // Discovery and its last-good fallback belong to this configuration. Do not resurrect a
         // removed endpoint or an old runtime's catalog after a settings change or in-flight probe.
-        const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude];
+        // Ignore `modelsUpdatedAt` timestamp bumps so unchanged TTL refreshes never wipe catalogs.
+        const catalogInputs = (value: AppSettings) => [
+          value.modelOverrides,
+          value.providers?.map(({ modelsUpdatedAt: _ignored, ...rest }) => rest),
+          value.binaries,
+          value.claude
+        ];
         const stale = !!s.settings && JSON.stringify(catalogInputs(s.settings)) !== JSON.stringify(catalogInputs(settings));
         if (stale) return { settings, modelCatalog: {} };
         if ((s.settings?.pi?.sdkPath?.trim() || undefined) !== (settings.pi?.sdkPath?.trim() || undefined)) return { settings, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
@@ -254,6 +271,25 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       // result without discarding the old check's still-useful results for the other harnesses.
       rt.availabilityOverrides[harness] = rt.availabilityRequest;
       set((s) => ({ availability: { ...s.availability, [harness]: availability } }));
+    },
+
+    setHarnessUpdates(updates) {
+      if (!updates || typeof updates !== 'object') return;
+      set((s) => ({ harnessUpdates: { ...s.harnessUpdates, ...updates } }));
+    },
+
+    async checkHarnessUpdates(ids, opts) {
+      try {
+        const req = ids?.length || opts?.background
+          ? { ...(ids?.length ? { ids } : {}), ...(opts?.background ? { background: true } : {}) }
+          : undefined;
+        const updates = (await invoke('harness:checkUpdates', req)) ?? {};
+        get().setHarnessUpdates(updates);
+        return updates;
+      } catch (e) {
+        if (opts?.silent) return {};
+        throw e;
+      }
     },
 
     async refreshAvailability() {

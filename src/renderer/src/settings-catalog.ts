@@ -76,7 +76,7 @@ const ALL_PAGES = [
     { label: 'Model capability overrides', description: 'Correct whether a model accepts image attachments.', keywords: 'vision images models override capability', anchor: 'providers-overrides' },
   ] },
   { id: 'harnesses', label: 'Harnesses', icon: 'cpu', group: 'Connections', description: 'Your agent runtimes, in one place. Check availability, install and configure.', saveHint: AUTO, topics: [
-    { label: 'Installed runtimes', description: 'Availability and installation for agent harnesses.', keywords: 'agents sdk runtime cli install update cursor native claude codex pi acp antigravity', anchor: 'harnesses-installed' },
+    { label: 'Installed runtimes', description: 'Availability, auto-updates and installation for agent harnesses.', keywords: 'agents sdk runtime cli install update auto-update managed cursor native claude codex pi acp antigravity', anchor: 'harnesses-installed' },
     { label: 'Runtime configuration', description: 'Bundled vs system runtimes, binary paths and extra arguments.', keywords: 'binary path override extra arguments npx dsh gemini agy antigravity runtime', anchor: 'harnesses-config' },
   ] },
   { id: 'pi', label: 'Pi', icon: 'puzzle', group: 'Connections', description: 'Fine-tune Pi’s own configuration, extensions and agent tools.', saveHint: 'File editors have explicit Save actions', topics: [

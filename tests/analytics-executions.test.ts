@@ -5,7 +5,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnalyticsStore } from '../src/main/analytics';
 import { ExecutionLog, type ExecutionContext, type TurnItem } from '../src/main/analytics-executions';
 import type { ExecutionRecord } from '../src/shared/analytics/records';
@@ -25,6 +25,14 @@ function tmpDir(): string {
 const log = () => undefined;
 const T0 = Date.parse('2026-09-10T10:00:00Z');
 const ZERO: UsageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
+
+// ExecutionLog.load prunes against the wall clock, not the ingest timestamp.
+beforeEach(() => {
+  vi.setSystemTime(T0);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function ctx(over: Partial<ExecutionContext> = {}): ExecutionContext {
   return { harness: 'pi', projectRoot: '/repo', activeModel: { provider: 'p', model: 'm' }, ingest: 'live', now: T0 + 100, ...over };
@@ -172,13 +180,8 @@ describe('ExecutionLog', () => {
     for (let i = 0; i < 5; i++) a.recordTool('s1', { ...tool(`n${i}`, 'ls', undefined), ts: now - i * 1000 }, ctx({ now }));
     await a.flush();
     const b = new ExecutionLog(dir, { log, platform: 'linux', release: '6', retention: { maxRecords: 3, maxDays: 30 } });
-    vi.useFakeTimers();
     vi.setSystemTime(now);
-    try {
-      await b.load();
-    } finally {
-      vi.useRealTimers();
-    }
+    await b.load();
     expect(b.all().map((r) => r.id)).toEqual(['s1:n2', 's1:n1', 's1:n0']);
     expect(b.retainedFirstTs()).toBe(now - 2000);
   });

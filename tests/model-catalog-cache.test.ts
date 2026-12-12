@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { MODEL_CATALOG_TTL_MS, ModelCatalogCache } from '../src/main/model-catalog-cache';
+import { MODEL_CATALOG_REVALIDATE_MS, MODEL_CATALOG_TTL_MS, ModelCatalogCache } from '../src/main/model-catalog-cache';
 import type { ModelInfo } from '../src/shared/types';
 
 const dirs: string[] = [];
@@ -93,6 +93,19 @@ describe('ModelCatalogCache', () => {
     expect(await both).toEqual([{ models: [opus] }, { models: [opus] }]);
   });
 
+  it.each([false, true])('keeps the newer settings when an older probe finishes last (refresh=%s)', async (refresh) => {
+    const cache = new ModelCatalogCache(undefined);
+    let release!: () => void;
+    const older = cache.get('codex', 'old', () => new Promise((resolve) => {
+      release = () => resolve({ models: [opus] });
+    }), { refresh });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await cache.get('codex', 'current', async () => ({ models: [sonnet] }));
+    release();
+    await older;
+    expect(await cache.peek('codex')).toEqual([sonnet]);
+  });
+
   it('a clear during discovery keeps that older result out of the cache', async () => {
     const dir = await tmp();
     const cache = new ModelCatalogCache(dir);
@@ -128,5 +141,92 @@ describe('ModelCatalogCache', () => {
     expect(await fs.readFile(path.join(dir, 'model-catalog-cache.json'), 'utf8')).not.toContain('claude-opus-5-5');
     await cache.get('pi', 'fp', discover);
     expect(discover).toHaveBeenCalledTimes(4);
+  });
+
+  it('serves a stale-while-revalidate hit immediately and refreshes in the background once past the revalidate window', async () => {
+    let now = 1_000_000;
+    const cache = new ModelCatalogCache(await tmp(), { now: () => now });
+    let releaseBg!: (v: { models: ModelInfo[] }) => void;
+    const discover = vi.fn()
+      .mockResolvedValueOnce({ models: [opus] })
+      .mockImplementationOnce(() => new Promise((r) => { releaseBg = r; }));
+
+    expect(await cache.get('claude', 'fp', discover)).toEqual({ models: [opus] });
+    expect(discover).toHaveBeenCalledTimes(1);
+
+    // Still within the fresh window: no background revalidation.
+    now += MODEL_CATALOG_REVALIDATE_MS - 1;
+    const onRevalidatedFresh = vi.fn();
+    expect(await cache.get('claude', 'fp', discover, { onRevalidated: onRevalidatedFresh })).toEqual({ models: [opus] });
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(onRevalidatedFresh).not.toHaveBeenCalled();
+
+    // Past the revalidate window but within the 7-day TTL: instant hit + single background refresh.
+    now += 1;
+    const onRevalidated = vi.fn();
+    expect(await cache.get('claude', 'fp', discover, { onRevalidated })).toEqual({ models: [opus] });
+    expect(await cache.get('claude', 'fp', discover, { onRevalidated })).toEqual({ models: [opus] });
+    await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+    expect(onRevalidated).not.toHaveBeenCalled();
+
+    releaseBg({ models: [opus, sonnet] });
+    await vi.waitFor(() => expect(onRevalidated).toHaveBeenCalledWith({ models: [opus, sonnet] }));
+
+    // Subsequent read serves the updated catalog without rediscovering.
+    expect(await cache.get('claude', 'fp', discover)).toEqual({ models: [opus, sonnet] });
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not overwrite a cleared cache from an in-flight background revalidation and supports peek()', async () => {
+    let now = 1_000_000;
+    const cache = new ModelCatalogCache(await tmp(), { now: () => now });
+    expect(await cache.peek('codex')).toBeUndefined();
+    let releaseBg!: (v: { models: ModelInfo[] }) => void;
+    const discover = vi.fn()
+      .mockResolvedValueOnce({ models: [opus] })
+      .mockImplementationOnce(() => new Promise((r) => { releaseBg = r; }));
+
+    await cache.get('codex', 'fp', discover);
+    expect(await cache.peek('codex')).toEqual([opus]);
+
+    now += MODEL_CATALOG_REVALIDATE_MS + 1;
+    const onRevalidated = vi.fn();
+    await cache.get('codex', 'fp', discover, { onRevalidated });
+    await vi.waitFor(() => expect(releaseBg).toBeTypeOf('function'));
+    await cache.clear('codex');
+    releaseBg({ models: [sonnet] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onRevalidated).not.toHaveBeenCalled();
+    expect(await cache.peek('codex')).toBeUndefined();
+  });
+
+  it('does not let a slower background revalidation overwrite a newer forced refresh, and tracks peekState / store', async () => {
+    let now = 1_000_000;
+    const cache = new ModelCatalogCache(await tmp(), { now: () => now });
+    const astra: ModelInfo = { id: 'gpt-6.3-astra', provider: 'openai', displayName: 'GPT-6.3 Astra' };
+    let releaseBg!: (v: { models: ModelInfo[] }) => void;
+
+    await cache.store('pi', 'fp', [opus]);
+    expect(await cache.peekState('pi')).toEqual({ models: [opus], stale: false });
+
+    now += MODEL_CATALOG_REVALIDATE_MS + 1;
+    expect(await cache.peekState('pi')).toEqual({ models: [opus], stale: true });
+
+    const onRevalidated = vi.fn();
+    const bgDiscover = vi.fn(() => new Promise<{ models: ModelInfo[] }>((r) => { releaseBg = r; }));
+    expect(await cache.get('pi', 'fp', bgDiscover, { onRevalidated })).toEqual({ models: [opus] });
+    await vi.waitFor(() => expect(releaseBg).toBeTypeOf('function'));
+
+    // User clicks explicit Recheck while the background revalidation is still in flight.
+    const forced = await cache.get('pi', 'fp', async () => ({ models: [opus, astra] }), { refresh: true });
+    expect(forced).toEqual({ models: [opus, astra] });
+
+    // Background revalidation finishes late with older data: must be discarded, not overwrite forced result.
+    releaseBg({ models: [sonnet] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onRevalidated).not.toHaveBeenCalled();
+    expect(await cache.peek('pi')).toEqual([opus, astra]);
   });
 });

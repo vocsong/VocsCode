@@ -98,6 +98,8 @@ export interface AppSettings {
   soundOnApproval: boolean;
   notificationSounds?: NotificationSoundSettings;
   notificationBanners?: NotificationBannerSettings;
+  /** Automatically update harness CLIs that Vocs Code installed into its own app-runtime folder. */
+  autoUpdateManagedHarnesses?: boolean;
   /** Explicit binary paths (empty = auto-detect). */
   binaries: {
     claude?: string;

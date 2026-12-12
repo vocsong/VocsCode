@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { parseQuestionPayload, QUESTION_MARKER, QUESTION_RESPONSE_LIMIT, QUESTION_TOOL } from '../../../resources/pi/question-tool';
 import { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../../../resources/pi/vocs-code-fast-mode';
+import { PI_MODELS_SYNC_COMMAND, PI_MODELS_SYNC_MARKER } from '../../../resources/pi/vocs-code-models';
 import { SUBAGENT_CONTROL_COMMAND, SUBAGENT_CONTROL_MARKER, type SubagentControlKind } from '../../../resources/pi/subagent-control';
 import { CONTEXT_TRACE_MARKER, parseContextTrace } from '../../../resources/pi/context-trace';
 import { JsonlContextTraceStore, type ContextTraceStore } from '../context-engine/trace-store';
@@ -9,12 +10,12 @@ import { isEffortLevel } from '../../shared/harness-meta';
 import type { OngoingItem } from '../../shared/ongoing';
 import { questionResponse } from '../../shared/question-response';
 import type { EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
-import { mergePiCatalog } from '../models/pi-catalog';
+import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { findContextWindow, modelsForProvider } from '../models/static-models';
 import { LineSplitter, deferred, errorMessage, shortId, truncate, withTimeout, type Deferred } from '../util/async';
 import { reportHarnessCommands } from './commands';
 import { OPTIONS_ALLOW_DENY } from './permissions';
-import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode } from './pi-launch';
+import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode, writePiSupplementalModels } from './pi-launch';
 import { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo, piThinkingLevel, type PiModel } from './pi-models';
 import { piSdkStartupError } from '../pi/sdk-runtime';
 import { PI_SUBAGENT_MARKER, PiSubagentTracker, SUBAGENT_TOOLS } from './pi-subagents';
@@ -62,10 +63,12 @@ export class PiAdapter implements HarnessAdapter {
   private extensionCapabilities = new Set<string>();
   /** Desktop Stop/Steer requests awaiting the subagents extension's receipt, by request id. */
   private readonly subagentControls = new Map<string, { runId: string; kind: SubagentControlKind; ack: Deferred<void> }>();
+  private readonly modelSyncs = new Map<string, Deferred<void>>();
   private extensionFailure: string | null = null;
   private runtimeMode: 'sdk' | 'cli' = 'cli';
   private removePromptFiles?: () => Promise<void>;
   private effortFile: string | null = null;
+  private modelsFile: string | null = null;
   private settling = false;
   private turnFinishing: Promise<void> | null = null;
   private statsOverlapped = false;
@@ -128,6 +131,7 @@ export class PiAdapter implements HarnessAdapter {
     });
     this.modeFile = launch.modeFile;
     this.effortFile = launch.effortFile;
+    this.modelsFile = launch.modelsFile;
     this.contextTrace = launch.contextTrace === 'metadata'
       ? JsonlContextTraceStore.forSession(this.ctx.sessionDir, (message) => this.ctx.log('warn', `pi: ${message}`))
       : undefined;
@@ -242,6 +246,8 @@ export class PiAdapter implements HarnessAdapter {
     this.usage.rejectFastModeChange(error);
     for (const control of this.subagentControls.values()) control.ack.reject(error);
     this.subagentControls.clear();
+    for (const sync of this.modelSyncs.values()) sync.reject(error);
+    this.modelSyncs.clear();
   }
 
   private throwTransportError(): void {
@@ -647,13 +653,16 @@ export class PiAdapter implements HarnessAdapter {
       return true;
     }
     // Trace markers are ours only while tracing is on; otherwise the notice is handled as before.
-    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, SUBAGENT_CONTROL_MARKER,
+    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, PI_MODELS_SYNC_MARKER, SUBAGENT_CONTROL_MARKER,
       ...(this.contextTrace ? [CONTEXT_TRACE_MARKER] : [])].find((prefix) => message.startsWith(prefix));
     if (!marker) return false;
     try {
       const payload = JSON.parse(message.slice(marker.length)) as Record<string, unknown>;
       if (!payload || payload.version !== 1 || !this.extensionNonce || payload.nonce !== this.extensionNonce) return true;
-      if (marker === SUBAGENT_CONTROL_MARKER) {
+      if (marker === PI_MODELS_SYNC_MARKER) {
+        const pending = typeof payload.requestId === 'string' ? this.modelSyncs.get(payload.requestId) : undefined;
+        if (pending && payload.ok === true) pending.resolve();
+      } else if (marker === SUBAGENT_CONTROL_MARKER) {
         const control = typeof payload.requestId === 'string' ? this.subagentControls.get(payload.requestId) : undefined;
         if (control && control.runId === payload.runId && control.kind === payload.kind) {
           if (payload.ok === true) control.ack.resolve();
@@ -661,7 +670,7 @@ export class PiAdapter implements HarnessAdapter {
         }
       } else if (marker === PI_FAST_MODE_MARKER) {
         this.usage.handleFastModeNotification(payload);
-      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode')) {
+      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
         if (payload.ready === false) this.extensionCapabilities.delete(payload.capability);
         else this.extensionCapabilities.add(payload.capability);
       } else if (marker === PI_EXTENSION_ERROR_MARKER) {
@@ -882,11 +891,57 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   async setModel(model: ModelRef): Promise<void> {
-    await this.request('set_model', { provider: model.provider, modelId: model.model });
+    try {
+      await this.request('set_model', { provider: model.provider, modelId: model.model });
+    } catch (e) {
+      if (!/model not found/i.test(errorMessage(e)) || !(await this.syncSupplementalModel(model))) throw e;
+      await this.request('set_model', { provider: model.provider, modelId: model.model });
+    }
     this.ctx.updateMeta({ activeModel: model });
     this.activeModelContextWindow = this.resolveContextWindow(model.provider, model.model);
     this.usage.reportModelSwitch(model.provider, model.model);
     await writePiEffortConfig(this.ctx, this.effortFile, this.ctx.effort(), model);
+  }
+
+  private async syncSupplementalModel(model: ModelRef): Promise<boolean> {
+    const canSync = () => this.child && !this.exited && !this.stopping && !this.busy && !this.turnFinishing &&
+      this.extensionNonce && this.extensionCapabilities.has('models');
+    if (!this.modelsFile || !canSync()) return false;
+    // Only sync models that genuinely exist in the host's trusted supplement list (never arbitrary
+    // custom IDs or typos), and verify our extension uniquely owns the slash command so Pi can
+    // never forward the command or its nonce to the model as a user turn.
+    const entries = await writePiSupplementalModels(this.ctx, this.modelsFile, this.runtimeMode);
+    if (!entries.some((entry) => entry.provider === model.provider && entry.id === model.model)) return false;
+    try {
+      const listed = await withTimeout(this.request<{ commands?: { name?: unknown; source?: unknown }[] }>('get_commands'), 5_000, 'pi get_commands');
+      const claims = (listed?.commands ?? []).filter(({ name, source }) => source === 'extension' &&
+        (name === PI_MODELS_SYNC_COMMAND || (typeof name === 'string' && name.startsWith(`${PI_MODELS_SYNC_COMMAND}:`))));
+      if (claims.length !== 1 || claims[0]?.name !== PI_MODELS_SYNC_COMMAND) return false;
+    } catch (e) {
+      this.ctx.log('debug', `pi supplemental model sync skipped (get_commands failed): ${errorMessage(e)}`);
+      return false;
+    }
+    // Input or a turn transition may have arrived during the file write or command lookup.
+    if (!canSync()) return false;
+    const requestId = randomUUID();
+    const ack = deferred<void>();
+    this.modelSyncs.set(requestId, ack);
+    try {
+      await withTimeout(
+        Promise.all([
+          this.request('prompt', { message: `/${PI_MODELS_SYNC_COMMAND} ${JSON.stringify({ nonce: this.extensionNonce, requestId })}` }),
+          ack.promise
+        ]),
+        5_000,
+        'Pi supplemental model sync'
+      );
+      return true;
+    } catch (syncError) {
+      this.ctx.log('debug', `pi supplemental model sync did not confirm: ${errorMessage(syncError)}`);
+      return false;
+    } finally {
+      this.modelSyncs.delete(requestId);
+    }
   }
 
   async setFastMode(enabled: boolean): Promise<void> {
@@ -976,7 +1031,11 @@ export class PiAdapter implements HarnessAdapter {
     try {
       const res = await withTimeout(this.request<{ models: PiModel[] }>('get_available_models'), 20_000, 'get_available_models');
       const models = res.models.map(piModelToInfo);
-      this.models = this.runtimeMode === 'sdk' ? models : mergePiCatalog(models, this.ctx.settings());
+      const codex = codexModelsForPi((await this.ctx.cachedCodexModels?.().catch((e) => {
+        this.ctx.log('debug', `cached codex models read failed: ${errorMessage(e)}`);
+        return [];
+      })) ?? []);
+      this.models = this.runtimeMode === 'sdk' ? models : mergePiCatalog(models, this.ctx.settings(), undefined, codex);
       return this.models;
     } catch (e) {
       this.ctx.log('warn', `get_available_models failed: ${errorMessage(e)}`);

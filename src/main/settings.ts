@@ -227,6 +227,7 @@ export function defaultSettings(): AppSettings {
     soundOnApproval: false,
     notificationSounds: resolveNotificationSounds(undefined),
     notificationBanners: resolveNotificationBanners(undefined),
+    autoUpdateManagedHarnesses: false,
     binaries: {},
     remote: { enabled: false },
     claude: { runtime: 'auto', useProviderKey: false, settingSources: ['user', 'project', 'local'] },
@@ -500,6 +501,7 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
     notificationBanners: resolveNotificationBanners(stored.notificationBanners),
     // An effort level removed from the app (or a harness-specific value written by an older build) falls back to the harness default.
     defaultEffort: isEffortLevel(stored.defaultEffort) ? stored.defaultEffort : undefined,
+    autoUpdateManagedHarnesses: stored.autoUpdateManagedHarnesses === true,
     binaries: { ...d.binaries, ...(stored.binaries ?? {}) },
     claude: { ...d.claude, ...(stored.claude ?? {}) },
     codex: { ...d.codex, ...(stored.codex ?? {}) },

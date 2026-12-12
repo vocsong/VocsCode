@@ -23,6 +23,7 @@ import type { DesktopFocusTracker } from './desktop-focus';
 import type { UpdateService } from './updater';
 import type { GitnexusIndexer } from './mcp';
 import type { AppInstructions } from './app-instructions';
+import type { ModelCatalogCache } from './model-catalog-cache';
 import type { VocsAccountBroker } from './vocs-account';
 
 export interface IpcDeps {
@@ -61,6 +62,7 @@ export interface IpcDeps {
   /** Every process the app started (the Processes panel), wired in index.ts. */
   processes?: HandlerDeps['processes'];
   skillPack?: HandlerDeps['skillPack'];
+  modelCatalog?: ModelCatalogCache;
   getWindow: () => BrowserWindow | null;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
 }
@@ -162,6 +164,7 @@ export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): Handle
     updater: deps.updater,
     processes: deps.processes,
     skillPack: deps.skillPack,
+    modelCatalog: deps.modelCatalog,
     log: deps.log,
     push: (channel, payload) => pushToRenderer(deps.getWindow(), channel, payload),
     desktop: desktopBridge(deps)

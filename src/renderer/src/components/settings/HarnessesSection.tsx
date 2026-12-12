@@ -23,6 +23,14 @@ export function HarnessesSection({ settings, update }: { settings: AppSettings; 
       <h2>Harnesses</h2>
       <p className="muted">Everything you can pick in New Session, and what each one still needs. Fix it here with one click. Paths and runtime choices are under Advanced, for when you manage installs yourself.</p>
       <div className="row gap8"><Button onClick={() => useStore.getState().openOnboarding()}>Setup guide</Button><Button variant="ghost" icon="refresh" onClick={() => void refresh()}>Recheck all</Button></div>
+      <div className="harness-auto-update">
+        <Toggle
+          checked={settings.autoUpdateManagedHarnesses === true}
+          onChange={(v) => update({ autoUpdateManagedHarnesses: v })}
+          label="Auto-update managed harness CLIs"
+        />
+        <p className="muted small">Automatically installs newer npm releases for CLIs Vocs Code manages in its own runtime folder. System PATH, bundled, and pinned binaries are left untouched.</p>
+      </div>
       <div id="harnesses-installed" className="harness-setup-list">
         {HARNESS_GROUPS.map(({ type, cards }) => (
           <div key={type} className="harness-setup-group" role="group" aria-label={type}>

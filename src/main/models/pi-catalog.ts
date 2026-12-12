@@ -15,23 +15,74 @@
  * upstream endpoint serves every bundled model or that the account can run it.
  */
 import type { AppSettings, ModelInfo } from '../../shared/types';
-import { STATIC_MODELS_BY_PROVIDER } from './static-models';
+import { CODEX_STATIC_MODELS, STATIC_MODELS_BY_PROVIDER } from './static-models';
 
-/** Public model metadata the app already bundles, restricted to enabled providers. */
-export function piCatalogSupplement(settings: AppSettings): ModelInfo[] {
-  return Object.entries(STATIC_MODELS_BY_PROVIDER).flatMap(([id, models]) =>
-    settings.providers.find((p) => p.id === id)?.enabled ? models : []);
+/**
+ * Maps Codex CLI's `openai` models (plus bundled Codex static fallbacks) onto Pi's `openai-codex`
+ * provider so newly released Codex models appear in Pi when the user is signed into Codex in Pi.
+ * Clears `isDefault` so Pi's own default model choice stays intact.
+ */
+export function codexModelsForPi(codexModels: readonly ModelInfo[] = []): ModelInfo[] {
+  const seen = new Set<string>();
+  const out: ModelInfo[] = [];
+  for (const model of [...codexModels, ...CODEX_STATIC_MODELS]) {
+    if (model.provider !== 'openai' && model.provider !== 'openai-codex') continue;
+    if (seen.has(model.id)) continue;
+    seen.add(model.id);
+    const { isDefault: _ignored, ...rest } = model;
+    out.push({ ...rest, provider: 'openai-codex' });
+  }
+  return out;
 }
 
-/** Keep Pi's rows first; add only eligible bundled models from providers Pi already lists. */
-export function mergePiCatalog(native: ModelInfo[], settings: AppSettings, launchable?: ReadonlySet<string>): ModelInfo[] {
+/** Public model metadata the app already bundles (plus live Codex models), restricted to enabled providers. */
+export function piCatalogSupplement(settings: AppSettings, extraModels: readonly ModelInfo[] = []): ModelInfo[] {
+  const seen = new Set<string>();
+  const out: ModelInfo[] = [];
+  const push = (model: ModelInfo) => {
+    const key = `${model.provider}/${model.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(model);
+  };
+  for (const model of extraModels) push(model);
+  for (const [id, models] of Object.entries(STATIC_MODELS_BY_PROVIDER)) {
+    if (settings.providers.find((p) => p.id === id)?.enabled) {
+      for (const model of models) push(model);
+    }
+  }
+  return out;
+}
+
+/** Keep Pi's rows first; add only eligible models from providers Pi already lists. */
+export function mergePiCatalog(
+  native: ModelInfo[],
+  settings: AppSettings,
+  launchable?: ReadonlySet<string>,
+  extraModels: readonly ModelInfo[] = []
+): ModelInfo[] {
   const reachable = new Set(native.map((m) => m.provider));
   const seen = new Set(native.map((m) => `${m.provider}/${m.id}`));
-  const extra = piCatalogSupplement(settings).filter((model) => {
+  // When a supplemented model omits context/output caps (e.g. Codex `model/list`), inherit from
+  // the newest native row on that same provider so context meters and compaction stay accurate.
+  const defaultsByProvider = new Map<string, { contextWindow?: number; maxOutputTokens?: number }>();
+  for (const model of native) {
+    const prev = defaultsByProvider.get(model.provider) ?? {};
+    defaultsByProvider.set(model.provider, {
+      contextWindow: model.contextWindow && model.contextWindow > 0 ? model.contextWindow : prev.contextWindow,
+      maxOutputTokens: model.maxOutputTokens && model.maxOutputTokens > 0 ? model.maxOutputTokens : prev.maxOutputTokens
+    });
+  }
+  const extra = piCatalogSupplement(settings, extraModels).flatMap((model) => {
     const key = `${model.provider}/${model.id}`;
-    if (!reachable.has(model.provider) || seen.has(key) || (launchable && !launchable.has(key))) return false;
+    if (!reachable.has(model.provider) || seen.has(key) || (launchable && !launchable.has(key))) return [];
     seen.add(key);
-    return true;
+    const fallback = defaultsByProvider.get(model.provider);
+    return [{
+      ...model,
+      ...(!model.contextWindow && fallback?.contextWindow ? { contextWindow: fallback.contextWindow } : {}),
+      ...(!model.maxOutputTokens && fallback?.maxOutputTokens ? { maxOutputTokens: fallback.maxOutputTokens } : {})
+    }];
   });
   return [...native, ...extra];
 }
