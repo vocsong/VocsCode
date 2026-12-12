@@ -69,10 +69,17 @@ impl Slot {
     }
 }
 
+pub(crate) mod chat;
+
 pub fn run(state: &Path, config_path: &Path) -> Result<()> {
     let (root, mailbox) = local::mailbox(state, false)?;
     let mut mailbox = mailbox.engine().map_err(Failure::transport)?;
     let config = Config::read(config_path)?;
+    if config.harness.id != wire::worker::HarnessId::Pi {
+        return Err(Failure::usage(
+            "subscription routes require foreground chat",
+        ));
+    }
     let store = local::store(&root)?;
     drop(
         PrivateDir::create(&root.join("workers"))
@@ -712,7 +719,8 @@ impl Engine {
                 Observation::Transcript(Value::Object(event).to_string())
             }
             WorkerMessage::ApprovalRequested { handle, request }
-                if slot.kind == core::SessionKind::Job
+                if self.config.harness.id == wire::worker::HarnessId::Pi
+                    && slot.kind == core::SessionKind::Job
                     && slot.active.as_ref().is_some_and(|a| {
                         a.initial_input.is_none() && a.deferred_finish.is_none()
                     }) =>
