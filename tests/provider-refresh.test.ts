@@ -1,5 +1,5 @@
 /** Provider catalog TTL, credential gating, harness mapping, and OpenAI-compatible capability detection. */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PROVIDER_MODELS_TTL_MS,
   isProviderCatalogStale,
@@ -34,6 +34,9 @@ describe('inferOpenAiCompatibleCapabilities', () => {
 });
 
 describe('provider catalog freshness', () => {
+  beforeEach(() => { vi.stubEnv('OPENROUTER_API_KEY', undefined); });
+  afterEach(() => vi.unstubAllEnvs());
+
   it('treats missing, expired, or clock-skewed modelsUpdatedAt as stale', () => {
     const now = 10_000_000;
     expect(isProviderCatalogStale(makeProvider({}), now)).toBe(true);

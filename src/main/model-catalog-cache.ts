@@ -128,7 +128,8 @@ export class ModelCatalogCache {
     const run = (async () => {
       const result = await discover();
       if (generation !== this.generation) return result;
-      if (!result.error && result.models.length && (opts.refresh || start === this.revision(harness))) {
+      const superseded = start !== this.revision(harness) && entries[harness]?.fingerprint === fingerprint;
+      if (!result.error && result.models.length && (opts.refresh || !superseded)) {
         this.bumpEntrySeq(harness);
         entries[harness] = { at: this.now(), fingerprint, models: result.models };
         await this.persist();

@@ -219,7 +219,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         // Ignore `modelsUpdatedAt` timestamp bumps so unchanged TTL refreshes never wipe catalogs.
         const catalogInputs = (value: AppSettings) => [
           value.modelOverrides,
-          value.providers.map(({ modelsUpdatedAt: _ignored, ...rest }) => rest),
+          value.providers?.map(({ modelsUpdatedAt: _ignored, ...rest }) => rest),
           value.binaries,
           value.claude
         ];

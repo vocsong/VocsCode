@@ -9,6 +9,7 @@ import { codexModelsForPi, piCatalogSupplement } from '../models/pi-catalog';
 import { installPiAgentOverrides } from '../pi-agents';
 import { withSessionId } from '../session-env';
 import { errorMessage, withTimeout } from '../util/async';
+import { writeJson } from '../util/fs';
 import { piSdkEnv } from '../pi/sdk-runtime';
 import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
 import { selectPiRuntime } from './pi-runtime';
@@ -202,7 +203,7 @@ export async function writePiSupplementalModels(
   if (!modelsFile) return [];
   try {
     const entries = await piSupplementalEntries(ctx, mode, extra);
-    await fs.writeFile(modelsFile, JSON.stringify(entries), 'utf8');
+    await writeJson(modelsFile, entries);
     return entries;
   } catch (e) {
     ctx.log('debug', `failed to write pi supplemental models file: ${errorMessage(e)}`);

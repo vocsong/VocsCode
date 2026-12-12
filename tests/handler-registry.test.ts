@@ -1880,6 +1880,7 @@ describe('harness:models catalog cache', () => {
 
   it('serves stale Codex models to Pi without waiting and pushes the refreshed Pi list', async () => {
     const { registry, deps, pushes } = rig(tmpDir('pi-stale'));
+    await deps.settings.update({ providers: [], modelOverrides: { 'openai/fresh': { supportsImages: false } } });
     const codex = await import('../src/main/harness/codex-models');
     const old = { ...opus, provider: 'openai', id: 'old' };
     const fresh = { ...old, id: 'fresh' };
@@ -1897,6 +1898,11 @@ describe('harness:models catalog cache', () => {
       expect(list).toHaveBeenCalledTimes(1);
       finish([fresh]);
       await vi.waitFor(() => expect(pushes).toContainEqual(['push:modelCatalogChanged', expect.objectContaining({ harness: 'pi', models: [fresh] })]));
+      const corrected = { ...fresh, supportsImages: false, overridden: true };
+      const cached = await registry.invoke('harness:models', { harness: 'codex' }) as { models: unknown[] };
+      // Other enabled providers can also contribute their own models to the Codex picker.
+      expect(cached).toEqual({ models: expect.arrayContaining([corrected]) });
+      expect(pushes).toContainEqual(['push:modelCatalogChanged', { harness: 'codex', ...cached }]);
     } finally {
       finish([fresh]);
       clock.mockRestore();

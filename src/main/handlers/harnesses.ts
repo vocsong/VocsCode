@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { HARNESSES } from '../../shared/harness-meta';
 import { PUSH_CHANNELS } from '../../shared/ipc';
+import { applyModelOverrides } from '../../shared/model-overrides';
 import { INLINE_SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_PROVIDERS, type SubscriptionLimits } from '../../shared/subscription-usage';
 import type { HarnessAvailability, HarnessId, ModelInfo, ProviderConfig } from '../../shared/types';
 import { AppInstructions } from '../app-instructions';
@@ -162,14 +163,14 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
     const revision = cache.revision('codex');
     const snapshot = settings.get();
     const fingerprint = catalogFingerprint('codex', snapshot);
-    const key = JSON.stringify([revision, fingerprint, timeoutMs]);
+    const key = JSON.stringify([revision, fingerprint]);
     const running = codexForPiInflight.get(key);
     if (running) return running;
     const probe = (async () => {
       try {
         const live = await withTimeout(listCodexModels(codexBin.path), timeoutMs, 'codex model list for pi');
         if (!live.length || fingerprint !== catalogFingerprint('codex', settings.get())) return [];
-        const models = mergeCodexCatalog(live, snapshot);
+        const models = applyModelOverrides(mergeCodexCatalog(live, snapshot), snapshot.modelOverrides);
         if (!await cache.store('codex', fingerprint, models, revision)) return await cache.peek('codex') ?? [];
         deps.push(PUSH_CHANNELS.modelCatalogChanged, { harness: 'codex', models: enrichModelsFromProviders(models, snapshot.providers) });
         return live;
