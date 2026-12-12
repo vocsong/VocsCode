@@ -6,8 +6,8 @@ import { assertOrdinarySession, isManagedSession, isManagedSessionId, readManage
 import { appendLine, ensureDir, exists, readJson, readJsonl, removeWrittenFile, rmrf, writeJson, writeText } from './util/fs';
 import {
   buildTranscriptIndex,
-  legacyExecReader,
   finalizeTranscriptPage,
+  legacyExecReader,
   readIndexedSpans,
   readPrefixIds,
   recordIndexedAppend,
@@ -354,6 +354,11 @@ export class SessionStore {
     });
   }
 
+  private hasExecHistory(id: string): boolean {
+    const meta = this.get(id);
+    return meta?.config?.harness === 'codex-exec' || meta?.legacyExecHistory === true;
+  }
+
   private privateSession(id: string): boolean {
     return isManagedSessionId(id) || isManagedSession(this.get(id));
   }
@@ -461,7 +466,7 @@ export class SessionStore {
       this.transcriptIndices.set(id, cached);
       return cached;
     }
-    const built = await buildTranscriptIndex(file, this.log, this.get(id)?.config?.harness === 'codex-exec');
+    const built = await buildTranscriptIndex(file, this.log, this.hasExecHistory(id));
     if (!built) {
       this.transcriptIndices.delete(id);
       return null;
@@ -510,7 +515,7 @@ export class SessionStore {
     // Collapse upserts: keep insertion order of first occurrence, latest content.
     const order: string[] = [];
     const byId = new Map<string, TranscriptItem>();
-    const recover = this.get(id)?.config?.harness === 'codex-exec' ? legacyExecReader() : undefined;
+    const recover = this.hasExecHistory(id) ? legacyExecReader() : undefined;
     for (const r of rows) {
       const identity = recover?.(r);
       if (identity) Object.assign(r, identity);
@@ -539,7 +544,7 @@ export class SessionStore {
       const current = await file.stat();
       if (current.size !== initial.size || current.mtimeMs !== initial.mtimeMs) throw new Error('Transcript changed while reading.');
       const byId = new Map<string, TranscriptItem>();
-      const recover = this.get(id)?.config?.harness === 'codex-exec' ? legacyExecReader() : undefined;
+      const recover = this.hasExecHistory(id) ? legacyExecReader() : undefined;
       for (const line of new TextDecoder('utf-8', { fatal: true }).decode(bytes).split('\n')) {
         if (!line.trim()) continue;
         const row = JSON.parse(line) as TranscriptItem;

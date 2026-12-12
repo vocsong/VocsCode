@@ -35,8 +35,9 @@ export function legacyExecReader() {
   let turn = '';
   let floor = 0;
   return (row: TranscriptItem): ByteSpan['recovered'] => {
-    if (row.kind === 'turn') turn = row.id;
     if (row.kind === 'turn' || row.kind === 'user') {
+      // A crash may leave no footer before the next prompt.
+      turn = row.id;
       floor = row.ts;
       return;
     }

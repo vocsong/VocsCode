@@ -156,7 +156,7 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await fs.mkdir(project, { recursive: true });
     const session: SessionMeta = {
       id: SID, title: 'Exec order', createdAt: T, updatedAt: T + 6,
-      config: { harness: 'codex-exec', projectRoot: project, permissionMode: 'ask' },
+      config: { harness: 'codex-exec', projectRoot: project, permissionMode: 'auto' },
       cwd: project, status: 'idle', harnessRef: {},
       usage: { inputTokens: 2, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 2 }
     };
