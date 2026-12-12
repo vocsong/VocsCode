@@ -10,7 +10,7 @@ const binary = resolve(process.argv[2]);
 const root = mkdtempSync(join(process.platform === 'win32' ? process.env.LOCALAPPDATA : tmpdir(), 'engine-chat-'));
 const state = join(root, 'state'), workspace = join(root, 'workspace'), grant = join(root, 'owner.json');
 const config = join(root, 'config.json'), worker = join(root, 'fixture.cjs'), audit = join(root, 'audit');
-function terminal(extra, prompts) {
+function terminal(extra, prompts, expectedExit = 0) {
   return new Promise((resolveRun, reject) => {
     const child = spawn(binary, ['chat', '--state', state, '--workspace', workspace, '--grant-file', grant, '--config', config, ...extra],
       { cwd: root, cols: 240, rows: 60, env: { ...process.env } });
@@ -33,7 +33,7 @@ function terminal(extra, prompts) {
       clearTimeout(timer);
       // ConPTY retains a pipe after the child exit notification.
       if (process.platform === 'win32') child.kill();
-      if (exitCode !== 0) reject(new Error(`Chat exit ${exitCode}: ${output}`));
+      if (exitCode !== expectedExit) reject(new Error(`Chat exit ${exitCode}: ${output}`));
       else resolveRun(output);
     });
   });
@@ -65,5 +65,14 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.match(reopened, /attempt.finished/);
   if (bundled) assert.match(reopened, /fixture-reply: follow-up/);
   assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\n');
-  console.log('PASS: two confirmed prompts, one Session, history reopen without redispatch');
+  const blocked = JSON.parse(readFileSync(config, 'utf8'));
+  blocked.harness.id = blocked.harness.model.provider = 'antigravity';
+  blocked.harness.runtime = 'cli';
+  blocked.worker.env.GEMINI_API_KEY = 'synthetic-override';
+  writeFileSync(config, JSON.stringify(blocked));
+  const refusal = await terminal([], ['must not send'], 3);
+  assert.match(refusal, /Antigravity ACP: disabling all tools is not verified/);
+  assert.doesNotMatch(refusal, /Session |Enter text|synthetic-override/);
+  assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\n');
+  console.log('PASS: two confirmed prompts, history reopen without redispatch, unqualified ACP blocked before Session creation');
 } finally { rmSync(root, {recursive:true,force:true,maxRetries:5}); }

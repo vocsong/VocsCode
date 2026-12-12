@@ -99,7 +99,13 @@ pub(crate) fn run(
     let harness = &config.harness;
     let provider = match (harness.id, harness.runtime) {
         (HarnessId::ClaudeCode, Runtime::Sdk) => RouteName::ClaudeCode,
-        (HarnessId::Antigravity, Runtime::Cli) => RouteName::Antigravity,
+        // ACP sign-in and strict permission prompts are not proof of zero tools.
+        // Refuse before opening the store, creating a Session or launching a worker.
+        (HarnessId::Antigravity, Runtime::Cli) => {
+            return Err(Failure::unavailable(
+                "Antigravity ACP: disabling all tools is not verified",
+            ));
+        }
         _ => {
             return Err(Failure::usage(
                 "expected a supported chat provider and runtime",
@@ -244,11 +250,6 @@ impl Engine {
                 )
                 .map_err(terminal_error)?;
                 return Ok(());
-            }
-            if self.config.harness.id == HarnessId::Antigravity {
-                return Err(Failure::unavailable(
-                    "Antigravity ACP: disabling all tools is not verified",
-                ));
             }
             let challenge = local::random()?;
             let Some(text) = confirm(input, out, &scope, &challenge[..8])? else {
