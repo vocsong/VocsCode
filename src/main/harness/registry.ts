@@ -13,7 +13,7 @@ import { ClaudeAdapter, listClaudeModels, resolveClaudeProviderEnv } from './cla
 import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
 import { CodexExecAdapter } from './codex-exec';
 import { NativeAdapter } from './native';
-import { mergePiCatalog } from '../models/pi-catalog';
+import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { PiAdapter, listPiModels } from './pi';
 import { discoverPiSdkModels } from './pi-runtime';
 import { PROVIDER_ENV_KEYS } from './provider-env';
@@ -117,6 +117,8 @@ export async function listHarnessModels(opts: {
   settings: AppSettings;
   runtime: RuntimeResolver;
   getApiKey: (id: string) => Promise<string | undefined>;
+  /** Optional Codex catalog models used to supplement Pi's `openai-codex` provider. */
+  codexModels?: readonly ModelInfo[];
   log?: (m: string) => void;
 }): Promise<{ models: ModelInfo[]; error?: string }> {
   const res = await listHarnessModelsRaw(opts);
@@ -160,8 +162,9 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
         }
       }
       case 'pi': {
+        const piCodex = codexModelsForPi(opts.codexModels ?? []);
         if (opts.piRuntime === 'sdk') {
-          const models = await discoverPiSdkModels(settings, runtime);
+          const models = await discoverPiSdkModels(settings, runtime, piCodex);
           return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
         }
         const bin = runtime.resolve('pi');
@@ -173,7 +176,7 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
             if (k) env[envKey] = k;
           }
         }
-        return { models: mergePiCatalog(await listPiModels(bin.path, env), settings) };
+        return { models: mergePiCatalog(await listPiModels(bin.path, env), settings, undefined, piCodex) };
       }
       case 'acp':
         return { models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' };

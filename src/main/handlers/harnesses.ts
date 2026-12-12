@@ -2,19 +2,23 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { HARNESSES } from '../../shared/harness-meta';
+import { PUSH_CHANNELS } from '../../shared/ipc';
 import { INLINE_SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_PROVIDERS, type SubscriptionLimits } from '../../shared/subscription-usage';
-import type { HarnessAvailability, HarnessId } from '../../shared/types';
+import type { HarnessAvailability, HarnessId, ModelInfo, ProviderConfig } from '../../shared/types';
 import { AppInstructions } from '../app-instructions';
 import { createCursorSignIn } from '../cursor-sign-in';
+import { listCodexModels } from '../harness/codex-models';
 import { readCodexSubscriptionQuota } from '../harness/codex-quota';
 import { listHarnessModels } from '../harness/registry';
 import { assertHarnessId, openAntigravityUsage, openHarnessLogin, readHarnessSetup, withAppCredentials } from '../harness-setup';
+import { isProviderCatalogStale, providersForHarness, refreshHarnessProviders } from '../models/provider-refresh';
 import { enrichModelsFromProviders } from '../models/static-models';
 import { PiConfigStore, runPiCommand } from '../pi-config';
 import { HARNESS_PACKAGES, type ToolName } from '../runtime';
 import { providerSecrets } from '../secret-ids';
 import { SkillPackService } from '../skill-pack';
 import { copySkill, createSkill, deleteSkill, listSkills, locateSkillPath, readSkillDoc } from '../skills';
+import { withTimeout } from '../util/async';
 import type { HandlerContext } from './context';
 
 /** The CLI whose catalog `harness:models` reads, so a switched runtime misses the model cache. */
@@ -130,27 +134,111 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
     return out;
   });
 
+  const providerRefreshInflight = new Map<string, Promise<ModelInfo[] | null>>();
+  const saveProviders = async (providers: ProviderConfig[]) => {
+    const next = await settings.update({ providers });
+    deps.push(PUSH_CHANNELS.settingsChanged, next);
+  };
+  const resolveCodexModelsForPi = async (forceRefresh: boolean): Promise<ModelInfo[]> => {
+    const cached = await modelCatalog().peek('codex');
+    if (!forceRefresh && cached?.length) return cached;
+    const codexBin = runtime.resolve('codex');
+    if (!codexBin) return cached ?? [];
+    try {
+      const live = await withTimeout(listCodexModels(codexBin.path), forceRefresh ? 10_000 : 8_000, 'codex model list for pi');
+      if (live.length) return live;
+    } catch (e) {
+      deps.log('debug', `codex model list for pi skipped: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return cached ?? [];
+  };
+  const catalogFingerprint = (harness: HarnessId, s: ReturnType<typeof settings.get>): string => {
+    const binary = HARNESS_BINARY[harness];
+    const codexPath = harness === 'pi' ? runtime.resolve('codex')?.path ?? null : null;
+    return JSON.stringify([harness, s.modelOverrides, s.providers, s.binaries, s.claude, binary ? runtime.resolve(binary)?.path ?? null : null, codexPath]);
+  };
+
   handle('harness:models', async ({ harness, refresh, piRuntime }) => {
     assertHarnessId(harness);
-    const current = settings.get();
     const getApiKey = providerSecrets((id) => secrets.get(id));
+    const force = refresh === true;
+    if (force) {
+      await refreshHarnessProviders({
+        harness,
+        getProviders: () => settings.get().providers,
+        getSecret: getApiKey,
+        saveProviders,
+        force: true,
+        inflight: providerRefreshInflight,
+        log: deps.log
+      });
+    }
+    const current = settings.get();
     if (harness === 'pi' && piRuntime === 'sdk') {
       // The SDK reads the live Pi profile. Do not read or overwrite the existing CLI disk cache.
-      const result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey });
-      return { ...result, models: enrichModelsFromProviders(result.models, current.providers) };
+      const codexModels = await resolveCodexModelsForPi(force);
+      const result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey, codexModels });
+      const models = enrichModelsFromProviders(result.models, current.providers);
+      if (force && !result.error && models.length) {
+        deps.push(PUSH_CHANNELS.modelCatalogChanged, { harness, piRuntime, models });
+      }
+      return { ...result, models };
     }
-    // Discovery spawns the CLI or calls the vendor, so a clean catalog is reused for a week unless
-    // the user asks for a recheck. The fingerprint is what discovery reads besides keys (a key
-    // change clears the cache): a new endpoint, override or binary misses instead of going stale.
-    const binary = HARNESS_BINARY[harness];
-    const fingerprint = JSON.stringify([harness, current.modelOverrides, current.providers, current.binaries, current.claude, binary ? runtime.resolve(binary)?.path ?? null : null]);
+    // Discovery spawns the CLI or calls the vendor, so a clean catalog is reused for up to a week
+    // with 6-hour stale-while-revalidate background refreshes, unless the user asks for a recheck.
+    // The fingerprint is what discovery reads besides keys (a key change clears the cache): a new
+    // endpoint, override or binary misses instead of going stale.
+    const discover = async (forceRefresh: boolean) => {
+      const latest = settings.get();
+      const codexModels = harness === 'pi' ? await resolveCodexModelsForPi(forceRefresh) : undefined;
+      return listHarnessModels({ harness, settings: latest, runtime, getApiKey, codexModels });
+    };
+    const pushFresh = (fresh: { models: ModelInfo[]; error?: string }) => {
+      if (!fresh.error && fresh.models.length) {
+        deps.push(PUSH_CHANNELS.modelCatalogChanged, {
+          harness,
+          models: enrichModelsFromProviders(fresh.models, settings.get().providers)
+        });
+      }
+    };
+    const fingerprint = catalogFingerprint(harness, current);
     const result = await modelCatalog().get(
-      harness, fingerprint, () => listHarnessModels({ harness, settings: current, runtime, getApiKey }), { refresh: refresh === true }
+      harness,
+      fingerprint,
+      () => discover(force),
+      {
+        refresh: force,
+        onRevalidated: (fresh) => pushFresh(fresh)
+      }
     );
+    const enriched = enrichModelsFromProviders(result.models, settings.get().providers);
+    if (force && !result.error && enriched.length) {
+      deps.push(PUSH_CHANNELS.modelCatalogChanged, { harness, models: enriched });
+    }
+    // If any enabled provider feeding this harness has a stale catalog, refresh it in the
+    // background and push the updated harness catalog once saved.
+    if (!force && providersForHarness(harness, current.providers).some((p) => isProviderCatalogStale(p))) {
+      void refreshHarnessProviders({
+        harness,
+        getProviders: () => settings.get().providers,
+        getSecret: getApiKey,
+        saveProviders,
+        force: false,
+        inflight: providerRefreshInflight,
+        log: deps.log
+      }).then(async (updated) => {
+        if (!updated) return;
+        const latest = settings.get();
+        const fresh = await modelCatalog().get(harness, catalogFingerprint(harness, latest), () => discover(false));
+        pushFresh(fresh);
+      }).catch((e) => {
+        deps.log('debug', `background provider catalog refresh failed for ${harness}: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    }
     return {
       ...result,
       ...(harness === 'cursor' && result.error ? { error: 'Could not check Cursor models. Showing built-in suggestions when available. Check your Cursor connection and retry.' } : {}),
-      models: enrichModelsFromProviders(result.models, current.providers)
+      models: enriched
     };
   });
 
@@ -176,6 +264,7 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
         `harness ${id}: ${u.current ?? 'unknown'} installed, ${u.latest ?? u.error ?? 'unknown'} published${u.newer ? ' (update available)' : ''}${u.reason ? ` — ${u.reason}` : ''}`
       );
     }
+    deps.push(PUSH_CHANNELS.harnessUpdatesChanged, updates);
     return updates;
   });
 

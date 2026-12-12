@@ -1,9 +1,11 @@
 /** Pi child-process launch preparation: argv/extension assembly, MCP config splitting, effort/mode files, and sanitized env. */
 import { promises as fs, type Dirent } from 'node:fs';
 import path from 'node:path';
-import type { EffortLevel, ModelRef, PermissionMode } from '../../shared/types';
+import type { SupplementalModelEntry } from '../../../resources/pi/vocs-code-models';
+import type { EffortLevel, ModelInfo, ModelRef, PermissionMode } from '../../shared/types';
 import { expandTilde, piAgentDir, userHome } from '../harness-homes';
 import { GATEWAY_SERVERS, isGatewayDefinition } from '../mcp/gateway-servers';
+import { codexModelsForPi, piCatalogSupplement } from '../models/pi-catalog';
 import { installPiAgentOverrides } from '../pi-agents';
 import { withSessionId } from '../session-env';
 import { errorMessage, withTimeout } from '../util/async';
@@ -165,6 +167,38 @@ export async function piCliProfileProvidesBuilderWatch(
   return false;
 }
 
+export async function writePiSupplementalModels(
+  ctx: HarnessContext,
+  modelsFile: string | null,
+  extra?: readonly ModelInfo[],
+  includeRef?: ModelRef
+): Promise<void> {
+  if (!modelsFile) return;
+  try {
+    const cachedCodex = extra ?? (await ctx.cachedCodexModels?.().catch((e) => {
+      ctx.log('debug', `cached codex models read failed: ${errorMessage(e)}`);
+      return [];
+    })) ?? [];
+    const supplement = piCatalogSupplement(ctx.settings(), codexModelsForPi(cachedCodex));
+    const entries: SupplementalModelEntry[] = supplement.map((m) => ({
+      provider: m.provider,
+      id: m.id,
+      displayName: m.displayName,
+      supportsImages: m.supportsImages,
+      supportsReasoning: m.supportsReasoning,
+      contextWindow: m.contextWindow,
+      maxOutputTokens: m.maxOutputTokens,
+      pricing: m.pricing
+    }));
+    if (includeRef?.provider && includeRef.model && !entries.some((e) => e.provider === includeRef.provider && e.id === includeRef.model)) {
+      entries.push({ provider: includeRef.provider, id: includeRef.model });
+    }
+    await fs.writeFile(modelsFile, JSON.stringify(entries), 'utf8');
+  } catch (e) {
+    ctx.log('debug', `failed to write pi supplemental models file: ${errorMessage(e)}`);
+  }
+}
+
 export interface PreparedPiLaunch {
   mode: 'sdk' | 'cli';
   command: string;
@@ -173,6 +207,7 @@ export interface PreparedPiLaunch {
   env: NodeJS.ProcessEnv;
   modeFile: string;
   effortFile: string;
+  modelsFile: string;
   intendedEffort: EffortLevel | undefined;
   /** `metadata` only for a Pi SDK session whose host turned context tracing on. */
   contextTrace: ContextTraceMode;
@@ -216,7 +251,7 @@ export async function preparePiLaunch(
   const ephemeral = gatewayServers;
   const persisted = mcpServers.filter((server) => !gatewayServers.includes(server));
   const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
-  const extensionPaths = ['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
+  const extensionPaths = ['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-models.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
     .map((name) => ctx.runtime.resource('pi', name));
   // The SDK worker settles a duplicate watcher exactly from Pi's own conflict report.
   if (selected.mode === 'cli' && await piCliProfileProvidesBuilderWatch({
@@ -237,8 +272,10 @@ export async function preparePiLaunch(
   await fs.writeFile(modeFile, ctx.permissionMode(), 'utf8');
   const effortFile = path.join(sessionDir, 'reasoning-effort.json');
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
+  const modelsFile = path.join(sessionDir, 'supplemental-models.json');
+  await writePiSupplementalModels(ctx, modelsFile, undefined, meta.config.model);
 
-  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
+  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_PI_MODELS_FILE: modelsFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
   // Explicit too, so a child never inherits another process's tracing choice.
@@ -260,7 +297,7 @@ export async function preparePiLaunch(
   }
   if (ephemeral.length) env.VOCS_CODE_MCP_EPHEMERAL = JSON.stringify({ servers: ephemeral });
   if (persisted.length) env.VOCS_CODE_MCP_CONFIG = mcpConfigFile;
-  const common = { modeFile, effortFile, intendedEffort, contextTrace };
+  const common = { modeFile, effortFile, modelsFile, intendedEffort, contextTrace };
   const { model } = meta.config;
   const { piSessionFile } = meta.harnessRef;
   if (selected.mode === 'cli') {

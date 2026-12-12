@@ -56,7 +56,7 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
   };
 
   // Built on first use: a registry that never lists models must not need a userData path.
-  let modelCatalogCache: ModelCatalogCache | undefined;
+  let modelCatalogCache: ModelCatalogCache | undefined = deps.modelCatalog;
   const modelCatalog = (): ModelCatalogCache => {
     if (modelCatalogCache) return modelCatalogCache;
     let dir: string | undefined;

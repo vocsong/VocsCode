@@ -56,6 +56,8 @@ export interface HarnessContext {
   updateMeta(
     patch: Partial<Pick<SessionMeta, 'activeModel' | 'activeEffort' | 'fastModeStatus' | 'title' | 'queued' | 'statusDetail' | 'harnessCommands' | 'harnessCommandList'>>
   ): void;
+  /** Cached live Codex catalog models (best-effort) used to supplement Pi's `openai-codex` provider. */
+  cachedCodexModels?(): Promise<ModelInfo[]>;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   readJson<T>(name: string): Promise<T | null>;
   writeJson(name: string, data: unknown): Promise<void>;

@@ -1,8 +1,11 @@
 /**
  * Disk-backed cache of each harness's discovered model catalog (`harness:models`). Discovery
  * spawns the harness CLI or calls a vendor API, so opening the New Session dialog re-ran it on
- * every harness click. A successful catalog is reused for `MODEL_CATALOG_TTL_MS` and survives a
- * restart; the user's "Recheck models" passes `refresh` and bypasses it.
+ * every harness click. A successful catalog is served immediately for `MODEL_CATALOG_TTL_MS`
+ * (7 days) and survives a restart; once older than `MODEL_CATALOG_REVALIDATE_MS` (6 hours), a
+ * caller that passes `onRevalidated` gets the cached list immediately while a single deduplicated
+ * background refresh updates disk and notifies open sessions. The user's "Recheck models" passes
+ * `refresh` and bypasses the cache synchronously.
  *
  * An entry only answers a request with the same fingerprint: the settings and runtime the
  * discovery read. A changed endpoint, binary or override therefore misses instead of serving
@@ -16,6 +19,7 @@ import type { HarnessId, ModelInfo } from '../shared/types';
 import { writeJson } from './util/fs';
 
 export const MODEL_CATALOG_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const MODEL_CATALOG_REVALIDATE_MS = 6 * 60 * 60 * 1000;
 const FILE = 'model-catalog-cache.json';
 const VERSION = 1;
 
@@ -31,16 +35,26 @@ interface CacheFile {
 
 export type ModelDiscovery = { models: ModelInfo[]; error?: string };
 
+export interface ModelCatalogGetOptions {
+  refresh?: boolean;
+  /**
+   * When set, a cached entry older than `revalidateMs` (but still within `ttlMs`) is returned
+   * immediately and refreshed once in the background; this callback receives the clean result.
+   */
+  onRevalidated?: (result: ModelDiscovery) => void;
+}
+
 export class ModelCatalogCache {
   private entries: Partial<Record<HarnessId, Entry>> | undefined;
   private loading: Promise<void> | undefined;
   private readonly inflight = new Map<string, Promise<ModelDiscovery>>();
+  private readonly revalidating = new Map<string, Promise<void>>();
   /** Bumped by clear(): a discovery that started before it must not write its result back. */
   private generation = 0;
 
   constructor(
     private readonly dir: string | undefined,
-    private readonly opts: { now?: () => number; ttlMs?: number; log?: (level: 'warn', message: string) => void } = {}
+    private readonly opts: { now?: () => number; ttlMs?: number; revalidateMs?: number; log?: (level: 'warn', message: string) => void } = {}
   ) {}
 
   private get file(): string | undefined {
@@ -84,13 +98,20 @@ export class ModelCatalogCache {
   /**
    * The cached catalog when it is fresh and was discovered under `fingerprint`; otherwise runs
    * `discover` once (concurrent callers share it) and stores a clean, non-empty result.
+   * With `onRevalidated`, entries older than `revalidateMs` return immediately and refresh once
+   * in the background.
    */
-  async get(harness: HarnessId, fingerprintSource: string, discover: () => Promise<ModelDiscovery>, opts: { refresh?: boolean } = {}): Promise<ModelDiscovery> {
+  async get(harness: HarnessId, fingerprintSource: string, discover: () => Promise<ModelDiscovery>, opts: ModelCatalogGetOptions = {}): Promise<ModelDiscovery> {
     const fingerprint = createHash('sha256').update(fingerprintSource).digest('hex');
     const entries = await this.load();
     const hit = entries[harness];
     const ttl = this.opts.ttlMs ?? MODEL_CATALOG_TTL_MS;
-    if (!opts.refresh && hit && hit.fingerprint === fingerprint && Array.isArray(hit.models) && this.now() - hit.at < ttl && this.now() >= hit.at) {
+    const revalidateMs = this.opts.revalidateMs ?? MODEL_CATALOG_REVALIDATE_MS;
+    const age = hit ? this.now() - hit.at : -1;
+    if (!opts.refresh && hit && hit.fingerprint === fingerprint && Array.isArray(hit.models) && age >= 0 && age < ttl) {
+      if (opts.onRevalidated && age >= revalidateMs) {
+        this.revalidateInBackground(harness, fingerprint, entries, discover, opts.onRevalidated);
+      }
       return { models: hit.models };
     }
     const key = `${harness}\0${fingerprint}\0${opts.refresh ? 'refresh' : ''}`;
@@ -111,6 +132,48 @@ export class ModelCatalogCache {
     } finally {
       this.inflight.delete(key);
     }
+  }
+
+  /** Read-only snapshot of a cached harness catalog (within TTL), without running discovery. */
+  async peek(harness: HarnessId): Promise<ModelInfo[] | undefined> {
+    const entries = await this.load();
+    const hit = entries[harness];
+    const ttl = this.opts.ttlMs ?? MODEL_CATALOG_TTL_MS;
+    if (!hit || !Array.isArray(hit.models) || !hit.models.length) return undefined;
+    const age = this.now() - hit.at;
+    return age >= 0 && age < ttl ? hit.models : undefined;
+  }
+
+  private revalidateInBackground(
+    harness: HarnessId,
+    fingerprint: string,
+    entries: Partial<Record<HarnessId, Entry>>,
+    discover: () => Promise<ModelDiscovery>,
+    onRevalidated: (result: ModelDiscovery) => void
+  ): void {
+    const bgKey = `${harness}\0${fingerprint}`;
+    if (this.revalidating.has(bgKey)) return;
+    const generation = this.generation;
+    const task = (async () => {
+      try {
+        const result = await discover();
+        if (!result.error && result.models.length && generation === this.generation) {
+          entries[harness] = { at: this.now(), fingerprint, models: result.models };
+          await this.persist();
+          try {
+            onRevalidated(result);
+          } catch (cbErr) {
+            this.opts.log?.('warn', `model catalog revalidation callback failed for ${harness}: ${cbErr instanceof Error ? cbErr.message : String(cbErr)}`);
+          }
+        }
+      } catch (e) {
+        this.opts.log?.('warn', `model catalog background refresh failed for ${harness}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    })();
+    this.revalidating.set(bgKey, task);
+    void task.finally(() => {
+      if (this.revalidating.get(bgKey) === task) this.revalidating.delete(bgKey);
+    });
   }
 
   /** Forgets one harness, or every harness: after a sign-in, an install or a key change. */

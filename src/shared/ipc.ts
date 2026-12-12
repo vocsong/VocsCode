@@ -609,6 +609,8 @@ export const PUSH_CHANNELS = {
   processSummary: 'push:processSummary',
   dictationStatus: 'push:dictationStatus',
   projectMemoryChanged: 'push:projectMemoryChanged',
+  modelCatalogChanged: 'push:modelCatalogChanged',
+  harnessUpdatesChanged: 'push:harnessUpdatesChanged',
 } as const;
 
 export type PushPayloads = {
@@ -635,6 +637,10 @@ export type PushPayloads = {
   'push:dictationStatus': DictationLocalStatus;
   /** Desktop-only invalidation after a passive capture; carries no memory content. */
   'push:projectMemoryChanged': { sessionId: string };
+  /** Refreshed model catalog pushed after background SWR revalidation or explicit refresh. */
+  'push:modelCatalogChanged': { harness: HarnessId; piRuntime?: PiRuntime; models: ModelInfo[] };
+  /** Latest installed-vs-published CLI update map from background or manual checks. */
+  'push:harnessUpdatesChanged': Partial<Record<HarnessId, HarnessUpdate>>;
 };
 
 export type PushChannel = keyof PushPayloads;

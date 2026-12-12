@@ -34,12 +34,24 @@ const FIRST_PROMPT_COMMANDS = SLASH_COMMANDS.filter(({ name }) => name === 'skil
 /** How long typing must pause before the first prompt is sent to the background model for a branch name. */
 const NAME_SUGGEST_DELAY_MS = 700;
 
+/** Maps harnesses with npm-distributed CLIs to their `harness:install` target id. */
+const UPDATE_INSTALL_ID: Partial<Record<HarnessId, 'claude' | 'codex' | 'pi' | 'dsh'>> = {
+  claude: 'claude',
+  codex: 'codex',
+  'codex-exec': 'codex',
+  pi: 'pi',
+  acp: 'dsh'
+};
+
 
 export function NewSessionDialog() {
   const settings = useStore((s) => s.settings)!;
   const availability = useStore((s) => s.availability);
+  const harnessUpdates = useStore((s) => s.harnessUpdates);
+  const checkHarnessUpdates = useStore((s) => s.checkHarnessUpdates);
   const availabilityError = useStore((s) => s.availabilityError);
   const refreshAvailability = useStore((s) => s.refreshAvailability);
+  const [updatingCli, setUpdatingCli] = useState(false);
   const close = () => useStore.getState().openNewSession(false);
   const setActive = useStore((s) => s.setActive);
   const toast = useStore((s) => s.toast);
@@ -229,6 +241,16 @@ export function NewSessionDialog() {
   }, [harness, acpAgent, projectRoot, modelRefresh, sdk, sdkPath]);
 
   const catalogs = useStore((s) => s.modelCatalog);
+  const selectedKey = harnessCardKey(selectedCard);
+  const selectedCatalog = catalogs[selectedKey as keyof typeof catalogs];
+  // Reflect background stale-while-revalidate refreshes into the open dialog without clobbering
+  // an explicit loading state.
+  useEffect(() => {
+    if (!projectRoot || modelsLoading || !selectedCatalog || selectedCatalog.loading || !selectedCatalog.models.length) return;
+    setModels(selectedCatalog.models);
+    if (!selectedCatalog.error) setModelsError(undefined);
+  }, [projectRoot, modelsLoading, selectedCatalog]);
+
   const acpCommand = settings.acpAgents.find((a) => a.id === acpAgent)?.command;
   const readinessFor = (card: HarnessCard, catalog: { loading: boolean; count: number; error?: string } | undefined) => setupReadiness({
     harness: card.descriptor.id, name: harnessCardSetupName(card), sdk: card.runtime === 'sdk', availability: availability[card.descriptor.id], catalog,
@@ -238,7 +260,6 @@ export function NewSessionDialog() {
     const cached = catalogs[harnessCardKey(card) as keyof typeof catalogs];
     return readinessFor(card, cached && { loading: cached.loading, count: cached.models.length, error: cached.error });
   };
-  const selectedKey = harnessCardKey(selectedCard);
   const selectedReadiness = readinessFor(selectedCard, projectRoot ? { loading: modelsLoading, count: models.length, error: modelsError } : undefined);
   // The checklist replaces the picker only when a session can't start: nothing installed, or no
   // models at all. Anything else that needs attention (signed out with an API route still listing
@@ -540,6 +561,64 @@ export function NewSessionDialog() {
     promptRef.current?.focus();
   };
 
+  const recheckModels = () => {
+    forceModelRefresh.current = true;
+    setModelRefresh((v) => v + 1);
+    void refreshAvailability();
+    if (canInvoke('harness:checkUpdates')) {
+      const checkIds: HarnessId[] = harness === 'pi'
+        ? ['pi', 'codex']
+        : UPDATE_INSTALL_ID[harness]
+          ? [harness]
+          : [];
+      if (checkIds.length) void checkHarnessUpdates(checkIds, { silent: true });
+    }
+  };
+
+  const cliUpdateNudge = (() => {
+    const own = !sdk ? harnessUpdates[harness] : undefined;
+    const ownInstall = UPDATE_INSTALL_ID[harness];
+    if (own?.newer && own.latest && ownInstall) {
+      return {
+        installId: ownInstall,
+        name: descriptor.name,
+        update: own,
+        suffix: 'update to get newer models'
+      };
+    }
+    if (harness === 'pi' && models.some((m) => m.provider === 'openai-codex') && harnessUpdates.codex?.newer && harnessUpdates.codex.latest && harnessUpdates.codex.updatable) {
+      return {
+        installId: 'codex' as const,
+        name: 'Codex',
+        update: harnessUpdates.codex,
+        suffix: 'update to discover newer Codex models in Pi'
+      };
+    }
+    return null;
+  })();
+
+  const installCliUpdate = async (installId: 'claude' | 'codex' | 'pi' | 'dsh', name: string) => {
+    if (updatingCli) return;
+    setUpdatingCli(true);
+    try {
+      const r = await invoke('harness:install', { id: installId });
+      if (!r.ok) {
+        toast(`Update failed: ${r.log.slice(-400)}`, 'error');
+        return;
+      }
+      toast(`${name} updated; refreshing models…`, 'success');
+      await refreshAvailability();
+      const ids: HarnessId[] = installId === 'codex' ? ['codex', 'codex-exec', 'pi'] : [harness];
+      if (canInvoke('harness:checkUpdates')) await checkHarnessUpdates(ids, { silent: true });
+      forceModelRefresh.current = true;
+      setModelRefresh((v) => v + 1);
+    } catch (e) {
+      toast(`Update failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setUpdatingCli(false);
+    }
+  };
+
   const titleEl = (
     <span className="ns-header">
       <span className="row gap8">
@@ -643,8 +722,25 @@ export function NewSessionDialog() {
           <section className="ns-col">
             <div className="ns-model-heading">
               <span className="field-label">Model</span>
-              <Button size="sm" variant="ghost" icon="refresh" disabled={modelsLoading} onClick={() => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); void refreshAvailability(); }}>Recheck models and sign-in</Button>
+              <Button size="sm" variant="ghost" icon="refresh" disabled={modelsLoading || updatingCli} onClick={recheckModels}>Recheck models and sign-in</Button>
             </div>
+            {cliUpdateNudge && (
+              <div className="ns-model-update" role="status">
+                <span className="muted small">
+                  {cliUpdateNudge.name} {cliUpdateNudge.update.latest} available — {cliUpdateNudge.update.updatable ? cliUpdateNudge.suffix : (cliUpdateNudge.update.reason ?? 'update your runtime to get newer models')}
+                </span>
+                {cliUpdateNudge.update.updatable && canInvoke('harness:install') && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={updatingCli}
+                    onClick={() => void installCliUpdate(cliUpdateNudge.installId, cliUpdateNudge.name)}
+                  >
+                    {updatingCli ? <Spinner size={11} /> : `Update to ${cliUpdateNudge.update.latest}`}
+                  </Button>
+                )}
+              </div>
+            )}
             {needsSetup ? <SetupChecklist key={selectedKey} {...setupProps} /> : <>
             {setupNotice && <SetupChecklist key={selectedKey} {...setupProps} compact />}
             {modelsError && !modelsAfterStart && !sdk && !setupNotice && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. If a model is rejected, recheck your sign-in.</p>}

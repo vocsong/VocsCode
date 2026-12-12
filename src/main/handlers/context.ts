@@ -102,6 +102,8 @@ export interface HandlerDeps {
   processes?: Pick<ProcessTracker, 'list' | 'end'>;
   /** Composer dictation; built from userData on first use when absent. */
   dictation?: DictationService;
+  /** Shared disk-backed model catalog cache; built lazily from userData when absent. */
+  modelCatalog?: ModelCatalogCache;
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Push an async event to the desktop window. */
   push: (channel: string, payload: unknown) => void;

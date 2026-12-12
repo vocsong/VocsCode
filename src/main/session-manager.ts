@@ -1087,6 +1087,7 @@ export class SessionManager {
     // A runtime always reads the live session: a permission mode tightened after start must still
     // govern the approvals it raises while it shuts down.
     const session = () => this.get(id) ?? meta;
+    const readCachedCodex = this.deps.cachedCodexModels;
     return {
       sessionId: id,
       session,
@@ -1097,6 +1098,7 @@ export class SessionManager {
       // the adapter runs the closest stricter tier, never a looser one.
       permissionMode: () => closestPermissionMode(session().config.harness, session().config.permissionMode),
       ...(this.deps.appInstructions ? { appInstructions: () => this.deps.appInstructions!(session().config.harness) } : {}),
+      ...(readCachedCodex ? { cachedCodexModels: () => readCachedCodex() } : {}),
       effort: () => {
         const m = session();
         // An explicit omission must not borrow the preference retained for effort-capable models.

@@ -17,6 +17,7 @@ type HostSliceKeys =
   | 'settings'
   | 'modelCatalog'
   | 'availability'
+  | 'harnessUpdates'
   | 'availabilityError'
   | 'terminals'
   | 'terminalsLoaded'
@@ -44,6 +45,8 @@ type HostSliceKeys =
   | 'openOnboarding'
   | 'dismissOnboarding'
   | 'recordHarnessAvailability'
+  | 'setHarnessUpdates'
+  | 'checkHarnessUpdates'
   | 'refreshAvailability'
   | 'ensureModelCatalog'
   | 'refreshModelCatalog'
@@ -60,6 +63,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     settings: null,
     modelCatalog: {},
     availability: {},
+    harnessUpdates: {},
     availabilityError: null,
     terminals: [],
     terminalsLoaded: false,
@@ -104,6 +108,12 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:updateState', (s) => set({ updateState: s }));
             on('push:processSummary', (summary) => set({ processSummary: summary }));
             on('push:desktopFocus', (focus) => set({ desktopFocus: focus }));
+            on('push:modelCatalogChanged', ({ harness, piRuntime, models }) => {
+              if (!Array.isArray(models) || !models.length) return;
+              const key = modelCatalogKey(harness, piRuntime);
+              set((s) => ({ modelCatalog: { ...s.modelCatalog, [key]: { models, loading: false } } }));
+            });
+            on('push:harnessUpdatesChanged', (updates) => get().setHarnessUpdates(updates));
             rt.subscribed = true;
           } catch {
             // No usable bridge (a torn-down test window, a failed preload): the invoke below reports
@@ -182,6 +192,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         models: {},
         modelCatalog: {},
         availability: {},
+        harnessUpdates: {},
         availabilityError: null,
         terminals: [],
         terminalsLoaded: false,
@@ -254,6 +265,22 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       // result without discarding the old check's still-useful results for the other harnesses.
       rt.availabilityOverrides[harness] = rt.availabilityRequest;
       set((s) => ({ availability: { ...s.availability, [harness]: availability } }));
+    },
+
+    setHarnessUpdates(updates) {
+      if (!updates || typeof updates !== 'object') return;
+      set((s) => ({ harnessUpdates: { ...s.harnessUpdates, ...updates } }));
+    },
+
+    async checkHarnessUpdates(ids, opts) {
+      try {
+        const updates = (await invoke('harness:checkUpdates', ids?.length ? { ids } : undefined)) ?? {};
+        get().setHarnessUpdates(updates);
+        return updates;
+      } catch (e) {
+        if (opts?.silent) return {};
+        throw e;
+      }
     },
 
     async refreshAvailability() {
