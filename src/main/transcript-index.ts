@@ -25,6 +25,26 @@ export interface TranscriptFileStamp {
 export interface ByteSpan {
   offset: number;
   length: number;
+  recovered?: Pick<TranscriptItem, 'id' | 'ts'>;
+}
+
+/** Older Codex Exec logs reused item_N across turns. Recover only collisions, in file order.
+ * The original clock time is lost for those rows, so bound it by the last known turn/user time. */
+export function legacyExecReader() {
+  const firstTurn = new Map<string, string>();
+  let turn = '';
+  let floor = 0;
+  return (row: TranscriptItem): ByteSpan['recovered'] => {
+    if (row.kind === 'turn') turn = row.id;
+    if (row.kind === 'turn' || row.kind === 'user') {
+      floor = row.ts;
+      return;
+    }
+    if (!/^item_\d+$/.test(row.id)) return;
+    if (!firstTurn.has(row.id)) firstTurn.set(row.id, turn);
+    if (firstTurn.get(row.id) === turn) return;
+    return { id: `exec_${turn}_${row.id}`, ts: Math.max(floor, row.ts) };
+  };
 }
 
 export interface TranscriptIndexData {
@@ -42,6 +62,7 @@ export interface TranscriptIndexData {
   skipped: number;
   /** Logical IDs that appeared within a specific prefix byte boundary, if queried. */
   prefixCache?: { bytes: number; ids: Set<string> };
+  legacyExec?: boolean;
 }
 
 /** Merge nearby byte spans into a single positioned read to minimize syscalls. */
@@ -68,12 +89,15 @@ export async function statTranscriptFile(file: string): Promise<TranscriptFileSt
 }
 
 /** Fast extraction of a top-level string `"id"` property from a UTF-8 JSON line buffer, validated by JSON.parse. */
-function parseLineId(raw: string): string | null {
+function parseLineId(raw: string, recover?: ReturnType<typeof legacyExecReader>, span?: ByteSpan): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
-    const parsed = JSON.parse(trimmed) as { id?: unknown };
-    return parsed && typeof parsed === 'object' && typeof parsed.id === 'string' ? parsed.id : null;
+    const parsed = JSON.parse(trimmed) as TranscriptItem;
+    if (!parsed || typeof parsed.id !== 'string') return null;
+    const recovered = recover?.(parsed);
+    if (span && recovered) span.recovered = recovered;
+    return recovered?.id ?? parsed.id;
   } catch {
     return null;
   }
@@ -83,7 +107,7 @@ function parseLineId(raw: string): string | null {
  * Builds a fresh byte-offset index for `file` by scanning its raw UTF-8 bytes line by line.
  * Returns null when the file does not exist.
  */
-export async function buildTranscriptIndex(file: string, log?: Logger): Promise<TranscriptIndexData | null> {
+export async function buildTranscriptIndex(file: string, log?: Logger, legacyExec = false): Promise<TranscriptIndexData | null> {
   let handle: fs.FileHandle;
   try {
     handle = await fs.open(file, 'r');
@@ -99,6 +123,7 @@ export async function buildTranscriptIndex(file: string, log?: Logger): Promise<
     const orderedIds: string[] = [];
     const spans: ByteSpan[] = [];
     const slotById = new Map<string, number>();
+    const recover = legacyExec ? legacyExecReader() : undefined;
     let skipped = 0;
 
     if (st.size === 0) {
@@ -123,10 +148,10 @@ export async function buildTranscriptIndex(file: string, log?: Logger): Promise<
       if (lineLen > 0) {
         const text = buf.toString('utf8', offset, lineEnd);
         if (text.trim().length > 0) {
-          const id = parseLineId(text);
+          const span: ByteSpan = { offset, length: lineLen };
+          const id = parseLineId(text, recover, span);
           if (id !== null) {
             const existing = slotById.get(id);
-            const span: ByteSpan = { offset, length: lineLen };
             if (existing !== undefined) {
               spans[existing] = span;
             } else {
@@ -151,7 +176,7 @@ export async function buildTranscriptIndex(file: string, log?: Logger): Promise<
       log?.('warn', `${file}: skipped ${skipped} unparsable line(s) out of ${orderedIds.length + skipped}`);
     }
 
-    return { orderedIds, spans, slotById, stamp, indexedBytes: validEndOffset, skipped };
+    return { orderedIds, spans, slotById, stamp, indexedBytes: validEndOffset, skipped, legacyExec };
   } finally {
     await handle.close();
   }
@@ -221,7 +246,8 @@ export async function readIndexedSpans(file: string, spans: readonly ByteSpan[])
         const relStart = span.offset - group.start;
         const relEnd = Math.min(readSoFar, relStart + span.length);
         const text = buf.toString('utf8', relStart, relEnd).trim();
-        results[idx] = JSON.parse(text) as TranscriptItem;
+        const row = JSON.parse(text) as TranscriptItem;
+        results[idx] = span.recovered ? Object.assign(row, span.recovered) : row;
       }
     }
   } finally {
@@ -270,6 +296,7 @@ export async function readPrefixIds(file: string, index: TranscriptIndexData, pr
   if (index.prefixCache && index.prefixCache.bytes === prefixBytes) return index.prefixCache.ids;
 
   const ids = new Set<string>();
+  const recover = index.legacyExec ? legacyExecReader() : undefined;
   const handle = await fs.open(file, 'r');
   try {
     const len = Math.min(prefixBytes, index.stamp.size);
@@ -286,7 +313,7 @@ export async function readPrefixIds(file: string, index: TranscriptIndexData, pr
       const lineEnd = nl === -1 ? totalRead : nl;
       const nextOffset = nl === -1 ? totalRead : nl + 1;
       if (lineEnd > offset) {
-        const id = parseLineId(buf.toString('utf8', offset, lineEnd));
+        const id = parseLineId(buf.toString('utf8', offset, lineEnd), recover);
         if (id !== null) ids.add(id);
       }
       offset = nextOffset;

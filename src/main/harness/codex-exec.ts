@@ -51,7 +51,7 @@ export class CodexExecAdapter implements HarnessAdapter {
   /** The provider the session's model ref names; Codex's own models arrive as 'openai'/'codex'. */
   private modelProvider: string | undefined;
   private effort: EffortLevel | undefined;
-  private items = new Map<string, TranscriptItem>();
+
   private turnStartedAt = 0;
   private usage: TurnUsageTracker;
 
@@ -203,11 +203,13 @@ export class CodexExecAdapter implements HarnessAdapter {
 
   private async streamTurn(thread: Thread, parts: CodexInput[]): Promise<void> {
     const { events } = await thread.runStreamed(parts, { signal: this.abort!.signal });
-    for await (const ev of events) this.handle(ev);
+    // Each exec process restarts at item_0, even on resume. Only updates within this stream share identity.
+    const items = new Map<string, Pick<TranscriptItem, 'id' | 'ts'>>();
+    for await (const ev of events) this.handle(ev, items);
     if (thread.id) this.ctx.updateRef({ codexThreadId: thread.id });
   }
 
-  private handle(ev: ThreadEvent): void {
+  private handle(ev: ThreadEvent, items: Map<string, Pick<TranscriptItem, 'id' | 'ts'>>): void {
     switch (ev.type) {
       case 'thread.started':
         this.ctx.updateRef({ codexThreadId: ev.thread_id });
@@ -216,9 +218,12 @@ export class CodexExecAdapter implements HarnessAdapter {
         return;
       case 'item.started':
       case 'item.updated':
-      case 'item.completed':
-        this.upsertItem(ev.item, ev.type === 'item.completed');
+      case 'item.completed': {
+        const identity = items.get(ev.item.id) ?? { id: shortId('exec_'), ts: Date.now() };
+        items.set(ev.item.id, identity);
+        this.upsertItem(ev.item, ev.type === 'item.completed', identity);
         return;
+      }
       case 'turn.completed': {
         const u = ev.usage;
         // input_tokens includes cached_input_tokens (OpenAI convention); count the uncached
@@ -262,38 +267,35 @@ export class CodexExecAdapter implements HarnessAdapter {
     }
   }
 
-  private upsertItem(item: ThreadItem, completed: boolean): void {
-    const existing = this.items.get(item.id);
-    const ts = existing?.ts ?? Date.now();
+  private upsertItem(item: ThreadItem, completed: boolean, { id, ts }: Pick<TranscriptItem, 'id' | 'ts'>): void {
     let out: TranscriptItem | null = null;
     switch (item.type) {
       case 'agent_message':
-        out = { id: item.id, kind: 'assistant', ts, text: item.text, streaming: !completed, model: this.model, phase: 'final' };
+        out = { id, kind: 'assistant', ts, text: item.text, streaming: !completed, model: this.model, phase: 'final' };
         break;
       case 'reasoning':
-        out = { id: item.id, kind: 'assistant', ts, text: '', thinking: item.text, streaming: !completed, phase: 'commentary' };
+        out = { id, kind: 'assistant', ts, text: '', thinking: item.text, streaming: !completed, phase: 'commentary' };
         break;
       case 'command_execution':
-        out = { id: item.id, kind: 'tool', ts, name: 'bash', hint: 'execute', summary: item.command, input: { command: item.command }, output: truncate(item.aggregated_output ?? '', 40_000), status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done', exitCode: item.exit_code ?? null };
+        out = { id, kind: 'tool', ts, name: 'bash', hint: 'execute', summary: item.command, input: { command: item.command }, output: truncate(item.aggregated_output ?? '', 40_000), status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done', exitCode: item.exit_code ?? null };
         break;
       case 'file_change':
-        out = { id: item.id, kind: 'tool', ts, name: 'apply_patch', hint: 'edit', summary: item.changes.map((c) => c.path).join(', '), status: item.status === 'failed' ? 'error' : 'done', changes: item.changes.map((c) => ({ path: c.path, kind: c.kind })) };
+        out = { id, kind: 'tool', ts, name: 'apply_patch', hint: 'edit', summary: item.changes.map((c) => c.path).join(', '), status: item.status === 'failed' ? 'error' : 'done', changes: item.changes.map((c) => ({ path: c.path, kind: c.kind })) };
         break;
       case 'mcp_tool_call':
-        out = { id: item.id, kind: 'tool', ts, name: `${item.server}.${item.tool}`, hint: 'mcp', input: item.arguments, summary: JSON.stringify(item.arguments).slice(0, 200), output: item.error ? item.error.message : item.result ? truncate(JSON.stringify(item.result.content ?? item.result.structured_content ?? '', null, 2), 40_000) : undefined, status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done' };
+        out = { id, kind: 'tool', ts, name: `${item.server}.${item.tool}`, hint: 'mcp', input: item.arguments, summary: JSON.stringify(item.arguments).slice(0, 200), output: item.error ? item.error.message : item.result ? truncate(JSON.stringify(item.result.content ?? item.result.structured_content ?? '', null, 2), 40_000) : undefined, status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done' };
         break;
       case 'web_search':
-        out = { id: item.id, kind: 'tool', ts, name: 'web_search', hint: 'fetch', summary: item.query, status: completed ? 'done' : 'running' };
+        out = { id, kind: 'tool', ts, name: 'web_search', hint: 'fetch', summary: item.query, status: completed ? 'done' : 'running' };
         break;
       case 'todo_list':
-        out = { id: item.id, kind: 'plan', ts, entries: item.items.map((t) => ({ content: t.text, status: t.completed ? 'completed' : 'pending' })) };
+        out = { id, kind: 'plan', ts, entries: item.items.map((t) => ({ content: t.text, status: t.completed ? 'completed' : 'pending' })) };
         break;
       case 'error':
-        out = { id: item.id, kind: 'info', ts, level: 'error', text: item.message };
+        out = { id, kind: 'info', ts, level: 'error', text: item.message };
         break;
     }
     if (out) {
-      this.items.set(item.id, out);
       this.ctx.emit({ type: 'item.upsert', item: out });
     }
   }

@@ -11,6 +11,7 @@ import type { HarnessRef, SessionEvent, SessionMeta, TranscriptItem } from '../s
 import type { HarnessContext } from '../src/main/harness/types';
 import { emptyUsage } from '../src/main/models/static-models';
 import { CodexExecAdapter } from '../src/main/harness/codex-exec';
+import { SessionStore } from '../src/main/store';
 import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
@@ -196,6 +197,62 @@ describe('codex-exec adapter', () => {
     await a.dispose();
   });
 
+  it('keeps SDK item IDs local to one invocation while coalescing its updates', async () => {
+    const { ctx, items } = makeCtx();
+    const events: AnyRecord[] = [];
+    scriptThreads([{ id: 'thread', events }]);
+    const adapter = new CodexExecAdapter(ctx);
+    await adapter.start();
+    for (const text of ['first', 'second']) {
+      const message = { id: 'item_0', type: 'agent_message', text };
+      events.splice(0, events.length,
+        { type: 'item.started', item: { ...message, text: '' } },
+        { type: 'item.completed', item: message },
+        { type: 'item.completed', item: { id: 'item_1', type: 'web_search', query: text } },
+        { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });
+      await adapter.send({ text });
+      await vi.waitFor(() => expect(adapter.busy).toBe(false));
+    }
+    await adapter.dispose();
+    expect([...items.values()].map(i => i.kind === 'assistant' ? i.text : i.kind === 'tool' ? i.summary : i.kind))
+      .toEqual(['first', 'first', 'turn', 'second', 'second', 'turn']);
+  });
+
+  it('recovers legacy Exec replies on full and paged reload without rewriting the log', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'exec-order-'));
+    try {
+      const store = new SessionStore(dir);
+      const { meta } = makeCtx();
+      await store.load();
+      await store.upsert(meta);
+      const id = meta.id;
+      const reply = { id: 'item_0', kind: 'assistant' as const, ts: 2, text: 'first' };
+      await store.appendTranscript(id, { id: 'u1', kind: 'user', ts: 1, text: 'one' });
+      await store.appendTranscript(id, reply);
+      await store.appendTranscript(id, { id: 't1', kind: 'turn', ts: 3, status: 'completed', durationMs: 2 });
+      await store.appendTranscript(id, { id: 'u2', kind: 'user', ts: 4, text: 'two' });
+      await store.appendTranscript(id, { ...reply, text: 'partial' });
+      await store.appendTranscript(id, { ...reply, text: 'second' });
+      const prefixBytes = store.transcriptPrefixBytes(id);
+      await store.appendTranscript(id, { id: 't2', kind: 'turn', ts: 6, status: 'completed', durationMs: 2 });
+      const file = path.join(store.sessionDir(id), 'transcript.jsonl');
+      const original = await fs.readFile(file);
+      const ids = new Set<string>();
+      const rows = await store.readTranscript(id, { prefixBytes, ids });
+      expect(rows.map(i => i.kind === 'assistant' ? i.text : i.kind)).toEqual(['user', 'first', 'turn', 'user', 'second', 'turn']);
+      expect(rows[4]?.ts).toBeGreaterThanOrEqual(4);
+      expect([...ids]).toEqual(rows.slice(0, 5).map(i => i.id));
+      expect((await store.readTranscriptPage(id, {})).items).toEqual(rows);
+      const index = await store.getTranscriptIndex(id);
+      if (!index) throw new Error('Missing transcript index');
+      expect(await store.readTranscriptPrefixIds(id, index, await prefixBytes)).toEqual(ids);
+      expect(await store.readHousekeepTranscript(id)).toEqual(rows);
+      expect(await fs.readFile(file)).toEqual(original);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('starts a fresh thread and normalizes items, ref and usage', async () => {
     const { ctx, meta, events, items } = makeCtx();
     scriptThreads([
@@ -227,12 +284,10 @@ describe('codex-exec adapter', () => {
     expect(events.at(-1)).toEqual({ type: 'status', status: 'idle' });
     expect(meta.harnessRef.codexThreadId).toBe('thread-1');
 
-    const assistant = items.get('m1');
+    const [assistant, tool, reasoning] = items.values();
     expect(assistant && assistant.kind === 'assistant' && assistant.text).toBe('Hello');
     expect(assistant && assistant.kind === 'assistant' && assistant.streaming).toBe(false);
-    const tool = items.get('c1');
     expect(tool && tool.kind === 'tool' && [tool.name, tool.status, tool.exitCode, tool.output]).toEqual(['bash', 'done', 0, 'file.txt']);
-    const reasoning = items.get('r1');
     expect(reasoning && reasoning.kind === 'assistant' && reasoning.thinking).toBe('thinking');
 
     // input_tokens includes the cached subset: input is the uncached remainder (10 - 4), while the
@@ -291,7 +346,7 @@ describe('codex-exec adapter', () => {
     expect(sdk.startCalls).toHaveLength(1);
     expect(meta.harnessRef.codexThreadId).toBe('fresh-thread');
     expect(logs.some((l) => l.level === 'warn' && /resume failed/i.test(l.message))).toBe(true);
-    expect(items.get('m1') && (items.get('m1') as Extract<TranscriptItem, { kind: 'assistant' }>).text).toBe('recovered');
+    expect([...items.values()]).toContainEqual(expect.objectContaining({ kind: 'assistant', text: 'recovered' }));
     expect(turnItems(items).at(-1)?.status).toBe('completed');
     await a.dispose();
   });
