@@ -45,6 +45,12 @@ class Host {
     if (this.closing) return;
     this.closing = this.failed = true;
     this.stopReading();
+    // Losing a provider stream after dispatch is not evidence that the turn failed.
+    // EOF without a terminal frame lets the engine reconcile it as channel loss.
+    if (this.turn && this.adapter?.id === 'claude') {
+      this.turn = undefined;
+      return;
+    }
     this.finish('failed', 'Worker terminated');
     this.publish({ type: 'fatal', code, message });
   }
@@ -135,7 +141,8 @@ class Host {
       this.publish({ type: 'ready', adapter: { id: command.harness.id, runtime: 'sdk' },
         versions: { worker: '0.1.0', node: process.versions.node, harness: harnessVersion } });
     } catch (error) {
-      this.fatal('ADAPTER_START_FAILED', this.startupMessage(error));
+      this.fatal('ADAPTER_START_FAILED', command.harness.id === 'claude-code'
+        ? 'Claude Code text-only subscription could not be verified.' : this.startupMessage(error));
     }
   }
 
@@ -194,6 +201,10 @@ class Host {
   async close(): Promise<number> {
     this.closing = true;
     this.withdrawPending();
+    if (this.turn && this.adapter?.id === 'claude') {
+      this.failed = true;
+      this.turn = undefined;
+    }
     try {
       await this.adapter?.dispose();
       await this.startup;

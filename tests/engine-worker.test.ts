@@ -105,7 +105,17 @@ const native = (line: string) => JSON.stringify(JSON.parse(line, (_key, value: u
   return path.resolve('offline-worker-fixture', path.win32.basename(value));
 }));
 
-function fakeWorker({ holdTurn = false, holdStartup = false, question = false } = {}) {
+it('leaves an interrupted Claude transport without a fabricated terminal result', async () => {
+  const worker = fakeWorker({ lostChat: true });
+  worker.send(native(JOB.replace('"pi"', '"claude-code"').replace('"vocs-offline"', '"claude-code"')));
+  await worker.wait('ready');
+  worker.send(TURN);
+  expect(await worker.exited).toBe(1);
+  expect(worker.disposed()).toBe(true);
+  expect(worker.frames.map(frame => frame.type)).not.toContain('turn.finished');
+});
+
+function fakeWorker({ holdTurn = false, holdStartup = false, question = false, lostChat = false } = {}) {
   const input = new PassThrough();
   const startupGate = Promise.withResolvers<void>();
   const frames: Frame[] = [];
@@ -122,14 +132,15 @@ function fakeWorker({ holdTurn = false, holdStartup = false, question = false } 
     };
     settleExternally = finish;
     const adapter: HarnessAdapter = {
-      id: 'pi', busy: false,
+      id: lostChat ? 'claude' : 'pi', busy: false,
       start: async () => {
         started = true;
         if (holdStartup) await startupGate.promise;
-        ctx.updateRef({ piSessionFile: '/mock/session.jsonl' });
+        if (!lostChat) ctx.updateRef({ piSessionFile: '/mock/session.jsonl' });
       },
       send: async () => {
         ctx.emit({ type: 'status', status: 'running' });
+        if (lostChat) return ctx.emit({ type: 'status', status: 'error' });
         void ctx.requestApproval({ kind: question ? 'question' : 'file_change', title: 'Fixture approval', options: [] }).then((decision) => {
           decisions.push(decision.optionId);
           if (!holdTurn) finish();
