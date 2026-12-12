@@ -11,7 +11,7 @@ The pilot is offline-first. Live provider routes (ENG-10, ENG-11) are owner-oper
 | Path | Purpose |
 | --- | --- |
 | `bin/vocs-engine[.exe]` | The engine process and reference CLI (release build). |
-| `worker/worker.mjs` | The self-contained Node worker bundle. Every npm dependency is inlined and it imports only Node built-ins; the build fails if anything else stays external. The worker serves Pi only, so the Cursor SDK that desktop modules load lazily is replaced by a stub that throws. |
+| `worker/worker.mjs` | The self-contained Node worker bundle. Every npm dependency is inlined and it imports only Node built-ins; the build fails if anything else stays external. The worker supports offline Pi and foreground Claude text chat. The unused Cursor SDK is stubbed. |
 | `resources/pi/`, `resources/skills/vfeature/pi/builder-wake.ts` | Pi extensions the worker loads. Point `resources` in the serve config here. |
 | `ENGINE.md`, `LICENSE` | This guide and the licence. |
 | `manifest.json` | Version, target, source commit and whether the checkout had uncommitted changes, the wire protocol version (one version, read from `engine/protocol`, covers the client and worker protocols), worker and Pi SDK versions, external dependencies, and every file with its size and SHA-256. |
@@ -25,14 +25,14 @@ Supported targets are Windows and Linux on x64. Packaging or smoking on any othe
 | --- | --- | --- |
 | Node 22.19 or later | Yes | Runs `worker/worker.mjs`. Set `worker.program` to its absolute path, and put its directory on `worker.env.PATH`: a Pi turn starts the Pi SDK in a second Node process, found beside the `pi` shim or on that `PATH`. |
 | Pi SDK (`@earendil-works/pi-coding-agent`, version in `manifest.json`) | Only for Pi turns | Installed separately; set `harness.sdk` to its package directory. Not needed for `init`, `doctor` or Session admission. |
-| Official `claude` and `agy` CLIs | No | Only for the readiness probe in `doctor`. The engine never signs in or reads their credentials. |
+| Official `claude` and `agy` CLIs | No | Both are optional for `doctor`. Claude chat requires the official Claude Code CLI and a dedicated signed-in profile. No login or credential copying by the engine. |
 
 The package needs no Electron runtime or desktop install, and installs nothing globally. The engine opens no network listener (its transport is a file mailbox) and writes only under the state directory and the Session worker directories inside it; the smoke checks that a disposable home is left unchanged. It has no code that changes OS network or proxy settings, which no test observes.
 
 ## Install and check
 
 1. Verify the download: `sha256sum -c SHA256SUMS` on Linux, or compare `Get-FileHash -Algorithm SHA256` output with `SHA256SUMS` on Windows.
-2. Unpack anywhere you own. Nothing is written outside the directories you pass to the CLI.
+2. Unpack anywhere you own. Use disposable directories. Vendor CLIs may also manage their own profile and cache.
 3. Run `bin/vocs-engine --version`; it prints `{"engine_version": "<version>"}`.
 4. Choose a private state directory **outside** every Vocs Code desktop profile. The engine refuses (exit 2) a state directory or Job workspace inside `Vocs Code` or `Vocs Code (Dev)` under any appData root the desktop app may use: `%APPDATA%` and `%USERPROFILE%\AppData\Roaming` on Windows, `$XDG_CONFIG_HOME` and `~/.config` on Linux, plus a `VOCS_CODE_USER_DATA` override. If none of those variables is set, it refuses every directory rather than guess. A Roaming folder redirected somewhere that `APPDATA` does not name is not detected.
 5. `bin/vocs-engine init --state <state> --workspace <workspace> > <grant>`. **The grant file is a credential**; keep it private and out of logs.
@@ -67,6 +67,23 @@ On Windows add `SystemRoot` to `worker.env`. The worker environment is explicit 
 Process supervision is containment, **not a sandbox**: Windows uses a kill-on-close Job Object and Linux a process group. Run only trusted workers, as the account that owns the state directory.
 
 Default limits, all configurable under `limits` (see `engine/README.md` for the ranges): `max_workers` 2; 10 s for a worker's `ready`, 3 s for a turn outcome after a stop request, 2 s for exit after stdin closes and 2 s to observe termination after escalation; a 16 KiB stderr tail; 8 queued commands plus a reserved stop slot; 32 queued inbound messages. Fixed bounds: 4 MiB per wire line and mailbox frame, 64 pending mailbox requests, and 60 s before an uncollected reply expires.
+
+## Foreground subscription chat (owner pilot)
+
+**Not live-qualified.** Stop `serve` first. `chat` takes the same exclusive engine lock and never polls mailbox requests. This is a direct-user guard, not a security boundary against another program under the same OS user. Use only a trusted package and owner-controlled configuration. Do not use this with automated callers. The database upgrade to version 2 is forward-only: back up closed profiles first. Existing Sessions remain offline Pi.
+
+1. Initialize a separate private state directory with one **empty** disposable workspace as in step 5. Keep the original owner grant. A delegated grant, including one named `owner`, is insufficient.
+2. For Claude Code, use the official sign-in for a dedicated, privately owned `CLAUDE_CONFIG_DIR` on that machine. Do not put credentials in the config. Start with the package config above, remove the Pi environment variables, set `HOME` (Windows: `USERPROFILE`, `SystemRoot` and the applicable app data paths), and set `limits.start_timeout_ms` to 30000. Replace the entire `harness` with this shape using absolute paths and a supported model:
+
+   ```json
+   {"id":"claude-code","runtime":"sdk","model":{"provider":"claude-code","model":"<model-id>"},"sdk":"/opt/claude/cli.js","profile":"/private/claude-chat"}
+   ```
+
+   Here `sdk` names the official CLI executable or its `cli.js` entry, not an npm shell shim. `profile` is the dedicated Claude config directory. The adapter uses an empty tool set, no settings sources, no MCP servers and no persistent native conversation. It checks the CLI login and SDK account; this does not verify your remaining allowance. Do not proceed under an unknown billing route. Antigravity is blocked before Session creation: ACP sign-in does not prove tools can be disabled.
+3. From an attached terminal run `vocs-engine chat --state <state> --grant-file <grant> --workspace <workspace> --config <config>`. Enter text and put `/send` on its own line. Inspect the escaped text and route before typing the fresh confirmation code. Refusal, EOF or `/quit` exits. No slash commands, tools, fallback route or automatic retries. A follow-up in the same process uses the same conversation. If the writer or outcome is unknown, stop and reconcile before reuse.
+4. Reopen with the same arguments plus `--session-id <id>` to inspect journal history. A completed conversation is read-only after exit. Start a new Session for more chat. Keep the journal private: it contains the conversation.
+
+**Proof.** Offline: from the checkout run `node scripts/engine-chat-smoke.mjs <packaged-engine-binary> <packaged-worker.mjs>` with the same candidate. This exercises two confirmed turns via a fake CLI, reopen and ACP refusal. Live: owner only, after reviewing the route and vendor terms, initiate one synthetic turn and reopen on VOCS-PC (ENG-10), then repeat with independently authorized clean Linux (ENG-11). Record package digest, OS, CLI version, route, outcome and reopen separately, without account data, prompts or tokens. Record a blocked provider as blocked. Never use the test harness to drive a real account.
 
 ## Clean-host smoke
 
