@@ -259,7 +259,7 @@ export interface State {
   refreshAvailability(): Promise<void>;
   recordHarnessAvailability(harness: HarnessId, availability: HarnessAvailability): void;
   setHarnessUpdates(updates: Partial<Record<HarnessId, HarnessUpdate>>): void;
-  checkHarnessUpdates(ids?: HarnessId[], opts?: { silent?: boolean }): Promise<Partial<Record<HarnessId, HarnessUpdate>>>;
+  checkHarnessUpdates(ids?: HarnessId[], opts?: { silent?: boolean; background?: boolean }): Promise<Partial<Record<HarnessId, HarnessUpdate>>>;
   /** Fetches a model catalog only when that lane has no cached or pending entry. */
   ensureModelCatalog(harness: HarnessId, piRuntime?: PiRuntime): Promise<void>;
   /** `refresh` skips main's 7-day catalog cache: the user's explicit recheck. */

@@ -12,6 +12,7 @@ import { readCodexSubscriptionQuota } from '../harness/codex-quota';
 import { listHarnessModels } from '../harness/registry';
 import { assertHarnessId, openAntigravityUsage, openHarnessLogin, readHarnessSetup, withAppCredentials } from '../harness-setup';
 import { isProviderCatalogStale, providersForHarness, refreshHarnessProviders } from '../models/provider-refresh';
+import { mergeCodexCatalog } from '../models/codex-catalog';
 import { enrichModelsFromProviders } from '../models/static-models';
 import { PiConfigStore, runPiCommand } from '../pi-config';
 import { HARNESS_PACKAGES, type ToolName } from '../runtime';
@@ -135,34 +136,68 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   });
 
   const providerRefreshInflight = new Map<string, Promise<ModelInfo[] | null>>();
-  const saveProviders = async (providers: ProviderConfig[]) => {
+  let codexForPiInflight: Promise<ModelInfo[]> | undefined;
+  const saveProviders = async (providers: ProviderConfig[], info: { modelsChanged: boolean }) => {
     const next = await settings.update({ providers });
-    deps.push(PUSH_CHANNELS.settingsChanged, next);
+    if (info.modelsChanged) deps.push(PUSH_CHANNELS.settingsChanged, next);
   };
-  const resolveCodexModelsForPi = async (forceRefresh: boolean): Promise<ModelInfo[]> => {
-    const cached = await modelCatalog().peek('codex');
-    if (!forceRefresh && cached?.length) return cached;
-    const codexBin = runtime.resolve('codex');
-    if (!codexBin) return cached ?? [];
-    try {
-      const live = await withTimeout(listCodexModels(codexBin.path), forceRefresh ? 10_000 : 8_000, 'codex model list for pi');
-      if (live.length) return live;
-    } catch (e) {
-      deps.log('debug', `codex model list for pi skipped: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    return cached ?? [];
+  const fingerprintProviders = (harness: HarnessId, providers: readonly ProviderConfig[]) => {
+    const relevant = new Set(providersForHarness(harness, providers).map((p) => p.id));
+    // Strip `modelsUpdatedAt` so timestamp-only TTL refreshes never bust disk caches, and scope to
+    // providers that feed or enrich this harness so unrelated provider refreshes stay isolated.
+    return providers
+      .filter((p) => relevant.has(p.id) || (p.enabled && p.kind === 'openrouter'))
+      .map(({ modelsUpdatedAt: _ignored, ...rest }) => rest);
   };
   const catalogFingerprint = (harness: HarnessId, s: ReturnType<typeof settings.get>): string => {
     const binary = HARNESS_BINARY[harness];
     const codexPath = harness === 'pi' ? runtime.resolve('codex')?.path ?? null : null;
-    return JSON.stringify([harness, s.modelOverrides, s.providers, s.binaries, s.claude, binary ? runtime.resolve(binary)?.path ?? null : null, codexPath]);
+    return JSON.stringify([harness, s.modelOverrides, fingerprintProviders(harness, s.providers), s.binaries, s.claude, binary ? runtime.resolve(binary)?.path ?? null : null, codexPath]);
+  };
+  const fetchAndCacheCodexModels = async (timeoutMs: number): Promise<ModelInfo[]> => {
+    const codexBin = runtime.resolve('codex');
+    if (!codexBin) return [];
+    if (!codexForPiInflight) {
+      codexForPiInflight = (async () => {
+        try {
+          const live = await withTimeout(listCodexModels(codexBin.path), timeoutMs, 'codex model list for pi');
+          if (live.length) {
+            const latest = settings.get();
+            await modelCatalog().store('codex', catalogFingerprint('codex', latest), mergeCodexCatalog(live, latest));
+          }
+          return live;
+        } catch (e) {
+          deps.log('debug', `codex model list for pi skipped: ${e instanceof Error ? e.message : String(e)}`);
+          return [];
+        }
+      })().finally(() => {
+        codexForPiInflight = undefined;
+      });
+    }
+    return codexForPiInflight;
+  };
+  const resolveCodexModelsForPi = async (forceRefresh: boolean, onBackgroundRefreshed?: (models: ModelInfo[]) => void): Promise<ModelInfo[]> => {
+    const state = await modelCatalog().peekState('codex');
+    if (!forceRefresh && state) {
+      if (state.stale && onBackgroundRefreshed) {
+        void fetchAndCacheCodexModels(8_000).then((live) => {
+          if (live.length) onBackgroundRefreshed(live);
+        }).catch((e) => {
+          deps.log('debug', `background codex model refresh for pi failed: ${e instanceof Error ? e.message : String(e)}`);
+        });
+      }
+      return state.models;
+    }
+    const live = await fetchAndCacheCodexModels(forceRefresh ? 10_000 : 8_000);
+    return live.length ? live : state?.models ?? [];
   };
 
-  handle('harness:models', async ({ harness, refresh, piRuntime }) => {
+  handle('harness:models', async ({ harness, refresh, piRuntime }, actor) => {
     assertHarnessId(harness);
     const getApiKey = providerSecrets((id) => secrets.get(id));
     const force = refresh === true;
-    if (force) {
+    const allowProviderRefresh = actor !== 'agent';
+    if (force && allowProviderRefresh) {
       await refreshHarnessProviders({
         harness,
         getProviders: () => settings.get().providers,
@@ -176,8 +211,39 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
     const current = settings.get();
     if (harness === 'pi' && piRuntime === 'sdk') {
       // The SDK reads the live Pi profile. Do not read or overwrite the existing CLI disk cache.
-      const codexModels = await resolveCodexModelsForPi(force);
-      const result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey, codexModels });
+      const pushSdkFresh = (fresh: { models: ModelInfo[]; error?: string }) => {
+        if (!fresh.error && fresh.models.length) {
+          deps.push(PUSH_CHANNELS.modelCatalogChanged, {
+            harness,
+            piRuntime,
+            models: enrichModelsFromProviders(fresh.models, settings.get().providers)
+          });
+        }
+      };
+      const codexState = await modelCatalog().peekState('codex');
+      let codexModels: ModelInfo[];
+      let result: { models: ModelInfo[]; error?: string };
+      if (force) {
+        codexModels = await resolveCodexModelsForPi(true);
+        result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey, codexModels });
+      } else if (codexState) {
+        codexModels = await resolveCodexModelsForPi(false, (live) => {
+          void listHarnessModels({ harness, piRuntime, settings: settings.get(), runtime, getApiKey, codexModels: live })
+            .then(pushSdkFresh)
+            .catch((e) => deps.log('debug', `background pi-sdk codex refresh failed: ${e instanceof Error ? e.message : String(e)}`));
+        });
+        result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey, codexModels });
+      } else {
+        // Probe Pi SDK first when no Codex cache exists so users without `openai-codex` never wait on Codex.
+        result = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey, codexModels: [] });
+        if (result.models.some((m) => m.provider === 'openai-codex')) {
+          codexModels = await resolveCodexModelsForPi(false);
+          if (codexModels.length) {
+            const supplemented = await listHarnessModels({ harness, piRuntime, settings: current, runtime, getApiKey, codexModels });
+            if (!supplemented.error && supplemented.models.length) result = supplemented;
+          }
+        }
+      }
       const models = enrichModelsFromProviders(result.models, current.providers);
       if (force && !result.error && models.length) {
         deps.push(PUSH_CHANNELS.modelCatalogChanged, { harness, piRuntime, models });
@@ -188,11 +254,6 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
     // with 6-hour stale-while-revalidate background refreshes, unless the user asks for a recheck.
     // The fingerprint is what discovery reads besides keys (a key change clears the cache): a new
     // endpoint, override or binary misses instead of going stale.
-    const discover = async (forceRefresh: boolean) => {
-      const latest = settings.get();
-      const codexModels = harness === 'pi' ? await resolveCodexModelsForPi(forceRefresh) : undefined;
-      return listHarnessModels({ harness, settings: latest, runtime, getApiKey, codexModels });
-    };
     const pushFresh = (fresh: { models: ModelInfo[]; error?: string }) => {
       if (!fresh.error && fresh.models.length) {
         deps.push(PUSH_CHANNELS.modelCatalogChanged, {
@@ -200,6 +261,23 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
           models: enrichModelsFromProviders(fresh.models, settings.get().providers)
         });
       }
+    };
+    const discover = async (forceRefresh: boolean) => {
+      const latest = settings.get();
+      const resolveCodexModels = harness === 'pi'
+        ? () => resolveCodexModelsForPi(forceRefresh, (live) => {
+            const snap = settings.get();
+            void modelCatalog().get(
+              'pi',
+              catalogFingerprint('pi', snap),
+              () => listHarnessModels({ harness: 'pi', settings: snap, runtime, getApiKey, codexModels: live }),
+              { refresh: true }
+            ).then(pushFresh).catch((e) => {
+              deps.log('debug', `background pi codex catalog refresh failed: ${e instanceof Error ? e.message : String(e)}`);
+            });
+          })
+        : undefined;
+      return listHarnessModels({ harness, settings: latest, runtime, getApiKey, resolveCodexModels });
     };
     const fingerprint = catalogFingerprint(harness, current);
     const result = await modelCatalog().get(
@@ -216,8 +294,8 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
       deps.push(PUSH_CHANNELS.modelCatalogChanged, { harness, models: enriched });
     }
     // If any enabled provider feeding this harness has a stale catalog, refresh it in the
-    // background and push the updated harness catalog once saved.
-    if (!force && providersForHarness(harness, current.providers).some((p) => isProviderCatalogStale(p))) {
+    // background and push the updated harness catalog only when its model list actually changed.
+    if (!force && allowProviderRefresh && providersForHarness(harness, current.providers).some((p) => isProviderCatalogStale(p))) {
       void refreshHarnessProviders({
         harness,
         getProviders: () => settings.get().providers,
@@ -226,8 +304,8 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
         force: false,
         inflight: providerRefreshInflight,
         log: deps.log
-      }).then(async (updated) => {
-        if (!updated) return;
+      }).then(async ({ modelsChanged }) => {
+        if (!modelsChanged) return;
         const latest = settings.get();
         const fresh = await modelCatalog().get(harness, catalogFingerprint(harness, latest), () => discover(false));
         pushFresh(fresh);
@@ -256,6 +334,9 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   });
 
   handle('harness:checkUpdates', async (req) => {
+    if (req && 'background' in req && req.background && process.env.VOCS_CODE_UPDATER_DISABLE === '1') {
+      return {};
+    }
     const ids: HarnessId[] = req && 'ids' in req && req.ids?.length ? req.ids : ['claude', 'codex', 'pi', 'acp'];
     const updates = await runtime.checkUpdates(ids);
     for (const [id, u] of Object.entries(updates)) {

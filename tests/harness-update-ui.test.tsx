@@ -328,4 +328,34 @@ describe('harness login updates', () => {
     });
     expect(invokeMock).toHaveBeenCalledWith('settings:update', { autoUpdateManagedHarnesses: true });
   });
+
+  it('preserves renderer modelCatalog when settingsChanged only updates provider modelsUpdatedAt timestamps', () => {
+    const openrouter = {
+      id: 'openrouter',
+      kind: 'openrouter' as const,
+      name: 'OpenRouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      hasApiKey: true,
+      models: [{ id: 'openai/gpt-6.3-astra', provider: 'openrouter', displayName: 'GPT-6.3 Astra' }],
+      enabled: true,
+      modelsUpdatedAt: 1_000
+    };
+    const before = { ...baseSettings, providers: [openrouter] } as AppSettings;
+    const afterTimestampOnly = { ...baseSettings, providers: [{ ...openrouter, modelsUpdatedAt: 2_000 }] } as AppSettings;
+    const afterModelAdded = {
+      ...baseSettings,
+      providers: [{ ...openrouter, modelsUpdatedAt: 3_000, models: [...openrouter.models, { id: 'openai/gpt-6.4', provider: 'openrouter', displayName: 'GPT-6.4' }] }]
+    } as AppSettings;
+
+    useStore.setState({
+      settings: before,
+      modelCatalog: { codex: { models: newModels, loading: false }, claude: { models: oldModels, loading: false } }
+    });
+    useStore.getState().setSettings(afterTimestampOnly);
+    expect(useStore.getState().modelCatalog.codex?.models).toEqual(newModels);
+    expect(useStore.getState().modelCatalog.claude?.models).toEqual(oldModels);
+
+    useStore.getState().setSettings(afterModelAdded);
+    expect(useStore.getState().modelCatalog).toEqual({});
+  });
 });

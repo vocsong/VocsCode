@@ -216,7 +216,13 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       set((s) => {
         // Discovery and its last-good fallback belong to this configuration. Do not resurrect a
         // removed endpoint or an old runtime's catalog after a settings change or in-flight probe.
-        const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude];
+        // Ignore `modelsUpdatedAt` timestamp bumps so unchanged TTL refreshes never wipe catalogs.
+        const catalogInputs = (value: AppSettings) => [
+          value.modelOverrides,
+          value.providers.map(({ modelsUpdatedAt: _ignored, ...rest }) => rest),
+          value.binaries,
+          value.claude
+        ];
         const stale = !!s.settings && JSON.stringify(catalogInputs(s.settings)) !== JSON.stringify(catalogInputs(settings));
         if (stale) return { settings, modelCatalog: {} };
         if ((s.settings?.pi?.sdkPath?.trim() || undefined) !== (settings.pi?.sdkPath?.trim() || undefined)) return { settings, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
@@ -274,7 +280,10 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
 
     async checkHarnessUpdates(ids, opts) {
       try {
-        const updates = (await invoke('harness:checkUpdates', ids?.length ? { ids } : undefined)) ?? {};
+        const req = ids?.length || opts?.background
+          ? { ...(ids?.length ? { ids } : {}), ...(opts?.background ? { background: true } : {}) }
+          : undefined;
+        const updates = (await invoke('harness:checkUpdates', req)) ?? {};
         get().setHarnessUpdates(updates);
         return updates;
       } catch (e) {

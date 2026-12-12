@@ -67,25 +67,25 @@ describe('provider catalog freshness', () => {
     });
 
     let stored = initialProviders;
-    const updatedCalls: ProviderConfig[][] = [];
+    const updatedCalls: Array<{ providers: ProviderConfig[]; modelsChanged: boolean }> = [];
     const freshOr: ModelInfo[] = [{ id: 'openai/gpt-6.3-astra', provider: 'openrouter', displayName: 'GPT-6.3 Astra' }];
     const freshDs: ModelInfo[] = [{ id: 'deepseek-v4-pro', provider: 'deepseek', displayName: 'DeepSeek V4 Pro' }];
     const fetchModels = vi.fn(async (p: ProviderConfig) => (p.id === 'openrouter' ? freshOr : freshDs));
 
     // Non-forced: refreshes stale openrouter (public /models), skips fresh deepseek.
-    const changed1 = await refreshHarnessProviders({
+    const res1 = await refreshHarnessProviders({
       harness: 'codex',
       getProviders: () => stored,
       getSecret: async (id) => (id === 'deepseek' ? 'sk-ds' : undefined),
-      saveProviders: async (next) => {
+      saveProviders: async (next, info) => {
         stored = next;
-        updatedCalls.push(next);
+        updatedCalls.push({ providers: next, modelsChanged: info.modelsChanged });
       },
       force: false,
       now: () => now,
       fetchModels
     });
-    expect(changed1).toBe(true);
+    expect(res1).toEqual({ updated: true, modelsChanged: true });
     expect(fetchModels).toHaveBeenCalledTimes(1);
     expect(fetchModels.mock.calls[0]?.[0].id).toBe('openrouter');
     expect(stored.find((p) => p.id === 'openrouter')?.models).toEqual(freshOr);
@@ -93,21 +93,39 @@ describe('provider catalog freshness', () => {
 
     // Forced: refreshes both openrouter and keyed deepseek; unkeyed providers are skipped without error.
     fetchModels.mockClear();
-    const changed2 = await refreshHarnessProviders({
+    const res2 = await refreshHarnessProviders({
       harness: 'codex',
       getProviders: () => stored,
       getSecret: async (id) => (id === 'deepseek' ? 'sk-ds' : undefined),
-      saveProviders: async (next) => {
+      saveProviders: async (next, info) => {
         stored = next;
-        updatedCalls.push(next);
+        updatedCalls.push({ providers: next, modelsChanged: info.modelsChanged });
       },
       force: true,
       now: () => now + 500,
       fetchModels
     });
-    expect(changed2).toBe(true);
+    expect(res2).toEqual({ updated: true, modelsChanged: true });
     expect(fetchModels.mock.calls.map(([p]) => p.id).sort()).toEqual(['deepseek', 'openrouter']);
     expect(stored.find((p) => p.id === 'deepseek')?.models).toEqual(freshDs);
+
+    // Timestamp-only refresh (identical model lists) reports modelsChanged: false so caches stay intact.
+    fetchModels.mockClear();
+    const res3 = await refreshHarnessProviders({
+      harness: 'codex',
+      getProviders: () => stored,
+      getSecret: async (id) => (id === 'deepseek' ? 'sk-ds' : undefined),
+      saveProviders: async (next, info) => {
+        stored = next;
+        updatedCalls.push({ providers: next, modelsChanged: info.modelsChanged });
+      },
+      force: true,
+      now: () => now + 1000,
+      fetchModels
+    });
+    expect(res3).toEqual({ updated: true, modelsChanged: false });
+    expect(updatedCalls.at(-1)?.modelsChanged).toBe(false);
+    expect(stored.find((p) => p.id === 'deepseek')?.modelsUpdatedAt).toBe(now + 1000);
   });
 
   it('keeps existing models when a provider fetch fails', async () => {
@@ -117,7 +135,7 @@ describe('provider catalog freshness', () => {
     let stored = base.providers.map((p) => (p.id === 'openrouter' ? { ...p, enabled: true, models: existing } : { ...p, enabled: false }));
     const saveProviders = vi.fn(async (next: ProviderConfig[]) => { stored = next; });
     const log = vi.fn();
-    const changed = await refreshHarnessProviders({
+    const res = await refreshHarnessProviders({
       harness: 'codex',
       getProviders: () => stored,
       getSecret: async () => undefined,
@@ -127,7 +145,7 @@ describe('provider catalog freshness', () => {
       fetchModels: async () => { throw new Error('network down'); },
       log
     });
-    expect(changed).toBe(false);
+    expect(res).toEqual({ updated: false, modelsChanged: false });
     expect(saveProviders).not.toHaveBeenCalled();
     expect(stored.find((p) => p.id === 'openrouter')?.models).toEqual(existing);
     expect(log).toHaveBeenCalled();
@@ -137,7 +155,7 @@ describe('provider catalog freshness', () => {
     const base = defaultSettings();
     const stored = base.providers.map((p) => (p.id === 'openrouter' ? { ...p, enabled: true, models: [] } : { ...p, enabled: false }));
     const fetchModels = vi.fn(async () => [{ id: 'openai/gpt-6.3-astra', provider: 'openrouter', displayName: 'GPT-6.3 Astra' }]);
-    const changed = await refreshHarnessProviders({
+    const res = await refreshHarnessProviders({
       harness: 'codex',
       getProviders: () => stored,
       getSecret: async () => undefined,
@@ -145,7 +163,7 @@ describe('provider catalog freshness', () => {
       force: true,
       fetchModels
     });
-    expect(changed).toBe(false);
+    expect(res).toEqual({ updated: false, modelsChanged: false });
     expect(fetchModels).not.toHaveBeenCalled();
   });
 });

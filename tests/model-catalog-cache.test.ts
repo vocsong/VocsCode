@@ -187,4 +187,33 @@ describe('ModelCatalogCache', () => {
     expect(onRevalidated).not.toHaveBeenCalled();
     expect(await cache.peek('codex')).toBeUndefined();
   });
+
+  it('does not let a slower background revalidation overwrite a newer forced refresh, and tracks peekState / store', async () => {
+    let now = 1_000_000;
+    const cache = new ModelCatalogCache(await tmp(), { now: () => now });
+    const astra: ModelInfo = { id: 'gpt-6.3-astra', provider: 'openai', displayName: 'GPT-6.3 Astra' };
+    let releaseBg!: (v: { models: ModelInfo[] }) => void;
+
+    await cache.store('pi', 'fp', [opus]);
+    expect(await cache.peekState('pi')).toEqual({ models: [opus], stale: false });
+
+    now += MODEL_CATALOG_REVALIDATE_MS + 1;
+    expect(await cache.peekState('pi')).toEqual({ models: [opus], stale: true });
+
+    const onRevalidated = vi.fn();
+    const bgDiscover = vi.fn(() => new Promise<{ models: ModelInfo[] }>((r) => { releaseBg = r; }));
+    expect(await cache.get('pi', 'fp', bgDiscover, { onRevalidated })).toEqual({ models: [opus] });
+    await vi.waitFor(() => expect(releaseBg).toBeTypeOf('function'));
+
+    // User clicks explicit Recheck while the background revalidation is still in flight.
+    const forced = await cache.get('pi', 'fp', async () => ({ models: [opus, astra] }), { refresh: true });
+    expect(forced).toEqual({ models: [opus, astra] });
+
+    // Background revalidation finishes late with older data: must be discarded, not overwrite forced result.
+    releaseBg({ models: [sonnet] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onRevalidated).not.toHaveBeenCalled();
+    expect(await cache.peek('pi')).toEqual([opus, astra]);
+  });
 });

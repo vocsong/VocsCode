@@ -167,35 +167,46 @@ export async function piCliProfileProvidesBuilderWatch(
   return false;
 }
 
+export async function piSupplementalEntries(
+  ctx: HarnessContext,
+  mode: 'cli' | 'sdk',
+  extra?: readonly ModelInfo[]
+): Promise<SupplementalModelEntry[]> {
+  const cachedCodex = extra ?? (await ctx.cachedCodexModels?.().catch((e) => {
+    ctx.log('debug', `cached codex models read failed: ${errorMessage(e)}`);
+    return [];
+  })) ?? [];
+  // CLI sessions supplement both app providers and live Codex models; SDK sessions only
+  // supplement live Codex models so unfiltered static models excluded by the SDK probe are not
+  // injected behind the catalog's back.
+  const codex = codexModelsForPi(cachedCodex);
+  const supplement = mode === 'sdk' ? codex : piCatalogSupplement(ctx.settings(), codex);
+  return supplement.map((m) => ({
+    provider: m.provider,
+    id: m.id,
+    displayName: m.displayName,
+    supportsImages: m.supportsImages,
+    supportsReasoning: m.supportsReasoning,
+    contextWindow: m.contextWindow,
+    maxOutputTokens: m.maxOutputTokens,
+    pricing: m.pricing
+  }));
+}
+
 export async function writePiSupplementalModels(
   ctx: HarnessContext,
   modelsFile: string | null,
-  extra?: readonly ModelInfo[],
-  includeRef?: ModelRef
-): Promise<void> {
-  if (!modelsFile) return;
+  mode: 'cli' | 'sdk' = 'cli',
+  extra?: readonly ModelInfo[]
+): Promise<SupplementalModelEntry[]> {
+  if (!modelsFile) return [];
   try {
-    const cachedCodex = extra ?? (await ctx.cachedCodexModels?.().catch((e) => {
-      ctx.log('debug', `cached codex models read failed: ${errorMessage(e)}`);
-      return [];
-    })) ?? [];
-    const supplement = piCatalogSupplement(ctx.settings(), codexModelsForPi(cachedCodex));
-    const entries: SupplementalModelEntry[] = supplement.map((m) => ({
-      provider: m.provider,
-      id: m.id,
-      displayName: m.displayName,
-      supportsImages: m.supportsImages,
-      supportsReasoning: m.supportsReasoning,
-      contextWindow: m.contextWindow,
-      maxOutputTokens: m.maxOutputTokens,
-      pricing: m.pricing
-    }));
-    if (includeRef?.provider && includeRef.model && !entries.some((e) => e.provider === includeRef.provider && e.id === includeRef.model)) {
-      entries.push({ provider: includeRef.provider, id: includeRef.model });
-    }
+    const entries = await piSupplementalEntries(ctx, mode, extra);
     await fs.writeFile(modelsFile, JSON.stringify(entries), 'utf8');
+    return entries;
   } catch (e) {
     ctx.log('debug', `failed to write pi supplemental models file: ${errorMessage(e)}`);
+    return [];
   }
 }
 
@@ -273,7 +284,7 @@ export async function preparePiLaunch(
   const effortFile = path.join(sessionDir, 'reasoning-effort.json');
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
   const modelsFile = path.join(sessionDir, 'supplemental-models.json');
-  await writePiSupplementalModels(ctx, modelsFile, undefined, meta.config.model);
+  await writePiSupplementalModels(ctx, modelsFile, selected.mode);
 
   const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_PI_MODELS_FILE: modelsFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.

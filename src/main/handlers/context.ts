@@ -120,9 +120,11 @@ export interface HandlerRegistry {
   shutdown(): Promise<void>;
 }
 
+export type HandlerActor = 'user' | 'agent' | 'desktop';
+
 export type RegisterHandler = <K extends IpcChannel>(
   channel: K,
-  fn: (req: IpcRequest<K>) => Promise<IpcResponse<K>> | IpcResponse<K>
+  fn: (req: IpcRequest<K>, actor?: HandlerActor) => Promise<IpcResponse<K>> | IpcResponse<K>
 ) => void;
 
 export interface KnowledgeScope {

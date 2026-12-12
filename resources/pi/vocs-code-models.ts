@@ -145,7 +145,9 @@ export default function vocsCodeModels(pi: PiLike): void {
   };
 
   pi.on('session_start', (_event, ctx) => {
-    sync(ctx);
+    const ready = Boolean(nonce && process.env.VOCS_CODE_PI_MODELS_FILE);
+    ctx.ui.notify('VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce, capability: 'models', ready }), 'info');
+    if (ready) sync(ctx);
   });
 
   pi.registerCommand(PI_MODELS_SYNC_COMMAND, {

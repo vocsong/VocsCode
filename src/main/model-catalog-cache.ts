@@ -49,8 +49,14 @@ export class ModelCatalogCache {
   private loading: Promise<void> | undefined;
   private readonly inflight = new Map<string, Promise<ModelDiscovery>>();
   private readonly revalidating = new Map<string, Promise<void>>();
+  /** Per-harness write sequence: a slower background revalidation must not overwrite a newer Recheck. */
+  private readonly entrySeq = new Map<HarnessId, number>();
   /** Bumped by clear(): a discovery that started before it must not write its result back. */
   private generation = 0;
+
+  private bumpEntrySeq(harness: HarnessId): void {
+    this.entrySeq.set(harness, (this.entrySeq.get(harness) ?? 0) + 1);
+  }
 
   constructor(
     private readonly dir: string | undefined,
@@ -121,6 +127,7 @@ export class ModelCatalogCache {
     const run = (async () => {
       const result = await discover();
       if (!result.error && result.models.length && generation === this.generation) {
+        this.bumpEntrySeq(harness);
         entries[harness] = { at: this.now(), fingerprint, models: result.models };
         await this.persist();
       }
@@ -136,12 +143,29 @@ export class ModelCatalogCache {
 
   /** Read-only snapshot of a cached harness catalog (within TTL), without running discovery. */
   async peek(harness: HarnessId): Promise<ModelInfo[] | undefined> {
+    return (await this.peekState(harness))?.models;
+  }
+
+  /** Read-only snapshot with staleness flag (`age >= revalidateMs`), without running discovery. */
+  async peekState(harness: HarnessId): Promise<{ models: ModelInfo[]; stale: boolean } | undefined> {
     const entries = await this.load();
     const hit = entries[harness];
     const ttl = this.opts.ttlMs ?? MODEL_CATALOG_TTL_MS;
+    const revalidateMs = this.opts.revalidateMs ?? MODEL_CATALOG_REVALIDATE_MS;
     if (!hit || !Array.isArray(hit.models) || !hit.models.length) return undefined;
     const age = this.now() - hit.at;
-    return age >= 0 && age < ttl ? hit.models : undefined;
+    if (age < 0 || age >= ttl) return undefined;
+    return { models: hit.models, stale: age >= revalidateMs };
+  }
+
+  /** Persists an already-discovered clean catalog for `harness` so sibling callers share it. */
+  async store(harness: HarnessId, fingerprintSource: string, models: ModelInfo[]): Promise<void> {
+    if (!models.length) return;
+    const entries = await this.load();
+    const fingerprint = createHash('sha256').update(fingerprintSource).digest('hex');
+    this.bumpEntrySeq(harness);
+    entries[harness] = { at: this.now(), fingerprint, models };
+    await this.persist();
   }
 
   private revalidateInBackground(
@@ -154,10 +178,12 @@ export class ModelCatalogCache {
     const bgKey = `${harness}\0${fingerprint}`;
     if (this.revalidating.has(bgKey)) return;
     const generation = this.generation;
+    const startSeq = this.entrySeq.get(harness) ?? 0;
     const task = (async () => {
       try {
         const result = await discover();
-        if (!result.error && result.models.length && generation === this.generation) {
+        if (!result.error && result.models.length && generation === this.generation && (this.entrySeq.get(harness) ?? 0) === startSeq) {
+          this.bumpEntrySeq(harness);
           entries[harness] = { at: this.now(), fingerprint, models: result.models };
           await this.persist();
           try {
@@ -182,6 +208,7 @@ export class ModelCatalogCache {
     this.generation++;
     const ids = harness ? [harness] : (Object.keys(entries) as HarnessId[]);
     const removed = ids.filter((id) => entries[id]);
+    for (const id of ids) this.bumpEntrySeq(id);
     for (const id of removed) delete entries[id];
     // Nothing cached means nothing to rewrite: a key change must not create the file.
     if (removed.length) await this.persist();

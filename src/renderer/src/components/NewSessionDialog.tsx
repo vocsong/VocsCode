@@ -571,7 +571,7 @@ export function NewSessionDialog() {
         : UPDATE_INSTALL_ID[harness]
           ? [harness]
           : [];
-      if (checkIds.length) void checkHarnessUpdates(checkIds, { silent: true });
+      if (checkIds.length) void checkHarnessUpdates(checkIds, { silent: true, background: true });
     }
   };
 

@@ -50,11 +50,18 @@ function isLocalProvider(provider: ProviderConfig): boolean {
   return provider.kind === 'ollama' || provider.kind === 'lmstudio';
 }
 
+export interface RefreshHarnessProvidersResult {
+  /** True when at least one provider fetched successfully and saved an updated `modelsUpdatedAt`. */
+  updated: boolean;
+  /** True when at least one provider's model list actually changed compared to what was saved. */
+  modelsChanged: boolean;
+}
+
 export interface RefreshHarnessProvidersOptions {
   harness: HarnessId;
   getProviders: () => ProviderConfig[];
   getSecret: (id: string) => Promise<string | undefined>;
-  saveProviders: (providers: ProviderConfig[]) => Promise<void>;
+  saveProviders: (providers: ProviderConfig[], info: { modelsChanged: boolean }) => Promise<void>;
   force: boolean;
   now?: () => number;
   ttlMs?: number;
@@ -67,9 +74,10 @@ export interface RefreshHarnessProvidersOptions {
 
 /**
  * Refreshes eligible enabled providers for `harness` and saves any non-empty updates.
- * Returns true when at least one provider catalog was updated and saved. Never throws.
+ * Distinguishes timestamp-only refreshes from actual model list changes so unchanged catalogs
+ * do not bust disk caches or reset open pickers. Never throws.
  */
-export async function refreshHarnessProviders(opts: RefreshHarnessProvidersOptions): Promise<boolean> {
+export async function refreshHarnessProviders(opts: RefreshHarnessProvidersOptions): Promise<RefreshHarnessProvidersResult> {
   const now = opts.now ?? Date.now;
   const ttlMs = opts.ttlMs ?? PROVIDER_MODELS_TTL_MS;
   const fetchModels = opts.fetchModels ?? fetchProviderModels;
@@ -79,7 +87,7 @@ export async function refreshHarnessProviders(opts: RefreshHarnessProvidersOptio
     if (!opts.force && isLocalProvider(p)) return false;
     return true;
   });
-  if (!candidates.length) return false;
+  if (!candidates.length) return { updated: false, modelsChanged: false };
 
   const updates = new Map<string, { models: ModelInfo[]; updatedAt: number }>();
   await Promise.all(
@@ -120,12 +128,15 @@ export async function refreshHarnessProviders(opts: RefreshHarnessProvidersOptio
     })
   );
 
-  if (!updates.size) return false;
+  if (!updates.size) return { updated: false, modelsChanged: false };
   const latest = opts.getProviders();
+  let modelsChanged = false;
   const next = latest.map((p) => {
     const hit = updates.get(p.id);
-    return hit ? { ...p, models: hit.models, modelsUpdatedAt: hit.updatedAt } : p;
+    if (!hit) return p;
+    if (JSON.stringify(p.models) !== JSON.stringify(hit.models)) modelsChanged = true;
+    return { ...p, models: hit.models, modelsUpdatedAt: hit.updatedAt };
   });
-  await opts.saveProviders(next);
-  return true;
+  await opts.saveProviders(next, { modelsChanged });
+  return { updated: true, modelsChanged };
 }

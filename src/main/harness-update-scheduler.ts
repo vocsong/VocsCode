@@ -16,6 +16,10 @@ export interface HarnessUpdateSchedulerDeps {
   availability: () => Promise<Partial<Record<HarnessId, HarnessAvailability>>>;
   install: (id: InstallableHarness) => Promise<{ ok: boolean; log: string }>;
   autoUpdateEnabled: () => boolean;
+  /** Returns true when a live session is using `pkg` so unattended installs defer instead of racing a running binary. */
+  hasActiveSession?: (pkg: InstallableHarness) => boolean;
+  /** Runs after one or more managed binaries finish updating so open windows get fresh model catalogs. */
+  onInstalled?: (packages: InstallableHarness[]) => Promise<void> | void;
   push: (updates: Partial<Record<HarnessId, HarnessUpdate>>) => void;
   log?: (level: 'debug' | 'info' | 'warn', message: string) => void;
   initialDelayMs?: number;
@@ -81,21 +85,32 @@ export class HarnessUpdateScheduler {
         }
         if (!toInstall.size) return;
 
-        let installedAny = false;
+        const installed: InstallableHarness[] = [];
         for (const pkg of toInstall) {
           if (this.stopped) return;
+          if (this.deps.hasActiveSession?.(pkg)) {
+            this.deps.log?.('info', `deferring auto-update of ${pkg}: active session is using this runtime`);
+            continue;
+          }
           this.deps.log?.('info', `auto-updating managed harness CLI: ${pkg}`);
           try {
             const res = await this.deps.install(pkg);
-            if (res.ok) installedAny = true;
+            if (res.ok) installed.push(pkg);
             else this.deps.log?.('warn', `auto-update of ${pkg} failed`);
           } catch (e) {
             this.deps.log?.('warn', `auto-update of ${pkg} failed: ${errorMessage(e)}`);
           }
         }
-        if (installedAny && !this.stopped) {
+        if (installed.length && !this.stopped) {
           const fresh = await this.deps.checkUpdates();
           if (!this.stopped) this.deps.push(fresh);
+          if (!this.stopped && this.deps.onInstalled) {
+            try {
+              await this.deps.onInstalled(installed);
+            } catch (e) {
+              this.deps.log?.('debug', `post-auto-update model refresh failed: ${errorMessage(e)}`);
+            }
+          }
         }
       } catch (e) {
         this.deps.log?.('debug', `background harness update check skipped: ${errorMessage(e)}`);

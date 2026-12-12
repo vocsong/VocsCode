@@ -216,6 +216,22 @@ export class SessionManager {
     return this.deps.store.get(id);
   }
 
+  /** True when any live or retiring adapter process is using one of `harnesses`. */
+  hasLiveHarness(harnesses: readonly HarnessId[]): boolean {
+    if (!harnesses.length) return false;
+    const set = new Set<HarnessId>(harnesses);
+    for (const id of this.active.keys()) {
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    for (const [id, retiring] of this.retiring.entries()) {
+      if (!retiring.size) continue;
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    return false;
+  }
+
   /** Replace the Builders source for every Lead, including those without a live adapter. */
   replaceBuilderActivity(bySession: ReadonlyMap<string, OngoingItem[]>): void {
     for (const id of new Set([...this.builderItems.keys(), ...bySession.keys()])) {

@@ -670,7 +670,7 @@ export class PiAdapter implements HarnessAdapter {
         }
       } else if (marker === PI_FAST_MODE_MARKER) {
         this.usage.handleFastModeNotification(payload);
-      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode')) {
+      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
         if (payload.ready === false) this.extensionCapabilities.delete(payload.capability);
         else this.extensionCapabilities.add(payload.capability);
       } else if (marker === PI_EXTENSION_ERROR_MARKER) {
@@ -894,8 +894,7 @@ export class PiAdapter implements HarnessAdapter {
     try {
       await this.request('set_model', { provider: model.provider, modelId: model.model });
     } catch (e) {
-      if (!this.modelsFile || !this.extensionNonce || !/model not found/i.test(errorMessage(e))) throw e;
-      await this.syncSupplementalModel(model);
+      if (!/model not found/i.test(errorMessage(e)) || !(await this.syncSupplementalModel(model))) throw e;
       await this.request('set_model', { provider: model.provider, modelId: model.model });
     }
     this.ctx.updateMeta({ activeModel: model });
@@ -904,9 +903,23 @@ export class PiAdapter implements HarnessAdapter {
     await writePiEffortConfig(this.ctx, this.effortFile, this.ctx.effort(), model);
   }
 
-  private async syncSupplementalModel(model: ModelRef): Promise<void> {
-    if (!this.modelsFile || !this.extensionNonce) return;
-    await writePiSupplementalModels(this.ctx, this.modelsFile, undefined, model);
+  private async syncSupplementalModel(model: ModelRef): Promise<boolean> {
+    if (!this.child || this.exited || this.stopping || this._busy) return false;
+    if (!this.modelsFile || !this.extensionNonce || !this.extensionCapabilities.has('models')) return false;
+    // Only sync models that genuinely exist in the host's trusted supplement list (never arbitrary
+    // custom IDs or typos), and verify our extension uniquely owns the slash command so Pi can
+    // never forward the command or its nonce to the model as a user turn.
+    const entries = await writePiSupplementalModels(this.ctx, this.modelsFile, this.runtimeMode);
+    if (!entries.some((entry) => entry.provider === model.provider && entry.id === model.model)) return false;
+    try {
+      const listed = await withTimeout(this.request<{ commands?: { name?: unknown; source?: unknown }[] }>('get_commands'), 5_000, 'pi get_commands');
+      const claims = (listed?.commands ?? []).filter(({ name, source }) => source === 'extension' &&
+        (name === PI_MODELS_SYNC_COMMAND || (typeof name === 'string' && name.startsWith(`${PI_MODELS_SYNC_COMMAND}:`))));
+      if (claims.length !== 1 || claims[0]?.name !== PI_MODELS_SYNC_COMMAND) return false;
+    } catch (e) {
+      this.ctx.log('debug', `pi supplemental model sync skipped (get_commands failed): ${errorMessage(e)}`);
+      return false;
+    }
     const requestId = randomUUID();
     const ack = deferred<void>();
     this.modelSyncs.set(requestId, ack);
@@ -919,8 +932,10 @@ export class PiAdapter implements HarnessAdapter {
         5_000,
         'Pi supplemental model sync'
       );
+      return true;
     } catch (syncError) {
       this.ctx.log('debug', `pi supplemental model sync did not confirm: ${errorMessage(syncError)}`);
+      return false;
     } finally {
       this.modelSyncs.delete(requestId);
     }
