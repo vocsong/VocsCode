@@ -120,13 +120,15 @@ export class ModelCatalogCache {
       }
       return { models: hit.models };
     }
-    const key = `${harness}\0${fingerprint}\0${opts.refresh ? 'refresh' : ''}`;
+    const key = `${this.generation}\0${harness}\0${fingerprint}\0${opts.refresh ? 'refresh' : ''}`;
     const running = this.inflight.get(key);
     if (running) return running;
     const generation = this.generation;
+    const start = this.revision(harness);
     const run = (async () => {
       const result = await discover();
-      if (!result.error && result.models.length && generation === this.generation) {
+      if (generation !== this.generation) return result;
+      if (!result.error && result.models.length && (opts.refresh || start === this.revision(harness))) {
         this.bumpEntrySeq(harness);
         entries[harness] = { at: this.now(), fingerprint, models: result.models };
         await this.persist();
@@ -158,14 +160,21 @@ export class ModelCatalogCache {
     return { models: hit.models, stale: age >= revalidateMs };
   }
 
-  /** Persists an already-discovered clean catalog for `harness` so sibling callers share it. */
-  async store(harness: HarnessId, fingerprintSource: string, models: ModelInfo[]): Promise<void> {
-    if (!models.length) return;
+  /** Sibling probes must not join or publish work from before an install or a newer write. */
+  revision(harness: HarnessId): string {
+    return `${this.generation}:${this.entrySeq.get(harness) ?? 0}`;
+  }
+
+  async store(harness: HarnessId, fingerprintSource: string, models: ModelInfo[], expected = this.revision(harness)): Promise<boolean> {
+    if (!models.length) return false;
     const entries = await this.load();
+    if (expected !== this.revision(harness)) return false;
     const fingerprint = createHash('sha256').update(fingerprintSource).digest('hex');
     this.bumpEntrySeq(harness);
     entries[harness] = { at: this.now(), fingerprint, models };
+    const written = this.revision(harness);
     await this.persist();
+    return written === this.revision(harness);
   }
 
   private revalidateInBackground(
@@ -175,7 +184,7 @@ export class ModelCatalogCache {
     discover: () => Promise<ModelDiscovery>,
     onRevalidated: (result: ModelDiscovery) => void
   ): void {
-    const bgKey = `${harness}\0${fingerprint}`;
+    const bgKey = `${this.generation}\0${harness}\0${fingerprint}`;
     if (this.revalidating.has(bgKey)) return;
     const generation = this.generation;
     const startSeq = this.entrySeq.get(harness) ?? 0;

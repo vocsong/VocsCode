@@ -904,8 +904,9 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   private async syncSupplementalModel(model: ModelRef): Promise<boolean> {
-    if (!this.child || this.exited || this.stopping || this._busy) return false;
-    if (!this.modelsFile || !this.extensionNonce || !this.extensionCapabilities.has('models')) return false;
+    const canSync = () => this.child && !this.exited && !this.stopping && !this.busy && !this.turnFinishing &&
+      this.extensionNonce && this.extensionCapabilities.has('models');
+    if (!this.modelsFile || !canSync()) return false;
     // Only sync models that genuinely exist in the host's trusted supplement list (never arbitrary
     // custom IDs or typos), and verify our extension uniquely owns the slash command so Pi can
     // never forward the command or its nonce to the model as a user turn.
@@ -920,6 +921,8 @@ export class PiAdapter implements HarnessAdapter {
       this.ctx.log('debug', `pi supplemental model sync skipped (get_commands failed): ${errorMessage(e)}`);
       return false;
     }
+    // Input or a turn transition may have arrived during the file write or command lookup.
+    if (!canSync()) return false;
     const requestId = randomUUID();
     const ack = deferred<void>();
     this.modelSyncs.set(requestId, ack);

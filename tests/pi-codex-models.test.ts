@@ -149,32 +149,38 @@ describe('vocs-code-models Pi extension registration', () => {
     expect(registerProvider).not.toHaveBeenCalled();
   });
 
-  it('announces VCODE_PI_READY models capability on session_start only when nonce and models file are configured', () => {
-    const prevNonce = process.env.VOCS_CODE_PI_NONCE;
-    const prevFile = process.env.VOCS_CODE_PI_MODELS_FILE;
-    try {
-      process.env.VOCS_CODE_PI_NONCE = 'nonce-123';
-      process.env.VOCS_CODE_PI_MODELS_FILE = '/tmp/nonexistent-models.json';
-      let onSessionStart: ((event: Record<string, unknown>, ctx: { modelRegistry?: { getAll(): never[] }; ui: { notify(m: string, t?: string): void } }) => unknown) | undefined;
-      vocsCodeModels({
-        on: (event, handler) => { if (event === 'session_start') onSessionStart = handler as typeof onSessionStart; },
-        registerProvider: vi.fn(),
-        registerCommand: vi.fn()
-      });
-      const notify = vi.fn();
-      onSessionStart?.({}, { modelRegistry: { getAll: () => [] }, ui: { notify } });
-      expect(notify).toHaveBeenCalledWith(
-        'VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce: 'nonce-123', capability: 'models', ready: true }),
-        'info'
-      );
-    } finally {
-      if (prevNonce === undefined) delete process.env.VOCS_CODE_PI_NONCE;
-      else process.env.VOCS_CODE_PI_NONCE = prevNonce;
-      if (prevFile === undefined) delete process.env.VOCS_CODE_PI_MODELS_FILE;
-      else process.env.VOCS_CODE_PI_MODELS_FILE = prevFile;
-    }
+  it.each([
+    { nonce: 'nonce-123', file: 'models.json', ready: true },
+    { nonce: undefined, file: 'models.json', ready: false },
+    { nonce: 'nonce-123', file: undefined, ready: false },
+    { nonce: undefined, file: undefined, ready: false }
+  ])('announces models ready=$ready for nonce=$nonce and file=$file', ({ nonce, file, ready }) => {
+    const notify = vi.fn();
+    startModelsExtension(nonce, file, notify);
+    expect(notify).toHaveBeenCalledWith(
+      'VCODE_PI_READY::' + JSON.stringify({ version: 1, nonce, capability: 'models', ready }),
+      'info'
+    );
   });
 });
+
+function startModelsExtension(nonce: string | undefined, file: string | undefined, notify: (message: string) => void) {
+  vi.stubEnv('VOCS_CODE_PI_NONCE', nonce);
+  vi.stubEnv('VOCS_CODE_PI_MODELS_FILE', file);
+  try {
+    let start: (() => void) | undefined;
+    vocsCodeModels({
+      on: (event, handler) => {
+        if (event === 'session_start') start = () => handler({}, { modelRegistry: { getAll: () => [] }, ui: { notify } });
+      },
+      registerProvider: vi.fn(),
+      registerCommand: vi.fn()
+    });
+    start?.();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
 
 describe('PiAdapter supplemental model sync guards', () => {
   const dirs: string[] = [];
@@ -208,7 +214,8 @@ describe('PiAdapter supplemental model sync guards', () => {
       extensionNonce: string | null;
       runtimeMode: 'cli' | 'sdk';
       _busy: boolean;
-      extensionCapabilities: Set<string>;
+      pendingInputs: number;
+      turnFinishing: Promise<void> | null;
       request(type: string, extra?: Record<string, unknown>): Promise<unknown>;
       handleExtensionNotification(message: string): boolean;
     };
@@ -217,7 +224,9 @@ describe('PiAdapter supplemental model sync guards', () => {
     internal.extensionNonce = 'nonce-guard';
     internal.runtimeMode = opts.mode ?? 'cli';
     internal._busy = opts.busy ?? false;
-    internal.extensionCapabilities = new Set(opts.ready === false ? ['approvals', 'tools'] : ['approvals', 'tools', 'models']);
+    const notify = (message: string) => internal.handleExtensionNotification(message);
+    startModelsExtension(internal.extensionNonce, modelsFile, notify);
+    if (opts.ready === false) startModelsExtension(internal.extensionNonce, undefined, notify);
     internal.request = async (type, extra) => {
       if (type === 'get_commands') return { commands: opts.commands ?? [{ name: PI_MODELS_SYNC_COMMAND, source: 'extension' }] };
       if (type === 'set_model') {
@@ -237,8 +246,23 @@ describe('PiAdapter supplemental model sync guards', () => {
       }
       return {};
     };
-    return { adapter, ctx, modelsFile, sentPrompts };
+    return { adapter, ctx, modelsFile, sentPrompts, internal };
   }
+
+  it.each(['pending input', 'finishing turn', 'input during command lookup'])('skips sync with %s', async (state) => {
+    const { adapter, internal, sentPrompts } = await makeAdapter({});
+    if (state === 'pending input') internal.pendingInputs = 1;
+    else if (state === 'finishing turn') internal.turnFinishing = new Promise<void>(() => {});
+    else {
+      const request = internal.request;
+      internal.request = (type, extra) => {
+        if (type === 'get_commands') internal.pendingInputs = 1;
+        return request(type, extra);
+      };
+    }
+    await expect(adapter.setModel({ provider: 'openai-codex', model: 'gpt-6.3-astra' })).rejects.toThrow(/Model not found/);
+    expect(sentPrompts).toEqual([]);
+  });
 
   it('never sends a prompt when models capability is missing, when busy, when another extension clashes, or for unlisted typos', async () => {
     const noCap = await makeAdapter({ ready: false });

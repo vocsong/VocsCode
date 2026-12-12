@@ -183,6 +183,33 @@ describe('SessionManager.switchHarness', () => {
     expect(newAdapter.sent[1]!.text).toBe('second follow-up');
   });
 
+  it('counts a harness as live only from adapter startup through retirement', async () => {
+    const { manager } = await rig();
+    const { id } = await manager.create({ config: { harness: 'codex-exec', projectRoot: '/repo', permissionMode: 'plan' } });
+    const shared = ['codex', 'codex-exec'] as const;
+    expect(manager.hasLiveHarness(shared)).toBe(false);
+    await manager.send(id, { text: 'original prompt' });
+    expect(manager.hasLiveHarness(shared)).toBe(true);
+    expect(manager.hasLiveHarness(['pi'])).toBe(false);
+
+    const disposing = deferred<void>();
+    const finishStop = deferred<void>();
+    adapterState.created[0]!.beforeDispose = async () => {
+      disposing.resolve();
+      await finishStop.promise;
+    };
+    const stopping = manager.stop(id);
+    try {
+      await disposing.promise;
+      expect(manager.hasLiveHarness(shared)).toBe(true);
+      expect(manager.hasLiveHarness(['pi'])).toBe(false);
+    } finally {
+      finishStop.resolve();
+      await stopping;
+    }
+    expect(manager.hasLiveHarness(shared)).toBe(false);
+  });
+
   it('reserves admission before Stop and sends the first retry only to the new harness', async () => {
     const { store, manager } = await rig();
     const { id } = await manager.create({ config: { harness: 'claude', projectRoot: '/repo', permissionMode: 'ask' } });

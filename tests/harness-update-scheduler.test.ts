@@ -2,9 +2,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HARNESS_UPDATE_CHECK_INTERVAL_MS,
-  HarnessUpdateScheduler
+  HarnessUpdateScheduler,
+  harnessesUsingPackage,
+  modelRefreshTargets
 } from '../src/main/harness-update-scheduler';
 import type { HarnessAvailability, HarnessId, HarnessUpdate } from '../src/shared/types';
+
+describe('managed package targets', () => {
+  it('blocks updates only for harnesses using the package', () => {
+    expect(harnessesUsingPackage('claude')).toEqual(['claude']);
+    expect(harnessesUsingPackage('codex')).toEqual(['codex', 'codex-exec']);
+    expect(harnessesUsingPackage('pi')).toEqual(['pi']);
+    expect(harnessesUsingPackage('dsh')).toEqual(['acp']);
+  });
+
+  it('refreshes Pi after Codex updates, only once when both packages update', () => {
+    expect(modelRefreshTargets(['codex'])).toEqual(['codex', 'codex-exec', 'pi']);
+    expect(modelRefreshTargets(['codex', 'pi'])).toEqual(['codex', 'codex-exec', 'pi']);
+    expect(modelRefreshTargets(['pi', 'dsh', 'claude'])).toEqual(['pi', 'acp', 'claude']);
+  });
+});
 
 describe('HarnessUpdateScheduler', () => {
   beforeEach(() => {

@@ -39,7 +39,7 @@ import { GitnexusIndexer } from './mcp/indexer';
 import { createLogger, describeError, type Logger } from './log';
 import { SharedGitnexusServer } from './mcp/shared-server';
 import { RuntimeResolver, which } from './runtime';
-import { HarnessUpdateScheduler } from './harness-update-scheduler';
+import { HarnessUpdateScheduler, harnessesUsingPackage, modelRefreshTargets } from './harness-update-scheduler';
 import { ModelCatalogCache } from './model-catalog-cache';
 import { SearchIndex } from './search';
 import { SecretStore } from './secrets';
@@ -729,25 +729,14 @@ async function main(options?: DesktopAppOptions): Promise<void> {
   // app-runtime binaries. Skipped in offline/E2E runs where updater checks are disabled.
   let harnessUpdateScheduler: HarnessUpdateScheduler | null = null;
   if (!process.env.VOCS_CODE_UPDATER_DISABLE && !e2eQuiet) {
-    const pkgHarnesses: Record<'claude' | 'codex' | 'pi' | 'dsh', import('../shared/types').HarnessId[]> = {
-      claude: ['claude'],
-      codex: ['codex', 'codex-exec'],
-      pi: ['pi'],
-      dsh: ['acp']
-    };
     harnessUpdateScheduler = new HarnessUpdateScheduler({
       checkUpdates: () => runtime.checkUpdates(['claude', 'codex', 'pi', 'acp']),
       availability: () => registry.invoke('harness:availability', { refresh: false }, 'desktop') as Promise<Partial<Record<import('../shared/types').HarnessId, import('../shared/types').HarnessAvailability>>>,
       install: (id) => registry.invoke('harness:install', { id }, 'desktop') as Promise<{ ok: boolean; log: string }>,
       autoUpdateEnabled: () => settings.get().autoUpdateManagedHarnesses === true,
-      hasActiveSession: (pkg) => sessions?.hasLiveHarness(pkgHarnesses[pkg]) ?? false,
+      hasActiveSession: (pkg) => sessions?.hasLiveHarness(harnessesUsingPackage(pkg)) ?? false,
       onInstalled: async (packages) => {
-        const affected = new Set<import('../shared/types').HarnessId>();
-        for (const pkg of packages) {
-          for (const h of pkgHarnesses[pkg]) affected.add(h);
-          if (pkg === 'codex') affected.add('pi');
-        }
-        await Promise.all([...affected].map((harness) =>
+        await Promise.all(modelRefreshTargets(packages).map((harness) =>
           registry.invoke('harness:models', { harness, refresh: true }, 'desktop').catch((e) => {
             log('debug', `post-auto-update model refresh for ${harness} failed: ${describeError(e)}`);
           })

@@ -11,6 +11,20 @@ import { errorMessage } from './util/async';
 export const HARNESS_UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const HARNESS_UPDATE_INITIAL_DELAY_MS = 30_000;
 
+export function harnessesUsingPackage(pkg: InstallableHarness): HarnessId[] {
+  return (Object.keys(HARNESS_UPDATE_PACKAGES) as HarnessId[]).filter((id) => HARNESS_UPDATE_PACKAGES[id] === pkg);
+}
+
+export function modelRefreshTargets(packages: readonly InstallableHarness[]): HarnessId[] {
+  const affected = new Set<HarnessId>();
+  for (const pkg of packages) {
+    for (const id of harnessesUsingPackage(pkg)) affected.add(id);
+    // Pi's catalog also depends on Codex, but Pi sessions don't block Codex updates.
+    if (pkg === 'codex') affected.add('pi');
+  }
+  return [...affected];
+}
+
 export interface HarnessUpdateSchedulerDeps {
   checkUpdates: () => Promise<Partial<Record<HarnessId, HarnessUpdate>>>;
   availability: () => Promise<Partial<Record<HarnessId, HarnessAvailability>>>;

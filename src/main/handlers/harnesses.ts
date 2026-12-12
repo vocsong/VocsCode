@@ -136,13 +136,14 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   });
 
   const providerRefreshInflight = new Map<string, Promise<ModelInfo[] | null>>();
-  let codexForPiInflight: Promise<ModelInfo[]> | undefined;
-  const saveProviders = async (providers: ProviderConfig[], info: { modelsChanged: boolean }) => {
+  const codexForPiInflight = new Map<string, Promise<ModelInfo[]>>();
+  const saveProviders = async (providers: ProviderConfig[]) => {
     const next = await settings.update({ providers });
-    if (info.modelsChanged) deps.push(PUSH_CHANNELS.settingsChanged, next);
+    deps.push(PUSH_CHANNELS.settingsChanged, next);
   };
   const fingerprintProviders = (harness: HarnessId, providers: readonly ProviderConfig[]) => {
     const relevant = new Set(providersForHarness(harness, providers).map((p) => p.id));
+    if (harness === 'claude') relevant.add('anthropic');
     // Strip `modelsUpdatedAt` so timestamp-only TTL refreshes never bust disk caches, and scope to
     // providers that feed or enrich this harness so unrelated provider refreshes stay isolated.
     return providers
@@ -157,24 +158,28 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   const fetchAndCacheCodexModels = async (timeoutMs: number): Promise<ModelInfo[]> => {
     const codexBin = runtime.resolve('codex');
     if (!codexBin) return [];
-    if (!codexForPiInflight) {
-      codexForPiInflight = (async () => {
-        try {
-          const live = await withTimeout(listCodexModels(codexBin.path), timeoutMs, 'codex model list for pi');
-          if (live.length) {
-            const latest = settings.get();
-            await modelCatalog().store('codex', catalogFingerprint('codex', latest), mergeCodexCatalog(live, latest));
-          }
-          return live;
-        } catch (e) {
-          deps.log('debug', `codex model list for pi skipped: ${e instanceof Error ? e.message : String(e)}`);
-          return [];
-        }
-      })().finally(() => {
-        codexForPiInflight = undefined;
-      });
-    }
-    return codexForPiInflight;
+    const cache = modelCatalog();
+    const revision = cache.revision('codex');
+    const snapshot = settings.get();
+    const fingerprint = catalogFingerprint('codex', snapshot);
+    const key = JSON.stringify([revision, fingerprint, timeoutMs]);
+    const running = codexForPiInflight.get(key);
+    if (running) return running;
+    const probe = (async () => {
+      try {
+        const live = await withTimeout(listCodexModels(codexBin.path), timeoutMs, 'codex model list for pi');
+        if (!live.length || fingerprint !== catalogFingerprint('codex', settings.get())) return [];
+        const models = mergeCodexCatalog(live, snapshot);
+        if (!await cache.store('codex', fingerprint, models, revision)) return await cache.peek('codex') ?? [];
+        deps.push(PUSH_CHANNELS.modelCatalogChanged, { harness: 'codex', models: enrichModelsFromProviders(models, snapshot.providers) });
+        return live;
+      } catch (e) {
+        deps.log('debug', `codex model list for pi skipped: ${e instanceof Error ? e.message : String(e)}`);
+        return [];
+      }
+    })().finally(() => codexForPiInflight.delete(key));
+    codexForPiInflight.set(key, probe);
+    return probe;
   };
   const resolveCodexModelsForPi = async (forceRefresh: boolean, onBackgroundRefreshed?: (models: ModelInfo[]) => void): Promise<ModelInfo[]> => {
     const state = await modelCatalog().peekState('codex');
@@ -334,7 +339,7 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   });
 
   handle('harness:checkUpdates', async (req) => {
-    if (req && 'background' in req && req.background && process.env.VOCS_CODE_UPDATER_DISABLE === '1') {
+    if (req && 'background' in req && req.background && process.env.VOCS_CODE_UPDATER_DISABLE) {
       return {};
     }
     const ids: HarnessId[] = req && 'ids' in req && req.ids?.length ? req.ids : ['claude', 'codex', 'pi', 'acp'];
