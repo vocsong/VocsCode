@@ -182,6 +182,8 @@ export interface Frontmatter {
  * Minimal frontmatter reader for agent files: `key: value` lines between `---` markers, with `>`
  * and `|` block scalars and single/double quoted values. pi's own parser is richer; this reads
  * everything the documented agent-file fields use and ignores the rest rather than failing.
+ * The closing fence depends on scalar parsing. `tests/frontmatter.test.ts` compares this reader
+ * directly with the app's `src/shared/agent-files.ts` on the same inputs.
  */
 export function parseFrontmatter(text: string): Frontmatter {
   const fields: Record<string, string> = {};
