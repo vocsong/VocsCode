@@ -6,7 +6,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AnalyticsStore } from '../src/main/analytics';
 import { codeOutputReport } from '../src/shared/analytics/code-output';
 import type { ExecutionRecord, TurnRecord } from '../src/shared/analytics/records';
@@ -25,6 +25,14 @@ function tmpDir(): string {
 const log = () => undefined;
 const T0 = Date.parse('2026-09-10T10:00:00Z');
 const ZERO: UsageTotals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
+
+// ExecutionLog.load prunes against the wall clock, not the ingest timestamp.
+beforeEach(() => {
+  vi.setSystemTime(T0);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function meta(id: string, harness: SessionMeta['config']['harness'], model: { provider: string; model: string }): SessionMeta {
   return { id, title: id, createdAt: T0, updatedAt: T0, config: { harness, permissionMode: 'ask', projectRoot: '/repo' }, cwd: '/repo', status: 'idle', harnessRef: {}, usage: { ...ZERO }, activeModel: model };
