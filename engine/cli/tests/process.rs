@@ -21,6 +21,29 @@ const START_OF_TURN: &[&str] = &[
 ];
 
 #[test]
+fn redirected_chat_refuses_before_starting_a_worker() {
+    let p = Profile::init();
+    let cfg = p.config(COMPLETED);
+    let mut child = p.spawn(
+        Some(OWNER),
+        &[
+            "chat",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--workspace",
+            &p.workspace(),
+        ],
+    );
+    assert_eq!(child.wait().code(), Some(2));
+    assert!(
+        child
+            .stderr()
+            .contains("chat requires an interactive terminal")
+    );
+    assert!(p.starts().is_empty());
+}
+
+#[test]
 fn init_issues_a_credential_once() {
     let p = Profile::init();
     assert!(!p.token(OWNER).is_empty());

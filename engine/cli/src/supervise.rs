@@ -106,6 +106,7 @@ fn run(
     stopping: &Receiver<SystemTime>,
     output: &SyncSender<Notice>,
 ) -> Closed {
+    let expected_id = start.harness.id.name();
     let expected_runtime = match start.harness.runtime {
         vocs_engine_protocol::worker::Runtime::Sdk => "sdk",
         vocs_engine_protocol::worker::Runtime::Cli => "cli",
@@ -123,7 +124,7 @@ fn run(
                 startup.push(message);
             }
             Some(Observation::Message(WorkerMessage::Ready { adapter, .. }))
-                if adapter.id == "pi" && adapter.runtime == expected_runtime =>
+                if adapter.id == expected_id && adapter.runtime == expected_runtime =>
             {
                 break;
             }
