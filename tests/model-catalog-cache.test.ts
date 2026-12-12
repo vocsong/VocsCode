@@ -93,6 +93,19 @@ describe('ModelCatalogCache', () => {
     expect(await both).toEqual([{ models: [opus] }, { models: [opus] }]);
   });
 
+  it.each([false, true])('keeps the newer settings when an older probe finishes last (refresh=%s)', async (refresh) => {
+    const cache = new ModelCatalogCache(undefined);
+    let release!: () => void;
+    const older = cache.get('codex', 'old', () => new Promise((resolve) => {
+      release = () => resolve({ models: [opus] });
+    }), { refresh });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await cache.get('codex', 'current', async () => ({ models: [sonnet] }));
+    release();
+    await older;
+    expect(await cache.peek('codex')).toEqual([sonnet]);
+  });
+
   it('a clear during discovery keeps that older result out of the cache', async () => {
     const dir = await tmp();
     const cache = new ModelCatalogCache(dir);

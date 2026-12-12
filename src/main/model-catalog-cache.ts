@@ -123,13 +123,13 @@ export class ModelCatalogCache {
     const key = `${this.generation}\0${harness}\0${fingerprint}\0${opts.refresh ? 'refresh' : ''}`;
     const running = this.inflight.get(key);
     if (running) return running;
-    const generation = this.generation;
+    // Order probes by request, not completion. A different fingerprint alone cannot tell
+    // whether the other discovery used older or newer settings.
+    this.bumpEntrySeq(harness);
     const start = this.revision(harness);
     const run = (async () => {
       const result = await discover();
-      if (generation !== this.generation) return result;
-      const superseded = start !== this.revision(harness) && entries[harness]?.fingerprint === fingerprint;
-      if (!result.error && result.models.length && (opts.refresh || !superseded)) {
+      if (!result.error && result.models.length && start === this.revision(harness)) {
         this.bumpEntrySeq(harness);
         entries[harness] = { at: this.now(), fingerprint, models: result.models };
         await this.persist();
