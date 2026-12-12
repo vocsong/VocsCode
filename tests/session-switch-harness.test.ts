@@ -117,6 +117,21 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
 }
 
 describe('SessionManager.switchHarness', () => {
+  it('keeps legacy Exec replies after a crash and a harness switch', async () => {
+    const { store, manager } = await rig();
+    const { id } = await manager.create({ config: { harness: 'codex-exec', projectRoot: '/repo', permissionMode: 'auto' } });
+    // No turn footer was written before the next user prompt.
+    for (const n of [1, 2]) {
+      await store.appendTranscript(id, { id: 'u' + n, kind: 'user', ts: n * 10, text: 'question ' + n });
+      await store.appendTranscript(id, { id: 'item_0', kind: 'assistant', ts: 11, text: 'answer ' + n });
+    }
+    const before = await store.readTranscript(id);
+    expect(before.map(row => row.kind)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    await manager.switchHarness(id, 'claude');
+    expect((await store.readTranscript(id)).slice(0, 4)).toEqual(before);
+    expect((await store.readTranscriptPage(id, {})).items.slice(0, 4)).toEqual(before);
+  });
+
   it('switches an active session in place, preserves its worktree, fences the old adapter, clears stale harness commands, and hands over context once', async () => {
     const { store, manager } = await rig();
     const s = await manager.create({
