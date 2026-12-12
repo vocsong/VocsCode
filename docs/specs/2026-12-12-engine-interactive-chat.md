@@ -1,6 +1,6 @@
 # Engine S5: interactive subscription chat
 
-Status: draft for sign-off · 12 December 2026
+Status: foreground plan approved by owner · 12 December 2026
 
 Extend [S5](2026-12-06-vocs-engine.md) beyond a fixed smoke prompt. The owner can ask a question, follow up and reopen the Session without granting an automated client access to a subscription. [ECO-P4](https://github.com/vocsong/VocsCode/pull/958) implementation still waits for ENG-10 and ENG-11.
 
@@ -10,7 +10,7 @@ Extend [S5](2026-12-06-vocs-engine.md) beyond a fixed smoke prompt. The owner ca
 2. Text only. No local or provider tools, commands, edits, MCP, hooks or skill expansion. A request to use a tool is not an approval opportunity. Block a provider before sending input if the runtime cannot enforce this restriction. A prompt instruction, plan mode, sandbox flag or permission callback alone is insufficient.
 3. No account use during development. Only the owner initiates live proof on VOCS-PC, then clean Linux. A readiness result is not a successful turn or proof of billing.
 
-## Proposed defaults and behaviour
+## Approved defaults and behaviour
 
 **Entry.** Add a foreground `chat` mode to the existing engine CLI. It holds the same exclusive engine lock as `serve` and runs the same store, reducer and supervised worker loop, without draining the public mailbox. Require the original local owner grant, a dedicated initialized profile and a disposable empty working directory. Require attached terminal input and output; take neither prompts nor consent from arguments, files, environment or mailbox. This is a direct-user product boundary, not protection from hostile software running as that OS user.
 

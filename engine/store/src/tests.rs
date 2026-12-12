@@ -714,7 +714,7 @@ fn foreign_malformed_and_newer_files_are_unchanged() {
                 Connection::open(&path)
                     .unwrap()
                     .execute_batch(if kind == "newer" {
-                        "PRAGMA user_version=2"
+                        "PRAGMA user_version=3"
                     } else {
                         "CREATE TABLE unrelated(x TEXT)"
                     })
@@ -740,7 +740,7 @@ fn foreign_malformed_and_newer_files_are_unchanged() {
         assert!(
             match kind {
                 "malformed" => matches!(result, Err(Error::MalformedDatabase)),
-                "newer" => matches!(result, Err(Error::NewerSchema(2))),
+                "newer" => matches!(result, Err(Error::NewerSchema(3))),
                 "unknown-table" => matches!(result, Err(Error::UnknownSchema)),
                 _ => matches!(result, Err(Error::ForeignDatabase)),
             },
@@ -1261,14 +1261,116 @@ fn unknown_workspace_writer_blocks_other_jobs_until_reconciled() {
 }
 
 #[test]
+fn interactive_route_fences_offline_mailbox_and_other_profiles() {
+    use vocs_engine_protocol::worker::RouteName::{Antigravity, ClaudeCode};
+    let file = Db::new();
+    let owner = "owner".into();
+    let mut store = file.open();
+    let path = "/scratch";
+    let route = ChatRoute::new(ClaudeCode, "local", "model", path).unwrap();
+    store
+        .add_grant(auth(&owner), Scope::WorkspaceCreate(path), FULL, &mut clock)
+        .unwrap();
+    assert!(store.into_chat(auth(&owner), route.clone()).is_err());
+    let mut store = file.open();
+    store
+        .add_grant(auth(&owner), Scope::BotCreate, FULL, &mut clock)
+        .unwrap();
+    let mut store = store.into_chat(auth(&owner), route.clone()).unwrap();
+    let mut ids = TestIds(0);
+    assert!(create(&mut store, &owner, "bot", None, None, &mut ids).is_err());
+    let receipt = create(&mut store, &owner, "live", Some(path), None, &mut ids)
+        .unwrap()
+        .receipt
+        .unwrap();
+    let id = receipt.session_id;
+    drop(store);
+    let mut offline = file.open();
+    assert!(offline.snapshot(auth(&owner), &id).is_err());
+    assert!(
+        offline
+            .operation(auth(&owner), &receipt.operation_id)
+            .is_err()
+    );
+    assert!(create(&mut offline, &owner, "live", Some(path), None, &mut ids).is_err());
+    assert!(
+        admit(
+            &mut offline,
+            &owner,
+            &id,
+            "control",
+            Command::Acquire {
+                generation: 0,
+                expected_revision: 1
+            },
+            &mut ids
+        )
+        .is_err()
+    );
+    drop(offline);
+    for (provider, profile, model) in [
+        (ClaudeCode, "other", "model"),
+        (ClaudeCode, "local", "other"),
+        (Antigravity, "local", "model"),
+    ] {
+        let other = file
+            .open()
+            .into_chat(
+                auth(&owner),
+                ChatRoute::new(provider, profile, model, path).unwrap(),
+            )
+            .unwrap();
+        assert!(other.snapshot(auth(&owner), &id).is_err());
+    }
+    let mut reopened = file.open().into_chat(auth(&owner), route).unwrap();
+    assert_eq!(reopened.snapshot(auth(&owner), &id).unwrap().revision, 1);
+    reopened
+        .revoke_grant(auth(&owner), Scope::WorkspaceCreate(path), &mut clock)
+        .unwrap();
+    assert!(reopened.snapshot(auth(&owner), &id).is_err());
+}
+
+#[test]
+fn legacy_sessions_are_explicitly_offline_after_migration() {
+    let file = Db::new();
+    let previous = schema::TEST_STEPS.replace(&[schema::V1]);
+    let mut store = file.open();
+    let alice = ALICE.into();
+    store
+        .add_grant(auth(&alice), Scope::BotCreate, FULL, &mut clock)
+        .unwrap();
+    let id = create(&mut store, &alice, "legacy", None, None, &mut TestIds(0))
+        .unwrap()
+        .receipt
+        .unwrap()
+        .session_id;
+    drop(store);
+    schema::TEST_STEPS.set(previous);
+    let store = file.open();
+    assert_eq!(pragma_i64(&store.db, "user_version"), 2);
+    assert_eq!(
+        store
+            .db
+            .query_row(
+                "SELECT route FROM sessions WHERE id=?1",
+                [id.as_str()],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "pi:offline"
+    );
+    assert!(store.snapshot(auth(&alice), &id).is_ok());
+}
+
+#[test]
 fn empty_file_can_finish_initialization() {
     let file = Db::new();
     // A first opener can die between creating this inode and committing the schema.
     fs::write(file.path(), []).unwrap();
     let store = file.open();
-    assert_eq!(pragma_i64(&store.db, "user_version"), 1);
+    assert_eq!(pragma_i64(&store.db, "user_version"), 2);
     drop(store);
-    assert_eq!(pragma_i64(&file.open().db, "user_version"), 1);
+    assert_eq!(pragma_i64(&file.open().db, "user_version"), 2);
 }
 
 fn pragma_i64(db: &Connection, name: &str) -> i64 {
@@ -1318,8 +1420,9 @@ fn open_migrates_reopens_and_rolls_back_failed_steps() {
         },
     ];
     let file = Db::new();
+    let previous = TEST_STEPS.replace(&[V1]);
     drop(file.open());
-    let previous = TEST_STEPS.replace(V2);
+    TEST_STEPS.set(V2);
     for _ in 0..2 {
         let store = file.open();
         assert_eq!(pragma_i64(&store.db, "user_version"), 2);
@@ -1331,7 +1434,7 @@ fn open_migrates_reopens_and_rolls_back_failed_steps() {
             "second"
         );
     }
-    TEST_STEPS.set(previous);
+    TEST_STEPS.set(&[V1]);
     let before = fs::read(file.path()).unwrap();
     assert!(matches!(
         Store::open(file.path(), Limits::default(), &mut clock),
@@ -1791,7 +1894,7 @@ fn open_sets_sqlite_durability_and_ownership_pragmas() {
         ("trusted_schema", 0),
         ("foreign_keys", 1),
         ("application_id", schema::APP_ID),
-        ("user_version", 1),
+        ("user_version", 2),
     ] {
         assert_eq!(pragma_i64(&store.db, name), value, "{name}");
     }

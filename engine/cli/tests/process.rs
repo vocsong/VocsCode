@@ -1,5 +1,6 @@
 #![cfg(any(windows, target_os = "linux"))]
 
+mod chat_binding;
 mod review;
 mod support;
 
