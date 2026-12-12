@@ -1,6 +1,6 @@
 # ECO-P4: Full-engine guest package
 
-Status: draft for sign-off · 12 December 2026 · no runner qualification implied
+Status: plan approved by owner · 12 December 2026 · no runner qualification implied
 
 Run a complete Vocs Engine in a dedicated Linux guest without sharing the host checkout or account. An operator can reopen a persistent Session after restart or collect a disposable run's evidence and verify that its guest is gone. A broken connection proves neither completion nor termination.
 
@@ -11,7 +11,7 @@ Run a complete Vocs Engine in a dedicated Linux guest without sharing the host c
 3. Packaging is not isolation. Reuse the [P3 proof](2026-12-09-sandbox-isolation-proof.md) only for the configuration and observations it covers. Require fresh qualification for the actual image, runtime and workload before advertising that capability.
 4. Preserve one normalized `SessionEvent` stream. No migration of desktop Sessions or Bots. New engine-backed Bot jobs belong to P5 at the earliest.
 
-## Proposed defaults for sign-off
+## Approved defaults
 
 Start with an offline Linux x86-64 OCI image and a mountless Docker Sandboxes microVM as the first isolation candidate. Run one workspace and one active writer per guest. Require explicit persistent or disposable mode. Refuse missing or unsupported capabilities rather than switching to native execution, a weaker isolation tier or a paid route (ECO-05). No automatic evidence waiver.
 
