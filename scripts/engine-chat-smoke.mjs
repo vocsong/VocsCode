@@ -52,14 +52,18 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     emit({type:'turn.finished',attempt_id:msg.attempt_id,outcome:'completed',reason:null});
   }
 });`);
-  writeFileSync(config, JSON.stringify({worker:{program:process.execPath,args:[worker],env:{SystemRoot:process.env.SystemRoot}},resources:root,
-    harness:{id:'claude-code',runtime:'sdk',sdk:worker,profile:root,model:{provider:'claude-code',model:'fixture'}}}));
+  const bundled = process.argv[3] && resolve(process.argv[3]);
+  const cli = join(root,'cli.js');
+  writeFileSync(cli, readFileSync(new URL('../tests/fixtures/engine-claude/cli.cjs',import.meta.url)), {mode:0o700});
+  writeFileSync(config, JSON.stringify({worker:{program:process.execPath,args:[bundled ?? worker],env:{SystemRoot:process.env.SystemRoot,HOME:root,USERPROFILE:root,TEMP:root,TMP:root}},resources:root,
+    harness:{id:'claude-code',runtime:'sdk',sdk:cli,profile:root,model:{provider:'claude-code',model:'fixture'}}}));
   const output = await terminal([], ['hello', 'follow-up']);
   const id = output.match(/s_[a-f0-9]+/)?.[0];
   assert.ok(id, output);
   const reopened = await terminal(['--session-id', id], []);
   assert.match(reopened, /History only/);
   assert.match(reopened, /attempt.finished/);
+  if (bundled) assert.match(reopened, /fixture-reply: follow-up/);
   assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\n');
   console.log('PASS: two confirmed prompts, one Session, history reopen without redispatch');
 } finally { rmSync(root, {recursive:true,force:true,maxRetries:5}); }

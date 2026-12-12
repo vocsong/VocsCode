@@ -92,7 +92,7 @@ class Host {
     const now = Date.now();
     const meta: SessionMeta = {
       id: session.id, title: 'Engine Session', createdAt: now, updatedAt: now, cwd,
-      config: { harness: 'pi', piRuntime: 'sdk', model: harness.model, permissionMode: session.permission_mode, projectRoot: cwd },
+      config: { ...(harness.id === 'pi' ? { harness: 'pi', piRuntime: 'sdk' } as const : { harness: 'claude' } as const), model: harness.model, permissionMode: session.permission_mode, projectRoot: cwd },
       status: 'idle', usage: emptyUsage(),
       harnessRef: typeof native_ref?.piSessionFile === 'string' ? { piSessionFile: native_ref.piSessionFile } : {},
     };
@@ -113,7 +113,7 @@ class Host {
       readJson: (name) => readJson(path.join(sessionDir, path.basename(name)), null),
       writeJson: (name, data) => writeJson(path.join(sessionDir, path.basename(name)), data),
       requestApproval: (draft) => {
-        if (this.closing || !this.turn || this.turn.stopping || session.kind === 'bot' ||
+        if (this.closing || !this.turn || this.turn.stopping || harness.id !== 'pi' || session.kind === 'bot' ||
           draft.kind === 'question' || draft.kind === 'elicitation' || draft.questions?.length) return Promise.resolve(deny);
         const handle = `wa_${++this.nextApproval}`;
         return new Promise((resolve) => {
@@ -132,7 +132,7 @@ class Host {
       await adapter.start();
       if (this.closing) return;
       this.ready = true;
-      this.publish({ type: 'ready', adapter: { id: 'pi', runtime: 'sdk' },
+      this.publish({ type: 'ready', adapter: { id: command.harness.id, runtime: 'sdk' },
         versions: { worker: '0.1.0', node: process.versions.node, harness: harnessVersion } });
     } catch (error) {
       this.fatal('ADAPTER_START_FAILED', this.startupMessage(error));

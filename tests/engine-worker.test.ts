@@ -17,6 +17,15 @@ const ALLOW = '{"v":1,"type":"approval.decision","handle":"wa_1","outcome":"allo
 const DENY = '{"v":1,"type":"approval.decision","handle":"wa_2","outcome":"deny"}';
 const STOP = '{"v":1,"type":"stop"}';
 
+it('admits Claude text-only jobs but not bots, profile handoffs or alternate routes', () => {
+  const job = JOB.replace('"pi"', '"claude-code"').replace('"vocs-offline"', '"claude-code"');
+  expect(parseCommand(job)).toMatchObject({ harness: { id: 'claude-code' } });
+  for (const line of [BOT.replace('"pi"', '"claude-code"'), job.replace('"native_ref":null', '"native_ref":{}'),
+    job.replace('"sdk"', '"cli"'), job.replace('"provider":"claude-code"', '"provider":"gateway"')]) {
+    expect(() => parseCommand(line)).toThrow();
+  }
+});
+
 it('accepts all engine-to-worker golden lines', () => {
   for (const line of [JOB, BOT, TURN, ALLOW, DENY, STOP]) expect(JSON.stringify(parseCommand(line))).toBe(line);
 });
