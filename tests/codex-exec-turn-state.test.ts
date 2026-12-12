@@ -218,6 +218,26 @@ describe('codex-exec adapter', () => {
       .toEqual(['first', 'first', 'turn', 'second', 'second', 'turn']);
   });
 
+  it('keeps updates together across a queued prompt rejected by busy Exec', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'exec-queue-'));
+    try {
+      const store = new SessionStore(dir);
+      const { meta } = makeCtx();
+      await store.load();
+      await store.upsert(meta);
+      const reply = { id: 'item_0', kind: 'assistant' as const, ts: 2, text: 'finished', streaming: false };
+      await store.appendTranscript(meta.id, { id: 'u1', kind: 'user', ts: 1, text: 'one' });
+      await store.appendTranscript(meta.id, { ...reply, text: 'partial', streaming: true });
+      await store.appendTranscript(meta.id, { id: 'u2', kind: 'user', ts: 3, text: 'two', queuedAs: 'queue' });
+      await store.appendTranscript(meta.id, reply);
+      const rows = await store.readTranscript(meta.id);
+      expect(rows.filter(row => row.kind === 'assistant')).toEqual([reply]);
+      expect((await store.readTranscriptPage(meta.id, {})).items).toEqual(rows);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('recovers legacy Exec replies on full and paged reload without rewriting the log', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'exec-order-'));
     try {

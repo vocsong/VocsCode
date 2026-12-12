@@ -35,8 +35,8 @@ export function legacyExecReader() {
   let turn = '';
   let floor = 0;
   return (row: TranscriptItem): ByteSpan['recovered'] => {
-    if (row.kind === 'turn' || row.kind === 'user') {
-      // A crash may leave no footer before the next prompt.
+    if (row.kind === 'turn' || (row.kind === 'user' && row.queuedAs !== 'queue')) {
+      // A crash may leave no footer. A queued prompt can be recorded even when busy Exec rejects it.
       turn = row.id;
       floor = row.ts;
       return;
