@@ -31,10 +31,11 @@ function inconclusive(result: CaptureResult, check: string): string | undefined 
   return undefined;
 }
 
-async function claude(binary: string, cwd: string, result: RouteResult): Promise<RouteResult> {
-  const env = { ...process.env };
+async function claude(binary: string, cwd: string, result: RouteResult, env: NodeJS.ProcessEnv): Promise<RouteResult> {
   const opts = { cwd, env, timeoutMs: budget.claude_command_ms };
-  const version = await runCapture(binary, ['--version'], opts);
+  const capture = (args: string[]) => binary.endsWith('.js')
+    ? runCapture(process.execPath, [binary, ...args], opts) : runCapture(binary, args, opts);
+  const version = await capture(['--version']);
   if (version.code !== 0) {
     const problem = inconclusive(version, 'Claude Code version check');
     if (problem) return { ...result, detail: problem };
@@ -44,7 +45,7 @@ async function claude(binary: string, cwd: string, result: RouteResult): Promise
   // A successful command proves the CLI can run. Even hidden version text doesn't prevent auth status.
   result.version = version.truncated ? null : version.stdout;
 
-  const login = await runCapture(binary, ['auth', 'status', '--json'], opts);
+  const login = await capture(['auth', 'status', '--json']);
   const { authenticated, authMethod } = readClaudeAuthStatus(login);
   if (authenticated === 'unknown') return { ...result, detail: inconclusive(login, 'Claude Code auth status') ?? 'Claude Code auth status could not be verified.' };
   if (!authenticated) return { ...result, status: 'sign_in_needed', detail: 'Sign in with the official Claude Code CLI, then check again.' };
@@ -66,12 +67,12 @@ async function executable(binary: string | null): Promise<boolean> {
   } catch { return false; }
 }
 
-async function probe({ route, binary }: Doctor['routes'][number], cwd: string): Promise<RouteResult> {
+async function probe({ route, binary }: Doctor['routes'][number], cwd: string, env: NodeJS.ProcessEnv): Promise<RouteResult> {
   const result: RouteResult = { route, status: 'unknown', auth: null, version: null, detail: null };
   const unknown = { ...result, detail: 'The CLI account check did not establish a sign-in.' };
   if (!binary || !await executable(binary)) return { ...result, status: 'missing', detail: 'No executable is configured for this route.' };
   try {
-    if (route === 'claude-code') return await claude(binary, cwd, result);
+    if (route === 'claude-code') return await claude(binary, cwd, result, env);
     // This checks initialize/listSessions only. It owns the timeout, environment scrub and teardown.
     const signedIn = await checkAntigravityAccount(binary, cwd);
     if (signedIn === true) return { ...result, status: 'route_verified', auth: 'other',
@@ -84,10 +85,10 @@ async function probe({ route, binary }: Doctor['routes'][number], cwd: string): 
   return unknown;
 }
 
-export function probeRoutes({ routes, cwd }: Doctor): Promise<RouteResult[]> {
+export function probeRoutes({ routes, cwd }: Doctor, env: NodeJS.ProcessEnv = { ...process.env }): Promise<RouteResult[]> {
   // Independent deadlines run concurrently, and Promise.all preserves the requested order.
   return Promise.all(routes.map(async (route) => {
-    const result = await probe(route, cwd);
+    const result = await probe(route, cwd, env);
     return { ...result, version: publicText(result.version), detail: publicText(result.detail) };
   }));
 }

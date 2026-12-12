@@ -10,7 +10,7 @@ export type Start = {
   v: typeof VERSION;
   type: 'start';
   session: ({ kind: 'job'; workspace: string } | { kind: 'bot'; workspace: null }) & { id: string; permission_mode: 'ask' };
-  harness: { id: 'pi'; runtime: 'sdk' | 'cli'; model: { provider: string; model: string }; sdk: string; profile: string };
+  harness: { id: 'pi' | 'claude-code'; runtime: 'sdk' | 'cli'; model: { provider: string; model: string }; sdk: string; profile: string };
   paths: { resources: string; state: string };
   native_ref: Record<string, unknown> | null;
 };
@@ -26,7 +26,7 @@ export type RouteResult = {
 export type Command = Start | Doctor | (({ type: 'turn'; attempt_id: string; input: { text: string } } | { type: 'stop' } |
   { type: 'approval.decision'; handle: string; outcome: Decision }) & { v: typeof VERSION });
 export type Output =
-  | { type: 'ready'; adapter: { id: 'pi'; runtime: 'sdk' }; versions: { worker: string; node: string; harness: string | null } }
+  | { type: 'ready'; adapter: { id: 'pi' | 'claude-code'; runtime: 'sdk' }; versions: { worker: string; node: string; harness: string | null } }
   | { type: 'doctor.result'; routes: RouteResult[] }
   | { type: 'event'; event: SessionEvent }
   | { type: 'approval.requested'; handle: string; request: object }
@@ -58,10 +58,12 @@ function validStart(frame: Record<string, unknown>): boolean {
     record(session) && keys(session, 'id', 'kind', 'workspace', 'permission_mode') &&
     typeof session.id === 'string' && session.permission_mode === 'ask' &&
     ((session.kind === 'job' && absolute(session.workspace)) || (session.kind === 'bot' && session.workspace === null)) &&
-    record(harness) && keys(harness, 'id', 'runtime', 'model', 'sdk', 'profile') && harness.id === 'pi' &&
+    record(harness) && keys(harness, 'id', 'runtime', 'model', 'sdk', 'profile') &&
     (harness.runtime === 'sdk' || harness.runtime === 'cli') && absolute(harness.sdk) && absolute(harness.profile) &&
     record(harness.model) && keys(harness.model, 'provider', 'model') &&
     typeof harness.model.provider === 'string' && typeof harness.model.model === 'string' &&
+    (harness.id === 'pi' || (harness.id === 'claude-code' && session.kind === 'job' && native_ref === null &&
+      harness.runtime === 'sdk' && harness.model.provider === 'claude-code')) &&
     record(paths) && keys(paths, 'resources', 'state') && absolute(paths.resources) && absolute(paths.state) &&
     (native_ref === null || record(native_ref));
 }
