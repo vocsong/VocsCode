@@ -16,14 +16,28 @@ it('has a manual key-free verification workflow, not a privileged PR trigger', (
   expect(source).toContain('workflow_dispatch:');
   expect(source).not.toMatch(/pull_request_target|secrets\.|write-all|id-token:|--runner-key|persist-credentials: true/);
   expect(source).toContain('persist-credentials: false');
+  expect(source).toContain('npm ci --ignore-scripts');
+  expect(source).toContain('--iidfile');
+  expect(source).not.toContain('vocscode-checks:pilot');
 });
 
 function plan(input: unknown) {
   return JSON.parse(execFileSync(process.execPath, [controller, 'inspect'], {
     cwd:root, input:JSON.stringify(input), encoding:'utf8', stdio:['pipe','pipe','pipe']
-  })) as {args:string[]; base:string; head:string};
+  })) as {args:string[]; launch:string[]; base:string; head:string};
 }
-const request = { ref:'refs/heads/develop', sha:base, number:'42', pr, approval };
+const image = `sha256:${'d'.repeat(64)}`;
+const request = { ref:'refs/heads/develop', sha:base, number:'42', pr, approval, image };
+it('runs the host verifier with the base policy and an immutable image, never host fallback', () => {
+  const {args} = plan(request);
+  expect(args.slice(0,2)).toEqual([resolve(root,'node_modules/vstack/cli/vstack.mjs'),'verify']);
+  expect(args.slice(args.indexOf('--isolation-image'))).toEqual(['--isolation-image',image]);
+  expect(args).toEqual(expect.arrayContaining(['--policy-from-base','.vstack/policy.json','--task-sha256',base,head]));
+  expect(args).not.toContain('--runner-key');
+  for (const invalid of [undefined, '', 'latest', image.slice(0,-1), image.toUpperCase()]) {
+    expect(() => plan({...request,image:invalid})).toThrow();
+  }
+});
 it('pins the protected branch and exact owner-approved task, head and PR', () => {
   expect(plan(request)).toMatchObject({base,head});
   for (const patch of [{number:'42;echo'}, {sha:head}, {ref:'refs/heads/other'}, {approval:null},
@@ -36,9 +50,12 @@ it('pins the protected branch and exact owner-approved task, head and PR', () =>
 });
 
 it('gives the container neither credentials, a network, host write access nor Docker control', () => {
-  const {args} = plan(request);
+  const {launch} = plan(request);
+  const args = launch.slice(0,launch.indexOf(image));
+  expect(args).toContain('--pull=never');
   expect(args).toEqual(expect.arrayContaining(['--network=none','--cap-drop=ALL','--security-opt=no-new-privileges','--user=1000:1000','--rm']));
-  expect(args.join(' ')).not.toMatch(/--privileged|--env|(?:^| )-e|docker\.sock|--pid=host|--volume|GITHUB_/);
+  expect(args.filter(a => a.startsWith('--env'))).toEqual(['--env=CI=true','--env=NO_COLOR=1','--env=GIT_NO_REPLACE_OBJECTS=1']);
+  expect(args.filter(a => !a.startsWith('--host=')).join(' ')).not.toMatch(/--privileged|(?:^| )-e|docker\.sock|--pid=host|--volume|GITHUB_/);
   expect(args.filter(a=>a.startsWith('--mount'))).toHaveLength(1);
   expect(args.find(a=>a.startsWith('--mount'))).toMatch(/,readonly$/);
 });
