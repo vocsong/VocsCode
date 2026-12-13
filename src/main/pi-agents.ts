@@ -5,8 +5,7 @@
  * resolves to whichever provider serves that model — often OpenRouter, billed to the user's
  * OpenRouter key even when the session runs a different model. A custom agent file fully
  * replaces the built-in (pi-subagents merges no fields), so this is a drop-in replacement that
- * keeps Explore's read-only tools and prompt but omits `model:`, letting the child inherit the
- * model selected in the session.
+ * keeps Explore's read-only tools, shortens its prompt and omits `model:` to inherit the session model.
  *
  * Installed once in pi's global agent dir, which every project and worktree shares — and never
  * where a user's own file already exists. Earlier versions also wrote a project copy into

@@ -2,8 +2,8 @@
 export type CompatibleTool = 'read' | 'write' | 'edit' | 'bash' | 'rg' | 'glob' | 'ls';
 
 export const TOOL_GUIDELINES = {
-  read: 'Prefer path over its alias file_path.',
-  write: 'Prefer path over its alias file_path.',
+  read: 'read: prefer path over file_path.',
+  write: 'write: prefer path over file_path.',
   edit: 'edit: prefer path and unique, non-overlapping edits[]. Accepts file_path and one old_string/new_string pair (new_string may be empty). replace_all:true is unsupported.',
   bash: 'bash: timeout in seconds (no default) or timeout_ms in milliseconds. Never send both or infer units from size.',
   rg: 'rg searches file contents with ripgrep, respecting .gitignore. Use instead of bash grep/rg/find.',

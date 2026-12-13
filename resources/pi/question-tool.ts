@@ -66,7 +66,7 @@ export function createQuestionTool() {
     promptSnippet: 'Ask one question with optional choices and context',
     promptGuidelines: [
       'If you need input to proceed safely, use ask_user rather than prose alone. Otherwise proceed. Ask one question at a time and wait for the answer.',
-      'Label options clearly and describe tradeoffs. Never invent an answer if skipped or unavailable.',
+      'For ask_user, label options clearly and describe tradeoffs. Never invent an answer if skipped or unavailable.',
       'ask_user grants no tool permissions. Never bypass or replace Vocs Code approval cards.',
     ],
     executionMode: 'sequential' as const,

@@ -25,7 +25,7 @@ import type { Logger } from './log';
  * ahead of user-authored app instructions so user rules always take precedence.
  */
 export const TRANSCRIPT_LINK_PROMPT = [
-  'Vocs Code links: `[name](path)` or `[name](path#L10)`, external `[name](file:///abs/path)`, folders `[docs/](docs/)`, local images `![alt](path.png)`.',
+  'Link files as `[name](path)` or `[name](path#L10)`, external files as `[name](file:///abs/path)`. End folder paths with `/`: `[docs/](docs/)`. Embed local images as `![alt](path.png)`.',
   'Use full `https://github.com/...` URLs for PRs, issues and CI runs.'
 ].join('\n');
 
@@ -36,7 +36,7 @@ export const TRANSCRIPT_LINK_PROMPT = [
  * in history and export, and an engine that ignores the guidance loses nothing.
  */
 export const TRANSCRIPT_VISUALS_PROMPT = [
-  'Show, don\'t just tell. Include a matching visual with your explanation (skip one-liners):',
+  'Show, don\'t just tell. Include a visual when explaining structure, flow, state, UI or numeric comparisons (skip one-liners):',
   '- ```mermaid for structure, flows, state or plans: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt, timeline, mindmap.',
   '- ```chart for measured or sourced comparisons only. JSON: {"type":"bar","x":["A","B"],"series":[{"name":"ms","data":[12,18]}]}. Max 6 series; null = gap. Optional title, unit, xLabel, yLabel. Types: bar/area (stacked optional), line, scatter ([[x,y],…], omit x), pie/donut (1 series, 6 slices then Other).',
   '- ```html-preview for UI: static HTML/CSS, inline SVG or data: images; no scripts, network or external images. Theme: --fg, --fg-muted, --bg-elev, --border, --accent, --chart-1…6. ```html shows code.',
