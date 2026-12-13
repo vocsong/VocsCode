@@ -49,7 +49,7 @@ describe.runIf(enabled)('electron e2e: terminal', () => {
     const isWin = process.platform === 'win32';
     const session: SessionMeta = {
       id: sessionId, title: 'Terminal env fixture', cwd: userData, status: 'idle', createdAt: 0, updatedAt: 0,
-      config: { harness: 'native', projectRoot: userData, permissionMode: 'ask' }, harnessRef: {}, usage: emptyUsage()
+      config: { harness: 'pi', projectRoot: userData, permissionMode: 'ask' }, harnessRef: {}, usage: emptyUsage()
     };
     const packaged = process.env.HARNESS_E2E_EXE;
     let launched: ElectronApplication | undefined;
@@ -142,7 +142,7 @@ describe.runIf(enabled)('electron e2e: terminal', () => {
     try {
       // A session with no prompt: nothing is sent to a harness, so this runs without any API key.
       await openNewSession(win);
-      await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
+      await newSessionHarness(win, 'Claude Code (SDK)').click();
       await win.click('button:has-text("Start session")');
       await win.waitForSelector('.header', { timeout: 30_000 });
 
@@ -529,7 +529,7 @@ describe.runIf(enabled)('electron e2e: fork a worktree session', () => {
 
       // A session isolated in a worktree on the feat/ branch prefix, started from the dialog with no prompt.
       await openNewSession(win);
-      await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
+      await newSessionHarness(win, 'Claude Code (SDK)').click();
       const isolate = win.locator('.toggle', { hasText: 'Isolate in a git worktree' });
       await isolate.locator('.muted', { hasText: 'new branch in' }).waitFor({ timeout: 15_000 });
       await isolate.click();
@@ -547,7 +547,7 @@ describe.runIf(enabled)('electron e2e: fork a worktree session', () => {
       const srcRow = win.locator(`[data-session-id="${src.id}"]`);
       await srcRow.hover();
       await srcRow.locator('[aria-label="Fork session"]').click();
-      await win.locator('.dropdown-menu .menu-item', { hasText: 'Native' }).click();
+      await win.locator('.dropdown-menu .menu-item', { hasText: 'Claude' }).click();
       await expect.poll(async () => (await stored()).length, { timeout: 20_000 }).toBe(2);
 
       const fork = (await stored()).find((s) => s.forkedFrom === src.id)!;

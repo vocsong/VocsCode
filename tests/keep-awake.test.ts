@@ -44,7 +44,7 @@ async function fixture() {
   vi.mocked(createAdapter).mockImplementation((_harness, ctx) => {
     contexts.set(ctx.session().id, ctx);
     return {
-      id: 'native', busy: false, start: async () => undefined, workspaceWriterState: () => 'quiescent',
+      id: 'pi', busy: false, start: async () => undefined, workspaceWriterState: () => 'quiescent',
       send: async () => { ctx.emit({ type: 'status', status: 'running' }); },
       dispose, interrupt: async () => undefined, setModel: async () => undefined,
       setEffort: async () => undefined, setPermissionMode: async () => undefined, compact: async () => undefined
@@ -65,7 +65,7 @@ async function fixture() {
   const seed = async (id: string, extras: Partial<SessionMeta> = {}) => {
     const meta: SessionMeta = {
       id, title: id, createdAt: 1, updatedAt: 1, cwd: dir, status: 'idle', harnessRef: {}, usage: emptyUsage(),
-      config: { harness: 'native', permissionMode: 'ask', projectRoot: dir }, ...extras
+      config: { harness: 'pi', permissionMode: 'ask', projectRoot: dir }, ...extras
     };
     await store.upsert(meta);
     return meta;

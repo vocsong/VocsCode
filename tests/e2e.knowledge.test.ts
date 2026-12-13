@@ -2,7 +2,7 @@
  * End-to-end flow for Layer 2 project knowledge: a wiki seeded on disk is ingested and rendered in
  * the right panel's Knowledge tab without any accept step, labels and provenance are shown, a claim
  * is rejected (tombstoned) from its row, and an open page's anchors and relation graph render.
- * Graphify indexes a real Git checkout locally; a keyless Native harness fixture exercises
+ * Graphify indexes a real Git checkout locally; an offline Pi RPC fixture exercises
  * passive recall, local usage accounting, and authenticated MCP draft review. Requires `npm run build`;
  * gated by VOCS_CODE_E2E_UI=1.
  */
@@ -19,6 +19,7 @@ import { KNOWLEDGE_PUBLISH_DIR, serializeKnowledgeDocument, type KnowledgePageMe
 import type { KnowledgeUsageReport, KnowledgeUsageTotals } from '../src/shared/knowledge-usage';
 import { MCP_BUILTIN_IDS, type SessionMeta, type TranscriptItem } from '../src/shared/types';
 import { isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { offlinePi } from './support/offline-pi';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -35,7 +36,7 @@ async function launchApp(userData: string): Promise<Page> {
   app = await electron.launch({
     executablePath: packaged || (require('electron') as string),
     args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js')],
-    env: isolatedEnv(userData),
+    env: isolatedEnv(userData, { PI_CODING_AGENT_DIR: path.join(userData, 'pi') }),
     timeout: 60_000
   });
   const win: Page = await app.firstWindow();
@@ -429,7 +430,7 @@ describe.runIf(enabled)('project knowledge panel', () => {
     ];
     const requests: string[] = [];
     const continuation = 'MCP tool results';
-    // The loopback provider only scripts model output. Native executes the tools through the
+    // The loopback provider only scripts model output. The Pi MCP extension executes the tools through the
     // app's real session-scoped stdio server and authenticated gateway.
     const server = createServer((req, res) => {
       if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
@@ -500,7 +501,8 @@ describe.runIf(enabled)('project knowledge panel', () => {
       // provider too, so even a mistaken background fallback reaches only the loopback server.
       await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
         folders: [project, otherProject], folderOrder: [project, otherProject],
-        defaultHarness: 'native', defaultPermissionMode: 'ask', defaultModelByHarness: { native: { provider: 'ollama', model } },
+        defaultHarness: 'pi', defaultPermissionMode: 'ask', defaultModelByHarness: { pi: { provider: 'ollama', model } },
+        binaries: await offlinePi(userData, [{ id: model, provider: 'ollama', displayName: 'Fixture chat' }], address.port),
         providers: [{ id: 'ollama', kind: 'ollama', enabled: true, baseUrl: `http://127.0.0.1:${address.port}/v1`,
           models: [{ id: model, provider: 'ollama', displayName: 'Fixture chat' }] }],
         agent: { enabled: false }, mcpDisabledBuiltins: MCP_BUILTIN_IDS.filter((id) => id !== 'vocs-memory'), notifications: false
@@ -556,10 +558,10 @@ describe.runIf(enabled)('project knowledge panel', () => {
         await win.getByRole('button', { name: 'Send', exact: true }).click(wait);
         if (index === 1) {
           const approval = win.locator('.approval.pending').filter({
-            has: win.getByText(`Allow ${recordDraft.function.name}?`, { exact: true })
+            has: win.getByText(`pi wants to use ${recordDraft.function.name}`, { exact: true })
           });
           await approval.waitFor(wait);
-          // Native ran the lookups while Local was on. Disable capture before the final reply,
+          // Pi ran the lookups while Local was on. Disable capture before the final reply,
           // without adding a chat turn. Permission to file the draft does not review the claim.
           await reflection().selectOption('off', wait);
           await expect.poll(async () => (await readView()).settings.reflection, wait).toBe('off');
