@@ -147,6 +147,48 @@ async function copyHistoricalReply(win: Page, mode: 'standard' | 'zen') {
 }
 
 describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
+  it('shows each saved Codex Exec answer after its own question when the SDK reused item_0', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-exec-order-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    const dir = path.join(userData, 'sessions', SID);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    const session: SessionMeta = {
+      id: SID, title: 'Exec order', createdAt: T, updatedAt: T + 6,
+      config: { harness: 'codex-exec', projectRoot: project, permissionMode: 'auto' },
+      cwd: project, status: 'idle', harnessRef: {},
+      usage: { inputTokens: 2, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 2 }
+    };
+    const rows: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T, text: 'First question' },
+      { id: 'item_0', kind: 'assistant', ts: T + 1, text: 'First answer' },
+      { id: 'turn1', kind: 'turn', ts: T + 2, status: 'completed', durationMs: 2 },
+      { id: 'u2', kind: 'user', ts: T + 3, text: 'Second question' },
+      { id: 'item_0', kind: 'assistant', ts: T + 1, text: 'Second answer' },
+      { id: 'turn2', kind: 'turn', ts: T + 6, status: 'completed', durationMs: 3 }
+    ];
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    await fs.writeFile(path.join(dir, 'transcript.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const packaged = process.env.HARNESS_E2E_EXE;
+    try {
+      app = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: [...(packaged ? [] : [path.join(root, 'out', 'main', 'index.js')]), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData), timeout: 60_000
+      });
+      const win = await app.firstWindow();
+      await win.getByText('Second answer', { exact: true }).waitFor({ timeout: 30_000 });
+      expect(await win.getByText(/^(First|Second) (question|answer)$/).allTextContents())
+        .toEqual(['First question', 'First answer', 'Second question', 'Second answer']);
+    } finally {
+      await app?.close();
+      app = null;
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it('keeps every message visible, expands work and commands, and preserves completion times after restart', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-transcript-'));
     const userData = path.join(tmp, 'userData');

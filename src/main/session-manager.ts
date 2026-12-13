@@ -2757,6 +2757,7 @@ export class SessionManager {
       pendingKnowledgeDigest: meta.knowledgeDigest && !systemPrompt ? true : undefined,
       pendingForkContext: hasConversation ? true : undefined,
       pendingForkContextAlternate: hasConversation && alternate ? true : undefined,
+      ...(fromHarness === 'codex-exec' && items.some(item => /^item_\d+$/.test(item.id)) ? { legacyExecHistory: true as const } : {}),
       updatedAt: Date.now()
     });
     // Don't delete the source's resume history until the new configuration is durable.
