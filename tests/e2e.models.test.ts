@@ -168,7 +168,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
       ['Built-in', ['Vocs Code Native (Built-in)']]
     ] as const;
     expect(await cardGrid.getByRole('group').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label'))), 'integration type group order').toEqual(expectedGroups.map(([type]) => type));
-    expect(await cards.count()).toBe(9);
+    expect(await cards.count()).toBe(10);
     for (const [type, names] of expectedGroups) {
       const group = cardGrid.getByRole('group', { name: type, exact: true });
       expect(await group.getByText(type, { exact: true }).isVisible(), `${type} heading is visible`).toBe(true);
@@ -180,7 +180,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     }
     // Measure the populated card layout, not the loading spinners. Ready Native has no badge.
     const native = newSessionHarness(win, 'Vocs Code Native (Built-in)');
-    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(8);
+    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(9);
     expect(await native.locator('.badge').count(), 'ready Native has no redundant status badge').toBe(0);
     expect(await newSessionHarness(win, 'Pi (SDK)').evaluate((el) => {
       const id = el.getAttribute('aria-describedby');
@@ -1079,7 +1079,7 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       // The longest status a card can show must stay inside its own column, not slide under the model picker.
       const cards = win.locator('.harness-card');
       await expect.poll(() => cards.evaluateAll((elements) => elements.map((card) => card.querySelectorAll('.badge').length)),
-        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 0]);
+        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
       expect(await native.locator('.badge').count()).toBe(0);
       const { overflowing, heightSpread, badgedHeightCount } = await win.locator('.ns-grid').evaluate((grid) => {
         for (const badge of grid.querySelectorAll('.harness-card .badge')) badge.textContent = 'Subscription sign-in detected';
