@@ -10,14 +10,14 @@ The branch rulesets require `typecheck · test · build (ubuntu)` on `develop` a
 
 ## Merging integration PRs
 
-Agents merge ordinary PRs into `develop` by default once the bar in [AGENTS.md](../AGENTS.md) is met, whether or not a skill loaded.
+Agents merge ordinary PRs into `develop` by default once the bar in [AGENTS.md](../AGENTS.md) and the [develop checklist](../.vstack/merge.md#develop-checklist) is met, whether or not a skill loaded. Use the policy already on the target branch. This exception never applies to `master`, ship, release-bot or sync-back PRs.
 
 Leave the PR open and explain why if required proof is missing without a valid [owner waiver](#owner-waiver-for-manual-live-checks), an ambiguity still needs the owner's decision, the change touches permission gating or secrets handling, the change is destructive, a redesign still needs visual approval, or the user asked for a hold.
 Owner sign-off clears the applicable human hold; it doesn't turn missing proof into a pass.
 
 ### Owner waiver for manual live checks
 
-For ordinary PRs targeting `develop` only, the repository owner may explicitly waive named required manual live checks that were not run or were blocked, never checks that failed. The owner must post the waiver as a GitHub comment on the PR with the full PR head SHA, each waived check by name, why the checks could not be run, and what risk the owner accepts. Verify the comment author and SHA before relying on it. Any new head requires a new owner comment.
+Only the unrun provider checks named in the [develop checklist](../.vstack/merge.md#develop-checklist) are advisory for ordinary `develop` PRs. No waiver is needed for those. If another rule explicitly requires a manual live check for `develop`, the repository owner may waive that named check when unrun or blocked, never when failed. The owner must post the waiver as a GitHub comment on the PR with the full PR head SHA, each waived check by name, why the checks could not be run, and what risk the owner accepts. Verify the comment author and SHA before relying on it. Any new head requires a new owner comment.
 
 Keep the verification verdict `INCONCLUSIVE` and list the unrun or blocked checks with a link to the waiver comment in the PR's **Verification** section. The waiver clears only those checks as merge blockers; it is not passing evidence and does not bypass required CI, offline checks, reviews, branch protection, or any other hold.
 
@@ -34,7 +34,7 @@ A red check is a recovery step, not a reason by itself to hand the PR back:
 3. For a plausible flake or infrastructure failure on the current head, rerun failed jobs once and keep watching. Record a passing retry in the PR. If it fails again, diagnose it as a real failure; don't keep rerunning unchanged jobs.
 4. Continue without waiting for the user while there's an in-scope fix or allowed retry. Stop for a human hold, a failure outside the PR's scope with no safe fix, or a check that can't be run or observed and isn't covered by a valid waiver. Report the check, what was tried, and the remaining blocker.
 
-When the checks are green and the rules above are satisfied, merge through `vstack gate` / head-matched `gh pr merge --squash --match-head-commit <sha>` and confirm the PR actually says merged.
+Once the develop checklist is ready and the rules above are satisfied, use head-matched `gh pr merge --squash --match-head-commit <sha>` and confirm the PR actually says merged. Signed `vstack gate` evidence is advisory on this path; do not change the engine outcome or weaken release gates.
 
 ## Conventions that feed the bot
 
