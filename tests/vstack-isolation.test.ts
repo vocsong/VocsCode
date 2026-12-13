@@ -24,13 +24,13 @@ it('has a manual key-free verification workflow, not a privileged PR trigger', (
 function plan(input: unknown) {
   return JSON.parse(execFileSync(process.execPath, [controller, 'inspect'], {
     cwd:root, input:JSON.stringify(input), encoding:'utf8', stdio:['pipe','pipe','pipe']
-  })) as {args:string[]; launch:string[]; base:string; head:string};
+  })) as {args:string[]; base:string; head:string};
 }
 const image = `sha256:${'d'.repeat(64)}`;
 const request = { ref:'refs/heads/develop', sha:base, number:'42', pr, approval, image };
 it('runs the host verifier with the base policy and an immutable image, never host fallback', () => {
   const {args} = plan(request);
-  expect(args.slice(0,2)).toEqual([resolve(root,'node_modules/vstack/cli/vstack.mjs'),'verify']);
+  expect(args.slice(0,2)).toEqual([resolve(root,'scripts/vstack-isolation/node_modules/vstack/cli/vstack.mjs'),'verify']);
   expect(args.slice(args.indexOf('--isolation-image'))).toEqual(['--isolation-image',image]);
   expect(args).toEqual(expect.arrayContaining(['--policy-from-base','.vstack/policy.json','--task-sha256',base,head]));
   expect(args).not.toContain('--runner-key');
@@ -49,13 +49,10 @@ it('pins the protected branch and exact owner-approved task, head and PR', () =>
   }
 });
 
-it('gives the container neither credentials, a network, host write access nor Docker control', () => {
-  const {launch} = plan(request);
-  const args = launch.slice(0,launch.indexOf(image));
-  expect(args).toContain('--pull=never');
-  expect(args).toEqual(expect.arrayContaining(['--network=none','--cap-drop=ALL','--security-opt=no-new-privileges','--user=1000:1000','--rm']));
-  expect(args.filter(a => a.startsWith('--env'))).toEqual(['--env=CI=true','--env=NO_COLOR=1','--env=GIT_NO_REPLACE_OBJECTS=1']);
-  expect(args.filter(a => !a.startsWith('--host=')).join(' ')).not.toMatch(/--privileged|(?:^| )-e|docker\.sock|--pid=host|--volume|GITHUB_/);
-  expect(args.filter(a=>a.startsWith('--mount'))).toHaveLength(1);
-  expect(args.find(a=>a.startsWith('--mount'))).toMatch(/,readonly$/);
+it('checks the actual executor launch against its dedicated dependency lock before running the pilot', () => {
+  const source = readFileSync(workflow, 'utf8');
+  expect(source).toMatch(/working-directory: scripts\/vstack-isolation\s+run: \|\s+npm ci --ignore-scripts[^\n]*\n\s+node --test launch\.test\.mjs/);
+  const lock = JSON.parse(readFileSync(resolve(root,'scripts/vstack-isolation/package-lock.json'),'utf8'));
+  expect(lock.packages['node_modules/vstack'].resolved).toMatch(/^https:\/\/codeload\.github\.com\/vocsong\/vstack\/tar\.gz\/[0-9a-f]{40}$/);
+  expect(lock.packages['node_modules/vstack'].integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
 });

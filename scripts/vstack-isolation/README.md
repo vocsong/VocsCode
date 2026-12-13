@@ -2,6 +2,8 @@
 
 This is **advisory only**. It neither signs nor promotes reports, runs `gate`, approves a PR or changes branch protection. Do not add secrets, artifact signing or a deployment environment to this workflow. On dispatch the host runs the verifier installed from the protected checkout’s lockfile. Each check runs in its own container. The candidate can still fabricate test results inside a check; a passing report is not independent review.
 
+The host CLI pin lives in `scripts/vstack-isolation/package-lock.json`, separate from the desktop app’s bundled skill pack. Update it with the matching exact Git archive in this directory’s `package.json`. Check the archive against the reviewed upstream Git tree, then run `npm ci --ignore-scripts` and `node --test launch.test.mjs` here. Never resolve a missing verifier from the app or target PR.
+
 ## Operations
 
 - A pull request changing this pilot runs a synthetic smoke test only, on an ordinary read-only GitHub-hosted job. It does not exercise the manual approval or fetch a target PR. The fixture verifies a passing and a failing check and inspects network, effective capabilities, host input permissions and inherited environment. A successful smoke test does not qualify live signing.

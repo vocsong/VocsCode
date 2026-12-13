@@ -33,7 +33,10 @@ jobs:
         with:
           node-version: 22
       - name: Install the lockfile-pinned host verifier without lifecycle scripts
-        run: npm ci --ignore-scripts
+        working-directory: scripts/vstack-isolation
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test launch.test.mjs
       - name: Build disposable check environment without candidate inputs on dispatch
         run: |
           git archive HEAD -- package.json package-lock.json .npmrc engine scripts/vstack-isolation | docker build --file scripts/vstack-isolation/Dockerfile --iidfile "$RUNNER_TEMP/check-image" -

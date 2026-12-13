@@ -5,10 +5,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { imageId, isolatedLaunch } from '../../node_modules/vstack/src/isolation.mjs';
 
 const repository = 'vocsong/VocsCode';
-const cli = resolve(import.meta.dirname, '../../node_modules/vstack/cli/vstack.mjs');
+const cli = resolve(import.meta.dirname, 'node_modules/vstack/cli/vstack.mjs');
 const digest = text => createHash('sha256').update(text).digest('hex');
 const validNumber = value => typeof value === 'string' && /^[1-9][0-9]{0,8}$/.test(value);
 function pins({ ref, sha, number, pr, approval }) {
@@ -32,7 +31,7 @@ async function resolveRequest() {
 }
 
 function args(dir, {base,head,hash}, image) {
-  if (!imageId(image)) throw new Error('Missing or invalid check image ID');
+  if (typeof image !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Missing or invalid check image ID');
   return [cli,'verify','--workspace',join(dir,'work'),'--base',base,'--candidate',head,
     '--policy-from-base','.vstack/policy.json','--available','rust',
     '--task',join(dir,'task.json'),'--task-sha256',hash,'--isolation-image',image];
@@ -144,9 +143,7 @@ try {
     const input = JSON.parse(readFileSync(0,'utf8'));
     const request = pins(input);
     const {base,head} = request;
-    const launch = isolatedLaunch({isolationImage:input.image,bundle:join(dir,'source.bundle'),
-      base,candidate:head,argv:['node','fixture.mjs']});
-    console.log(JSON.stringify({base,head,args:args(dir,request,input.image),launch:launch.args}));
+    console.log(JSON.stringify({base,head,args:args(dir,request,input.image)}));
   } else if (mode === 'smoke') smoke(dir,image);
   else if (mode === 'verify') await verify(dir,image);
   else throw new Error('Unknown controller operation');
