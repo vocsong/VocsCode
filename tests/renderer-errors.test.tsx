@@ -101,23 +101,23 @@ describe('availability check failures', () => {
     invokeMock.mockRejectedValue(new Error('availability ipc down'));
     await useStore.getState().refreshAvailability();
     expect(useStore.getState().availabilityError).toBe('availability ipc down');
-    invokeMock.mockResolvedValue({ native: { available: true } });
+    invokeMock.mockResolvedValue({ freehand: { available: true } });
     await useStore.getState().refreshAvailability();
     expect(useStore.getState().availabilityError).toBeNull();
     expect(invokeMock).toHaveBeenCalledWith('harness:availability', { refresh: true });
-    expect(useStore.getState().availability.native).toMatchObject({ available: true });
+    expect(useStore.getState().availability.freehand).toMatchObject({ available: true });
   });
 
   it('renders a selected-runtime setup failure and rechecks through the recovery control', async () => {
     invokeMock.mockRejectedValue(new Error('setup ipc down'));
-    render(<HarnessSetup harness="native" onChange={vi.fn()} />);
+    render(<HarnessSetup harness="freehand" onChange={vi.fn()} />);
     expect(await screen.findByText('setup ipc down')).toBeTruthy();
-    invokeMock.mockResolvedValue({ harness: 'native', availability: { available: true }, requirements: [], providers: [], canInstall: false });
+    invokeMock.mockResolvedValue({ harness: 'freehand', availability: { available: true, authenticated: true }, requirements: [], providers: [], canInstall: false });
     fireEvent.click(screen.getByRole('button', { name: 'Recheck setup' }));
-    expect(await screen.findByText('Built in')).toBeTruthy();
+    expect(await screen.findByText('Credentials detected')).toBeTruthy();
     expect(screen.queryByText('setup ipc down')).toBeNull();
-    expect(invokeMock).toHaveBeenCalledWith('harness:setup', { harness: 'native' });
-    expect(useStore.getState().availability.native).toMatchObject({ available: true });
+    expect(invokeMock).toHaveBeenCalledWith('harness:setup', { harness: 'freehand' });
+    expect(useStore.getState().availability.freehand).toMatchObject({ available: true, authenticated: true });
   });
 });
 

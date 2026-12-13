@@ -1,6 +1,7 @@
 /** Git panel tab: GitHub-style branch overview, worktree housekeeping and the repo's pull requests and issues (pulled via gh). */
 import { useEffect, useMemo, useState } from 'react';
 import type { GitBranchOverviewItem, GitIssue, GitPullRequest, GitSetupStatus, SessionMeta } from '../../../shared/types';
+import { NATIVE_RETIRED } from '../../../shared/harness-meta';
 import { invoke } from '../api';
 import { basename, relTime } from '../format';
 import type { GitPanelCache } from '../git-panel-cache';
@@ -39,6 +40,11 @@ export function BranchesTab({ session, cache }: { session: SessionMeta; cache: G
 function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: GitPanelCache }) {
   const toast = useStore((s) => s.toast);
   const setActive = useStore((s) => s.setActive);
+  const canUseHarness = () => {
+    if (session.config.harness !== 'native') return true;
+    toast(NATIVE_RETIRED, 'error');
+    return false;
+  };
   // The selected view survives a panel remount, including when a PR row starts a new session.
   const view = useStore((s) => s.gitPanelView);
   const setView = useStore((s) => s.setGitPanelView);
@@ -153,6 +159,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
 
   /** Starts a review session on this repo: the PR table's New session action, no folder picker. */
   const reviewPrInNewSession = async (pr: GitPullRequest) => {
+    if (!canUseHarness()) return;
     const initial = `Review pull request #${pr.number} "${pr.title}" (${pr.url})${pr.headRefName ? `, branch \`${pr.headRefName}\`` : ''}${pr.baseRefName ? ` into \`${pr.baseRefName}\`` : ''}. Run \`gh pr diff ${pr.number}\` for the patch: summarize what it changes, flag risks, and say whether it is ready to merge.`;
     const prompt = await askPrompt({
       title: `Start a session to review PR #${pr.number}?`,
@@ -177,6 +184,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
 
   /** Starts a session on this repo: the issue table's New session action, no folder picker. */
   const fixIssueInNewSession = async (issue: GitIssue) => {
+    if (!canUseHarness()) return;
     const initial = `Fix issue #${issue.number} "${issue.title}" (${issue.url}): figure out the cause and implement a fix.`;
     const prompt = await askPrompt({
       title: `Start a session on issue #${issue.number}?`,
@@ -200,6 +208,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
   };
 
   const newSessionOnBranch = async (b: GitBranchOverviewItem) => {
+    if (!canUseHarness()) return;
     try {
       const meta = await invoke('sessions:create', { config: { ...session.config, useWorktree: false }, title: b.name, checkoutBranch: b.name });
       await setActive(meta.id);
@@ -211,6 +220,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
 
   /** Prefills the composer so the agent reasons about a branch it is not checked out on. */
   const askAgent = (b: GitBranchOverviewItem) => {
+    if (!canUseHarness()) return;
     useStore.getState().insertIntoComposer(
       `The repo has a branch \`${b.name}\`${data?.base ? ` (base: ${data.base})` : ''}. Review its changes: summarize what it does, flag risks, and suggest a PR title and description.`
     );

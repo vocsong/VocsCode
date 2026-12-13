@@ -1146,6 +1146,13 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     await app.evaluate(({ ipcMain, BrowserWindow }) => {
       const fixture = (globalThis as FixtureGlobal).__vocsModelRefreshFixture!;
       let installed = false;
+      // The simulated install has no binary on the runner. Its fresh probe must describe
+      // the same runtime as the scripted installer, update check and catalog.
+      ipcMain.removeHandler('harness:availability');
+      ipcMain.handle('harness:availability', (_e, req?: { refresh?: boolean }) => {
+        if (installed && req?.refresh) fixture.discoveries.push('pi:rechecked');
+        return { pi: { available: true, authenticated: true, version: installed ? '1.10.0' : '1.7.0' } };
+      });
       ipcMain.removeHandler('harness:install');
       ipcMain.handle('harness:install', (_e, req: { id: string }) => {
         if (req.id === 'pi') {
@@ -1187,6 +1194,9 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     await dialog.getByText(/Pi 1\.10\.0 available — update to get newer models/).waitFor({ timeout: 15_000 });
     await dialog.getByRole('button', { name: 'Update to 1.10.0', exact: true }).click();
     await list.getByRole('button', { name: /openai-codex\/gpt-6\.3-astra/ }).waitFor({ timeout: 30_000 });
+    const discoveries = await app.evaluate(() => (globalThis as FixtureGlobal).__vocsModelRefreshFixture.discoveries);
+    expect(discoveries).toContain('pi:rechecked');
+    expect(discoveries.slice(discoveries.indexOf('pi:rechecked') + 1)).toContain('pi');
     await app.close();
   }, 180_000);
 });

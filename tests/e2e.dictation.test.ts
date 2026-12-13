@@ -18,6 +18,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { offlinePi } from './support/offline-pi';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -64,6 +65,7 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     await fs.writeFile(
       path.join(userData, 'settings.json'),
       seedSettings(project, {
+        binaries: await offlinePi(userData, [{ id: 'dictation', provider: 'fixture', displayName: 'Dictation fixture' }]),
         providers: [{ id: 'stt-fake', kind: 'openai-compatible', name: 'Fake speech server', baseUrl: `http://127.0.0.1:${port}/v1`, hasApiKey: false, models: [], enabled: true }],
         dictation: { engine: 'cloud', cloud: { provider: 'stt-fake', model: 'fake-whisper' }, local: { model: 'base.en', compute: 'cpu', idleMinutes: 5 }, language: 'en' }
       })
@@ -110,7 +112,7 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
       args: packaged ? [`--user-data-dir=${userData}`, ...media] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`, ...media],
-      env: isolatedEnv(userData),
+      env: isolatedEnv(userData, { PI_CODING_AGENT_DIR: path.join(userData, 'pi') }),
       timeout: 60_000
     });
     const win: Page = await app.firstWindow();
