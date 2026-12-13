@@ -47,7 +47,7 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 For an ordinary `develop` PR, follow the [develop checklist](../.vstack/merge.md#develop-checklist).
 Use the saved plan and verification report, not the `gate` output (which does not run tests).
 Document any existing conditional skips separately from tests that passed. Signatures and
-unrun live checks are advisory on that path, not on `master` or releases.
+the listed unrun provider checks are advisory on that path, not on `master` or releases.
 
 After a hard kill of a replay, remove only the stranded worktrees created by `vstack replay` with
 `git worktree remove` from the source repo (use `--force` for a dirty replay checkout), then
@@ -166,7 +166,7 @@ switches are read in `tests/smoke.live.test.ts`.
   default Pi case is a local readiness check, not evidence of a provider response.
 - Live smoke assertions must require an exact successful response, one completed turn, a final idle
   status, and no error/stopped outcome.
-- If the runtime is unavailable, report the gap. Unrun `live.*` checks are advisory for ordinary
+- If the runtime is unavailable, report the gap. Only the listed provider checks are advisory for ordinary
   `develop` PRs. For other required checks, follow the [merge holds](RELEASING.md#merging-integration-prs).
 - Deployed relay checks: after an authorized relay deploy, run the
   [live verification checklist](RELAY.md#live-verification). Never run it against a shared account

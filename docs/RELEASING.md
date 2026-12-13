@@ -17,7 +17,7 @@ Owner sign-off clears the applicable human hold; it doesn't turn missing proof i
 
 ### Owner waiver for manual live checks
 
-Unrun `live.*` checks are advisory for ordinary `develop` PRs. No waiver is needed for those. If another rule explicitly requires a manual live check for `develop`, the repository owner may waive that named check when unrun or blocked, never when failed. The owner must post the waiver as a GitHub comment on the PR with the full PR head SHA, each waived check by name, why the checks could not be run, and what risk the owner accepts. Verify the comment author and SHA before relying on it. Any new head requires a new owner comment.
+Only the unrun provider checks named in the [develop checklist](../.vstack/merge.md#develop-checklist) are advisory for ordinary `develop` PRs. No waiver is needed for those. If another rule explicitly requires a manual live check for `develop`, the repository owner may waive that named check when unrun or blocked, never when failed. The owner must post the waiver as a GitHub comment on the PR with the full PR head SHA, each waived check by name, why the checks could not be run, and what risk the owner accepts. Verify the comment author and SHA before relying on it. Any new head requires a new owner comment.
 
 Keep the verification verdict `INCONCLUSIVE` and list the unrun or blocked checks with a link to the waiver comment in the PR's **Verification** section. The waiver clears only those checks as merge blockers; it is not passing evidence and does not bypass required CI, offline checks, reviews, branch protection, or any other hold.
 

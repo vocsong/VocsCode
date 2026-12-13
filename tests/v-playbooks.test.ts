@@ -290,7 +290,7 @@ describe('Vocs Code repo overlay', () => {
     const { developChecklist } = await import(/* @vite-ignore */ url) as {
       developChecklist(pr: unknown, plan: unknown, report: unknown): { blocked: string[]; evidence: string[]; advisory: string[] };
     };
-    const pr = { baseRefName: 'develop', baseRefOid: 'a'.repeat(40), headRefOid: 'b'.repeat(40) };
+    const pr = { baseRefName: 'develop', headRefName: 'feature', baseRefOid: 'a'.repeat(40), headRefOid: 'b'.repeat(40) };
     const binding = { base: pr.baseRefOid, candidate: pr.headRefOid, policySha256: 'p', taskSha256: 't', patchId: 'diff' };
     const pins = { schemaVersion: 2, profile: 'project', policySource: { mode: 'base', path: '.vstack/policy.json' }, binding };
     const counts = { tests: 5, pass: 4, skipped: 1, fail: 0, todo: 0, cancelled: 0 };
@@ -301,7 +301,16 @@ describe('Vocs Code repo overlay', () => {
     const plan = { ...pins, checks, errors: [], violations: [], reasons: [] };
     const report = { ...pins, checks, outcome: 'FAIL', reasons: [{ code: 'CHECK_FAILED', check: offline.id }] };
     expect(developChecklist(pr, plan, report)).toEqual({ blocked: [], evidence: ['offline.changed-tests: review 1 skips against base', 'e2e.models'], advisory: ['live.harness'] });
-    for (const change of [{ baseRefName: 'master' }, { baseRefName: 'release' }, { headRefOid: 'c'.repeat(40) }, { baseRefOid: 'c'.repeat(40) }]) {
+    const unsigned = { ...report, reasons: [...report.reasons, { code: 'UNSIGNED_REPORT' }, { code: 'REVIEW_MISSING', detail: 'reviewer' }, { code: 'APPROVAL_MISSING', detail: 'owner' }] };
+    expect(developChecklist(pr, plan, unsigned)).toMatchObject({ blocked: [], evidence: expect.arrayContaining(['reviewer', 'owner']) });
+    const missing = { ...offline, status: 'NOT_RUN' };
+    const gate = { ...report, checks: [missing, e2e, live], reasons: [{ code: 'CHECK_NOT_RUN', check: offline.id }] };
+    expect(developChecklist(pr, plan, gate).blocked).toContain(offline.id);
+    for (const id of ['live.approval', 'live.packaged-update', 'live.deployed-relay', 'attested.security']) {
+      const selected = [offline, e2e, { ...live, id }];
+      expect(developChecklist(pr, { ...plan, checks: selected }, { ...report, checks: selected }).evidence).toContain(id);
+    }
+    for (const change of [{ baseRefName: 'master' }, { headRefName: 'master' }, { baseRefName: 'release' }, { headRefOid: 'c'.repeat(40) }, { baseRefOid: 'c'.repeat(40) }]) {
       expect(developChecklist({ ...pr, ...change }, plan, report).blocked.length).toBeGreaterThan(0);
     }
     for (const change of [

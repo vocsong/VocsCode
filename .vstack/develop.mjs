@@ -18,7 +18,8 @@ export function developChecklist(pr, plan, report) {
   const evidence = [];
   const advisory = [];
   const result = { blocked, evidence, advisory };
-  if (pr.baseRefName !== 'develop' || ![pr.baseRefOid, pr.headRefOid].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
+  if (pr.baseRefName !== 'develop' || !pr.headRefName || pr.headRefName === 'master' ||
+    ![pr.baseRefOid, pr.headRefOid].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
     return { ...result, blocked: ['Not a pinned develop PR'] };
   }
   if (![plan, report].every(record => record.schemaVersion === 2 && record.profile === 'project' &&
@@ -32,7 +33,8 @@ export function developChecklist(pr, plan, report) {
   const checks = new Map(report.checks.map(check => [check.id, check]));
   if (checks.size !== report.checks.length || checks.size !== plan.checks.length) blocked.push('Check set mismatch');
   const explained = new Set();
-  for (const { id, source } of plan.checks) {
+  const optionalLive = new Set(['live.electron', 'live.harness', 'live.pi-integration', 'live.vox-bot']);
+  for (const { id, source, requiresAttestation } of plan.checks) {
     const check = checks.get(id);
     if (!check || check.source !== source) { blocked.push(id); continue; }
     checks.delete(id);
@@ -40,16 +42,18 @@ export function developChecklist(pr, plan, report) {
     if (mixedOfflineRun(check)) {
       evidence.push(`${id}: review ${check.counts.skipped} skips against base`);
       explained.add(`CHECK_FAILED:${id}`);
-    } else if (check.status === 'NOT_RUN') {
+    } else if (check.status === 'NOT_RUN' && (source === 'attested' || requiresAttestation === true)) {
       // Missing signatures do not remove the underlying obligation. Require local logs,
       // CI results or review evidence, including for all selected no-credit E2E suites.
-      if (source === 'attested' && id.startsWith('live.')) advisory.push(id);
+      if (source === 'attested' && optionalLive.has(id)) advisory.push(id);
       else evidence.push(id);
       explained.add(`CHECK_NOT_RUN:${id}`);
     } else blocked.push(id);
   }
   for (const reason of report.reasons) {
-    if (!explained.has(`${reason.code}:${reason.check}`)) blocked.push(reason.detail ?? reason.code);
+    if (reason.code === 'UNSIGNED_REPORT') advisory.push(reason.code);
+    else if (['REVIEW_MISSING', 'APPROVAL_MISSING'].includes(reason.code)) evidence.push(reason.detail ?? reason.code);
+    else if (!explained.has(`${reason.code}:${reason.check}`)) blocked.push(reason.detail ?? reason.code);
   }
   if (report.outcome !== 'PASS' && !report.reasons.length) blocked.push('Unexplained verification failure');
   return result;
@@ -58,7 +62,7 @@ export function developChecklist(pr, plan, report) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [number, planFile, reportFile] = process.argv.slice(2);
   if (!/^\d+$/.test(number) || !reportFile) throw new Error('Usage: node .vstack/develop.mjs PR PLAN.json REPORT.json');
-  const pr = JSON.parse(execFileSync('gh', ['pr', 'view', number, '--json', 'baseRefName,baseRefOid,headRefOid'], { encoding: 'utf8' }));
+  const pr = JSON.parse(execFileSync('gh', ['pr', 'view', number, '--json', 'baseRefName,headRefName,baseRefOid,headRefOid'], { encoding: 'utf8' }));
   const read = file => JSON.parse(readFileSync(file, 'utf8'));
   const result = developChecklist(pr, read(planFile), read(reportFile));
   console.log(JSON.stringify({ ...pr, ...result }, null, 2));
