@@ -281,6 +281,7 @@ const REFS_BY_HARNESS: Record<HarnessId, HarnessRef> = {
   pi: { piSessionFile: '/sessions/pi/pi-session-1.jsonl' },
   acp: { acpSessionId: 'acp-session-1' },
   antigravity: { acpSessionId: 'antigravity-session-1' },
+  freehand: { acpSessionId: 'freehand-session-1' },
   native: { nativeHistory: true }
 };
 

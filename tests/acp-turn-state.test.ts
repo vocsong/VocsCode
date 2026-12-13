@@ -145,7 +145,7 @@ const antigravityModes: acp.SessionModeState = {
   availableModes: [{ id: 'auto', name: 'Auto' }, { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }]
 };
 
-function makeHarness(opts: { harness?: 'acp' | 'antigravity'; ref?: HarnessRef; permissionMode?: PermissionMode; cwd?: string } = {}): Harness {
+function makeHarness(opts: { harness?: 'acp' | 'antigravity' | 'freehand'; ref?: HarnessRef; permissionMode?: PermissionMode; cwd?: string } = {}): Harness {
   const harness = opts.harness ?? 'acp';
   const cwd = opts.cwd ?? '/proj';
   const child = makeFakeChild();
@@ -175,6 +175,7 @@ function makeHarness(opts: { harness?: 'acp' | 'antigravity'; ref?: HarnessRef; 
     settings: () => settings,
     runtime: {
       runtimePaths: { appRuntimeDir: '/tmp' },
+      resource: (name: string) => path.resolve('resources', name),
       resolve: vi.fn((id: string) => id === 'agy' ? { path: antigravityBin } : null)
     },
     sessionDir: '/tmp/s1',
@@ -224,6 +225,37 @@ const infoTexts = (items: Map<string, TranscriptItem>, level?: 'info' | 'warn' |
   [...items.values()].filter((i): i is Extract<TranscriptItem, { kind: 'info' }> => i.kind === 'info' && (!level || i.level === level)).map((i) => i.text);
 
 describe('acp adapter', () => {
+  it('refuses stock FreeHand and never falls back to a fresh conversation on a failed load', async () => {
+    const stock = makeHarness({ harness: 'freehand' });
+    scriptBasics(stock, { loadSession: true });
+    await expect(stock.adapter.start()).rejects.toThrow(/approval bridge/);
+    expect(stock.agent.requests.map(r => r.method)).toEqual(['initialize']);
+    const h = makeHarness({ harness: 'freehand', ref: { acpSessionId: 'saved' }, permissionMode: 'ask' });
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/load', () => { throw new Error('missing'); });
+    await expect(h.adapter.start()).rejects.toThrow();
+    expect(h.agent.requests.map(r => r.method)).toEqual(['initialize', 'session/load']);
+    expect(h.meta.harnessRef.acpSessionId).toBe('saved');
+  });
+
+  it.each(['plan', 'ask', 'full-auto'] as const)('gates FreeHand Bash in %s', async (permissionMode) => {
+    const h = makeHarness({ harness: 'freehand', permissionMode });
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/new', () => ({ sessionId: 'fh' }));
+    const pending = deferred<{ stopReason: string }>();
+    h.agent.on('session/prompt', () => pending.promise);
+    await h.adapter.start();
+    await h.adapter.send({ text: 'write' });
+    const reply = await h.agent.serverRequest('session/request_permission', {
+      sessionId: 'fh', toolCall: { toolCallId: 'bash-1', title: 'Run?', kind: 'execute', rawInput: { command: 'touch marker' } },
+      options: [{ optionId: 'o1', kind: 'allow_once', name: 'Allow once' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }]
+    });
+    expect(reply.result.outcome.optionId).toBe(permissionMode === 'plan' ? 'deny' : 'o1');
+    expect(h.approvals.map(a => a.command)).toEqual(permissionMode === 'ask' ? ['touch marker'] : []);
+    pending.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+  });
+
   beforeEach(() => {
     spawnState.children.length = 0;
     spawnState.spawnCalls.length = 0;

@@ -13,6 +13,7 @@ import { ClaudeAdapter, listClaudeModels, resolveClaudeProviderEnv } from './cla
 import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
 import { CodexExecAdapter } from './codex-exec';
 import { NativeAdapter } from './native';
+import { freehandModels } from './freehand';
 import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { PiAdapter, listPiModels } from './pi';
 import { discoverPiSdkModels } from './pi-runtime';
@@ -103,8 +104,9 @@ export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapte
       return new PiAdapter(ctx);
     case 'acp':
       return new AcpAdapter(ctx);
+    case 'freehand':
     case 'antigravity':
-      return new AcpAdapter(ctx, 'antigravity');
+      return new AcpAdapter(ctx, id);
     case 'native':
       return new NativeAdapter(ctx);
   }
@@ -188,6 +190,8 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
       }
       case 'acp':
         return { models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' };
+      case 'freehand':
+        return await freehandModels(runtime);
       case 'antigravity': {
         const bin = runtime.resolve('agy');
         if (!bin) return { models: [], error: 'Antigravity CLI (agy) was not found; install it to list your Google account’s models.' };

@@ -1,8 +1,8 @@
 /** First-run terminology and read-only setup results. No credentials cross this boundary. */
 import type { HarnessAvailability, HarnessId } from './types';
 
-export type InstallableHarnessId = 'claude' | 'codex' | 'pi' | 'dsh';
-export type CliLoginHarnessId = 'claude' | 'codex' | 'pi' | 'antigravity';
+export type InstallableHarnessId = 'claude' | 'codex' | 'pi' | 'dsh' | 'freehand';
+export type CliLoginHarnessId = 'claude' | 'codex' | 'pi' | 'antigravity' | 'freehand';
 export type LoginHarnessId = CliLoginHarnessId | 'cursor';
 export type HarnessLoginResult = { ok: true; kind?: 'completed'; error?: never } | { ok: false; error?: string };
 export const ANTIGRAVITY_INSTALL_URL = 'https://antigravity.google/docs/getting-started?tab=cli';
@@ -34,10 +34,10 @@ export interface HarnessSetupStatus {
 }
 
 export const INSTALL_HARNESS: Partial<Record<HarnessId, InstallableHarnessId>> = {
-  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh'
+  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', acp: 'dsh', freehand: 'freehand'
 };
 export const LOGIN_HARNESS: Partial<Record<HarnessId, LoginHarnessId>> = {
-  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', antigravity: 'antigravity', cursor: 'cursor'
+  claude: 'claude', codex: 'codex', 'codex-exec': 'codex', pi: 'pi', antigravity: 'antigravity', cursor: 'cursor', freehand: 'freehand'
 };
 
 /** A runnable binary and an unknown login must never be presented as a ready account. */

@@ -40,7 +40,7 @@ export interface ReadinessInput {
 }
 
 export const LOGIN_LABELS: Record<LoginHarnessId, string> = {
-  claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Sign in to a provider', antigravity: 'Sign in with Google', cursor: 'Sign in with Cursor'
+  claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Sign in to a provider', antigravity: 'Sign in with Google', cursor: 'Sign in with Cursor', freehand: 'Connect FreeHand'
 };
 
 /** The executable override each harness reads from Settings → Harnesses → Advanced. */

@@ -158,6 +158,25 @@ export const HARNESSES: HarnessDescriptor[] = [
     }
   },
   {
+    id: 'freehand',
+    name: 'FreeHand',
+    tagline: 'Microsoft’s Bash-based coding agent',
+    vendor: 'Microsoft',
+    description: 'Runs FreeHand in an isolated Python environment (WSL2 on Windows). Sign in with ChatGPT or use an API key. Ask reviews each Bash command, including skill reads and MCP calls. Approved commands are not sandboxed.',
+    docsUrl: 'https://github.com/microsoft/FreeHand',
+    capabilities: {
+      streaming: true, approvals: true, steer: false, queue: true, interrupt: true,
+      liveModelSwitch: false, effort: false, images: true, dropsUnsupportedImages: false,
+      resume: true, fork: false, plan: true, costReporting: false, systemPrompt: false,
+      mcp: 'none', slashCommands: 'none', modelSource: 'harness',
+      permissionModes: ['plan', 'ask', 'full-auto'],
+      permissionModeNotes: {
+        plan: 'Chat only. Blocking Bash also blocks file reads and MCP calls.',
+        ask: 'Approve each Bash command, including reads and MCP calls. Commands run without a sandbox.'
+      }
+    }
+  },
+  {
     id: 'antigravity',
     name: 'Google Antigravity',
     tagline: 'Gemini through your Google account',

@@ -339,7 +339,7 @@ describe('NewSessionDialog', () => {
     expect(groups.map((group) => [...group.querySelectorAll('.harness-card-name')].map((name) => name.textContent))).toEqual([
       ['Pi', 'Claude Code', 'Codex Exec', 'Cursor'],
       ['Pi', 'Codex App Server'],
-      ['Google Antigravity', 'ACP Agent'],
+      ['FreeHand', 'Google Antigravity', 'ACP Agent'],
       ['Vocs Code Native'],
     ]);
     for (const card of document.querySelectorAll('.harness-card')) {

@@ -224,7 +224,7 @@ export interface IpcContract {
     { harness: HarnessId; piRuntime?: PiRuntime; acpAgent?: string; projectRoot?: string; refresh?: boolean },
     { models: ModelInfo[]; error?: string }
   ];
-  'harness:install': [{ id: 'pi' | 'pi-sdk' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
+  'harness:install': [{ id: 'freehand' | 'pi' | 'pi-sdk' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
   /** On-demand comparison of the installed harness CLIs against what each npm package publishes. */
   'harness:checkUpdates': [{ ids?: HarnessId[]; background?: boolean } | void, Partial<Record<HarnessId, HarnessUpdate>>];
 

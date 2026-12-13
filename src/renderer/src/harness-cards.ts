@@ -13,6 +13,7 @@ const HARNESS_INTEGRATIONS: Record<HarnessId, HarnessIntegration> = {
   'codex-exec': { name: 'Codex Exec', type: 'SDK' },
   cursor: { name: 'Cursor', type: 'SDK' },
   antigravity: { name: 'Google Antigravity', type: 'ACP' },
+  freehand: { name: 'FreeHand', type: 'ACP' },
   acp: { name: 'ACP Agent', type: 'ACP' },
   native: { name: 'Vocs Code Native', type: 'Built-in' },
 };
