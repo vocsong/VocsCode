@@ -2,11 +2,11 @@
 import type { HarnessDescriptor, HarnessId, PiRuntime } from '../../shared/types';
 import { HARNESSES } from '../../shared/harness-meta';
 
-export const INTEGRATION_TYPES = ['SDK', 'CLI / RPC', 'ACP', 'Built-in'] as const;
+export const INTEGRATION_TYPES = ['SDK', 'CLI / RPC', 'ACP'] as const;
 export type HarnessIntegration = { name: string; type: (typeof INTEGRATION_TYPES)[number] };
 export type HarnessCard = HarnessIntegration & { descriptor: HarnessDescriptor; runtime?: PiRuntime };
 
-const HARNESS_INTEGRATIONS: Record<HarnessId, HarnessIntegration> = {
+const HARNESS_INTEGRATIONS: Record<Exclude<HarnessId, 'native'>, HarnessIntegration> = {
   pi: { name: 'Pi', type: 'CLI / RPC' },
   claude: { name: 'Claude Code', type: 'SDK' },
   codex: { name: 'Codex App Server', type: 'CLI / RPC' },
@@ -15,10 +15,10 @@ const HARNESS_INTEGRATIONS: Record<HarnessId, HarnessIntegration> = {
   antigravity: { name: 'Google Antigravity', type: 'ACP' },
   freehand: { name: 'FreeHand', type: 'ACP' },
   acp: { name: 'ACP Agent', type: 'ACP' },
-  native: { name: 'Vocs Code Native', type: 'Built-in' },
 };
 
 export const HARNESS_CARDS = HARNESSES.flatMap<HarnessCard>((descriptor) => {
+  if (descriptor.id === 'native') return [];
   const card = { ...HARNESS_INTEGRATIONS[descriptor.id], descriptor };
   return descriptor.id === 'pi' ? [{ ...card, runtime: 'cli' }, { ...card, runtime: 'sdk', type: 'SDK' }] : [card];
 });

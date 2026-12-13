@@ -4,7 +4,7 @@ import type { AppSettings, HarnessId, ModelInfo, PiRuntime } from '../../shared/
 import { applyModelOverrides } from '../../shared/model-overrides';
 import { errorMessage } from '../util/async';
 import { spawnableCodex, type RuntimeResolver } from '../runtime';
-import { CODEX_STATIC_MODELS, CURSOR_STATIC_MODELS, STATIC_MODELS_BY_PROVIDER } from '../models/static-models';
+import { CODEX_STATIC_MODELS, CURSOR_STATIC_MODELS } from '../models/static-models';
 import { claudeNativeModels, mergeClaudeCatalog, withSavedClaudeModels } from '../models/claude-catalog';
 import { mergeCodexCatalog } from '../models/codex-catalog';
 import { AcpAdapter } from './acp';
@@ -12,7 +12,7 @@ import { listAntigravityModels } from './antigravity';
 import { ClaudeAdapter, listClaudeModels, resolveClaudeProviderEnv } from './claude';
 import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
 import { CodexExecAdapter } from './codex-exec';
-import { NativeAdapter } from './native';
+import { NATIVE_RETIRED } from '../../shared/harness-meta';
 import { freehandModels } from './freehand';
 import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { PiAdapter, listPiModels } from './pi';
@@ -108,7 +108,7 @@ export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapte
     case 'antigravity':
       return new AcpAdapter(ctx, id);
     case 'native':
-      return new NativeAdapter(ctx);
+      throw new Error(NATIVE_RETIRED);
   }
 }
 
@@ -204,14 +204,8 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
           return { models: [], error: `Antigravity model discovery failed (${errorMessage(e)}).` };
         }
       }
-      case 'native': {
-        const out: ModelInfo[] = [];
-        for (const p of settings.providers.filter((p) => p.enabled)) {
-          const models = p.models.length ? p.models : STATIC_MODELS_BY_PROVIDER[p.id] ?? [];
-          out.push(...models.map((m) => ({ ...m, provider: p.id })));
-        }
-        return { models: out };
-      }
+      case 'native':
+        return { models: [], error: NATIVE_RETIRED };
     }
   } catch (e) {
     return { models: [], error: errorMessage(e) };

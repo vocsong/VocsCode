@@ -35,7 +35,6 @@ it('shows what each New Session choice still needs, with its one next action', (
     ['Pi (SDK)', 'Claude Code (SDK)', 'Codex Exec (SDK)', 'Cursor (SDK)'],
     ['Pi (CLI / RPC)', 'Codex App Server (CLI / RPC)'],
     ['FreeHand (ACP)', 'Google Antigravity (ACP)', 'ACP Agent (ACP)'],
-    ['Vocs Code Native (Built-in)'],
   ]);
   const sdk = screen.getByRole('group', { name: 'Pi (SDK)' });
   expect(within(sdk).getByText('Needs install')).toBeTruthy();
