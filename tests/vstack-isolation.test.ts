@@ -28,6 +28,8 @@ it('pins the protected branch and exact owner-approved task, head and PR', () =>
   expect(plan(request)).toMatchObject({base,head});
   for (const patch of [{number:'42;echo'}, {sha:head}, {ref:'refs/heads/other'}, {approval:null},
     {approval:{...approval,head:base}}, {approval:{...approval,number:12}}, {pr:{...pr,state:'closed'}},
+    {approval:{...approval,base:head}}, {approval:{...approval,task:{version:1,id:'fixture'}}},
+    {approval:{...approval,task:{version:2}}}, {pr:{...pr,base:{...pr.base,repo:{full_name:'other/repo'}}}},
     {pr:{...pr,base:{...pr.base,ref:'other'}}}, {pr:{...pr,head:{sha:'bad'}}}]) {
     expect(() => plan({...request,...patch})).toThrow();
   }
@@ -36,7 +38,7 @@ it('pins the protected branch and exact owner-approved task, head and PR', () =>
 it('gives the container neither credentials, a network, host write access nor Docker control', () => {
   const {args} = plan(request);
   expect(args).toEqual(expect.arrayContaining(['--network=none','--cap-drop=ALL','--security-opt=no-new-privileges','--user=1000:1000','--rm']));
-  expect(args.join(' ')).not.toMatch(/--privileged|--env|docker\.sock|--pid=host|--volume|GITHUB_/);
+  expect(args.join(' ')).not.toMatch(/--privileged|--env|(?:^| )-e|docker\.sock|--pid=host|--volume|GITHUB_/);
   expect(args.filter(a=>a.startsWith('--mount'))).toHaveLength(1);
   expect(args.find(a=>a.startsWith('--mount'))).toMatch(/,readonly$/);
 });

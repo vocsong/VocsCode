@@ -1,6 +1,6 @@
-# Key-free Linux runner pilot
+# Key-free GitHub Actions check pilot
 
-This is **advisory only**. It neither signs nor promotes reports, runs `gate`, approves a PR or changes branch protection. Do not add secrets, artifact signing or a deployment environment to this workflow. The verifier and the processes it launches are inside the same disposable container. A candidate can lie to the verifier there. Only an independently protected supervisor with control of the check/result channel can issue trusted runner evidence.
+This is **advisory only**. It neither signs nor promotes reports, runs `gate`, approves a PR or changes branch protection. Do not add secrets, artifact signing or a deployment environment to this workflow. The verifier and the processes it launches are inside the same disposable container. A candidate can lie to the verifier there. Only an independently protected supervisor with control of the check/result channel can issue trusted verification evidence.
 
 ## Operations
 

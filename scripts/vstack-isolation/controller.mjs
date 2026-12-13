@@ -29,10 +29,16 @@ function args(dir) {
 function run(dir, command) {
   // No inherited GitHub file commands, credentials, Docker socket or shared caches.
   // Never write container output to the Actions command channel or trust it as evidence.
-  const result = spawnSync('docker', [...args(dir), ...command], {stdio:'ignore',env:{PATH:process.env.PATH}});
-  if (result.error || result.signal || result.status !== 0) {
-    throw new Error(`Isolated ${command[0]} failed or blocked (exit ${result.status ?? 'unknown'})`);
-  }
+  // Ignore client proxy defaults, which can inject credentials even with no network.
+  const config = mkdtempSync(join(tmpdir(), 'vstack-docker-'));
+  try {
+    const env = {PATH:process.env.PATH, DOCKER_CONFIG:config};
+    if (command[0] === 'smoke') env.RUNNER_CANARY = randomUUID();
+    const result = spawnSync('docker', [...args(dir), ...command], {stdio:'ignore',env});
+    if (result.error || result.signal || result.status !== 0) {
+      throw new Error(`Isolated ${command[0]} failed or blocked (exit ${result.status ?? 'unknown'})`);
+    }
+  } finally { rmSync(config, {recursive:true,force:true}); }
 }
 
 async function resolveRequest() {
@@ -74,7 +80,6 @@ if (mode === 'inspect') {
   try {
     chmodSync(dir,0o755);
     if (mode === 'smoke') {
-      process.env.RUNNER_CANARY = randomUUID();
       writeFileSync(join(dir,'canary'), 'unchanged', {mode:0o666});
       chmodSync(join(dir,'canary'),0o666);
       run(dir,['smoke']);
