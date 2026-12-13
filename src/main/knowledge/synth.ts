@@ -62,33 +62,20 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'out', 'build', '.nex
 const SKIP_FILES = new Set(['changelog.md', 'license.md', 'license']);
 
 const BOOTSTRAP_SYSTEM = [
-  'You maintain a durable project wiki used by coding agents.',
-  'You explain what the project means, why it is built this way, and what must stay true: architecture intent, concepts, decisions, conventions, gotchas, testing philosophy.',
-  'You do NOT describe current symbols, call graphs or line numbers — another tool owns the current code structure.',
-  'Prefer few, high-signal pages over many thin ones. Every page must be justified by the supplied evidence; never invent file paths or facts.',
-  'Assign labels: a handful of normalized lowercase tags (e.g. "harness", "pty", "release") that group this page with related pages.',
+  'Write a few durable wiki pages for coding agents: intent, concepts, decisions, invariants, conventions, gotchas and testing philosophy.',
+  'Use only supplied evidence and paths. Omit symbols, call graphs and line numbers. Group pages with a few lowercase tags.',
   'Reply with JSON only, no prose, matching: {"pages":[{"title":string,"kind":"architecture|component|concept|decision|convention|flow|gotcha|testing|migration","claim":string,"body":string,"labels":string[],"keywords":string[],"sources":[{"type":"file|doc|commit|transcript|session|url|human","ref":string,"note":string?}],"anchors":[{"file":string,"symbol":string?}],"related":string[]}]}',
-  'A claim is one sentence. A body is 60-400 words of markdown that would still make sense without the source document.'
+  'Claim: one sentence. Body: 60-400 words of standalone Markdown.'
 ].join(' ');
 
-const DISTILL_SYSTEM = [
-  'You turn work that just happened into durable project knowledge for a wiki.',
-  'A candidate is only worth recording when it is durable (true beyond this task), non-obvious and evidenced by the supplied material.',
-  'Never propose current implementation details — symbols, call chains, file lists — that the code already answers.',
-  'If nothing durable happened, reply with {"proposals":[]}.',
-  'Assign labels: a handful of normalized lowercase tags that group this page with related pages.',
+const PROPOSAL_RULES = [
+  'Omit implementation details. Update by pageId; create only if no page fits. Group pages with a few lowercase tags.',
+  'No durable change: {"proposals":[]}.',
   'Reply with JSON only, matching: {"proposals":[{"title":string,"kind":"architecture|component|concept|decision|convention|flow|gotcha|testing|migration","claim":string,"body":string,"pageId":string?,"labels":string[],"keywords":string[],"sources":[{"type":"file|doc|commit|transcript|session|url|human","ref":string,"note":string?}],"anchors":[{"file":string,"symbol":string?}]}]}'
 ].join(' ');
 
-const REFLECT_SYSTEM = [
-  'You reflect a pull request over a durable project wiki used by coding agents.',
-  'Update an existing page when the PR changes what the project means, why it is built this way, or what must stay true; create a new page only when nothing existing fits.',
-  'Return the pageId of an existing page to update it, and prefer updating over creating a near-duplicate.',
-  'Never propose current implementation details — symbols, call chains, file lists — that the code already answers.',
-  'Assign labels: a handful of normalized lowercase tags that group each page with related pages.',
-  'If the PR changes nothing durable, reply with {"proposals":[]}.',
-  'Reply with JSON only, matching: {"proposals":[{"title":string,"kind":"architecture|component|concept|decision|convention|flow|gotcha|testing|migration","claim":string,"body":string,"pageId":string?,"labels":string[],"keywords":string[],"sources":[{"type":"file|doc|commit|transcript|session|url|human","ref":string,"note":string?}],"anchors":[{"file":string,"symbol":string?}]}]}'
-].join(' ');
+const DISTILL_SYSTEM = `Propose durable, non-obvious wiki lessons supported by the supplied evidence. ${PROPOSAL_RULES}`;
+const REFLECT_SYSTEM = `Update the wiki for durable changes to project intent, rationale or invariants in this PR. ${PROPOSAL_RULES}`;
 
 interface DocumentBlock {
   rel: string;
@@ -342,7 +329,7 @@ export async function distillKnowledge(scope: KnowledgeScope, deps: KnowledgeSyn
     reflect ? 'Pull request outcomes:' : 'Recent durable outcomes:',
     episodeText,
     '',
-    'Existing wiki pages (update one of these with its pageId rather than creating a near duplicate):',
+    'Existing wiki pages:',
     index || '(none yet)',
     transcriptText ? '\nTranscript slice from the most recent episode:\n' : '',
     transcriptText

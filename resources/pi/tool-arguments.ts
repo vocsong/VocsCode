@@ -2,13 +2,13 @@
 export type CompatibleTool = 'read' | 'write' | 'edit' | 'bash' | 'rg' | 'glob' | 'ls';
 
 export const TOOL_GUIDELINES = {
-  read: 'read accepts file_path as an alias for path; prefer canonical path.',
-  write: 'write accepts file_path as an alias for path; prefer canonical path.',
-  edit: 'edit accepts file_path and a single old_string/new_string pair (including an empty new_string). Prefer path and edits[]. replace_all:true is unsupported; use unique, non-overlapping edits instead.',
-  bash: 'bash timeout is in seconds (no default). timeout_ms is an explicit milliseconds alias; never infer units from magnitude or send both timeout fields.',
-  rg: 'rg searches file contents with ripgrep and respects .gitignore; use it instead of bash grep, rg or find.',
-  glob: 'glob finds files by glob pattern and respects .gitignore; use it instead of bash find or ls.',
-  ls: 'ls lists one directory; use it instead of bash ls.',
+  read: 'Prefer path over its alias file_path.',
+  write: 'Prefer path over its alias file_path.',
+  edit: 'edit: prefer path and unique, non-overlapping edits[]. Accepts file_path and one old_string/new_string pair (new_string may be empty). replace_all:true is unsupported.',
+  bash: 'bash: timeout in seconds (no default) or timeout_ms in milliseconds. Never send both or infer units from size.',
+  rg: 'rg searches file contents with ripgrep, respecting .gitignore. Use instead of bash grep/rg/find.',
+  glob: 'Use glob for file patterns (.gitignore respected), not bash find/ls.',
+  ls: 'List one directory with ls, not bash ls.',
 } satisfies Record<CompatibleTool, string>;
 
 export function prepareToolArguments(tool: CompatibleTool, value: unknown): unknown {

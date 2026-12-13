@@ -153,7 +153,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
 
   /** Starts a review session on this repo: the PR table's New session action, no folder picker. */
   const reviewPrInNewSession = async (pr: GitPullRequest) => {
-    const initial = `Review pull request #${pr.number} "${pr.title}" (${pr.url})${pr.headRefName ? `, branch \`${pr.headRefName}\`` : ''}${pr.baseRefName ? ` into \`${pr.baseRefName}\`` : ''}. Run \`gh pr diff ${pr.number}\` for the patch: summarize what it changes, flag risks, and say whether it is ready to merge.`;
+    const initial = `Review pull request #${pr.number} "${pr.title}" (${pr.url})${pr.headRefName ? `, branch \`${pr.headRefName}\`` : ''}${pr.baseRefName ? ` into \`${pr.baseRefName}\`` : ''}. Run \`gh pr diff ${pr.number}\`. Summarize changes, risks and merge readiness.`;
     const prompt = await askPrompt({
       title: `Start a session to review PR #${pr.number}?`,
       body: `New session in ${session.config.projectRoot}, on its current checkout.`,
@@ -177,7 +177,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
 
   /** Starts a session on this repo: the issue table's New session action, no folder picker. */
   const fixIssueInNewSession = async (issue: GitIssue) => {
-    const initial = `Fix issue #${issue.number} "${issue.title}" (${issue.url}): figure out the cause and implement a fix.`;
+    const initial = `Fix issue #${issue.number} "${issue.title}" (${issue.url}). Diagnose and fix the cause.`;
     const prompt = await askPrompt({
       title: `Start a session on issue #${issue.number}?`,
       body: `New session in ${session.config.projectRoot}, on its current checkout.`,
@@ -212,7 +212,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
   /** Prefills the composer so the agent reasons about a branch it is not checked out on. */
   const askAgent = (b: GitBranchOverviewItem) => {
     useStore.getState().insertIntoComposer(
-      `The repo has a branch \`${b.name}\`${data?.base ? ` (base: ${data.base})` : ''}. Review its changes: summarize what it does, flag risks, and suggest a PR title and description.`
+      `Review branch \`${b.name}\`${data?.base ? ` (base: ${data.base})` : ''}. Summarize changes and risks; suggest a PR title and description.`
     );
   };
 
