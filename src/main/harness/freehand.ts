@@ -55,8 +55,7 @@ export async function probeFreehand(runtime: RuntimeResolver): Promise<HarnessAv
 export async function installFreehand(runtime: RuntimeResolver) {
   try {
     await invoke(runtime, 'install');
-    await fs.mkdir(runtime.runtimePaths.appRuntimeDir, { recursive: true });
-    await fs.writeFile(marker(runtime), '0.1.5\n');
+    await fs.mkdir(marker(runtime), { recursive: true });
   } catch {
     // Never surface pip URLs, proxy credentials or provider output.
     return { ok: false, log: `Installation failed. Check access to PyPI. ${repair}` };

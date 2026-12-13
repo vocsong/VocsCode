@@ -11,7 +11,8 @@ import uuid
 VERSION = '0.1.5'
 WHEEL = ('https://files.pythonhosted.org/packages/af/ef/b74253794f3bf2f53669781fa1a58f9163f712dc0c68f12b74ae65b4e984/'
          'freehand_ai-0.1.5-py3-none-any.whl#sha256=11a1023f73d8fad74734b9d394146d7d37f535961f4dca448632d537637ca06a')
-ROOT = Path.home() / '.local/share/vocs-code/freehand' / VERSION
+data_home = Path(os.environ.get('XDG_DATA_HOME', ''))
+ROOT = (data_home if data_home.is_absolute() else Path.home() / '.local/share') / 'vocs-code/freehand' / VERSION
 PYTHON = ROOT / 'current/bin/python'
 
 
