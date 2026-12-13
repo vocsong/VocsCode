@@ -1132,4 +1132,67 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       await apps[apps.length - 1]!.close();
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
   }, 180_000);
+
+  it('shows the inline CLI update nudge in New Session, installs on click, and surfaces the newly exposed model', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-cli-nudge-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(
+      path.join(userData, 'settings.json'),
+      seedSettings(project, { defaultHarness: 'pi', defaultUseWorktree: false }),
+      'utf8'
+    );
+
+    const win = await launch(userData, [
+      { id: 'gpt-6.2-sol', provider: 'openai-codex', displayName: 'GPT-6.2 Sol' }
+    ]);
+    const app = apps[apps.length - 1]!;
+    await app.evaluate(({ ipcMain, BrowserWindow }) => {
+      const fixture = (globalThis as FixtureGlobal).__vocsModelRefreshFixture!;
+      let installed = false;
+      ipcMain.removeHandler('harness:install');
+      ipcMain.handle('harness:install', (_e, req: { id: string }) => {
+        if (req.id === 'pi') {
+          installed = true;
+          fixture.models = [
+            { id: 'gpt-6.2-sol', provider: 'openai-codex', displayName: 'GPT-6.2 Sol' },
+            { id: 'gpt-6.3-astra', provider: 'openai-codex', displayName: 'GPT-6.3 Astra' }
+          ];
+          return { ok: true, log: 'updated pi' };
+        }
+        return { ok: false, log: 'unexpected id' };
+      });
+      ipcMain.removeHandler('harness:checkUpdates');
+      ipcMain.handle('harness:checkUpdates', () => ({
+        pi: {
+          package: '@earendil-works/pi-coding-agent',
+          current: installed ? '1.10.0' : '1.7.0',
+          latest: '1.10.0',
+          newer: !installed,
+          updatable: true
+        }
+      }));
+      const bw = BrowserWindow.getAllWindows()[0];
+      bw?.webContents.send('push:harnessUpdatesChanged', {
+        pi: {
+          package: '@earendil-works/pi-coding-agent',
+          current: '1.7.0',
+          latest: '1.10.0',
+          newer: true,
+          updatable: true
+        }
+      });
+    });
+
+    await openNewSession(win);
+    const dialog = win.getByRole('dialog', { name: /^New session/i });
+    const list = dialog.locator('.mp-list');
+    await list.getByRole('button', { name: /openai-codex\/gpt-6\.2-sol/ }).waitFor({ timeout: 30_000 });
+    await dialog.getByText(/Pi 1\.10\.0 available — update to get newer models/).waitFor({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: 'Update to 1.10.0', exact: true }).click();
+    await list.getByRole('button', { name: /openai-codex\/gpt-6\.3-astra/ }).waitFor({ timeout: 30_000 });
+    await app.close();
+  }, 180_000);
 });

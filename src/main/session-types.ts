@@ -67,6 +67,8 @@ export interface SessionManagerDeps {
    * the three harnesses with a system prompt take it at start, the rest through the first message.
    */
   appInstructions?: (harness: HarnessId) => Promise<string | undefined>;
+  /** Cached live Codex catalog models (best-effort) used to supplement Pi's `openai-codex` provider. */
+  cachedCodexModels?: () => Promise<ModelInfo[]>;
   /** Main-process routine lifecycle; absent in hosts without a scheduler. */
   routines?: {
     onSessionIdle(sessionId: string): Promise<void>;

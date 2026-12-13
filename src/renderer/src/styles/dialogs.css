@@ -322,6 +322,17 @@
 .ns-model-notice {
   margin: 0 0 4px;
 }
+.ns-model-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
 .ns-col-model .menu-empty {
   overflow-wrap: anywhere;
 }

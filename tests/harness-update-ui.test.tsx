@@ -84,7 +84,7 @@ beforeEach(() => {
     value: () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined })
   });
   respond();
-  useStore.setState({ availability, settings: { ...baseSettings } as AppSettings, modelCatalog: {}, toasts: [] });
+  useStore.setState({ availability, harnessUpdates: {}, settings: { ...baseSettings } as AppSettings, modelCatalog: {}, toasts: [] });
 });
 
 afterEach(async () => {
@@ -285,5 +285,77 @@ describe('harness login updates', () => {
     await openAndCheck();
     expect(await screen.findByText(/Could not reach npm for Pi: getaddrinfo ENOTFOUND/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Update to/ })).toBeNull();
+  });
+
+  it('refreshes renderer model catalogs after a CLI update finishes so open session pickers see new models immediately', async () => {
+    const codexChecked: Partial<Record<HarnessId, HarnessUpdate>> = {
+      codex: { package: '@openai/codex', current: '0.169.1', latest: '0.177.3', newer: true, updatable: true }
+    };
+    respond({ 'harness:checkUpdates': codexChecked });
+    respondModels(async () => ({ models: newModels }));
+    useStore.setState({
+      modelCatalog: {
+        codex: { models: oldModels, loading: false },
+        'codex-exec': { models: oldModels, loading: false },
+        pi: { models: oldModels, loading: false }
+      }
+    });
+    await openAndCheck();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Update to 0.177.3' }));
+    });
+    expect(invokeMock).toHaveBeenCalledWith('harness:install', { id: 'codex' });
+    expect(modelCalls().map(([, payload]) => payload)).toEqual(
+      expect.arrayContaining([
+        { harness: 'codex', refresh: true },
+        { harness: 'codex-exec', refresh: true },
+        { harness: 'pi', refresh: true }
+      ])
+    );
+    expect(useStore.getState().modelCatalog.codex?.models).toEqual(newModels);
+    expect(useStore.getState().modelCatalog['codex-exec']?.models).toEqual(newModels);
+    expect(useStore.getState().modelCatalog.pi?.models).toEqual(newModels);
+  });
+
+  it('exposes the opt-in Auto-update managed harness CLIs toggle under Settings → Harnesses', async () => {
+    respond({ 'settings:update': { ...baseSettings, autoUpdateManagedHarnesses: true } });
+    render(<SettingsView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Harnesses' }));
+    const toggle = (await screen.findByRole('checkbox', { name: 'Auto-update managed harness CLIs' })) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(invokeMock).toHaveBeenCalledWith('settings:update', { autoUpdateManagedHarnesses: true });
+  });
+
+  it('preserves renderer modelCatalog when settingsChanged only updates provider modelsUpdatedAt timestamps', () => {
+    const openrouter = {
+      id: 'openrouter',
+      kind: 'openrouter' as const,
+      name: 'OpenRouter',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      hasApiKey: true,
+      models: [{ id: 'openai/gpt-6.3-astra', provider: 'openrouter', displayName: 'GPT-6.3 Astra' }],
+      enabled: true,
+      modelsUpdatedAt: 1_000
+    };
+    const before = { ...baseSettings, providers: [openrouter] } as AppSettings;
+    const afterTimestampOnly = { ...baseSettings, providers: [{ ...openrouter, modelsUpdatedAt: 2_000 }] } as AppSettings;
+    const afterModelAdded = {
+      ...baseSettings,
+      providers: [{ ...openrouter, modelsUpdatedAt: 3_000, models: [...openrouter.models, { id: 'openai/gpt-6.4', provider: 'openrouter', displayName: 'GPT-6.4' }] }]
+    } as AppSettings;
+
+    useStore.setState({
+      settings: before,
+      modelCatalog: { codex: { models: newModels, loading: false }, claude: { models: oldModels, loading: false } }
+    });
+    useStore.getState().setSettings(afterTimestampOnly);
+    expect(useStore.getState().modelCatalog.codex?.models).toEqual(newModels);
+    expect(useStore.getState().modelCatalog.claude?.models).toEqual(oldModels);
+
+    useStore.getState().setSettings(afterModelAdded);
+    expect(useStore.getState().modelCatalog).toEqual({});
   });
 });

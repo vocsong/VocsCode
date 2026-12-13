@@ -151,6 +151,7 @@ export function ModelMenu({
           {reason && <div className="mpc-note">{reason}</div>}
         </div>
         <ModelColumn
+          session={session}
           models={models}
           loading={loading}
           error={error}
@@ -240,6 +241,7 @@ function effortScale(session: SessionMeta, offered: SessionControlOption<EffortL
 }
 
 function ModelColumn({
+  session,
   models,
   loading,
   error,
@@ -248,6 +250,7 @@ function ModelColumn({
   onSelect,
   onSelectCustom
 }: {
+  session: SessionMeta;
   models: ModelInfo[];
   loading: boolean;
   error?: string;
@@ -257,7 +260,10 @@ function ModelColumn({
   onSelectCustom: (id: string) => void;
 }) {
   const saved = useStore((s) => s.settings?.favoriteModels ?? NO_FAVORITES);
+  const refreshModelCatalog = useStore((s) => s.refreshModelCatalog);
   const toast = useStore((s) => s.toast);
+  const canRefreshModels = useCanInvoke('harness:models') && HARNESS_BY_ID[session.config.harness].capabilities.modelSource !== 'acp-config';
+  const [refreshing, setRefreshing] = useState(false);
   // Starring writes the whole list, so quick stars must build on each other rather than on the list
   // the last settings push delivered. The latest written list stands in until that write settles:
   // main pushes the saved settings before it answers, so by then `saved` already holds it. Pushes of
@@ -325,6 +331,24 @@ function ModelColumn({
         {query && (
           <button type="button" className="mpc-clear" tabIndex={-1} onClick={() => setQuery('')} aria-label="Clear search">
             <Icon name="x" size={12} />
+          </button>
+        )}
+        {canRefreshModels && (
+          <button
+            type="button"
+            className="mpc-clear"
+            tabIndex={-1}
+            disabled={refreshing || loading}
+            aria-label="Refresh models"
+            title="Refresh model catalog"
+            onClick={() => {
+              setRefreshing(true);
+              const { harness, piRuntime } = session.config;
+              void refreshModelCatalog(harness, { refresh: true, ...(piRuntime === 'sdk' ? { piRuntime } : {}) })
+                .finally(() => setRefreshing(false));
+            }}
+          >
+            {refreshing ? <Spinner size={11} /> : <Icon name="refresh" size={12} />}
           </button>
         )}
       </div>
