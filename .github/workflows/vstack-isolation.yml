@@ -1,0 +1,44 @@
+name: vstack isolation pilot
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open PR number matching the administrator's VSTACK_PILOT_APPROVAL
+        type: string
+        required: true
+  pull_request:
+    branches: [develop]
+    paths:
+      - '.github/workflows/vstack-isolation.yml'
+      - 'scripts/vstack-isolation/**'
+      - 'tests/vstack-isolation.test.ts'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pilot:
+    if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/develop' && github.repository == 'vocsong/VocsCode')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Build disposable check environment without candidate inputs on dispatch
+        run: |
+          git archive HEAD -- package.json package-lock.json .npmrc engine scripts/vstack-isolation | docker build --file scripts/vstack-isolation/Dockerfile --tag vocscode-checks:pilot -
+      - name: Exercise isolation with synthetic canaries only
+        run: node scripts/vstack-isolation/controller.mjs smoke
+      - name: Run unsigned advisory checks for the pinned PR
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PR_NUMBER: ${{ inputs.pr }}
+          APPROVAL: ${{ vars.VSTACK_PILOT_APPROVAL }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/vstack-isolation/controller.mjs verify
