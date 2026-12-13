@@ -42,9 +42,9 @@ export const LOGIN_HARNESS: Partial<Record<HarnessId, LoginHarnessId>> = {
 
 /** A runnable binary and an unknown login must never be presented as a ready account. */
 export function harnessStatus(harness: HarnessId, status?: HarnessAvailability): { label: string; tone: 'neutral' | 'green' | 'amber' | 'red' } {
+  if (harness === 'native') return { label: 'Retired', tone: 'neutral' };
   if (!status) return { label: 'Checking…', tone: 'neutral' };
   if (!status.available) return { label: 'Setup needed', tone: 'red' };
-  if (harness === 'native') return { label: 'Built in', tone: 'neutral' };
   if (status.authenticated === true && status.authMethod === 'sdk-account') return { label: 'Cursor SDK sign-in detected', tone: 'green' };
   if (status.authenticated === true) return { label: status.authMethod === 'subscription' ? 'Subscription sign-in detected' : status.authMethod === 'api-key' ? 'API credentials configured' : 'Credentials detected', tone: 'green' };
   if (status.authenticated === false) return { label: 'Sign-in needed', tone: 'amber' };

@@ -1,8 +1,8 @@
 /**
  * End-to-end test: launches the built Electron app with Playwright, creates a session through
  * the real UI, sends a prompt and waits for the assistant's reply. Requires `npm run build` first.
- * Gated by HARNESS_E2E=1. Harness under test: HARNESS_E2E_HARNESS (native | codex | pi | claude),
- * default native (needs DEEPSEEK_API_KEY or OPENAI_API_KEY in the environment).
+ * Gated by HARNESS_E2E=1. Harness under test: HARNESS_E2E_HARNESS (freehand | codex | pi | claude, etc.).
+ * Defaults to FreeHand; requires explicit installation and sign-in.
  */
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,7 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 
 const enabled = process.env.HARNESS_E2E === '1';
-const harness = process.env.HARNESS_E2E_HARNESS ?? 'native';
+const harness = process.env.HARNESS_E2E_HARNESS ?? 'freehand';
 const root = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
 const shots = path.join(root, 'tests', 'artifacts');
@@ -25,7 +25,7 @@ afterAll(async () => {
 });
 
 const CARD_NAMES: Record<string, string> = {
-  native: 'Vocs Code Native (Built-in)',
+  freehand: 'FreeHand (ACP)',
   codex: 'Codex App Server (CLI / RPC)',
   'codex-exec': 'Codex Exec (SDK)',
   cursor: 'Cursor (SDK)',
@@ -54,6 +54,8 @@ describe.runIf(enabled)('electron e2e', () => {
     }
     await fs.mkdir(shots, { recursive: true });
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    // This throwaway profile explicitly opts into probing the already installed runtime.
+    if (harness === 'freehand') await fs.mkdir(path.join(userData, 'runtime', 'freehand-0.1.5.installed'), { recursive: true });
 
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
@@ -90,11 +92,9 @@ describe.runIf(enabled)('electron e2e', () => {
 async function runScenario(win: Page): Promise<void> {
   // New session dialog
   await openNewSession(win);
-  await newSessionHarness(win, CARD_NAMES[harness] ?? 'Vocs Code Native (Built-in)').click();
-  if (harness === 'native') {
-    const wanted = process.env.DEEPSEEK_API_KEY ? 'deepseek/deepseek-v4-flash' : process.env.OPENAI_API_KEY ? 'openai/gpt-5.4-mini' : 'anthropic/claude-sonnet-5';
-    await pickModel(win, wanted);
-  }
+  if (!Object.hasOwn(CARD_NAMES, harness)) throw new Error(`Unsupported harness: ${harness}`);
+  await newSessionHarness(win, CARD_NAMES[harness]).click();
+  if (process.env.HARNESS_E2E_MODEL) await pickModel(win, process.env.HARNESS_E2E_MODEL);
   await win.fill('textarea[placeholder="What should the agent do?"]', 'Reply with exactly the single word PONG and nothing else. Do not use tools.');
   await win.screenshot({ path: path.join(shots, `e2e-02-${harness}-dialog.png`) });
   await win.click('button:has-text("Start session")');
@@ -114,7 +114,7 @@ async function runScenario(win: Page): Promise<void> {
   await win.waitForSelector('.changes', { timeout: 10_000 });
   await win.click('.panel-tab:has-text("Usage")');
   await win.waitForSelector('[data-testid="usage-panel"]');
-  expect(await win.locator('.usage-hero-value').innerText()).toMatch(/\$/);
+  expect(await win.locator('.usage-hero-value').innerText()).toMatch(harness === 'freehand' || harness === 'cursor' ? /^Unavailable$/ : /\$/);
   // The live turn produced one column in the activity chart and one row in its table twin.
   expect(await win.locator('.uturn').count()).toBeGreaterThanOrEqual(1);
   expect(await win.locator('.uturn-row').count()).toBeGreaterThanOrEqual(1);

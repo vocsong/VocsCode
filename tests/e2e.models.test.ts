@@ -65,27 +65,7 @@ interface AntigravitySetupFixture {
 }
 type AntigravityFixtureGlobal = typeof globalThis & { __vocsAntigravitySetupFixture: AntigravitySetupFixture };
 
-/** Catalog-only CLI. Exercise real discovery and model controls without a live account or a turn. */
-async function catalogPi(userData: string, models: ModelInfo[]) {
-  const profile = path.join(userData, 'pi');
-  await fs.mkdir(profile, { recursive: true });
-  await fs.writeFile(path.join(profile, 'auth.json'), JSON.stringify({ fixture: { type: 'offline' } }));
-  const script = path.join(profile, 'catalog.cjs');
-  const rows = models.map(m => ({ ...m, name: m.displayName, reasoning: !!m.supportedEfforts,
-    thinkingLevelMap: m.supportedEfforts && Object.fromEntries(['minimal','low','medium','high','xhigh','max'].map(l => [l, m.supportedEfforts?.some(level => level === l) ? l : null])) }));
-  await fs.writeFile(script, `
-    if (process.argv.includes('--version')) { console.log('0.80.0'); process.exit(0); }
-    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
-      const {id,type}=JSON.parse(line);
-      if (type !== 'get_available_models') process.exit(1);
-      console.log(JSON.stringify({id, type:'response', command:type, success:true, data:{models:${JSON.stringify(rows)}}}));
-    });`);
-  const windows = process.platform === 'win32';
-  const shim = path.join(profile, windows ? 'pi.cmd' : 'pi');
-  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-  await fs.writeFile(shim, windows ? `@echo off\r\n"${process.execPath}" "${script}" %1\r\n` : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`, { mode: 0o755 });
-  return { pi: shim };
-}
+import { offlinePi as catalogPi } from './support/offline-pi';
 
 /** Launches the built app against a fresh userData with every provider key stripped. */
 async function launch(userData: string, catalog?: ModelInfo[]): Promise<Page> {
@@ -1034,7 +1014,8 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     }
   }, 120_000);
 
-  it.each([{ id: 'lmstudio', name: 'LM Studio', api: false }, { id: 'openai', name: 'OpenAI', api: true }])('recovers the $name catalog, persists setup across restart and preserves a session draft', async ({ id, name, api }) => {
+  // Give the OpenAI endpoint its own id so Pi's built-in provider enrichment can't mask extra setup requests.
+  it.each([{ id: 'lmstudio', name: 'LM Studio', api: false }, { id: 'openai-fixture', name: 'OpenAI', api: true }])('recovers the $name catalog, persists setup across restart and preserves a session draft', async ({ id, name, api }) => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-onboarding-local-'));
     const userData = path.join(tmp, 'userData'), project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true }); await fs.mkdir(project, { recursive: true }); await fs.mkdir(shots, { recursive: true });
@@ -1049,7 +1030,7 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
     try {
-      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries: await catalogPi(userData, [{ provider: id, id: 'fixture-chat', displayName: 'Fixture chat' }]), onboardingDone: false, theme: 'dark', providers: [{ id, kind: id, name, baseUrl: endpoint, enabled: true, models: [] }], agent: { enabled: false } }));
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries: await catalogPi(userData, [{ provider: id, id: 'fixture-chat', displayName: 'Fixture chat' }]), onboardingDone: false, theme: 'dark', providers: [{ id, kind: api ? 'openai' : 'lmstudio', name, baseUrl: endpoint, enabled: true, models: [] }], agent: { enabled: false } }));
       let win = await launch(userData);
       const errors: string[] = []; win.on('pageerror', (error) => errors.push(error.message));
       const guide = win.getByRole('dialog', { name: 'Welcome to Vocs Code', exact: true });

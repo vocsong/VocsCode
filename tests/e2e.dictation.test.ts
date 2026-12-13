@@ -73,7 +73,7 @@ describe.runIf(enabled)('electron e2e: dictation', () => {
       title: 'Dictation',
       createdAt: T,
       updatedAt: T,
-      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      config: { harness: 'pi', projectRoot: project, permissionMode: 'ask' },
       cwd: project,
       status: 'idle',
       harnessRef: {},

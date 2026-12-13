@@ -126,7 +126,7 @@ describe('session create with a goal', () => {
 
   it('keeps the app goal and its kickoff prompt on a harness without its own /goal', async () => {
     const manager = await makeManager();
-    const meta = await create(manager, 'native');
+    const meta = await create(manager, 'freehand');
 
     expect(meta.nativeGoal).toBeUndefined();
     expect(meta.goal).toMatchObject({ objective: 'ship the release', status: 'active' });
@@ -193,7 +193,7 @@ describe('session create with a goal', () => {
     vi.useFakeTimers();
     try {
       const manager = await makeManager();
-      const meta = await create(manager, 'native', { goal: undefined });
+      const meta = await create(manager, 'freehand', { goal: undefined });
       await manager.send(meta.id, { text: 'Work on the old task' });
       const ctx = mocks.contexts.get(meta.id)!;
       ctx.emit({ type: 'status', status: 'running' });
@@ -228,7 +228,7 @@ describe('session create with a goal', () => {
     try {
       const dir = path.join(tmpRoot, `restart${++counter}`);
       const manager = await makeManager({}, dir);
-      const meta = await create(manager, 'native', { goal: undefined });
+      const meta = await create(manager, 'freehand', { goal: undefined });
       await manager.send(meta.id, { text: 'Old task' });
       const ctx = mocks.contexts.get(meta.id)!;
       ctx.emit({ type: 'status', status: 'running' });
@@ -253,7 +253,7 @@ describe('session create with a goal', () => {
     vi.useFakeTimers();
     try {
       const manager = await makeManager();
-      const meta = await create(manager, 'native', { goal: undefined });
+      const meta = await create(manager, 'freehand', { goal: undefined });
       await manager.send(meta.id, { text: 'Old task' });
       const ctx = mocks.contexts.get(meta.id)!;
       ctx.emit({ type: 'status', status: 'running' });

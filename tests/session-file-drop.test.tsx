@@ -13,7 +13,7 @@ import type { SessionMeta } from '../src/shared/types';
 const meta = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta =>
   ({
     id, title: id, createdAt: 1, updatedAt: 1, status: 'idle', cwd: '.', harnessRef: {},
-    config: { harness: 'native', projectRoot: '.', permissionMode: 'ask' },
+    config: { harness: 'pi', projectRoot: '.', permissionMode: 'ask' },
     usage: { costUsd: 0, inputTokens: 0, outputTokens: 0, turns: 0 },
     ...extra
   }) as unknown as SessionMeta;

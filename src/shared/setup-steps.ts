@@ -123,6 +123,7 @@ function modelsStep(harness: HarnessId, install: SetupStep, catalog: CatalogStat
 
 export function setupReadiness(input: ReadinessInput): SetupReadiness {
   const { harness, availability: av, catalog } = input;
+  if (harness === 'native') return { summary: 'Retired', steps: [], tone: 'neutral' };
   const install = installStep(input);
   const signin = signinStep(harness, av, install);
   const models = modelsStep(harness, install, catalog);

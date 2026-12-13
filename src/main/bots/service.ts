@@ -223,7 +223,7 @@ export class BotService {
     return {
       execution: 'scripted' as const,
       runners: [{
-        hostId, harness: 'native', platform: process.platform, runtime: 'scripted-test', model: 'fixture',
+        hostId, harness: 'pi', platform: process.platform, runtime: 'scripted-test', model: 'fixture',
         policyVersion: 1, status: 'scripted' as const, chatSafe: true, jobs: true, billingRoute: 'unknown' as const, checkedAt: 0
       }]
     };
