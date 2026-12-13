@@ -2,7 +2,7 @@
 
 This is **advisory only**. It neither signs nor promotes reports, runs `gate`, approves a PR or changes branch protection. Do not add secrets, artifact signing or a deployment environment to this workflow. On dispatch the host runs the verifier installed from the protected checkout’s lockfile. Each check runs in its own container. The candidate can still fabricate test results inside a check; a passing report is not independent review.
 
-The host CLI pin lives in `scripts/vstack-isolation/package-lock.json`, separate from the desktop app’s bundled skill pack. Update it with the matching exact Git archive in this directory’s `package.json`. Check the archive against the reviewed upstream Git tree, then run `npm ci --ignore-scripts` and `node --test launch.test.mjs` here. Never resolve a missing verifier from the app or target PR.
+The host CLI pin lives in `scripts/vstack-isolation/package-lock.json`, separate from the desktop app’s bundled skill pack. Update it with the matching exact Git archive in this directory’s `package.json`. Check the archive against the reviewed upstream Git tree, then run `npm ci --ignore-scripts --include=dev` and `node --test launch.test.mjs` here. Never resolve a missing verifier from the app or target PR.
 
 ## Operations
 
@@ -14,4 +14,4 @@ The host CLI pin lives in `scripts/vstack-isolation/package-lock.json`, separate
 
 ## Before any signing work
 
-Obtain independent review of the host, dependency and report boundaries. Qualify protected dispatch with a non-sensitive approved task, including invalid, stale and self-issued evidence cases. Provision separate verification and human review identities only after explicit owner authorization. A second job signing an arbitrary artifact from this pilot would not meet that requirement.
+Prove that a check cannot modify the verifier or verdict. Obtain independent review of the host, dependency and report boundaries. Qualify protected dispatch with a non-sensitive approved task, including invalid, stale and self-issued evidence cases. Provision separate verification and human review identities only after explicit owner authorization. A second job signing an arbitrary artifact from this pilot would not meet that requirement.

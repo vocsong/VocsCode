@@ -50,8 +50,10 @@ it('pins the protected branch and exact owner-approved task, head and PR', () =>
 });
 
 it('checks the actual executor launch against its dedicated dependency lock before running the pilot', () => {
-  const source = readFileSync(workflow, 'utf8');
-  expect(source).toMatch(/working-directory: scripts\/vstack-isolation\s+run: \|\s+npm ci --ignore-scripts[^\n]*\n\s+node --test launch\.test\.mjs/);
+  const required = readFileSync(resolve(root,'.github/workflows/ci.yml'),'utf8').split('  static:')[1]?.split(/^  \w[\w-]*:/m)[0];
+  for (const source of [required, readFileSync(workflow, 'utf8')]) {
+    expect(source).toMatch(/working-directory: scripts\/vstack-isolation\s+run: \|\s+npm ci --ignore-scripts --include=dev[^\n]*\n\s+node --test launch\.test\.mjs/);
+  }
   const lock = JSON.parse(readFileSync(resolve(root,'scripts/vstack-isolation/package-lock.json'),'utf8'));
   expect(lock.packages['node_modules/vstack'].resolved).toMatch(/^https:\/\/codeload\.github\.com\/vocsong\/vstack\/tar\.gz\/[0-9a-f]{40}$/);
   expect(lock.packages['node_modules/vstack'].integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
