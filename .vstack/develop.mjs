@@ -18,7 +18,9 @@ export function developChecklist(pr, plan, report) {
   const evidence = [];
   const advisory = [];
   const result = { blocked, evidence, advisory };
+  // Release sync-back uses <agent>/sync-vX.Y.Z, not a direct master → develop PR.
   if (pr.baseRefName !== 'develop' || !pr.headRefName || pr.headRefName === 'master' ||
+    /(?:^|\/)sync-v\d+\.\d+\.\d+/.test(pr.headRefName) || pr.headRefName.startsWith('release-please--') ||
     ![pr.baseRefOid, pr.headRefOid].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
     return { ...result, blocked: ['Not a pinned develop PR'] };
   }

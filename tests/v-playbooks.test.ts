@@ -310,7 +310,11 @@ describe('Vocs Code repo overlay', () => {
       const selected = [offline, e2e, { ...live, id }];
       expect(developChecklist(pr, { ...plan, checks: selected }, { ...report, checks: selected }).evidence).toContain(id);
     }
-    for (const change of [{ baseRefName: 'master' }, { headRefName: 'master' }, { baseRefName: 'release' }, { headRefOid: 'c'.repeat(40) }, { baseRefOid: 'c'.repeat(40) }]) {
+    for (const change of [
+      { baseRefName: 'master' }, { headRefName: 'master' }, { baseRefName: 'release' },
+      { headRefName: 'vocscode/sync-v1.2.3' }, { headRefName: 'release-please--branches--master--components--vocs-code' },
+      { headRefOid: 'c'.repeat(40) }, { baseRefOid: 'c'.repeat(40) }
+    ]) {
       expect(developChecklist({ ...pr, ...change }, plan, report).blocked.length).toBeGreaterThan(0);
     }
     for (const change of [
