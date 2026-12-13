@@ -12,7 +12,6 @@ export type SetupAction =
   /** `replacesSdkPath`: the failing Pi SDK path, as saved; cleared after a successful install only if it is still that value. */
   | { kind: 'install'; id: InstallableHarnessId | 'pi-sdk'; label: string; replacesSdkPath?: string }
   | { kind: 'login'; id: LoginHarnessId; label: string }
-  | { kind: 'providers'; label: string }
   | { kind: 'recheck'; label: string }
   /** A pinned path or runtime choice is what fails; the fix is to change it, not to install another copy. */
   | { kind: 'path'; label: string }
@@ -94,14 +93,8 @@ function installStep({ harness, name, sdk = false, availability: av, catalog, pi
   return { ...base, state: 'todo', detail, ...(id ? { action: { kind: 'install', id, label: id === 'dsh' ? 'Install DeepSeek Harness' : `Install ${name}` } } : {}) };
 }
 
-function signinStep(harness: HarnessId, av: HarnessAvailability | undefined, install: SetupStep, catalog: CatalogState | undefined): SetupStep {
+function signinStep(harness: HarnessId, av: HarnessAvailability | undefined, install: SetupStep): SetupStep {
   const base = { id: 'signin' as const, title: 'Sign in' };
-  if (harness === 'native') {
-    if (!catalog || catalog.loading) return { ...base, title: 'Connect', state: catalog ? 'checking' : 'unknown', detail: 'Uses API keys or a local server from Providers & keys' };
-    return catalog.count > 0 && !catalog.error
-      ? { ...base, title: 'Connect', state: 'done', detail: 'Uses your API keys or local server' }
-      : { ...base, title: 'Connect', state: 'todo', detail: 'Add an API key or a local model server.', action: { kind: 'providers', label: 'Add an API key' } };
-  }
   if (!av || install.state === 'checking') return { ...base, state: 'checking', detail: 'Waiting for the install check' };
   const login = LOGIN_HARNESS[harness];
   if (av.authenticated === true) {
@@ -131,18 +124,17 @@ function modelsStep(harness: HarnessId, install: SetupStep, catalog: CatalogStat
 export function setupReadiness(input: ReadinessInput): SetupReadiness {
   const { harness, availability: av, catalog } = input;
   const install = installStep(input);
-  const signin = signinStep(harness, av, install, catalog);
+  const signin = signinStep(harness, av, install);
   const models = modelsStep(harness, install, catalog);
   const steps = [install, signin, models];
   // A sign-in that can't be confirmed is a soft warning: it doesn't block the user from trying.
   const next = steps.find((s) => s.state === 'todo');
   if (next?.id === 'install') return { steps, next, summary: 'Needs install', tone: 'red' };
   if (next?.id === 'signin' && av?.authenticated === false) return { steps, next, summary: 'Needs sign-in', tone: 'amber' };
-  if (next?.id === 'signin' && harness === 'native') return { steps, next, summary: 'Needs an API key', tone: 'amber' };
   // A model list still loading doesn't hide what the install and sign-in checks already know.
   if ((install.state === 'checking' || signin.state === 'checking') && !next) return { steps, summary: 'Checking…', tone: 'neutral' };
   if (next?.id === 'signin') return { steps, next, summary: 'Sign-in unconfirmed', tone: 'amber' };
   if (next?.id === 'models') return { steps, next, summary: catalog && catalog.count > 0 ? 'Models unverified' : 'No models', tone: 'amber' };
-  if (signin.state === 'unknown') return { steps, summary: harness === 'native' ? 'Built in' : 'Sign-in at start', tone: 'neutral' };
+  if (signin.state === 'unknown') return { steps, summary: 'Sign-in at start', tone: 'neutral' };
   return { steps, summary: 'Ready', tone: 'green' };
 }

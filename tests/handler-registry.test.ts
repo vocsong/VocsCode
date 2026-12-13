@@ -85,7 +85,7 @@ function stubDeps(overrides: Partial<Deps> = {}): { registry: HandlerRegistry; d
     title: 'Test session',
     createdAt: 1,
     updatedAt: 1,
-    config: { harness: 'native', permissionMode: 'ask', projectRoot: ws },
+    config: { harness: 'freehand', permissionMode: 'ask', projectRoot: ws },
     cwd: ws,
     status: 'idle',
     harnessRef: {},
@@ -949,7 +949,7 @@ describe('handler registry', () => {
     const dir = tmpDir('instructions');
     const { registry } = stubDeps({ appInstructions: new AppInstructions(dir) });
     const files = (await registry.invoke('instructions:read', undefined)) as AppInstructionFile[];
-    expect(files.map((f) => f.scope)).toEqual(['global', 'pi', 'claude', 'codex', 'cursor', 'acp', 'native']);
+    expect(files.map((f) => f.scope)).toEqual(['global', 'pi', 'claude', 'codex', 'cursor', 'acp']);
     expect(files[0]).toMatchObject({ scope: 'global', exists: false, content: '' });
 
     const written = (await registry.invoke('instructions:write', { scope: 'global', content: 'Be proactive.\n' })) as AppInstructionFile[];
@@ -1930,9 +1930,9 @@ describe('harness:models catalog cache', () => {
     vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });
     await deps.settings.update({ providers: [{ id: 'testprov', name: 'Test', kind: 'openai', enabled: true, baseUrl: 'https://test.example', models: [], hasApiKey: true }] });
     const secret = vi.spyOn(deps.secrets, 'get').mockResolvedValue(undefined);
-    for (const refresh of [true, false]) await registry.invoke('harness:models', { harness: 'native', refresh }, 'agent');
+    for (const refresh of [true, false]) await registry.invoke('harness:models', { harness: 'codex', refresh }, 'agent');
     expect(secret).not.toHaveBeenCalled();
-    await registry.invoke('harness:models', { harness: 'native', refresh: true }, 'desktop');
+    await registry.invoke('harness:models', { harness: 'codex', refresh: true }, 'desktop');
     expect(secret).toHaveBeenCalled();
   });
 
@@ -2081,7 +2081,8 @@ describe('sessions:switchHarness and sessions:discardHandoff IPC handlers', () =
 
     await expect(registry.invoke('sessions:switchHarness', { id: '../escape', harness: 'native' })).rejects.toThrow();
     await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'not-a-harness' })).rejects.toThrow();
-    await expect(registry.invoke('sessions:switchHarness', { id: 's_missing', harness: 'native' })).rejects.toThrow(/Session not found/);
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'native' })).rejects.toThrow();
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_missing', harness: 'freehand' })).rejects.toThrow(/Session not found/);
     await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'antigravity', extra: true })).rejects.toThrow();
     await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'antigravity' }, 'agent')).rejects.toThrow(/direct user prompts/);
     expect(switchHarness).not.toHaveBeenCalled();

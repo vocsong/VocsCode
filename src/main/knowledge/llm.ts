@@ -8,7 +8,6 @@ import type { AppSettings, ModelRef } from '../../shared/types';
 import { backgroundHeaders, selectBackgroundModel, usableProviders, type BackgroundModel } from '../agents/model';
 import { assertProviderEndpoint, resolveProviderApiKey } from '../models/providers';
 import { credentialFetch } from '../../shared/endpoint-policy';
-import { isAnthropicProvider } from '../harness/native/drivers';
 import { errorMessage } from '../util/async';
 import { parseLeadingJson } from '../util/json';
 
@@ -162,7 +161,7 @@ async function attemptOnce(opts: {
 }): Promise<AttemptResult> {
   const { provider, model, apiKey, system, prompt, budget, timeout, headers, fetch } = opts;
   try {
-    if (isAnthropicProvider(provider)) {
+    if (provider.kind === 'anthropic') {
       const { default: Anthropic } = await import('@anthropic-ai/sdk');
       const client = new Anthropic({ apiKey, baseURL: provider.baseUrl, maxRetries: 1, defaultHeaders: headers, fetch });
       const msg = await client.messages.create(

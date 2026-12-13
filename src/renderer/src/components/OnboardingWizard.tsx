@@ -13,20 +13,19 @@ import { OnboardingProvider } from './OnboardingProvider';
 import './onboarding.css';
 
 const STEPS = ['Choose an agent', 'Connect', 'Models', 'Optional', 'Start'] as const;
-const SIMPLE: HarnessId[] = ['claude', 'codex', 'antigravity', 'pi', 'freehand', 'native'];
+const SIMPLE: HarnessId[] = ['claude', 'codex', 'antigravity', 'pi', 'freehand'];
 const DESCRIPTIONS: Partial<Record<HarnessId, string>> = {
   claude: 'Use your Claude subscription through Claude Code. Its runtime and SDK are included with Vocs Code.',
   codex: 'Use your ChatGPT subscription through Codex. Its runtime is included with Vocs Code.',
   antigravity: 'Use Gemini with your Google sign-in through the Antigravity CLI.',
   freehand: 'Connect ChatGPT or an API key in FreeHand. Windows needs WSL2.',
   pi: 'A flexible agent with provider sign-ins or API keys. Install Pi and its prerequisites if missing.',
-  native: 'Use an API key or a local model server. The agent itself is built in; no coding-agent CLI is needed.'
 };
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?: HarnessId; onClose?: () => void } = {}) {
   const settings = useStore((s) => s.settings)!;
-  const defaultProvider = (id?: HarnessId) => id === 'cursor' ? 'cursor' : id === 'codex' || id === 'codex-exec' ? 'openai' : id === 'native' ? settings.defaultModelByHarness.native?.provider ?? 'anthropic' : 'anthropic';
+  const defaultProvider = (id?: HarnessId) => id === 'cursor' ? 'cursor' : id === 'codex' || id === 'codex-exec' ? 'openai' : 'anthropic';
   const [step, setStep] = useState(initialHarness ? 1 : 0);
   const [harness, setHarness] = useState<HarnessId | null>(initialHarness ?? null);
   const [advanced, setAdvanced] = useState(!!initialHarness && !SIMPLE.includes(initialHarness));
@@ -49,7 +48,7 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
   const requests = useRef(0);
   const providerRequests = useRef(0);
   const cursor = harness === 'cursor';
-  const requiresApi = harness === 'native' || showApi;
+  const requiresApi = showApi;
   const needsModel = requiresApi || cursor;
   const selectedProvider = providers.find((p) => p.id === providerId);
   const access = setup?.providers ?? [];
@@ -109,8 +108,8 @@ export function OnboardingWizard({ initialHarness, onClose }: { initialHarness?:
       const providerResult = requiresApi ? await invoke('providers:refreshModels', { id: providerId }) : undefined;
       // For CLI agents, intersect the selected provider with the agent's own catalog rather than
       // assuming every model on a provider's API is usable by that coding agent.
-      let result = providerResult && harness === 'native' ? providerResult : await invoke('harness:models', { harness, refresh: true });
-      if (providerResult && harness !== 'native') result = { models: result.models.filter((m) => m.provider === providerId), error: providerResult.error ?? result.error };
+      let result = await invoke('harness:models', { harness, refresh: true });
+      if (providerResult) result = { models: result.models.filter((m) => m.provider === providerId), error: providerResult.error ?? result.error };
       if (request !== requests.current) return;
       setModels(result.models);
       setModelError(result.error ?? (result.models.length ? null : 'No models were returned. Check sign-in, your provider or local server, then retry.'));

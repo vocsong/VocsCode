@@ -4,7 +4,6 @@ import { backgroundHeaders, selectBackgroundModel } from './agents/model';
 import { STATIC_MODELS_BY_PROVIDER } from './models/static-models';
 import { assertProviderEndpoint, resolveProviderApiKey } from './models/providers';
 import { credentialFetch } from '../shared/endpoint-policy';
-import { isAnthropicProvider } from './harness/native/drivers';
 import { errorMessage } from './util/async';
 import { sanitizeBranchNameReply } from '../shared/branch-prefix';
 
@@ -131,7 +130,7 @@ async function askBackgroundModel(
     assertProviderEndpoint(provider);
     const apiKey = await resolveProviderApiKey(provider, getSecret);
     const thinks = thinksBeforeAnswering(provider, model);
-    if (isAnthropicProvider(provider)) {
+    if (provider.kind === 'anthropic') {
       const { default: Anthropic } = await import('@anthropic-ai/sdk');
       const client = new Anthropic({ apiKey, baseURL: provider.baseUrl, maxRetries: 1, defaultHeaders: headers, fetch: credentialFetch() });
       const msg = await client.messages.create(

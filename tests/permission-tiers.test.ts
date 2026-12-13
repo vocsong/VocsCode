@@ -256,7 +256,7 @@ describe('tier hints', () => {
     expect(hint('cursor', 'auto')).toMatch(/^Closest match: sandboxed by Cursor\./);
     expect(hint('codex-exec', 'auto')).toMatch(/^Closest match: sandboxed by Codex\./);
     expect(hint('acp', 'ask')).toMatch(/only sees the tool calls the agent asks about/);
-    for (const harness of ['claude', 'codex', 'pi', 'native', 'antigravity'] as const) {
+    for (const harness of ['claude', 'codex', 'pi', 'antigravity'] as const) {
       for (const mode of HARNESSES.find((h) => h.id === harness)!.capabilities.permissionModes) {
         expect(permissionModeHint(harness, mode)).toBe(PERMISSION_MODE_LABELS[mode].description);
       }

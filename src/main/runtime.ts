@@ -527,7 +527,7 @@ export class RuntimeResolver {
         };
       }
       case 'native':
-        return { available: true, detail: 'Built in. Add an API key under Settings → Providers.', authenticated: 'unknown' };
+        return { available: false, detail: 'Native loop is retired. Choose another harness.' };
     }
   }
 

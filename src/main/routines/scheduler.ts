@@ -145,6 +145,16 @@ export class RoutineScheduler {
     return this.edit((draft) => { draft.splice(draft.indexOf(this.scoped(draft, sessionId, id)), 1); });
   }
 
+  async pauseForRetirement(sessionId: string): Promise<void> {
+    await this.edit((draft) => {
+      for (const routine of draft) {
+        if (routine.sessionId !== sessionId) continue;
+        routine.paused = true;
+        routine.pending = false;
+      }
+    });
+  }
+
   async removeForSession(sessionId: string): Promise<void> {
     await this.update((draft) => {
       const kept = draft.filter((routine) => routine.sessionId !== sessionId);

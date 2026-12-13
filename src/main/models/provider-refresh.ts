@@ -17,7 +17,7 @@ export function providersForHarness(harness: HarnessId, providers: readonly Prov
   const enabled = providers.filter((p) => p.enabled);
   switch (harness) {
     case 'native':
-      return enabled;
+      return [];
     case 'codex':
       return enabled.filter((p) => !!p.baseUrl && !isCodexBuiltinProvider(p.id) && isOpenAiWireProvider(p));
     case 'claude':
