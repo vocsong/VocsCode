@@ -164,7 +164,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const expectedGroups = [
       ['SDK', ['Pi (SDK)', 'Claude Code (SDK)', 'Codex Exec (SDK)', 'Cursor (SDK)']],
       ['CLI / RPC', ['Pi (CLI / RPC)', 'Codex App Server (CLI / RPC)']],
-      ['ACP', ['Google Antigravity (ACP)', 'ACP Agent (ACP)']],
+      ['ACP', ['FreeHand (ACP)', 'Google Antigravity (ACP)', 'ACP Agent (ACP)']],
       ['Built-in', ['Vocs Code Native (Built-in)']]
     ] as const;
     expect(await cardGrid.getByRole('group').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label'))), 'integration type group order').toEqual(expectedGroups.map(([type]) => type));

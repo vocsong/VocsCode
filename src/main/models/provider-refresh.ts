@@ -28,6 +28,7 @@ export function providersForHarness(harness: HarnessId, providers: readonly Prov
     case 'codex-exec':
     case 'cursor':
     case 'acp':
+    case 'freehand':
     case 'antigravity':
       return [];
   }

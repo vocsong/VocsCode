@@ -43,6 +43,7 @@ export function appInstructionScope(harness: HarnessId): AppInstructionScope {
     case 'codex':
     case 'codex-exec':
       return 'codex';
+    case 'freehand':
     case 'antigravity':
       return 'acp';
     default:

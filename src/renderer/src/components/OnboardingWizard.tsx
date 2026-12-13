@@ -13,11 +13,12 @@ import { OnboardingProvider } from './OnboardingProvider';
 import './onboarding.css';
 
 const STEPS = ['Choose an agent', 'Connect', 'Models', 'Optional', 'Start'] as const;
-const SIMPLE: HarnessId[] = ['claude', 'codex', 'antigravity', 'pi', 'native'];
+const SIMPLE: HarnessId[] = ['claude', 'codex', 'antigravity', 'pi', 'freehand', 'native'];
 const DESCRIPTIONS: Partial<Record<HarnessId, string>> = {
   claude: 'Use your Claude subscription through Claude Code. Its runtime and SDK are included with Vocs Code.',
   codex: 'Use your ChatGPT subscription through Codex. Its runtime is included with Vocs Code.',
   antigravity: 'Use Gemini with your Google sign-in through the Antigravity CLI.',
+  freehand: 'Connect ChatGPT or an API key in FreeHand. Windows needs WSL2.',
   pi: 'A flexible agent with provider sign-ins or API keys. Install Pi and its prerequisites if missing.',
   native: 'Use an API key or a local model server. The agent itself is built in; no coding-agent CLI is needed.'
 };

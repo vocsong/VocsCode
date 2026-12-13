@@ -8,6 +8,7 @@ import { which } from '../runtime';
 import { withSessionId } from '../session-env';
 import { errorMessage } from '../util/async';
 import { ANTIGRAVITY_ACP_ARGS, antigravityAccountEnv } from './antigravity';
+import { freehandLaunch } from './freehand';
 import { PROVIDER_ENV_KEYS } from './provider-env';
 import type { HarnessContext } from './types';
 
@@ -21,8 +22,13 @@ function resolveAcpPreset(ctx: HarnessContext): AcpAgentPreset {
 
 export async function resolveAcpLaunch(
   ctx: HarnessContext,
-  id: 'acp' | 'antigravity'
+  id: 'acp' | 'antigravity' | 'freehand'
 ): Promise<{ preset: AcpAgentPreset; command: string; args: string[]; env: NodeJS.ProcessEnv }> {
+  if (id === 'freehand') {
+    const launch = freehandLaunch(ctx.runtime, 'acp', ctx.session().config.model);
+    const preset = { id, name: HARNESS_BY_ID[id].name, description: '', ...launch };
+    return { preset, ...launch, env: withSessionId({ ...process.env }, ctx.sessionId) };
+  }
   if (id === 'antigravity') {
     const binary = ctx.runtime.resolve('agy');
     if (!binary) throw new Error('Install Antigravity CLI (agy) from Settings → Providers & keys → Harness logins.');

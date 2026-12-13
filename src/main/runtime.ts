@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, HarnessUpdate } from '../shared/types';
 import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
+import { probeFreehand } from './harness/freehand';
 import { readClaudeAuthStatus } from './harness/claude-auth-status';
 import { killTree, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
@@ -490,6 +491,8 @@ export class RuntimeResolver {
           };
         return { available: false, detail: 'Neither dsh nor npx found.', installHint: 'npm install -g @deepseek-ai/dsh' };
       }
+      case 'freehand':
+        return probeFreehand(this);
       case 'antigravity': {
         const bin = this.resolve('agy');
         const installHint = `Install Google Antigravity CLI ${ANTIGRAVITY_MIN_VERSION} or newer.`;

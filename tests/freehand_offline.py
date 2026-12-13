@@ -1,0 +1,123 @@
+"""Run with python3 -I tests/freehand_offline.py after installing the managed runtime.
+Uses an isolated FreeHand profile and a scripted loopback Responses endpoint. No provider calls.
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+
+BRIDGE = Path(__file__).resolve().parents[1] / 'resources/freehand/bridge.py'
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert body['model'] == 'fixture'
+        number = len(self.server.calls)
+        self.server.calls.append(body)
+        command = self.server.steps.pop(0)
+        if command:
+            item = dict(type='function_call', name='bash', id=f'fc_{number}', call_id=f'call_{number}',
+                        arguments=json.dumps({'command': command}))
+        else:
+            item = dict(type='message', role='assistant', id=f'msg_{number}', status='completed',
+                        content=[dict(type='output_text', text='completed', annotations=[])])
+        response = dict(id=f'resp_{number}', model='fixture', status='completed', output=[],
+                        usage=dict(input_tokens=100, output_tokens=10))
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        events = [dict(type='response.created', response={**response, 'status': 'in_progress'}),
+                  dict(type='response.output_item.added', output_index=0, item={**item, 'status': 'in_progress'})]
+        if not command:
+            events.append(dict(type='response.output_text.delta', output_index=0, delta='completed'))
+        events.extend([dict(type='response.output_item.done', output_index=0, item=item),
+                       dict(type='response.completed', response=response)])
+        for event in events:
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+
+def exchange(proc, method, params, decision=None):
+    def send(**msg):
+        proc.stdin.write((json.dumps(dict(jsonrpc='2.0', **msg)) + '\n').encode())
+    send(id=1, method=method, params=params)
+    updates = []
+    while True:
+        assert select.select([proc.stdout], [], [], 15)[0], 'ACP timeout'
+        line = proc.stdout.readline()
+        assert line, 'Unexpected EOF'
+        msg = json.loads(line)
+        if msg.get('method') == 'session/request_permission':
+            assert decision
+            command = msg['params']['toolCall']['rawInput']['command']
+            assert command == decision[0], command
+            if decision[1] == 'cancel':
+                send(method='session/cancel', params={'sessionId': params['sessionId']})
+            send(id=msg['id'], result={'outcome': {'outcome': 'selected', 'optionId': decision[1]}})
+            decision = None
+        elif msg.get('method') == 'session/update':
+            updates.append(msg['params']['update'])
+        else:
+            assert msg['id'] == 1 and decision is None and 'result' in msg, msg
+            return msg['result'], updates
+
+
+def run(home, server):
+    project = home / 'project with spaces'
+    project.mkdir()
+    config = dict(provider='openai-responses', model='fixture', api_key_env='OFFLINE_TEST_KEY',
+                  api_base=f'http://127.0.0.1:{server.server_port}', session_titles='off')
+    (home / 'config.json').write_text(json.dumps(config))
+    env = dict(HOME=os.environ['HOME'], FREEHAND_HOME=str(home), PATH='/usr/bin:/bin', OFFLINE_TEST_KEY='test')
+    params = {'cwd': str(project), 'mcpServers': []}
+    for reload in (False, True):
+        with subprocess.Popen([sys.executable, '-I', str(BRIDGE), 'acp', 'openai-responses', 'fixture'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, bufsize=0) as proc:
+            try:
+                hello, _ = exchange(proc, 'initialize', {'protocolVersion': 1})
+                assert hello['agentInfo']['name'] == 'vocs-freehand-gated-v1'
+                if not reload:
+                    result, _ = exchange(proc, 'session/new', params)
+                    params['sessionId'] = result['sessionId']
+                else:
+                    before = len(server.calls)
+                    _, replay = exchange(proc, 'session/load', params)
+                    assert not replay and len(server.calls) == before
+                prompt = {'sessionId': params['sessionId'], 'prompt': [{'type': 'text', 'text': 'test'}]}
+                if reload:
+                    server.steps = [None]
+                    result, updates = exchange(proc, 'session/prompt', prompt)
+                    assert result['stopReason'] == 'end_turn' and len(server.calls) == before + 1
+                    assert sum(u['sessionUpdate'] == 'agent_message_chunk' for u in updates) == 1
+                    print('exact load, no replay, continue: OK')
+                    continue
+                for choice in ('deny', 'allow', 'cancel'):
+                    command = f'printf done > {choice}'
+                    server.steps = [command, None]
+                    result, updates = exchange(proc, 'session/prompt', prompt, (command, choice))
+                    assert result['stopReason'] == ('cancelled' if choice == 'cancel' else 'end_turn')
+                    assert (project / choice).exists() == (choice == 'allow')
+                    assert any(u['sessionUpdate'] == 'tool_call' for u in updates)
+                    print(choice, 'OK')
+            finally:
+                proc.stdin.close()
+                proc.wait(timeout=12)
+                assert proc.returncode == 0
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 0), Provider) as fake:
+        fake.calls = []
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        try:
+            run(Path(folder), fake)
+        finally:
+            fake.shutdown()

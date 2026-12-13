@@ -17,6 +17,7 @@ import { mergeCodexCatalog } from '../models/codex-catalog';
 import { enrichModelsFromProviders } from '../models/static-models';
 import { PiConfigStore, runPiCommand } from '../pi-config';
 import { HARNESS_PACKAGES, type ToolName } from '../runtime';
+import { installFreehand } from '../harness/freehand';
 import { providerSecrets } from '../secret-ids';
 import { SkillPackService } from '../skill-pack';
 import { copySkill, createSkill, deleteSkill, listSkills, locateSkillPath, readSkillDoc } from '../skills';
@@ -67,7 +68,7 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   handle('harness:login', async (input) => {
     const request = z.union([
       z.strictObject({ harness: z.literal('cursor') }),
-      z.strictObject({ harness: z.enum(['claude', 'codex', 'pi', 'antigravity']), device: z.boolean().optional() })
+      z.strictObject({ harness: z.enum(['claude', 'codex', 'pi', 'antigravity', 'freehand']), device: z.boolean().optional() })
     ]).parse(input);
     const { harness } = request;
     if (harness === 'cursor') return signInToCursor();
@@ -327,9 +328,9 @@ export function registerHarnessHandlers(ctx: HandlerContext): void {
   });
 
   handle('harness:install', async ({ id }) => {
-    if (typeof id !== 'string' || (id !== 'pi-sdk' && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
+    if (typeof id !== 'string' || (id !== 'pi-sdk' && id !== 'freehand' && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
     deps.log('info', `installing ${id} into the app runtime directory`);
-    const r = await runtime.install(id);
+    const r = id === 'freehand' ? await installFreehand(runtime) : await runtime.install(id);
     invalidateAvailability();
     // A new runtime can list models the old one did not.
     await modelCatalog().clear();
