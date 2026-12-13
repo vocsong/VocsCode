@@ -55,3 +55,18 @@ For plans requiring runnable checks and `review.prose` only, the proposed minimu
 5. The controller runs `vstack gate` against the same pins with the signed report (`--carry`) and evidence (`--attestations`). On a disposable test candidate, verify that missing evidence, an unlisted key, a changed binding and a modified signature all fail. Require a successful positive control before rollout. Replan on any input change. Keep branch protections, CI, permission holds and manual live gates independent.
 
 For revocation, remove the affected public key through the protected trust process, discard evidence relying on it, and obtain fresh signatures. Do not revert to unsigned acceptance.
+
+### Proposed GitHub Actions workflow (inactive design)
+
+Use a manual dispatch on protected `develop` with a PR number as the only request input. Keep the existing PR checks. Do not reuse a deployment environment or grant a PR job signing secrets.
+
+| Stage | Trust boundary | Required output |
+| --- | --- | --- |
+| Resolve | Read-only controller from protected code; require the expected repository, open PR into `develop`, immutable head and trusted base. Pin tool, task and policy independently of the candidate. | Exact binding and required checks for the reviewer. |
+| Verify | A dedicated branch-restricted `vstack-runner` environment, not a repository-wide secret. Require owner approval before releasing the runner key. Only the trusted controller can sign. Run candidate code in an isolated execution boundary with no access to the signing process, workspace, tokens or report channel. | Signed verification report for that binding. Stop here until the isolation boundary is proven. |
+| Review | The owner reviews the exact diff and test results. Run candidate checks without signing material. Sign `review.prose` separately on a trusted device using the reviewer identity; submit the signed envelope, never the key. | Independently signed evidence. Neither a PR comment nor a GitHub environment approval is this signature. |
+| Gate | Protected controller, no execution of PR code. Validate the signed inputs, re-fetch the PR head and base, reject drift, and report the result for the exact head. | A recorded decision, not an automatic merge or deployment. |
+
+A GitHub-hosted PR job plus a second job that signs whatever the first uploads is insufficient. The pinned CLI cannot turn an unsigned report into trusted carry by signing a later gate result. Before enabling this workflow, demonstrate isolation and tamper rejection on disposable inputs. If a complete isolated runner is unavailable, leave signing disabled.
+
+When the owner also opened the PR, do not rely on a GitHub self-approval. The controller must distinguish the actual implementer from the independent human signer. If the owner implemented the change or the task does not establish independence, use another reviewer.
