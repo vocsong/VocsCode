@@ -711,11 +711,11 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
       promptSnippet: 'Delegate a task (foreground or background)',
       promptGuidelines: [
         'Use subagent for self-contained searches or multi-step tasks instead of working inline; prefer it over any other delegation tool (Agent, Task).',
-        'For a requested model, effort or count, pass model and thinkingLevel explicitly to each child. Make exactly the requested number of subagent calls; do not silently substitute models, lower effort or reduce the count. Report unclear or unavailable choices; never guess. Leave unspecified choices autonomous.',
-        'For subagent orchestration, use background: true. Collect and consolidate every requested result. If simultaneous runs exceed concurrency limits, report the limit; do not change settings or switch execution modes to bypass a cap. Use waves only if the request permits.',
+        'For a requested model, effort or count, pass model and thinkingLevel explicitly to each subagent. Make exactly the requested number of subagent calls; do not silently substitute models, lower effort or reduce the count. Report unclear or unavailable choices; never guess. Leave unspecified choices autonomous.',
+        'When coordinating multiple subagents, use background: true. Collect and consolidate every requested result. If simultaneous runs exceed concurrency limits, report the limit; do not change settings or switch execution modes to bypass a cap. Use waves only if the request permits.',
         'Each subagent shares the workspace, not the conversation. Give each a self-contained task and coordinate overlapping edits.',
         'Use subagent_result by runId for background output and subagent_steer to redirect a run.',
-        'Each subagent inherits session permissions and uses the same Vocs Code approval cards. Never skip delegation to avoid prompts.',
+        'Each subagent inherits the session permission mode and uses the same Vocs Code approval cards. Never skip delegation to avoid prompts.',
       ],
       parameters: Type.Object({
         description: Type.String({ description: 'Task label for the UI (3-5 words).' }),
