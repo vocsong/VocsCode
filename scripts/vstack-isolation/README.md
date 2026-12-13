@@ -1,0 +1,15 @@
+# Key-free GitHub Actions check pilot
+
+This is **advisory only**. It neither signs nor promotes reports, runs `gate`, approves a PR or changes branch protection. Do not add secrets, artifact signing or a deployment environment to this workflow. The verifier and the processes it launches are inside the same disposable container. A candidate can lie to the verifier there. Only an independently protected supervisor with control of the check/result channel can issue trusted verification evidence.
+
+## Operations
+
+- A pull request changing this pilot runs a synthetic smoke test only, on an ordinary read-only GitHub-hosted job. It does not exercise the manual approval or fetch a target PR. The fixture verifies a passing and a failing check and inspects network, effective capabilities, host input permissions and inherited environment. A successful smoke test does not qualify live signing.
+- Once reviewed on protected `develop`, an administrator sets **one non-secret** repository variable `VSTACK_PILOT_APPROVAL`. Its JSON object contains `number` (numeric PR number), `base` (current full develop SHA), `head` (full PR SHA) and `task` (the owner-approved vstack v2 task object, not a filename). The controller computes the task hash from the compact JSON serialization of that protected object, never from a PR file. The task is readable by the candidate. Do not include confidential information. Remove or replace the variable after use; repeated runs for identical pins are possible.
+- Select **vstack isolation pilot → Run workflow**, choose `develop` and enter only the PR number. The target must be open, based on current `develop`, and use the same package and toolchain locks. Rebase and obtain new approval if either pin changes. Do not use this pilot for dependency updates, provider access, release checks or production workloads.
+- A dispatch builds the check image using only the protected checkout. Dependencies are installed without npm lifecycle scripts. The host fetches public Git objects, not the candidate working tree. The sole host input mount contains the bundle and task, read-only. Checkout and check execution occur as an unprivileged user with networking disabled and no Docker socket. No result files leave the container. The host accepts only a process exit status and rechecks the GitHub pins after success.
+- A nonzero exit stops the pilot. This includes a missing `review.prose` attestation, unavailable offline dependencies or resources, and genuine test failures. Use independent checks to diagnose failures; do not rely on untrusted console output. A zero exit is not a trusted merge signal.
+
+## Before any signing work
+
+Separate the check executor from the verifier itself, including npm and Rust subprocesses and their reports. Prove a check cannot modify the verifier or verdict and that invalid, stale and self-issued evidence fails. Only then provision separate approved public identities. A second job signing an arbitrary artifact from this pilot would not meet that requirement.
