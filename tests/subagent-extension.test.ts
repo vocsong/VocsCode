@@ -226,7 +226,9 @@ describe('registration', () => {
     expect(subagent.description).toContain('Explore');
     expect(subagent.description).toContain('Plan');
     expect(subagent.promptGuidelines.join(' ')).toContain('subagent_result');
-    expect(subagent.promptGuidelines.join(' ')).toMatch(/prefer it over any other delegation tool/i);
+    expect(subagent.promptGuidelines.join(' ')).toContain('The subagent tool is optional');
+    expect(subagent.promptGuidelines.join(' ')).not.toMatch(/\bprefer\b|instead of (?:working|doing everything) inline|never skip delegation/i);
+    expect(subagent.promptGuidelines.join(' ')).toContain('Vocs Code approval cards');
     expect(subagent.parameters.thinkingLevel.enum).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
     expect(subagent.promptGuidelines.join(' ')).toContain('exactly the requested number');
     expect(subagent.promptGuidelines.join(' ')).toContain('do not silently substitute');
