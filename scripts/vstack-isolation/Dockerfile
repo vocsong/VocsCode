@@ -5,13 +5,12 @@ FROM node:22-bookworm@sha256:a9d1a8d55c021ed343f07bf360b214da01a663c00e1ea1ab925
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo/bin /usr/local/cargo/bin
 ENV PATH=/usr/local/cargo/bin:$PATH RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/home/node/.cargo
-COPY scripts/vstack-isolation/inside.mjs /opt/inside.mjs
 WORKDIR /opt/base
 COPY package.json package-lock.json .npmrc ./
-RUN npm ci --ignore-scripts --no-audit --no-fund && cp -R node_modules/vstack /opt/vstack
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY engine ./engine
 USER node
 RUN cargo fetch --locked --manifest-path engine/Cargo.toml && cargo clippy --version && cargo fmt --version
-ENV CARGO_NET_OFFLINE=true npm_config_offline=true
+# vstack restores this remote ref at the pinned base for scripts/test-changed.mjs.
+ENV CARGO_NET_OFFLINE=true npm_config_offline=true VSTACK_BASE_REF=develop
 WORKDIR /home/node
-ENTRYPOINT ["node", "/opt/inside.mjs"]
