@@ -32,3 +32,26 @@ freshness, completeness, and signatures for the observed PR head.
 - Review the replay reports for private data before sharing them.
 - A standalone replay record is evidence for that assertion, not a replacement for the PR's
   required checks.
+
+## Bootstrap signing trust (owner action, not a gate waiver)
+
+An empty `keys` array in the [protected policy](../.vstack/policy.json) cannot authenticate a runner report or a `review.prose` attestation. Passing hosted CI and an owner request to merge are not substitutes. Adding keys on a candidate branch cannot authorize that candidate.
+
+For plans requiring runnable checks and `review.prose` only, the proposed minimum is two **distinct** Ed25519 public keys. This template is deliberately incomplete and inactive. Do not use placeholder strings as keys or overwrite an existing allowlist.
+
+```json
+{
+  "keys": [
+    { "id": "vocscode-runner", "roles": ["runner"], "publicKey": "<controller public PEM>" },
+    { "id": "vocscode-reviewer", "roles": ["reviewer"], "publicKey": "<independent reviewer public PEM>" }
+  ]
+}
+```
+
+1. The owner names the controller and independent reviewer, verifies both public PEM fingerprints out of band and records their custody and rotation contacts. Do not send private keys to an agent or place them in a checkout, test process, artifact or PR. The implementer must not sign. Neither role above grants policy-owner or general approval authority.
+2. The owner establishes the initial trust root through protected repository administration before relying on it. Keep that change separate from product changes. Preserve the protected base policy byte-for-byte apart from the reviewed `keys` entries. Do not weaken checks, use candidate-supplied pins, or accept a self-signed bootstrap. If the existing controller cannot authorize initial trust, stop for the repository administrator. Replan protected policy work separately; the two roles above do not cover every possible plan.
+3. After trusted provisioning, the controller obtains a fresh protected base, exact candidate, owner-approved v2 task and its trusted SHA-256. Rebase where needed: an old merge base with no keys is still untrusted. Recompute `vstack plan` and run `vstack verify` in a disposable isolated checkout. Sign runnable results using the external runner, never from a process accessible to candidate code.
+4. The independent reviewer reads the exact prose diff, runs `node scripts/check-doc-links.mjs`, and supplies `vstack attest --type evidence` for `review.prose` with the current binding, check definition and input fingerprints. A generic review alone does not satisfy that check. Collect any other independent reviews or approvals the plan and repository require.
+5. The controller runs `vstack gate` against the same pins with the signed report (`--carry`) and evidence (`--attestations`). On a disposable test candidate, verify that missing evidence, an unlisted key, a changed binding and a modified signature all fail. Require a successful positive control before rollout. Replan on any input change. Keep branch protections, CI, permission holds and manual live gates independent.
+
+For revocation, remove the affected public key through the protected trust process, discard evidence relying on it, and obtain fresh signatures. Do not revert to unsigned acceptance.
