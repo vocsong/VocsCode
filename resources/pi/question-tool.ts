@@ -62,19 +62,19 @@ export function createQuestionTool() {
   return {
     name: QUESTION_TOOL,
     label: 'Ask user',
-    description: 'Ask the user one structured clarification or decision question. They can choose an option, type an alternative, add context, or skip. Use when user input is genuinely needed to proceed.',
-    promptSnippet: 'Ask one user question with described options and optional context',
+    description: 'Ask for a needed decision or clarification. The user can choose, type an alternative, add context or skip.',
+    promptSnippet: 'Ask one question with optional choices and context',
     promptGuidelines: [
-      'Use ask_user for a genuine user decision or clarification instead of leaving a question only in prose. Ask one question at a time and wait for its answer; do not ask when safe progress is possible without it.',
-      'For ask_user, provide clear option labels and descriptions explaining tradeoffs. The user may select an option and add context, or type another answer. If skipped or unavailable, do not invent an answer.',
-      'ask_user is not a tool-permission grant: it must never replace or bypass Vocs Code approval cards.',
+      'If you need input to proceed safely, use ask_user rather than prose alone. Otherwise proceed. Ask one question at a time and wait for the answer.',
+      'Label options clearly and describe tradeoffs. Never invent an answer if skipped or unavailable.',
+      'ask_user grants no tool permissions. Never bypass or replace Vocs Code approval cards.',
     ],
     executionMode: 'sequential' as const,
     parameters: {
       type: 'object', required: ['question'], additionalProperties: false,
       properties: {
-        question: { type: 'string', minLength: 1, maxLength: MAX_TEXT, description: 'The single question to ask.' },
-        header: { type: 'string', minLength: 1, maxLength: 200, description: 'Optional short topic, such as Deployment.' },
+        question: { type: 'string', minLength: 1, maxLength: MAX_TEXT, description: 'One question.' },
+        header: { type: 'string', minLength: 1, maxLength: 200, description: 'Short topic.' },
         options: {
           type: 'array', minItems: 1, maxItems: 12, description: 'Suggested choices; omit for a typed answer.',
           items: {
@@ -85,7 +85,7 @@ export function createQuestionTool() {
             },
           },
         },
-        allowOther: { type: 'boolean', description: 'Allow a typed alternative. Defaults to true.' },
+        allowOther: { type: 'boolean', description: 'Allow typed alternatives (default true).' },
       },
     },
     async execute(toolCallId: string, params: QuestionInput, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: QuestionContext) {

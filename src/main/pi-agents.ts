@@ -29,11 +29,21 @@ export function piAgentDir(env: NodeJS.ProcessEnv = process.env, home?: string):
   return resolvePiAgentDir({ env, home });
 }
 
-/**
- * The Explore override. Reproduces pi-subagents' built-in agent minus the `model:` pin; omitting
- * a field means its default (`extensions`/`skills` inherit, `prompt_mode` replace), so only the
- * model differs from the built-in.
- */
+/** New CLI installs only. Never replace existing global or project instructions. */
+const GLOBAL_EXPLORE = `---
+# ${PI_MANAGED_MARKER} — inherits the session model.
+name: Explore
+description: 'Read-only file, symbol and reference search. Specify quick, medium or very thorough. Excerpts only; no reviews, audits, consistency checks or open-ended analysis.'
+tools: read, bash, grep, find, ls
+prompt_mode: replace
+---
+# READ-ONLY MODE
+Search existing code only. Never change state, create even temporary files, edit, delete, move, copy, or write via redirects, pipes or heredocs.
+Use find for paths, grep for content and read for files, not shell equivalents. Bash only for read-only inspection (ls, git status/log/diff).
+Match the requested depth. Parallelize independent calls. Report precise findings in plain messages with absolute paths and no emojis.
+`;
+
+/** Frozen legacy project file. Changing this text changes which files cleanup may delete. */
 export function exploreOverrideMarkdown(): string {
   return `---
 # ${PI_MANAGED_MARKER} — subagents inherit the model selected in the session.
@@ -104,7 +114,7 @@ export interface InstallOverridesOptions {
 
 /**
  * Removes the project-scoped Explore file Vocs installed before installs became global-only. Only
- * a byte-for-byte match to what we generate is deleted; an edited or project-authored file stays.
+ * a byte-for-byte match to the legacy template is deleted; an edited or project-authored file stays.
  * Empty `.pi/agents` and `.pi` directories are cleaned up, anything else in them is left intact.
  */
 export async function removeInstalledProjectOverride(cwd: string): Promise<boolean> {
@@ -167,7 +177,7 @@ export async function installPiAgentOverrides(opts: InstallOverridesOptions): Pr
   const agentsDir = path.join(agentDir, 'agents');
   let installed: AgentOverrideInstall | null = null;
   try {
-    installed = await installAgentOverride(agentsDir, PI_EXPLORE_AGENT_FILE, exploreOverrideMarkdown());
+    installed = await installAgentOverride(agentsDir, PI_EXPLORE_AGENT_FILE, GLOBAL_EXPLORE);
     if (installed.written) log('info', `installed pi subagent override: ${installed.path}`);
   } catch (e) {
     log('warn', `could not install pi subagent override in ${agentsDir}: ${e instanceof Error ? e.message : String(e)}`);

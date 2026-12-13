@@ -720,14 +720,14 @@ export function renderKnowledgeDigest(pages: KnowledgePageSummary[], opts: { pro
     return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '');
   });
   const max = opts.maxChars ?? 2400;
-  const lines: string[] = [`# Project knowledge — ${opts.projectName}`, '', `Curated understanding of this project (what it means, why it is built this way, what must stay true). It is not the current implementation — use GitNexus and the code for that. Explicit project rules (AGENTS.md) outrank everything here.`, ''];
+  const lines: string[] = [`# Project knowledge — ${opts.projectName}`, '', `Project intent and invariants. AGENTS.md takes precedence. Check GitNexus and code for current behavior.`, ''];
   for (const page of ranked) {
     const claim = page.claim ? ` — ${page.claim}` : '';
     const line = `- [${page.kind}] ${page.title}${claim} (${page.path})`;
     if (lines.join('\n').length + line.length > max) break;
     lines.push(line);
   }
-  lines.push('', `Call knowledge_search for detail, knowledge_read for one page, and knowledge_propose after discovering something durable. Working wiki: ${opts.wikiDir}`);
+  lines.push('', `Use knowledge_search and knowledge_read. For durable findings use knowledge_record (draft:true) if available, otherwise knowledge_propose. Working wiki: ${opts.wikiDir}`);
   const text = lines.join('\n');
   return text.length > max + 400 ? null : text;
 }

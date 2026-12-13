@@ -174,6 +174,6 @@ describe('composing a session prompt', () => {
     expect(TRANSCRIPT_VISUALS_PROMPT).toMatch(/no scripts/);
     // It encourages use, not just documents syntax.
     expect(TRANSCRIPT_VISUALS_PROMPT).toMatch(/Show, don't just tell/);
-    expect(BUILTIN_APP_PROMPT.length).toBeLessThan(4000);
+    expect(BUILTIN_APP_PROMPT.length).toBeLessThan(1200);
   });
 });

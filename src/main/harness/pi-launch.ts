@@ -17,7 +17,7 @@ import { usesWindowsCommandShim } from './spawn';
 import { sessionAppendPrompt } from './system-prompt';
 import type { HarnessContext } from './types';
 
-const PI_TOOL_PROMPT = 'Pi tools: prefer path (file_path is accepted). edit uses edits[]; a single old_string/new_string pair is accepted, including empty new_string. replace_all:true is unsupported: use unique non-overlapping edits. bash timeout is seconds; timeout_ms explicitly means milliseconds. Never send both timeout fields or guess their units.';
+const PI_TOOL_PROMPT = 'Pi: prefer path (alias file_path). edit: use unique, non-overlapping edits[] or one old_string/new_string pair (new_string may be empty). replace_all:true is unsupported. bash timeout is in seconds; timeout_ms explicitly means milliseconds. Never send both or guess units.';
 
 async function writePrivatePrompt(dir: string, name: string, text: string): Promise<string> {
   const file = path.join(dir, name);
