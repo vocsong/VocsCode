@@ -63,6 +63,11 @@ def exchange(proc, method, params, decision=None):
                 send(method='session/cancel', params={'sessionId': params['sessionId']})
             send(id=msg['id'], result={'outcome': {'outcome': 'selected', 'optionId': decision[1]}})
             decision = None
+        elif msg.get('method') == '_vocs/mcp':
+            payload = msg['params']
+            assert payload['sessionId'] == params['sessionId'] and payload['name'] == 'fixture'
+            assert payload['method'] == 'call' and payload['tool'] == 'echo' and payload['arguments'] == {}
+            send(id=msg['id'], result={'ok': True, 'result': {'content': [{'type': 'text', 'text': 'reply-from-host'}]}})
         elif msg.get('method') == 'session/update':
             updates.append(msg['params']['update'])
         else:
@@ -77,7 +82,11 @@ def run(home, server):
                   api_base=f'http://127.0.0.1:{server.server_port}', session_titles='off')
     (home / 'config.json').write_text(json.dumps(config))
     env = dict(HOME=os.environ['HOME'], FREEHAND_HOME=str(home), PATH='/usr/bin:/bin', OFFLINE_TEST_KEY='test')
-    params = {'cwd': str(project), 'mcpServers': []}
+    for root, name in [(home / 'skills', 'personal'), (project / '.agents/skills', 'untrusted')]:
+        skill = root / name / 'SKILL.md'
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f'---\nname: {name}\ndescription: fixture\n---\nprivate skill body')
+    params = {'cwd': str(project), 'mcpServers': [{'name': 'fixture', 'command': '/usr/bin/false', 'args': [], 'env': []}]}
     for reload in (False, True):
         with subprocess.Popen([sys.executable, '-I', str(BRIDGE), 'acp', 'openai-responses', 'fixture'],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, bufsize=0) as proc:
@@ -85,12 +94,14 @@ def run(home, server):
                 hello, _ = exchange(proc, 'initialize', {'protocolVersion': 1})
                 assert hello['agentInfo']['name'] == 'vocs-freehand-gated-v1'
                 if not reload:
-                    result, _ = exchange(proc, 'session/new', params)
+                    result, init = exchange(proc, 'session/new', params)
+                    names = [c['name'] for u in init for c in u.get('availableCommands', [])]
+                    assert 'personal' in names and 'untrusted' not in names
                     params['sessionId'] = result['sessionId']
                 else:
                     before = len(server.calls)
                     _, replay = exchange(proc, 'session/load', params)
-                    assert not replay and len(server.calls) == before
+                    assert [u['sessionUpdate'] for u in replay] == ['available_commands_update'] and len(server.calls) == before
                 prompt = {'sessionId': params['sessionId'], 'prompt': [{'type': 'text', 'text': 'test'}]}
                 if reload:
                     server.steps = [None]
@@ -99,6 +110,18 @@ def run(home, server):
                     assert sum(u['sessionUpdate'] == 'agent_message_chunk' for u in updates) == 1
                     print('exact load, no replay, continue: OK')
                     continue
+                server.steps = [None]
+                exchange(proc, 'session/prompt', {**prompt, 'prompt': [{'type': 'text', 'text': 'instructions'},
+                                                                     {'type': 'text', 'text': '/personal apple'}]})
+                body = json.dumps(server.calls[-1])
+                assert 'Use the `personal` skill' in body and 'apple' in body and 'private skill body' not in body
+                print('skill expansion, arguments and trust: OK')
+                python = Path(env['HOME']) / '.local/share/vocs-code/freehand/0.1.5/current/bin/python'
+                command = f"'{python}' -m freehand mcp call fixture echo '{{}}'"
+                server.steps = [command, None]
+                exchange(proc, 'session/prompt', prompt, (command, 'allow'))
+                assert 'reply-from-host' in json.dumps(server.calls[-1])
+                print('lazy MCP via host: OK')
                 for choice in ('deny', 'allow', 'cancel'):
                     command = f'printf done > {choice}'
                     server.steps = [command, None]
