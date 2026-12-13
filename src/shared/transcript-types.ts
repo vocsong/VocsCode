@@ -51,6 +51,8 @@ export interface UserInput {
   images?: ImageAttachment[];
   files?: FileAttachment[];
   mode?: SendMode;
+  /** Internal: the literal slash-command block following an app-generated preamble. */
+  commandSuffix?: string;
   /** Internal link to the persisted user item; adapters use it to checkpoint rewindable context. */
   transcriptItemId?: string;
 }

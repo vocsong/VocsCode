@@ -168,7 +168,7 @@ export const HARNESSES: HarnessDescriptor[] = [
       streaming: true, approvals: true, steer: false, queue: true, interrupt: true,
       liveModelSwitch: false, effort: false, images: true, dropsUnsupportedImages: false,
       resume: true, fork: false, plan: true, costReporting: false, systemPrompt: false,
-      mcp: 'none', slashCommands: 'none', modelSource: 'harness',
+      mcp: 'client', slashCommands: 'listed', modelSource: 'harness',
       permissionModes: ['plan', 'ask', 'full-auto'],
       permissionModeNotes: {
         plan: 'Chat only. Blocking Bash also blocks file reads and MCP calls.',

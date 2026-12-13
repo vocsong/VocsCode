@@ -238,6 +238,33 @@ describe('acp adapter', () => {
     expect(h.meta.harnessRef.acpSessionId).toBe('saved');
   });
 
+  it('routes FreeHand MCP through an approved Bash call and revokes the binding when it ends', async () => {
+    const h = makeHarness({ harness: 'freehand', permissionMode: 'ask', cwd: process.cwd() });
+    h.ctx.mcpServers = async () => [{ def: { id: 'fixture', transport: 'stdio', command: process.execPath,
+      args: [path.resolve('tests/fixtures/mcp-echo-server.mjs')], env: { VOCS_TEST_VALUE: 'private-host-value' } },
+      missing: [], secretEnvKeys: ['VOCS_TEST_VALUE'], secretHeaderKeys: [] }];
+    h.ctx.requestApproval = async () => ({ optionId: 'allow' });
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/new', () => ({ sessionId: 'fh' }));
+    const pending = deferred<{ stopReason: string }>();
+    h.agent.on('session/prompt', () => pending.promise);
+    await h.adapter.start();
+    expect(JSON.stringify(h.agent.requests)).not.toContain('private-host-value');
+    await h.adapter.send({ text: 'echo' });
+    const call = { sessionId: 'fh', toolCallId: 'bash', name: 'fixture', method: 'call', tool: 'echo', arguments: { text: 'hello' } };
+    expect((await h.agent.serverRequest('_vocs/mcp', call)).result).toEqual({ ok: false });
+    await h.agent.serverRequest('session/request_permission', {
+      sessionId: 'fh', toolCall: { toolCallId: 'bash', title: 'Run?', kind: 'execute', rawInput: { command: 'freehand mcp call fixture echo' } },
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow once' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }]
+    });
+    expect((await h.agent.serverRequest('_vocs/mcp', call)).result).toMatchObject({ ok: true, result: { content: [{ text: 'hello:VOCSMCP9137' }] } });
+    h.agent.notify('session/update', { sessionId: 'fh', update: { sessionUpdate: 'tool_call_update', toolCallId: 'bash', status: 'completed' } });
+    await vi.waitFor(() => expect(h.items.has('bash')).toBe(true));
+    expect((await h.agent.serverRequest('_vocs/mcp', call)).result).toEqual({ ok: false });
+    pending.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+  }, 30_000);
+
   it.each(['plan', 'ask', 'full-auto'] as const)('gates FreeHand Bash in %s', async (permissionMode) => {
     const h = makeHarness({ harness: 'freehand', permissionMode });
     h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
