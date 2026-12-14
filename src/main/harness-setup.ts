@@ -185,8 +185,8 @@ async function openInteractiveTerminal(
     command = wt ?? powershell;
     if (wt) commandArgs = ['new-tab', '--title', `Vocs Code — ${harness} ${action}`, powershell, ...psArgs];
     else {
-      // The detached launcher's stdio is ignored. Start-Process gives the interactive child its
-      // own console instead of inheriting those unusable standard handles on machines without wt.
+      // Windows PowerShell exits 0 without running when spawned with detached:true (DETACHED_PROCESS).
+      // Keep the short-lived hidden broker attached so Start-Process can open the interactive console.
       const broker = `$ErrorActionPreference = 'Stop'\nStart-Process -FilePath ${quotePs(powershell)} -ArgumentList ${quotePs(psArgs.join(' '))} -WorkingDirectory ${quotePs(cwd)}`;
       commandArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(broker, 'utf16le').toString('base64')];
       hideLauncher = true;
@@ -212,8 +212,9 @@ async function openInteractiveTerminal(
   }
   const launchError = `Could not open the ${usage ? 'Antigravity usage' : 'sign-in'} terminal. Check your terminal installation and retry.`;
   return withProcessOwner({ label: `Harness ${action}: ${harness}` }, () => new Promise((resolve) => {
-    // Only the launcher is detached from Vocs Code's stdio; agy runs on the user's terminal.
-    const opts: SpawnOptions = { cwd, detached: true, stdio: 'ignore', windowsHide: hideLauncher, ...(usage ? { env: antigravityAccountEnv() } : {}) };
+    // Only the launcher is detached from Vocs Code's stdio; the Windows broker stays attached because
+    // PowerShell exits early under DETACHED_PROCESS, and Start-Process detaches the real console.
+    const opts: SpawnOptions = { cwd, detached: !hideLauncher, stdio: 'ignore', windowsHide: hideLauncher, ...(usage ? { env: antigravityAccountEnv() } : {}) };
     try {
       const child = launch(command, commandArgs, opts);
       let grace: NodeJS.Timeout | undefined;
