@@ -17,12 +17,12 @@ const models: ModelInfo[] = [
   { provider: 'openai', id: 'gpt-5.4', displayName: 'GPT 5.4', isDefault: true },
   { provider: 'openai', id: 'gpt-4.1', displayName: 'GPT 4.1' }
 ];
-const settings = { defaultHarness: 'native', defaultPermissionMode: 'ask', defaultEffort: 'high', defaultModelByHarness: { native: supported }, favoriteModels: [], providers: [], acpAgents: [] } as unknown as AppSettings;
+const settings = { defaultHarness: 'pi', defaultPermissionMode: 'ask', defaultEffort: 'high', defaultModelByHarness: { pi: supported }, favoriteModels: [], providers: [], acpAgents: [] } as unknown as AppSettings;
 
 function session(patch: Partial<SessionMeta> = {}): SessionMeta {
   return {
     id: 's_fast', title: 'Fast session', createdAt: 1, updatedAt: 1, cwd: 'G:/repo', status: 'idle', harnessRef: {},
-    config: { harness: 'native', projectRoot: 'G:/repo', permissionMode: 'ask', useWorktree: false, model: supported, effort: 'high', fastMode: false },
+    config: { harness: 'pi', projectRoot: 'G:/repo', permissionMode: 'ask', useWorktree: false, model: supported, effort: 'high', fastMode: false },
     usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 },
     ...patch
   };
@@ -37,7 +37,7 @@ function LiveControls() {
 function seed(meta = session()) {
   useStore.setState({
     settings: { ...settings }, sessions: [meta], activeId: meta.id, newSessionRoot: 'G:/repo', availability: {},
-    models: {}, modelCatalog: { native: { models, loading: false } }, toasts: [],
+    models: {}, modelCatalog: { pi: { models, loading: false } }, toasts: [],
     openNewSession: vi.fn(), setActive: vi.fn().mockResolvedValue(undefined)
   });
 }

@@ -202,7 +202,7 @@ describe('NewSessionDialog', () => {
     expect(invoke.mock.calls.filter(([channel]) => channel === 'sessions:create')).toHaveLength(1);
   });
 
-  it.each(['pi', 'claude', 'native'] as const)('keeps the supported system-prompt label for %s', async (harness) => {
+  it.each(['pi', 'claude'] as const)('keeps the supported system-prompt label for %s', async (harness) => {
     useStore.setState({ settings: { ...settings, defaultHarness: harness } });
     render(<NewSessionDialog />);
     fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
@@ -325,6 +325,16 @@ describe('NewSessionDialog', () => {
     expect(group.querySelector('.toggle-label')).toBeNull();
   });
 
+  it('requires a replacement choice for a retired default, including when selecting Pi', async () => {
+    useStore.setState({ settings: { ...settings, defaultHarness: 'native' } } as never);
+    render(<NewSessionDialog />);
+    expect(screen.getByText(/Native loop is retired/)).toBeTruthy();
+    expect(document.querySelector('.harness-card.active')).toBeNull();
+    expect(screen.getByRole('button', { name: /Start session/ }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Pi (CLI / RPC)' }));
+    await waitFor(() => expect(screen.queryByText(/Native loop is retired/)).toBeNull());
+  });
+
   it('groups every harness by integration type with SDK first and keeps status separate', () => {
     useStore.setState({
       settings: { ...settings, acpAgents: [{ id: 'dsh', name: 'DeepSeek Harness (dsh)', command: 'dsh', args: ['--profile', 'acp'] }] },
@@ -335,12 +345,11 @@ describe('NewSessionDialog', () => {
     } as never);
     render(<NewSessionDialog />);
     const groups = screen.getAllByRole('group', { name: /^(SDK|CLI \/ RPC|ACP|Built-in)$/ });
-    expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual(['SDK', 'CLI / RPC', 'ACP', 'Built-in']);
+    expect(groups.map((group) => group.getAttribute('aria-label'))).toEqual(['SDK', 'CLI / RPC', 'ACP']);
     expect(groups.map((group) => [...group.querySelectorAll('.harness-card-name')].map((name) => name.textContent))).toEqual([
       ['Pi', 'Claude Code', 'Codex Exec', 'Cursor'],
       ['Pi', 'Codex App Server'],
-      ['Google Antigravity', 'ACP Agent'],
-      ['Vocs Code Native'],
+      ['FreeHand', 'Google Antigravity', 'ACP Agent'],
     ]);
     for (const card of document.querySelectorAll('.harness-card')) {
       expect([...card.children].map((c) => c.className)).toEqual(['harness-card-name', 'harness-card-status']);
@@ -349,7 +358,7 @@ describe('NewSessionDialog', () => {
     expect(claude.querySelector('.harness-card-status .badge')?.textContent).toBe('Ready');
     expect(screen.getByRole('button', { name: 'Pi (SDK)', description: 'Checking…' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Pi (CLI / RPC)', description: 'Checking…' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Vocs Code Native (Built-in)' }).textContent).toBe('Vocs Code Native');
+    expect(screen.queryByRole('button', { name: /Vocs Code Native/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Google Antigravity (ACP)' }));
     expect(screen.queryByRole('combobox', { name: /^ACP agent\b/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'ACP Agent (ACP)' }));
@@ -531,13 +540,13 @@ describe('NewSessionDialog', () => {
   const sonnet = { id: 'claude-sonnet-5', provider: 'anthropic', displayName: 'Claude Sonnet 5' };
   it.each([
     { name: 'a signed-in harness with a model catalog', harness: 'claude', availability: { available: true, authenticated: true, authMethod: 'subscription' }, catalog: { models: [sonnet] }, card: 'Ready', mode: 'none', action: undefined },
-    { name: 'the built-in loop with a provider model', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: undefined, mode: 'none', action: undefined },
+    { name: 'FreeHand with a connected account', harness: 'freehand', availability: { available: true, authenticated: true }, catalog: { models: [sonnet] }, card: 'Ready', mode: 'none', action: undefined },
     { name: 'a harness whose sign-in cannot be verified but lists models', harness: 'claude', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [sonnet] }, card: 'Sign-in unconfirmed', mode: 'notice', action: 'Sign in with Claude' },
     { name: 'a failed discovery with a saved catalog', harness: 'claude', availability: { available: true, authenticated: true }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, card: 'Models unverified', mode: 'notice', action: 'Retry' },
     { name: 'a signed-out harness whose API route still lists models', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet] }, card: 'Needs sign-in', mode: 'notice', action: 'Sign in with Claude' },
     { name: 'a missing runtime', harness: 'codex', availability: { available: false, detail: 'codex not found.' }, catalog: { models: [] }, card: 'Needs install', mode: 'checklist', action: 'Install Codex App Server' },
     { name: 'a pinned runtime path that fails', harness: 'codex', availability: { available: false, detail: 'codex not found.', source: 'settings' }, catalog: { models: [] }, card: 'Needs install', mode: 'checklist', action: 'Check the path', pinned: true },
-    { name: 'the built-in loop with no provider models', harness: 'native', availability: { available: true, authenticated: 'unknown' }, catalog: { models: [] }, card: 'Needs an API key', mode: 'checklist', action: 'Add an API key' },
+    { name: 'a signed-out FreeHand installation', harness: 'freehand', availability: { available: true, authenticated: false }, catalog: { models: [] }, card: 'Needs sign-in', mode: 'checklist', action: 'Connect FreeHand' },
     { name: 'a signed-out harness whose failed discovery still lists another route', harness: 'claude', availability: { available: true, authenticated: false }, catalog: { models: [sonnet], error: 'Claude model discovery failed; showing the saved catalog.' }, card: 'Needs sign-in', mode: 'notice', action: 'Sign in with Claude' },
   ])('offers the next setup step in place: $name', async ({ harness, availability, catalog, card, mode, action, pinned }) => {
     const openOnboarding = vi.fn();
@@ -563,8 +572,7 @@ describe('NewSessionDialog', () => {
     expect(!!screen.queryByPlaceholderText('Search models…')).toBe(mode !== 'checklist');
     if (!action) return;
     fireEvent.click(within(region!).getByRole('button', { name: action }));
-    if (harness === 'native') expect(openOnboarding).toHaveBeenCalledWith('native');
-    else if (action.startsWith('Sign in')) await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:login', { harness: 'claude' }));
+    if (harness === 'freehand' || action.startsWith('Sign in')) await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:login', { harness }));
     else if (action === 'Retry') await waitFor(() => expect(invoke.mock.calls.filter(([c]) => c === 'harness:models').length).toBeGreaterThan(1));
     else if (pinned) {
       // A pinned path is fixed in place, not by installing a copy the pin would still override.

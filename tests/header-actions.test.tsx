@@ -29,7 +29,7 @@ const session = (id = 's_h', patch: Partial<SessionMeta> = {}): SessionMeta => (
   title: 'Header session',
   createdAt: 1_000,
   updatedAt: 1_000,
-  config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'],
+  config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'],
   cwd: 'G:/proj/a',
   status: 'idle',
   harnessRef: {},
@@ -48,7 +48,7 @@ function reset(git: Partial<GitSummary> = {}) {
     showThinking: true,
     toasts: [],
     models: {},
-    modelCatalog: { native: { models: [], loading: false } }
+    modelCatalog: { pi: { models: [], loading: false } }
   });
 }
 
@@ -115,7 +115,8 @@ describe('header actions', () => {
     const labels = items.map((i) => i.textContent ?? '');
     // The session's own harness is offered first, then every other harness.
     expect(labels[0]).toContain('Fork into');
-    expect(labels.some((l) => l.includes('Native'))).toBe(true);
+    expect(labels.some((l) => l.includes('Native'))).toBe(false);
+    expect(labels.some((l) => l.includes('FreeHand'))).toBe(true);
     expect(labels.some((l) => l.includes('Claude'))).toBe(true);
     const claude = items.find((i) => (i.textContent ?? '').includes('Claude')) as HTMLElement;
     invokeMock.mockResolvedValueOnce(session('s_f', { config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
@@ -262,7 +263,7 @@ describe('composer run controls', () => {
 
   it('keeps effort levels the harness offers but the model does not take visible and disabled', () => {
     const flash = { provider: 'deepseek', model: 'deepseek-flash' };
-    const { container } = setupControls({ config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'ask', model: flash, effort: 'high' } as SessionMeta['config'] });
+    const { container } = setupControls({ config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'ask', model: flash, effort: 'high' } as SessionMeta['config'] });
     act(() => useStore.setState({ models: { s_h: [{ id: flash.model, provider: flash.provider, displayName: 'Flash', supportedEfforts: ['low', 'high', 'max'] }] } }));
     fireEvent.click(container.querySelector('[title="Model"]') as HTMLElement);
     const levels = within(screen.getByRole('group', { name: 'Reasoning effort' })).getAllByRole('menuitemradio') as HTMLButtonElement[];
@@ -444,7 +445,7 @@ describe('composer run controls', () => {
     // Every menu item in each column, including the Fast mode switch under the levels.
     const stops = () => [...document.querySelectorAll<HTMLElement>('[data-mpc-col]')].map((col) =>
       [...col.querySelectorAll<HTMLElement>('[role^="menuitem"]')].filter((el) => el.tabIndex === 0).map((el) => el.getAttribute('aria-label') ?? el.textContent));
-    expect(stops()).toEqual([['Native'], ['p/b'], ['medium']]);
+    expect(stops()).toEqual([['Pi'], ['p/b'], ['medium']]);
     // Tab out of the panel dismisses it, as a menu does.
     fireEvent.blur(screen.getByRole('textbox', { name: 'Search models' }), { relatedTarget: outside });
     expect(screen.queryByRole('group', { name: 'Models' })).toBeNull();
@@ -480,7 +481,7 @@ describe('composer run controls', () => {
     expect(document.activeElement).toBe(search);
     search.setSelectionRange(0, 0);
     fireEvent.keyDown(search, { key: 'ArrowLeft' });
-    expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('Native');
+    expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('Pi');
   });
 
   it('still closes a menu when another overlay, not its own confirmation, is pressed', () => {
@@ -521,7 +522,7 @@ describe('composer run controls', () => {
     expect(focused().textContent).toContain('p/b');
     fireEvent.keyDown(focused(), { key: 'ArrowLeft' });
     expect(focused().getAttribute('aria-checked')).toBe('true');
-    expect(focused().textContent).toContain('Native');
+    expect(focused().textContent).toContain('Pi');
     fireEvent.keyDown(focused(), { key: 'ArrowRight' });
     fireEvent.keyDown(focused(), { key: 'Home' });
     expect(focused().textContent).toContain('p/a');
@@ -599,9 +600,9 @@ describe('composer run controls', () => {
     expect(rows[0].textContent).toContain('Claude');
     expect(rows[0].getAttribute('aria-checked')).toBe('true');
     expect(screen.getByLabelText('Current selection').textContent).toMatch(/^Claude/);
-    invokeMock.mockResolvedValueOnce(session('s_h', { config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
-    fireEvent.click(harnessGroup.getByRole('menuitemradio', { name: /^Native/ }));
-    expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'native' });
+    invokeMock.mockResolvedValueOnce(session('s_h', { config: { harness: 'freehand', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));
+    fireEvent.click(harnessGroup.getByRole('menuitemradio', { name: /^FreeHand/ }));
+    expect(invokeMock).toHaveBeenCalledWith('sessions:switchHarness', { id: 's_h', harness: 'freehand' });
     // The catalog belongs to the harness, so switching closes the panel.
     expect(screen.queryByRole('group', { name: 'Harness' })).toBeNull();
 

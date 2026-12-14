@@ -74,7 +74,7 @@ export function useHarnessChoices(session: SessionMeta): { choices: HarnessChoic
   const { harness } = session.config;
   // An ACP session saved without a preset runs the default one (see main/harness/acp-launch.ts).
   const acpAgent = harness === 'acp' ? session.config.acpAgent ?? 'dsh' : undefined;
-  const ordered = [HARNESS_BY_ID[harness], ...HARNESSES.filter((x) => x.id !== harness)];
+  const ordered = harness === 'native' ? HARNESSES : [HARNESS_BY_ID[harness], ...HARNESSES.filter((x) => x.id !== harness)];
   const presets: HarnessChoice[] = [];
   const choices = ordered.flatMap((x): HarnessChoice[] => {
     const av = availability[x.id];
@@ -143,7 +143,7 @@ export function SwitchHarnessOptions({
           Could not check harnesses — retry
         </MenuItem>
       )}
-      {[h, ...HARNESSES.filter((x) => x.id !== session.config.harness)].map((x) => {
+      {(h.id === 'native' ? HARNESSES : [h, ...HARNESSES.filter((x) => x.id !== h.id)]).map((x) => {
         const av = availability[x.id];
         const unavailable = !!av && !av.available;
         const current = x.id === session.config.harness;

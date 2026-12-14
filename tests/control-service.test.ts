@@ -26,8 +26,8 @@ async function fixture(persist = writeJson) {
   const project = path.join(root, 'project');
   await fs.mkdir(project);
   const settings = defaultSettings();
-  settings.folders = [project]; settings.defaultHarness = 'native'; settings.defaultPermissionMode = 'ask';
-  const meta: SessionMeta = { id: 's_test', title: 'A session', createdAt: 1, updatedAt: 1, config: { harness: 'native', permissionMode: 'ask', projectRoot: project }, cwd: project, status: 'idle', harnessRef: {}, usage: emptyUsage() };
+  settings.folders = [project]; settings.defaultHarness = 'claude'; settings.defaultPermissionMode = 'ask';
+  const meta: SessionMeta = { id: 's_test', title: 'A session', createdAt: 1, updatedAt: 1, config: { harness: 'claude', permissionMode: 'ask', projectRoot: project }, cwd: project, status: 'idle', harnessRef: {}, usage: emptyUsage() };
   let now = Date.now();
   const principal: ControllerPrincipal = { accountId: 'vocs-v1', controllerId: randomUUID(), scopes: [...CONTROL_SCOPES], validUntil: now + 30_000 };
   const journal = new ControlJournal(root, persist, () => now);
@@ -51,7 +51,7 @@ async function fixture(persist = writeJson) {
   const service = new ControlService({ journal, sessions, settings: () => settings, guard, now: () => now });
   const state = await service.ownerState();
   const projectId = state.projects[0]!.id;
-  const grant: ControlGrantInput = { accountId: principal.accountId, controllerId: principal.controllerId, name: 'Test controller', projectIds: [projectId], scopes: [...CONTROL_SCOPES], permissionModes: ['ask'], harnesses: ['native'], expiresAt: now + 10_000_000 };
+  const grant: ControlGrantInput = { accountId: principal.accountId, controllerId: principal.controllerId, name: 'Test controller', projectIds: [projectId], scopes: [...CONTROL_SCOPES], permissionModes: ['ask'], harnesses: ['claude'], expiresAt: now + 10_000_000 };
   await service.grant(grant);
   await service.setEnabled(true);
   const window = await service.handle(principal, { method: 'windows.create', params: { instanceId: state.instanceId } }) as { admissionWindowId: string };
@@ -120,7 +120,7 @@ it('returns the existing discovery metadata without scheduling Git refreshes or 
   const f = await fixture();
   f.list.mockClear();
   const transaction = vi.spyOn(f.journal, 'transaction');
-  const summary = { id: f.meta.id, title: f.meta.title, status: 'idle', harness: 'native', permissionMode: 'ask', model: undefined, ownerActionNeeded: false };
+  const summary = { id: f.meta.id, title: f.meta.title, status: 'idle', harness: 'claude', permissionMode: 'ask', model: undefined, ownerActionNeeded: false };
   await expect(f.discover('projects.list')).resolves.toEqual({ items: [{ id: f.projectId, name: 'project' }], nextOffset: null });
   await expect(f.discover('sessions.list')).resolves.toStrictEqual({ items: [summary], nextOffset: null });
   await expect(f.discover('sessions.get')).resolves.toStrictEqual(summary);
@@ -482,13 +482,20 @@ it('continues to authorize ordinary sessions in app-managed project worktrees', 
   expect(f.journal.snapshot().operations[0]!.state).toBe('succeeded');
 });
 
+it('refuses new Native grants without revoking the previous grant', async () => {
+  const f = await fixture();
+  const before = f.journal.snapshot().grants;
+  await expect(f.service.grant({ ...f.grant, harnesses: ['native'] })).rejects.toMatchObject({ code: 'invalid_request' });
+  expect(f.journal.snapshot().grants).toEqual(before);
+});
+
 it('inherits project defaults and rejects unapproved creation modes rather than widening them', async () => {
   const f = await fixture();
-  f.settings.folderSessionDefaults = { [f.project]: { harness: 'native', permissionMode: 'ask', useWorktree: false, modelByHarness: { native: { provider: 'p', model: 'm' } } } };
+  f.settings.folderSessionDefaults = { [f.project]: { harness: 'claude', permissionMode: 'ask', useWorktree: false, modelByHarness: { claude: { provider: 'p', model: 'm' } } } };
   const { sessionId: _id, text: _text, ...params } = f.params;
   await f.service.handle(f.principal, { method: 'sessions.create', params }); await f.service.settle();
   expect(f.createControlled).toHaveBeenCalledTimes(1);
-  expect(f.createControlled.mock.calls[0]).toEqual([{ config: expect.objectContaining({ harness: 'native', permissionMode: 'ask', useWorktree: false, model: { provider: 'p', model: 'm' } }) }, expect.any(String), await fs.realpath(f.project)]);
+  expect(f.createControlled.mock.calls[0]).toEqual([{ config: expect.objectContaining({ harness: 'claude', permissionMode: 'ask', useWorktree: false, model: { provider: 'p', model: 'm' } }) }, expect.any(String), await fs.realpath(f.project)]);
   f.settings.folderSessionDefaults[f.project]!.permissionMode = 'full-auto';
   await f.service.handle(f.principal, { method: 'sessions.create', params: { ...params, idempotencyKey: 'other' } }); await f.service.settle();
   expect(f.createControlled).toHaveBeenCalledTimes(1);

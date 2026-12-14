@@ -20,6 +20,7 @@ import { ANTIGRAVITY_INSTALL_URL, type HarnessSetupStatus } from '../src/shared/
 import type { ModelInfo, ProviderConfig, SessionMeta } from '../src/shared/types';
 import { PUSH_CHANNELS } from '../src/shared/ipc';
 import { FAST_MODE_COST_WARNING } from '../src/shared/fast-mode';
+import { DEEPSEEK_STATIC_MODELS } from '../src/main/models/static-models';
 import { newSessionHarness, openNewSession, pickModel, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
@@ -63,6 +64,8 @@ interface AntigravitySetupFixture {
   sends: number;
 }
 type AntigravityFixtureGlobal = typeof globalThis & { __vocsAntigravitySetupFixture: AntigravitySetupFixture };
+
+import { offlinePi as catalogPi } from './support/offline-pi';
 
 /** Launches the built app against a fresh userData with every provider key stripped. */
 async function launch(userData: string, catalog?: ModelInfo[]): Promise<Page> {
@@ -133,7 +136,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project, { recursive: true });
-    // Native reads these from settings without a provider request or a running harness.
+    // The fixture only responds to catalog discovery.
     const models = Array.from({ length: 24 }, (_, i) => ({
       provider: 'openai', id: `layout-fixture-${i + 1}`, displayName: `Layout fixture ${i + 1}`
     }));
@@ -141,7 +144,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const acpFixture = { id: 'fixture-acp', name: 'Fixture ACP agent', description: 'An offline ACP preset', command: 'unused', args: [] };
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
       windowBounds: viewport,
-      defaultHarness: 'native',
+      defaultHarness: 'pi', binaries: await catalogPi(userData, models),
       defaultUseWorktree: false,
       acpAgents: [acpFixture],
       providers: [{ id: 'openai', enabled: true, hasApiKey: false, models }]
@@ -164,8 +167,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const expectedGroups = [
       ['SDK', ['Pi (SDK)', 'Claude Code (SDK)', 'Codex Exec (SDK)', 'Cursor (SDK)']],
       ['CLI / RPC', ['Pi (CLI / RPC)', 'Codex App Server (CLI / RPC)']],
-      ['ACP', ['Google Antigravity (ACP)', 'ACP Agent (ACP)']],
-      ['Built-in', ['Vocs Code Native (Built-in)']]
+      ['ACP', ['FreeHand (ACP)', 'Google Antigravity (ACP)', 'ACP Agent (ACP)']],
     ] as const;
     expect(await cardGrid.getByRole('group').evaluateAll((groups) => groups.map((group) => group.getAttribute('aria-label'))), 'integration type group order').toEqual(expectedGroups.map(([type]) => type));
     expect(await cards.count()).toBe(9);
@@ -178,10 +180,9 @@ describe.runIf(enabled)('model picker before the first message', () => {
         expect(await group.getByRole('button').nth(index).and(card).isVisible(), `${type} card ${index + 1} is ${name}`).toBe(true);
       }
     }
-    // Measure the populated card layout, not the loading spinners. Ready Native has no badge.
-    const native = newSessionHarness(win, 'Vocs Code Native (Built-in)');
-    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(8);
-    expect(await native.locator('.badge').count(), 'ready Native has no redundant status badge').toBe(0);
+    // Measure the populated card layout, not the loading spinners.
+    expect(await newSessionHarness(win, 'Vocs Code Native (Built-in)').count()).toBe(0);
+    await expect.poll(() => cards.locator('.badge').count(), { timeout: 75_000 }).toBe(9);
     expect(await newSessionHarness(win, 'Pi (SDK)').evaluate((el) => {
       const id = el.getAttribute('aria-describedby');
       return id && document.getElementById(id)?.textContent;
@@ -237,7 +238,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     // Harness status labels may wrap and change the intrinsic height across machines.
     expect(exposedListHeight, 'model list height exposed on open (CSS px)').toBeGreaterThanOrEqual(125);
     expect(before.cardRowsHeight, 'combined harness card row height (CSS px)').toBeLessThanOrEqual(240);
-    // Four 15 px headings, four 4 px heading-to-card gaps, and three 7 px between-group gaps.
+    // Keep group headings and gaps inside the existing height budget.
     expect(before.cards.height - before.cardRowsHeight, 'harness group headings and gaps (CSS px)').toBeLessThanOrEqual(100);
     expect(before.list.width, 'model list is wider than the harness grid').toBeGreaterThan(before.cards.width);
     expect(before.list.x).toBeGreaterThanOrEqual(before.cards.x + before.cards.width);
@@ -392,16 +393,16 @@ describe.runIf(enabled)('model picker before the first message', () => {
     const viewport = { width: 960, height: 720 };
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
       windowBounds: viewport,
-      defaultHarness: 'native',
+      defaultHarness: 'pi',
       defaultEffort: 'high',
-      defaultModelByHarness: { native: { provider: 'openai', model: 'gpt-5.4' } },
+      defaultModelByHarness: { pi: { provider: 'openai', model: 'gpt-5.4' } },
       favoriteModels: [{ provider: 'openai', model: 'gpt-4.1' }],
       agent: { enabled: false },
-      providers: [{ id: 'openai', enabled: true, hasApiKey: false, models: [
+      binaries: await catalogPi(userData, [
         { provider: 'openai', id: 'gpt-5.4', displayName: 'GPT 5.4', supportedEfforts: ['low', 'high'] },
         { provider: 'openai', id: 'gpt-4.1', displayName: 'GPT 4.1' },
         { provider: 'openai', id: 'gpt-5.4-mini', displayName: 'GPT 5.4 mini' }
-      ] }]
+      ])
     }), 'utf8');
 
     const win = await launch(userData);
@@ -440,15 +441,15 @@ describe.runIf(enabled)('model picker before the first message', () => {
 
     await modelPill.click({ timeout: 60_000 });
     await starred.waitFor({ timeout: 20_000 });
-    // Favourites lead; the rest of the catalog (Native also lists built-in providers) follows by provider.
+    // Favourites lead; the rest of the catalog follows by provider.
     const groups = await models.locator('.mpc-group').allInnerTexts();
     expect(groups[0]).toBe('Favourites');
     expect(groups).toContain('openai');
     // Named and shown by the qualified id; the context column beside it is checked separately.
     expect(await models.locator('.mpc-group').first().locator('xpath=..').getByRole('menuitemradio').evaluateAll((els) => els.map((el) => [el.getAttribute('aria-label'), el.querySelector('.mpc-row-name')?.textContent]))).toEqual([['openai/gpt-4.1', 'openai/gpt-4.1']]);
     expect(await models.getByRole('menuitemradio', { name: 'openai/gpt-5.4', exact: true }).getAttribute('aria-checked')).toBe('true');
-    expect(await menu.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { checked: true }).innerText()).toContain('Native');
-    // Native offers every level; the ones GPT 5.4 does not take stay visible but disabled.
+    expect(await menu.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { checked: true }).innerText()).toContain('Pi');
+    // Pi offers every level; the ones GPT 5.4 does not take stay visible but disabled.
     expect(await effort.getByRole('menuitemradio').count()).toBe(6);
     expect(await effort.locator('[role="menuitemradio"]:not([disabled])').allInnerTexts()).toEqual(['low', 'high']);
     expect(await low.getAttribute('aria-checked')).toBe('false');
@@ -572,7 +573,7 @@ describe.runIf(enabled)('model picker before the first message', () => {
     await fs.writeFile(path.join(project, 'README.md'), '# models e2e\n');
     await fs.mkdir(shots, { recursive: true });
 
-    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session('s_fresh', 'native', project)]), 'utf8');
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session('s_fresh', 'claude', project)]), 'utf8');
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project), 'utf8');
 
     const win = await launch(userData);
@@ -828,11 +829,11 @@ describe.runIf(enabled)('model picker before the first message', () => {
     await fs.writeFile(path.join(project, 'README.md'), '# deepseek effort e2e\n');
     await fs.mkdir(shots, { recursive: true });
     const deepseek: ProviderConfig = { id: 'deepseek', kind: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', hasApiKey: false, models: [], enabled: true };
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { providers: [deepseek], defaultEffort: 'high' }), 'utf8');
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { providers: [deepseek], binaries: await catalogPi(userData, DEEPSEEK_STATIC_MODELS), defaultEffort: 'high' }), 'utf8');
 
     const win = await launch(userData);
     await openNewSession(win);
-    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
+    await newSessionHarness(win, 'Pi (CLI / RPC)').click();
     const effort = win.locator('.ns-col-model .field', { has: win.locator('.field-label', { hasText: /^Reasoning effort$/ }) }).locator('select');
     await pickModel(win, 'deepseek/deepseek-flash');
     // low/high/max are DeepSeek's scalar efforts 50/75/100; minimal and medium/xhigh are only
@@ -1013,7 +1014,8 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     }
   }, 120_000);
 
-  it.each([{ id: 'lmstudio', name: 'LM Studio', api: false }, { id: 'openai', name: 'OpenAI', api: true }])('recovers the $name catalog, persists setup across restart and preserves a session draft', async ({ id, name, api }) => {
+  // Give the OpenAI endpoint its own id so Pi's built-in provider enrichment can't mask extra setup requests.
+  it.each([{ id: 'lmstudio', name: 'LM Studio', api: false }, { id: 'openai-fixture', name: 'OpenAI', api: true }])('recovers the $name catalog, persists setup across restart and preserves a session draft', async ({ id, name, api }) => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-onboarding-local-'));
     const userData = path.join(tmp, 'userData'), project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true }); await fs.mkdir(project, { recursive: true }); await fs.mkdir(shots, { recursive: true });
@@ -1028,12 +1030,13 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
     try {
-      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { onboardingDone: false, theme: 'dark', providers: [{ id, kind: id, name, baseUrl: endpoint, enabled: true, models: [] }], agent: { enabled: false } }));
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries: await catalogPi(userData, [{ provider: id, id: 'fixture-chat', displayName: 'Fixture chat' }]), onboardingDone: false, theme: 'dark', providers: [{ id, kind: api ? 'openai' : 'lmstudio', name, baseUrl: endpoint, enabled: true, models: [] }], agent: { enabled: false } }));
       let win = await launch(userData);
       const errors: string[] = []; win.on('pageerror', (error) => errors.push(error.message));
       const guide = win.getByRole('dialog', { name: 'Welcome to Vocs Code', exact: true });
-      await guide.getByRole('button', { name: /^Native loop/ }).click();
+      await guide.getByRole('button', { name: /^Pi\b/ }).click();
       await guide.getByRole('button', { name: 'Next', exact: true }).click();
+      await guide.getByRole('checkbox', { name: 'Use an API key instead' }).locator('..').click();
       await guide.locator('.setup-provider select').selectOption(id);
       if (api) {
         const input = guide.locator('input[type="password"]');
@@ -1065,26 +1068,25 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       await guide.getByRole('button', { name: 'Finish setup', exact: true }).click();
       await guide.waitFor({ state: 'hidden' });
       const saved = JSON.parse(await fs.readFile(path.join(userData, 'settings.json'), 'utf8'));
-      expect(saved.defaultHarness).toBe('native');
-      expect(saved.defaultModelByHarness.native).toEqual({ provider: id, model: 'fixture-chat' });
+      expect(saved.defaultHarness).toBe('pi');
+      expect(saved.defaultModelByHarness.pi).toEqual({ provider: id, model: 'fixture-chat' });
       expect(JSON.stringify(saved)).not.toContain(fixtureKey);
       expect(saved.onboardingDone).toBe(true);
       expect(errors).toEqual([]);
       await apps[apps.length - 1]!.close();
       win = await launch(userData);
       await openNewSession(win);
-      const native = newSessionHarness(win, 'Vocs Code Native (Built-in)');
-      expect(await native.getAttribute('aria-pressed')).toBe('true');
+      const pi = newSessionHarness(win, 'Pi (CLI / RPC)');
+      expect(await pi.getAttribute('aria-pressed')).toBe('true');
       await expect.poll(() => win.locator('.mp-row.active .mp-name').getAttribute('title'), { timeout: 30_000 }).toBe(`${id}/fixture-chat`);
       // The longest status a card can show must stay inside its own column, not slide under the model picker.
       const cards = win.locator('.harness-card');
       await expect.poll(() => cards.evaluateAll((elements) => elements.map((card) => card.querySelectorAll('.badge').length)),
-        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 0]);
-      expect(await native.locator('.badge').count()).toBe(0);
+        { timeout: 30_000 }).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1]);
+      expect(await pi.locator('.badge').count()).toBe(1);
       const { overflowing, heightSpread, badgedHeightCount } = await win.locator('.ns-grid').evaluate((grid) => {
         for (const badge of grid.querySelectorAll('.harness-card .badge')) badge.textContent = 'Subscription sign-in detected';
         const col = grid.querySelector('.ns-col')!.getBoundingClientRect();
-        // Ready Native keeps space for the status line but doesn't show a badge.
         const oneLine = (el: Element | null) => !!el && el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).fontSize) * 1.6;
         const cards = [...grid.querySelectorAll<HTMLElement>('.harness-card')];
         const roundedHeight = (card: HTMLElement) => Math.round(card.getBoundingClientRect().height);
@@ -1100,28 +1102,20 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       });
       expect(overflowing, 'harness cards fit their column and keep names and badges on one line').toEqual([]);
       expect(badgedHeightCount, 'badged cards have equal rounded heights').toBe(1);
-      expect(heightSpread, 'ready Native without a badge differs by at most 1 CSS px').toBeLessThanOrEqual(1);
-      const setupButton = win.getByRole('button', { name: 'Add an API key', exact: true });
+      expect(heightSpread, 'card heights differ by at most 1 CSS px').toBeLessThanOrEqual(1);
+      const setupButton = win.getByRole('button', { name: 'Retry', exact: true });
       // A ready harness with a catalog keeps its model picker; the setup checklist stays hidden.
       expect(await setupButton.count()).toBe(0);
-      expect(await win.getByRole('region', { name: 'Vocs Code Native setup' }).count()).toBe(0);
+      expect(await win.getByRole('region', { name: 'Pi setup' }).count()).toBe(0);
       const prompt = win.getByPlaceholder('What should the agent do?');
       await prompt.fill('Keep this unsent draft while I check setup');
-      // Settings normalization restores omitted built-ins. Disable those too so the fixture
-      // genuinely has no models, rather than retaining another provider's static catalog.
-      await win.evaluate(async () => {
-        const settings = await window.harness.invoke('settings:get', undefined);
-        await window.harness.invoke('settings:update', { providers: settings.providers.map((p) => ({ ...p, enabled: false })) });
-      });
-      expect((await win.evaluate((projectRoot) => window.harness.invoke('harness:models', { harness: 'native', projectRoot }), project)).models).toEqual([]);
+      // Lose the runtime catalog and recover in place with the actual retry action.
+      await catalogPi(userData, []);
       await win.getByRole('button', { name: 'Recheck models and sign-in', exact: true }).click();
+      await setupButton.waitFor({ timeout: 15_000 });
+      await catalogPi(userData, [{ provider: id, id: 'fixture-chat', displayName: 'Fixture chat' }]);
       await setupButton.click();
-      const recovery = win.getByRole('dialog', { name: 'Welcome to Vocs Code', exact: true });
-      await recovery.getByRole('heading', { name: 'Connect Native loop', exact: true }).waitFor();
-      await expect.poll(() => recovery.locator('.setup-provider select').inputValue()).toBe(id);
-      if (api) { await recovery.getByText('Key saved', { exact: true }).waitFor(); expect(await recovery.locator('input[type="password"]').inputValue()).toBe(''); }
-      await win.keyboard.press('Escape');
-      await recovery.waitFor({ state: 'hidden' });
+      await expect.poll(() => win.locator('.mp-row.active .mp-name').getAttribute('title')).toBe(`${id}/fixture-chat`);
       expect(await prompt.inputValue()).toBe('Keep this unsent draft while I check setup');
       expect(await win.getByRole('button', { name: /Start session/ }).isVisible()).toBe(true);
       expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
@@ -1131,5 +1125,78 @@ describe.runIf(enabled)('first-run setup through real desktop boundaries', () =>
       if (api) expect(authorization).toEqual(Array(3).fill(`Bearer ${fixtureKey}`));
       await apps[apps.length - 1]!.close();
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+  }, 180_000);
+
+  it('shows the inline CLI update nudge in New Session, installs on click, and surfaces the newly exposed model', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-cli-nudge-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(
+      path.join(userData, 'settings.json'),
+      seedSettings(project, { defaultHarness: 'pi', defaultUseWorktree: false }),
+      'utf8'
+    );
+
+    const win = await launch(userData, [
+      { id: 'gpt-6.2-sol', provider: 'openai-codex', displayName: 'GPT-6.2 Sol' }
+    ]);
+    const app = apps[apps.length - 1]!;
+    await app.evaluate(({ ipcMain, BrowserWindow }) => {
+      const fixture = (globalThis as FixtureGlobal).__vocsModelRefreshFixture!;
+      let installed = false;
+      // The simulated install has no binary on the runner. Its fresh probe must describe
+      // the same runtime as the scripted installer, update check and catalog.
+      ipcMain.removeHandler('harness:availability');
+      ipcMain.handle('harness:availability', (_e, req?: { refresh?: boolean }) => {
+        if (installed && req?.refresh) fixture.discoveries.push('pi:rechecked');
+        return { pi: { available: true, authenticated: true, version: installed ? '1.10.0' : '1.7.0' } };
+      });
+      ipcMain.removeHandler('harness:install');
+      ipcMain.handle('harness:install', (_e, req: { id: string }) => {
+        if (req.id === 'pi') {
+          installed = true;
+          fixture.models = [
+            { id: 'gpt-6.2-sol', provider: 'openai-codex', displayName: 'GPT-6.2 Sol' },
+            { id: 'gpt-6.3-astra', provider: 'openai-codex', displayName: 'GPT-6.3 Astra' }
+          ];
+          return { ok: true, log: 'updated pi' };
+        }
+        return { ok: false, log: 'unexpected id' };
+      });
+      ipcMain.removeHandler('harness:checkUpdates');
+      ipcMain.handle('harness:checkUpdates', () => ({
+        pi: {
+          package: '@earendil-works/pi-coding-agent',
+          current: installed ? '1.10.0' : '1.7.0',
+          latest: '1.10.0',
+          newer: !installed,
+          updatable: true
+        }
+      }));
+      const bw = BrowserWindow.getAllWindows()[0];
+      bw?.webContents.send('push:harnessUpdatesChanged', {
+        pi: {
+          package: '@earendil-works/pi-coding-agent',
+          current: '1.7.0',
+          latest: '1.10.0',
+          newer: true,
+          updatable: true
+        }
+      });
+    });
+
+    await openNewSession(win);
+    const dialog = win.getByRole('dialog', { name: /^New session/i });
+    const list = dialog.locator('.mp-list');
+    await list.getByRole('button', { name: /openai-codex\/gpt-6\.2-sol/ }).waitFor({ timeout: 30_000 });
+    await dialog.getByText(/Pi 1\.10\.0 available — update to get newer models/).waitFor({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: 'Update to 1.10.0', exact: true }).click();
+    await list.getByRole('button', { name: /openai-codex\/gpt-6\.3-astra/ }).waitFor({ timeout: 30_000 });
+    const discoveries = await app.evaluate(() => (globalThis as FixtureGlobal).__vocsModelRefreshFixture.discoveries);
+    expect(discoveries).toContain('pi:rechecked');
+    expect(discoveries.slice(discoveries.indexOf('pi:rechecked') + 1)).toContain('pi');
+    await app.close();
   }, 180_000);
 });

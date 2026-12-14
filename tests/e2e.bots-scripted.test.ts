@@ -65,7 +65,7 @@ describe.runIf(enabled)('electron e2e: Vocs Bots scripted test build (PREVIEW-03
       // Create from template with scripted runner selection.
       await win.getByRole('button', { name: 'Use Review Bot template' }).click();
       const createRegion = win.getByRole('region', { name: 'New bot profile' });
-      await createRegion.getByLabel('Default harness').selectOption('native');
+      await createRegion.getByLabel('Default harness').selectOption('pi');
       await createRegion.getByLabel('Default model').selectOption('fixture');
       await createRegion.getByRole('button', { name: 'Save bot' }).click();
       const convTab = win.getByRole('tab', { name: 'Conversation', selected: true });

@@ -39,6 +39,8 @@ import { GitnexusIndexer } from './mcp/indexer';
 import { createLogger, describeError, type Logger } from './log';
 import { SharedGitnexusServer } from './mcp/shared-server';
 import { RuntimeResolver, which } from './runtime';
+import { HarnessUpdateScheduler, harnessesUsingPackage, modelRefreshTargets } from './harness-update-scheduler';
+import { ModelCatalogCache } from './model-catalog-cache';
 import { SearchIndex } from './search';
 import { SecretStore } from './secrets';
 import { providerSecrets } from './secret-ids';
@@ -440,6 +442,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
       await sessions.deliverRoutine(id, routine, mode, delivery);
     }
   }, logTo);
+  const modelCatalog = new ModelCatalogCache(userData, { log });
   let turnScanRevision = 0;
   sessions = new SessionManager({
     routines,
@@ -448,6 +451,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     runtime,
     analytics,
     getSecret: providerSecrets((id) => secrets.get(id)),
+    cachedCodexModels: async () => (await modelCatalog.peek('codex')) ?? [],
     // Read on turn end only, long after the tracker below exists.
     isViewing: (id): boolean => desktopFocus.isViewing(id),
     scanTurnBuilders: async ({ id, cwd }, signal) => {
@@ -716,10 +720,33 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     updater: updater ?? undefined,
     processes,
     skillPack,
+    modelCatalog,
     getWindow: currentWindow,
     log
   }, options?.scriptedBots);
   registryRef = registry;
+  // Daily background check for npm-installed harness CLIs, with optional auto-update strictly for
+  // app-runtime binaries. Skipped in offline/E2E runs where updater checks are disabled.
+  let harnessUpdateScheduler: HarnessUpdateScheduler | null = null;
+  if (!process.env.VOCS_CODE_UPDATER_DISABLE && !e2eQuiet) {
+    harnessUpdateScheduler = new HarnessUpdateScheduler({
+      checkUpdates: () => runtime.checkUpdates(['claude', 'codex', 'pi', 'acp']),
+      availability: () => registry.invoke('harness:availability', { refresh: false }, 'desktop') as Promise<Partial<Record<import('../shared/types').HarnessId, import('../shared/types').HarnessAvailability>>>,
+      install: (id) => registry.invoke('harness:install', { id }, 'desktop') as Promise<{ ok: boolean; log: string }>,
+      autoUpdateEnabled: () => settings.get().autoUpdateManagedHarnesses === true,
+      hasActiveSession: (pkg) => sessions?.hasLiveHarness(harnessesUsingPackage(pkg)) ?? false,
+      onInstalled: async (packages) => {
+        await Promise.all(modelRefreshTargets(packages).map((harness) =>
+          registry.invoke('harness:models', { harness, refresh: true }, 'desktop').catch((e) => {
+            log('debug', `post-auto-update model refresh for ${harness} failed: ${describeError(e)}`);
+          })
+        ));
+      },
+      push: (updates) => pushAll(PUSH_CHANNELS.harnessUpdatesChanged, updates),
+      log
+    });
+    harnessUpdateScheduler.start();
+  }
   // Reconcile persisted bot jobs even if the owner never opens the preview after restart.
   void recoverBotsAtStartup(() => registry.invoke('bots:status', undefined, 'desktop'), log);
 
@@ -835,6 +862,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     if (quitting) return;
     quitting = true;
     e.preventDefault();
+    harnessUpdateScheduler?.stop();
     disposeRoutineIpc();
     const routineDrain = withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)));
     void routineDrain.then(() => runGracefulShutdown({

@@ -126,6 +126,8 @@ export interface SessionMeta {
   pendingForkContext?: boolean;
   /** Selects the alternate local handoff file so a switch can stage without replacing a pending handoff. */
   pendingForkContextAlternate?: true;
+  /** Keep interpreting old Exec item counters after switching away from that harness. */
+  legacyExecHistory?: true;
   /**
    * Set when a harness with no system prompt of its own has to be handed the app's instruction
    * layer on its first message. SessionPreamble owns when the pending context is consumed.

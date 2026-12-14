@@ -66,7 +66,7 @@ describe.runIf(enabled)('electron e2e: usage dashboard', () => {
       title: 'Usage dashboard',
       createdAt: T,
       updatedAt: T,
-      config: { harness: 'native', projectRoot: project, permissionMode: 'ask', maxBudgetUsd: 1.5 },
+      config: { harness: 'pi', projectRoot: project, permissionMode: 'ask', maxBudgetUsd: 1.5 },
       cwd: project,
       status: 'idle',
       harnessRef: {},

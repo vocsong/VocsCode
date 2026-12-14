@@ -67,10 +67,13 @@ export interface SessionManagerDeps {
    * the three harnesses with a system prompt take it at start, the rest through the first message.
    */
   appInstructions?: (harness: HarnessId) => Promise<string | undefined>;
+  /** Cached live Codex catalog models (best-effort) used to supplement Pi's `openai-codex` provider. */
+  cachedCodexModels?: () => Promise<ModelInfo[]>;
   /** Main-process routine lifecycle; absent in hosts without a scheduler. */
   routines?: {
     onSessionIdle(sessionId: string): Promise<void>;
     removeForSession(sessionId: string): Promise<void>;
+    pauseForRetirement(sessionId: string): Promise<void>;
   };
   /** Test seam: how long an ordinary Stop waits for its adapter's disposal before releasing the session. */
   disposeWaitMs?: number;

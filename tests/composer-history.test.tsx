@@ -20,7 +20,7 @@ const session: SessionMeta = {
   title: 't',
   createdAt: 0,
   updatedAt: 0,
-  config: { harness: 'native', cwd: '.', permissionMode: 'default' },
+  config: { harness: 'pi', cwd: '.', permissionMode: 'default' },
   cwd: '.',
   status: 'idle',
   harnessRef: {} as SessionMeta['harnessRef'],

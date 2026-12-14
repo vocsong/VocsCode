@@ -26,7 +26,7 @@ function session(patch: Partial<SessionMeta> = {}): SessionMeta {
     title: 'Work',
     createdAt: 1,
     updatedAt: 100,
-    config: { harness: 'native', projectRoot: 'G:/project', permissionMode: 'ask' },
+    config: { harness: 'pi', projectRoot: 'G:/project', permissionMode: 'ask' },
     cwd: 'G:/project',
     status: 'idle',
     harnessRef: {},
@@ -128,7 +128,7 @@ describe('sending', () => {
     const f = await fixture(session({ unseenAt: 5_000 }));
     const send = vi.fn(async () => undefined);
     const adapter = {
-      id: 'native', busy: false, start: vi.fn(async () => undefined), send, interrupt: vi.fn(async () => undefined),
+      id: 'pi', busy: false, start: vi.fn(async () => undefined), send, interrupt: vi.fn(async () => undefined),
       setModel: vi.fn(async () => undefined), setEffort: vi.fn(async () => undefined), setPermissionMode: vi.fn(async () => undefined), dispose: vi.fn(async () => undefined)
     } as unknown as HarnessAdapter;
     (f.manager as unknown as { active: Map<string, unknown> }).active.set('s1', {

@@ -144,7 +144,11 @@ function PaneView({ pane, active, split, size, empty }: { pane: SessionPane; act
         <>
           <Header session={session} paneId={pane.id} />
           <Transcript session={session} active={active} />
-          <Composer key={session.id} session={session} attachRef={attach} />
+          {session.config.harness === 'native' ? (
+            <div className="composer"><div className="composer-handoff" role="status">
+              Native loop is retired. Choose another harness in the header to continue. You can discard the handoff before sending.
+            </div></div>
+          ) : <Composer key={session.id} session={session} attachRef={attach} />}
         </>
       ) : split ? (
         <PanePicker pane={pane} />

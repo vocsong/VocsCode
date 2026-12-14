@@ -202,7 +202,6 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
     },
     [session.id]
   );
-  const canEdit = session.config.harness === 'native' && session.status === 'idle';
 
   const chunks = useMemo(() => groupTranscript(items, showThinking), [items, showThinking]);
   const running = session.status === 'running' || session.status === 'starting';
@@ -596,7 +595,7 @@ export function Transcript({ session, active = true }: { session: SessionMeta; a
             </div>
           )}
           {visible.map((chunk) => (
-            <TranscriptRow key={chunkKey(chunk)} chunk={chunk} sessionId={session.id} canEdit={canEdit} showThinking={showThinking} onImageExpand={onImageExpand} measureRow={measureRow} live={chunk.kind === 'work' && chunk.id === liveWorkId} />
+            <TranscriptRow key={chunkKey(chunk)} chunk={chunk} sessionId={session.id} canEdit={false} showThinking={showThinking} onImageExpand={onImageExpand} measureRow={measureRow} live={chunk.kind === 'work' && chunk.id === liveWorkId} />
           ))}
           {virtual && range.end < chunks.length && <div className="transcript-spacer" style={{ height: tops[chunks.length]! - tops[range.end]! }} aria-hidden />}
           {(session.status === 'running' || session.status === 'starting') && (

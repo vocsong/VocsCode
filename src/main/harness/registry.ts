@@ -4,7 +4,7 @@ import type { AppSettings, HarnessId, ModelInfo, PiRuntime } from '../../shared/
 import { applyModelOverrides } from '../../shared/model-overrides';
 import { errorMessage } from '../util/async';
 import { spawnableCodex, type RuntimeResolver } from '../runtime';
-import { CODEX_STATIC_MODELS, CURSOR_STATIC_MODELS, STATIC_MODELS_BY_PROVIDER } from '../models/static-models';
+import { CODEX_STATIC_MODELS, CURSOR_STATIC_MODELS } from '../models/static-models';
 import { claudeNativeModels, mergeClaudeCatalog, withSavedClaudeModels } from '../models/claude-catalog';
 import { mergeCodexCatalog } from '../models/codex-catalog';
 import { AcpAdapter } from './acp';
@@ -12,8 +12,9 @@ import { listAntigravityModels } from './antigravity';
 import { ClaudeAdapter, listClaudeModels, resolveClaudeProviderEnv } from './claude';
 import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
 import { CodexExecAdapter } from './codex-exec';
-import { NativeAdapter } from './native';
-import { mergePiCatalog } from '../models/pi-catalog';
+import { NATIVE_RETIRED } from '../../shared/harness-meta';
+import { freehandModels } from './freehand';
+import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { PiAdapter, listPiModels } from './pi';
 import { discoverPiSdkModels } from './pi-runtime';
 import { PROVIDER_ENV_KEYS } from './provider-env';
@@ -103,10 +104,11 @@ export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapte
       return new PiAdapter(ctx);
     case 'acp':
       return new AcpAdapter(ctx);
+    case 'freehand':
     case 'antigravity':
-      return new AcpAdapter(ctx, 'antigravity');
+      return new AcpAdapter(ctx, id);
     case 'native':
-      return new NativeAdapter(ctx);
+      throw new Error(NATIVE_RETIRED);
   }
 }
 
@@ -117,6 +119,10 @@ export async function listHarnessModels(opts: {
   settings: AppSettings;
   runtime: RuntimeResolver;
   getApiKey: (id: string) => Promise<string | undefined>;
+  /** Optional Codex catalog models used to supplement Pi's `openai-codex` provider. */
+  codexModels?: readonly ModelInfo[];
+  /** Lazy Codex catalog loader invoked for Pi CLI only when Pi exposes `openai-codex`. */
+  resolveCodexModels?: () => Promise<readonly ModelInfo[]>;
   log?: (m: string) => void;
 }): Promise<{ models: ModelInfo[]; error?: string }> {
   const res = await listHarnessModelsRaw(opts);
@@ -161,7 +167,8 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
       }
       case 'pi': {
         if (opts.piRuntime === 'sdk') {
-          const models = await discoverPiSdkModels(settings, runtime);
+          const piCodex = codexModelsForPi(opts.codexModels ?? []);
+          const models = await discoverPiSdkModels(settings, runtime, piCodex);
           return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
         }
         const bin = runtime.resolve('pi');
@@ -173,10 +180,18 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
             if (k) env[envKey] = k;
           }
         }
-        return { models: mergePiCatalog(await listPiModels(bin.path, env), settings) };
+        const native = await listPiModels(bin.path, env);
+        // Only resolve Codex models when Pi actually exposes `openai-codex`, so Pi users without
+        // Codex configured never wait on a Codex CLI probe.
+        const rawCodex = native.some((m) => m.provider === 'openai-codex')
+          ? opts.codexModels ?? (opts.resolveCodexModels ? await opts.resolveCodexModels() : [])
+          : [];
+        return { models: mergePiCatalog(native, settings, undefined, codexModelsForPi(rawCodex)) };
       }
       case 'acp':
         return { models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' };
+      case 'freehand':
+        return await freehandModels(runtime);
       case 'antigravity': {
         const bin = runtime.resolve('agy');
         if (!bin) return { models: [], error: 'Antigravity CLI (agy) was not found; install it to list your Google account’s models.' };
@@ -189,14 +204,8 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
           return { models: [], error: `Antigravity model discovery failed (${errorMessage(e)}).` };
         }
       }
-      case 'native': {
-        const out: ModelInfo[] = [];
-        for (const p of settings.providers.filter((p) => p.enabled)) {
-          const models = p.models.length ? p.models : STATIC_MODELS_BY_PROVIDER[p.id] ?? [];
-          out.push(...models.map((m) => ({ ...m, provider: p.id })));
-        }
-        return { models: out };
-      }
+      case 'native':
+        return { models: [], error: NATIVE_RETIRED };
     }
   } catch (e) {
     return { models: [], error: errorMessage(e) };

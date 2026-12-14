@@ -36,13 +36,13 @@ beforeEach(async () => {
   file = path.join(store.sessionDir(id), 'transcript.jsonl');
   await store.load();
   await store.upsert({ id, title: 'Order', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
-    config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage() });
+    config: { harness: 'pi', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage() });
   prompts = [];
   manager = managerFor(store);
   vi.mocked(createAdapter).mockImplementation((_harness, context) => {
     ctx = context;
     return {
-      id: 'native', busy: false, start: async () => undefined,
+      id: 'pi', busy: false, start: async () => undefined,
       send: async ({ text }) => { prompts.push(text); }, rewindToUserMessage: async () => true,
       interrupt: async () => undefined, setModel: async () => undefined, setEffort: async () => undefined,
       setPermissionMode: async () => undefined, dispose: async () => undefined,
