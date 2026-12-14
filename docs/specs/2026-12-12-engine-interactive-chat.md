@@ -12,11 +12,11 @@ Extend [S5](2026-12-06-vocs-engine.md) beyond a fixed smoke prompt. The owner ca
 
 ## Approved defaults and behaviour
 
-**Entry.** Add a foreground `chat` mode to the existing engine CLI. It holds the same exclusive engine lock as `serve` and runs the same store, reducer and supervised worker loop, without draining the public mailbox. Require the original local owner grant, a dedicated initialized profile and a disposable empty working directory. Require attached terminal input and output; take neither prompts nor consent from arguments, files, environment or mailbox. This is a direct-user product boundary, not protection from hostile software running as that OS user.
+**Entry.** Add a foreground `chat` mode to the existing engine CLI. It holds the same exclusive engine lock as `serve` and runs the same store, reducer and supervised worker loop, without draining the public mailbox. Require the original local owner grant and a disposable empty working directory. The owner must initialize dedicated private state and a dedicated provider profile before qualification. Only the owner can establish that those directories are not shared with another application; the engine checks the grant, binding and workspace, not exclusive use of a provider login. Require attached terminal input and output; take neither prompts nor consent from arguments, files, environment or mailbox. This is a direct-user product boundary, not protection from hostile software running as that OS user.
 
 **Admission.** Accept multiline input with an explicit end marker. Display the exact pending text (escape terminal control characters), route, model, Session identity and scope; require fresh positive confirmation for that turn. Discard buffered pasted confirmations, EOF, refusal and stale confirmations. Recheck owner grant, route and revision at dispatch. Issue a fresh intent per confirmed submission; preserve idempotent receipts and writer fencing. No prompt on startup, history replay, reconnect, worker retry or provider change. Escape untrusted terminal output as well.
 
-**Binding.** Store the immutable route, provider profile reference (never credentials), model and text-only policy with Session creation in one transaction. Mark existing Sessions offline in a forward migration. Reject a changed binding, incompatible version or wrong profile, including through ordinary `serve`; never dispatch a live Session through Pi or vice versa. Use a workspace-scoped Job Session, not a Bot identity. General grants and mailbox requests cannot create, control, prompt or approve live Sessions. Reopen displays journal history without starting a provider. Follow-ups reuse the verified native conversation; if continuity cannot be established, offer a new Session rather than silently replaying history or claiming resume.
+**Binding.** Store the immutable route, provider profile reference (never credentials), model and text-only policy with Session creation in one transaction. Mark existing Sessions offline in a forward migration. Reject a changed binding, incompatible version or wrong profile, including through ordinary `serve`; never dispatch a live Session through Pi or vice versa. Use a workspace-scoped Job Session, not a Bot Session. General grants and mailbox requests cannot create, control, prompt or approve live Sessions. Reopen displays journal history without starting a provider. Follow-ups reuse the verified native conversation; if continuity cannot be established, offer a new Session rather than silently replaying history or claiming resume.
 
 **Execution.** Use the installed official CLI selected by the owner and the same verified environment for readiness and launch. Recheck actual account/backend provenance before releasing text. No alternate endpoint, API-key fallback, paid fast mode or prompt-bearing diagnostics. Use the existing normalized `SessionEvent` stream and terminal worker outcomes. If transport is lost after dispatch, report uncertainty and fence the writer; never retry automatically. Stop and confirm descendant termination on exit. No automatic continuation from an unknown outcome.
 
@@ -49,10 +49,10 @@ Reuse the [engine acceptance fixtures](../ENGINE.md), transactional store, worke
 | I4 | Antigravity qualification gate and ACP fixtures | I2 | `src/engine-worker/antigravity*`, `tests/engine-antigravity*`, `tests/fixtures/engine-antigravity/` | IC-05 · L0/L1/bundle |
 | I5 | Wire qualified routes, package, runbook and integrated proof | I3, I4 | `src/engine-worker/index.ts`, `scripts/*engine*`, `engine/cli/`, `docs/ENGINE.md` | IC-01–08 · L0/L1/L2/live |
 
-- [ ] I1 Bind and fence routes
-- [ ] I2 Confirm each terminal turn
-- [ ] I3 Verify Claude before input
-- [ ] I4 Qualify or explicitly block Antigravity
+- [x] I1 Bind and fence routes
+- [x] I2 Confirm each terminal turn
+- [x] I3 Verify Claude before input (offline fixtures only)
+- [x] I4 Qualify or explicitly block Antigravity (blocked)
 - [ ] I5 Release QA repeats integrated checks on develop; owner records live results separately
 
 ## Out of scope

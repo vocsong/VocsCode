@@ -31,6 +31,8 @@ The package needs no Electron runtime or desktop install, and installs nothing g
 
 ## Install and check
 
+**Before upgrading:** back up the closed state directory. Opening the store (including with `serve` or grant management) upgrades schema 1 to schema 2. This is forward-only: older binaries refuse the upgraded store. Existing Sessions remain offline Pi.
+
 1. Verify the download: `sha256sum -c SHA256SUMS` on Linux, or compare `Get-FileHash -Algorithm SHA256` output with `SHA256SUMS` on Windows.
 2. Unpack anywhere you own. Use disposable directories. Vendor CLIs may also manage their own profile and cache.
 3. Run `bin/vocs-engine --version`; it prints `{"engine_version": "<version>"}`.
@@ -80,8 +82,8 @@ Default limits, all configurable under `limits` (see `engine/README.md` for the 
    ```
 
    Here `sdk` names the official CLI executable or its `cli.js` entry, not an npm shell shim. `profile` is the dedicated Claude config directory. The adapter uses an empty tool set, no settings sources, no MCP servers and no persistent native conversation. It checks the CLI login and SDK account; this does not verify your remaining allowance. Do not proceed under an unknown billing route. Antigravity is blocked before Session creation: ACP sign-in does not prove tools can be disabled.
-3. From an attached terminal run `vocs-engine chat --state <state> --grant-file <grant> --workspace <workspace> --config <config>`. Enter text and put `/send` on its own line. Inspect the escaped text and route before typing the fresh confirmation code. Refusal, EOF or `/quit` exits. No slash commands, tools, fallback route or automatic retries. A follow-up in the same process uses the same conversation. If the writer or outcome is unknown, stop and reconcile before reuse.
-4. Reopen with the same arguments plus `--session-id <id>` to inspect journal history. A completed conversation is read-only after exit. Start a new Session for more chat. Keep the journal private: it contains the conversation.
+3. From an attached terminal run `vocs-engine chat --state <state> --grant-file <grant> --workspace <workspace> --config <config>`. Enter text and put `/send` on its own line. Inspect the escaped text and route before typing the fresh confirmation code. Refusal, EOF or `/quit` exits. No slash commands, tools, fallback route or automatic retries. A follow-up in the same process uses the same conversation. If the writer or outcome is unknown, stop. The pilot has no chat reconciliation command. Do not unlock, delete or reuse the affected workspace, retry the prompt or run mailbox reconciliation. Preserve the state for inspection. Confirm the old process tree has stopped before starting unrelated work with a new private state directory and a different disposable workspace.
+4. Reopen with the same arguments plus `--session-id <id>` to inspect journal history. A completed conversation is read-only after exit. After a clean stop, start a new Session for more chat. Failed or cancelled turns end the conversation; they are not resumed. Keep the journal private: it contains the conversation.
 
 **Proof.** Offline: from the checkout run `node scripts/engine-chat-smoke.mjs <packaged-engine-binary> <packaged-worker.mjs>` with the same candidate. This exercises two confirmed turns via a fake CLI, reopen and ACP refusal. Live: owner only, after reviewing the route and vendor terms, initiate one synthetic turn and reopen on VOCS-PC (ENG-10), then repeat with independently authorized clean Linux (ENG-11). Record package digest, OS, CLI version, route, outcome and reopen separately, without account data, prompts or tokens. Record a blocked provider as blocked. Never use the test harness to drive a real account.
 

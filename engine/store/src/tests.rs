@@ -1261,6 +1261,59 @@ fn unknown_workspace_writer_blocks_other_jobs_until_reconciled() {
 }
 
 #[test]
+fn chat_rejects_stale_revision_and_replays_receipt_without_dispatch() {
+    let file = Db::new();
+    let owner = "owner".into();
+    let mut store = file.open();
+    let path = "/scratch";
+    let route = ChatRoute::new(
+        vocs_engine_protocol::worker::RouteName::ClaudeCode,
+        "local",
+        "model",
+        path,
+    )
+    .unwrap();
+    for scope in [Scope::BotCreate, Scope::WorkspaceCreate(path)] {
+        store
+            .add_grant(auth(&owner), scope, FULL, &mut clock)
+            .unwrap();
+    }
+    let mut store = store.into_chat(auth(&owner), route).unwrap();
+    let mut ids = TestIds(0);
+    let id = create(&mut store, &owner, "live", Some(path), None, &mut ids)
+        .unwrap()
+        .receipt
+        .unwrap()
+        .session_id;
+    admit(
+        &mut store,
+        &owner,
+        &id,
+        "acquire",
+        Command::Acquire {
+            generation: 0,
+            expected_revision: 1,
+        },
+        &mut ids,
+    )
+    .unwrap();
+    let stale = Command::Submit {
+        generation: 1,
+        expected_revision: 1,
+        input: "stale".into(),
+    };
+    assert!(admit(&mut store, &owner, &id, "stale", stale, &mut ids).is_err());
+    let first = submit(&mut store, &owner, &id, &mut ids);
+    dispatch(&first);
+    let again = submit(&mut store, &owner, &id, &mut ids);
+    assert!(!again.is_new && again.effects.is_empty() && again.events.is_empty());
+    assert_eq!(
+        again.receipt.unwrap().operation_id,
+        first.receipt.unwrap().operation_id
+    );
+}
+
+#[test]
 fn interactive_route_fences_offline_mailbox_and_other_profiles() {
     use vocs_engine_protocol::worker::RouteName::{Antigravity, ClaudeCode};
     let file = Db::new();

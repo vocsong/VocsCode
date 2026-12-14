@@ -26,16 +26,41 @@ beforeEach(() => {
   mocks.query.mockImplementation((args: {prompt: AsyncIterable<SDKUserMessage>; options: Options}) => {
     prompt = args.prompt[Symbol.asyncIterator]();
     options = args.options;
-    return Object.assign(messages, { accountInfo, close, interrupt: vi.fn() });
+    // Iterator cleanup and SDK Query.close are separate operations.
+    return { [Symbol.asyncIterator]: () => messages[Symbol.asyncIterator](), accountInfo, close, interrupt: vi.fn() };
   });
 });
 
-it.each([{...valid, apiProvider:'bedrock'}, {...valid,apiKeySource:'user'}, {...valid,subscriptionType:''}, {}])('refuses unproven launch provenance before input: %j',async account => {
+it.each([{apiProvider:'firstParty',subscriptionType:'pro'}, {...valid, apiProvider:'bedrock'}, {...valid,apiKeySource:'user'}, {...valid,subscriptionType:''}, {}])('refuses unproven launch provenance before input: %j',async account => {
   accountInfo.mockResolvedValue(account);
   const adapter = chat();
   await expect(adapter.start()).rejects.toThrow();
   expect(close).toHaveBeenCalled();
   expect((await prompt.next()).done).toBe(true);
+});
+
+it.each([
+  {type:'system',subtype:'init',session_id:'same',tools:['Bash'],mcp_servers:[],apiKeySource:'none'},
+  {type:'system',subtype:'init',session_id:'same',tools:[],mcp_servers:[{name:'fixture'}],apiKeySource:'none'},
+  {type:'assistant',message:{content:[{type:'tool_use',name:'fixture'}]}},
+])('stops on unexpected tool capabilities without recording success: %j',async frame => {
+  const adapter = chat();
+  await adapter.start();
+  await adapter.send({text:'fixture'});
+  messages.push(frame);
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(events).toContainEqual({type:'status',status:'error'});
+  expect(events.some(event => event.type === 'item.upsert')).toBe(false);
+  await expect(adapter.send({text:'next'})).rejects.toThrow();
+});
+
+it('rejects an ambient custom endpoint before login or launch',async () => {
+  vi.stubEnv('ANTHROPIC_BASE_URL','https://fixture.invalid');
+  try {
+    await expect(chat().start()).rejects.toThrow();
+    expect(mocks.probe).not.toHaveBeenCalled();
+    expect(mocks.query).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
 });
 
 it('never launches the SDK for an API-key login',async () => {

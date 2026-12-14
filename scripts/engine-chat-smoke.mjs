@@ -48,6 +48,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (msg.type === 'start') emit({type:'ready',adapter:{id:'claude-code',runtime:'sdk'},versions:{worker:'fixture',node:process.version,harness:null}});
   if (msg.type === 'turn') {
     require('node:fs').appendFileSync(${JSON.stringify(audit)}, msg.input.text+'\\n');
+    if (msg.input.text === 'lose-stream') process.exit(1);
+    if (msg.input.text === 'known-failure') {
+      emit({type:'turn.finished',attempt_id:msg.attempt_id,outcome:'failed',reason:'fixture'});
+      return;
+    }
     emit({type:'event',event:{type:'status',status:'idle'}});
     emit({type:'turn.finished',attempt_id:msg.attempt_id,outcome:'completed',reason:null});
   }
@@ -65,7 +70,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.match(reopened, /attempt.finished/);
   if (bundled) assert.match(reopened, /fixture-reply: follow-up/);
   assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\n');
-  const blocked = JSON.parse(readFileSync(config, 'utf8'));
+  const original = readFileSync(config, 'utf8');
+  const blocked = JSON.parse(original);
+  assert.throws(() => execFileSync(binary, ['serve','--state',state,'--config',config], {stdio:'pipe',timeout:5000}),
+    error => error.status === 2 && /subscription routes require foreground chat/.test(error.stderr));
+  blocked.harness.model.provider = 'antigravity';
+  writeFileSync(config, JSON.stringify(blocked));
+  assert.match(await terminal([], [], 2), /chat model provider mismatch/);
   blocked.harness.id = blocked.harness.model.provider = 'antigravity';
   blocked.harness.runtime = 'cli';
   blocked.worker.env.GEMINI_API_KEY = 'synthetic-override';
@@ -74,5 +85,24 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.match(refusal, /Antigravity ACP: disabling all tools is not verified/);
   assert.doesNotMatch(refusal, /Session |Enter text|synthetic-override/);
   assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\n');
-  console.log('PASS: two confirmed prompts, history reopen without redispatch, unqualified ACP blocked before Session creation');
+  const scripted = JSON.parse(original);
+  scripted.worker.args = [worker];
+  writeFileSync(config, JSON.stringify(scripted));
+  const occupied = join(workspace, 'occupied');
+  writeFileSync(occupied, 'fixture');
+  assert.match(await terminal([], [], 2), /empty disposable workspace/);
+  rmSync(occupied);
+  const slash = await terminal([], ['  /help'], 2);
+  assert.match(slash, /slash commands are unavailable/);
+  assert.doesNotMatch(slash, /to confirm this turn/);
+  const failed = await terminal([], ['known-failure'], 3);
+  assert.match(failed, /previous turn failed or was cancelled/);
+  const lost = await terminal([], ['lose-stream'], 3);
+  const lostId = lost.match(/s_[a-f0-9]+/)?.[0];
+  assert.ok(lostId, lost);
+  const fenced = await terminal(['--session-id', lostId], ['must not retry'], 3);
+  assert.match(fenced, /previous turn or writer unresolved/);
+  assert.doesNotMatch(fenced, /Enter text|attempt.finished/);
+  assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\nknown-failure\nlose-stream\n');
+  console.log('PASS: confirmed turns, history, route and workspace refusals, failure and lost-stream fencing');
 } finally { rmSync(root, {recursive:true,force:true,maxRetries:5}); }

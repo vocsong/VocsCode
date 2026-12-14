@@ -29,7 +29,7 @@ export class ClaudeChat implements HarnessAdapter {
   private async verify(q: Query) {
     const account = await withTimeout(q.accountInfo(), 8000, 'Claude account');
     if (q !== this.active || account.apiProvider !== 'firstParty' || !account.subscriptionType?.trim() ||
-        (account.apiKeySource !== undefined && account.apiKeySource !== 'none')) throw unavailable();
+        account.apiKeySource !== 'none') throw unavailable();
   }
 
   async start() {

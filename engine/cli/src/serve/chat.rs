@@ -50,6 +50,9 @@ fn confirm(
                 if text.trim().is_empty() {
                     return Ok(None);
                 }
+                if text.trim_start().starts_with('/') {
+                    return Err(Failure::usage("slash commands are unavailable in chat"));
+                }
                 // A pre-pasted yes or delimiter cannot authorize a later turn. Show escaped
                 // content, including bidi controls, without executing terminal sequences.
                 writeln!(
@@ -234,13 +237,25 @@ impl Engine {
             );
             writeln!(out, "{scope}").map_err(terminal_error)?;
             if matches!(snapshot.writer, WriterState::Unproven { .. })
-                || snapshot
-                    .attempt
-                    .as_ref()
-                    .is_some_and(|a| !matches!(a.outcome, Some(core::Outcome::Completed)))
+                || snapshot.attempt.as_ref().is_some_and(|a| {
+                    matches!(
+                        a.outcome,
+                        None | Some(core::Outcome::Unknown | core::Outcome::Interrupted { .. })
+                    )
+                })
             {
                 return Err(Failure::unavailable(
                     "previous turn or writer unresolved; no automatic retry",
+                ));
+            }
+            if snapshot.attempt.as_ref().is_some_and(|a| {
+                matches!(
+                    a.outcome,
+                    Some(core::Outcome::Failed { .. } | core::Outcome::Cancelled)
+                )
+            }) {
+                return Err(Failure::unavailable(
+                    "previous turn failed or was cancelled; no automatic retry",
                 ));
             }
             if snapshot.admitted_turns > 0 && !self.workers.contains_key(&id) {
@@ -338,6 +353,15 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slash_commands_never_reach_confirmation() {
+        for text in ["/help\n/send\n12345678\n", "\n  /run\n/send\n12345678\n"] {
+            let mut output = Vec::new();
+            assert!(confirm(&mut text.as_bytes(), &mut output, "scope", "12345678").is_err());
+            assert!(!String::from_utf8_lossy(&output).contains("to confirm"));
+        }
+    }
+
     #[test]
     fn confirmation_is_single_use_and_output_is_inert() {
         let mut input = &b"one\n\x1b[2J\n/send\n12345678\ntwo\n/send\n12345678\n"[..];
