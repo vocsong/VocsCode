@@ -1,6 +1,6 @@
 # Vocs Code
 
-**One desktop app for every coding agent.** Claude, Codex, Cursor, Google Antigravity, Pi, DeepSeek and other ACP agents, or any OpenAI-compatible model. Pick one per session and get the same interface, the same git workflow and the same safety rails every time.
+**One desktop app for every coding agent.** Claude, Codex, Cursor, Google Antigravity, Pi, Microsoft FreeHand, DeepSeek and other ACP agents. Pick one per session and get the same interface, the same git workflow and the same safety rails every time.
 
 [![Download latest](https://img.shields.io/github/v/release/vocsong/VocsCode?sort=semver&label=download)](https://github.com/vocsong/VocsCode/releases/latest)
 
@@ -20,7 +20,7 @@ Prefer to run from source? See [Run from source](docs/INSTALL.md#run-from-source
 
 ### Every agent, one workflow
 
-- **Eight engines, one interface.** Claude Agent SDK, Codex (app-server or exec), Cursor, Google Antigravity, Pi, any [ACP](https://agentclientprotocol.com) agent (DeepSeek Harness, Gemini CLI and more), and a built-in loop that talks to Anthropic or any OpenAI-compatible endpoint, including local models through Ollama or LM Studio.
+- **Eight engines, one interface.** Claude Agent SDK, Codex (app-server or exec), Cursor, Google Antigravity, Pi, [Microsoft FreeHand](https://github.com/microsoft/FreeHand), and [ACP](https://agentclientprotocol.com) agents such as DeepSeek Harness and Gemini CLI.
 - **Use the subscriptions you already pay for.** Sign in with your Claude, ChatGPT or Google account, or run Cursor on your Cursor plan, and see your remaining subscription limits right where you work.
 - **One set of permissions.** Ask, Accept edits, Plan, Auto and Full access mean the same thing on every harness. When an engine can only approximate a mode, the app tells you.
 - **Switch on the fly.** Change model, reasoning effort and Fast mode mid-session, steer a running turn or queue the next message, and use each harness's own slash commands.
@@ -57,6 +57,14 @@ API keys and tokens live in your OS keychain, never in a repository. A Vocs acco
 
 - **Using the app:** Windows 10+, macOS or Linux. Agent runtimes are optional and detected automatically, and the app installs the ones you're missing.
 - **From source:** Node 22+, npm and Git.
+
+### Using FreeHand
+
+Choose **FreeHand** in New Session or Settings → Harnesses. Install the managed Python environment, connect ChatGPT or an API key in FreeHand’s terminal, then pick a model for the new session. Windows needs a default WSL2 Linux distribution with Python 3.10+ and `python3-venv`; macOS and Linux need Python 3.10+ with `venv`. Your project must be accessible from that environment.
+
+**Ask** prompts before each Bash command, including reads and MCP calls. **Plan** is chat-only. **Full** permits commands without review. Approved commands aren’t sandboxed. FreeHand uses its own login and trusted skills; Vocs Code keeps its MCP connections on the host.
+
+**Existing Native loop chats** remain readable. Use **Switch harness** in the session header to continue with a different harness. Review or discard the text handoff before sending. Old permissions, login details and scheduled work don’t transfer. If Native was your default, choose a replacement explicitly.
 
 ## Contributing
 

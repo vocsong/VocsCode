@@ -322,6 +322,17 @@
 .ns-model-notice {
   margin: 0 0 4px;
 }
+.ns-model-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
 .ns-col-model .menu-empty {
   overflow-wrap: anywhere;
 }
@@ -461,14 +472,14 @@
   flex-direction: column;
   justify-content: center;
   align-items: stretch;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   min-height: 32px;
   text-align: left;
   border: 1px solid var(--border);
   background: var(--bg-elev);
   border-radius: var(--radius-sm);
-  padding: 3px 8px;
+  padding: 2px 8px;
   cursor: pointer;
 }
 .harness-card:hover {
@@ -482,6 +493,7 @@
 .harness-card .badge {
   display: block;
   min-width: 0;
+  line-height: 15px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

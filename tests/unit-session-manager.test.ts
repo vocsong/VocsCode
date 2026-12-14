@@ -41,7 +41,7 @@ describe('SessionManager folder tracking', () => {
       notify: vi.fn(),
       log: vi.fn()
     });
-    const cfg = { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as const;
+    const cfg = { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as const;
     await manager.create({ config: { ...cfg } });
     expect(stored.folders).toEqual(['G:/proj/a']);
     // Creating another session in the same folder must not duplicate the entry.
@@ -330,7 +330,7 @@ describe('SessionManager PR state refresh', () => {
       title: 'pr session',
       createdAt: 1_000,
       updatedAt: 2_000,
-      config: { harness: 'native', projectRoot: 'G:/proj/pr', permissionMode: 'auto' },
+      config: { harness: 'pi', projectRoot: 'G:/proj/pr', permissionMode: 'auto' },
       cwd: 'G:/proj/pr/.vocs-code/worktrees/wt',
       worktreeBranch: 'harness/pr-session',
       status: 'pr',
@@ -560,7 +560,7 @@ describe('SessionManager pin ordering', () => {
     title: id,
     createdAt: 1_000,
     updatedAt: 1_000,
-    config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'ask' },
+    config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'ask' },
     cwd: 'G:/proj/a',
     status: 'idle',
     harnessRef: {},

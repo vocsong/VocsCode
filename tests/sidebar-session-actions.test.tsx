@@ -27,7 +27,7 @@ const session = (id: string, patch: Partial<SessionMeta>): SessionMeta => ({
   title: id,
   createdAt: 1_000,
   updatedAt: 1_000,
-  config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'],
+  config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'],
   cwd: 'G:/proj/a',
   status: 'idle',
   harnessRef: {},
@@ -123,7 +123,8 @@ describe('sidebar session actions', () => {
     const labels = items.map((i) => i.textContent ?? '');
     // The session's own harness is offered first, then every other harness.
     expect(labels[0]).toContain('Fork into');
-    expect(labels.some((l) => l.includes('Native'))).toBe(true);
+    expect(labels.some((l) => l.includes('Native'))).toBe(false);
+    expect(labels.some((l) => l.includes('FreeHand'))).toBe(true);
     expect(labels.some((l) => l.includes('Claude'))).toBe(true);
     const claude = items.find((i) => (i.textContent ?? '').includes('Claude')) as HTMLElement;
     invokeMock.mockResolvedValueOnce(session('s_f', { config: { harness: 'claude', projectRoot: 'G:/proj/a', permissionMode: 'ask' } as SessionMeta['config'] }));

@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, seedSettings } from './e2e-ui';
+import { offlinePi } from './support/offline-pi';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -45,13 +46,15 @@ describe.runIf(enabled)('electron e2e: delegated /goal', () => {
     const project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project, { recursive: true });
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+      binaries: await offlinePi(userData, [{ id: 'goal', provider: 'fixture', displayName: 'Offline' }])
+    }));
     await fs.writeFile(
       path.join(userData, 'sessions.json'),
       JSON.stringify([
         // Newest first: the delegated session is the one the app opens with.
         session('s_goal_native', 'Harness goal', { config: { harness: 'claude', projectRoot: project, permissionMode: 'ask' }, cwd: project, nativeGoal: 'goal', harnessCommands: ['compact', 'goal'] }),
-        session('s_goal_app', 'App goal', { config: { harness: 'native', projectRoot: project, permissionMode: 'ask' }, cwd: project, goal: { objective: 'ship it', status: 'active', createdAt: T, updatedAt: T, iterations: 0, maxIterations: 25, autoContinue: true } })
+        session('s_goal_app', 'App goal', { config: { harness: 'pi', projectRoot: project, permissionMode: 'ask' }, cwd: project, goal: { objective: 'ship it', status: 'active', createdAt: T, updatedAt: T, iterations: 0, maxIterations: 25, autoContinue: true } })
       ])
     );
     // The harness keeps its own goal state, so the panel's only source is the transcript the app owns:
@@ -67,7 +70,7 @@ describe.runIf(enabled)('electron e2e: delegated /goal', () => {
     app = await electron.launch({
       executablePath: packaged || (require('electron') as string),
       args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
-      env: isolatedEnv(userData),
+      env: isolatedEnv(userData, { PI_CODING_AGENT_DIR: path.join(userData, 'pi') }),
       timeout: 60_000
     });
     const win: Page = await app.firstWindow();

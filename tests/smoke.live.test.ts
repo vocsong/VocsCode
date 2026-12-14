@@ -52,6 +52,7 @@ const piOauthParity = process.env.HARNESS_SMOKE_PI_OAUTH_PARITY === '1';
 const piLive = process.env.HARNESS_SMOKE_PI_LIVE === '1';
 const smokeModelProviders: Partial<Record<HarnessId, string>> = {
   antigravity: 'antigravity',
+  freehand: 'openai-responses',
   claude: 'anthropic',
   pi: 'openai-codex',
 };
@@ -121,6 +122,7 @@ async function makeCtx(harness: HarnessId, extra: Partial<SessionMeta['config']>
       if (event.type === 'status' && (event.status === 'error' || event.status === 'stopped')) resolveIdle?.();
     },
     requestApproval: async (draft: ApprovalDraft): Promise<ApprovalDecision> => {
+      if (harness === 'freehand') return { optionId: 'deny' };
       events.push({ type: 'log', level: 'info', message: `auto-approving ${draft.kind}: ${draft.command ?? draft.title}` });
       return { optionId: draft.options[0]?.id ?? 'allow' };
     },
@@ -664,12 +666,9 @@ describe('live harness smoke', () => {
     expect(drafts[0]!.questions?.[0]?.options?.map((option) => option.label)).toEqual(expect.arrayContaining(['Red', 'Blue']));
   });
 
-  it.runIf(want('native'))('native loop answers a prompt through an OpenAI-compatible provider', async () => {
-    const provider = process.env.DEEPSEEK_API_KEY ? 'deepseek' : process.env.OPENAI_API_KEY ? 'openai' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : null;
-    if (!provider) throw new Error('Native smoke requested but no DEEPSEEK_API_KEY, OPENAI_API_KEY or ANTHROPIC_API_KEY is available.');
-    const model = provider === 'deepseek' ? 'deepseek-v4-flash' : provider === 'openai' ? 'gpt-5.4-mini' : 'claude-sonnet-5';
-    const { ctx, items, waitTurn, events } = await makeCtx('native', { model: { provider, model } });
-    const adapter = createAdapter('native', ctx);
+  it.runIf(want('freehand'))('FreeHand answers a prompt through the managed bridge', async () => {
+    const { ctx, items, waitTurn, events } = await makeCtx('freehand', { permissionMode: 'ask' });
+    const adapter = createAdapter('freehand', ctx);
     cleanups.push(() => adapter.dispose());
     await adapter.start();
     await adapter.send({ text: PROMPT });
@@ -677,21 +676,27 @@ describe('live harness smoke', () => {
     assertSuccessfulTurn(items, events, 'PONG');
   });
 
-  it.runIf(want('native-tools'))('native loop uses tools with approvals', async () => {
-    const provider = process.env.DEEPSEEK_API_KEY ? 'deepseek' : process.env.OPENAI_API_KEY ? 'openai' : null;
-    if (!provider) throw new Error('Native tool smoke requested but no DEEPSEEK_API_KEY or OPENAI_API_KEY is available.');
-    const model = provider === 'deepseek' ? 'deepseek-v4-flash' : 'gpt-5.4-mini';
-    const { ctx, items, waitTurn, meta, events } = await makeCtx('native', { model: { provider, model }, permissionMode: 'ask' });
-    const adapter = createAdapter('native', ctx);
+  it.runIf(want('freehand-tools'))('FreeHand asks before both the write and the read', async () => {
+    const { ctx, items, waitTurn, meta, events } = await makeCtx('freehand', { permissionMode: 'ask' });
+    const commands = ["printf 'hello from vocs code' > hello.txt", 'cat hello.txt'];
+    const requested: string[] = [];
+    ctx.requestApproval = async draft => {
+      const expected = commands[requested.length];
+      requested.push(draft.command ?? '');
+      return { optionId: expected && draft.command === expected ? 'allow' : 'deny' };
+    };
+    const adapter = createAdapter('freehand', ctx);
     cleanups.push(() => adapter.dispose());
     await adapter.start();
-    await adapter.send({ text: 'Call write_file exactly once to create hello.txt containing exactly hello from vocs code (no trailing newline). Then call read_file exactly once to read hello.txt. Do not call any other tools or narrate. Reply with exactly DONE.' });
+    await adapter.send({ text: `Run these two Bash commands exactly, one at a time, no other commands:\n${commands.join('\n')}\nReply with exactly DONE.` });
     await waitTurn(170_000);
     const content = await fs.readFile(path.join(meta.cwd, 'hello.txt'), 'utf8');
     expect(content).toBe('hello from vocs code');
     assertSuccessfulTurn(items, events, 'DONE');
     const tools = [...items.values()].filter((i) => i.kind === 'tool');
-    expect(tools.map((i) => [i.name, i.status])).toEqual([['write_file', 'done'], ['read_file', 'done']]);
+    expect(requested).toEqual(commands);
+    expect(tools.map((i) => [i.name, i.status])).toEqual([['execute', 'done'], ['execute', 'done']]);
+    expect(tools[1]?.output).toContain('hello from vocs code');
   });
 
   // Resume round-trips after a dispose (HARNESS_SMOKE_RESUME=1): a second adapter is built from
@@ -727,10 +732,7 @@ describe('live harness smoke', () => {
     await resumeRoundTrip('antigravity', 'acpSessionId', { permissionMode: 'ask' });
   });
 
-  it.runIf(wantResume('native'))('native resumes after dispose', async () => {
-    const provider = process.env.DEEPSEEK_API_KEY ? 'deepseek' : process.env.OPENAI_API_KEY ? 'openai' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : null;
-    if (!provider) throw new Error('Native resume smoke requested but no provider API key is available.');
-    const model = provider === 'deepseek' ? 'deepseek-v4-flash' : provider === 'openai' ? 'gpt-5.4-mini' : 'claude-sonnet-5';
-    await resumeRoundTrip('native', 'nativeHistory', { model: { provider, model } });
+  it.runIf(wantResume('freehand'))('FreeHand resumes after dispose', async () => {
+    await resumeRoundTrip('freehand', 'acpSessionId', { permissionMode: 'ask' });
   });
 });

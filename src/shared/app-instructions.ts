@@ -16,7 +16,7 @@ import type { AppInstructionScope, HarnessId } from './types';
 export const APP_INSTRUCTION_MAX_CHARS = 16_000;
 
 /** In the order the editor shows them: shared first, then one tab per harness family. */
-export const APP_INSTRUCTION_SCOPES: AppInstructionScope[] = ['global', 'pi', 'claude', 'codex', 'cursor', 'acp', 'native'];
+export const APP_INSTRUCTION_SCOPES: AppInstructionScope[] = ['global', 'pi', 'claude', 'codex', 'cursor', 'acp'];
 export const APP_INSTRUCTION_LABELS: Record<AppInstructionScope, string> = {
   global: 'All harnesses',
   pi: 'Pi',
@@ -33,8 +33,8 @@ export const APP_INSTRUCTION_HINTS: Record<AppInstructionScope, string> = {
   claude: 'Added for Claude Agent SDK sessions only, after the shared text.',
   codex: 'Added for both Codex harnesses (app-server and exec), after the shared text.',
   cursor: 'Added for Cursor sessions only, after the shared text.',
-  acp: 'Added for ACP agents and Google Antigravity, after the shared text.',
-  native: 'Added for the native loop only, after the shared text.'
+  acp: 'Added for ACP agents, FreeHand and Google Antigravity, after the shared text.',
+  native: 'Retired. Not applied to new sessions.'
 };
 
 /** Which scope's file a session's harness reads. Both Codex harnesses share one family. */
@@ -43,6 +43,7 @@ export function appInstructionScope(harness: HarnessId): AppInstructionScope {
     case 'codex':
     case 'codex-exec':
       return 'codex';
+    case 'freehand':
     case 'antigravity':
       return 'acp';
     default:

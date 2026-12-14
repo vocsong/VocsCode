@@ -23,7 +23,7 @@ const send = vi.fn<HarnessAdapter['send']>(async () => {
   ctx.emit({ type: 'status', status: 'running' });
 });
 const start = vi.fn<HarnessAdapter['start']>(async () => undefined);
-const hooks = { onSessionIdle: vi.fn(async (_id: string) => undefined), removeForSession: vi.fn(async (_id: string) => undefined) };
+const hooks = { pauseForRetirement: vi.fn(async (_id: string) => undefined), onSessionIdle: vi.fn(async (_id: string) => undefined), removeForSession: vi.fn(async (_id: string) => undefined) };
 const routine = { id: 'r_0123456789abcdef', name: 'Review', prompt: 'Summarise progress.' };
 
 beforeEach(async () => {
@@ -49,7 +49,7 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-const create = (harness: HarnessAdapter['id'] = 'native') => manager.create({ title: 'Routine session', config: { harness, projectRoot: root, permissionMode: 'full-auto', model: { provider: 'local', model: 'test' } } });
+const create = (harness: HarnessAdapter['id'] = 'freehand') => manager.create({ title: 'Routine session', config: { harness, projectRoot: root, permissionMode: 'full-auto', model: { provider: 'local', model: 'test' } } });
 
 async function fireOnce(id: string) {
   let now = 0;
@@ -222,7 +222,7 @@ it('emits exactly one labelled user item per fire in an already-running idle ses
 });
 
 it.each(['app Goal', 'pending approval'] as const)('skips and re-arms when there is an %s', async (gate) => {
-  const { id } = await manager.create({ title: 'Gated session', config: { harness: 'native', projectRoot: root, permissionMode: 'ask' } });
+  const { id } = await manager.create({ title: 'Gated session', config: { harness: 'freehand', projectRoot: root, permissionMode: 'ask' } });
   await manager.send(id, { text: 'Initial turn' });
   if (gate === 'app Goal') {
     await manager.patch(id, { goal: { objective: 'Finish the work', status: 'active', createdAt: 1, updatedAt: 1, iterations: 0, maxIterations: 5, autoContinue: true } });

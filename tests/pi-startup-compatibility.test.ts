@@ -233,7 +233,7 @@ describe('Pi adapter startup capability boundary', () => {
     expect(installPiAgentOverrides).toHaveBeenCalledOnce();
     const extensions = args.flatMap((arg, index) => arg === '-e' ? [args[index + 1]] : []);
     expect(extensions).toEqual([
-      ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
+      ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-models.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
         .map((name) => path.join(root, 'resources', 'pi', name)),
       // Packaged layout path resolved via mocked runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts').
       path.join(root, 'resources', 'skills', 'vfeature', 'pi', 'builder-wake.ts')

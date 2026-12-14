@@ -38,7 +38,7 @@ describe.runIf(enabled)('electron e2e: /doctor', () => {
       title: 'Doctor',
       createdAt: T,
       updatedAt: T,
-      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      config: { harness: 'pi', projectRoot: project, permissionMode: 'ask' },
       cwd: project,
       status: 'idle',
       harnessRef: {},

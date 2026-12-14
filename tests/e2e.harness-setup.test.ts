@@ -52,6 +52,10 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
     await openNewSession(win);
     const prompt = win.getByRole('textbox', { name: 'First prompt (optional)', exact: true });
     await prompt.fill('Keep this draft');
+    const freehand = newSessionHarness(win, 'FreeHand (ACP)');
+    await freehand.click();
+    expect(await freehand.getAttribute('aria-pressed')).toBe('true');
+    expect(await prompt.inputValue()).toBe('Keep this draft');
     const sdk = newSessionHarness(win, 'Pi (SDK)');
     await sdk.click();
     const checklist = win.getByRole('region', { name: 'Pi SDK setup', exact: true });
@@ -84,6 +88,7 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
 
     await checklist.getByRole('button', { name: 'All options in Settings → Harnesses (closes this dialog)', exact: true }).click();
     await win.getByRole('dialog', { name: /^New session/i }).waitFor({ state: 'detached' });
+    await win.getByRole('group', { name: 'FreeHand (ACP)', exact: true }).waitFor();
     const row = win.getByRole('group', { name: 'Pi (SDK)', exact: true });
     await row.waitFor({ timeout: 30_000 });
     expect(await row.getByRole('button', { name: 'Advanced', exact: true }).getAttribute('aria-expanded')).toBe('true');
@@ -94,6 +99,16 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
       const r = el.getBoundingClientRect();
       return r.top >= 0 && r.bottom <= window.innerHeight;
     }), 'the requested row is scrolled into view').toBe(true);
+
+    // Opt-in auto-update toggle starts off, persists to settings, and toggles back off cleanly.
+    const autoUpdate = win.getByRole('checkbox', { name: 'Auto-update managed harness CLIs', exact: true });
+    const autoUpdateToggle = win.locator('label.toggle', { has: autoUpdate });
+    expect(await autoUpdate.isChecked()).toBe(false);
+    await autoUpdateToggle.click();
+    await expect.poll(() => win.evaluate(() => window.harness.invoke('settings:get', undefined).then((s) => s.autoUpdateManagedHarnesses))).toBe(true);
+    await autoUpdateToggle.click();
+    await expect.poll(() => win.evaluate(() => window.harness.invoke('settings:get', undefined).then((s) => s.autoUpdateManagedHarnesses))).toBe(false);
+
     expect(await win.evaluate(() => window.harness.invoke('sessions:list', undefined))).toEqual([]);
   }, 240_000);
 });

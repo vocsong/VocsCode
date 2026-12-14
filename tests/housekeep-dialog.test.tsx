@@ -78,7 +78,7 @@ function renderAppWithComposer() {
   const session: SessionMeta = {
     id: 'in-pane', title: 'Open session', cwd: '/fixture/project', createdAt: 1000, updatedAt: 1000, status: 'idle', harnessRef: {},
     usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 },
-    config: { harness: 'native', permissionMode: 'ask', projectRoot: '/fixture/project' }
+    config: { harness: 'pi', permissionMode: 'ask', projectRoot: '/fixture/project' }
   };
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   useStore.setState({

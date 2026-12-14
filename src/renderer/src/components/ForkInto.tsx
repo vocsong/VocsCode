@@ -43,7 +43,7 @@ export function ForkIntoDropdown({ session, onForked, trigger }: {
               Could not check harnesses — retry
             </MenuItem>
           )}
-          {[h, ...HARNESSES.filter((x) => x.id !== session.config.harness)].map((x) => {
+          {(h.id === 'native' ? HARNESSES : [h, ...HARNESSES.filter((x) => x.id !== h.id)]).map((x) => {
             const av = availability[x.id];
             const unavailable = !!av && !av.available;
             return (

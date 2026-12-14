@@ -40,11 +40,11 @@ describe('setupReadiness', () => {
     expect(ready('pi', { ...cli, piSdk: { compatible: false, required: PI_SDK_COMPATIBLE_VERSION, source: 'pi' } })).toMatchObject({ summary: 'Ready' });
   });
 
-  it('describes agents that own their sign-in or need an API key in plain terms', () => {
+  it('distinguishes agent-owned sign-in from retirement even with stale availability', () => {
     expect(ready('acp', { available: true, authenticated: 'unknown' })).toMatchObject({ summary: 'Sign-in at start', tone: 'neutral' });
     expect(ready('acp', { available: true, authenticated: 'unknown' }).next).toBeUndefined();
-    expect(ready('native', { available: true, authenticated: 'unknown' }, { loading: false, count: 0 })).toMatchObject({ summary: 'Needs an API key', next: { action: { kind: 'providers', label: 'Add an API key' } } });
-    expect(setupReadiness({ harness: 'native', name: 'Native', availability: { available: true, authenticated: 'unknown' } })).toMatchObject({ summary: 'Built in' });
+    expect(ready('native', { available: true, authenticated: 'unknown' }, { loading: false, count: 0 })).toEqual({ summary: 'Retired', steps: [], tone: 'neutral' });
+    expect(setupReadiness({ harness: 'native', name: 'Native' })).toEqual({ summary: 'Retired', steps: [], tone: 'neutral' });
   });
 
   it('keeps install and sign-in results visible while a model list loads, and waits for the install check', () => {

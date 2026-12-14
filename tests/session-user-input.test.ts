@@ -51,7 +51,7 @@ async function open(options: { waitForBackfill?: boolean; readTranscript?: (id: 
   return fixture;
 }
 
-async function session(f: Fixture, harness: HarnessId = 'native') {
+async function session(f: Fixture, harness: HarnessId = 'pi') {
   return f.manager.create({ title: 'User input accounting', config: { harness, projectRoot: root, permissionMode: 'ask' } });
 }
 
@@ -311,7 +311,7 @@ it('recovers a receipt after an analytics write failure for an already-backfille
 
 it('leaves goal kickoff, continuation and resume prompts unmarked but counts a subsequent explicit message', async () => {
   const f = await open();
-  const meta = await f.manager.create({ title: 'Automatic goal', config: { harness: 'native', projectRoot: root, permissionMode: 'ask' }, goal: 'Complete the work' });
+  const meta = await f.manager.create({ title: 'Automatic goal', config: { harness: 'pi', projectRoot: root, permissionMode: 'ask' }, goal: 'Complete the work' });
   await vi.waitFor(() => expect(adapters.get(meta.id)?.sent).toHaveLength(1));
   const adapter = adapters.get(meta.id)!;
   expect(adapter.sent[0].text).toContain('GOAL_COMPLETE');

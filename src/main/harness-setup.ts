@@ -8,6 +8,7 @@ import { HARNESSES } from '../shared/harness-meta';
 import { ANTIGRAVITY_INSTALL_URL, ANTIGRAVITY_MIN_VERSION, INSTALL_HARNESS, LOGIN_HARNESS, type CliLoginHarnessId, type HarnessLoginResult, type HarnessSetupStatus } from '../shared/harness-setup';
 import { clearRuntimeProbeCache, parseVersion, compareVersions, runCapture, which, type RuntimeResolver } from './runtime';
 import { antigravityAccountEnv, ANTIGRAVITY_AUTH_ENV_OVERRIDES } from './harness/antigravity';
+import { freehandLaunch } from './harness/freehand';
 import { withProcessOwner } from './process-context';
 import { managedPiExecutable } from './pi/sdk-runtime';
 import { exists } from './util/fs';
@@ -46,6 +47,10 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
         detail: availability.available ? 'Included with Vocs Code. No separate CLI or npm install is needed.' : 'Repair or reinstall Vocs Code to restore its bundled SDK.' }]
     };
   }
+  if (harness === 'freehand') {
+    return { harness, availability, providers: [], canInstall: true, installId: harness, loginId: harness,
+      requirements: [{ id: 'runtime', name: 'FreeHand', available: availability.available, detail: availability.detail ?? 'Managed Python environment' }] };
+  }
   if (harness === 'antigravity') {
     return {
       harness, availability, providers, canInstall: false, loginId: 'antigravity',
@@ -73,6 +78,7 @@ export async function readHarnessSetup(runtime: RuntimeResolver, settings: AppSe
     availability.detail = `The ${sdk} SDK shipped with Vocs Code is missing. Repair or reinstall Vocs Code; installing another CLI will not repair this SDK.`;
   }
   const installId = INSTALL_HARNESS[harness];
+  if (installId === 'freehand') throw new Error('FreeHand uses a separate Python installer.');
   const pinned = availability.source === 'settings' || !!settings.binaries[installId === 'dsh' ? 'dsh' : installId ?? 'pi']?.trim();
   const bundleSelected = (harness === 'claude' && settings.claude.runtime === 'bundled') || (['codex', 'codex-exec'].includes(harness) && settings.codex.runtime === 'bundled');
   const installReason = !sdkAvailable ? 'Repair Vocs Code to restore its SDK.' : !installId ? 'This agent is built into Vocs Code.' : bundleSelected && !availability.available ? 'The selected bundled runtime is missing or cannot start. Repair or reinstall Vocs Code, or choose another runtime explicitly in Settings → Harnesses.' : pinned || bundleSelected ? 'A runtime path is pinned in Settings → Harnesses. Change it before installing a replacement here.' : !nodeReady || !npm ? `Install ${harness === 'pi' ? 'Node.js 22.19 or newer' : 'Node.js (LTS)'} with npm, restart Vocs Code, then recheck. No Node.js install is needed to use an already-working bundled runtime.` : undefined;
@@ -114,6 +120,11 @@ export async function openHarnessLogin(
   device = false,
   deps: TerminalLaunchDeps = {}
 ): Promise<TerminalLaunchResult> {
+  if (harness === 'freehand') {
+    const { command, args } = freehandLaunch(runtime, 'login');
+    const cwd = path.join(runtime.runtimePaths.appRuntimeDir, 'sign-in');
+    return openInteractiveTerminal({ harness, action: 'sign-in', binary: command, args, cwd }, deps);
+  }
   const args = loginArgs(harness, device); // validates before resolving or creating anything
   const resolved = runtime.resolve(harness === 'antigravity' ? 'agy' : harness);
   // With only the app-installed Pi SDK (or a pinned Pi path that no longer exists), its own `pi`
@@ -174,8 +185,8 @@ async function openInteractiveTerminal(
     command = wt ?? powershell;
     if (wt) commandArgs = ['new-tab', '--title', `Vocs Code — ${harness} ${action}`, powershell, ...psArgs];
     else {
-      // The detached launcher's stdio is ignored. Start-Process gives the interactive child its
-      // own console instead of inheriting those unusable standard handles on machines without wt.
+      // Windows PowerShell exits 0 without running when spawned with detached:true (DETACHED_PROCESS).
+      // Keep the short-lived hidden broker attached so Start-Process can open the interactive console.
       const broker = `$ErrorActionPreference = 'Stop'\nStart-Process -FilePath ${quotePs(powershell)} -ArgumentList ${quotePs(psArgs.join(' '))} -WorkingDirectory ${quotePs(cwd)}`;
       commandArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(broker, 'utf16le').toString('base64')];
       hideLauncher = true;
@@ -201,8 +212,9 @@ async function openInteractiveTerminal(
   }
   const launchError = `Could not open the ${usage ? 'Antigravity usage' : 'sign-in'} terminal. Check your terminal installation and retry.`;
   return withProcessOwner({ label: `Harness ${action}: ${harness}` }, () => new Promise((resolve) => {
-    // Only the launcher is detached from Vocs Code's stdio; agy runs on the user's terminal.
-    const opts: SpawnOptions = { cwd, detached: true, stdio: 'ignore', windowsHide: hideLauncher, ...(usage ? { env: antigravityAccountEnv() } : {}) };
+    // Only the launcher is detached from Vocs Code's stdio; the Windows broker stays attached because
+    // PowerShell exits early under DETACHED_PROCESS, and Start-Process detaches the real console.
+    const opts: SpawnOptions = { cwd, detached: !hideLauncher, stdio: 'ignore', windowsHide: hideLauncher, ...(usage ? { env: antigravityAccountEnv() } : {}) };
     try {
       const child = launch(command, commandArgs, opts);
       let grace: NodeJS.Timeout | undefined;

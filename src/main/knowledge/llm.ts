@@ -8,7 +8,6 @@ import type { AppSettings, ModelRef } from '../../shared/types';
 import { backgroundHeaders, selectBackgroundModel, usableProviders, type BackgroundModel } from '../agents/model';
 import { assertProviderEndpoint, resolveProviderApiKey } from '../models/providers';
 import { credentialFetch } from '../../shared/endpoint-policy';
-import { isAnthropicProvider } from '../harness/native/drivers';
 import { errorMessage } from '../util/async';
 import { parseLeadingJson } from '../util/json';
 
@@ -129,7 +128,7 @@ export function createKnowledgeCompleter(deps: {
         );
         if (attempt === 1 && budget < RETRY_MAX_TOKENS) {
           budget = Math.max(budget * 2, 16_000);
-          system = `${req.system}\n\nReply with the JSON object only. Do not include analysis or explanation.`;
+          system = `${req.system}\n\nJSON object only. No analysis or explanation.`;
           continue;
         }
         if (outcome.error) deps.log('warn', `knowledge: background completion failed: ${outcome.error}`);
@@ -162,7 +161,7 @@ async function attemptOnce(opts: {
 }): Promise<AttemptResult> {
   const { provider, model, apiKey, system, prompt, budget, timeout, headers, fetch } = opts;
   try {
-    if (isAnthropicProvider(provider)) {
+    if (provider.kind === 'anthropic') {
       const { default: Anthropic } = await import('@anthropic-ai/sdk');
       const client = new Anthropic({ apiKey, baseURL: provider.baseUrl, maxRetries: 1, defaultHeaders: headers, fetch });
       const msg = await client.messages.create(
