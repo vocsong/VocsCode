@@ -35,6 +35,8 @@ freshness, completeness, and signatures for the observed PR head.
 
 ## Bootstrap signing trust (owner action, not a gate waiver)
 
+This section describes the proposed **strict signed gate**, not ordinary `develop` integration. For those PRs use the [develop checklist](../.vstack/merge.md#develop-checklist), including independent review and evidence for every required check. The [key-free isolation pilot](../scripts/vstack-isolation/README.md) is advisory only. It neither requests signing keys nor satisfies a signed gate.
+
 An empty `keys` array in the [protected policy](../.vstack/policy.json) cannot authenticate a runner report or a `review.prose` attestation. Passing hosted CI and an owner request to merge are not substitutes. Adding keys on a candidate branch cannot authorize that candidate.
 
 For plans requiring runnable checks and `review.prose` only, the proposed minimum is two **distinct** Ed25519 public keys. This template is deliberately incomplete and inactive. Do not use placeholder strings as keys or overwrite an existing allowlist.
