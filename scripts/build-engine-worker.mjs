@@ -2,8 +2,8 @@
  * Build the self-contained Node worker bundle for the Vocs Engine:
  * node scripts/build-engine-worker.mjs   (writes dist/engine-worker/worker.mjs)
  * Every npm dependency is inlined and the only imports left are Node built-ins; the build fails if
- * anything else stays external. The worker serves Pi only, so the Cursor SDK, which desktop modules
- * in the graph load lazily, is replaced by a stub that throws.
+ * anything else stays external. The worker serves Pi and Claude chat, not Cursor. The Cursor SDK
+ * that desktop modules load lazily is replaced by a stub that throws.
  */
 import { builtinModules } from 'node:module';
 import path from 'node:path';

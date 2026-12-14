@@ -11,7 +11,7 @@ From the repo root, run `node scripts/engine-check.mjs static` for formatting an
 
 ## CLI
 
-Build from `engine/` with `cargo build --locked -p vocs-engine-cli`. For the standalone package, its install steps and the acceptance report, see [`docs/ENGINE.md`](../docs/ENGINE.md). Use an absolute state path on a supported private local filesystem, outside the desktop profile and separate from any Job workspace. The CLI refuses (exit 2) a state directory or Job workspace inside a Vocs Code desktop profile: `Vocs Code` or `Vocs Code (Dev)` under `%APPDATA%` or `%USERPROFILE%\AppData\Roaming` (Windows), `$XDG_CONFIG_HOME` or `~/.config` (Linux), or `VOCS_CODE_USER_DATA`. If none of those variables is set, it refuses every directory. The engine starts only when you run `serve`; the reference transport does not listen on the network.
+Build from `engine/` with `cargo build --locked -p vocs-engine-cli`. For the standalone package, its install steps and the acceptance report, see [`docs/ENGINE.md`](../docs/ENGINE.md). Use an absolute state path on a supported private local filesystem, outside the desktop profile and separate from any Job workspace. The CLI refuses (exit 2) a state directory or Job workspace inside a Vocs Code desktop profile: `Vocs Code` or `Vocs Code (Dev)` under `%APPDATA%` or `%USERPROFILE%\AppData\Roaming` (Windows), `$XDG_CONFIG_HOME` or `~/.config` (Linux), or `VOCS_CODE_USER_DATA`. If none of those variables is set, it refuses every directory. `serve` starts the offline Pi engine. The owner-only `chat` pilot takes the same exclusive lock instead of running the mailbox. The reference transport does not listen on the network.
 
 Initialize from a trusted terminal. **The grant file is a credential.** Keep the redirection target in a private directory, use UTF-8 without BOM, and never put the token in arguments, logs or commits. These examples use shell variables for native absolute paths (`C:/…` on Windows). Use PowerShell 7.4+ or a shell that preserves UTF-8 when redirecting stdout.
 
@@ -88,7 +88,11 @@ Set `$session` from the creation receipt and `$attempt`/`$approval` from `sessio
 
 Client stdout contains only JSON replies or event lines. Diagnostics go to stderr. Exit codes: **0** success (or admission), **1** protocol error from the engine or an owner command (including `NOT_FOUND` when revoke matches no grants), **2** usage or invalid local config, **3** unavailable engine or store, timeout, or an already-running engine for an exclusive command. Client requests accept `--timeout-ms` from 1 to 60,000 (default 5,000) per mailbox exchange, including each `--follow` poll. `doctor` uses the separate total wait above. A timeout is not cancellation.
 
-The store schema is still version 1; any schema change after this slice lands requires a forward migration.
+**Upgrade:** back up the closed state directory before opening a store. Schema 1 upgrades to 2 on open, even for offline Pi. Older binaries cannot open the upgraded store.
+
+### Foreground chat
+
+`vocs-engine chat --state <state> --config <config> --grant-file <owner-grant> --workspace <empty-directory> [--session-id <id>]` requires an attached terminal. Use the [owner pilot runbook](../docs/ENGINE.md#foreground-subscription-chat-owner-pilot) for provider restrictions, setup, confirmation and recovery limits. Mailbox commands including `session reconcile` cannot act on chat Sessions.
 
 ### Offline Pi proof
 

@@ -31,7 +31,13 @@ pub(super) const V1: Migration = Migration {
         ("table", "workspaces"),
     ],
 };
-const STEPS: &[Migration] = &[V1];
+const STEPS: &[Migration] = &[
+    V1,
+    Migration {
+        sql: "ALTER TABLE sessions ADD COLUMN route TEXT NOT NULL DEFAULT 'pi:offline'",
+        objects: V1.objects,
+    },
+];
 
 #[cfg(test)]
 thread_local! {

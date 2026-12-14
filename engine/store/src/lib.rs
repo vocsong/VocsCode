@@ -1,7 +1,9 @@
 //! Private SQLite profile store. Client methods authenticate scoped grants; worker and grant
 //! administration methods are for the trusted engine only.
 
+mod chat;
 mod facts;
+pub use chat::ChatRoute;
 mod schema;
 
 use std::{fs::OpenOptions, io, path::Path, time::Duration};
@@ -72,6 +74,7 @@ impl<F: FnMut() -> u64> Clock for F {
 
 pub struct Store {
     db: Connection,
+    chat: Option<ChatRoute>,
     // Drop after SQLite releases its file locks.
     #[cfg(unix)]
     _header_guard: schema::HeaderGuard,
@@ -222,6 +225,7 @@ impl Store {
             _header_guard: header_guard,
             limits,
             poisoned: false,
+            chat: None,
             #[cfg(test)]
             fault: None,
         })
@@ -341,6 +345,7 @@ impl Store {
         ids: &mut dyn Ids,
         clock: &mut dyn Clock,
     ) -> Result<Transition> {
+        let chat = self.chat.clone();
         self.transaction(
             |tx, limits| {
                 validate_intent(intent)?;
@@ -356,6 +361,11 @@ impl Store {
                     (SessionKind::Job, Some(path)) => Scope::WorkspaceCreate(path),
                     _ => Scope::BotCreate,
                 };
+                if chat.is_some() {
+                    allow(
+                        kind == SessionKind::Job && workspace.is_some() && predecessor.is_none(),
+                    )?;
+                }
                 let stored = lookup_intent(tx, intent)?;
                 let (access, prior) = if let Some(op) = &stored {
                     // Only an authorized viewer of the original Session can recover its receipt.
@@ -364,15 +374,17 @@ impl Store {
                             tx,
                             intent.credentials,
                             Scope::Session(&op.receipt.session_id),
+                            chat.as_ref(),
                         )?,
                         None,
                     )
                 } else {
-                    let access = grant(tx, intent.credentials, scope)?;
+                    let access = grant(tx, intent.credentials, scope, chat.as_ref())?;
                     allow(access.view && access.control)?;
                     let prior = predecessor
                         .map(|id| {
-                            let access = grant(tx, intent.credentials, Scope::Session(id))?;
+                            let access =
+                                grant(tx, intent.credentials, Scope::Session(id), chat.as_ref())?;
                             allow(access.view && access.control)?;
                             facts::load(tx, id)
                         })
@@ -402,6 +414,12 @@ impl Store {
                         facts::check_workspace(tx, path, &session.snapshot().id)?;
                     }
                     facts::insert_session(tx, &session, &creation.transition.events, now_ms)?;
+                    if let Some(route) = &chat {
+                        tx.execute(
+                            "UPDATE sessions SET route=?1 WHERE id=?2",
+                            params![route.key, session.snapshot().id.as_str()],
+                        )?;
+                    }
                     if let (Some(mut prior), Some(event)) = (prior, creation.predecessor_event) {
                         facts::persist(tx, &mut prior, &[event])?;
                     }
@@ -434,10 +452,11 @@ impl Store {
         ids: &mut dyn Ids,
         clock: &mut dyn Clock,
     ) -> Result<Transition> {
+        let chat = self.chat.clone();
         self.transaction(
             |tx, limits| {
                 validate_intent(intent)?;
-                let access = grant(tx, intent.credentials, Scope::Session(id))?;
+                let access = grant(tx, intent.credentials, Scope::Session(id), chat.as_ref())?;
                 allow(access.view)?;
                 let mut session = facts::load(tx, id)?;
                 let stored = lookup_intent(tx, intent)?;
@@ -447,6 +466,7 @@ impl Store {
                             tx,
                             intent.credentials,
                             Scope::Session(&op.receipt.session_id),
+                            chat.as_ref(),
                         )?
                         .view,
                     )?;
@@ -632,7 +652,7 @@ impl Store {
 
     pub fn snapshot(&self, auth: Credentials<'_>, id: &SessionId) -> Result<Snapshot> {
         self.check()?;
-        allow(grant(&self.db, auth, Scope::Session(id))?.view)?;
+        allow(grant(&self.db, auth, Scope::Session(id), self.chat.as_ref())?.view)?;
         Ok(facts::load(&self.db, id)?.into())
     }
 
@@ -646,14 +666,24 @@ impl Store {
         request_id: &str,
     ) -> Result<EventPage> {
         self.check()?;
-        allow(grant(&self.db, auth, Scope::Session(id))?.view)?;
+        allow(grant(&self.db, auth, Scope::Session(id), self.chat.as_ref())?.view)?;
         facts::page(&self.db, id, after, count, request_id)
     }
 
     pub fn operation(&self, auth: Credentials<'_>, id: &OperationId) -> Result<Receipt> {
         self.check()?;
         // Join the grant before returning anything, including existence of someone else's receipt.
-        self.db.prepare_cached("SELECT o.id,o.session_id,o.revision,o.generation FROM operations o JOIN grants g ON g.scope='session' AND g.target=o.session_id WHERE o.id=?1 AND g.client_id=?2 AND g.token=?3 AND g.revoked_ms IS NULL AND g.can_view=1")?.query_row(params![id.as_str(), auth.client.as_str(), auth.token], facts::receipt).optional()?.ok_or(core::Error::NotFound.into())
+        let receipt = self.db.prepare_cached("SELECT o.id,o.session_id,o.revision,o.generation FROM operations o JOIN grants g ON g.scope='session' AND g.target=o.session_id WHERE o.id=?1 AND g.client_id=?2 AND g.token=?3 AND g.revoked_ms IS NULL AND g.can_view=1")?.query_row(params![id.as_str(), auth.client.as_str(), auth.token], facts::receipt).optional()?.ok_or(core::Error::NotFound)?;
+        allow(
+            grant(
+                &self.db,
+                auth,
+                Scope::Session(&receipt.session_id),
+                self.chat.as_ref(),
+            )?
+            .view,
+        )?;
+        Ok(receipt)
     }
 }
 
@@ -728,7 +758,13 @@ fn validate_intent(intent: Intent<'_>) -> Result<()> {
     }
     Ok(())
 }
-fn grant(db: &Connection, auth: Credentials<'_>, scope: Scope<'_>) -> Result<Access> {
+fn grant(
+    db: &Connection,
+    auth: Credentials<'_>,
+    scope: Scope<'_>,
+    chat: Option<&ChatRoute>,
+) -> Result<Access> {
+    chat::check(db, auth, scope, chat)?;
     let (kind, target) = scope.key();
     Ok(db.prepare_cached("SELECT can_view,can_control,can_approve FROM grants WHERE client_id=?1 AND token=?2 AND scope=?3 AND target=?4 AND revoked_ms IS NULL")?.query_row(params![auth.client.as_str(), auth.token, kind, target], |r| Ok(Access { view: r.get(0)?, control: r.get(1)?, approve: r.get(2)? })).optional()?.unwrap_or_default())
 }
