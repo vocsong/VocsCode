@@ -46,10 +46,10 @@ const MCP_SERVER_SCHEMA = {
   properties: {
     id: { type: 'string', description: 'Short unique id, e.g. "gitnexus".' },
     transport: { type: 'string', enum: ['stdio', 'http', 'sse'] },
-    command: { type: 'string', description: 'stdio only: the executable, e.g. "npx".' },
+    command: { type: 'string', description: 'stdio executable, e.g. "npx".' },
     args: { type: 'array', items: { type: 'string' }, description: 'stdio only.' },
-    env: { type: 'object', additionalProperties: { type: 'string' }, description: 'stdio only. Use ${VAR} to reference a secret; never inline a real token.' },
-    url: { type: 'string', description: 'http/sse only: the endpoint URL.' },
+    env: { type: 'object', additionalProperties: { type: 'string' }, description: 'stdio only. Use ${VAR}, never literal tokens.' },
+    url: { type: 'string', description: 'http/sse endpoint only.' },
     headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'http/sse only. Use ${VAR} for secrets.' },
     description: { type: 'string' }
   },
@@ -129,7 +129,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'list_sessions',
     channel: 'sessions:list',
-    description: 'List the sessions in Vocs Code with their project folder, harness and status. Use this to resolve a project the user named ("the Vocs-Code project") to a session id, which most other tools need.',
+    description: 'List sessions with project folder, harness and status. Resolve project names to session IDs here.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     tier: () => 'read',
     summarize: () => 'List sessions',
@@ -149,7 +149,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'get_app_settings',
     channel: 'settings:get',
-    description: 'Read the parts of the Vocs Code configuration that matter for setup: the global MCP servers, the default harness, and the known project folders.',
+    description: 'Read global MCP servers, default harness and known project folders.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     tier: () => 'read',
     summarize: () => 'Read settings',
@@ -169,7 +169,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'list_harnesses',
     channel: 'harness:availability',
-    description: 'Which coding harnesses (claude, codex, pi, native, …) are installed and usable on this machine.',
+    description: 'Check which harnesses are installed and usable locally.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     tier: () => 'read',
     summarize: () => 'Check harness availability',
@@ -178,10 +178,10 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'list_branches',
     channel: 'git:branchesOverview',
-    description: 'Local git branches for a session\'s repository, each with its last commit time, ahead/behind counts, whether it is merged into the base branch, and whether a worktree holds it. Use the lastCommitAt timestamps to answer questions about branch age.',
+    description: 'List local branches, ahead/behind counts, merge status against base and worktree use. Use lastCommitAt for branch age.',
     parameters: {
       type: 'object',
-      properties: { session_id: { type: 'string', description: 'A session in the repository, from list_sessions.' } },
+      properties: { session_id: { type: 'string', description: 'Session in this repo from list_sessions.' } },
       required: ['session_id'],
       additionalProperties: false
     },
@@ -192,7 +192,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'git_status',
     channel: 'git:summary',
-    description: 'Working-tree status for a session: current branch, changed files, ahead/behind.',
+    description: 'Show the session branch, changed files and ahead/behind counts.',
     parameters: {
       type: 'object',
       properties: { session_id: { type: 'string' } },
@@ -206,7 +206,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'list_mcp_stores',
     channel: 'mcp:stores',
-    description: 'MCP servers already configured in each harness\'s own global store (Claude, Codex, Cursor, …), which can be imported into Vocs Code.',
+    description: 'List MCP servers available to import from each harness\'s global store.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     tier: () => 'read',
     summarize: () => 'List harness MCP stores',
@@ -215,7 +215,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'get_project_mcp',
     channel: 'mcp:project',
-    description: 'The MCP servers that apply to one session: the repository\'s .mcp.json, the global list, the per-repo switches, and what the session will actually receive.',
+    description: 'Show repo .mcp.json, global servers, repo switches and effective servers for this session.',
     parameters: {
       type: 'object',
       properties: { session_id: { type: 'string' } },
@@ -230,10 +230,10 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     name: 'probe_mcp_server',
     channel: 'mcp:inspect',
     description:
-      'Connect to an MCP server definition, list its tools and disconnect — the "Test connection" check. Always probe before proposing a server. For http/sse this is a plain network call; a 401 tells you which credential the server wants. For stdio it runs the given command, so it needs the user\'s approval first.',
+      'Always probe before proposing a server. "Test connection" connects, lists tools and disconnects. http/sse makes a network request (401 identifies the needed credential); stdio runs the command and requires prior user approval.',
     parameters: {
       type: 'object',
-      properties: { server: MCP_SERVER_SCHEMA, session_id: { type: 'string', description: 'Optional: run a stdio probe in this session\'s working directory.' } },
+      properties: { server: MCP_SERVER_SCHEMA, session_id: { type: 'string', description: 'Optional: use this session\'s cwd for stdio.' } },
       required: ['server'],
       additionalProperties: false
     },
@@ -252,15 +252,15 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     name: 'create_session',
     channel: 'sessions:create',
     description:
-      'Start a new Vocs Code session in a project folder, optionally with its first prompt already sent. The folder must be one the app already knows (see get_app_settings.folders or list_sessions). Without model the session starts on the harness\'s configured default model; with model it must be one that harness offers, and a wrong id fails with the names it does offer.',
+      'Start a session with an optional first prompt. Use only known folders (get_app_settings.folders or list_sessions). Invalid model IDs fail with available names.',
     parameters: {
       type: 'object',
       properties: {
-        project_root: { type: 'string', description: 'Absolute path of the project folder.' },
-        prompt: { type: 'string', description: 'First message to send once the session starts.' },
+        project_root: { type: 'string', description: 'Absolute project folder path.' },
+        prompt: { type: 'string', description: 'First message to send on start.' },
         title: { type: 'string' },
-        harness: { type: 'string', description: `Harness id (${HARNESS_IDS.join(', ')}); defaults to the one remembered for that folder.` },
-        model: { type: 'string', description: 'Model to start on as "provider/model" (e.g. "anthropic/claude-opus-5"), from the models the chosen harness offers. Omit for the harness default.' },
+        harness: { type: 'string', description: `Harness ID (${HARNESS_IDS.join(', ')}); defaults to the folder's saved choice.` },
+        model: { type: 'string', description: 'Supported "provider/model" (e.g. "anthropic/claude-opus-5"). Omit for the harness default.' },
         use_worktree: { type: 'boolean', description: 'Run in an isolated git worktree.' }
       },
       required: ['project_root'],
@@ -298,7 +298,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'rename_session',
     channel: 'sessions:rename',
-    description: 'Change a session\'s title.',
+    description: 'Set the session title.',
     parameters: {
       type: 'object',
       properties: { session_id: { type: 'string' }, title: { type: 'string' } },
@@ -314,7 +314,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
     name: 'add_global_mcp_server',
     channel: 'mcp:import',
     description:
-      'Add (or replace, by id) an MCP server in the global list, which every harness that supports MCP will receive. Never put a real token in env or headers: write ${TOKEN_NAME} and tell the user to paste the value into the key field, which stores it in the OS keychain.',
+      'Add or replace a server by ID for all MCP-capable harnesses. Use ${TOKEN_NAME}, never real tokens in env or headers. Direct the user to the key field (OS keychain).',
     parameters: {
       type: 'object',
       properties: { server: MCP_SERVER_SCHEMA },
@@ -331,7 +331,7 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'save_project_mcp_servers',
     channel: 'mcp:project:save',
-    description: 'Rewrite the mcpServers table of a session repository\'s .mcp.json. This file is usually committed, so it affects everyone working on the repo. Pass the complete list, not just the addition — read get_project_mcp first.',
+    description: 'Replace mcpServers in the repo\'s .mcp.json (usually committed and shared). Call get_project_mcp first, then pass the complete list.',
     parameters: {
       type: 'object',
       properties: { session_id: { type: 'string' }, servers: { type: 'array', items: MCP_SERVER_SCHEMA } },
@@ -350,13 +350,13 @@ export const AGENT_CAPABILITIES: AgentCapability[] = [
   {
     name: 'delete_branch',
     channel: 'git:deleteBranch',
-    description: 'Delete one local git branch. Check list_branches first: deleting an unmerged branch loses work, and a branch held by a worktree cannot be deleted. Propose one call per branch.',
+    description: 'Propose one deletion per local branch. Check list_branches first: worktrees block deletion and deleting unmerged branches loses work.',
     parameters: {
       type: 'object',
       properties: {
         session_id: { type: 'string' },
         branch: { type: 'string' },
-        force: { type: 'boolean', description: 'Delete even when the branch is not merged. Loses commits.' }
+        force: { type: 'boolean', description: 'Delete even if unmerged. Loses commits.' }
       },
       required: ['session_id', 'branch'],
       additionalProperties: false

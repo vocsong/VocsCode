@@ -15,6 +15,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SingleFlight } from '../src/main/git/singleflight';
 import { ProcessTracker } from '../src/main/process-tracker';
+import { removeWrittenFile } from '../src/main/util/fs';
 import { SearchIndex } from '../src/main/search';
 import { SessionManager } from '../src/main/session-manager';
 import { defaultSettings, type SettingsStore } from '../src/main/settings';
@@ -397,6 +398,7 @@ describe('whole-app performance optimisations', () => {
       let snapshots = 0;
       let summaryPushes = 0;
       let busy = false;
+      const registryFile = path.join(dir, 'processes.json');
       const tracker = new ProcessTracker({
         source: {
           snapshot: async () => {
@@ -408,7 +410,7 @@ describe('whole-app performance optimisations', () => {
         },
         rootPid: 1,
         internalPids: () => [1],
-        registryFile: path.join(dir, 'processes.json'),
+        registryFile,
         hasWork: () => busy,
         onSummary: () => {
           summaryPushes++;
@@ -435,6 +437,8 @@ describe('whole-app performance optimisations', () => {
       } finally {
         vi.useRealTimers();
         await tracker.close();
+        // Queue cleanup behind the last atomic registry write before removing the directory.
+        await removeWrittenFile(registryFile);
       }
     });
   });
