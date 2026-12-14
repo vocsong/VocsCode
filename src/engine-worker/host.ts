@@ -153,7 +153,7 @@ class Host {
       const locations = [session.workspace ?? paths.state, paths.resources, paths.state, harness.sdk, harness.profile];
       if (typeof native_ref?.piSessionFile === 'string') locations.push(native_ref.piSessionFile);
       if (!locations.every(isNativeAbsolute)) throw new ProtocolError('Start paths must be absolute on this platform');
-      if (command.harness.runtime !== 'sdk') throw new ProtocolError('Only Pi SDK mode is supported', 'UNSUPPORTED');
+      if (command.harness.runtime !== 'sdk') throw new ProtocolError('Only SDK mode is supported', 'UNSUPPORTED');
       this.startup = this.start(command);
       return;
     }

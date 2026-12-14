@@ -48,7 +48,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (msg.type === 'start') emit({type:'ready',adapter:{id:'claude-code',runtime:'sdk'},versions:{worker:'fixture',node:process.version,harness:null}});
   if (msg.type === 'turn') {
     require('node:fs').appendFileSync(${JSON.stringify(audit)}, msg.input.text+'\\n');
-    if (msg.input.text === 'lose-stream') process.exit(1);
+    if (msg.input.text === 'lose-stream') {
+      // Crash only once the child is running. Bound its life even if containment breaks.
+      const child = require('node:child_process').spawn(process.execPath,
+        ['-e', 'console.log(process.pid); setTimeout(() => {}, 30000)'], {stdio:['ignore','pipe','ignore']});
+      child.stdout.once('data', () => {
+        require('node:fs').writeFileSync(${JSON.stringify(join(root,'descendant.pid'))}, String(child.pid));
+        process.exit(1);
+      });
+      return;
+    }
     if (msg.input.text === 'known-failure') {
       emit({type:'turn.finished',attempt_id:msg.attempt_id,outcome:'failed',reason:'fixture'});
       return;
@@ -68,7 +77,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   const reopened = await terminal(['--session-id', id], []);
   assert.match(reopened, /History only/);
   assert.match(reopened, /attempt.finished/);
-  if (bundled) assert.match(reopened, /fixture-reply: follow-up/);
+  if (bundled) {
+    assert.match(reopened, /fixture-reply: follow-up/);
+    assert.match(reopened, /inert.*u001b.*probe/);
+    assert.doesNotMatch(reopened, /inert\x1b\]0;probe/);
+  }
   assert.equal(readFileSync(audit, 'utf8'), 'hello\nfollow-up\n');
   const original = readFileSync(config, 'utf8');
   const blocked = JSON.parse(original);
@@ -98,6 +111,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   const failed = await terminal([], ['known-failure'], 3);
   assert.match(failed, /previous turn failed or was cancelled/);
   const lost = await terminal([], ['lose-stream'], 3);
+  const pid = Number(readFileSync(join(root, 'descendant.pid'), 'utf8'));
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  try {
+    process.kill(pid, 0);
+    // An unreaped Linux orphan can still exist, but must not be running.
+    assert.equal(process.platform, 'linux', 'worker left a live child');
+    assert.match(readFileSync(`/proc/${pid}/stat`, 'utf8'), /\) Z /);
+  } catch (error) {
+    if (error.code !== 'ESRCH' && error.code !== 'ENOENT') throw error;
+  }
   const lostId = lost.match(/s_[a-f0-9]+/)?.[0];
   assert.ok(lostId, lost);
   const fenced = await terminal(['--session-id', lostId], ['must not retry'], 3);

@@ -1,6 +1,6 @@
 # Engine S5: interactive subscription chat
 
-Status: foreground plan approved by owner · 12 December 2026
+Status: foreground plan approved by owner · 12 December 2026. Integration requires separate owner review of the subscription boundary, including who establishes profile isolation.
 
 Extend [S5](2026-12-06-vocs-engine.md) beyond a fixed smoke prompt. The owner can ask a question, follow up and reopen the Session without granting an automated client access to a subscription. [ECO-P4](https://github.com/vocsong/VocsCode/pull/958) implementation still waits for ENG-10 and ENG-11.
 
@@ -12,7 +12,7 @@ Extend [S5](2026-12-06-vocs-engine.md) beyond a fixed smoke prompt. The owner ca
 
 ## Approved defaults and behaviour
 
-**Entry.** Add a foreground `chat` mode to the existing engine CLI. It holds the same exclusive engine lock as `serve` and runs the same store, reducer and supervised worker loop, without draining the public mailbox. Require the original local owner grant and a disposable empty working directory. The owner must initialize dedicated private state and a dedicated provider profile before qualification. Only the owner can establish that those directories are not shared with another application; the engine checks the grant, binding and workspace, not exclusive use of a provider login. Require attached terminal input and output; take neither prompts nor consent from arguments, files, environment or mailbox. This is a direct-user product boundary, not protection from hostile software running as that OS user.
+**Entry.** Add a foreground `chat` mode to the existing engine CLI. It holds the same exclusive engine lock as `serve` and runs the same store, reducer and supervised worker loop, without draining the public mailbox. Require the original local owner grant, a dedicated initialized profile and a disposable empty working directory. The owner must initialize dedicated private state and a dedicated provider profile before use. Only the owner can establish that those directories are not shared with another application; the engine checks the grant, binding and workspace, not exclusive use of a provider login. Require attached terminal input and output; take neither prompts nor consent from arguments, files, environment or mailbox. This is a direct-user product boundary, not protection from hostile software running as that OS user.
 
 **Admission.** Accept multiline input with an explicit end marker. Display the exact pending text (escape terminal control characters), route, model, Session identity and scope; require fresh positive confirmation for that turn. Discard buffered pasted confirmations, EOF, refusal and stale confirmations. Recheck owner grant, route and revision at dispatch. Issue a fresh intent per confirmed submission; preserve idempotent receipts and writer fencing. No prompt on startup, history replay, reconnect, worker retry or provider change. Escape untrusted terminal output as well.
 

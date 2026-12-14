@@ -47,10 +47,13 @@ fn confirm(
             "/quit" => return Ok(None),
             "/send" => {
                 text.pop();
-                if text.trim().is_empty() {
+                // JavaScript trimStart also skips the byte-order mark. Inspect a
+                // prefix only; the text displayed and submitted must stay identical.
+                let body = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+                if body.is_empty() {
                     return Ok(None);
                 }
-                if text.trim_start().starts_with('/') {
+                if body.starts_with('/') {
                     return Err(Failure::usage("slash commands are unavailable in chat"));
                 }
                 // A pre-pasted yes or delimiter cannot authorize a later turn. Show escaped
@@ -153,6 +156,30 @@ pub(crate) fn run(
 
 fn fresh() -> Result<core::IntentId> {
     core::IntentId::new(local::random()?).map_err(|_| Failure::unavailable("cannot issue intent"))
+}
+
+fn check_confirmation(
+    shown: &core::Snapshot,
+    worker_changed: bool,
+    refresh: impl FnOnce() -> Result<core::Snapshot>,
+) -> Result<core::Snapshot> {
+    if worker_changed {
+        return Err(Failure::unavailable("worker state changed; turn not sent"));
+    }
+    let current = refresh()?;
+    if shown != &current {
+        return Err(Failure::unavailable("stale confirmation"));
+    }
+    Ok(current)
+}
+
+fn check_turn_deadline(deadline: Instant, store_unusable: bool) -> Result<()> {
+    if store_unusable || Instant::now() >= deadline {
+        return Err(Failure::unavailable(
+            "turn unresolved; inspect Session before continuing",
+        ));
+    }
+    Ok(())
 }
 
 impl Engine {
@@ -271,13 +298,10 @@ impl Engine {
                 return Ok(());
             };
             empty_workspace(workspace)?;
-            if self.pump() || self.store_unusable.is_some() {
-                return Err(Failure::unavailable("worker state changed; turn not sent"));
-            }
-            let mut current = self.store.snapshot(auth, &id).map_err(Failure::store)?;
-            if snapshot != current {
-                return Err(Failure::unavailable("stale confirmation"));
-            }
+            let worker_changed = self.pump() || self.store_unusable.is_some();
+            let mut current = check_confirmation(&snapshot, worker_changed, || {
+                self.store.snapshot(auth, &id).map_err(Failure::store)
+            })?;
             if current.controller.is_none() {
                 let intent = fresh()?;
                 let canonical =
@@ -337,11 +361,7 @@ impl Engine {
                 .get(&id)
                 .is_some_and(|slot| slot.active.is_some())
             {
-                if self.store_unusable.is_some() || Instant::now() >= deadline {
-                    return Err(Failure::unavailable(
-                        "turn unresolved; inspect Session before continuing",
-                    ));
-                }
+                check_turn_deadline(deadline, self.store_unusable.is_some())?;
                 if !self.pump() {
                     std::thread::sleep(IDLE);
                 }
@@ -354,8 +374,60 @@ impl Engine {
 mod tests {
     use super::*;
     #[test]
+    fn admission_requires_unchanged_snapshot_and_worker() {
+        let shown = core::Snapshot {
+            id: SessionId::from("fixture"),
+            kind: core::SessionKind::Job,
+            workspace: Some("fixture".into()),
+            predecessor: None,
+            successor: None,
+            revision: 1,
+            seq: 1,
+            controller: None,
+            generation: 0,
+            attempt: None,
+            writer: WriterState::Absent,
+            writer_counter: 0,
+            admitted_turns: 0,
+            reconciled: Default::default(),
+        };
+        assert!(check_confirmation(&shown, false, || Ok(shown.clone())).is_ok());
+        assert_eq!(
+            check_confirmation(&shown, true, || panic!("unusable store"))
+                .unwrap_err()
+                .message,
+            "worker state changed; turn not sent"
+        );
+        let mut current = shown.clone();
+        current.revision += 1;
+        assert_eq!(
+            check_confirmation(&shown, false, || Ok(current))
+                .unwrap_err()
+                .message,
+            "stale confirmation"
+        );
+    }
+
+    #[test]
+    fn expired_or_unrecordable_turn_is_unresolved() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(300);
+        assert!(check_turn_deadline(later, false).is_ok());
+        for (deadline, unusable) in [(now, false), (later, true)] {
+            assert_eq!(
+                check_turn_deadline(deadline, unusable).unwrap_err().message,
+                "turn unresolved; inspect Session before continuing"
+            );
+        }
+    }
+
+    #[test]
     fn slash_commands_never_reach_confirmation() {
-        for text in ["/help\n/send\n12345678\n", "\n  /run\n/send\n12345678\n"] {
+        for text in [
+            "/help\n/send\n12345678\n",
+            "\n  /run\n/send\n12345678\n",
+            " \u{feff} /help\n/send\n12345678\n",
+        ] {
             let mut output = Vec::new();
             assert!(confirm(&mut text.as_bytes(), &mut output, "scope", "12345678").is_err());
             assert!(!String::from_utf8_lossy(&output).contains("to confirm"));
@@ -378,7 +450,12 @@ mod tests {
             confirm(&mut input, &mut output, "scope", "87654321"),
             Ok(None)
         ));
-        for text in ["paste\n/send\nyes\n", "no consent\n/send\n", "partial\n"] {
+        for text in [
+            "paste\n/send\nyes\n",
+            "no consent\n/send\n",
+            "partial\n",
+            "\u{feff}\n/send\n12345678\n",
+        ] {
             assert!(matches!(
                 confirm(&mut text.as_bytes(), &mut output, "scope", "12345678"),
                 Ok(None)

@@ -88,7 +88,7 @@ Set `$session` from the creation receipt and `$attempt`/`$approval` from `sessio
 
 Client stdout contains only JSON replies or event lines. Diagnostics go to stderr. Exit codes: **0** success (or admission), **1** protocol error from the engine or an owner command (including `NOT_FOUND` when revoke matches no grants), **2** usage or invalid local config, **3** unavailable engine or store, timeout, or an already-running engine for an exclusive command. Client requests accept `--timeout-ms` from 1 to 60,000 (default 5,000) per mailbox exchange, including each `--follow` poll. `doctor` uses the separate total wait above. A timeout is not cancellation.
 
-**Upgrade:** back up closed profiles before opening a store. Schema 1 upgrades to 2 on open, even for offline Pi. Older binaries cannot open the upgraded store.
+**Upgrade:** back up the closed state directory before opening a store. Schema 1 upgrades to 2 on open, even for offline Pi. Older binaries cannot open the upgraded store.
 
 ### Foreground chat
 

@@ -23,7 +23,7 @@ else {
       const text = msg.message.content[0].text;
       fs.appendFileSync(path.join(__dirname,'audit'), text+'\n');
       emit({type:'system',subtype:'init',session_id,tools:[],mcp_servers:[],apiKeySource:'none'});
-      emit({type:'result',subtype:'success',session_id,is_error:false,result:`fixture-reply: ${text}`});
+      emit({type:'result',subtype:'success',session_id,is_error:false,result:`fixture-reply: ${text} inert\x1b]0;probe\x07`});
     }
   });
 }
