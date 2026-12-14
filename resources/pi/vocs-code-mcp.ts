@@ -126,7 +126,7 @@ const CODE_GRAPH_SERVER = 'gitnexus';
  * suggests reaching for them over grep. Attached to every tool of the server, since pi dedupes.
  */
 const CODE_GRAPH_GUIDELINES = [
-  'Use the GitNexus code graph (mcp__gitnexus__*) to find symbols, call paths and processes before falling back to grep, find or read'
+  'For symbols, call paths and processes, use GitNexus (mcp__gitnexus__*) before grep, find or read.'
 ];
 
 /**

@@ -258,7 +258,7 @@ describe('Git panel PR review session', () => {
     expect(within(dialog).getByText('Start a session to review PR #7?')).toBeTruthy();
     const prompt = within(dialog).getByTestId('pr-review-prompt') as HTMLTextAreaElement;
     expect(prompt.value).toBe(
-      'Review pull request #7 "Add the thing" (https://github.com/o/r/pull/7), branch `feature/thing` into `develop`. Run `gh pr diff 7` for the patch: summarize what it changes, flag risks, and say whether it is ready to merge.'
+      'Review pull request #7 "Add the thing" (https://github.com/o/r/pull/7), branch `feature/thing` into `develop`. Run `gh pr diff 7`. Summarize changes, risks and merge readiness.'
     );
     // Nothing is created while the dialog is open.
     expect(invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create')).toHaveLength(0);
@@ -318,7 +318,7 @@ describe('Git panel issue session', () => {
     expect(within(dialog).getByText('Start a session on issue #12?')).toBeTruthy();
     const prompt = within(dialog).getByTestId('issue-prompt') as HTMLTextAreaElement;
     expect(prompt.value).toBe(
-      'Fix issue #12 "Widget is wobbly" (https://github.com/o/r/issues/12): figure out the cause and implement a fix.'
+      'Fix issue #12 "Widget is wobbly" (https://github.com/o/r/issues/12). Diagnose and fix the cause.'
     );
     // Nothing is created while the dialog is open.
     expect(invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create')).toHaveLength(0);

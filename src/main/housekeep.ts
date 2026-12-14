@@ -33,7 +33,7 @@ export function configuredHousekeepReviewer(settings: AppSettings, deps: Omit<Pa
     label: `${provider.id}/${model.model}`,
     identity: JSON.stringify([model, provider.kind, provider.baseUrl, provider.headers, provider.envKey]),
     complete: prompt => completion.complete({
-      system: `${HOUSEKEEP_SKILL}\n\nReturn only JSON of the form {"reviews":[{"index":0,"verdict":"complete|keep|review","reason":"one short factual sentence"}]}. Use one entry per supplied index, with a single verdict from the three choices. Do not reproduce sensitive data. You have no tools or authorization to archive anything.`,
+      system: `${HOUSEKEEP_SKILL}\n\nReturn only JSON: {"reviews":[{"index":0,"verdict":"complete|keep|review","reason":"one short factual sentence"}]}. One entry per supplied index; choose one verdict each. Omit sensitive data. You have no tools or archive authority.`,
       prompt,
       maxTokens: 1600,
       timeoutMs: 30_000
