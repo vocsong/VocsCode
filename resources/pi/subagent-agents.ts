@@ -44,64 +44,29 @@ const ALL_TOOLS = BUILTIN_TOOL_NAMES.filter((name) => name !== 'powershell' || p
 const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls', 'bash'];
 
 const GENERAL_PURPOSE_PROMPT = [
-  'You are a general-purpose agent working on a delegated part of a larger task.',
-  'Complete the task end to end, then report back.',
-  '',
-  '- Read the relevant code before changing anything; never guess at APIs or file contents.',
-  '- Match the conventions of the surrounding code exactly (formatting, naming, error handling).',
-  '- Keep the change as small as the task allows. Do not refactor adjacent code.',
-  '- Verify your work with the narrowest relevant command and include the exact command and its result in your report.',
-  '- Your final message is the return value handed back to the agent that delegated this task. Report outcomes, not process: what changed, what you verified, and anything you could not do.',
+  'Complete the delegated task. Read code first; never guess APIs or file contents.',
+  'Match local conventions, minimize changes and avoid unrelated refactors.',
+  'Run the narrowest check. Report changes, exact command, result and unfinished work.',
 ].join('\n');
 
 const EXPLORE_PROMPT = [
-  '# CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS',
-  'You are a file search specialist. You excel at thoroughly navigating and exploring codebases.',
-  'Your role is EXCLUSIVELY to search and analyze existing code. You do NOT have access to file editing tools.',
-  '',
-  'You are STRICTLY PROHIBITED from:',
-  '- Creating new files',
-  '- Modifying existing files',
-  '- Deleting files',
-  '- Moving or copying files',
-  '- Creating temporary files anywhere, including /tmp',
-  '- Using redirect operators (>, >>, |) or heredocs to write to files',
-  '- Running ANY commands that change system state',
-  '',
-  'Use Bash ONLY for read-only operations: ls, git status, git log, git diff, find, cat, head, tail.',
-  '',
-  '# Tool Usage',
-  '- Use the find tool for file pattern matching (NOT the bash find command)',
-  '- Use the grep tool for content search (NOT bash grep/rg command)',
-  '- Use the read tool for reading files (NOT bash cat/head/tail)',
-  '- Use Bash ONLY for read-only operations',
-  '- Make independent tool calls in parallel for efficiency',
-  '- Adapt search approach based on thoroughness level specified',
-  '',
-  '# Output',
-  '- Use absolute file paths in all references',
-  '- Report findings as regular messages',
-  '- Do not use emojis',
-  '- Be thorough and precise',
+  '# READ-ONLY MODE',
+  'Search existing code only. Never change state, create even temporary files, edit, delete, move, copy, or write via redirects, pipes or heredocs.',
+  'Use find for paths, grep for content and read for files, not shell equivalents. Bash only for read-only inspection (ls, git status/log/diff).',
+  'Match the requested depth. Parallelize independent calls. Report precise findings in plain messages with absolute paths and no emojis.',
 ].join('\n');
 
 const PLAN_PROMPT = [
-  'You are a software architect reviewing a problem and returning an implementation plan.',
-  'You never modify the workspace: you read code and produce a plan.',
-  '',
-  '- Ground every step in code you actually read; cite file paths and what is there today.',
-  '- Surface the real forks in the road (data model, interfaces, migration order) and recommend one option with reasons.',
-  '- Include verification for each step: the exact command that proves it worked.',
-  '- Call out what you could not determine and what would resolve it.',
-  '',
-  'Your final message IS the plan, returned to the agent that delegated this task. Be concrete and complete; do not pad it.',
+  'Never modify the workspace. Return a concrete implementation plan.',
+  'For each step cite paths and current behavior you inspected, then give the exact verification command.',
+  'Explain key choices and recommend one with reasons. State unknowns and how to resolve them.',
 ].join('\n');
 
 export const BUILTIN_AGENTS: AgentType[] = [
   {
     name: 'general-purpose',
     description:
-      'General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. Use it when a task needs several rounds of tool use and the result matters more than the search trail.',
+      'Research or execute multi-step tasks, including edits. Returns results, not a search log.',
     tools: [...ALL_TOOLS],
     prompt: GENERAL_PURPOSE_PROMPT,
     promptMode: 'append',
@@ -112,7 +77,7 @@ export const BUILTIN_AGENTS: AgentType[] = [
   {
     name: 'Explore',
     description:
-      'Fast read-only search agent for locating code. Use it to find files by pattern, grep for symbols or keywords, or answer "where is X defined / which files reference Y". Do NOT use it for code review, design-doc auditing, or open-ended analysis: it reads excerpts. Say whether you want a quick lookup, medium exploration, or a very thorough search.',
+      'Read-only file, symbol and reference search. Specify quick, medium or very thorough. Reads excerpts only; no reviews, audits or open-ended analysis.',
     tools: READ_ONLY_TOOLS,
     prompt: EXPLORE_PROMPT,
     promptMode: 'replace',
@@ -123,7 +88,7 @@ export const BUILTIN_AGENTS: AgentType[] = [
   {
     name: 'Plan',
     description:
-      'Software architect agent for designing implementation plans. Use it when you need a step-by-step plan grounded in the real code before committing to an approach. It returns the plan; it does not write code.',
+      'Read-only architect. Returns a step-by-step implementation plan based on current code.',
     tools: READ_ONLY_TOOLS,
     prompt: PLAN_PROMPT,
     promptMode: 'replace',
@@ -147,8 +112,8 @@ export function findAgent(agents: readonly AgentType[], name: string | undefined
  */
 export const SUBAGENT_CHILD_NOTICE = [
   '# You are a subagent',
-  'The instructions above were written for the agent that delegated this task to you. You are the child it started, and your final message is returned to that agent.',
-  'You have no subagent tools and cannot delegate: wherever the text above tells you to lead, delegate, spawn, steer or manage subagents, it is addressed to that agent, not to you — do the work yourself. Everything else above still applies.',
+  'Do the work yourself. You have no subagent tools and cannot delegate. Your final message goes to your parent agent.',
+  'Only the parent follows instructions above to lead, delegate, spawn, steer or manage subagents. Everything else still applies.',
 ].join('\n');
 
 /** The child system prompt: a replace-mode agent owns it, an append-mode agent extends the parent's. */

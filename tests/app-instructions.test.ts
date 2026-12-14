@@ -153,6 +153,7 @@ describe('composing a session prompt', () => {
     expect(BUILTIN_APP_PROMPT).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\n${TRANSCRIPT_VISUALS_PROMPT}`);
     expect(TRANSCRIPT_LINK_PROMPT).toContain('[name](path)');
     expect(TRANSCRIPT_LINK_PROMPT).toContain('file:///');
+    expect(TRANSCRIPT_LINK_PROMPT).toContain('End folder paths with `/`');
     expect(TRANSCRIPT_LINK_PROMPT).toContain('https://github.com/');
     expect(TRANSCRIPT_LINK_PROMPT).toContain('![alt](path.png)');
 
@@ -174,6 +175,6 @@ describe('composing a session prompt', () => {
     expect(TRANSCRIPT_VISUALS_PROMPT).toMatch(/no scripts/);
     // It encourages use, not just documents syntax.
     expect(TRANSCRIPT_VISUALS_PROMPT).toMatch(/Show, don't just tell/);
-    expect(BUILTIN_APP_PROMPT.length).toBeLessThan(4000);
+    expect(BUILTIN_APP_PROMPT.length).toBeLessThan(1200);
   });
 });

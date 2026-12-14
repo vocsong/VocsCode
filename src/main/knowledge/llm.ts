@@ -129,7 +129,7 @@ export function createKnowledgeCompleter(deps: {
         );
         if (attempt === 1 && budget < RETRY_MAX_TOKENS) {
           budget = Math.max(budget * 2, 16_000);
-          system = `${req.system}\n\nReply with the JSON object only. Do not include analysis or explanation.`;
+          system = `${req.system}\n\nJSON object only. No analysis or explanation.`;
           continue;
         }
         if (outcome.error) deps.log('warn', `knowledge: background completion failed: ${outcome.error}`);
