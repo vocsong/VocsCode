@@ -18,7 +18,7 @@ import { singlePaneLayout } from '../src/renderer/src/panes';
 
 const settings = {
   theme: 'dark',
-  defaultHarness: 'native',
+  defaultHarness: 'pi',
   defaultPermissionMode: 'ask',
   defaultModelByHarness: {},
   favoriteModels: [],
@@ -47,7 +47,7 @@ const session = (id: string, title: string, cwd: string, patch: Partial<SessionM
   title,
   createdAt: 1_000,
   updatedAt: 1_000,
-  config: { harness: 'native', projectRoot: '/repo', permissionMode: 'ask' } as SessionMeta['config'],
+  config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask' } as SessionMeta['config'],
   cwd,
   status: 'idle',
   harnessRef: {},

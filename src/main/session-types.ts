@@ -73,6 +73,7 @@ export interface SessionManagerDeps {
   routines?: {
     onSessionIdle(sessionId: string): Promise<void>;
     removeForSession(sessionId: string): Promise<void>;
+    pauseForRetirement(sessionId: string): Promise<void>;
   };
   /** Test seam: how long an ordinary Stop waits for its adapter's disposal before releasing the session. */
   disposeWaitMs?: number;

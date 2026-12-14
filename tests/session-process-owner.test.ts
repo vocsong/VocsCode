@@ -39,7 +39,7 @@ vi.mock('../src/main/harness/registry', () => ({
     script.adapters++;
     let busy = false;
     return {
-      id: 'native',
+      id: 'pi',
       get busy() {
         return busy;
       },
@@ -97,8 +97,8 @@ function meta(id: string): SessionMeta {
     createdAt: 1,
     updatedAt: 1,
     cwd: dir,
-    config: { harness: 'native', projectRoot: dir, permissionMode: 'ask' },
-    harnessRef: { nativeHistory: true },
+    config: { harness: 'pi', projectRoot: dir, permissionMode: 'ask' },
+    harnessRef: { piSessionFile: 'fixture.jsonl' },
     status: 'idle',
     usage: { ...ZERO },
     queued: 0

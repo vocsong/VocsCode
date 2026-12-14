@@ -63,7 +63,8 @@ export function NewSessionDialog() {
   const projectRoot = useStore((s) => s.newSessionRoot) ?? activeSession?.config.projectRoot ?? '';
   const sessions = useStore((s) => s.sessions);
   const initial = resolveNewSessionDefaults(settings, projectRoot);
-  const [harness, setHarness] = useState<HarnessId>(initial.harness);
+  const [needsChoice, setNeedsChoice] = useState(initial.harness === 'native');
+  const [harness, setHarness] = useState<HarnessId>(initial.harness === 'native' ? 'pi' : initial.harness);
   const [piRuntime, setPiRuntime] = useState<PiRuntime>('cli');
   const sdk = harness === 'pi' && piRuntime === 'sdk';
   const sdkPath = sdk ? settings.pi?.sdkPath?.trim() || undefined : undefined;
@@ -134,7 +135,8 @@ export function NewSessionDialog() {
     if (appliedRoot.current === projectRoot) return;
     appliedRoot.current = projectRoot;
     const next = resolveNewSessionDefaults(useStore.getState().settings ?? settings, projectRoot);
-    setHarness(next.harness);
+    setNeedsChoice(next.harness === 'native');
+    setHarness(next.harness === 'native' ? 'pi' : next.harness);
     setPiRuntime('cli');
     setEffort(next.effort);
     setMode(next.permissionMode);
@@ -214,6 +216,7 @@ export function NewSessionDialog() {
     let cancelled = false;
     setModels([]);
     setModelsError(undefined);
+    if (needsChoice) { setModel(undefined); setModelsLoading(false); return; }
     setModelsLoading(!!projectRoot);
     const remembered = rememberedModel(settings, projectRoot, harness);
     setModel(sdk ? undefined : remembered);
@@ -238,11 +241,11 @@ export function NewSessionDialog() {
     return () => {
       cancelled = true;
     };
-  }, [harness, acpAgent, projectRoot, modelRefresh, sdk, sdkPath]);
+  }, [harness, needsChoice, acpAgent, projectRoot, modelRefresh, sdk, sdkPath]);
 
   const catalogs = useStore((s) => s.modelCatalog);
   const selectedKey = harnessCardKey(selectedCard);
-  const selectedCatalog = catalogs[selectedKey as keyof typeof catalogs];
+  const selectedCatalog = needsChoice ? undefined : catalogs[selectedKey as keyof typeof catalogs];
   // Reflect background stale-while-revalidate refreshes into the open dialog without clobbering
   // an explicit loading state.
   useEffect(() => {
@@ -264,7 +267,7 @@ export function NewSessionDialog() {
   // The checklist replaces the picker only when a session can't start: nothing installed, or no
   // models at all. Anything else that needs attention (signed out with an API route still listing
   // models, an unconfirmed sign-in, saved suggestions) keeps the picker under a one-step notice.
-  const setupStep = selectedReadiness.next;
+  const setupStep = needsChoice ? undefined : selectedReadiness.next;
   // Listed models can belong to another route (an API provider for a signed-out Claude), so any
   // listed model keeps the picker; the notice above it carries the sign-in step.
   const needsSetup = !!setupStep && (setupStep.id === 'install' || (!modelsLoading && models.length === 0));
@@ -334,7 +337,7 @@ export function NewSessionDialog() {
       setSuggesting(false);
     };
   }, [wantsSuggestion, promptText]);
-  const ready = !!projectRoot && !modelsLoading && folderIsRepo !== undefined && (!isolate || !!branchPrefix);
+  const ready = !needsChoice && !!projectRoot && !modelsLoading && folderIsRepo !== undefined && (!isolate || !!branchPrefix);
   const canStartShared = canInvoke('sharedSkills:startSession') && sharedSkillSupported(harness);
   const sharedBlocked = !!(images.length || files.length || goal.trim());
   const listShared = canStartShared && canInvoke('sharedSkills:list') && !sharedBlocked;
@@ -376,7 +379,7 @@ export function NewSessionDialog() {
   }, [slashOpen, canListPi, projectRoot, piRuntime, sdk]);
 
   const create = async () => {
-    if (creating || modelsLoading) return;
+    if (needsChoice || creating || modelsLoading) return;
     if (!projectRoot) {
       toast('Choose a project folder first.', 'error');
       return;
@@ -650,7 +653,7 @@ export function NewSessionDialog() {
       footer={
         <>
           <span className="muted small ns-summary">
-            {harnessCardLabel(selectedCard)} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}
+            {needsChoice ? 'Choose a harness' : <>{harnessCardLabel(selectedCard)} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}</>}
             {isolate && branchPreview && <> · <code>{branchPreview}</code></>}
           </span>
           <span className="spacer" />
@@ -670,6 +673,7 @@ export function NewSessionDialog() {
         <section className="ns-col">
           <div className="field">
             <span className="field-label">Harness</span>
+            {needsChoice && <div role="status">Native loop is retired. Choose a harness to start.</div>}
             {availabilityError && <div className="field-hint">Could not check harnesses. <button type="button" className="link-btn" onClick={() => void refreshAvailability()}>Retry</button></div>}
             <div className="harness-cards">
               {HARNESS_GROUPS.map(({ type, cards }) => (
@@ -679,8 +683,7 @@ export function NewSessionDialog() {
                     const { descriptor: h, runtime, name } = card;
                     const key = harnessCardKey(card);
                     const status = card === selectedCard ? selectedReadiness : cardReadiness(card);
-                    // A ready Native card already says Built-in in the group label.
-                    const showStatus = !!availability[h.id] && !(h.id === 'native' && (status.summary === 'Built in' || status.summary === 'Ready'));
+                    const showStatus = !!availability[h.id];
                     const checking = !availability[h.id] && !availabilityError;
                     const statusId = showStatus || checking ? `${harnessCardsId}-${key}` : undefined;
                     const sdkCard = runtime === 'sdk';
@@ -688,13 +691,13 @@ export function NewSessionDialog() {
                       <button
                         key={key}
                         type="button"
-                        className={`harness-card ${card === selectedCard ? 'active' : ''}`}
-                        aria-pressed={card === selectedCard}
+                        className={`harness-card ${!needsChoice && card === selectedCard ? 'active' : ''}`}
+                        aria-pressed={!needsChoice && card === selectedCard}
                         aria-label={harnessCardLabel(card)}
                         aria-describedby={statusId}
                         title={sdkCard ? 'Opt in to the Pi SDK for this chat' : h.tagline}
                         disabled={runtime !== undefined && creating}
-                        onClick={() => { setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
+                        onClick={() => { setNeedsChoice(false); setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
                       >
                         <span className="harness-card-name" title={name}>{name}</span>
                         <span className="harness-card-status" id={checking ? undefined : statusId}>

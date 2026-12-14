@@ -52,6 +52,10 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
     await openNewSession(win);
     const prompt = win.getByRole('textbox', { name: 'First prompt (optional)', exact: true });
     await prompt.fill('Keep this draft');
+    const freehand = newSessionHarness(win, 'FreeHand (ACP)');
+    await freehand.click();
+    expect(await freehand.getAttribute('aria-pressed')).toBe('true');
+    expect(await prompt.inputValue()).toBe('Keep this draft');
     const sdk = newSessionHarness(win, 'Pi (SDK)');
     await sdk.click();
     const checklist = win.getByRole('region', { name: 'Pi SDK setup', exact: true });
@@ -84,6 +88,7 @@ describe.runIf(enabled)('electron e2e: harness setup', () => {
 
     await checklist.getByRole('button', { name: 'All options in Settings → Harnesses (closes this dialog)', exact: true }).click();
     await win.getByRole('dialog', { name: /^New session/i }).waitFor({ state: 'detached' });
+    await win.getByRole('group', { name: 'FreeHand (ACP)', exact: true }).waitFor();
     const row = win.getByRole('group', { name: 'Pi (SDK)', exact: true });
     await row.waitFor({ timeout: 30_000 });
     expect(await row.getByRole('button', { name: 'Advanced', exact: true }).getAttribute('aria-expanded')).toBe('true');

@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { defaultSettings } from '../src/main/settings';
-import { listHarnessModels } from '../src/main/harness/registry';
+import { mergePiCatalog } from '../src/main/models/pi-catalog';
 import { DEEPSEEK_STATIC_MODELS, OPENCODE_GO_STATIC_MODELS, estimateCostUsd, findContextWindow, findPricing } from '../src/main/models/static-models';
 import { autoCompactionTokenThreshold, hasReachedAutoCompactionThreshold } from '../src/shared/compaction';
 import type { ModelInfo } from '../src/shared/types';
@@ -58,13 +58,8 @@ describe('DeepSeek DeepSeek V4.1 Flash', () => {
     for (const entry of DEEPSEEK_STATIC_MODELS) expect(entry.supportedEfforts).toEqual(['low', 'high', 'max']);
   });
 
-  it('is offered on the DeepSeek provider by the harnesses that list bundled catalogs', async () => {
-    const { models } = await listHarnessModels({
-      harness: 'native',
-      settings: defaultSettings(),
-      runtime: { resolve: () => null } as never,
-      getApiKey: async () => undefined
-    });
+  it('is offered in the bundled catalog when Pi exposes the DeepSeek provider', () => {
+    const models = mergePiCatalog([{ provider: 'deepseek', id: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro' }], defaultSettings());
     expect(models.find((m) => m.provider === 'deepseek' && m.id === 'deepseek-flash')).toMatchObject({
       contextWindow: 1_000_000,
       supportsImages: true,

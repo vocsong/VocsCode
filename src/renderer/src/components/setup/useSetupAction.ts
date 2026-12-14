@@ -1,4 +1,4 @@
-/** Runs one setup step's action (install, sign in, providers, recheck) and keeps its progress honest. */
+/** Runs one setup step's action (install, sign in, recheck) and keeps its progress honest. */
 import { useRef, useState } from 'react';
 import type { SetupAction } from '../../../../shared/setup-steps';
 import { invoke, invokeErrorMessage } from '../../api';
@@ -35,10 +35,7 @@ export function useSetupAction(onSettled?: () => void) {
     const current = () => request === generation.current;
     setState({ busy: action.kind, problem: null, notice: null, log: '' });
     try {
-      if (action.kind === 'providers') {
-        // The guide opens above New Session, so a drafted prompt survives adding a key.
-        useStore.getState().openOnboarding('native');
-      } else if (action.kind === 'recheck') {
+      if (action.kind === 'recheck') {
         await recheck();
       } else if (action.kind === 'link') {
         await invoke('app:openExternal', { url: action.url });

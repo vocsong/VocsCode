@@ -65,6 +65,23 @@ it('fires idle and stopped sessions now, skips blocked and unsupported sessions,
   expect(rows.find((r) => r.sessionId === 'idle')?.lastRunAt).toBe(192_000);
 });
 
+it('persists a retirement pause and drops pending fires without pausing unrelated sessions', async () => {
+  states.set('legacy', 'busy');
+  await scheduler.add('legacy', input);
+  await advance(60_000);
+  expect(await scheduler.list('legacy')).toMatchObject([{ pending: true, runs: 1 }]);
+  await scheduler.add('other', input);
+  await scheduler.pauseForRetirement('legacy');
+  await scheduler.stop();
+  states.set('legacy', 'idle');
+  states.set('other', 'idle');
+  scheduler = make();
+  await scheduler.start();
+  await advance(120_000);
+  expect(await scheduler.list('legacy')).toMatchObject([{ paused: true, pending: false, runs: 1 }]);
+  expect(deliver.mock.calls.map(([id]) => id)).toEqual(['legacy', 'other']);
+});
+
 it('queues at most one fire per routine until idle is reported', async () => {
   states.set('s', 'busy');
   await scheduler.add('s', input);
