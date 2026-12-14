@@ -139,8 +139,9 @@ describe('first-run connection guide', () => {
     expect(useStore.getState()).toMatchObject({ onboardingOpen: true, onboardingHarness: 'claude' });
   });
   it('preserves API-key drafts across Back/Next without writing them implicitly', async () => {
-    status = { ...setupStatus('native'), loginId: undefined };
-    render(<OnboardingWizard initialHarness="native" onClose={vi.fn()} />);
+    status = setupStatus('pi');
+    render(<OnboardingWizard initialHarness="pi" onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByLabelText(/Use an API key instead/));
     const input = await screen.findByLabelText(/Anthropic API key/);
     fireEvent.change(input, { target: { value: 'unsaved-fixture' } });
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
@@ -246,9 +247,10 @@ describe('credential save boundary', () => {
   it('waits for an in-flight credential change before allowing the guide to advance or close', async () => {
     const pending = deferred<void>(), close = vi.fn();
     providers[0].hasApiKey = true;
-    status = { ...setupStatus('native'), loginId: undefined };
+    status = setupStatus('pi');
     invokeMock.mockImplementation((channel: string, req?: unknown) => channel === 'secrets:set' ? pending.promise : baseInvoke(channel, req));
-    render(<OnboardingWizard initialHarness="native" onClose={close} />);
+    render(<OnboardingWizard initialHarness="pi" onClose={close} />);
+    fireEvent.click(await screen.findByLabelText(/Use an API key instead/));
     fireEvent.change(await screen.findByLabelText(/Anthropic API key/), { target: { value: 'replacement-fixture' } });
     await waitFor(() => expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Save key' }));

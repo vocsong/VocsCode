@@ -96,6 +96,8 @@ export class ControlService {
 
   async grant(input: ControlGrantInput): Promise<ControlOwnerState> {
     const parsed = controlGrantInputSchema.parse(input);
+    // Old journals still carry Native grants; never mint or renew one after retirement.
+    if (parsed.harnesses.includes('native')) throw new ControlError('invalid_request');
     const now = this.now();
     if (parsed.expiresAt <= now || parsed.expiresAt > now + MAX_GRANT_MS) throw new ControlError('invalid_request');
     for (const projectId of parsed.projectIds) await this.project(projectId);

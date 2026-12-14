@@ -94,7 +94,7 @@ const config = (harness: HarnessId, appendSystemPrompt = '  Session instructions
 
 // These all share the existing first-message priming contract, not a replacement system prompt.
 describe('session instruction preamble', () => {
-  it.each(['codex', 'codex-exec', 'cursor', 'acp'] as const)('primes %s once, in app/session/knowledge order, without changing the transcript', async (harness) => {
+  it.each(['codex', 'codex-exec', 'cursor', 'acp', 'freehand'] as const)('primes %s once, in app/session/knowledge order, without changing the transcript', async (harness) => {
     const { manager, store } = await fixture();
     const meta = await manager.create({ config: config(harness), title: 'Instruction fixture' });
     const images = [{ mimeType: 'image/png', data: 'fixture' }];
@@ -169,7 +169,7 @@ describe('session instruction preamble', () => {
     expect(manager.get(fork.id)?.pendingForkContext).toBeUndefined();
   });
 
-  it.each(['pi', 'claude', 'native'] as const)('leaves %s instructions to its supported append-system-prompt path', async (harness) => {
+  it.each(['pi', 'claude'] as const)('leaves %s instructions to its supported append-system-prompt path', async (harness) => {
     const { manager } = await fixture();
     const meta = await manager.create({ config: config(harness), title: 'Supported fixture' });
     await manager.send(meta.id, { text: 'Question' });

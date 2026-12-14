@@ -26,7 +26,7 @@ const session = (): SessionMeta => ({
   title: 'test',
   createdAt: 1,
   updatedAt: 2,
-  config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'auto' },
+  config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'auto' },
   cwd: 'G:/proj/a',
   status: 'idle',
   harnessRef: {},
@@ -100,11 +100,11 @@ const prTab = () => screen.getByTitle('Pull requests on GitHub (via gh)');
 const issueTab = () => screen.getByTitle('Issues on GitHub (via gh)');
 
 /** Renders the panel on the PR view of an open repository with one pull request on GitHub. */
-async function openPrList(withConfirm = false) {
+async function openPrList(withConfirm = false, current = session()) {
   prs = [PR];
   render(
     <>
-      <RightPanel session={session()} />
+      <RightPanel session={current} />
       {withConfirm && <ConfirmHost />}
     </>
   );
@@ -233,6 +233,18 @@ describe('Git panel issue detail dialog', () => {
  * itself, after a dialog confirms the first message (the template, editable before it starts).
  */
 describe('Git panel PR review session', () => {
+  it('asks for a replacement before collecting a prompt on a retired Native chat', async () => {
+    const current = session();
+    current.config.harness = 'native';
+    await openPrList(true, current);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'New session to review PR #7' }));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(useStore.getState().toasts.some(t => t.text.includes('Native loop is retired'))).toBe(true);
+    expect(invokeMock.mock.calls.some(([channel]) => channel === 'sessions:create')).toBe(false);
+  });
+
   it('confirms the first message in a dialog before starting the session', async () => {
     await openPrList(true);
 
@@ -264,7 +276,7 @@ describe('Git panel PR review session', () => {
     const created = invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create');
     expect(created).toHaveLength(1);
     expect(created[0]![1]).toEqual({
-      config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
+      config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
       title: 'Review PR #7',
       initialPrompt: 'Review PR #7, focusing on the migration.'
     });
@@ -320,7 +332,7 @@ describe('Git panel issue session', () => {
     const created = invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create');
     expect(created).toHaveLength(1);
     expect(created[0]![1]).toEqual({
-      config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
+      config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
       title: 'Fix issue #12',
       initialPrompt: 'Fix issue #12, starting with the regression test.'
     });

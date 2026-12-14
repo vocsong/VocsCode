@@ -55,7 +55,7 @@ beforeEach(() => {
       },
     };
     runtime.adapter = {
-      id: 'native', get busy() { return runtime.busy; },
+      id: 'pi', get busy() { return runtime.busy; },
       workspaceWriterState: () => writers,
       start: vi.fn(async () => { await start(runtime); ctx.emit({ type: 'status', status: 'idle' }); }),
       send: vi.fn(async (input) => script(runtime, input)),
@@ -90,7 +90,7 @@ async function fixture() {
   managers.push(manager);
   const meta: SessionMeta = {
     id: 'session', title: 'Controlled', createdAt: 1, updatedAt: 1, cwd: dir,
-    config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' },
+    config: { projectRoot: dir, harness: 'pi', permissionMode: 'ask' },
     status: 'idle', harnessRef: {}, usage: emptyUsage(), queued: 0,
   };
   await store.upsert(meta);
@@ -456,7 +456,7 @@ describe('correlated controller creation', () => {
   const operationId = '11111111-2222-4333-8444-555555555555';
   it('creates exactly one session concurrently and returns that same durable identity after restart', async () => {
     const { manager, store, dir, restart } = await fixture();
-    const req: CreateSessionRequest = { title: 'Created by controller', config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' } };
+    const req: CreateSessionRequest = { title: 'Created by controller', config: { projectRoot: dir, harness: 'pi', permissionMode: 'ask' } };
     const [first, duplicate] = await Promise.all([manager.createControlled(req, operationId, dir), manager.createControlled(req, operationId, dir)]);
     expect(first).toBe(duplicate);
     expect(first.id).toBe('s_control_11111111222243338444555555555555');
@@ -470,7 +470,7 @@ describe('correlated controller creation', () => {
 
   it('recovers an already-created session after ancillary settings persistence failed without another create effect', async () => {
     const { manager, store, dir, deps, restart } = await fixture();
-    const req: CreateSessionRequest = { config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' } };
+    const req: CreateSessionRequest = { config: { projectRoot: dir, harness: 'pi', permissionMode: 'ask' } };
     const digest = vi.fn(async () => 'Project guidance');
     deps.knowledgeDigest = digest;
     vi.mocked(deps.settings.update).mockRejectedValueOnce(new Error('settings unavailable'));
@@ -486,7 +486,7 @@ describe('correlated controller creation', () => {
 
   it('retains failed creation admission when no session was persisted instead of duplicating earlier effects', async () => {
     const { manager, store, dir, deps } = await fixture();
-    const req: CreateSessionRequest = { config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' } };
+    const req: CreateSessionRequest = { config: { projectRoot: dir, harness: 'pi', permissionMode: 'ask' } };
     const digest = vi.fn(async () => 'Project guidance');
     deps.knowledgeDigest = digest;
     vi.spyOn(store, 'upsert').mockRejectedValueOnce(new Error('index write failed'));
@@ -498,7 +498,7 @@ describe('correlated controller creation', () => {
 
   it('refuses invalid identities, implicit dispatch and forged ordinary provenance before effects', async () => {
     const { manager, store, dir } = await fixture();
-    const req: CreateSessionRequest = { config: { projectRoot: dir, harness: 'native', permissionMode: 'ask' } };
+    const req: CreateSessionRequest = { config: { projectRoot: dir, harness: 'pi', permissionMode: 'ask' } };
     await expect(manager.createControlled(req, '../invalid', dir)).rejects.toThrow('ID');
     await expect(manager.createControlled({ ...req, initialPrompt: 'run' }, operationId, dir)).rejects.toThrow('initial input');
     await expect(manager.createControlled({ ...req, goal: 'autonomous' }, operationId, dir)).rejects.toThrow('initial input');
@@ -520,7 +520,7 @@ describe('controller authorization before privileged effects', () => {
     const state = await service.ownerState();
     const projectId = state.projects[0]!.id;
     const principal = { accountId: 'vocs-v1', controllerId: randomUUID(), scopes: [...CONTROL_SCOPES], validUntil: Date.now() + 30_000 };
-    await service.grant({ accountId: principal.accountId, controllerId: principal.controllerId, name: 'Controller', projectIds: [projectId], scopes: [...CONTROL_SCOPES], permissionModes: ['ask'], harnesses: ['native'], expiresAt: Date.now() + 3_600_000 });
+    await service.grant({ accountId: principal.accountId, controllerId: principal.controllerId, name: 'Controller', projectIds: [projectId], scopes: [...CONTROL_SCOPES], permissionModes: ['ask'], harnesses: ['pi'], expiresAt: Date.now() + 3_600_000 });
     await service.setEnabled(true);
     const window = await service.handle(principal, { method: 'windows.create', params: { instanceId: state.instanceId } }) as { admissionWindowId: string };
     return { settings, journal, service, principal, projectId, intent: { instanceId: state.instanceId, projectId, admissionWindowId: window.admissionWindowId } };
@@ -588,7 +588,7 @@ describe('controller authorization before privileged effects', () => {
   }
   async function createIn(project: string, deps: SessionManagerDeps, manager: SessionManager) {
     const c = await controlled(project, deps, manager);
-    c.settings.folderSessionDefaults = { [project]: { harness: 'native', permissionMode: 'ask', useWorktree: true } };
+    c.settings.folderSessionDefaults = { [project]: { harness: 'pi', permissionMode: 'ask', useWorktree: true } };
     await c.service.handle(c.principal, { method: 'sessions.create', params: { ...c.intent, idempotencyKey: 'create', title: 'Controlled worktree' } });
     await c.service.settle();
     return c.journal.snapshot().operations[0]!;

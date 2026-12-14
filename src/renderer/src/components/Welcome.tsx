@@ -24,7 +24,7 @@ export function Welcome() {
         </div>
         <h1 className="welcome-title">Welcome to Vocs Code</h1>
         <p className="welcome-sub">
-          One desktop for every coding agent. Pick a harness per session — Claude Agent SDK, Codex, Pi, DeepSeek Harness or any ACP agent, or the built-in loop — and any model it can reach.
+          One desktop for every coding agent. Pick a harness per session — Claude Agent SDK, Codex, Pi, FreeHand or another ACP agent — and any model it can reach.
         </p>
         <div className="welcome-actions">
           <Button variant="primary" icon="plus" onClick={() => void useStore.getState().startNewSession()}>

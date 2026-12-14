@@ -40,7 +40,7 @@ function captureHarness(): () => HarnessContext {
   vi.mocked(createAdapter).mockImplementation((_harness, context) => {
     ctx = context;
     return {
-      id: 'native', busy: true,
+      id: 'pi', busy: true,
       start: async () => undefined, send: async () => undefined, interrupt: async () => undefined,
       setModel: async () => undefined, setEffort: async () => undefined,
       setPermissionMode: async () => undefined, dispose: async () => undefined,
@@ -69,7 +69,7 @@ it('keeps a streaming reply ahead of a later note in live snapshots', async () =
     await store.load();
     await store.upsert({
       id, title: 'Snapshot order', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
-      config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+      config: { harness: 'pi', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
     });
     await manager.send(id, { text: 'go' });
     const ctx = harness();
@@ -118,7 +118,7 @@ it('keeps a non-fatal error card after the prompt and reply that preceded it', a
     await store.load();
     await store.upsert({
       id, title: 'Error order', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
-      config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+      config: { harness: 'pi', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
     });
     await manager.send(id, { text: 'go' });
     harness().emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'reply', streaming: false } });
@@ -215,7 +215,7 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
         await store.load();
         await store.upsert({
           id, title: 'Snapshot floor', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
-          config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+          config: { harness: 'pi', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
         });
         await manager.send(id, { text: 'go' });
         expect(prompt).toMatchObject({ kind: 'user', text: 'go' });

@@ -25,6 +25,7 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
 import type { UiModeId } from '../src/shared/ui-modes';
 import { expectQuietWindow, RUNNER_WINDOW, seedSettings } from './e2e-ui';
+import { offlinePi } from './support/offline-pi';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const isWin = process.platform === 'win32';
@@ -128,7 +129,8 @@ async function seedAndLaunch(
   const additionalSessions = seedRepo?.(project, git) ?? [];
 
   // A dismissed setup banner keeps the panel to its tables.
-  await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { gitSetupSkipped: [project], panelWidth, uiMode, ...(windowBounds ? { windowBounds } : {}) }));
+  const binaries = await offlinePi(userData, [{ id: 'git', provider: 'fixture', displayName: 'Git fixture' }]);
+  await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries, gitSetupSkipped: [project], panelWidth, uiMode, ...(windowBounds ? { windowBounds } : {}) }));
 
   const sid = 's_git_e2e';
   const session = {
@@ -136,7 +138,7 @@ async function seedAndLaunch(
     title: 'Git panel',
     createdAt: Date.now(),
     updatedAt: Date.now(),
-    config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+    config: { harness: 'pi', projectRoot: project, permissionMode: 'ask' },
     cwd: project,
     status: 'idle',
     harnessRef: {},
@@ -165,6 +167,7 @@ async function seedAndLaunch(
   const pathKey = isWin ? Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH' : 'PATH';
   env[pathKey] = `${bin}${path.delimiter}${env[pathKey] ?? ''}`;
   env.VOCS_CODE_USER_DATA = userData;
+  env.PI_CODING_AGENT_DIR = path.join(userData, 'pi');
 
   const packaged = process.env.HARNESS_E2E_EXE;
   const app = await electron.launch({ executablePath: packaged || (require('electron') as string), args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js')], env, timeout: 60_000 });

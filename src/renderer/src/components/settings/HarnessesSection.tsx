@@ -187,8 +187,6 @@ function AdvancedFields({ card, settings, update, installing }: { card: HarnessC
       </>;
     case 'antigravity':
       return <PathField settings={settings} update={update} tool="agy" label="Antigravity CLI (agy) path" />;
-    case 'native':
-      return <div><Button size="sm" variant="ghost" onClick={() => openSettings('providers')}>Open Providers &amp; keys</Button></div>;
     default:
       return null;
   }

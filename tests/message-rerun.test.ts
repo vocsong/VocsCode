@@ -11,7 +11,7 @@ const sent = vi.hoisted((): UserInput[] => []);
 
 vi.mock('../src/main/harness/registry', () => ({
   createAdapter: (_id: string, ctx: { emit: (event: { type: 'status'; status: 'idle' }) => void }) => ({
-    id: 'native',
+    id: 'pi',
     busy: false,
     start: async () => ctx.emit({ type: 'status', status: 'idle' }),
     send: async (input: UserInput) => void sent.push(input),
@@ -33,8 +33,8 @@ describe('editing a sent message', () => {
       createdAt: 1,
       updatedAt: 1,
       cwd: 'G:/project',
-      config: { harness: 'native', projectRoot: 'G:/project', permissionMode: 'ask' },
-      harnessRef: { nativeHistory: true },
+      config: { harness: 'pi', projectRoot: 'G:/project', permissionMode: 'ask' },
+      harnessRef: { piSessionFile: 'fixture.jsonl' },
       status: 'idle',
       usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }
     };
