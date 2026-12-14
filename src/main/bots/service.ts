@@ -48,7 +48,7 @@ function reviewTemplate(): BotTemplate {
   return {
     id: 'review',
     profile: {
-      name: 'Review Bot', instructions: 'Review the proposed changes for correctness and regressions. Cite evidence and make uncertainty explicit.',
+      name: 'Review Bot', instructions: 'Check proposed changes for correctness and regressions. Cite evidence and flag uncertainty.',
       skills: [], harness: null, model: null, hostOverrideId: null
     }
   };

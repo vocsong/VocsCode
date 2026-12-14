@@ -74,11 +74,23 @@ describe('installPiAgentOverrides', () => {
 
     expect(res?.path).toBe(path.join(agentDir, 'agents', PI_EXPLORE_AGENT_FILE));
     expect(res?.written).toBe(true);
-    expect(await fs.readFile(res!.path, 'utf8')).not.toMatch(/^model:/m);
+    const installed = await fs.readFile(res!.path, 'utf8');
+    expect(installed).not.toMatch(/^model:/m);
+    expect(installed).toContain('tools: read, bash, grep, find, ls');
+    expect(installed).toContain('READ-ONLY MODE');
+    expect(installed.length).toBeLessThan(1000);
+
     // No project copy: a worktree session must not gain an untracked `.pi/` folder.
     await expect(fs.access(path.join(cwd, '.pi'))).rejects.toThrow();
     // The same pass turns on pi-subagents usage reporting in the global settings.
     expect(JSON.parse(await fs.readFile(path.join(agentDir, 'subagents.json'), 'utf8'))).toEqual({ reportUsage: true });
+
+    // A user copying the new global prompt into a project is not a legacy install.
+    const projectCopy = path.join(cwd, '.pi', 'agents', PI_EXPLORE_AGENT_FILE);
+    await fs.mkdir(path.dirname(projectCopy), { recursive: true });
+    await fs.writeFile(projectCopy, installed);
+    await installPiAgentOverrides({ cwd, env: { PI_CODING_AGENT_DIR: agentDir }, home, log });
+    expect(await fs.readFile(projectCopy, 'utf8')).toBe(installed);
   });
 
   it('removes the project copy older versions installed and keeps the rest of .pi intact', async () => {
