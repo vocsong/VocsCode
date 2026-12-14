@@ -9,6 +9,10 @@ files:
   - package.json
   - "!**/*.map"
 extraResources:
+  - from: resources/freehand
+    to: freehand
+    filter:
+      - '*.py'
   - from: resources/pi
     to: pi
   - from: resources/skills

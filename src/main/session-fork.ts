@@ -1,7 +1,7 @@
 /** Session forking (same-harness & cross-harness worktree/context handoff) and Markdown export. */
 import type { AppSettings, HarnessId, HarnessRef, SessionMeta, TranscriptItem } from '../shared/types';
 import { normalizeBranchPrefix } from '../shared/branch-prefix';
-import { HARNESS_BY_ID, closestPermissionMode } from '../shared/harness-meta';
+import { HARNESS_BY_ID, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
 import { tokensPerSecond, turnSpeed } from './analytics';
 import { renderForkContext } from './fork-context';
 import { createForkWorktree, slugify } from './git';
@@ -28,6 +28,7 @@ export interface SessionForkHost {
 export async function forkSession(host: SessionForkHost, id: string, harness?: HarnessId): Promise<SessionMeta | null> {
   const src = host.getSession(id);
   if (!src) return null;
+  assertRunnableHarness(harness ?? src.config.harness);
   const items = await host.transcript(id);
   const nid = shortId('s_');
   const cross = !!harness && harness !== src.config.harness;
@@ -89,21 +90,16 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
       acpAgent: undefined,
       codexModelProvider: undefined,
       fastMode: false,
-      permissionMode: closestPermissionMode(target, src.config.permissionMode),
+      ...(src.config.harness === 'native' ? { appendSystemPrompt: undefined, effort: undefined, maxBudgetUsd: undefined } : {}),
+      permissionMode: closestPermissionMode(target, src.config.harness === 'native' && src.config.permissionMode !== 'plan' ? 'ask' : src.config.permissionMode),
       useWorktree: !!own
     };
     meta.activeModel = meta.config.model;
     meta.activeEffort = undefined;
   } else {
-    // Claude can fork a provider session only in its original directory. Native can copy
-    // its local history. Other harnesses deliberately start a new provider session.
+    // Claude can fork a provider session only in its original directory.
     if (!own && src.config.harness === 'claude' && src.harnessRef.claudeSessionId) {
       meta.harnessRef = { claudeSessionId: src.harnessRef.claudeSessionId, forkOnResume: true } as HarnessRef;
-    }
-    if (src.config.harness === 'native') {
-      const hist = await host.store.readNativeHistory(id);
-      if (hist) await host.store.writeNativeHistory(nid, hist);
-      meta.harnessRef = { nativeHistory: true };
     }
   }
   // The fork keeps the project's digest (same project) but hands it over the way
@@ -111,7 +107,7 @@ export async function forkSession(host: SessionForkHost, id: string, harness?: H
   seedSessionPreamble(meta, 'fork');
   const keep = items.filter((i) => !(i.kind === 'approval' && !i.decision)).map(carriedItem);
   // When a provider session isn't reused, the fork starts with the copied conversation as text,
-  // even if it still uses the same harness. Native disk history and Claude fork-on-resume stay as-is.
+  // even if it still uses the same harness. Claude fork-on-resume stays as-is.
   const lostResume = !cross && !describeResume(meta.harnessRef) && !!describeResume(src.harnessRef);
   if (cross || lostResume || src.pendingForkContext) {
     // Hand the prior conversation over as plain text: the first message in the fork carries it

@@ -419,7 +419,7 @@ function compactionFixture(
     title: 'Compact session',
     createdAt: 1,
     updatedAt: 1,
-    config: { harness: 'native', projectRoot: 'G:/project', permissionMode: 'ask' },
+    config: { harness: 'pi', projectRoot: 'G:/project', permissionMode: 'ask' },
     cwd: 'G:/project',
     status: 'running',
     harnessRef: {},
@@ -430,7 +430,7 @@ function compactionFixture(
   const compact = vi.fn(compactImpl);
   const send = vi.fn(async () => undefined);
   const adapter: HarnessAdapter = {
-    id: 'native',
+    id: 'pi',
     busy: false,
     start: vi.fn(async () => undefined),
     send,

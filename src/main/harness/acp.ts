@@ -20,6 +20,7 @@ import {
   type AcpToolCallUpdate
 } from './acp-events';
 import { resolveAcpLaunch, resolveAcpMcpServers } from './acp-launch';
+import { FreehandMcp } from './freehand-mcp';
 import { AcpOngoingTracker } from './acp-ongoing';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, antigravityPricing, connectAcp, isAntigravityAuthRequired } from './antigravity';
 import { estimateCostUsd } from '../models/static-models';
@@ -44,6 +45,7 @@ type ActivePrompt = {
 
 export class AcpAdapter implements HarnessAdapter {
   private child: ChildProcess | null = null;
+  private freehandMcp?: FreehandMcp;
   private childShutdown: Promise<void> | null = null;
   private conn: acp.ClientSideConnection | null = null;
   private sessionId: string | null = null;
@@ -65,7 +67,7 @@ export class AcpAdapter implements HarnessAdapter {
   private modelValues = new Map<string, string>();
   private readonly ongoing: AcpOngoingTracker;
 
-  constructor(private readonly ctx: HarnessContext, readonly id: 'acp' | 'antigravity' = 'acp') {
+  constructor(private readonly ctx: HarnessContext, readonly id: 'acp' | 'antigravity' | 'freehand' = 'acp') {
     this.usage = new TurnUsageTracker(ctx.session().usage);
     this.ongoing = new AcpOngoingTracker({
       emit: (event) => this.ctx.emit(event),
@@ -87,8 +89,10 @@ export class AcpAdapter implements HarnessAdapter {
     this.child = null;
     this.pendingPermissions = 0;
     this.ongoing.clear();
-    if (!child) return;
-    this.childShutdown = shutdownChild(child, 2000);
+    const broker = this.freehandMcp;
+    this.freehandMcp = undefined;
+    if (!child) return broker?.close();
+    this.childShutdown = Promise.all([shutdownChild(child, 2000), broker?.close()]).then(() => undefined);
     try {
       await this.childShutdown;
     } finally {
@@ -104,7 +108,7 @@ export class AcpAdapter implements HarnessAdapter {
     this.ctx.log('info', `spawning ACP agent ${preset.id}: ${command} ${args.join(' ')} in ${meta.cwd}`);
     const child = spawnTool(command, args, { cwd: meta.cwd, env });
     this.child = child;
-    if (this.id === 'antigravity') child.stderr?.resume();
+    if (this.id === 'antigravity' || this.id === 'freehand') child.stderr?.resume();
     else child.stderr?.on('data', (d: Buffer) => this.ctx.log('debug', `[acp:${preset.id}] ${d.toString().trimEnd()}`));
     child.on('close', (code) => {
       if (this.child !== child) return;
@@ -112,6 +116,8 @@ export class AcpAdapter implements HarnessAdapter {
       this.conn = null;
       this.pendingPermissions = 0;
       this.ongoing.clear();
+      void this.freehandMcp?.close();
+      this.freehandMcp = undefined;
       const detail = `${preset.name} exited (${code})`;
       if (this.prompt) this.finishPrompt(this.prompt, 'failed', detail, false);
       this.discardQueue();
@@ -138,13 +144,22 @@ export class AcpAdapter implements HarnessAdapter {
         `${preset.name} initialize`
       );
       this.caps = (init.agentCapabilities ?? {}) as Record<string, unknown>;
+      if (this.id === 'freehand' && (init.agentInfo?.name !== 'vocs-freehand-gated-v1' || !this.caps.loadSession)) {
+        throw new Error('FreeHand did not start its approval bridge. Repair the managed installation.');
+      }
 
       const sessionCaps = (this.caps.sessionCapabilities ?? {}) as { resume?: unknown; list?: unknown };
       // HTTP and SSE entries are dropped unless the agent said it understands them.
       const mcpCaps = (this.caps.mcpCapabilities ?? {}) as { http?: boolean; sse?: boolean };
-      const mcpServers = await resolveAcpMcpServers(this.ctx, mcpCaps, (msg) => this.info(msg, 'warn'));
+      if (this.id === 'freehand') this.freehandMcp = new FreehandMcp(meta.cwd, await this.ctx.mcpServers());
+      const mcpServers = this.freehandMcp?.bindings() ?? await resolveAcpMcpServers(this.ctx, mcpCaps, (msg) => this.info(msg, 'warn'));
       let res: { sessionId: string; configOptions?: unknown[] | null; modes?: acp.SessionModeState | null } | null = null;
-      if (meta.harnessRef.acpSessionId && sessionCaps.resume) {
+      if (this.id === 'freehand' && meta.harnessRef.acpSessionId) {
+        // FreeHand loads the exact session or fails. Never silently start an empty conversation.
+        const sessionId = meta.harnessRef.acpSessionId;
+        await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
+        res = { sessionId };
+      } else if (meta.harnessRef.acpSessionId && sessionCaps.resume) {
         try {
           const r = await withTimeout(this.conn.resumeSession({ sessionId: meta.harnessRef.acpSessionId, cwd: meta.cwd, mcpServers } as acp.ResumeSessionRequest), 120_000, 'session/resume');
           res = { sessionId: meta.harnessRef.acpSessionId, configOptions: r.configOptions ?? null, modes: r.modes };
@@ -168,7 +183,7 @@ export class AcpAdapter implements HarnessAdapter {
       this.publishModels();
 
       // Apply the configured model / effort if the agent exposes them.
-      if (meta.config.model?.model) await this.setModel(meta.config.model).catch((e) => this.ctx.log('warn', `setModel: ${errorMessage(e)}`));
+      if (this.id !== 'freehand' && meta.config.model?.model) await this.setModel(meta.config.model).catch((e) => this.ctx.log('warn', `setModel: ${errorMessage(e)}`));
       const effort = this.ctx.effort();
       if (effort) await this.setEffort(effort).catch((e) => this.ctx.log('debug', `setEffort(${effort}) not applied: ${errorMessage(e)}`));
     } catch (e) {
@@ -213,7 +228,13 @@ export class AcpAdapter implements HarnessAdapter {
         this.pendingPermissions++;
         this.armQuietTimer();
         try {
-          return await this.onRequestPermission(params);
+          const turn = this.prompt;
+          const reply = await this.onRequestPermission(params);
+          if (this.id === 'freehand') {
+            if (this.child !== child || !turn || this.prompt !== turn || turn.recovering || turn.cancelTimer) return { outcome: { outcome: 'cancelled' } };
+            if (reply.outcome.outcome === 'selected' && reply.outcome.optionId === 'allow') this.freehandMcp?.authorize(params.toolCall.toolCallId);
+          }
+          return reply;
         } finally {
           if (this.child === child) {
             this.pendingPermissions--;
@@ -242,6 +263,11 @@ export class AcpAdapter implements HarnessAdapter {
         this.onSessionUpdate(params);
         this.armQuietTimer();
       },
+      ...(this.id === 'freehand' ? { extMethod: async (method: string, params: Record<string, unknown>) => {
+        if (method !== '_vocs/mcp' || this.child !== child || !this.prompt || this.prompt.recovering || this.ctx.permissionMode() === 'plan' ||
+          params.sessionId !== this.sessionId || !this.freehandMcp) return { ok: false };
+        return this.freehandMcp.handle(params);
+      } } : {}),
       extNotification: async (method: string, params: Record<string, unknown>) => {
         if (this.child !== child || this.prompt?.recovering) return;
         this.ongoing.onExtNotification(method, params);
@@ -324,6 +350,8 @@ export class AcpAdapter implements HarnessAdapter {
       const id = pick(['reject_once', 'reject_always']);
       return id ? selected(id) : cancelled; // no reject option → cancel rather than accidentally allow
     };
+    if (this.id === 'freehand' && (params.sessionId !== this.sessionId || !this.prompt || kind !== 'execute' || !command ||
+        !['ask', 'plan', 'full-auto'].includes(mode) || options.some(o => !['allow_once', 'reject_once'].includes(o.kind)))) return cancelled;
     if (isRead) return allow();
     if (mode === 'plan') return reject();
     if (mode === 'full-auto') return allow();
@@ -357,6 +385,7 @@ export class AcpAdapter implements HarnessAdapter {
       toolItemId: tc.toolCallId,
       options: ourOptions
     });
+    if (this.id === 'freehand' && (this.ctx.permissionMode() !== mode || !this.prompt)) return cancelled;
     const chosen = offered.find((o) => o.optionId === decision.optionId);
     if (!chosen) return { outcome: { outcome: 'cancelled' } };
     if (chosen.kind === 'allow_always') {
@@ -432,6 +461,7 @@ export class AcpAdapter implements HarnessAdapter {
           this.toolItems.set(t.toolCallId, item);
         }
         applyAcpToolUpdate(this.ctx.session().cwd, item, t);
+        if (item.status !== 'running') this.freehandMcp?.cancel(t.toolCallId);
         this.ctx.emit({ type: 'item.upsert', item: { ...item } });
         this.ongoing.syncBackgroundTool(item, t);
         return;
@@ -525,6 +555,10 @@ export class AcpAdapter implements HarnessAdapter {
     }
     const promptCaps = (this.caps.promptCapabilities ?? {}) as { image?: boolean };
     const blocks = buildAcpPromptBlocks(input, promptCaps, (msg) => this.info(msg, 'warn'));
+    if (this.id === 'freehand' && input.commandSuffix && input.text.endsWith(input.commandSuffix)) {
+      // Only the user's final block may invoke a skill. Never expand commands from a handoff.
+      blocks.splice(0, 1, { type: 'text', text: input.text.slice(0, -input.commandSuffix.length) }, { type: 'text', text: input.commandSuffix });
+    }
     this.toolItems.clear();
     const turn: ActivePrompt = { startedAt: Date.now() };
     this.prompt = turn;
@@ -548,6 +582,7 @@ export class AcpAdapter implements HarnessAdapter {
   }
 
   private finishPrompt(turn: ActivePrompt, status: Extract<TranscriptItem, { kind: 'turn' }>['status'], error?: string, count = true, reported?: TurnUsage): void {
+    this.freehandMcp?.cancel();
     clearTimeout(turn.quietTimer);
     clearTimeout(turn.cancelTimer);
     this.closeAssistant();
@@ -619,10 +654,11 @@ export class AcpAdapter implements HarnessAdapter {
   async interrupt(): Promise<void> {
     if (!this.conn || !this.sessionId) return;
     const turn = this.prompt;
-    if (this.id === 'antigravity' && turn && !turn.cancelTimer) {
+    this.freehandMcp?.cancel();
+    if ((this.id === 'antigravity' || this.id === 'freehand') && turn && !turn.cancelTimer) {
       clearTimeout(turn.quietTimer);
       turn.cancelTimer = setTimeout(() => {
-        void this.recoverPrompt(turn, 'interrupted', 'Antigravity did not acknowledge the interrupt. Its CLI was stopped; check the workspace before retrying.');
+        void this.recoverPrompt(turn, 'interrupted', `${this.preset?.name ?? 'Agent'} did not acknowledge the interrupt. Its CLI was stopped; check the workspace before retrying.`);
       }, ANTIGRAVITY_CANCEL_GRACE_MS).unref();
     }
     const cancel = this.conn.cancel({ sessionId: this.sessionId }).catch((e) => {

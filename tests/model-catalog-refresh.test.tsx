@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   invoke.mockReset();
   invoke.mockImplementation(async (channel: string) => channel === 'harness:models' ? { models: [old, fresh] } : {});
-  useStore.setState({ settings, sessions: [session], models: { existing: [old] }, modelCatalog: { pi: { models: [old], loading: false } }, drafts: { existing: 'Keep my draft' }, newSessionRoot: 'G:/project', availability: {}, toasts: [] });
+  useStore.setState({ settings, sessions: [session], models: { existing: [old] }, modelCatalog: { pi: { models: [old], loading: false } }, drafts: { existing: 'Keep my draft' }, newSessionRoot: 'G:/project', availability: {}, harnessUpdates: {}, toasts: [] });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -128,5 +128,47 @@ describe('shared model catalog refresh', () => {
     expect(useStore.getState().modelCatalog.claude?.models).toEqual([old]);
     useStore.getState().setSettings({ ...settings, binaries: { claude: 'G:/new/claude.exe' } });
     expect(useStore.getState().modelCatalog).toEqual({});
+  });
+
+  it('surfaces a one-click CLI update nudge in New Session and piggybacks update checks on Recheck', async () => {
+    const codexOld: ModelInfo = { id: 'gpt-6.2-sol', provider: 'openai-codex', displayName: 'GPT-6.2 Sol' };
+    const codexFresh: ModelInfo = { id: 'gpt-6.3-astra', provider: 'openai-codex', displayName: 'GPT-6.3 Astra' };
+    let updated = false;
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'harness:models') return { models: updated ? [codexOld, codexFresh] : [codexOld] };
+      if (channel === 'harness:checkUpdates') {
+        return {
+          pi: { package: '@earendil-works/pi-coding-agent', current: '1.10.0', latest: '1.10.0', newer: false, updatable: true },
+          codex: { package: '@openai/codex', current: updated ? '0.177.3' : '0.169.1', latest: '0.177.3', newer: !updated, updatable: true }
+        };
+      }
+      if (channel === 'harness:install') {
+        updated = true;
+        return { ok: true, log: '' };
+      }
+      if (channel === 'harness:availability') return {};
+      return {};
+    });
+
+    render(<NewSessionDialog />);
+    await waitFor(() => expect(useStore.getState().modelCatalog.pi?.models).toEqual([codexOld]));
+
+    // Clicking Recheck models and sign-in checks CLI updates too (pi + codex when Pi is selected).
+    fireEvent.click(screen.getByRole('button', { name: /Recheck models and sign-in/ }));
+    const updateBtn = await screen.findByRole('button', { name: 'Update to 0.177.3' });
+    expect(screen.getByText(/Codex 0\.177\.3 available — update to discover newer Codex models in Pi/)).toBeTruthy();
+
+    // One-click update installs codex and immediately reloads the model catalog with gpt-6.3-astra.
+    fireEvent.click(updateBtn);
+    await waitFor(() => expect(useStore.getState().modelCatalog.pi?.models).toEqual([codexOld, codexFresh]));
+    expect(invoke).toHaveBeenCalledWith('harness:install', { id: 'codex' });
+  });
+
+  it('offers an inline Refresh models button inside the in-session ModelMenu', async () => {
+    render(<SessionControls session={session} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Model:/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('harness:models', { harness: 'pi', refresh: true }));
+    expect(useStore.getState().modelCatalog.pi?.models).toEqual([old, fresh]);
   });
 });

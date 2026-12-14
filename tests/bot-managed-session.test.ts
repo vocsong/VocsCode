@@ -61,7 +61,7 @@ function failBotWrite(at: number) {
   return { failed, restore: () => spy.mockRestore() };
 }
 
-const profile = { name: 'Fixture', instructions: 'Synthetic only', skills: [], harness: 'native', model: 'fixture', hostOverrideId: null };
+const profile = { name: 'Fixture', instructions: 'Synthetic only', skills: [], harness: 'pi', model: 'fixture', hostOverrideId: null };
 const draft = (botId: string) => ({ botId, expectedVersion: 1, projectId: 'synthetic', brief: 'Fixture job', grants: [], hostOverrideId: null });
 async function createBot(invoke: Awaited<ReturnType<typeof open>>['invoke'], skills: { name: string; revision: string }[] = []) {
   await invoke('bots:setPreview', { enabled: true });
@@ -617,7 +617,7 @@ it('gates registered desktop routes on managed provenance both before and after 
       ['sessions:send', { input: { text: 'no' } }], ['sessions:editAndResend', { userItemId: 'fixture', input: { text: 'no' } }],
       ['sessions:interrupt'], ['sessions:stop'], ['sessions:setModel', { model: { provider: 'test', model: 'test' } }],
       ['sessions:setEffort', { effort: 'high' }], ['sessions:setFastMode', { enabled: true }], ['sessions:setPermissionMode', { mode: 'ask' }],
-      ['sessions:fork'], ['sessions:switchHarness', { harness: 'native' }], ['sessions:discardHandoff'], ['sessions:moveTo', { cwd: root }],
+      ['sessions:fork'], ['sessions:switchHarness', { harness: 'pi' }], ['sessions:discardHandoff'], ['sessions:moveTo', { cwd: root }],
       ['sessions:archive', { archived: true }], ['sessions:delete'], ['sessions:pin', { pinned: true }], ['sessions:markViewed'],
       ['sessions:rename', { title: 'no' }], ['sessions:label', { label: 'no' }], ['sessions:compact'], ['sessions:clearTranscript'],
       ['sessions:goal', { action: 'clear' }], ['sharedSkills:invoke', { text: '/skill review' }],

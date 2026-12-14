@@ -45,5 +45,5 @@ export async function retainMessageFiles(sessionDir: string, files: FileAttachme
 
 export function promptWithFiles(text: string, files: AttachedFile[]): string {
   if (!files.length) return text;
-  return `${text}${text ? '\n\n' : ''}Attached files (read these local paths to inspect their contents):\n${files.map((file) => `- ${JSON.stringify(file.name)}: ${JSON.stringify(file.path)}`).join('\n')}`;
+  return `${text}${text ? '\n\n' : ''}Attached files (read locally):\n${files.map((file) => `- ${JSON.stringify(file.name)}: ${JSON.stringify(file.path)}`).join('\n')}`;
 }

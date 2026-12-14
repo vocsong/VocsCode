@@ -11,26 +11,30 @@ import { useStore } from '../../store';
 import { Badge, Button, Spinner } from '../ui';
 
 const NPM_LOGIN_HARNESSES = ['claude', 'codex', 'pi'] as const;
-const LOGIN_HARNESSES = [...NPM_LOGIN_HARNESSES, 'antigravity', 'cursor'] as const;
+const LOGIN_HARNESSES = [...NPM_LOGIN_HARNESSES, 'antigravity', 'freehand', 'cursor'] as const;
 type NpmLoginHarness = (typeof NPM_LOGIN_HARNESSES)[number];
 
 export function HarnessLoginsCard() {
   const availability = useStore((s) => s.availability);
+  const storeUpdates = useStore((s) => s.harnessUpdates);
+  const setStoreUpdates = useStore((s) => s.setHarnessUpdates);
   const refresh = useStore((s) => s.refreshAvailability);
   const toast = useStore((s) => s.toast);
   const [refreshing, setRefreshing] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [updates, setUpdates] = useState<Partial<Record<HarnessId, HarnessUpdate>> | null>(null);
+  const [checkedUpdates, setCheckedUpdates] = useState<Partial<Record<HarnessId, HarnessUpdate>> | null>(null);
   const [updating, setUpdating] = useState<NpmLoginHarness | null>(null);
   const refreshModels = useStore((s) => s.refreshModelCatalog);
-  const modelRefreshPending = useRef(new Set<NpmLoginHarness | 'cursor'>());
+  const modelRefreshPending = useRef(new Set<NpmLoginHarness | 'cursor' | 'freehand'>());
   const [modelRefreshes, setModelRefreshes] = useState<Partial<Record<HarnessId, { pending: boolean; text?: string; error?: boolean }>>>({});
-  const credHome: Partial<Record<HarnessId, string>> = { claude: '~/.claude', codex: '~/.codex', pi: '~/.pi/agent' };
+  const credHome: Partial<Record<HarnessId, string>> = { claude: '~/.claude', codex: '~/.codex', pi: '~/.pi/agent', freehand: '~/.freehand (inside WSL2 on Windows)' };
 
   const checkUpdates = async () => {
     setChecking(true);
     try {
-      setUpdates((await invoke('harness:checkUpdates', { ids: [...NPM_LOGIN_HARNESSES] })) ?? {});
+      const next = (await invoke('harness:checkUpdates', { ids: [...NPM_LOGIN_HARNESSES] })) ?? {};
+      setCheckedUpdates(next);
+      setStoreUpdates(next);
     } catch (e) {
       toast(`Could not check for harness updates: ${(e as Error).message}`, 'error');
     } finally {
@@ -52,12 +56,27 @@ export function HarnessLoginsCard() {
       toast(`Installer finished for ${HARNESSES.find((h) => h.id === id)?.name ?? id}; rechecking the selected runtime.`, 'success');
       await refresh();
       await checkUpdates();
+      // Refresh renderer model catalogs so already-open session pickers see newly exposed models
+      // without reloading the window (Codex updates can also expose new models in Pi).
+      const affected: Array<{ harness: HarnessId; piRuntime?: 'sdk' }> = id === 'codex'
+        ? [
+            { harness: 'codex' },
+            { harness: 'codex-exec' },
+            { harness: 'pi' },
+            ...(useStore.getState().modelCatalog['pi-sdk'] ? [{ harness: 'pi' as const, piRuntime: 'sdk' as const }] : [])
+          ]
+        : [{ harness: id }];
+      await Promise.all(
+        affected.map(({ harness, piRuntime }) =>
+          refreshModels(harness, { refresh: true, ...(piRuntime ? { piRuntime } : {}) })
+        )
+      );
     } catch (e) {
       toast(`Update failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally { setUpdating(null); }
   };
 
-  const refreshRowModels = async (id: NpmLoginHarness | 'cursor') => {
+  const refreshRowModels = async (id: NpmLoginHarness | 'cursor' | 'freehand') => {
     // Ref guard covers a second click before React has committed the disabled button.
     if (modelRefreshPending.current.has(id)) return;
     modelRefreshPending.current.add(id);
@@ -83,7 +102,7 @@ export function HarnessLoginsCard() {
     }
   };
 
-  const summary = updates ? updateSummary(updates) : null;
+  const summary = checkedUpdates ? updateSummary(checkedUpdates) : null;
   return (
     <div className="provider-card">
       <div className="provider-head">
@@ -100,7 +119,7 @@ export function HarnessLoginsCard() {
         {LOGIN_HARNESSES.map((id) => {
           const h = HARNESSES.find((x) => x.id === id)!;
           const av = availability[id];
-          const upd = updates?.[id];
+          const upd = checkedUpdates?.[id] ?? storeUpdates[id];
           const modelRefresh = modelRefreshes[id];
           return (
             <div key={id} className="row gap8" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
@@ -117,7 +136,7 @@ export function HarnessLoginsCard() {
                 {av?.version ? `${av.version} · ` : ''}
                 {id === 'antigravity' ? 'uses the Antigravity CLI’s Google sign-in' : id === 'cursor' ? 'uses the bundled Cursor SDK with browser sign-in or a configured API key' : <>uses its own credentials from {credHome[id]}</>}
               </span>
-              {id !== 'antigravity' && id !== 'cursor' && upd?.newer && (
+              {id !== 'antigravity' && id !== 'cursor' && id !== 'freehand' && upd?.newer && (
                 <>
                   <span className="spacer" />
                   {upd.updatable ? (

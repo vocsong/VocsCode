@@ -117,6 +117,47 @@ async function rig(userData?: string, opts: { disposeWaitMs?: number } = {}) {
 }
 
 describe('SessionManager.switchHarness', () => {
+  it('keeps retired Native history read-only until an explicit text handoff, never inheriting Full access', async () => {
+    const { manager, store } = await rig();
+    const config = { harness: 'native', projectRoot: '/repo', permissionMode: 'full-auto', appendSystemPrompt: 'old secret rule' } as const;
+    await expect(manager.create({ config })).rejects.toThrow(/retired/);
+    const row = await manager.create({ config: { ...config, harness: 'claude' } });
+    const id = row.id;
+    row.config = config;
+    row.harnessRef = { nativeHistory: true };
+    await store.upsert(row);
+    await store.writeNativeHistory(id, { messages: [], boundaries: {} });
+    await store.appendTranscript(id, { kind: 'user', id: 'original', text: 'previous message', ts: 1 });
+    await expect(manager.send(id, { text: 'do not save' })).rejects.toThrow(/retired/);
+    await expect(manager.fork(id)).rejects.toThrow(/retired/);
+    expect(manager.routineState(id)).toBe('unsupported');
+    expect(await store.readTranscript(id)).toHaveLength(1);
+    const switched = await manager.switchHarness(id, 'freehand');
+    expect(switched.config.permissionMode).toBe('ask');
+    expect(switched.config.appendSystemPrompt).toBeUndefined();
+    expect(switched.harnessRef).toEqual({});
+    expect(switched.pendingForkContext).toBe(true);
+    expect(await store.readNativeHistory(id)).not.toBeNull();
+    expect(adapterState.created).toHaveLength(0);
+    await expect(manager.switchHarness(id, 'native')).rejects.toThrow(/retired/);
+    await manager.send(id, { text: 'continue' });
+    expect(adapterState.created[0]?.sent[0]?.text).toContain('previous message');
+  });
+  it('keeps legacy Exec replies after a crash and a harness switch', async () => {
+    const { store, manager } = await rig();
+    const { id } = await manager.create({ config: { harness: 'codex-exec', projectRoot: '/repo', permissionMode: 'auto' } });
+    // No turn footer was written before the next user prompt.
+    for (const n of [1, 2]) {
+      await store.appendTranscript(id, { id: 'u' + n, kind: 'user', ts: n * 10, text: 'question ' + n });
+      await store.appendTranscript(id, { id: 'item_0', kind: 'assistant', ts: 11, text: 'answer ' + n });
+    }
+    const before = await store.readTranscript(id);
+    expect(before.map(row => row.kind)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    await manager.switchHarness(id, 'claude');
+    expect((await store.readTranscript(id)).slice(0, 4)).toEqual(before);
+    expect((await store.readTranscriptPage(id, {})).items.slice(0, 4)).toEqual(before);
+  });
+
   it('switches an active session in place, preserves its worktree, fences the old adapter, clears stale harness commands, and hands over context once', async () => {
     const { store, manager } = await rig();
     const s = await manager.create({
@@ -183,6 +224,33 @@ describe('SessionManager.switchHarness', () => {
     expect(newAdapter.sent[1]!.text).toBe('second follow-up');
   });
 
+  it('counts a harness as live only from adapter startup through retirement', async () => {
+    const { manager } = await rig();
+    const { id } = await manager.create({ config: { harness: 'codex-exec', projectRoot: '/repo', permissionMode: 'plan' } });
+    const shared = ['codex', 'codex-exec'] as const;
+    expect(manager.hasLiveHarness(shared)).toBe(false);
+    await manager.send(id, { text: 'original prompt' });
+    expect(manager.hasLiveHarness(shared)).toBe(true);
+    expect(manager.hasLiveHarness(['pi'])).toBe(false);
+
+    const disposing = deferred<void>();
+    const finishStop = deferred<void>();
+    adapterState.created[0]!.beforeDispose = async () => {
+      disposing.resolve();
+      await finishStop.promise;
+    };
+    const stopping = manager.stop(id);
+    try {
+      await disposing.promise;
+      expect(manager.hasLiveHarness(shared)).toBe(true);
+      expect(manager.hasLiveHarness(['pi'])).toBe(false);
+    } finally {
+      finishStop.resolve();
+      await stopping;
+    }
+    expect(manager.hasLiveHarness(shared)).toBe(false);
+  });
+
   it('reserves admission before Stop and sends the first retry only to the new harness', async () => {
     const { store, manager } = await rig();
     const { id } = await manager.create({ config: { harness: 'claude', projectRoot: '/repo', permissionMode: 'ask' } });
@@ -210,7 +278,7 @@ describe('SessionManager.switchHarness', () => {
         expect(manager.setModel(id, { provider: 'anthropic', model: 'other' })).rejects.toThrow(denied),
         expect(manager.setFastMode(id, false)).rejects.toThrow(denied),
         expect(manager.switchHarness(id, 'claude')).rejects.toThrow(denied),
-        expect(manager.switchHarness(id, 'native')).rejects.toThrow(denied),
+        expect(manager.switchHarness(id, 'freehand')).rejects.toThrow(denied),
         expect(manager.discardPendingHandoff(id)).rejects.toThrow(denied),
         expect(manager.fork(id)).rejects.toThrow(denied),
         expect(manager.runControlled(id, { text: 'controlled attempt' }, {
@@ -241,8 +309,8 @@ describe('SessionManager.switchHarness', () => {
   it('switches an empty session without queuing a handoff preamble', async () => {
     const { manager } = await rig();
     const s = await manager.create({ config: { harness: 'claude', projectRoot: '/repo', permissionMode: 'ask' } });
-    const switched = await manager.switchHarness(s.id, 'native');
-    expect(switched.config.harness).toBe('native');
+    const switched = await manager.switchHarness(s.id, 'pi');
+    expect(switched.config.harness).toBe('pi');
     expect(switched.pendingForkContext).toBeUndefined();
 
     await manager.send(s.id, { text: 'hello' });
@@ -267,19 +335,22 @@ describe('SessionManager.switchHarness', () => {
     expect(onCursor.config.permissionMode).toBe('plan');
   });
 
-  it('clears stale native-history.json when switching away from native', async () => {
-    const { store, manager } = await rig();
-    const s = await manager.create({ config: { harness: 'native', projectRoot: '/repo', permissionMode: 'ask' } });
-    await store.writeNativeHistory(s.id, { messages: [{ role: 'user', content: 'old' }], boundaries: {} });
-    await manager.send(s.id, { text: 'first turn' });
-
-    await manager.switchHarness(s.id, 'claude');
-    expect(await store.readNativeHistory(s.id)).toBeNull();
+  it('keeps an archived Native transcript inert after restart', async () => {
+    const { store, manager, dir } = await rig();
+    const row = await manager.create({ config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask' } });
+    row.config.harness = 'native';
+    row.archived = true;
+    await store.upsert(row);
+    await store.appendTranscript(row.id, { kind: 'user', id: 'old', ts: 1, text: 'old text' });
+    const reopened = await rig(dir);
+    await expect(reopened.manager.switchHarness(row.id, 'freehand')).rejects.toThrow(/Restore/);
+    expect(await reopened.store.readTranscript(row.id)).toMatchObject([{ text: 'old text' }]);
+    expect(adapterState.created).toHaveLength(0);
   });
 
-  it('clears native history after a write the old runtime already started', async () => {
+  it('serializes explicit history cleanup behind a pending history write', async () => {
     const { store, manager } = await rig();
-    const { id } = await manager.create({ config: { harness: 'native', projectRoot: '/repo', permissionMode: 'ask' } });
+    const { id } = await manager.create({ config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask' } });
     await manager.send(id, { text: 'first turn' });
     const old = adapterState.created[0]!;
     await manager.stop(id);
@@ -304,10 +375,10 @@ describe('SessionManager.switchHarness', () => {
     });
     const rmSpy = vi.spyOn(fs, 'rm');
     const pendingWrite = old.ctx.writeJson('native-history.json', { messages: ['old'] });
-    let switching: Promise<SessionMeta> | undefined;
+    let switching: Promise<void> | undefined;
     try {
       await writing.promise;
-      switching = manager.switchHarness(id, 'claude');
+      switching = store.clearNativeHistory(id);
       await clearing.promise;
       expect.soft(rmSpy).not.toHaveBeenCalledWith(file, { force: true });
     } finally {
@@ -320,7 +391,10 @@ describe('SessionManager.switchHarness', () => {
 
   it('retains native history if committing the switch away fails', async () => {
     const { store, manager } = await rig();
-    const { id } = await manager.create({ config: { harness: 'native', projectRoot: '/repo', permissionMode: 'ask' } });
+    const row = await manager.create({ config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask' } });
+    row.config.harness = 'native';
+    await store.upsert(row);
+    const { id } = row;
     const history = { version: 2, messages: [{ role: 'user', content: 'old' }], boundaries: {} };
     await store.writeNativeHistory(id, history);
     const spy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk full'));
@@ -333,12 +407,12 @@ describe('SessionManager.switchHarness', () => {
     expect(await store.readNativeHistory(id)).toEqual(history);
 
     await manager.switchHarness(id, 'claude');
-    expect(await store.readNativeHistory(id)).toBeNull();
+    expect(await store.readNativeHistory(id)).toEqual(history);
   });
 
-  it('never re-enters native with stale history after cleanup fails', async () => {
+  it('never re-enters Native or tries to delete retained history after further switches', async () => {
     const { store, manager } = await rig();
-    const { id } = await manager.create({ config: { harness: 'native', projectRoot: '/repo', permissionMode: 'ask' } });
+    const { id } = await manager.create({ config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask' } });
     await manager.send(id, { text: 'first turn' });
     const old = adapterState.created[0]!;
     await manager.stop(id);
@@ -352,7 +426,8 @@ describe('SessionManager.switchHarness', () => {
       old.ctx.emit({ type: 'error', message: 'late native error', fatal: true });
       expect(manager.get(id)!.harnessRef).toEqual({});
       expect(manager.get(id)!.status).toBe('idle');
-      await expect(manager.switchHarness(id, 'native')).rejects.toThrow('history locked');
+      await expect(manager.switchHarness(id, 'native')).rejects.toThrow(/retired/);
+      expect(cleanup).not.toHaveBeenCalled();
       expect(manager.get(id)!.config.harness).toBe('claude');
       expect(await store.readNativeHistory(id)).not.toBeNull();
       expect(adapterState.created).toEqual([old]);
@@ -360,10 +435,10 @@ describe('SessionManager.switchHarness', () => {
       cleanup.mockRestore();
     }
 
-    await manager.switchHarness(id, 'native');
-    expect(await store.readNativeHistory(id)).toBeNull();
+    await manager.switchHarness(id, 'freehand');
+    expect(await store.readNativeHistory(id)).not.toBeNull();
     await manager.send(id, { text: 'continue' });
-    expect(adapterState.created.map(({ id }) => id)).toEqual(['native', 'native']);
+    expect(adapterState.created.map(({ id }) => id)).toEqual(['pi', 'freehand']);
     expect(adapterState.created[1]!.sent).toHaveLength(1);
   });
 
@@ -499,8 +574,8 @@ describe('SessionManager.switchHarness', () => {
     const s2 = await manager.create({ config: { harness: 'claude', projectRoot: '/repo', permissionMode: 'ask' } });
     await manager.send(s2.id, { text: 'turn 2' });
     adapterState.created.at(-1)!.beforeDispose = async () => { throw new Error('EPERM kill failed'); };
-    await expect(manager.switchHarness(s2.id, 'native')).rejects.toThrow(/disposal did not complete cleanly/);
-    await expect(manager.switchHarness(s2.id, 'native')).rejects.toThrow(/disposal did not complete cleanly/);
+    await expect(manager.switchHarness(s2.id, 'freehand')).rejects.toThrow(/disposal did not complete cleanly/);
+    await expect(manager.switchHarness(s2.id, 'freehand')).rejects.toThrow(/disposal did not complete cleanly/);
     expect(manager.get(s2.id)!.config.harness).toBe('claude');
     const onDisk2 = new SessionStore(dir);
     await onDisk2.load();
@@ -508,18 +583,18 @@ describe('SessionManager.switchHarness', () => {
 
     // Explicit Stop acknowledges the unproven disposal when nothing is still retiring.
     await manager.stop(s2.id);
-    const acked = await manager.switchHarness(s2.id, 'native');
-    expect(acked.config.harness).toBe('native');
+    const acked = await manager.switchHarness(s2.id, 'freehand');
+    expect(acked.config.harness).toBe('freehand');
 
     // 3. Hung disposal that later rejects after timeout must stay blocked on retry.
     const s3 = await manager.create({ config: { harness: 'claude', projectRoot: '/repo', permissionMode: 'ask' } });
     await manager.send(s3.id, { text: 'turn 3' });
     const slowFail = deferred<void>();
     adapterState.created.at(-1)!.beforeDispose = () => slowFail.promise;
-    await expect(manager.switchHarness(s3.id, 'native')).rejects.toThrow(/disposal did not complete cleanly/);
+    await expect(manager.switchHarness(s3.id, 'freehand')).rejects.toThrow(/disposal did not complete cleanly/);
     slowFail.reject(new Error('late EPERM'));
     await new Promise((r) => setTimeout(r, 20));
-    await expect(manager.switchHarness(s3.id, 'native')).rejects.toThrow(/disposal did not complete cleanly/);
+    await expect(manager.switchHarness(s3.id, 'freehand')).rejects.toThrow(/disposal did not complete cleanly/);
     expect(manager.get(s3.id)!.config.harness).toBe('claude');
 
     // 4. Non-quiescent workspace writers after dispose() must stay blocked across retries.
@@ -527,8 +602,8 @@ describe('SessionManager.switchHarness', () => {
     await manager.send(s4.id, { text: 'turn 4' });
     const rec4 = adapterState.created.at(-1)!;
     rec4.beforeDispose = async () => { rec4.writerState = 'unknown'; };
-    await expect(manager.switchHarness(s4.id, 'native')).rejects.toThrow(/disposal did not complete cleanly/);
-    await expect(manager.switchHarness(s4.id, 'native')).rejects.toThrow(/disposal did not complete cleanly/);
+    await expect(manager.switchHarness(s4.id, 'freehand')).rejects.toThrow(/disposal did not complete cleanly/);
+    await expect(manager.switchHarness(s4.id, 'freehand')).rejects.toThrow(/disposal did not complete cleanly/);
     expect(manager.get(s4.id)!.config.harness).toBe('claude');
   });
 
@@ -536,7 +611,7 @@ describe('SessionManager.switchHarness', () => {
     const first = await rig();
     const s = await first.manager.create({ config: { harness: 'claude', projectRoot: '/repo', permissionMode: 'ask' } });
     await first.manager.send(s.id, { text: 'secret earlier prompt' });
-    await first.manager.switchHarness(s.id, 'native');
+    await first.manager.switchHarness(s.id, 'pi');
     expect(first.manager.get(s.id)!.pendingForkContext).toBe(true);
 
     // Pause index commit during discardPendingHandoff to verify concurrent send is refused.

@@ -153,7 +153,11 @@ describe('session manager permission tiers', () => {
     const rows = await saved.load();
     expect(await fs.readFile(index, 'utf8')).toBe(original);
     const { manager } = await makeManager(rows);
-    const mode = harness === 'cursor' || harness === 'codex-exec' ? 'auto' : 'accept-edits';
+    const mode = harness === 'cursor' || harness === 'codex-exec' ? 'auto' : harness === 'freehand' ? 'ask' : 'accept-edits';
+    if (harness === 'freehand') {
+      await expect(manager.setPermissionMode('s_old', 'accept-edits')).rejects.toThrow('does not offer that permission mode');
+      expect(manager.get('s_old')?.config.permissionMode).toBe('plan');
+    }
     await expect(manager.setPermissionMode('s_old', mode)).resolves.toMatchObject({ config: { permissionMode: mode } });
     await manager.send('s_old', { text: 'Continue the ordinary session' });
     expect(mocks.contexts.get('s_old')?.permissionMode()).toBe(mode);
@@ -252,7 +256,7 @@ describe('tier hints', () => {
     expect(hint('cursor', 'auto')).toMatch(/^Closest match: sandboxed by Cursor\./);
     expect(hint('codex-exec', 'auto')).toMatch(/^Closest match: sandboxed by Codex\./);
     expect(hint('acp', 'ask')).toMatch(/only sees the tool calls the agent asks about/);
-    for (const harness of ['claude', 'codex', 'pi', 'native', 'antigravity'] as const) {
+    for (const harness of ['claude', 'codex', 'pi', 'antigravity'] as const) {
       for (const mode of HARNESSES.find((h) => h.id === harness)!.capabilities.permissionModes) {
         expect(permissionModeHint(harness, mode)).toBe(PERMISSION_MODE_LABELS[mode].description);
       }

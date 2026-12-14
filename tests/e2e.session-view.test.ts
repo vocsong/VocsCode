@@ -8,7 +8,7 @@
  * from a Projects | Recent switch at the top of the sidebar, with the Archived filter and the New
  * session icon beside it (Standard and Zen), and the bundled playbook skills: first-run install
  * into isolated harness homes, the one-time notice, and the per-harness switch across a restart.
- * Layout cases use seeded sessions and transcripts. The title refresh case runs native chat against
+ * Layout cases use seeded sessions and transcripts. The title refresh case runs Pi RPC against
  * a scripted loopback provider, as does Keep computer awake (with a stub power blocker).
  * No provider keys; screenshots land in tests/artifacts/session-view-*.png.
  * Requires `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
@@ -19,6 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
+import { offlinePi } from './support/offline-pi';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, type TestContext } from 'vitest';
@@ -179,7 +180,7 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
     const old = T - 9 * 86_400_000;
     const make = (id: string, title: string, ts: number, cwd = project, worktreeBranch?: string): SessionMeta => ({
-      id, title, cwd, worktreeBranch, status: 'idle', config: { projectRoot: project, harness: 'native', permissionMode: 'ask' },
+      id, title, cwd, worktreeBranch, status: 'idle', config: { projectRoot: project, harness: 'pi', permissionMode: 'ask' },
       createdAt: ts, updatedAt: ts + 3, lastUserMessageAt: ts, usage: usage(), harnessRef: {}
     });
     const archived = { ...make('s_housekeep_archived', 'Previously archived report', old, stranded, retainedBranch), archived: true };
@@ -471,7 +472,7 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     expect(await exists(path.join(skills.codex, 'vfeature', 'SKILL.md'))).toBe(true);
   }, 120_000);
 
-  it('refreshes the automatic session title after each successful native turn using the utility model', async ({ onTestFinished }) => {
+  it('refreshes the automatic session title after each successful Pi turn using the utility model', async ({ onTestFinished }) => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-session-title-'));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
@@ -516,7 +517,8 @@ describe.runIf(enabled)('electron e2e: session view layout', () => {
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project, { recursive: true });
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
-      defaultHarness: 'native', defaultModelByHarness: { native: { provider: providerId, model: chatModel } },
+      defaultHarness: 'pi', defaultModelByHarness: { pi: { provider: providerId, model: chatModel } },
+      binaries: await offlinePi(userData, [provider.models[0]], address.port),
       providers: [provider], utilityModel: { provider: providerId, model: utilityModel },
       agent: { enabled: false }, knowledge: { prime: false, autoDistill: false }, mcpDisabledBuiltins: MCP_BUILTIN_IDS,
       // The 1024x768 screen of GitHub's Windows runners: the header title must stay visible when squeezed.
@@ -650,13 +652,14 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await fs.mkdir(project, { recursive: true });
     const model = { provider: 'awake-fixture', model: 'fixture-chat' };
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
+      binaries: await offlinePi(userData, [{ provider: model.provider, id: model.model, displayName: 'Fixture' }], address.port),
       providers: [{ id: model.provider, kind: 'lmstudio', name: 'Power fixture', enabled: true, hasApiKey: false,
         baseUrl: `http://127.0.0.1:${address.port}/v1`, models: [{ provider: model.provider, id: model.model, displayName: 'Fixture' }] }],
       agent: { enabled: false }, knowledge: { prime: false, autoDistill: false }, mcpDisabledBuiltins: MCP_BUILTIN_IDS
     }));
     const session: SessionMeta = {
       id: 's_keep_awake', title: 'Power fixture', createdAt: T, updatedAt: T, cwd: project, status: 'idle', harnessRef: {},
-      config: { harness: 'native', projectRoot: project, permissionMode: 'ask', model, useWorktree: false }, usage: usage()
+      config: { harness: 'pi', projectRoot: project, permissionMode: 'ask', model, useWorktree: false }, usage: usage()
     };
     const index = path.join(userData, 'sessions.json');
     await fs.writeFile(index, JSON.stringify([session]));
@@ -820,10 +823,10 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
         markup
       };
     }));
-    expect(logos.map((pill) => pill.harness).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual(HARNESSES.map((harness) => harness.id).sort());
+    expect(logos.map((pill) => pill.harness).sort((a, b) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0))).toEqual([...HARNESSES.map((harness) => harness.id), 'native'].sort());
     expect(logos.every((pill) => pill.backgroundColor === 'rgba(0, 0, 0, 0)' && pill.rendered && pill.logo === pill.harness)).toBe(true);
     expect(new Set(logos.map((pill) => pill.slotWidth)).size, 'all harness logos align on one column').toBe(1);
-    expect(new Set(logos.map((pill) => pill.markup)).size).toBe(HARNESSES.length);
+    expect(new Set(logos.map((pill) => pill.markup)).size).toBe(HARNESSES.length + 1);
 
     // One header row: identity on the left, the working tree's changes and the actions on the right.
     const head = win.locator('.pane.active .header');
@@ -1675,7 +1678,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await expect.poll(() => rowIds(win)).toEqual(['s_recent_a_new', 's_recent_a_old', 's_recent_b_new', 's_recent_b_mid']);
   }, 180_000);
 
-  it('switches a worktree session harness in place without creating a second session or worktree, persists across restart, and delivers or skips handoff once against a loopback native provider', async ({ onTestFinished }) => {
+  it('switches a worktree session harness in place without creating a second session or worktree, persists across restart, and delivers or skips handoff once against a loopback Pi fixture', async ({ onTestFinished }) => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-switch-e2e-')));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
@@ -1722,7 +1725,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
           ? content.map((p) => (p && typeof p === 'object' && 'text' in p ? String((p as { text?: unknown }).text ?? '') : '')).join('\n')
           : '';
     const waitForRequest = async (count: number) => {
-      await expect.poll(() => requests.length, { timeout: 15_000, message: `native request ${count}` }).toBe(count);
+      await expect.poll(() => requests.length, { timeout: 15_000, message: `Pi request ${count}` }).toBe(count);
       return requests[count - 1]!;
     };
     const reply = ({ body, response }: (typeof requests)[number], text: string) => {
@@ -1763,7 +1766,8 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
       models: [{ id: chatModel, provider: providerId, displayName: chatModel }]
     };
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
-      defaultModelByHarness: { native: { provider: providerId, model: chatModel } },
+      defaultModelByHarness: { pi: { provider: providerId, model: chatModel } },
+      binaries: await offlinePi(userData, [provider.models[0]], address.port),
       providers: [provider],
       agent: { enabled: false }, knowledge: { prime: false, autoDistill: false }, mcpDisabledBuiltins: MCP_BUILTIN_IDS
     }));
@@ -1827,20 +1831,20 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     await win.locator('[data-session-id="s_switch_e2e"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'claude', pill: 'Claude', project: 'project', name: 'Continue in same worktree' });
     await win.locator('.pane.active [title="Model"]').click();
-    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Native/ }).click();
+    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Pi\b/ }).click();
 
-    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Continue in same worktree' });
+    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'pi', pill: 'Pi', project: 'project', name: 'Continue in same worktree' });
     const handoffBanner = win.locator('.pane.active [data-testid="composer-handoff-banner"]');
     await handoffBanner.waitFor({ timeout: 10_000 });
-    expect(await handoffBanner.textContent()).toContain('Native loop');
-    await expect.poll(() => win.locator('.pane.active .transcript').textContent()).toContain('Switched harness from Claude Agent SDK to Native loop in the same workspace.');
+    expect(await handoffBanner.textContent()).toContain('Pi');
+    await expect.poll(() => win.locator('.pane.active .transcript').textContent()).toContain('Switched harness from Claude Agent SDK to Pi in the same workspace.');
 
     // 2. Switch s_switch_noshare in place, then opt out with "Continue without prior chat".
     await win.locator('[data-session-id="s_switch_noshare"]').click();
     await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'claude', pill: 'Claude', project: 'project', name: 'Skip handoff in same worktree' });
     await win.locator('.pane.active [title="Model"]').click();
-    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Native/ }).click();
-    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Skip handoff in same worktree' });
+    await win.getByRole('group', { name: 'Harness', exact: true }).getByRole('menuitemradio', { name: /^Pi\b/ }).click();
+    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'pi', pill: 'Pi', project: 'project', name: 'Skip handoff in same worktree' });
     await handoffBanner.waitFor({ timeout: 10_000 });
     await handoffBanner.getByRole('button', { name: 'Continue without prior chat', exact: true }).click();
     await handoffBanner.waitFor({ state: 'detached', timeout: 10_000 });
@@ -1860,12 +1864,12 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     expect(persistedBeforeSend).toHaveLength(2);
     const savedHandoff = persistedBeforeSend.find((s) => s.id === 's_switch_e2e')!;
     const savedNoShare = persistedBeforeSend.find((s) => s.id === 's_switch_noshare')!;
-    expect(savedHandoff.config.harness).toBe('native');
+    expect(savedHandoff.config.harness).toBe('pi');
     expect(savedHandoff.cwd).toBe(wtPath);
     expect(savedHandoff.worktreeBranch).toBe('vocscode/shared-wt');
     expect(savedHandoff.pendingForkContext).toBe(true);
     expect(await fs.readFile(path.join(sDir, 'fork-context.md'), 'utf8')).toContain('Started on Claude');
-    expect(savedNoShare.config.harness).toBe('native');
+    expect(savedNoShare.config.harness).toBe('pi');
     expect(savedNoShare.cwd).toBe(noShareWtPath);
     expect(savedNoShare.worktreeBranch).toBe('vocscode/noshare-wt');
     expect(savedNoShare.pendingForkContext).toBeFalsy();
@@ -1876,7 +1880,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
     // 4. Send two turns on the handoff session: request 1 carries the switch handoff exactly once; request 2 has no second handoff prefix.
     await win.locator('[data-session-id="s_switch_e2e"]').click();
-    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Continue in same worktree' });
+    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'pi', pill: 'Pi', project: 'project', name: 'Continue in same worktree' });
     await win.locator('.pane.active [data-testid="composer-handoff-banner"]').waitFor({ timeout: 10_000 });
     expect(requests).toHaveLength(0);
 
@@ -1886,7 +1890,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     const req1Last = req1.body.messages.at(-1);
     expect(req1Last?.role).toBe('user');
     const req1Text = textOf(req1Last?.content);
-    expect(req1Text.split('# Handoff from Claude Agent SDK to Native loop').length - 1).toBe(1);
+    expect(req1Text.split('# Handoff from Claude Agent SDK to Pi').length - 1).toBe(1);
     expect(req1Text).toContain('Started on Claude');
     expect(req1Text).toContain('Edited uncommitted.txt');
     expect(req1Text.endsWith('First turn after switch')).toBe(true);
@@ -1911,7 +1915,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
 
     // 5. Send a turn on the no-share session after restart: zero handoff prefix or prior Claude transcript is sent.
     await win.locator('[data-session-id="s_switch_noshare"]').click();
-    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'native', pill: 'Native', project: 'project', name: 'Skip handoff in same worktree' });
+    await expectSessionLabel(win.locator('.pane.active .header'), { harness: 'pi', pill: 'Pi', project: 'project', name: 'Skip handoff in same worktree' });
     expect(await win.locator('.pane.active [data-testid="composer-handoff-banner"]').count()).toBe(0);
     await win.getByPlaceholder(/^Message the agent/).fill('Fresh turn without prior chat');
     await win.getByRole('button', { name: 'Send', exact: true }).click();
@@ -1943,7 +1947,7 @@ await import(${JSON.stringify(pathToFileURL(desktopEntry).href)});
     const tracked = analytics.sessions.find((s) => s.id === seededHandoff.id);
     expect(tracked?.harness).toBe('cursor');
     expect(tracked?.byHarness?.claude?.usage).toMatchObject({ costUsd: 1.25, turns: 1 });
-    expect(tracked?.byHarness?.native?.usage).toMatchObject({ costUsd: 0, turns: 2 });
+    expect(tracked?.byHarness?.pi?.usage).toMatchObject({ costUsd: 0, turns: 2 });
     expect(tracked?.byHarness?.cursor).toBeUndefined();
     expect(analytics.reliability.turns.completed).toBe(4);
     await openAnalytics(win);

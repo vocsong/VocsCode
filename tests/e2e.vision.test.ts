@@ -3,8 +3,8 @@
  * real UI. Requires `npm run build` first. Gated by VOCS_CODE_E2E_UI=1.
  *
  * Deliberately runs with every provider key stripped from the environment and a fresh userData
- * directory, so no request ever leaves the machine: the native harness emits its model list during
- * start() and only needs a key once a turn actually runs. The one exception is the harness update
+ * directory. The offline Pi peer publishes its catalog but never sends a provider request.
+ * The one exception to offline operation is the harness update
  * check the Providers section drives below, which asks the npm registry what each installed CLI's
  * package publishes — that is the flow under test, and it settles either way when offline.
  */
@@ -18,6 +18,8 @@ import { newSessionHarness, openAnalytics, openNewSession, pickModel, seedSettin
 import { AnalyticsStore } from '../src/main/analytics';
 import { SessionStore } from '../src/main/store';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
+import { offlinePi } from './support/offline-pi';
+import { DEEPSEEK_STATIC_MODELS } from '../src/main/models/static-models';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -66,7 +68,7 @@ describe.runIf(enabled)('vision capability UI', () => {
     await fs.writeFile(path.join(project, 'README.md'), '# vision e2e\n');
     await fs.writeFile(imageFile, Buffer.from(PNG_BASE64, 'base64'));
     await fs.writeFile(textFile, 'attachment contents');
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { binaries: await offlinePi(userData, DEEPSEEK_STATIC_MODELS.filter(model => model.id === 'deepseek-v4-flash')) }));
     await fs.mkdir(shots, { recursive: true });
 
     const env = isolatedEnv(userData);
@@ -77,12 +79,12 @@ describe.runIf(enabled)('vision capability UI', () => {
 
     // A DeepSeek model: the built-in catalog marks the whole provider text-only.
     await openNewSession(win);
-    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
+    await newSessionHarness(win, 'Pi (CLI / RPC)').click();
     await pickModel(win, 'deepseek/deepseek-v4-flash');
     await win.fill('textarea[placeholder="What should the agent do?"]', 'hello');
     await win.click('button:has-text("Start session")');
     await win.waitForSelector('.header', { timeout: 30_000 });
-    // start() publishes the model list before the turn fails for the missing key. The pill shows
+    // The offline peer publishes the model list but rejects the turn. The pill shows
     // provider/display name and keeps the provider-first ref the picker used as its title.
     await win.waitForSelector('.pill-model .pill-text[title="deepseek/deepseek-v4-flash"]', { timeout: 30_000 });
     expect(await win.locator('.pill-model .pill-text').innerText()).toBe('deepseek/DeepSeek V4 Flash');
@@ -114,8 +116,7 @@ describe.runIf(enabled)('vision capability UI', () => {
     // The warning names the model the same qualified way, so it says which provider is text-only.
     expect(await warn.innerText()).toContain('deepseek/deepseek-v4-flash');
     expect(await warn.innerText()).toContain('text-only');
-    // The native loop passes attachments through; only Pi strips them itself.
-    expect(await warn.innerText()).toContain('may reject');
+    expect(await warn.innerText()).toContain('Pi strips the attachment before it reaches the model');
     await win.screenshot({ path: path.join(shots, 'vision-01-warning.png') });
 
     // Overriding the model clears the warning without dropping the attachment.

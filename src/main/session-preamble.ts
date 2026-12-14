@@ -62,7 +62,9 @@ export class SessionPreamble {
         // An unreadable handoff does not block the turn.
       }
     }
-    return parts.length ? { ...input, text: `${parts.join('\n\n')}\n\n${input.text}` } : input;
+    if (!parts.length) return input;
+    const command = meta.config.harness === 'freehand' && input.text.startsWith('/') ? { commandSuffix: input.text } : {};
+    return { ...input, ...command, text: `${parts.join('\n\n')}\n\n${input.text}` };
   }
 
   /** Call after an accepted send, or when a dispatched controlled turn settles. */
