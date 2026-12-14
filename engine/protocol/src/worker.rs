@@ -100,6 +100,18 @@ pub enum PermissionMode {
 #[serde(rename_all = "snake_case")]
 pub enum HarnessId {
     Pi,
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    Antigravity,
+}
+impl HarnessId {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::ClaudeCode => "claude-code",
+            Self::Antigravity => "antigravity",
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

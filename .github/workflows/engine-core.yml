@@ -10,6 +10,8 @@ on:
       - 'scripts/engine-check.mjs'
       - 'scripts/package-engine.mjs'
       - 'scripts/engine-smoke.mjs'
+      - 'scripts/engine-chat-smoke.mjs'
+      - 'tests/fixtures/engine-claude/**'
       - 'scripts/build-engine-worker.mjs'
       # The worker bundle inlines desktop main-process and shared modules (the Pi adapter, runtime,
       # settings, models) and their npm dependencies, so any of them can change the package.
@@ -86,6 +88,7 @@ jobs:
           package=$(ls -d "$RUNNER_TEMP"/engine-package/vocs-engine-*)
           node scripts/engine-check.mjs test --package "$package"
           node scripts/engine-check.mjs readiness --package "$package"
+          node scripts/engine-chat-smoke.mjs "$package/bin/vocs-engine${{ runner.os == 'Windows' && '.exe' || '' }}" "$package/worker/worker.mjs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

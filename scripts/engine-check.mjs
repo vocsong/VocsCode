@@ -78,6 +78,12 @@ if (optIn) {
   });
   if (mode === 'pi') options.env.VOCS_CODE_PI_SDK_PACKAGE_DIR = resolve(sdk);
 }
+// The pinned verifier passes USERPROFILE but not LOCALAPPDATA. Windows fixture
+// directories need a private, local parent. Never substitute a shared temp root.
+if (process.platform === 'win32' && mode === 'test' && !options.env.LOCALAPPDATA && options.env.USERPROFILE) {
+  const local = join(options.env.USERPROFILE, 'AppData', 'Local');
+  if (existsSync(local)) options.env.LOCALAPPDATA = local;
+}
 const cargoOptions = optIn
   ? { ...options, stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8' }
   : options;

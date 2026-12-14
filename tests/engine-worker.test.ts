@@ -17,6 +17,15 @@ const ALLOW = '{"v":1,"type":"approval.decision","handle":"wa_1","outcome":"allo
 const DENY = '{"v":1,"type":"approval.decision","handle":"wa_2","outcome":"deny"}';
 const STOP = '{"v":1,"type":"stop"}';
 
+it('admits Claude text-only jobs but not bots, profile handoffs or alternate routes', () => {
+  const job = JOB.replace('"pi"', '"claude-code"').replace('"vocs-offline"', '"claude-code"');
+  expect(parseCommand(job)).toMatchObject({ harness: { id: 'claude-code' } });
+  for (const line of [BOT.replace('"pi"', '"claude-code"'), job.replace('"native_ref":null', '"native_ref":{}'),
+    job.replace('"sdk"', '"cli"'), job.replace('"provider":"claude-code"', '"provider":"gateway"')]) {
+    expect(() => parseCommand(line)).toThrow();
+  }
+});
+
 it('accepts all engine-to-worker golden lines', () => {
   for (const line of [JOB, BOT, TURN, ALLOW, DENY, STOP]) expect(JSON.stringify(parseCommand(line))).toBe(line);
 });
@@ -96,7 +105,17 @@ const native = (line: string) => JSON.stringify(JSON.parse(line, (_key, value: u
   return path.resolve('offline-worker-fixture', path.win32.basename(value));
 }));
 
-function fakeWorker({ holdTurn = false, holdStartup = false, question = false } = {}) {
+it('leaves an interrupted Claude transport without a fabricated terminal result', async () => {
+  const worker = fakeWorker({ lostChat: true });
+  worker.send(native(JOB.replace('"pi"', '"claude-code"').replace('"vocs-offline"', '"claude-code"')));
+  await worker.wait('ready');
+  worker.send(TURN);
+  expect(await worker.exited).toBe(1);
+  expect(worker.disposed()).toBe(true);
+  expect(worker.frames.map(frame => frame.type)).not.toContain('turn.finished');
+});
+
+function fakeWorker({ holdTurn = false, holdStartup = false, question = false, lostChat = false } = {}) {
   const input = new PassThrough();
   const startupGate = Promise.withResolvers<void>();
   const frames: Frame[] = [];
@@ -113,14 +132,15 @@ function fakeWorker({ holdTurn = false, holdStartup = false, question = false } 
     };
     settleExternally = finish;
     const adapter: HarnessAdapter = {
-      id: 'pi', busy: false,
+      id: lostChat ? 'claude' : 'pi', busy: false,
       start: async () => {
         started = true;
         if (holdStartup) await startupGate.promise;
-        ctx.updateRef({ piSessionFile: '/mock/session.jsonl' });
+        if (!lostChat) ctx.updateRef({ piSessionFile: '/mock/session.jsonl' });
       },
       send: async () => {
         ctx.emit({ type: 'status', status: 'running' });
+        if (lostChat) return ctx.emit({ type: 'status', status: 'error' });
         void ctx.requestApproval({ kind: question ? 'question' : 'file_change', title: 'Fixture approval', options: [] }).then((decision) => {
           decisions.push(decision.optionId);
           if (!holdTurn) finish();

@@ -1,4 +1,5 @@
-// The worker serves only Pi; importing the adapter directly keeps every other harness SDK out of the bundle.
+// Import only the adapters used by the engine, not the desktop harness registry.
+import { ClaudeChat } from './claude-chat';
 import { PiAdapter } from '../main/harness/pi';
 import { piSdkStatus } from '../main/pi/sdk-runtime';
 import { runWorker } from './host';
@@ -11,6 +12,10 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 // body, so awaiting here would serve requests before those modules are initialized.
 process.exitCode = 1; // Kept if the event loop drains before the worker settles.
 void runWorker(process.stdin, (line) => { protocolWrite(line); }, (ctx, start) => {
+  if (start.harness.id === 'claude-code') {
+    return { adapter: new ClaudeChat({ binary: start.harness.sdk, cwd: ctx.session().cwd,
+      profile: start.harness.profile, model: start.harness.model.model, emit: ctx.emit }), harnessVersion: null };
+  }
   // Only the Pi Session lane uses the offline allowlist and disposable Pi home.
   scrubWorkerEnvironment(process.env);
   const { profile, sdk } = start.harness;

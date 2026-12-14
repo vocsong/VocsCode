@@ -37,6 +37,15 @@ pub fn run(args: Vec<String>) -> Result<u8> {
         ("init", "") => init(&state, flags),
         ("grant", "create") => administer(&state, flags, true),
         ("grant", "revoke") => administer(&state, flags, false),
+        ("chat", "") => {
+            let config = flags.path("config")?;
+            let grant = flags.path("grant-file")?;
+            let workspace = flags.required("workspace")?;
+            let session = flags.optional("session-id")?;
+            flags.finish()?;
+            serve::chat::run(&state, &config, &grant, &workspace, session.as_deref())?;
+            Ok(0)
+        }
         ("serve", "") => {
             let config = flags.path("config")?;
             flags.finish()?;

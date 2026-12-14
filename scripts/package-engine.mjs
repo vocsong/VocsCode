@@ -147,11 +147,14 @@ const manifest = {
   // One wire version covers the client protocol and the worker protocol.
   protocol: { client: protocolVersion(), worker: protocolVersion() },
   worker: { version: workerVersion, runtime: 'node', entry: 'worker/worker.mjs' },
-  adapters: { pi: { runtime: 'sdk', sdk_version: sdkVersion } },
+  adapters: {
+    pi: { runtime: 'sdk', sdk_version: sdkVersion },
+    'claude-code': { runtime: 'sdk', mode: 'interactive-text-only', sdk_version: JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')).packages['node_modules/@anthropic-ai/claude-agent-sdk'].version },
+  },
   external_dependencies: [
     { name: 'node', version: '>=22.19', required: true, why: 'runs worker/worker.mjs; a Pi turn also starts the Pi SDK on a node found on the worker PATH' },
     { name: '@earendil-works/pi-coding-agent', version: sdkVersion, required: false, why: 'only for Pi turns; installed separately, path given in the serve config' },
-    { name: 'claude', version: null, required: false, why: 'official Claude Code CLI, only for the readiness probe' },
+    { name: 'claude', version: null, required: false, why: 'official Claude Code CLI for the readiness probe and owner-interactive text chat' },
     { name: 'agy', version: null, required: false, why: 'official Antigravity CLI, only for the readiness probe' },
   ],
   files: listed,
