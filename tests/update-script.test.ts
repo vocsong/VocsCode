@@ -64,6 +64,7 @@ describe('update script', () => {
       // A real checkout-local executable holds its image open on Windows.
       // The updater must wait for its normal exit before replacing dependencies.
       const locked = phase === 'success' && process.platform === 'win32';
+      const owners: Array<number | undefined> = [];
       if (locked) {
         const dist = file('node_modules/electron/dist');
         mkdirSync(dist, { recursive: true });
@@ -73,13 +74,16 @@ describe('update script', () => {
           const native = 'rollup.win32-x64-msvc.node';
           copyFileSync(path.join(root, 'node_modules/@rollup/rollup-win32-x64-msvc', native),
             file('node_modules/' + native));
-          spawn(process.execPath, ['-e', "require('./node_modules/" + native + "'); setTimeout(() => {}, 5000)"],
-            { cwd: dir, stdio: 'ignore' });
+          owners.push(spawn(process.execPath, ['-e', "require('./node_modules/" + native + "'); setTimeout(() => {}, 5000)"],
+            { cwd: dir, stdio: 'ignore' }).pid);
         }
-        spawn(exe, ['-e', 'setTimeout(() => {}, 5000)'], { cwd: dir, stdio: 'ignore' });
+        owners.push(spawn(exe, ['-e', 'setTimeout(() => {}, 5000)'], { cwd: dir, stdio: 'ignore' }).pid);
       }
       const result = run('npm run update');
-      if (locked) expect(result.stdout).toContain('Waiting up to 2 minutes');
+      if (locked) {
+        const detected = result.stdout.match(/PIDs: ([\d, ]+)/)?.[1].split(', ').map(Number);
+        expect(detected, result.stderr).toEqual(expect.arrayContaining(owners));
+      }
       if (phase === 'interrupted') {
         expect(result.status).not.toBe(0);
         expect(readFileSync(file('node_modules/previous'), 'utf8')).toBe('recovered');

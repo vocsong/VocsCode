@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const state = '.vocs-update';
@@ -11,6 +11,7 @@ const backup = state + '/previous';
 const retired = state + '/retired';
 // Kernel ownership survives simultaneous retries and vanishes on process exit.
 // No protocol or data is served. A port collision fails closed.
+process.chdir(realpathSync.native(process.cwd()));
 const key = createHash('sha256').update(process.cwd().toLowerCase()).digest();
 const lock = createServer(socket => socket.destroy());
 const outputs = ['node_modules', 'out', 'relay/public/dashboard'];
@@ -29,7 +30,6 @@ function claim() {
     writeFileSync(marker, 'vocs-code updater');
   }
   if (readFileSync(marker, 'utf8') !== 'vocs-code updater') throw new Error('Unknown update directory');
-
 }
 
 // Match the checkout, never all Electron/Node apps. No forced termination.
