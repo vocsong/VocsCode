@@ -50,6 +50,7 @@ export interface SessionManagerDeps {
   gitnexusProxyPath?: string;
   /** Path to resources/mcp/vocs-memory.mjs, the Layer 2 wiki server. */
   memoryServerPath?: string;
+  mergeServerPath?: string;
   /** userData path, so the memory server can recall session history (search.db). */
   memoryUserData?: string;
   /** Mints a session's intelligence-gateway endpoint and token; null when the gateway is off. */
@@ -135,6 +136,8 @@ export interface ActiveSession {
   adapter: HarnessAdapter;
   /** Input acceptance is not a terminal turn observation (including ordinary source writers). */
   turnPending?: symbol;
+  /** Only a settled assistant message can end a fallback turn with a merge handoff. */
+  mergeHandoffText?: string;
   /** Claude's SDK queue does not report its length through session metadata. */
   routineQueuedBehindClaudeTurn?: symbol;
   turnBuilderScan?: AbortController;

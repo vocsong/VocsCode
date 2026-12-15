@@ -25,8 +25,8 @@ import type { Logger } from './log';
  * ahead of user-authored app instructions so user rules always take precedence.
  */
 export const TRANSCRIPT_LINK_PROMPT = [
-  'Link files as `[name](path)` or `[name](path#L10)`, external files as `[name](file:///abs/path)`. End folder paths with `/`: `[docs/](docs/)`. Embed local images as `![alt](path.png)`.',
-  'Use full `https://github.com/...` URLs for PRs, issues and CI runs.'
+  'Files: `[name](path)`, `[name](path#L10)`, `[name](file:///abs/path)`. End folder paths with `/`. Images: `![alt](path.png)`. PRs/issues/CI: full https://github.com/ URLs.',
+  'Only if ready except for human squash (no user hold), call request_pr_merge once. Not merged. Cursor/Codex exec instead end with this plain paragraph after a blank line:\nMerge handoff: <URL> @ <40-char head SHA> -> <base>\nSummary: <change>\nWhy you: <reason>'
 ].join('\n');
 
 /**
@@ -36,9 +36,9 @@ export const TRANSCRIPT_LINK_PROMPT = [
  * in history and export, and an engine that ignores the guidance loses nothing.
  */
 export const TRANSCRIPT_VISUALS_PROMPT = [
-  'Show, don\'t just tell. Include a visual when explaining structure, flow, state, UI or numeric comparisons (skip one-liners):',
-  '- ```mermaid for structure, flows, state or plans: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt, timeline, mindmap.',
-  '- ```chart for measured or sourced comparisons only. JSON: {"type":"bar","x":["A","B"],"series":[{"name":"ms","data":[12,18]}]}. Max 6 series; null = gap. Optional title, unit, xLabel, yLabel. Types: bar/area (stacked optional), line, scatter ([[x,y],…], omit x), pie/donut (1 series, 6 slices then Other).',
+  'Show, don\'t just tell. Use visuals (skip one-liners):',
+  '- ```mermaid for structure, flows, state or plans.',
+  '- ```chart measured/sourced comparisons only. JSON: {"type":"bar","x":["A","B"],"series":[{"name":"ms","data":[12,18]}]}. Max 6 series; null = gap. bar/area (stacked optional), line, scatter ([[x,y],…], omit x), pie/donut (1 series, 6 slices then Other).',
   '- ```html-preview for UI: static HTML/CSS, inline SVG or data: images; no scripts, network or external images. Theme: --fg, --fg-muted, --bg-elev, --border, --accent, --chart-1…6. ```html shows code.',
   '- Markdown tables for comparisons; task lists for checklists.'
 ].join('\n');

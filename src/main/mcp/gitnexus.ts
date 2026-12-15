@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { MCP_BUILTIN_IDS, type AppSettings, type McpServerDef } from '../../shared/types';
 
-export const GITNEXUS_SERVER_ID = MCP_BUILTIN_IDS[0];
+export const GITNEXUS_SERVER_ID = 'gitnexus';
 
 /** The one built-in server today; the id list is the shadow/exclusion key everywhere else. */
 export function isBuiltinServerId(id: string): boolean {

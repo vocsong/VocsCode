@@ -45,6 +45,19 @@ Dialects: `src/main/mcp/effective.ts`. Native client: `src/main/harness/native/m
 Pi bridge: `resources/pi/vocs-code-mcp.ts`. Codex suppression of app-owned names:
 `src/main/harness/codex-mcp-config.ts`.
 
+### Merge request cards
+
+`vocs-merge` exposes only `request_pr_merge` in Pi, Claude, Codex app-server, FreeHand and
+ACP clients (including Antigravity) that accept the server. Its runtime-scoped loopback
+capability posts a summary and reason with a canonical PR URL, reviewed head SHA and base.
+It cannot resolve cards, read GitHub credentials, or merge. Calls use normal tool permissions.
+Plan, controlled and managed sessions cannot post cards. The built-in switches apply to posting.
+
+Cursor and Codex exec instead end a completed reply with a separate three-line paragraph:
+`Merge handoff: <URL> @ <40-character SHA> -> <base>`, `Summary: <change>`, `Why you: <reason>`.
+This is untrusted text, not an approval. Only the owner's desktop confirmation can submit the
+GitHub squash draft from the card. Review PR opens the normal dialog for edits or other methods.
+
 ## 8. Trust, secrets, approvals
 
 **Repo servers are inert until enabled.** A cloned repo's `.mcp.json` is arbitrary code that

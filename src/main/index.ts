@@ -468,6 +468,7 @@ async function main(options?: DesktopAppOptions): Promise<void> {
     sharedGitnexus: () => sharedGitnexus.ensure(),
     gitnexusProxyPath: runtime.resource('mcp', 'gitnexus-scope.mjs'),
     memoryServerPath: runtime.resource('mcp', 'vocs-memory.mjs'),
+    mergeServerPath: runtime.resource('mcp', 'vocs-merge.mjs'),
     memoryUserData: userData,
     memoryGateway: (sessionId) => memoryGateway.attach(sessionId),
     hubServers: () => vocsHub.servers(),

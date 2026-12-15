@@ -199,6 +199,38 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
     return previewMerge(url);
   });
+  // An agent can suggest a target but never submit a decision. Resolve the host's original
+  // card, not a renderer-supplied draft, and hold the lock across both GitHub calls.
+  const resolving = new Set<string>();
+  handle('git:mergeCard', async (input) => {
+    const args = z.discriminatedUnion('action', [
+      z.strictObject({ sessionId: z.string(), itemId: z.string(), action: z.literal('dismiss') }),
+      target.extend({ itemId: z.string(), action: z.literal('squash'), head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().min(1),
+        title: z.string().min(1).max(1024).regex(/^[^\r\n\0]+$/), body: z.string().max(65536) })
+    ]).parse(input);
+    const { sessionId, itemId } = args;
+    const meta = ordinaryMeta(sessionId);
+    if (!meta || meta.archived || meta.config.permissionMode === 'plan') throw new Error('Unavailable in this session.');
+    if (resolving.has(itemId)) throw new Error('This merge request is already being handled.');
+    resolving.add(itemId);
+    try {
+      const item = (await sessions.transcript(sessionId)).find((row) => row.id === itemId);
+      if (item?.kind !== 'info' || !item.mergeRequest || item.mergeRequest.sessionId !== sessionId || item.mergeRequest.outcome) {
+        throw new Error('This merge request is no longer pending.');
+      }
+      if (args.action === 'dismiss') {
+        sessions.resolveMergeCard(sessionId, item, 'dismissed');
+        return { ok: true };
+      }
+      const { url, head, base } = item.mergeRequest;
+      if (args.url !== url || args.head !== head || args.base !== base) throw new Error('Review the original target first.');
+      const result = await mergePullRequest({ url, head, base, method: 'SQUASH', title: args.title, body: args.body }, true);
+      if (result.ok) sessions.resolveMergeCard(sessionId, item, 'merged');
+      return recordMerge(sessionId, result, base, `${githubRepoFromUrl(url)}#${parseGitHubPullRequestUrl(url)?.number}`);
+    } finally {
+      resolving.delete(itemId);
+    }
+  });
   handle('git:mergePullRequest', async (input) => {
     const { sessionId, ...request } = target.extend({
       method: z.enum(['MERGE', 'SQUASH']), head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().min(1),

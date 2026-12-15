@@ -454,6 +454,7 @@ export interface IpcContract {
   'git:pr': [{ sessionId: string; base: string; head?: string }, { ok: boolean; url?: string; output?: string }];
   /** Merges the open PR for the session's branch (or `head`); `base`, when given, must match the PR's target. */
   'git:merge': [{ sessionId: string; base?: string; head?: string }, { ok: boolean; url?: string; output?: string }];
+  'git:mergeCard': [{ sessionId: string; itemId: string; action: 'dismiss' } | { sessionId: string; itemId: string; action: 'squash'; url: string; head: string; base: string; title: string; body: string }, { ok: boolean; output?: string }];
   'git:mergePreview': [{ sessionId: string; url: string }, GitMergePreview | { error: string }];
   'git:mergePullRequest': [GitMergeRequest & { sessionId: string }, { ok: boolean; url?: string; output?: string }];
   'git:branches': [{ sessionId: string }, { current?: string; branches: GitBranchInfo[] }];

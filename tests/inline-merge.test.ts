@@ -1,0 +1,60 @@
+import { expect, it } from 'vitest';
+import { isWorkItem } from '../src/renderer/src/components/transcript/grouping';
+import { handoffSuggestion, mergeSuggestion } from '../src/main/merge-suggestion';
+import { MergeGateway } from '../src/main/mcp/merge-gateway';
+import { connectServer } from '../src/main/mcp/client';
+import { resolveForSession } from '../src/main/mcp';
+import { defaultSettings } from '../src/main/settings';
+import path from 'node:path';
+
+const suggestion = { url: 'https://github.com/acme/repo/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Ship the widget.', reason: 'Access rules changed.' };
+const card = { id: 'merge_1', ts: 1, kind: 'info', level: 'info', text: 'Merge requested', mergeRequest: { ...suggestion, sessionId: 's_test', source: 'tool' } } as const;
+
+it('keeps a posted merge request visible after the agent finishes work', () => {
+  expect(isWorkItem(card)).toBe(false);
+});
+
+it('recognizes only a complete, bounded final handoff', () => {
+  const text = `Merge handoff: ${suggestion.url} @ ${suggestion.head} -> main\nSummary: Ship the widget.\nWhy you: Access rules changed.`;
+  expect(handoffSuggestion(`Done.\n\n${text}`)).toEqual(suggestion);
+  for (const sample of [`> ${text}`, '```\n\n' + text, `${text}\nMore.`, text.replace('github.com', 'github.com.example'), text.replace(suggestion.head, 'aaaaaa'), text.replace('main', 'bad branch')]) {
+    expect(handoffSuggestion(sample)).toBeUndefined();
+  }
+});
+
+it('delivers the real MCP tool only to supported harnesses, scopes it and never accepts a decision', async () => {
+  const gateway = new MergeGateway();
+  const received: unknown[] = [];
+  let current = true;
+  const endpoint = await gateway.open('s', () => current, input => {
+    if (!mergeSuggestion.safeParse(input).success) return false;
+    received.push(input);
+    return true;
+  });
+  const scope = { cwd: process.cwd(), projectRoot: process.cwd(), sessionId: 's', settings: defaultSettings() };
+  const deps = { getSecret: async () => undefined, mergeServerPath: path.resolve('resources/mcp/vocs-merge.mjs'), mergeEndpoint: async () => endpoint };
+  try {
+    if (!endpoint) throw new Error('Expected merge endpoint');
+    for (const headers of [{ authorization: 'Bearer invalid' }, { authorization: `Bearer ${endpoint.token}`, origin: 'https://example.org' }]) {
+      const response = await fetch(endpoint.url, { method: 'POST', headers: new Headers(Object.entries(headers)), body: JSON.stringify(suggestion) });
+      expect(response.status).toBe(403);
+    }
+    for (const harness of ['pi', 'claude', 'codex', 'acp', 'antigravity', 'freehand', 'cursor', 'codex-exec'] as const) {
+      const server = (await resolveForSession({ ...scope, harness }, deps)).find(s => s.def.id === 'vocs-merge');
+      if (harness === 'cursor' || harness === 'codex-exec') { expect(server).toBeUndefined(); continue; }
+      expect(server?.secretEnvKeys).toContain('VOCS_MERGE_TOKEN');
+      if (harness !== 'pi') continue;
+      if (!server) throw new Error('Missing merge tool');
+      const connection = await connectServer(server.def, { cwd: scope.cwd });
+      try {
+        expect(connection.tools.map(t => t.name)).toEqual(['request_pr_merge']);
+        expect((await connection.call('request_pr_merge', suggestion)).output).toContain('Not merged');
+        expect((await connection.call('request_pr_merge', { ...suggestion, action: 'confirm' })).isError).toBe(true);
+        current = false;
+        expect((await connection.call('request_pr_merge', suggestion)).isError).toBe(true);
+        expect(received).toEqual([suggestion]);
+      } finally { await connection.close(); }
+    }
+    expect((await resolveForSession({ ...scope, harness: 'pi', readOnly: true }, deps)).some(s => s.def.id === 'vocs-merge')).toBe(false);
+  } finally { gateway.revoke('s'); }
+});

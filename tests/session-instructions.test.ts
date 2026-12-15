@@ -94,6 +94,25 @@ const config = (harness: HarnessId, appendSystemPrompt = '  Session instructions
 
 // These all share the existing first-message priming contract, not a replacement system prompt.
 describe('session instruction preamble', () => {
+  it.each(['cursor', 'codex-exec', 'pi'] as const)('delivers only a completed fallback merge handoff in %s', async harness => {
+    const { manager, store } = await fixture();
+    const meta = await manager.create({ config: { ...config(harness), permissionMode: 'auto' }, title: 'Review' });
+    await manager.send(meta.id, { text: 'Report' });
+    const ctx = script.contexts.at(-1);
+    if (!ctx) throw new Error('No harness');
+    const text = `Merge handoff: https://github.com/o/r/pull/7 @ ${'a'.repeat(40)} -> main\nSummary: Fix exports.\nWhy you: Permissions.`;
+    const cards = async () => (await manager.transcript(meta.id)).filter(item => item.kind === 'info' && item.mergeRequest);
+    ctx.emit({ type: 'item.upsert', item: { id: 'reply', kind: 'assistant', ts: 3, text, streaming: true } });
+    ctx.emit({ type: 'item.upsert', item: { id: 'partial', kind: 'turn', ts: 3, status: 'completed' } });
+    expect(await cards()).toEqual([]);
+    ctx.emit({ type: 'item.upsert', item: { id: 'reply', kind: 'assistant', ts: 3, text } });
+    ctx.emit({ type: 'item.upsert', item: { id: 'final', kind: 'turn', ts: 4, status: 'completed' } });
+    if (harness === 'pi') return expect(await cards()).toEqual([]);
+    expect(await cards()).toMatchObject([{ mergeRequest: { sessionId: meta.id, reason: 'Permissions.', source: 'handoff' } }]);
+    await manager.stopAll();
+    expect((await store.readTranscript(meta.id)).filter(item => item.kind === 'info' && item.mergeRequest)).toHaveLength(1);
+  });
+
   it.each(['codex', 'codex-exec', 'cursor', 'acp', 'freehand'] as const)('primes %s once, in app/session/knowledge order, without changing the transcript', async (harness) => {
     const { manager, store } = await fixture();
     const meta = await manager.create({ config: config(harness), title: 'Instruction fixture' });
