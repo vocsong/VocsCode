@@ -64,6 +64,12 @@ export function HarnessLogo({ harness, piRuntime }: { harness: string; piRuntime
         </svg>
       );
     }
+    case 'freehand':
+      return (
+        <svg className="harness-logo" data-logo="freehand" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 17C5 7 11 2 12 5c1 3-6 15-7 14s8-11 9-8-5 10 0 6l4-4 1 3 2-1" />
+        </svg>
+      );
     case 'antigravity': {
       const clipId = `${uid}-ag-clip`;
       const greenId = `${uid}-ag-green`;

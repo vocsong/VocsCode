@@ -9,7 +9,7 @@ import { normalizeBranchPrefix, normalizeCustomBranchPrefixes } from '../shared/
 import { assertEndpointUrl } from '../shared/endpoint-policy';
 import { isAutoCompactionThreshold } from '../shared/compaction';
 import { DEFAULT_DICTATION, DICTATION_IDLE_MINUTES, localModel, type DictationSettings } from '../shared/dictation';
-import { HARNESSES, PERMISSION_MODE_LABELS, isEffortLevel } from '../shared/harness-meta';
+import { HARNESS_BY_ID, PERMISSION_MODE_LABELS, isEffortLevel } from '../shared/harness-meta';
 import { DEFAULT_HOUSEKEEP_RECENT_DAYS, normalizeHousekeepRecentDays } from '../shared/housekeep';
 import { pruneModelOverrides } from '../shared/model-overrides';
 import { resolveNotificationBanners } from '../shared/notification-banners';
@@ -227,6 +227,7 @@ export function defaultSettings(): AppSettings {
     soundOnApproval: false,
     notificationSounds: resolveNotificationSounds(undefined),
     notificationBanners: resolveNotificationBanners(undefined),
+    autoUpdateManagedHarnesses: false,
     binaries: {},
     remote: { enabled: false },
     claude: { runtime: 'auto', useProviderKey: false, settingSources: ['user', 'project', 'local'] },
@@ -270,7 +271,7 @@ function normalizeModelRefMap(stored: unknown): Partial<Record<HarnessId, ModelR
   if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return undefined;
   const out: Partial<Record<HarnessId, ModelRef>> = {};
   for (const [id, raw] of Object.entries(stored as Record<string, unknown>)) {
-    if (!HARNESSES.some((h) => h.id === id)) continue;
+    if (!Object.hasOwn(HARNESS_BY_ID, id)) continue;
     const m = normalizeModelRef(raw);
     if (m) out[id as HarnessId] = m;
   }
@@ -289,7 +290,7 @@ export function normalizeFolderSessionDefaults(stored: unknown): Record<string, 
     if (!root || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const s = raw as Record<string, unknown>;
     const d: FolderSessionDefaults = {};
-    if (typeof s.harness === 'string' && HARNESSES.some((h) => h.id === s.harness)) d.harness = s.harness as HarnessId;
+    if (typeof s.harness === 'string' && Object.hasOwn(HARNESS_BY_ID, s.harness)) d.harness = s.harness as HarnessId;
     const models = normalizeModelRefMap(s.modelByHarness);
     if (models) d.modelByHarness = models;
     if (isEffortLevel(s.effort)) d.effort = s.effort;
@@ -385,7 +386,8 @@ export function normalizeMcpServers(stored: unknown): McpServerDef[] {
       def.headers = strMap(s.headers);
     }
     if (Array.isArray(s.harnesses)) {
-      const ids = s.harnesses.filter((h): h is HarnessId => typeof h === 'string' && HARNESSES.some((d) => d.id === h));
+      // Dropping a retired-only restriction would make the server available to every harness.
+      const ids = s.harnesses.filter((h): h is HarnessId => typeof h === 'string' && Object.hasOwn(HARNESS_BY_ID, h));
       if (ids.length) def.harnesses = ids;
     }
     if (typeof s.timeoutMs === 'number' && s.timeoutMs > 0) def.timeoutMs = Math.round(s.timeoutMs);
@@ -500,6 +502,7 @@ export function normalizeSettings(stored: Partial<AppSettings> | undefined): App
     notificationBanners: resolveNotificationBanners(stored.notificationBanners),
     // An effort level removed from the app (or a harness-specific value written by an older build) falls back to the harness default.
     defaultEffort: isEffortLevel(stored.defaultEffort) ? stored.defaultEffort : undefined,
+    autoUpdateManagedHarnesses: stored.autoUpdateManagedHarnesses === true,
     binaries: { ...d.binaries, ...(stored.binaries ?? {}) },
     claude: { ...d.claude, ...(stored.claude ?? {}) },
     codex: { ...d.codex, ...(stored.codex ?? {}) },

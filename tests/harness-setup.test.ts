@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { spawn, SpawnOptions } from 'node:child_process';
+import { execFile, spawn as nodeSpawn, type spawn, type SpawnOptions } from 'node:child_process';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSettings } from '../src/main/settings';
 import { loginArgs, openAntigravityUsage, openHarnessLogin, readHarnessSetup } from '../src/main/harness-setup';
@@ -24,7 +25,8 @@ beforeEach(async () => {
   runtime = {
     runtimePaths: { appRoot: dir, appRuntimeDir: path.join(dir, "app runtime's $(literal) & space"), resourcesDir: dir },
     availability: vi.fn().mockResolvedValue({ available: true, authenticated: true, authMethod: 'subscription', source: 'bundled' }),
-    resolve: vi.fn().mockReturnValue({ path: path.join(dir, "vendor's $(literal) & cli.exe"), source: 'bundled' })
+    resolve: vi.fn().mockReturnValue({ path: path.join(dir, "vendor's $(literal) & cli.exe"), source: 'bundled' }),
+    resource: vi.fn((...segments: string[]) => path.join(dir, 'resources', ...segments))
   } as unknown as RuntimeResolver;
   which.mockImplementation((tool: string) => path.join(dir, `${tool}.exe`));
   capture.mockResolvedValue({ code: 0, stdout: 'v22.19.0', stderr: '' });
@@ -179,7 +181,60 @@ describe('vendor-owned sign-in launch', () => {
     expect(broker).not.toContain('-NoNewWindow');
     expect(broker).not.toContain('-RedirectStandard');
     expect(opts.windowsHide).toBe(true);
+    expect(opts.detached).toBe(false);
   });
+  it('starts the Windows PowerShell broker attached for FreeHand when Windows Terminal is absent', async () => {
+    const mockPs = path.join(dir, 'powershell.exe');
+    which.mockImplementation((tool: string) => tool === 'powershell' ? mockPs : null);
+    await expect(openHarnessLogin(runtime, 'freehand', false, { platform: 'win32', which, spawn: launch as typeof spawn })).resolves.toEqual({ ok: true });
+    const [exe, args, opts] = launch.mock.calls[0]! as [string, string[], SpawnOptions];
+    expect(exe).toBe(mockPs);
+    expect(opts.windowsHide).toBe(true);
+    expect(opts.detached).toBe(false);
+    const broker = Buffer.from(args[args.indexOf('-EncodedCommand') + 1]!, 'base64').toString('utf16le');
+    const inner = Buffer.from(/-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(broker)?.[1] ?? '', 'base64').toString('utf16le');
+    expect(inner).toContain('bridge.py');
+    expect(inner).toContain("'login'");
+  });
+  it.runIf(process.platform === 'win32')('runs the real Windows PowerShell broker so the interactive sign-in command executes', async () => {
+    const realPs = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const marker = path.join(dir, 'sign-in-ran.txt');
+    const fakeCli = path.join(dir, 'fake-login.cmd');
+    await fs.writeFile(fakeCli, `@echo off\r\n> "${marker}" echo %*\r\n`, 'utf8');
+    const realRuntime = {
+      runtimePaths: { appRoot: dir, appRuntimeDir: path.join(dir, 'real-runtime'), resourcesDir: dir },
+      availability: runtime.availability,
+      resolve: vi.fn().mockReturnValue({ path: fakeCli, source: 'system' }),
+      resource: runtime.resource
+    } as unknown as RuntimeResolver;
+    let innerEncoded = '';
+    const spySpawn = ((command: string, spawnArgs: readonly string[], spawnOpts: SpawnOptions) => {
+      const encodedArg = spawnArgs[spawnArgs.indexOf('-EncodedCommand') + 1] ?? '';
+      const text = Buffer.from(encodedArg, 'base64').toString('utf16le');
+      innerEncoded = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(text)?.[1] ?? '';
+      return nodeSpawn(command, spawnArgs, spawnOpts);
+    }) as typeof spawn;
+    try {
+      await expect(openHarnessLogin(realRuntime, 'codex', false, {
+        platform: 'win32',
+        which: (tool) => (tool === 'powershell' ? realPs : null),
+        spawn: spySpawn
+      })).resolves.toEqual({ ok: true });
+      let ran = '';
+      const deadline = Date.now() + 8_000;
+      while (Date.now() < deadline) {
+        ran = await fs.readFile(marker, 'utf8').catch(() => '');
+        if (ran.trim()) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      expect(ran.trim()).toBe('login');
+    } finally {
+      if (innerEncoded) {
+        const cleanup = `Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${innerEncoded}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+        await promisify(execFile)(realPs, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', cleanup], { windowsHide: true }).catch(() => {});
+      }
+    }
+  }, 15_000);
   it('uses separate arguments for a Linux terminal instead of a shell interpolation', async () => {
     await expect(openHarnessLogin(runtime, 'codex', true, { platform: 'linux', which, spawn: launch as typeof spawn })).resolves.toEqual({ ok: true });
     const [, args] = launch.mock.calls[0]!;
@@ -247,13 +302,13 @@ describe('user-driven Antigravity usage launch', () => {
     for (const key of accountOverrides) vi.stubEnv(key === 'GOOGLE_API_KEY' ? 'google_api_key' : key, fixtureCredential);
   });
 
-  function recordedLaunch() {
+  function recordedLaunch(expectedDetached = true) {
     expect(runtime.resolve).toHaveBeenCalledExactlyOnceWith('agy');
     expect(runtime.availability).not.toHaveBeenCalled();
     expect(capture).not.toHaveBeenCalled();
     expect(launch).toHaveBeenCalledOnce();
     const [exe, args, { env, ...options }] = launch.mock.calls[0]! as [string, string[], SpawnOptions];
-    expect(options).toMatchObject({ cwd, detached: true, stdio: 'ignore' });
+    expect(options).toMatchObject({ cwd, detached: expectedDetached, stdio: 'ignore' });
     expect(options).not.toHaveProperty('shell');
     expect(env?.HOME).toBe(dir);
     const envKeys = Object.keys(env ?? {}).map((key) => key.toUpperCase());
@@ -278,7 +333,7 @@ describe('user-driven Antigravity usage launch', () => {
     const wt = path.join(dir, 'wt.exe');
     which.mockImplementation((tool: string) => tool === 'powershell' ? powershell : tool === 'wt' && hasWt ? wt : null);
     await expect(openUsage('win32')).resolves.toEqual({ ok: true });
-    const [exe, args, options] = recordedLaunch();
+    const [exe, args, options] = recordedLaunch(hasWt);
     expect(exe).toBe(hasWt ? wt : powershell);
     expect(options.windowsHide).toBe(!hasWt);
     let encoded = args.at(-1)!;

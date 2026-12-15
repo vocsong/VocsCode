@@ -281,10 +281,10 @@ export default function schedule(pi: Pi) {
   pi.registerTool({
     name: 'schedule',
     label: 'Schedule routines',
-    description: 'Add, list, remove, pause, or resume prompts scheduled for this Pi session.',
-    promptSnippet: 'Schedule prompts on an interval, at a daily time, or after a delay.',
+    description: 'Add, list, remove, pause or resume scheduled prompts in this Pi session.',
+    promptSnippet: 'Manage scheduled prompts',
     promptGuidelines: [
-      'Use schedule when the user asks to repeat work on an interval, at a daily time, or after a delay.',
+      'Use schedule when asked to run work at intervals, daily or after a delay.',
       `Before using schedule, read ${skillPath()}.`
     ],
     parameters: {

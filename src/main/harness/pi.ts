@@ -2,17 +2,20 @@ import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { parseQuestionPayload, QUESTION_MARKER, QUESTION_RESPONSE_LIMIT, QUESTION_TOOL } from '../../../resources/pi/question-tool';
 import { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../../../resources/pi/vocs-code-fast-mode';
+import { PI_MODELS_SYNC_COMMAND, PI_MODELS_SYNC_MARKER } from '../../../resources/pi/vocs-code-models';
 import { SUBAGENT_CONTROL_COMMAND, SUBAGENT_CONTROL_MARKER, type SubagentControlKind } from '../../../resources/pi/subagent-control';
+import { CONTEXT_TRACE_MARKER, parseContextTrace } from '../../../resources/pi/context-trace';
+import { JsonlContextTraceStore, type ContextTraceStore } from '../context-engine/trace-store';
 import { isEffortLevel } from '../../shared/harness-meta';
 import type { OngoingItem } from '../../shared/ongoing';
 import { questionResponse } from '../../shared/question-response';
 import type { EffortLevel, FileChange, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
-import { mergePiCatalog } from '../models/pi-catalog';
+import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { findContextWindow, modelsForProvider } from '../models/static-models';
 import { LineSplitter, deferred, errorMessage, shortId, truncate, withTimeout, type Deferred } from '../util/async';
 import { reportHarnessCommands } from './commands';
 import { OPTIONS_ALLOW_DENY } from './permissions';
-import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode } from './pi-launch';
+import { checkMissingPiSessionDir, preparePiLaunch, writePiEffortConfig, writePiPermissionMode, writePiSupplementalModels } from './pi-launch';
 import { listPiModels, PI_ENV_KEYS, piHarnessCommands, piModelToInfo, piThinkingLevel, type PiModel } from './pi-models';
 import { piSdkStartupError } from '../pi/sdk-runtime';
 import { PI_SUBAGENT_MARKER, PiSubagentTracker, SUBAGENT_TOOLS } from './pi-subagents';
@@ -55,13 +58,17 @@ export class PiAdapter implements HarnessAdapter {
   private transportError: Error | null = null;
   private modeFile: string | null = null;
   private extensionNonce = '';
+  /** Set only while the running Pi SDK process was launched with metadata context tracing. */
+  private contextTrace: ContextTraceStore | undefined;
   private extensionCapabilities = new Set<string>();
   /** Desktop Stop/Steer requests awaiting the subagents extension's receipt, by request id. */
   private readonly subagentControls = new Map<string, { runId: string; kind: SubagentControlKind; ack: Deferred<void> }>();
+  private readonly modelSyncs = new Map<string, Deferred<void>>();
   private extensionFailure: string | null = null;
   private runtimeMode: 'sdk' | 'cli' = 'cli';
   private removePromptFiles?: () => Promise<void>;
   private effortFile: string | null = null;
+  private modelsFile: string | null = null;
   private settling = false;
   private turnFinishing: Promise<void> | null = null;
   private statsOverlapped = false;
@@ -124,6 +131,10 @@ export class PiAdapter implements HarnessAdapter {
     });
     this.modeFile = launch.modeFile;
     this.effortFile = launch.effortFile;
+    this.modelsFile = launch.modelsFile;
+    this.contextTrace = launch.contextTrace === 'metadata'
+      ? JsonlContextTraceStore.forSession(this.ctx.sessionDir, (message) => this.ctx.log('warn', `pi: ${message}`))
+      : undefined;
 
     if (this.stopping) {
       await launch.removePromptFiles?.();
@@ -146,13 +157,21 @@ export class PiAdapter implements HarnessAdapter {
     const splitter = new LineSplitter((line) => { if (this.child === child) this.handleLine(line); });
     child.stdout?.on('data', (d: Buffer) => splitter.push(d));
     let sdkStderrTail = Buffer.alloc(0);
-    const cliStderr = new LineSplitter((line) => this.ctx.log('debug', `[pi] ${line}`));
+    // Pi prints why it refused to start (an extension that failed to load, a bad flag) on stderr.
+    const cliStderrTail: string[] = [];
+    const cliStderr = new LineSplitter((line) => {
+      this.ctx.log('debug', `[pi] ${line}`);
+      if (ready) return;
+      cliStderrTail.push(line);
+      if (cliStderrTail.length > 8) cliStderrTail.shift();
+    });
     child.stderr?.on('data', (d: Buffer) => {
       if (launch.mode === 'cli') cliStderr.push(d);
       else if (!ready) sdkStderrTail = Buffer.concat([sdkStderrTail, d.subarray(-2048)]).subarray(-2048);
     });
     child.on('close', (code) => {
       if (this.child !== child) return;
+      if (launch.mode === 'cli') cliStderr.flush(); // Keep a last line Pi wrote without a newline.
       this.exited = true;
       this.extensionCapabilities.clear();
       this._busy = false;
@@ -196,6 +215,7 @@ export class PiAdapter implements HarnessAdapter {
       this.refreshCommands();
     } catch (error) {
       const checkFolder = startupErrno === 'ENOENT' && error === this.transportError;
+      if (launch.mode === 'cli' && cliStderrTail.length) this.ctx.log('warn', `[pi] stderr before startup failed:\n${cliStderrTail.join('\n')}`);
       await this.dispose();
       if (checkFolder && await checkMissingPiSessionDir(meta.cwd)) {
         throw new Error(`Pi could not start: session folder is missing or not a directory: ${meta.cwd}. Restore the folder or use an existing worktree.`);
@@ -226,6 +246,8 @@ export class PiAdapter implements HarnessAdapter {
     this.usage.rejectFastModeChange(error);
     for (const control of this.subagentControls.values()) control.ack.reject(error);
     this.subagentControls.clear();
+    for (const sync of this.modelSyncs.values()) sync.reject(error);
+    this.modelSyncs.clear();
   }
 
   private throwTransportError(): void {
@@ -271,7 +293,12 @@ export class PiAdapter implements HarnessAdapter {
       } else if (ev.success === false) this.ctx.log('warn', `[pi] ${formatEventValue(ev.command)}: ${formatEventValue(ev.error)}`);
       return;
     }
-    if (this.stopping) return;
+    if (this.stopping) {
+      // A trace record written just before exit still counts; it changes nothing in the session.
+      if (this.contextTrace && type === 'extension_ui_request' && ev.method === 'notify' && typeof ev.message === 'string' &&
+          ev.message.startsWith(CONTEXT_TRACE_MARKER)) this.handleExtensionNotification(ev.message);
+      return;
+    }
     // A new extension-started run can arrive while the old run's stats are in flight. Do not
     // mix its usage/stop reason into the old turn or let old bookkeeping publish a stale idle.
     const customMessage = (type === 'message_start' || type === 'message_end') && (ev.message as { role?: string } | undefined)?.role === 'custom';
@@ -625,12 +652,17 @@ export class PiAdapter implements HarnessAdapter {
       this.handleSubagentEvent(message.slice(PI_SUBAGENT_MARKER.length));
       return true;
     }
-    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, SUBAGENT_CONTROL_MARKER].find((prefix) => message.startsWith(prefix));
+    // Trace markers are ours only while tracing is on; otherwise the notice is handled as before.
+    const marker = [PI_READY_MARKER, PI_EXTENSION_ERROR_MARKER, PI_TOOL_INPUT_MARKER, PI_FAST_MODE_MARKER, PI_MODELS_SYNC_MARKER, SUBAGENT_CONTROL_MARKER,
+      ...(this.contextTrace ? [CONTEXT_TRACE_MARKER] : [])].find((prefix) => message.startsWith(prefix));
     if (!marker) return false;
     try {
       const payload = JSON.parse(message.slice(marker.length)) as Record<string, unknown>;
       if (!payload || payload.version !== 1 || !this.extensionNonce || payload.nonce !== this.extensionNonce) return true;
-      if (marker === SUBAGENT_CONTROL_MARKER) {
+      if (marker === PI_MODELS_SYNC_MARKER) {
+        const pending = typeof payload.requestId === 'string' ? this.modelSyncs.get(payload.requestId) : undefined;
+        if (pending && payload.ok === true) pending.resolve();
+      } else if (marker === SUBAGENT_CONTROL_MARKER) {
         const control = typeof payload.requestId === 'string' ? this.subagentControls.get(payload.requestId) : undefined;
         if (control && control.runId === payload.runId && control.kind === payload.kind) {
           if (payload.ok === true) control.ack.resolve();
@@ -638,7 +670,7 @@ export class PiAdapter implements HarnessAdapter {
         }
       } else if (marker === PI_FAST_MODE_MARKER) {
         this.usage.handleFastModeNotification(payload);
-      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode')) {
+      } else if (marker === PI_READY_MARKER && (payload.capability === 'approvals' || payload.capability === 'tools' || payload.capability === 'subagents' || payload.capability === 'subagent-control' || payload.capability === 'mcp' || payload.capability === 'fast-mode' || payload.capability === 'models')) {
         if (payload.ready === false) this.extensionCapabilities.delete(payload.capability);
         else this.extensionCapabilities.add(payload.capability);
       } else if (marker === PI_EXTENSION_ERROR_MARKER) {
@@ -646,6 +678,11 @@ export class PiAdapter implements HarnessAdapter {
         this.extensionCapabilities.clear();
       } else if (marker === PI_TOOL_INPUT_MARKER) {
         this.updateToolInput(payload.toolCallId, payload.toolName, payload.input);
+      } else if (marker === CONTEXT_TRACE_MARKER) {
+        const store = this.contextTrace;
+        const record = parseContextTrace(payload.record);
+        if (store && record) store.append(record);
+        else this.ctx.log('warn', 'pi: dropped a malformed context trace record');
       }
     } catch {
       this.ctx.log('warn', 'pi: malformed extension capability notification');
@@ -854,11 +891,57 @@ export class PiAdapter implements HarnessAdapter {
   }
 
   async setModel(model: ModelRef): Promise<void> {
-    await this.request('set_model', { provider: model.provider, modelId: model.model });
+    try {
+      await this.request('set_model', { provider: model.provider, modelId: model.model });
+    } catch (e) {
+      if (!/model not found/i.test(errorMessage(e)) || !(await this.syncSupplementalModel(model))) throw e;
+      await this.request('set_model', { provider: model.provider, modelId: model.model });
+    }
     this.ctx.updateMeta({ activeModel: model });
     this.activeModelContextWindow = this.resolveContextWindow(model.provider, model.model);
     this.usage.reportModelSwitch(model.provider, model.model);
     await writePiEffortConfig(this.ctx, this.effortFile, this.ctx.effort(), model);
+  }
+
+  private async syncSupplementalModel(model: ModelRef): Promise<boolean> {
+    const canSync = () => this.child && !this.exited && !this.stopping && !this.busy && !this.turnFinishing &&
+      this.extensionNonce && this.extensionCapabilities.has('models');
+    if (!this.modelsFile || !canSync()) return false;
+    // Only sync models that genuinely exist in the host's trusted supplement list (never arbitrary
+    // custom IDs or typos), and verify our extension uniquely owns the slash command so Pi can
+    // never forward the command or its nonce to the model as a user turn.
+    const entries = await writePiSupplementalModels(this.ctx, this.modelsFile, this.runtimeMode);
+    if (!entries.some((entry) => entry.provider === model.provider && entry.id === model.model)) return false;
+    try {
+      const listed = await withTimeout(this.request<{ commands?: { name?: unknown; source?: unknown }[] }>('get_commands'), 5_000, 'pi get_commands');
+      const claims = (listed?.commands ?? []).filter(({ name, source }) => source === 'extension' &&
+        (name === PI_MODELS_SYNC_COMMAND || (typeof name === 'string' && name.startsWith(`${PI_MODELS_SYNC_COMMAND}:`))));
+      if (claims.length !== 1 || claims[0]?.name !== PI_MODELS_SYNC_COMMAND) return false;
+    } catch (e) {
+      this.ctx.log('debug', `pi supplemental model sync skipped (get_commands failed): ${errorMessage(e)}`);
+      return false;
+    }
+    // Input or a turn transition may have arrived during the file write or command lookup.
+    if (!canSync()) return false;
+    const requestId = randomUUID();
+    const ack = deferred<void>();
+    this.modelSyncs.set(requestId, ack);
+    try {
+      await withTimeout(
+        Promise.all([
+          this.request('prompt', { message: `/${PI_MODELS_SYNC_COMMAND} ${JSON.stringify({ nonce: this.extensionNonce, requestId })}` }),
+          ack.promise
+        ]),
+        5_000,
+        'Pi supplemental model sync'
+      );
+      return true;
+    } catch (syncError) {
+      this.ctx.log('debug', `pi supplemental model sync did not confirm: ${errorMessage(syncError)}`);
+      return false;
+    } finally {
+      this.modelSyncs.delete(requestId);
+    }
   }
 
   async setFastMode(enabled: boolean): Promise<void> {
@@ -948,7 +1031,11 @@ export class PiAdapter implements HarnessAdapter {
     try {
       const res = await withTimeout(this.request<{ models: PiModel[] }>('get_available_models'), 20_000, 'get_available_models');
       const models = res.models.map(piModelToInfo);
-      this.models = this.runtimeMode === 'sdk' ? models : mergePiCatalog(models, this.ctx.settings());
+      const codex = codexModelsForPi((await this.ctx.cachedCodexModels?.().catch((e) => {
+        this.ctx.log('debug', `cached codex models read failed: ${errorMessage(e)}`);
+        return [];
+      })) ?? []);
+      this.models = this.runtimeMode === 'sdk' ? models : mergePiCatalog(models, this.ctx.settings(), undefined, codex);
       return this.models;
     } catch (e) {
       this.ctx.log('warn', `get_available_models failed: ${errorMessage(e)}`);
@@ -975,9 +1062,21 @@ export class PiAdapter implements HarnessAdapter {
       // The graceful stdin-EOF shutdown.
       try {
         if (child) await shutdownChild(child, 1500);
+        // Exit can arrive before Pi's stdout drains. With tracing on, read the last frames (the
+        // final trace record among them) before the store is flushed; bounded, never a hang.
+        const stdout = child?.stdout;
+        if (this.contextTrace && stdout && !stdout.destroyed && !stdout.readableEnded) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 1_000);
+            stdout.once('close', () => { clearTimeout(timer); resolve(); });
+            stdout.once('end', () => { clearTimeout(timer); resolve(); });
+          });
+        }
       } finally {
         await this.removePromptFiles?.();
         this.removePromptFiles = undefined;
+        // Records that arrived before the child stopped still reach the file; the store never throws.
+        await this.contextTrace?.flush();
       }
       this.child = null;
       this.exited = true;

@@ -1,6 +1,6 @@
 # Vocs Engine: headless session runtime
 
-**Status:** Signed off by the owner · 6 December 2026 · reviewed against the repository at `bc72102b` and draft PR 920; amendments in [section 11](#11-review-amendments), plan in [section 12](#12-implementation-plan)  
+**Status:** Signed off by the owner · 6 December 2026 · reviewed against the repository at `bc72102b` and draft PR 920; amendments in [section 11](#11-review-amendments) (A12 added 9 December 2026), plan in [section 12](#12-implementation-plan)  
 **Scope:** Standalone local pilot, with a contract that later supports Vocs Bots and other bot clients. This document does not authorize deployment, provider login, migration or unattended execution.
 
 ## 1. Outcome
@@ -102,7 +102,7 @@ Every response states a stable result or error code and enough safe detail to ac
 ```json
 {"v":1,"request_id":"rq_17","intent_id":"intent_42","op":"turn.submit","session_id":"s_01","controller_generation":3,"expected_revision":12,"input":{"text":"Run the offline fixture"}}
 {"v":1,"request_id":"rq_17","outcome":"accepted","operation_id":"op_42","session_id":"s_01","revision":13}
-{"v":1,"session_id":"s_01","seq":14,"kind":"approval.requested","data":{"approval_id":"a_09","revision":1,"attempt_id":"r_02"}}
+{"v":1,"session_id":"s_01","seq":14,"revision":7,"ts_ms":1796562949194,"actor":{"type":"worker","id":"r_02"},"kind":"approval.requested","data":{"approval_id":"a_09","attempt_id":"r_02","request":{"title":"Write file"}}}
 ```
 
 ### Transport and persistence
@@ -240,15 +240,18 @@ Findings from checking this spec and draft PR 920 against the code. Where an ame
 
 | ID | Amendment | Why |
 |---|---|---|
-| A01 | **Sequence and revision are separate.** `seq` numbers every event in an Engine Session. `revision` changes only on a control transition: admission, control change, an approval opening or closing, stop requested, a terminal or unknown outcome, reconcile. `turn.submit` and `controller.*` take `expected_revision`. `session.stop` takes only the controller generation and is idempotent per attempt. `approval.decide` binds to the approval ID and attempt, not the Session revision. | With one counter, any worker event invalidates the controller's view. PR 920 rejects a stop when one worker event lands first; with transcript events a stop could never be admitted. |
+| A01 | **Sequence and revision are separate.** `seq` numbers every event in an Engine Session. `revision` changes on Session creation or supersession, turn admission, controller changes, approval opening or closing, a stop request, a terminal or unknown outcome, reconciliation, and `writer.started`, `writer.stopped` or `writer.reconciled`. `turn.submit` and `controller.*` take `expected_revision`. `session.stop` takes only the controller generation and is idempotent per attempt. `approval.decide` binds to the approval ID and attempt, not the Session revision. | With one counter, any worker event invalidates the controller's view. PR 920 rejects a stop when one worker event lands first; with transcript events a stop could never be admitted. |
 | A02 | **Dispatch can fail.** The lifecycle is admitted → starting → running. An attempt can end `failed` from admitted or starting with a dispatch reason. An observation about an attempt already admitted is never refused because a limit was reached; limits refuse new admissions. | PR 920 cannot record a worker that never starts, and its record cap can strand an admitted attempt. |
 | A03 | **`session.reconcile` resolves unknown.** The current controller records what the owner established about an unknown attempt: `interrupted` with a reason, and whether its writer is confirmed stopped. It never records completion. A successor on the same workspace needs `writer_stopped: confirmed`. | Unknown otherwise has no exit except a worker observation that may never arrive. |
 | A04 | **The store holds facts, not commands.** Sessions, attempts, operations with receipts, controllers, grants, approvals, workspaces and events are rows written in the admission transaction. Opening a database reads state; it never re-runs stored requests through the current rules. One database per profile holds many Sessions. Schema changes are forward migrations. | PR 920 replays a command log through the reducer, so a rule change makes existing databases unreadable, and it stores one Session per file. |
 | A05 | **Events carry an actor and engine time.** Every event records the client or worker that caused it and a timestamp from an injectable clock. | The owner-local trail in section 6 and counters such as approval wait time need both. |
 | A06 | **Identifiers.** The engine issues opaque string IDs for Sessions, operations, approvals and attempts. A client supplies an `intent_id` of at most 200 characters. An exact retry is recognised by comparing the stored canonical request, so no hash is needed. | Section 4's examples already use string IDs; PR 920 uses per-Session counters. |
 | A07 | **The worker protocol is part of the contract.** The engine and a worker exchange versioned NDJSON on the worker's stdin and stdout; stderr carries diagnostics. The engine issues approval IDs; the worker keeps its harness's own dialog handle private. See [Worker protocol](#worker-protocol). | Today `approval.request` events are produced by the desktop's session manager, not by the adapter, so a headless worker needs its own host for them. |
-| A08 | **Engine checks are first-class.** The check policy gets an `engine/**` rule whose commands run through a Node wrapper, with `static.engine` and `offline.engine` IDs that need a Rust toolchain. The engine workflow stays separate from the release-gating CI workflow until the engine ships. | The planner reports every engine file as uncovered and requires only `npm test`; policy commands must be `node` or `npm`. |
+| A08 | **Engine checks are first-class.** The check policy (`.vstack/policy.json`) gets an `engine/**` rule whose commands run through a Node wrapper, with `static.engine` and `offline.engine` IDs that need a Rust toolchain. Policy changes are held for the owner, so the rule lands as its own change; until then the engine workflow runs the same wrapper on every engine pull request. The engine workflow stays separate from the release-gating CI workflow until the engine ships. | Without a rule the planner treats every engine file as unmapped and requires only the JavaScript checks. |
 | A09 | **One pinned toolchain.** `engine/rust-toolchain.toml` pins the toolchain for developers and CI. | PR 920 repeats `+1.89.0` in every workflow step. 1.89 is the minimum `rusqlite` supports. |
+| A10 | **A writer is fenced separately from an attempt.** Commit the writer intent before launch and fence it on channel loss or recovery until termination is confirmed. Writers are numbered per Session, and a report about a replaced or cleared writer is recorded as `writer.report_ignored` without changing the fence. A writer-only reconciliation records `writer.reconciled`. `session.stop_worker` ends an idle Session's worker; `session.stop` ends an attempt. A client must read the current revision before each `turn.submit`. | A terminal turn does not prove a worker or its process tree has stopped. |
+| A11 | **S4 scope.** S4 follows S3d as well as S3c (so it runs after S3d, not in parallel with it as the slice order below says), because the package carries the readiness probe and ENG-09 is in its baseline. Besides the packaging script, workflow jobs and `docs/ENGINE.md`, it owns: the self-contained worker build (`scripts/build-engine-worker.mjs`, every npm dependency inlined, the Cursor SDK stubbed, anything else left external failing the build) and the direct Pi adapter import in `src/engine-worker/index.ts`; the CLI's refusal of state or a Job workspace inside a desktop profile, failing closed when no profile root can be located; and `engine-check.mjs --package`, which runs the CLI suites against a package. It also closes three S3d follow-ups: the readiness cleanup cap moves into a tested `probe_limits` helper, the "no `version` on local checks" rule gets its test, and `doctor` accepts a probe completion from the millisecond the command started (the packaged release binary on Linux finished a failing probe within it, so the CLI waited for the next refresh). | Integrated acceptance must run from the packaged artifact (test seams), and ENG-08 needs an enforced boundary, not advice. |
+| A12 | **Digests are SHA-256 through `sha2`.** The owner approved the RustCrypto `sha2` crate on 9 December 2026 (see [Dependencies](#dependencies)). Engine digests are written `sha256:` followed by 64 lowercase hex characters. The first slice that computes a digest adds the crate and pins the version current then; until that slice no engine crate depends on it. The approval covers `sha2` and the dependencies it resolves to at that pin, and a later bump that adds a crate needs a new approval. A06 is unchanged: an exact retry still compares the stored canonical request. | Request digests, evidence digests and content-addressed artifacts arrive with guest evidence export, and comparing canonical requests cannot name content across a boundary. SHA-256 is what the package checksums and OCI digests already use. |
 
 ## 12. Implementation plan
 
@@ -263,55 +266,58 @@ Findings from checking this spec and draft PR 920 against the code. Where an ame
 
 Engine to worker: `start` (attempt ID, Session kind, workspace, permission mode, native reference for resume), `turn` (input), `approval.decision` (worker approval handle, `allow_once` or `deny`), `stop`.
 
-Worker to engine: `ready` (adapter and runtime versions), `event` (one normalized `SessionEvent`), `approval.requested` (worker approval handle and the request), `native_ref` (opaque adapter state to store), `turn.finished` (`completed`, `failed` or `cancelled`, with a reason), `fatal` (code and message).
+Worker to engine: `ready` (adapter and runtime versions), `event` (one normalized `SessionEvent`), `approval.requested` (worker approval handle and the request), `native_ref` (opaque adapter state to store), `turn.finished` (`completed`, `failed` or `cancelled`, with a reason), `fatal` (code and message). Before `ready` the worker may send only `event` and `native_ref` lines; a `fatal` before `ready` is a start failure, and any other message before `ready` is a protocol violation.
 
 Every line carries `v`. An unknown type or version ends the attempt as `failed`; it is never ignored.
 
 ### Dependencies
 
-All are Rust crates used only by the engine. None enters the Electron app, and no npm dependency is added. The owner approved this list on 6 December 2026; any other crate needs a new approval.
+All are Rust crates used only by the engine. None enters the Electron app, and no npm dependency is added. The owner approved this list on 6 December 2026 and added `sha2` on 9 December 2026 (A12); any other crate needs a new approval.
 
 | Crate | Used by | Purpose |
 |---|---|---|
 | `rusqlite` with bundled SQLite | store | Transactional storage (section 4). Already in PR 920. |
 | `serde`, `serde_json` | protocol, worker protocol, CLI output | The JSON contract. |
-| `getrandom` | core | Unpredictable IDs and grant tokens. |
+| `getrandom` | engine process | Unpredictable IDs and grant tokens. |
 | `windows-sys` (Windows only) | transport, runner | Owner, ACL and drive-type checks on the state directory; Job Objects to end a worker's process tree. Needs `unsafe` in two small modules; every other crate forbids it. |
 | `rustix` (Unix only) | transport, runner | Effective user ID and process-group signals without `unsafe`. |
+| `sha2` | the crates that compute digests, from the first digest-bearing slice | SHA-256 for request digests, evidence digests and content-addressed artifacts (A12). Pure Rust with no build script; uses `unsafe` internally for its CPU-accelerated backends, as `rusqlite` does for SQLite. Not yet in `engine/Cargo.toml`. |
 
-No async runtime, argument parser or hashing crate.
+No async runtime or argument parser. `sha2` is the only hashing crate.
 
 ### Slices
 
 | id | slice | depends on | owns | acceptance | layers |
 |---|---|---|---|---|---|
 | S0 | Spec, glossary and baselines | — | `docs/specs/2026-12-06-vocs-engine.md`, `docs/GLOSSARY.md` | Doc links resolve | L0 |
-| S1a | Workspace skeleton, core state machine, protocol v1, repo gates | S0 | `engine/Cargo.*`, `engine/rust-toolchain.toml`, `engine/core/**`, `engine/protocol/**`, manifests of the other crates, `scripts/engine-check.mjs`, `scripts/check-policy.json`, `.github/workflows/engine-core.yml` | Reducer cases from PR 920 plus A01–A03 and A05–A06; golden JSON for every operation and error code; ENG-13 at the reducer | L0 L1 |
+| S1a | Workspace skeleton, core state machine, protocol v1, repo gates | S0 | `engine/Cargo.*`, `engine/rust-toolchain.toml`, `engine/core/**`, `engine/protocol/**`, manifests of the other crates, `scripts/engine-check.mjs`, `.github/workflows/engine-core.yml` | Reducer cases from PR 920 plus A01–A03 and A05–A06; golden JSON for every operation and error code; ENG-13 at the reducer | L0 L1 |
 | S3a | Node worker for the offline Pi adapter | S0 | `src/engine-worker/**`, its build config and tests | A plain-Node child runs one scripted turn with a tool approval, allow and deny, and emits the worker protocol | L0 L1 |
 | S1b | SQLite store | S1a | `engine/store/**` | ENG-05; duplicate receipt; cross-process single writer; migration; foreign file refused | L0 L1 |
+| S1c | Writer fence, private native reference, and readiness replies | S1b | `engine/core/**`, `engine/protocol/**`, `engine/store/**` | Writer recovery and reconciliation; private native reference; wire goldens | L0 L1 |
 | S2a | File-mailbox transport and private state directory | S1a | `engine/transport/**` | Atomic publish and reply; rejects network, redirected, foreign-owned and oversized input (part of ENG-07) | L0 L1 |
 | S3b | Runner: worker supervision and process tree | S1a | `engine/runner/**` | ENG-06 with a disposable descendant | L0 L1 |
-| S2b | Engine process and CLI | S1b, S2a, S3b | `engine/cli/**` | ENG-03 with a fixture worker, ENG-04, ENG-07, ENG-12, ENG-13 | L0 L1 |
+| S2b | Engine process and CLI | S1c, S2a, S3b | `engine/cli/**`, `session.stop_worker` additions in core, protocol and store | ENG-03 with a fixture worker, ENG-04, ENG-07, ENG-12, ENG-13 | L0 L1 |
 | S3c | Offline Pi through the engine | S2b, S3a | CLI wiring, integration tests | ENG-02; ENG-03 with a real disposable write, allow and deny | L0 L1 |
-| S3d | Provider readiness in `runner.doctor` | S3c | worker doctor mode, CLI doctor | ENG-09 | L0 L1 |
+| S3d | Provider readiness in `runner.doctor` | S3c | `src/engine-worker/**`, `src/main/harness/claude-auth-status.ts` and its desktop caller, `engine/{protocol,runner,cli}/**` (readiness), `tests/{claude-auth-status,engine-worker-doctor}.test.ts`, `tests/fixtures/engine-doctor/**`, `scripts/engine-check.mjs`, `engine/README.md`, opt-in line in `docs/TESTING.md` | ENG-09 | L0 L1 |
 | S4 | Package, clean-host smoke and acceptance report | S3c | packaging script, workflow jobs, `docs/ENGINE.md` | ENG-01 on Windows and Linux runners; ENG-08; the report by case | L0 L1 |
 | S5 | Live providers, Windows then Linux | S4, S3d, owner authorization per section 5 | runbook evidence | ENG-10, ENG-11 | live |
 
-Ready first: S0. Then in parallel: S1a, S3a. Then in parallel: S1b, S2a, S3b. Then S2b, then S3c, then in parallel: S3d, S4. S5 is a rollout gate owned by the owner.
+Ready first: S0. Then in parallel: S1a, S3a. Then in parallel: S1b, S2a, S3b. Then S1c, S2b, S3c, then in parallel: S3d, S4. S5 is a rollout gate owned by the owner.
 
 S6 and S7 in section 8 stay later work with their own sign-off.
 
-- [ ] S0 Spec, glossary and baselines
-- [ ] S1a Workspace skeleton, core state machine, protocol v1, repo gates
-- [ ] S3a Node worker for the offline Pi adapter
-- [ ] S1b SQLite store
-- [ ] S2a File-mailbox transport and private state directory
-- [ ] S3b Runner: worker supervision and process tree
-- [ ] S2b Engine process and CLI
-- [ ] S3c Offline Pi through the engine
-- [ ] S3d Provider readiness in `runner.doctor`
-- [ ] S4 Package, clean-host smoke and acceptance report
-- [ ] S5 Live providers (owner gate)
+- [x] S0 Spec, glossary and baselines (this specification)
+- [x] S1a Workspace skeleton, core state machine, protocol v1, repo gates (PR 924)
+- [x] S3a Node worker for the offline Pi adapter (PR 923)
+- [x] S1b SQLite store (PR 925)
+- [x] S1c Writer fence, private native reference, and readiness replies (PR 925)
+- [x] S2a File-mailbox transport and private state directory (PR 925)
+- [x] S3b Runner: worker supervision and process tree (PR 925)
+- [x] S2b Engine process and CLI (PR 925)
+- [x] S3c Offline Pi through the engine (PR 927)
+- [x] S3d Provider readiness in `runner.doctor` (PR 931)
+- [x] S4 Package, clean-host smoke and acceptance report (PR 939; the report is in [docs/ENGINE.md](../ENGINE.md))
+- [ ] S5 Live providers (owner gate). Not started. The worker runs Pi SDK turns only (`src/engine-worker/host.ts`), so S5 first needs Claude Code and Antigravity turn adapters in the worker; the readiness probes from S3d are already there. Owner decision, 9 December 2026: build those adapters after the guest engine package (ecosystem phase ECO-P4) is planned and before its first slice, then run the live verification runbook in section 5 on VOCS-PC, and on clean Linux after that.
 
 ### Test seams
 

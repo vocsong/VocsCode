@@ -707,23 +707,23 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     pi.registerTool({
       name: 'subagent',
       label: 'Subagent',
-      description: `Run a task in a separate agent with its own context and tools. Available types:\n${describeTypes()}`,
-      promptSnippet: 'Run a self-contained task in a child agent (foreground or background)',
+      description: `Delegate to a child with its own context and tools. Types:\n${describeTypes()}`,
+      promptSnippet: 'Delegate a task (foreground or background)',
       promptGuidelines: [
-        'Use subagent to delegate a self-contained search or multi-step task to a child agent instead of doing everything inline; prefer it over any other delegation tool such as Agent or Task when both are available.',
-        'For subagent requests that specify a model, reasoning effort, or number of agents, honor those choices: pass model and thinkingLevel explicitly to every requested child, issue exactly the requested number of subagent calls, and do not silently substitute models, lower effort, or reduce the count. If a choice is ambiguous or unavailable, report the blocker rather than guess.',
-        'For subagent orchestration, use background: true to keep the main agent free to coordinate, then collect and consolidate every requested result. Respect concurrency limits; do not change settings or switch execution modes to bypass a cap. If simultaneous execution cannot fit, report the limit; use waves only when the request permits them. Leave unspecified choices autonomous.',
-        'Subagent children share the workspace, not the parent conversation: give each a self-contained task and coordinate overlapping edits.',
-        'Use subagent_result to read a background run\'s output by id, and subagent_steer to redirect a run that went the wrong way.',
-        'Vocs Code subagent runs inherit this session\'s permission mode: a child that needs approval asks through the same approval card, so do not avoid subagents to "avoid prompts".',
+        'The subagent tool is optional. Honor explicit requests to delegate or work inline.',
+        'For a requested model, effort or count, pass model and thinkingLevel explicitly to each subagent. Make exactly the requested number of subagent calls; do not silently substitute models, lower effort or reduce the count. Report unclear or unavailable choices; never guess. Leave unspecified choices autonomous.',
+        'When coordinating multiple subagents, use background: true. Collect and consolidate every requested result. If simultaneous runs exceed concurrency limits, report the limit; do not change settings or switch execution modes to bypass a cap. Use waves only if the request permits.',
+        'Each subagent shares the workspace, not the conversation. Give each a self-contained task and coordinate overlapping edits.',
+        'Use subagent_result by runId for background output and subagent_steer to redirect a run.',
+        'Each subagent inherits the session permission mode and uses the same Vocs Code approval cards. Never bypass approvals.',
       ],
       parameters: Type.Object({
-        description: Type.String({ description: 'A short (3-5 word) description of the task, shown in the UI.' }),
-        prompt: Type.String({ description: 'The task for the subagent. Self-contained: it cannot see this conversation.' }),
-        type: Type.Optional(Type.String({ description: `Agent type. One of: ${agents.map((a) => a.name).join(', ')}. Defaults to general-purpose.` })),
-        background: Type.Optional(Type.Boolean({ description: 'Run detached and report back when finished. Defaults to false (foreground: this turn waits for the result).' })),
-        model: Type.Optional(Type.String({ description: 'Override the model as an exact provider/model-id; unavailable models fail rather than fall back. Defaults to the agent type\'s pin, else this session\'s model.' })),
-        thinkingLevel: Type.Optional(Type.String({ enum: [...THINKING_LEVELS], description: 'Reasoning effort for this child only. Defaults to the parent thinking level. Explicit unsupported levels fail before the child is prompted; putting an effort instruction in prompt does not configure it.' })),
+        description: Type.String({ description: 'Task label for the UI (3-5 words).' }),
+        prompt: Type.String({ description: 'Self-contained task. The child cannot see this conversation.' }),
+        type: Type.Optional(Type.String({ description: `One of: ${agents.map((a) => a.name).join(', ')}. Default: general-purpose.` })),
+        background: Type.Optional(Type.Boolean({ description: 'Detach and report on completion. Default false: wait for the result.' })),
+        model: Type.Optional(Type.String({ description: 'Exact provider/model-id; unavailable models fail. Default: agent pin, then session model.' })),
+        thinkingLevel: Type.Optional(Type.String({ enum: [...THINKING_LEVELS], description: 'Child-only effort (default: parent level). Prompt text cannot set it. Unsupported overrides fail before prompting.' })),
       }),
       execute: async (_toolCallId: string, params: SubagentParams, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: CtxLike) => {
         parentCtx = ctx;
@@ -746,10 +746,10 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     pi.registerTool({
       name: 'subagent_result',
       label: 'Subagent result',
-      description: 'Read a subagent run\'s output and stats. Omit runId to list every run in this session.',
-      promptSnippet: 'Read a subagent run\'s output by id',
+      description: 'Read run output and stats, or list all runs in this session.',
+      promptSnippet: 'Read a run by ID or list runs',
       parameters: Type.Object({
-        runId: Type.Optional(Type.String({ description: 'Run id returned by subagent, e.g. agent_1a2b3c4d. Omit to list all runs.' })),
+        runId: Type.Optional(Type.String({ description: 'ID from subagent. Omit to list all runs.' })),
       }),
       execute: async (_toolCallId: string, params: { runId?: string }) => {
         if (params.runId) {
@@ -765,11 +765,11 @@ export async function createVocsCodeSubagents(pi: PiLike, deps: SubagentDeps): P
     pi.registerTool({
       name: 'subagent_steer',
       label: 'Steer subagent',
-      description: 'Send a mid-run instruction to a running subagent.',
+      description: 'Send instructions to a running subagent.',
       promptSnippet: 'Redirect a running subagent',
       parameters: Type.Object({
-        runId: Type.String({ description: 'Run id returned by subagent.' }),
-        message: Type.String({ description: 'The instruction to deliver to the run.' }),
+        runId: Type.String({ description: 'Run ID from subagent.' }),
+        message: Type.String({ description: 'New instruction.' }),
       }),
       execute: async (_toolCallId: string, params: { runId: string; message: string }) => {
         const run = runs.get(params.runId);

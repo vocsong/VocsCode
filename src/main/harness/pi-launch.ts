@@ -1,11 +1,15 @@
 /** Pi child-process launch preparation: argv/extension assembly, MCP config splitting, effort/mode files, and sanitized env. */
-import { promises as fs } from 'node:fs';
+import { promises as fs, type Dirent } from 'node:fs';
 import path from 'node:path';
-import type { EffortLevel, ModelRef, PermissionMode } from '../../shared/types';
+import type { SupplementalModelEntry } from '../../../resources/pi/vocs-code-models';
+import type { EffortLevel, ModelInfo, ModelRef, PermissionMode } from '../../shared/types';
+import { expandTilde, piAgentDir, userHome } from '../harness-homes';
 import { GATEWAY_SERVERS, isGatewayDefinition } from '../mcp/gateway-servers';
+import { codexModelsForPi, piCatalogSupplement } from '../models/pi-catalog';
 import { installPiAgentOverrides } from '../pi-agents';
 import { withSessionId } from '../session-env';
 import { errorMessage, withTimeout } from '../util/async';
+import { writeJson } from '../util/fs';
 import { piSdkEnv } from '../pi/sdk-runtime';
 import { PI_ENV_KEYS, piThinkingLevel } from './pi-models';
 import { selectPiRuntime } from './pi-runtime';
@@ -13,7 +17,7 @@ import { usesWindowsCommandShim } from './spawn';
 import { sessionAppendPrompt } from './system-prompt';
 import type { HarnessContext } from './types';
 
-const PI_TOOL_PROMPT = 'Pi tools: prefer path (file_path is accepted). edit uses edits[]; a single old_string/new_string pair is accepted, including empty new_string. replace_all:true is unsupported: use unique non-overlapping edits. bash timeout is seconds; timeout_ms explicitly means milliseconds. Never send both timeout fields or guess their units.';
+const PI_TOOL_PROMPT = 'Pi: prefer path (alias file_path). edit: use unique, non-overlapping edits[] or one old_string/new_string pair (new_string may be empty). replace_all:true is unsupported. bash timeout is in seconds; timeout_ms explicitly means milliseconds. Never send both or guess units.';
 
 async function writePrivatePrompt(dir: string, name: string, text: string): Promise<string> {
   const file = path.join(dir, name);
@@ -68,6 +72,145 @@ export async function writePiPermissionMode(ctx: HarnessContext, modeFile: strin
   }
 }
 
+/** The watcher's two tool registrations (`name: 'builder_watch'`), not a passing mention of the names. */
+const WATCHER_TOOLS = [/\bname\s*:\s*["'`]builder_watch["'`]/, /\bname\s*:\s*["'`]builder_unwatch["'`]/];
+const registersWatcher = (text: string) => WATCHER_TOOLS.every((tool) => tool.test(text));
+
+/** A missing profile folder, manifest or index file is normal; anything else is worth a log line. */
+const isAbsent = (e: unknown) => ['ENOENT', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+
+async function readIfPresent(file: string, log: (message: string) => void): Promise<string | undefined> {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch (e) {
+    if (!isAbsent(e)) log(`could not read Pi profile extension ${file}: ${errorMessage(e)}`);
+    return undefined;
+  }
+}
+
+async function isPresent(file: string, log: (message: string) => void): Promise<boolean> {
+  try {
+    await fs.stat(file);
+    return true;
+  } catch (e) {
+    if (!isAbsent(e)) log(`could not check Pi profile extension ${file}: ${errorMessage(e)}`);
+    return false;
+  }
+}
+
+/** Pi's entry rule for an extension folder: `package.json` `pi.extensions`, else `index.ts`, else `index.js`. */
+async function folderExtensionEntries(dir: string, log: (message: string) => void): Promise<string[]> {
+  const manifestText = await readIfPresent(path.join(dir, 'package.json'), log);
+  if (manifestText !== undefined) {
+    let declared: unknown;
+    try {
+      declared = (JSON.parse(manifestText) as { pi?: { extensions?: unknown } }).pi?.extensions;
+    } catch (e) {
+      log(`could not parse ${path.join(dir, 'package.json')}: ${errorMessage(e)}`);
+    }
+    if (Array.isArray(declared)) {
+      const entries: string[] = [];
+      for (const entry of declared) {
+        if (typeof entry !== 'string') continue;
+        const file = path.resolve(dir, entry);
+        if (await isPresent(file, log)) entries.push(file);
+      }
+      if (entries.length) return entries;
+    }
+  }
+  for (const index of ['index.ts', 'index.js']) {
+    const file = path.join(dir, index);
+    if (await isPresent(file, log)) return [file];
+  }
+  return [];
+}
+
+/**
+ * Pi (CLI) refuses to start when two extensions register the same tool. vstack's installer and the
+ * vfeature playbook copy the builder watcher into the Pi profile, so when a global profile extension
+ * already registers `builder_watch`, that copy wins and the bundled one is left out. Follows the
+ * CLI's own profile choice (`--agent-dir` over `PI_CODING_AGENT_DIR`, relative to the session folder;
+ * `--no-extensions` loads none) and Pi's discovery: `extensions/*.ts|*.js` and one folder level.
+ * Project-local and settings-listed extensions are not scanned; if one duplicates the watcher, the
+ * startup failure and Pi's reason are logged.
+ */
+export async function piCliProfileProvidesBuilderWatch(
+  opts: { env: NodeJS.ProcessEnv; cwd: string; extraArgs: readonly string[]; log: (message: string) => void }
+): Promise<boolean> {
+  const { extraArgs, log } = opts;
+  if (extraArgs.includes('--no-extensions') || extraArgs.includes('-ne')) return false;
+  let agentDir = piAgentDir({ env: opts.env });
+  extraArgs.forEach((arg, index) => {
+    const value = arg === '--agent-dir' ? extraArgs[index + 1] : arg.startsWith('--agent-dir=') ? arg.slice('--agent-dir='.length) : undefined;
+    if (value?.trim()) agentDir = expandTilde(value.trim(), userHome(opts.env));
+  });
+  const dir = path.resolve(opts.cwd, agentDir, 'extensions');
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch (e) {
+    if (!isAbsent(e)) log(`could not list Pi profile extensions: ${errorMessage(e)}`);
+    return false;
+  }
+  // Pi 1.8 first resolves a manifest or index at the folder root; 0.85 lists the children. Check
+  // both: a missed copy fails startup, while an extra skip only loses the watcher.
+  const groups = [await folderExtensionEntries(dir, log)];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    groups.push((entry.isFile() || entry.isSymbolicLink()) && /\.(ts|js)$/.test(entry.name) ? [full]
+      : entry.isDirectory() || entry.isSymbolicLink() ? await folderExtensionEntries(full, log) : []);
+  }
+  for (const files of groups) {
+    for (const file of files) {
+      if (registersWatcher((await readIfPresent(file, log)) ?? '')) return true;
+    }
+  }
+  return false;
+}
+
+export async function piSupplementalEntries(
+  ctx: HarnessContext,
+  mode: 'cli' | 'sdk',
+  extra?: readonly ModelInfo[]
+): Promise<SupplementalModelEntry[]> {
+  const cachedCodex = extra ?? (await ctx.cachedCodexModels?.().catch((e) => {
+    ctx.log('debug', `cached codex models read failed: ${errorMessage(e)}`);
+    return [];
+  })) ?? [];
+  // CLI sessions supplement both app providers and live Codex models; SDK sessions only
+  // supplement live Codex models so unfiltered static models excluded by the SDK probe are not
+  // injected behind the catalog's back.
+  const codex = codexModelsForPi(cachedCodex);
+  const supplement = mode === 'sdk' ? codex : piCatalogSupplement(ctx.settings(), codex);
+  return supplement.map((m) => ({
+    provider: m.provider,
+    id: m.id,
+    displayName: m.displayName,
+    supportsImages: m.supportsImages,
+    supportsReasoning: m.supportsReasoning,
+    contextWindow: m.contextWindow,
+    maxOutputTokens: m.maxOutputTokens,
+    pricing: m.pricing
+  }));
+}
+
+export async function writePiSupplementalModels(
+  ctx: HarnessContext,
+  modelsFile: string | null,
+  mode: 'cli' | 'sdk' = 'cli',
+  extra?: readonly ModelInfo[]
+): Promise<SupplementalModelEntry[]> {
+  if (!modelsFile) return [];
+  try {
+    const entries = await piSupplementalEntries(ctx, mode, extra);
+    await writeJson(modelsFile, entries);
+    return entries;
+  } catch (e) {
+    ctx.log('debug', `failed to write pi supplemental models file: ${errorMessage(e)}`);
+    return [];
+  }
+}
+
 export interface PreparedPiLaunch {
   mode: 'sdk' | 'cli';
   command: string;
@@ -76,7 +219,21 @@ export interface PreparedPiLaunch {
   env: NodeJS.ProcessEnv;
   modeFile: string;
   effortFile: string;
+  modelsFile: string;
   intendedEffort: EffortLevel | undefined;
+  /** `metadata` only for a Pi SDK session whose host turned context tracing on. */
+  contextTrace: ContextTraceMode;
+}
+
+export type ContextTraceMode = 'metadata' | 'off';
+
+/**
+ * Context tracing is a developer opt-in until it has a setting: `VOCS_CODE_CONTEXT_TRACE=metadata`
+ * in the app's environment. The host adds the read-only observer only to Pi SDK sessions; a Pi CLI
+ * child always gets `off`, so even an observer the user loads by hand stays inert.
+ */
+export function piContextTraceMode(mode: 'sdk' | 'cli', env: NodeJS.ProcessEnv = process.env): ContextTraceMode {
+  return mode === 'sdk' && env.VOCS_CODE_CONTEXT_TRACE === 'metadata' ? 'metadata' : 'off';
 }
 
 export async function preparePiLaunch(
@@ -105,11 +262,17 @@ export async function preparePiLaunch(
   const gatewayServers = mcpServers.filter((server) => GATEWAY_SERVERS.some((gateway) => isGatewayDefinition(server, gateway)));
   const ephemeral = gatewayServers;
   const persisted = mcpServers.filter((server) => !gatewayServers.includes(server));
-  const extensionPaths = [
-    ...['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
-      .map((name) => ctx.runtime.resource('pi', name)),
-    ctx.runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts'),
-  ];
+  const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
+  const extensionPaths = ['vocs-code-approvals.ts', 'vocs-code-tools.ts', 'vocs-code-fast-mode.ts', 'vocs-code-models.ts', 'vocs-code-subagents.ts', 'vocs-code-schedule.ts']
+    .map((name) => ctx.runtime.resource('pi', name));
+  // The SDK worker settles a duplicate watcher exactly from Pi's own conflict report.
+  if (selected.mode === 'cli' && await piCliProfileProvidesBuilderWatch({
+    env: baseEnv, cwd: meta.cwd, extraArgs: s.pi.extraArgs ?? [], log: (message) => ctx.log('warn', `[pi] ${message}`)
+  })) {
+    ctx.log('info', '[pi] the Pi profile already has the builder watcher; skipping the bundled copy');
+  } else {
+    extensionPaths.push(ctx.runtime.resource('skills', 'vfeature', 'pi', 'builder-wake.ts'));
+  }
   const mcpExtension = mcpServers.length ? ctx.runtime.resource('pi', 'vocs-code-mcp.ts') : undefined;
   const mcpConfigFile = path.join(sessionDir, 'mcp.json');
   if (persisted.length) await fs.writeFile(mcpConfigFile, JSON.stringify({ servers: persisted }, null, 2) + '\n', 'utf8');
@@ -121,11 +284,23 @@ export async function preparePiLaunch(
   await fs.writeFile(modeFile, ctx.permissionMode(), 'utf8');
   const effortFile = path.join(sessionDir, 'reasoning-effort.json');
   await writePiEffortConfig(ctx, effortFile, intendedEffort, meta.config.model);
+  const modelsFile = path.join(sessionDir, 'supplemental-models.json');
+  await writePiSupplementalModels(ctx, modelsFile, selected.mode);
 
-  const baseEnv = selected.mode === 'sdk' ? piSdkEnv() : process.env;
-  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
+  const env: NodeJS.ProcessEnv = { ...baseEnv, VOCS_CODE_PERMISSION_MODE: ctx.permissionMode(), VOCS_CODE_MODE_FILE: modeFile, VOCS_CODE_PI_NONCE: opts.extensionNonce, VOCS_CODE_EFFORT_FILE: effortFile, VOCS_CODE_PI_MODELS_FILE: modelsFile, VOCS_CODE_SUBAGENT_DIR: path.join(sessionDir, 'subagents'), VOCS_CODE_PROJECT_ROOT: meta.config.projectRoot, VOCS_CODE: '1' };
   // Explicit on every launch: resume and inherited parent env cannot restore stale Fast mode.
   env.VOCS_CODE_FAST_MODE = opts.fastModeRequested ? '1' : '0';
+  // Explicit too, so a child never inherits another process's tracing choice.
+  let contextTrace = piContextTraceMode(selected.mode);
+  const observer = ctx.runtime.resource('pi', 'vocs-code-context.ts');
+  // The SDK worker refuses to start when any requested extension fails to load. A missing
+  // observer, or the module it imports, must leave tracing off, never stop the session.
+  const present = (file: string) => fs.stat(file).then((stat) => stat.isFile(), () => false);
+  if (contextTrace === 'metadata' && !(await present(observer) && await present(ctx.runtime.resource('pi', 'context-trace.ts')))) {
+    ctx.log('warn', '[pi] context tracing is on but the observer extension is missing; tracing stays off');
+    contextTrace = 'off';
+  }
+  env.VOCS_CODE_CONTEXT_TRACE = contextTrace;
   // Never inherit another session's MCP config or gateway capabilities.
   const reservedEnv = ['VOCS_CODE_MCP_EPHEMERAL', 'VOCS_CODE_MCP_CONFIG',
     ...GATEWAY_SERVERS.flatMap(({ urlEnv, credentialEnv }) => [urlEnv, credentialEnv])];
@@ -134,7 +309,7 @@ export async function preparePiLaunch(
   }
   if (ephemeral.length) env.VOCS_CODE_MCP_EPHEMERAL = JSON.stringify({ servers: ephemeral });
   if (persisted.length) env.VOCS_CODE_MCP_CONFIG = mcpConfigFile;
-  const common = { modeFile, effortFile, intendedEffort };
+  const common = { modeFile, effortFile, modelsFile, intendedEffort, contextTrace };
   const { model } = meta.config;
   const { piSessionFile } = meta.harnessRef;
   if (selected.mode === 'cli') {
@@ -159,6 +334,8 @@ export async function preparePiLaunch(
 
   // Keep SDK prompt text out of the worker's serialized request and process argv.
   if (mcpExtension) extensionPaths.push(mcpExtension);
+  // Last of the host's extensions, so it sees every bundled rewrite; profile extensions still follow.
+  if (contextTrace === 'metadata') extensionPaths.push(observer);
   const promptDir = await fs.mkdtemp(path.join(sessionDir, 'prompt-'));
   const removePromptFiles = () => fs.rm(promptDir, { recursive: true, force: true }).catch(() => {
     ctx.log('warn', 'Could not remove private Pi launch prompt files.');

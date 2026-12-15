@@ -2,7 +2,6 @@ import { expect, it, vi } from 'vitest';
 import { registerRoutineHandlers, type RoutineIpc } from '../src/main/handlers/routines';
 import { registerIpc, type IpcDeps } from '../src/main/ipc';
 import { agentChannels } from '../src/shared/agent-manifest';
-import { isRemoteChannel } from '../src/shared/remote-channels';
 import { ROUTINES_CHANGED, ROUTINES_CHANNEL, type RoutineSummary } from '../src/shared/routines';
 
 vi.mock('electron', () => ({ app: {}, dialog: {}, BrowserWindow: {}, shell: {}, ipcMain: { handle: vi.fn() } }));
@@ -51,10 +50,9 @@ it('binds owner-only routine operations, rejects invalid arguments and pushes co
   expect(stop).toHaveBeenCalledTimes(1);
 });
 
-it('keeps routine management out of the remote and agent registries', async () => {
+it('keeps routine management out of the shared and agent registries', async () => {
   const registry = registerIpc({ log: vi.fn() } as unknown as IpcDeps);
   expect(registry.channels()).not.toContain(ROUTINES_CHANNEL);
-  expect(isRemoteChannel(ROUTINES_CHANNEL)).toBe(false);
   expect(agentChannels()).not.toContain(ROUTINES_CHANNEL);
   for (const actor of ['user', 'agent', 'desktop'] as const) {
     await expect(registry.invoke(ROUTINES_CHANNEL, { action: 'listAll' }, actor)).rejects.toThrow(/Unknown channel/);

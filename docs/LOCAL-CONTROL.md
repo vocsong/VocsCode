@@ -8,7 +8,7 @@ A read-only preview against the running Vocs Code desktop, from a source checkou
 
 1. In the repository, run `npm ci --include=dev` and `npm run dev`. Open a project folder and
    create an ordinary session, or use an existing one.
-2. In **Settings → Remote access → Local CLI & MCP discovery**, select the projects, read and
+2. In **Settings → MCP control → Local CLI & MCP discovery**, select the projects, read and
    acknowledge what is shared, and click **Enable grant**. Copy the target descriptor from the
    desktop profile you actually want to control.
 3. Pass the descriptor as `--target` to the CLI, or to `mcp serve --stdio` in a local MCP client.

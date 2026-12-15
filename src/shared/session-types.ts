@@ -126,6 +126,8 @@ export interface SessionMeta {
   pendingForkContext?: boolean;
   /** Selects the alternate local handoff file so a switch can stage without replacing a pending handoff. */
   pendingForkContextAlternate?: true;
+  /** Keep interpreting old Exec item counters after switching away from that harness. */
+  legacyExecHistory?: true;
   /**
    * Set when a harness with no system prompt of its own has to be handed the app's instruction
    * layer on its first message. SessionPreamble owns when the pending context is consumed.
@@ -206,10 +208,8 @@ export interface SessionEventEnvelope {
   ts: number;
   /** Host-only binding for an exclusively admitted controller turn; not a completion receipt. */
   control?: { operationId: string; inputId: string; runtimeId: string; turnId?: string };
-  /** Monotonic across every event this desktop pushes. A remote client takes a transcript snapshot
-   *  together with the counter it reflects (`sessions:transcriptPage`'s `seq`) and applies only
-   *  later events, so a follow-up stream cannot double text the snapshot already has. Absent on
-   *  desktops that predate sequencing; clients fall back to their old heuristic then. */
+  /** Monotonic across every event this desktop pushes, so a reader that took a transcript snapshot
+   *  can apply only later events without doubling text the snapshot already has. */
   seq?: number;
 }
 

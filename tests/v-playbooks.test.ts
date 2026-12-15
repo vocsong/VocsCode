@@ -280,6 +280,52 @@ describe('Vocs Code repo overlay', () => {
     const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8');
     expect(merge).toMatch(/^## Policy: (auto|hold)$/m);
     expect(merge).toContain('**Base branch:** `develop`');
+    expect(merge).toContain('node .vstack/develop.mjs');
+    expect(merge).toContain('`master`');
+    expect(merge).toContain('owner approval');
+  });
+
+  it('keeps failures, missing proof and release targets out of the develop exception', async () => {
+    const url = pathToFileURL(path.join(overlayDir, 'develop.mjs')).href;
+    const { developChecklist } = await import(/* @vite-ignore */ url) as {
+      developChecklist(pr: unknown, plan: unknown, report: unknown): { blocked: string[]; evidence: string[]; advisory: string[] };
+    };
+    const pr = { baseRefName: 'develop', headRefName: 'feature', baseRefOid: 'a'.repeat(40), headRefOid: 'b'.repeat(40) };
+    const binding = { base: pr.baseRefOid, candidate: pr.headRefOid, policySha256: 'p', taskSha256: 't', patchId: 'diff' };
+    const pins = { schemaVersion: 2, profile: 'project', policySource: { mode: 'base', path: '.vstack/policy.json' }, binding };
+    const counts = { tests: 5, pass: 4, skipped: 1, fail: 0, todo: 0, cancelled: 0 };
+    const offline = { id: 'offline.changed-tests', source: 'run', status: 'FAIL', reason: 'MISSING_OR_INCOMPLETE_TEST_SUMMARY', exitCode: 0, signal: null, counts };
+    const e2e = { id: 'e2e.models', source: 'attested', status: 'NOT_RUN' };
+    const live = { ...e2e, id: 'live.harness' };
+    const checks = [offline, e2e, live];
+    const plan = { ...pins, checks, errors: [], violations: [], reasons: [] };
+    const report = { ...pins, checks, outcome: 'FAIL', reasons: [{ code: 'CHECK_FAILED', check: offline.id }] };
+    expect(developChecklist(pr, plan, report)).toEqual({ blocked: [], evidence: ['offline.changed-tests: review 1 skips against base', 'e2e.models'], advisory: ['live.harness'] });
+    const unsigned = { ...report, reasons: [...report.reasons, { code: 'UNSIGNED_REPORT' }, { code: 'REVIEW_MISSING', detail: 'reviewer' }, { code: 'APPROVAL_MISSING', detail: 'owner' }] };
+    expect(developChecklist(pr, plan, unsigned)).toMatchObject({ blocked: [], evidence: expect.arrayContaining(['reviewer', 'owner']) });
+    const missing = { ...offline, status: 'NOT_RUN' };
+    const gate = { ...report, checks: [missing, e2e, live], reasons: [{ code: 'CHECK_NOT_RUN', check: offline.id }] };
+    expect(developChecklist(pr, plan, gate).blocked).toContain(offline.id);
+    for (const id of ['live.approval', 'live.packaged-update', 'live.deployed-relay', 'attested.security']) {
+      const selected = [offline, e2e, { ...live, id }];
+      expect(developChecklist(pr, { ...plan, checks: selected }, { ...report, checks: selected }).evidence).toContain(id);
+    }
+    for (const change of [
+      { baseRefName: 'master' }, { headRefName: 'master' }, { baseRefName: 'release' },
+      { headRefName: 'vocscode/sync-v1.2.3' }, { headRefName: 'release-please--branches--master--components--vocs-code' },
+      { headRefOid: 'c'.repeat(40) }, { baseRefOid: 'c'.repeat(40) }
+    ]) {
+      expect(developChecklist({ ...pr, ...change }, plan, report).blocked.length).toBeGreaterThan(0);
+    }
+    for (const change of [
+      { exitCode: 1 }, { signal: 'SIGTERM' }, { status: 'BLOCKED' }, { reason: 'OTHER' },
+      { counts: { ...counts, fail: 1 } }, { counts: { ...counts, pass: 0, skipped: 5 } },
+      { counts: { ...counts, cancelled: 1 } }, { counts: { ...counts, tests: 6 } }
+    ]) expect(developChecklist(pr, plan, { ...report, checks: [{ ...offline, ...change }, e2e, live] }).blocked).toContain(offline.id);
+    for (const change of [
+      { checks: [offline, live] }, { checks: [offline, e2e, { ...live, status: 'FAIL' }] },
+      { binding: { ...binding, taskSha256: 'stale' } }, { reasons: [{ code: 'CANDIDATE_CHANGED' }] }
+    ]) expect(developChecklist(pr, plan, { ...report, ...change }).blocked.length).toBeGreaterThan(0);
   });
 
   it('points at the vstack policy and validates it against the vstack engine', async () => {

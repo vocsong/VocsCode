@@ -102,6 +102,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:get', ({ id }) => ordinaryMeta(id) ?? null);
   handle('sessions:transcript', ({ id }) => sessions.transcript(id));
   handle('sessions:transcriptPage', async (req) => {
+    if (typeof sessions.transcriptPage === 'function') return sessions.transcriptPage(req.id, req);
     const { items, seq } = await sessions.transcriptSnapshot(req.id);
     return { ...transcriptPage(items, req), seq };
   });
@@ -262,7 +263,7 @@ export function registerSessionHandlers(ctx: HandlerContext): void {
   handle('sessions:switchHarness', async (input) => {
     const parsed = z.strictObject({
       id: sessionIdSchema,
-      harness: z.enum(['claude', 'codex', 'codex-exec', 'cursor', 'pi', 'acp', 'antigravity', 'native']),
+      harness: z.enum(['claude', 'codex', 'codex-exec', 'cursor', 'pi', 'acp', 'antigravity', 'freehand']),
       model: z.strictObject({ provider: z.string().min(1).max(200), model: z.string().min(1).max(400) }).optional(),
       acpAgent: z.string().min(1).max(120).optional()
     }).parse(input);

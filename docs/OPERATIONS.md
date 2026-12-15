@@ -26,7 +26,7 @@ not replay queued messages after this recovery. The offline cases are in
 
 Policy: `src/shared/endpoint-policy.ts`.
 
-## Remote relay operations
+## Relay operations
 
 The account-isolated relay requires `ACCOUNT_ASSERTION_SECRET` to match on the landing and relay, plus a stable relay-only `DEVICE_ROUTE_SECRET` for account-tagged device ids; do not rotate the latter without a device-id migration. See [`relay/README.md`](../relay/README.md) before changing either secret.
 

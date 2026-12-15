@@ -9,7 +9,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('../src/renderer/src/api', () => ({ invoke, on: vi.fn(), isMac: false, isWeb: false, platform: 'win32', modKey: 'Ctrl', canInvoke: () => true }));
+vi.mock('../src/renderer/src/api', () => ({ invoke, on: vi.fn(), isMac: false, platform: 'win32', modKey: 'Ctrl', canInvoke: () => true }));
 vi.mock('../src/renderer/src/terminal/host', () => ({ createTerminal: vi.fn().mockResolvedValue(null) }));
 
 import { App } from '../src/renderer/src/App';
@@ -18,7 +18,7 @@ import { singlePaneLayout } from '../src/renderer/src/panes';
 
 const settings = {
   theme: 'dark',
-  defaultHarness: 'native',
+  defaultHarness: 'pi',
   defaultPermissionMode: 'ask',
   defaultModelByHarness: {},
   favoriteModels: [],
@@ -47,7 +47,7 @@ const session = (id: string, title: string, cwd: string, patch: Partial<SessionM
   title,
   createdAt: 1_000,
   updatedAt: 1_000,
-  config: { harness: 'native', projectRoot: '/repo', permissionMode: 'ask' } as SessionMeta['config'],
+  config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask' } as SessionMeta['config'],
   cwd,
   status: 'idle',
   harnessRef: {},

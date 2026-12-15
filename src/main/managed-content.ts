@@ -8,7 +8,7 @@ export function managedAt(get: (id: string) => SessionMeta | undefined, id: unkn
   return typeof id === 'string' && (isManagedSessionId(id) || isManagedSession(get(id)));
 }
 
-/** All shared sinks (window, web and paired browsers) see the same ordinary-session payload. */
+/** The window push sink sees ordinary-session payloads only; managed bot content stays out of it. */
 export function createSharedPush(get: (id: string) => SessionMeta | undefined, deliver: (channel: string, payload: unknown) => void) {
   return (channel: string, payload: unknown) => {
     if (channel === PUSH_CHANNELS.botsSessionEvent) return;

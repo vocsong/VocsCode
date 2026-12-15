@@ -11,9 +11,9 @@ See the [original rollout plan](https://github.com/vocsong/VocsCode/blob/f809b44
 - Dots connects to a remote HTTPS MCP endpoint, not a local stdio process, and uses OAuth.
 - The gateway is our own deployment on our Cloudflare account.
 - The gateway may process readable prompts and results. This is not blind-cloud or
-  Dots-to-desktop end-to-end encryption and must not be described as one. The existing
-  browser-to-desktop E2E path stays separate: the gateway gets no browser identity keys, mirror
-  keys or automatic transcript access.
+  Dots-to-desktop end-to-end encryption and must not be described as one. The retired
+  browser-to-desktop E2E path ([RELAY.md](RELAY.md#retired-paired-browser-access)) is not reused:
+  the gateway gets no browser identity keys, mirror keys or automatic transcript access.
 - Multiple computers, each running its own Vocs Code, with selected projects and sessions on each.
 
 ## Boundaries
@@ -24,7 +24,7 @@ See the [original rollout plan](https://github.com/vocsong/VocsCode/blob/f809b44
 - Browser sign-in authorizes consent, not MCP calls. OAuth delegates access to the gateway; it
   does not itself authorize local execution, and reusing GitHub-backed sign-in does not make a
   GitHub token an MCP access token. The cloud grant cannot exceed the desktop's local grant, and
-  browser pairing alone grants a controller nothing.
+  registering a computer alone grants a controller nothing.
 - Resource-bound OAuth bearers identify an account and controller. Dots sharing a grant share its
   authority; a supplied Dot name cannot split or expand it.
 - MCP bodies and results are not logged, cached or queued in cloud storage; no check enforces
@@ -45,11 +45,11 @@ controller ID, exact `control:discover` scope and expiration before dispatch. Co
 
 ## Owner setup (after a separately approved rollout)
 
-1. Enroll and connect each computer through the existing Remote access panel. Keep its project
+1. Connect each computer with Vocs in **Settings → MCP control → Vocs relay connection**. Keep its project
    folders in Vocs Code. Source checkouts and harness credentials stay on that computer.
 2. Start OAuth from the controller client. On the consent page, copy both **Account ID** and
    **Controller ID** before completing consent.
-3. On each native desktop, open **Settings → Remote access → External MCP control**. Enable
+3. On each native desktop, open **Settings → MCP control → External MCP control**. Enable
    external control, enter those IDs, and select projects, actions, a harness and a permission
    mode. Confirm the disclosure and save the grant. It covers **all ordinary sessions** in the
    selected projects, not one chosen session, for 30 days.

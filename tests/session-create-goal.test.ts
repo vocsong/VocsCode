@@ -126,7 +126,7 @@ describe('session create with a goal', () => {
 
   it('keeps the app goal and its kickoff prompt on a harness without its own /goal', async () => {
     const manager = await makeManager();
-    const meta = await create(manager, 'native');
+    const meta = await create(manager, 'freehand');
 
     expect(meta.nativeGoal).toBeUndefined();
     expect(meta.goal).toMatchObject({ objective: 'ship the release', status: 'active' });
@@ -144,7 +144,7 @@ describe('session create with a goal', () => {
       meta = await create(manager, 'pi', { goal: objective });
       await vi.waitFor(() => expect(mocks.sent).toHaveLength(1));
       expect(meta.nativeGoal).toBeUndefined();
-      expect(mocks.sent[0]).toMatchObject({ harness: 'pi', input: { text: `You have a persistent goal for this session:\n\n<goal>\n${objective}\n</goal>\n\n<execution_instructions>\nWork toward the goal above autonomously. When you believe it is fully achieved and verified, run a completion audit (restate deliverables, map each requirement to concrete evidence, note gaps) and end your reply with the exact token GOAL_COMPLETE on its own line. If anything is missing, keep working instead of declaring completion.\n</execution_instructions>` } });
+      expect(mocks.sent[0]).toMatchObject({ harness: 'pi', input: { text: `You have a persistent goal for this session:\n\n<goal>\n${objective}\n</goal>\n\n<execution_instructions>\nWork autonomously. Audit deliverables against each requirement with evidence. Note and close gaps. Only after full verification, end with GOAL_COMPLETE alone on the last line.\n</execution_instructions>` } });
 
       const ctx = mocks.contexts.get(meta.id)!;
       // Exercise multiple check-ins so the objective stays intact as the loop advances.
@@ -154,7 +154,7 @@ describe('session create with a goal', () => {
         ctx.emit({ type: 'status', status: 'idle' });
         await vi.advanceTimersByTimeAsync(1_500);
         expect(mocks.sent).toHaveLength(iteration + 1);
-        expect(mocks.sent[iteration]).toMatchObject({ harness: 'pi', input: { text: `Goal check-in ${iteration}/25.\n\n<goal>\n${objective}\n</goal>\n\n<execution_instructions>\nContinue executing the goal above. Use prior results as context and avoid repeating completed work; prioritize concrete progress.\nOnly when the goal is fully achieved and verified, provide a brief completion audit and end your reply with the exact token GOAL_COMPLETE on its own line. Otherwise keep working without asking for permission to continue.\n</execution_instructions>` } });
+        expect(mocks.sent[iteration]).toMatchObject({ harness: 'pi', input: { text: `Goal check-in ${iteration}/25.\n\n<goal>\n${objective}\n</goal>\n\n<execution_instructions>\nBuild on prior results without repeating work or asking to continue. Only when fully done and verified, briefly audit completion and end with GOAL_COMPLETE alone on the last line.\n</execution_instructions>` } });
       }
 
       ctx.emit({ type: 'item.upsert', item: { id: 'final-answer', kind: 'assistant', ts: Date.now(), text: 'Validated a better candidate.\nGOAL_COMPLETE' } });
@@ -193,7 +193,7 @@ describe('session create with a goal', () => {
     vi.useFakeTimers();
     try {
       const manager = await makeManager();
-      const meta = await create(manager, 'native', { goal: undefined });
+      const meta = await create(manager, 'freehand', { goal: undefined });
       await manager.send(meta.id, { text: 'Work on the old task' });
       const ctx = mocks.contexts.get(meta.id)!;
       ctx.emit({ type: 'status', status: 'running' });
@@ -228,7 +228,7 @@ describe('session create with a goal', () => {
     try {
       const dir = path.join(tmpRoot, `restart${++counter}`);
       const manager = await makeManager({}, dir);
-      const meta = await create(manager, 'native', { goal: undefined });
+      const meta = await create(manager, 'freehand', { goal: undefined });
       await manager.send(meta.id, { text: 'Old task' });
       const ctx = mocks.contexts.get(meta.id)!;
       ctx.emit({ type: 'status', status: 'running' });
@@ -253,7 +253,7 @@ describe('session create with a goal', () => {
     vi.useFakeTimers();
     try {
       const manager = await makeManager();
-      const meta = await create(manager, 'native', { goal: undefined });
+      const meta = await create(manager, 'freehand', { goal: undefined });
       await manager.send(meta.id, { text: 'Old task' });
       const ctx = mocks.contexts.get(meta.id)!;
       ctx.emit({ type: 'status', status: 'running' });

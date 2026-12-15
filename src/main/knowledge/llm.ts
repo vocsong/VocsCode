@@ -3,13 +3,11 @@
  * bigger budget and JSON-shaped replies. Never throws — a failed call returns null and the job
  * reports it, because a wiki that fails to generate must not break a session or a git action.
  */
-import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
 import type { AppSettings, ModelRef } from '../../shared/types';
 import { backgroundHeaders, selectBackgroundModel, usableProviders, type BackgroundModel } from '../agents/model';
 import { assertProviderEndpoint, resolveProviderApiKey } from '../models/providers';
 import { credentialFetch } from '../../shared/endpoint-policy';
-import { isAnthropicProvider } from '../harness/native/drivers';
 import { errorMessage } from '../util/async';
 import { parseLeadingJson } from '../util/json';
 
@@ -130,7 +128,7 @@ export function createKnowledgeCompleter(deps: {
         );
         if (attempt === 1 && budget < RETRY_MAX_TOKENS) {
           budget = Math.max(budget * 2, 16_000);
-          system = `${req.system}\n\nReply with the JSON object only. Do not include analysis or explanation.`;
+          system = `${req.system}\n\nJSON object only. No analysis or explanation.`;
           continue;
         }
         if (outcome.error) deps.log('warn', `knowledge: background completion failed: ${outcome.error}`);
@@ -163,7 +161,8 @@ async function attemptOnce(opts: {
 }): Promise<AttemptResult> {
   const { provider, model, apiKey, system, prompt, budget, timeout, headers, fetch } = opts;
   try {
-    if (isAnthropicProvider(provider)) {
+    if (provider.kind === 'anthropic') {
+      const { default: Anthropic } = await import('@anthropic-ai/sdk');
       const client = new Anthropic({ apiKey, baseURL: provider.baseUrl, maxRetries: 1, defaultHeaders: headers, fetch });
       const msg = await client.messages.create(
         { model, max_tokens: budget, system, messages: [{ role: 'user', content: prompt }] },
@@ -176,6 +175,7 @@ async function attemptOnce(opts: {
       const thinking = msg.content.filter((b) => b.type !== 'text').length;
       return { text, finishReason: msg.stop_reason ?? undefined, ...(text.trim() ? {} : { note: thinking ? `${thinking} non-text block(s) only` : 'empty content' }) };
     }
+    const { default: OpenAI } = await import('openai');
     const client = new OpenAI({ apiKey: apiKey || 'not-needed', baseURL: provider.baseUrl, maxRetries: 1, defaultHeaders: headers, fetch });
     const body: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming = isReasoningModel(model)
       ? { model, max_completion_tokens: budget, reasoning_effort: 'low', messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }] }

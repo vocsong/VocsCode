@@ -21,7 +21,7 @@ import type {
 } from '../shared/types';
 import { branchNameFromText, branchSlug, normalizeBranchPrefix } from '../shared/branch-prefix';
 import { fastModeSupport } from '../shared/fast-mode';
-import { HARNESS_BY_ID, assertPermissionModeOffered, closestPermissionMode } from '../shared/harness-meta';
+import { HARNESS_BY_ID, assertPermissionModeOffered, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
 import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/ongoing';
 import { validateQuestionResponse } from '../shared/question-response';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../shared/shared-skills';
@@ -40,6 +40,8 @@ import { emptyUsage, enrichModelsFromProviders } from './models/static-models';
 import { applyModelOverrides } from '../shared/model-overrides';
 import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
+import { finalizeTranscriptPage, resolvePageBounds, type ByteSpan } from './transcript-index';
+import type { TranscriptPage } from '../shared/transcript-page';
 import { generateBranchName, generateSessionTitle, titleFromPrompt } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { representsChatImport } from './chat-import-identity';
@@ -214,6 +216,22 @@ export class SessionManager {
     return this.deps.store.get(id);
   }
 
+  /** True when any live or retiring adapter process is using one of `harnesses`. */
+  hasLiveHarness(harnesses: readonly HarnessId[]): boolean {
+    if (!harnesses.length) return false;
+    const set = new Set<HarnessId>(harnesses);
+    for (const id of this.active.keys()) {
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    for (const [id, retiring] of this.retiring.entries()) {
+      if (!retiring.size) continue;
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    return false;
+  }
+
   /** Replace the Builders source for every Lead, including those without a live adapter. */
   replaceBuilderActivity(bySession: ReadonlyMap<string, OngoingItem[]>): void {
     for (const id of new Set([...this.builderItems.keys(), ...bySession.keys()])) {
@@ -267,6 +285,7 @@ export class SessionManager {
   /** Debounced per session; a persist never resurrects a session deleted in the meantime. */
   private schedulePersist(meta: SessionMeta): void {
     meta.updatedAt = Date.now();
+    this.deps.store.markDirty?.(meta.id);
     const prev = this.persistTimers.get(meta.id);
     if (prev) clearTimeout(prev);
     this.persistTimers.set(
@@ -497,7 +516,7 @@ export class SessionManager {
     const runtime = requestedConfig.harness === 'pi' && (piRuntime === 'sdk' || piRuntime === 'cli') ? piRuntime : undefined;
     const sdk = runtime === 'sdk';
     let cfg: SessionConfig = { ...requestedConfig, ...(runtime ? { piRuntime: runtime } : {}), fastMode: req.config.fastMode === true };
-    if (!HARNESS_BY_ID[cfg.harness]) throw new Error('Unknown harness');
+    assertRunnableHarness(cfg.harness);
     assertPermissionModeOffered(cfg.harness, cfg.permissionMode);
     if (cfg.harness === 'antigravity') {
       if (controlCreation || req.goal?.trim()) throw new Error('Antigravity sessions are driven by direct user prompts.');
@@ -707,6 +726,7 @@ export class SessionManager {
     if ('controlCreation' in patch) throw new Error('Control creation identity is host-owned');
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    if (patch.config && patch.config.harness !== meta.config.harness) throw new Error('Use Switch harness to change a session’s harness.');
     if (patch.config && patch.config.piRuntime !== meta.config.piRuntime) throw new Error('Pi runtime cannot be changed after session creation');
     // A rename is the user naming the session: no title model may overwrite it afterwards.
     const named = patch.title !== undefined ? { titleIsPlaceholder: undefined, titleIsAutomatic: false } : {};
@@ -951,9 +971,9 @@ export class SessionManager {
     return this.deps.store.readHousekeepTranscript(id);
   }
 
-  /** The transcript plus the event-sequence floor its live overlay reflects. A remote client keeps
-   *  the floor beside the snapshot and applies only later events, so the stream that follows can
-   *  neither double the text the snapshot already has nor lose an event the snapshot missed. */
+  /** The transcript plus the event-sequence floor its live overlay reflects. A reader that keeps
+   *  the floor beside the snapshot and applies only later events can neither double the text the
+   *  snapshot already has nor lose an event the snapshot missed. */
   async transcriptSnapshot(id: string): Promise<{ items: TranscriptItem[]; seq: number }> {
     assertOrdinarySession(this.get(id), id);
     if (!this.get(id)) throw new Error('Session not found');
@@ -994,12 +1014,97 @@ export class SessionManager {
     return { items: ordered, seq: this.seq };
   }
 
+  /**
+   * Serves one transcript page via the disposable byte-offset index without reading or decoding
+   * historical items outside the requested window, while preserving live overlay and `seq` floor.
+   */
+  async transcriptPage(
+    id: string,
+    request: { start?: unknown; end?: unknown; limit?: unknown }
+  ): Promise<TranscriptPage & { seq: number }> {
+    assertOrdinarySession(this.get(id), id);
+    if (!this.get(id)) throw new Error('Session not found');
+    const beforeActive = this.active.get(id);
+    const beforeSeq = this.seq;
+    const prefixBytesPromise = beforeActive?.transcriptPrefixBytes;
+    const diskIndex = await this.deps.store.getTranscriptIndex(id);
+    const prefixBytes = prefixBytesPromise ? await prefixBytesPromise : undefined;
+    const prefixIds =
+      diskIndex && prefixBytes !== undefined
+        ? await this.deps.store.readTranscriptPrefixIds(id, diskIndex, prefixBytes)
+        : undefined;
+    const active = this.active.get(id);
+    const live = active?.liveItems;
+    const activeStable = !!active && active === beforeActive && active.transcriptPrefixBytes === prefixBytesPromise;
+    const firstUpserts = activeStable ? active.firstUpsertSeq : undefined;
+
+    if (!activeStable || !firstUpserts?.size) {
+      const seq = activeStable ? this.seq : beforeSeq;
+      if (!diskIndex || diskIndex.orderedIds.length === 0) return { items: [], start: 0, total: 0, seq };
+      const { start, end, total } = resolvePageBounds(diskIndex.orderedIds.length, request);
+      if (start >= end) return { items: [], start, total, seq };
+      const raw = await this.deps.store.readTranscriptSpans(id, diskIndex.spans.slice(start, end));
+      const settled = raw.map((item) => (item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item));
+      return { ...finalizeTranscriptPage(settled, start, total), seq };
+    }
+
+    // Build logical slot descriptors without reading disk items outside the requested window.
+    type Slot = { kind: 'disk'; span: ByteSpan } | { kind: 'live'; item: TranscriptItem };
+    const slots: Slot[] = [];
+    if (diskIndex) {
+      for (let i = 0; i < diskIndex.orderedIds.length; i++) {
+        const itemId = diskIndex.orderedIds[i];
+        const span = diskIndex.spans[i];
+        if (!itemId || !span) continue;
+        const current = active.liveItems.get(itemId);
+        if (!current) {
+          slots.push({ kind: 'disk', span });
+        } else if (prefixIds?.has(itemId)) {
+          slots.push({ kind: 'live', item: { ...current } });
+        }
+      }
+    }
+    for (const liveId of firstUpserts.keys()) {
+      if (prefixIds?.has(liveId)) continue;
+      const current = active.liveItems.get(liveId);
+      if (current) slots.push({ kind: 'live', item: { ...current } });
+    }
+    const seq = this.seq;
+    const { start, end, total } = resolvePageBounds(slots.length, request);
+    if (start >= end) return { items: [], start, total, seq };
+
+    const slice = slots.slice(start, end);
+    const diskPositions: number[] = [];
+    const diskSpans: ByteSpan[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'disk') {
+        diskPositions.push(i);
+        diskSpans.push(slot.span);
+      }
+    }
+    const loadedDisk = diskSpans.length ? await this.deps.store.readTranscriptSpans(id, diskSpans) : [];
+    const windowItems: TranscriptItem[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'live') windowItems[i] = slot.item;
+    }
+    for (let i = 0; i < diskPositions.length; i++) {
+      const pos = diskPositions[i];
+      const item = loadedDisk[i];
+      if (pos === undefined || !item) continue;
+      windowItems[pos] = item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item;
+    }
+    return { ...finalizeTranscriptPage(windowItems, start, total), seq };
+  }
+
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
     const store = this.deps.store;
     const sessionDir = store.sessionDir(id);
     // A runtime always reads the live session: a permission mode tightened after start must still
     // govern the approvals it raises while it shuts down.
     const session = () => this.get(id) ?? meta;
+    const readCachedCodex = this.deps.cachedCodexModels;
     return {
       sessionId: id,
       session,
@@ -1010,6 +1115,7 @@ export class SessionManager {
       // the adapter runs the closest stricter tier, never a looser one.
       permissionMode: () => closestPermissionMode(session().config.harness, session().config.permissionMode),
       ...(this.deps.appInstructions ? { appInstructions: () => this.deps.appInstructions!(session().config.harness) } : {}),
+      ...(readCachedCodex ? { cachedCodexModels: () => readCachedCodex() } : {}),
       effort: () => {
         const m = session();
         // An explicit omission must not borrow the preference retained for effort-capable models.
@@ -1094,6 +1200,7 @@ export class SessionManager {
     }
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    assertRunnableHarness(meta.config.harness);
     // The previous run's advertised commands say nothing about this one: the harness re-reports them
     // once it starts. Recompute the driver before the first send, so a `/goal` opening a resumed
     // session is not handed to a command this harness no longer has.
@@ -1324,6 +1431,7 @@ export class SessionManager {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (meta.config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
+    assertRunnableHarness(meta.config.harness);
     if (!input.text.trim() || /^\s*\//.test(input.text)) throw new Error('Controlled input must be a nonempty text turn, not a harness command');
     if (!control.operationId || !/^[A-Za-z0-9_-]+$/.test(control.inputId)) throw new Error('Invalid control identity');
     const previous = this.active.get(id);
@@ -1522,7 +1630,7 @@ export class SessionManager {
     const meta = this.get(id);
     if (isManagedSession(meta)) return 'unsupported';
     if (!meta || meta.archived) return 'missing';
-    if (meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
+    if (meta.config.harness === 'native' || meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
     const active = this.active.get(id);
     if (meta.status === 'awaiting' || active?.approvals.size || meta.goal?.status === 'active' || meta.nativeGoal ||
         meta.controlCreation || this.controlled.has(id) || active?.pendingGoalKickoff || active?.goalContinuationTimer || active?.deferredGoalContinuation ||
@@ -1568,6 +1676,7 @@ export class SessionManager {
   private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, routine?: RoutineReceipt): Promise<void> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    assertRunnableHarness(meta.config.harness);
     if (meta.config.harness === 'antigravity' && source !== 'user') throw new Error('Antigravity sessions are driven by direct user prompts.');
     if (this.active.get(id)?.sharedSkillTurn) throw new Error('Wait for the Shared skill turn to end before sending another message.');
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
@@ -2200,6 +2309,8 @@ export class SessionManager {
         const item = event.item;
         if (active) {
           active.liveItems.set(item.id, item);
+          const revisions = (active.itemRevisions ??= new Map());
+          revisions.set(item.id, (revisions.get(item.id) ?? 0) + 1);
           active.dirty.add(item.id);
           if (item.kind === 'assistant' && item.text) active.lastAssistantText = item.text;
         }
@@ -2232,7 +2343,11 @@ export class SessionManager {
             if (event.thinkingDelta) item.thinking = (item.thinking ?? '') + event.thinkingDelta;
             if (item.streaming) this.stream.checkpointStream(sessionId, active!, item);
           } else if (item.kind === 'tool' && event.outputDelta) item.output = (item.output ?? '') + event.outputDelta;
-          active?.dirty.add(event.id);
+          if (active) {
+            const revisions = (active.itemRevisions ??= new Map());
+            revisions.set(event.id, (revisions.get(event.id) ?? 0) + 1);
+            active.dirty.add(event.id);
+          }
         }
         break;
       }
@@ -2405,7 +2520,10 @@ export class SessionManager {
       if (persistUpsert) {
         if (active && item.kind === 'assistant' && item.streaming) {
           if (first) void this.deps.store.reserveTranscriptPosition(sessionId, item).catch((e) => this.deps.log('warn', `[${sessionId}] transcript reservation failed (${item.id}): ${errorMessage(e)}`));
-        } else this.appendTranscript(sessionId, item);
+        } else {
+          const rev = active?.itemRevisions?.get(item.id);
+          this.appendTranscript(sessionId, item, active, rev);
+        }
       }
     }
     this.deps.pushEvent(env);
@@ -2416,8 +2534,28 @@ export class SessionManager {
   }
 
   /** Transcript appends must never reject into the void; log a warning instead. */
-  private appendTranscript(sessionId: string, item: TranscriptItem): void {
-    this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)).catch((e) => this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`));
+  private appendTranscript(sessionId: string, item: TranscriptItem, active?: ActiveSession, rev?: number): void {
+    const raw = this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item));
+    let flightEntry: { rev: number; promise: Promise<void> } | undefined;
+    if (active && rev !== undefined) {
+      const inFlight = (active.inFlightWrites ??= new Map());
+      flightEntry = { rev, promise: raw };
+      inFlight.set(item.id, flightEntry);
+    }
+    raw.then(
+      () => {
+        if (active && rev !== undefined) {
+          if (flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+          const persisted = (active.persistedRevisions ??= new Map());
+          if ((persisted.get(item.id) ?? 0) < rev) persisted.set(item.id, rev);
+          if (active.itemRevisions?.get(item.id) === rev) active.dirty.delete(item.id);
+        }
+      },
+      (e) => {
+        if (active && flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+        this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`);
+      }
+    );
   }
 
   private onTurnFinished(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>): void {
@@ -2529,7 +2667,7 @@ export class SessionManager {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (meta.archived) throw new Error('Restore this session before switching harnesses.');
-    if (!HARNESS_BY_ID[harness]) throw new Error('Unknown harness');
+    assertRunnableHarness(harness);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
     const settings = this.settings();
     let targetAcpAgent: string | undefined;
@@ -2604,13 +2742,14 @@ export class SessionManager {
     if (hasConversation) {
       await this.deps.store.writeBlob(id, alternate ? ALTERNATE_FORK_CONTEXT_FILE : FORK_CONTEXT_FILE, renderForkContext(items, fromHarness, harness, 'switch'));
     }
-    // Native reads its history even without a resume ref. Enter it only with a clean slate.
-    if (harness === 'native') await this.deps.store.clearNativeHistory(id);
+    // A retired session has no runtime to drain. Never transfer its background work or grants.
+    const retired = fromHarness === 'native';
+    if (retired) await this.deps.routines?.pauseForRetirement(id);
     const nativeGoal = (await this.goals.harnessGoal(harness)) ?? undefined;
     const systemPrompt = HARNESS_BY_ID[harness].capabilities.systemPrompt;
-    const nextPermission = closestPermissionMode(harness, meta.config.permissionMode);
+    const nextPermission = closestPermissionMode(harness, retired && meta.config.permissionMode !== 'plan' ? 'ask' : meta.config.permissionMode);
     const permissionClamped = nextPermission !== meta.config.permissionMode;
-    const goalPaused = harness === 'antigravity' && meta.goal?.status === 'active';
+    const goalPaused = (retired || harness === 'antigravity') && meta.goal?.status === 'active';
     const nextUsage = { ...meta.usage };
     delete nextUsage.contextTokens;
     delete nextUsage.contextWindow;
@@ -2622,6 +2761,7 @@ export class SessionManager {
         effort: undefined,
         fastMode: false,
         permissionMode: nextPermission,
+        ...(retired ? { appendSystemPrompt: undefined, maxBudgetUsd: undefined, piRuntime: undefined } : {}),
         acpAgent: targetAcpAgent,
         codexModelProvider: undefined
       },
@@ -2641,12 +2781,9 @@ export class SessionManager {
       pendingKnowledgeDigest: meta.knowledgeDigest && !systemPrompt ? true : undefined,
       pendingForkContext: hasConversation ? true : undefined,
       pendingForkContextAlternate: hasConversation && alternate ? true : undefined,
+      ...(fromHarness === 'codex-exec' && items.some(item => /^item_\d+$/.test(item.id)) ? { legacyExecHistory: true as const } : {}),
       updatedAt: Date.now()
     });
-    // Don't delete the source's resume history until the new configuration is durable.
-    if (fromHarness === 'native') {
-      await this.deps.store.clearNativeHistory(id).catch((e) => this.deps.log('warn', `[${id}] clear native history after switch failed: ${errorMessage(e)}`));
-    }
     this.deps.analytics.touchSession(meta);
     this.pushSessions();
     const acpPresets = this.settings().acpAgents;
@@ -2657,7 +2794,8 @@ export class SessionManager {
     const parts = [`Switched harness from ${fromName} to ${toName} in the same workspace.`];
     if (hasConversation) parts.push('The conversation above will be handed over as context on your next message unless you choose to continue without prior chat.');
     if (permissionClamped) parts.push(`Permission mode tightened to ${nextPermission}.`);
-    if (goalPaused) parts.push('Active goal paused (Antigravity requires direct user prompts).');
+    if (retired) parts.push('Prior routines and active goals remain paused.');
+    else if (goalPaused) parts.push('Active goal paused (Antigravity requires direct user prompts).');
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'info', text: parts.join(' ') } });
     this.deps.log('info', `[${id}] harness switched ${fromHarness} → ${harness}${targetAcpAgent ? `:${targetAcpAgent}` : ''} (model=${describeModel(meta.activeModel)} permissions=${meta.config.permissionMode} cwd=${meta.cwd}${hasConversation ? '; handoff queued' : ''})`);
     return meta;

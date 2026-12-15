@@ -78,7 +78,7 @@ export interface AppSettings {
   uiMode?: UiModeId;
   defaultHarness: HarnessId;
   defaultPermissionMode: PermissionMode;
-  /** Remote access (docs/REMOTE-ACCESS.md): outbound relay connection, off by default. */
+  /** The relay connection for MCP control and the analytics dashboard: outbound, off by default. */
   remote: RemoteConfig;
   defaultEffort?: EffortLevel;
   /** Ask supported harnesses to compact at an idle boundary after context reaches this usage. */
@@ -98,6 +98,8 @@ export interface AppSettings {
   soundOnApproval: boolean;
   notificationSounds?: NotificationSoundSettings;
   notificationBanners?: NotificationBannerSettings;
+  /** Automatically update harness CLIs that Vocs Code installed into its own app-runtime folder. */
+  autoUpdateManagedHarnesses?: boolean;
   /** Explicit binary paths (empty = auto-detect). */
   binaries: {
     claude?: string;

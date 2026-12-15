@@ -281,6 +281,7 @@ const REFS_BY_HARNESS: Record<HarnessId, HarnessRef> = {
   pi: { piSessionFile: '/sessions/pi/pi-session-1.jsonl' },
   acp: { acpSessionId: 'acp-session-1' },
   antigravity: { acpSessionId: 'antigravity-session-1' },
+  freehand: { acpSessionId: 'freehand-session-1' },
   native: { nativeHistory: true }
 };
 
@@ -357,9 +358,9 @@ describe('session resume persistence', () => {
     await expect(manager.patch(id, { config: { ...sdkConfig, piRuntime: 'cli' } })).rejects.toThrow('Pi runtime cannot be changed');
     expect(manager.get(id)?.config.piRuntime).toBe('sdk');
     expect((await manager.fork(id))?.config).toMatchObject({ harness: 'pi', piRuntime: 'sdk' });
-    const native = await manager.fork(id, 'native');
-    expect(native?.config).toMatchObject({ harness: 'native', piRuntime: undefined });
-    const backToPi = await manager.fork(native!.id, 'pi');
+    const other = await manager.fork(id, 'freehand');
+    expect(other?.config).toMatchObject({ harness: 'freehand', piRuntime: undefined });
+    const backToPi = await manager.fork(other!.id, 'pi');
     expect(backToPi?.config).toMatchObject({ harness: 'pi', piRuntime: undefined });
   });
 
@@ -367,7 +368,7 @@ describe('session resume persistence', () => {
     const home = path.join(tmpRoot, 'memory-runtime');
     const store = new SessionStore(home);
     await store.load();
-    const meta = persistedMeta('native', {});
+    const meta = persistedMeta('freehand', {});
     meta.cwd = meta.config.projectRoot = home;
     await store.upsert(meta);
     const settings = defaultSettings();
@@ -396,7 +397,7 @@ describe('session resume persistence', () => {
     const home = path.join(tmpRoot, 'hub-runtime');
     const store = new SessionStore(home);
     await store.load();
-    const meta = persistedMeta('native', {});
+    const meta = persistedMeta('freehand', {});
     meta.cwd = meta.config.projectRoot = home;
     await store.upsert(meta);
     const settings = defaultSettings();
@@ -442,6 +443,12 @@ describe('session resume persistence', () => {
     for (const [harness, ref] of Object.entries(REFS_BY_HARNESS) as [HarnessId, HarnessRef][]) {
       mocks.adapterCalls.length = 0;
       const id = `s_${harness.replace('-', '_')}`;
+      if (harness === 'native') {
+        await expect(manager.send(id, { text: 'continue' })).rejects.toThrow(/retired/);
+        expect(mocks.adapterCalls).toHaveLength(0);
+        expect(manager.get(id)?.harnessRef).toEqual(ref);
+        continue;
+      }
       await manager.send(id, { text: 'continue' });
       expect(mocks.adapterCalls).toHaveLength(1);
       expect(mocks.adapterCalls[0].id).toBe(harness);

@@ -1,7 +1,8 @@
 /** Vesta: a floating assistant that drives the app through its capability allowlist.
  *  Portalled to the body and mounted outside the view switch, so it stays put wherever
  *  the user goes and wherever they drag it. Minimized, it lives in the title bar
- *  (VestaLauncher) instead of floating over the composer and the side panel. */
+ *  as a launcher in the title bar (components/VestaLauncher.tsx) instead of floating over the
+ *  composer and the side panel. */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentItem, AgentProposal } from '../../../shared/agent';
@@ -10,7 +11,7 @@ import type { ImageAttachment } from '../../../shared/types';
 import { invoke } from '../api';
 import { useStore, toastError } from '../store';
 import { fileToAttachment } from './Composer';
-import { askConfirm, Button, Icon, Spinner } from './ui';
+import { askConfirm, Button, Icon } from './ui';
 
 const PANEL_W = 360;
 /** Tallest the expanded panel grows before the transcript starts scrolling. */
@@ -165,7 +166,8 @@ export function Vesta() {
   const maxHeight = Math.max(160, Math.min(PANEL_H, anchorBottom - MARGIN, window.innerHeight - 2 * MARGIN));
   const style: React.CSSProperties = { left: pos.x, bottom, width: PANEL_W, maxHeight };
 
-  // Minimized, Vesta is the title bar's launcher (VestaLauncher); nothing floats over the workspace.
+  // Minimized, Vesta is the title bar's launcher (components/VestaLauncher.tsx); nothing floats
+  // over the workspace.
   if (collapsed) return null;
 
   return createPortal(
@@ -242,31 +244,6 @@ export function Vesta() {
       </div>
     </div>,
     document.body
-  );
-}
-
-/** Vesta's place in the title bar: opens the panel, closes it again, and shows when Vesta is working. */
-export function VestaLauncher() {
-  const enabled = useStore((s) => !!s.settings?.onboardingDone && s.settings.agent?.enabled !== false);
-  const collapsed = useStore((s) => s.settings?.agent?.collapsed !== false);
-  const busy = useStore((s) => s.agent.busy);
-  if (!enabled) return null;
-  const toggle = () => {
-    const current = useStore.getState().settings?.agent ?? {};
-    void invoke('settings:update', { agent: { ...current, collapsed: !collapsed } }).catch(toastError);
-  };
-  return (
-    <button
-      type="button"
-      className={`titlebar-vesta ${collapsed ? '' : 'open'} ${busy ? 'busy' : ''}`}
-      aria-label={collapsed ? `Open ${AGENT_NAME}` : `Minimize ${AGENT_NAME}`}
-      aria-pressed={!collapsed}
-      title={`${AGENT_NAME} — the in-app assistant`}
-      onClick={toggle}
-    >
-      {busy ? <Spinner size={12} /> : <Icon name="sparkles" size={14} />}
-      <span>{AGENT_NAME}</span>
-    </button>
   );
 }
 

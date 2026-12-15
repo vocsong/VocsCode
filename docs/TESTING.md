@@ -44,6 +44,11 @@ Tier triggers, jobs and required check names: [`ci.yml`](../.github/workflows/ci
 [Builder lifecycle scope](../scripts/builder-lifecycle-scope.mjs). Hand-off format:
 [portable verification records](VERIFICATION-RECORDS.md).
 
+For an ordinary `develop` PR, follow the [develop checklist](../.vstack/merge.md#develop-checklist).
+Use the saved plan and verification report, not the `gate` output (which does not run tests).
+Document any existing conditional skips separately from tests that passed. Signatures and
+the listed unrun provider checks are advisory on that path, not on `master` or releases.
+
 After a hard kill of a replay, remove only the stranded worktrees created by `vstack replay` with
 `git worktree remove` from the source repo (use `--force` for a dirty replay checkout), then
 `git worktree prune` if a checkout is already gone. Before deleting a temp folder recursively on
@@ -114,6 +119,20 @@ Opt-in runs:
   These cover Fast request fields, trust on reload, direct and nested native MCP resource approvals,
   and background child completion against local fixtures, not live Fast service or OAuth. The
   `pi offline` smoke takes the same variable and reports skipped, not passed, without it.
+- **Context observer parity (CTX-01, no Electron):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/context-observer.integration.test.ts`.
+  Runs the same approved-write tool loop through the real Pi 1.8.0 SDK worker with the read-only context observer off and on, compares every request body a loopback provider receives, and checks one metadata record per model call with no secret sentinel in any record. The observer's unit and adapter cases in `tests/context-trace.test.ts` run without the SDK.
+- **Context benchmark (CTX-M2, no Electron):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/context-benchmark.integration.test.ts`.
+  Runs every offline fixture task twice through the real Pi 1.8.0 SDK worker and requires every run to pass with identical behaviour digests and content-free traces. It also drives writes outside the project through Pi's approval dispatch and checks they are denied and never land, and checks that resume refuses foreign, edited or emptied runs and recovers an interrupted one. The dry-run case, the fake-SDK cases (unsupported SDK, mixed SDKs, unreadable ledger) and `tests/context-benchmark.test.ts` run without the SDK. The runner itself is `node scripts/benchmark-context.mjs` ([guide](CONTEXT-BENCHMARK.md)).
+- **Vocs Engine Pi worker (no Electron):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent npx vitest run tests/engine-worker.integration.test.ts`.
+  Checks allow, deny and stop at a held write against the scripted Pi 1.8.0 provider and verifies that fake credentials never reach Pi. The auth-store refusal case runs without the SDK.
+- **Vocs Engine CLI with offline Pi (Windows or Linux, Node 22 and Pi SDK 1.8.0):**
+  `VOCS_CODE_PI_SDK_PACKAGE_DIR=/absolute/path/to/@earendil-works/pi-coding-agent node scripts/engine-check.mjs pi`.
+  Proves a completed scripted read, process cleanup, and allow-once and deny of a real disposable write across CLI reconnect. The worker preload and Pi extension observe that neither process attempted an outbound connection or lookup through the hooked Node network APIs during the run, from probe installation through exit. This is not a packet-level guarantee. The normal Rust suite reports these cases as ignored.
+- **Vocs Engine provider readiness (ENG-09):** `node scripts/engine-check.mjs readiness` builds the real worker and CLI on Windows or Linux and checks invalid authentication with fake CLIs only, no turn dispatch and no secret leakage. The normal Rust suite leaves this case ignored.
+- **Vocs Engine package (ENG-01, ENG-08):** `node scripts/package-engine.mjs` builds the standalone package under `dist/engine-package/`, then `node scripts/engine-smoke.mjs dist/engine-package/vocs-engine-<version>-<os>-<arch>` smokes a copy outside the checkout with a disposable home and a fake desktop profile. No network or provider. Add `--package <package-dir>` to `engine-check.mjs test`, `pi` or `readiness` to run the CLI suites against the package's binary and worker instead of the Cargo build. CI runs the package, the smoke, and `test` and `readiness` with `--package` on Windows and Linux in `engine-core.yml`; see [ENGINE.md](ENGINE.md).
 - On macOS, unset `ELECTRON_RENDERER_URL` and set `VOCS_CODE_E2E_VISIBLE=1` for the opt-in Electron
   runs.
 - **Knowledge benchmark:** `node scripts/benchmark-knowledge.mjs --help`; reference results in
@@ -147,12 +166,12 @@ switches are read in `tests/smoke.live.test.ts`.
   default Pi case is a local readiness check, not evidence of a provider response.
 - Live smoke assertions must require an exact successful response, one completed turn, a final idle
   status, and no error/stopped outcome.
-- If the runtime is unavailable, record the gap and leave the PR open unless it has a valid
-  [owner waiver](RELEASING.md#owner-waiver-for-manual-live-checks).
-- Deployed relay smoke (`npm run test:remote-live`; inputs in the header of
-  `tests/smoke.remote-live.test.ts`): never run it against a shared account without authorization.
-  A failed run can still leave devices when neither side receives credentials; inspect/revoke them
-  through an existing authenticated desktop before rerunning.
+- If the runtime is unavailable, report the gap. Only the listed provider checks are advisory for ordinary
+  `develop` PRs. For other required checks, follow the [merge holds](RELEASING.md#merging-integration-prs).
+- Deployed relay checks: after an authorized relay deploy, run the
+  [live verification checklist](RELAY.md#live-verification). Never run it against a shared account
+  without authorization, and remove any test computer it registers from **Settings → MCP control**.
+  The paired-browser smoke (`test:remote-live`) was retired with paired-browser access.
 
 ### Pi OAuth parity (manual sign-in, two live prompts)
 

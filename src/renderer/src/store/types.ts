@@ -13,6 +13,7 @@ import type {
   GitPullRequestDetail,
   HarnessAvailability,
   HarnessId,
+  HarnessUpdate,
   ModelInfo,
   PiRuntime,
   SessionEventEnvelope,
@@ -103,6 +104,8 @@ export interface State {
   /** Shared by all model pickers using the same harness and (for Pi) runtime. */
   modelCatalog: Partial<Record<ModelCatalogKey, ModelCatalogEntry>>;
   availability: Partial<Record<HarnessId, HarnessAvailability>>;
+  /** Latest installed-vs-published CLI update checks, shared by Settings and New Session. */
+  harnessUpdates: Partial<Record<HarnessId, HarnessUpdate>>;
   /** Set when the last availability check failed; setup surfaces a retry instead of an endless spinner. */
   availabilityError: string | null;
   /** Every session's terminals, as the main process reports them; the xterm instances live in terminal/host.ts. */
@@ -184,8 +187,6 @@ export interface State {
   desktopFocus: DesktopFocus | null;
   /** The sessions in the panes actually on screen (SessionPanes); empty while another view hides them. */
   visibleSessionIds: string[];
-  /** The host's remote policy, pushed over the e2e session; view-only gates write controls. */
-  remoteAccess: { viewOnly: boolean };
   /** Text another part of the UI wants Vesta's composer to start from. */
   agentPrefill: { text: string; nonce: number } | null;
   toasts: Toast[];
@@ -257,6 +258,8 @@ export interface State {
   openNotificationBanner(id: string): void;
   refreshAvailability(): Promise<void>;
   recordHarnessAvailability(harness: HarnessId, availability: HarnessAvailability): void;
+  setHarnessUpdates(updates: Partial<Record<HarnessId, HarnessUpdate>>): void;
+  checkHarnessUpdates(ids?: HarnessId[], opts?: { silent?: boolean; background?: boolean }): Promise<Partial<Record<HarnessId, HarnessUpdate>>>;
   /** Fetches a model catalog only when that lane has no cached or pending entry. */
   ensureModelCatalog(harness: HarnessId, piRuntime?: PiRuntime): Promise<void>;
   /** `refresh` skips main's 7-day catalog cache: the user's explicit recheck. */
@@ -294,6 +297,8 @@ export interface StoreRuntime {
   transcriptLoads: Map<string, Promise<void>>;
   /** Share the "load earlier" reads of a paged transcript, keyed by session. */
   transcriptEarlier: Map<string, Promise<void>>;
+  /** Per-session O(1) item-id -> index lookup tied to the current transcript array reference. */
+  transcriptIndices: Map<string, { list: readonly TranscriptItem[]; map: Map<string, number> }>;
   /** Events that arrived while a page was in flight; replayed once the page's floor is known. */
   bufferedEvents: Map<string, SessionEventEnvelope[]>;
   /** Bumped by reset(): in-flight reads from the previous host must not write into the new one. */
