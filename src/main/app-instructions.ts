@@ -20,13 +20,14 @@ import { writeText } from './util/fs';
 import type { Logger } from './log';
 
 /**
- * Short built-in guidance teaching every harness how Vocs Code's transcript turns links and paths
- * into interactive actions (file preview, Files panel, in-app PR panel, inline images). Prepended
- * ahead of user-authored app instructions so user rules always take precedence.
+ * Short built-in guidance teaching every harness how Vocs Code's transcript renders interactive
+ * links, paths, inline images, Mermaid diagrams, and GitHub alert callouts. Prepended ahead of
+ * user-authored app instructions so user rules always take precedence.
  */
 export const TRANSCRIPT_LINK_PROMPT = [
   'Link files as `[name](path)` or `[name](path#L10)`, external files as `[name](file:///abs/path)`. End folder paths with `/`: `[docs/](docs/)`. Embed local images as `![alt](path.png)`.',
-  'Use full `https://github.com/...` URLs for PRs, issues and CI runs.'
+  'Use full `https://github.com/...` URLs for PRs, issues and CI runs.',
+  'In ```mermaid quote labels: `A["x (y)"]`. Alerts: `> [!NOTE]`, `[!WARNING]`, etc.'
 ].join('\n');
 
 /**
