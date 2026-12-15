@@ -92,9 +92,13 @@ export class ClaudePlan {
     return failed || pending.change.kind === 'create' ? this.preview() : undefined;
   }
 
-  endTurn(): void {
+  endTurn(aborted: boolean): PlanEntry[] | undefined {
+    if (!this.changes.size) return;
+    // An interrupted tool batch can omit results. Preserve later successes, but don't
+    // leave an unanswered optimistic change on the interrupted turn's card.
     for (const entry of this.changes.values()) if (entry.settled) apply(this.accepted, entry.change);
     this.changes.clear();
+    return aborted ? this.preview() : undefined;
   }
 
   private preview(latest?: Change): PlanEntry[] | undefined {

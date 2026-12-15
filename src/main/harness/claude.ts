@@ -509,7 +509,9 @@ export class ClaudeAdapter implements HarnessAdapter {
           // place the reason it refused can be read from.
           else {
             this.subagents.onCallResult(block.tool_use_id, !!block.is_error, output);
-            this.emitPlan(this.plan.finish(block.tool_use_id, output, !!block.is_error));
+            const entries = this.plan.finish(block.tool_use_id, output, !!block.is_error);
+            // A result may correct an existing preview but must never open a new card.
+            if (this.currentPlanId) this.emitPlan(entries);
           }
           const item = this.toolItems.get(block.tool_use_id);
           if (!item) continue;
@@ -539,6 +541,9 @@ export class ClaudeAdapter implements HarnessAdapter {
         }
         const interrupted = turnMsg.terminal_reason === 'aborted_streaming' || turnMsg.terminal_reason === 'aborted_tools';
         const status = interrupted ? 'interrupted' : isError ? 'failed' : 'completed';
+        const reconciled = this.plan.endTurn(status !== 'completed');
+        if (this.currentPlanId) this.emitPlan(reconciled);
+        this.currentPlanId = null;
         // The turn is as long as the app watched it, the way every other harness reports it and the
         // way the Usage panel reads "turn wall time". The SDK's `duration_ms` measures the CLI's own
         // agent loop and drops the wall time a subagent fan-out spends working (9.2s reported against
@@ -559,8 +564,6 @@ export class ClaudeAdapter implements HarnessAdapter {
           }
         });
         this.turnStartedAt = 0;
-        this.plan.endTurn();
-        this.currentPlanId = null;
         this.ctx.emit({ type: 'status', status: 'idle' });
         return;
       }

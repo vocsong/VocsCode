@@ -76,6 +76,35 @@ describe('Claude plan checklists and readable tool titles', () => {
 
   const result = (tool_use_id: string, is_error = false) => ({ type: 'tool_result', tool_use_id, is_error, content: is_error ? 'Rejected' : 'OK' });
 
+  it('drops only unanswered changes on interruption and ignores late results on resume', () => {
+    const { ctx, events } = stubCtx('claude');
+    const adapter = new ClaudeAdapter(ctx);
+    const create = (id: string) => ({ type: 'tool_use', name: 'TaskCreate', id, input: { subject: id } });
+    feed(adapter, { type: 'assistant', message: { content: [create('interrupted'), create('accepted')] } });
+    feed(adapter, { type: 'user', message: { content: [{ ...result('accepted'), content: 'Task #2 created' }] } });
+    feed(adapter, { type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_tools' });
+    expect(planItems(events).at(-1)?.entries.map(e => e.content)).toEqual(['accepted']);
+    feed(adapter, { type: 'user', message: { content: [result('interrupted', true)] } });
+    feed(adapter, { type: 'assistant', message: { content: [create('resumed')] } });
+    expect(planItems(events).at(-1)?.entries.map(e => e.content)).toEqual(['accepted', 'resumed']);
+  });
+
+  it('does not open a new plan card for a rejected update with no preview', () => {
+    const { ctx, events } = stubCtx('claude');
+    const adapter = new ClaudeAdapter(ctx);
+    feed(adapter, { type: 'assistant', message: { content: [
+      { type: 'tool_use', name: 'TaskCreate', id: 'one', input: { subject: 'Test' } }
+    ] } });
+    feed(adapter, { type: 'user', message: { content: [{ ...result('one'), content: 'Task #1 created' }] } });
+    feed(adapter, { type: 'result', subtype: 'success' });
+    const before = planItems(events);
+    feed(adapter, { type: 'assistant', message: { content: [
+      { type: 'tool_use', name: 'TaskUpdate', id: 'unknown', input: { taskId: '9', status: 'deleted' } }
+    ] } });
+    feed(adapter, { type: 'user', message: { content: [result('unknown', true)] } });
+    expect(planItems(events)).toEqual(before);
+  });
+
   it('restores the accepted plan after a rejected TodoWrite', () => {
     const { ctx, events } = stubCtx('claude');
     const adapter = new ClaudeAdapter(ctx);
