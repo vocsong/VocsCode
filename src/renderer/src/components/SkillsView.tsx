@@ -8,13 +8,13 @@ import { basename, relTime } from '../format';
 import { installMarkdownHandlers, renderMarkdown } from '../markdown';
 import { useStore } from '../store';
 import { SharedSkillsView } from './SharedSkillsView';
+import { HarnessPill } from './SessionTitle';
 import { SKILLS_LIBRARY_EVENT, SkillPackSwitch, takePendingSkillsLibrary } from './SkillPackControls';
 import { askConfirm, Badge, Button, Dropdown, EmptyState, Field, Icon, MenuItem, Modal, Spinner } from './ui';
 
 const LIBRARIES = [{ id: 'shared', label: 'Shared' }, { id: 'native', label: 'Native & built-in' }] as const;
 type Library = typeof LIBRARIES[number]['id'];
 
-const TONE: Record<SkillHarness, 'amber' | 'green' | 'purple'> = { claude: 'amber', codex: 'green', pi: 'purple' };
 const BUILTIN_HOUSEKEEP = 'builtin:housekeep';
 const housekeepDocHtml = () => renderMarkdown(HOUSEKEEP_SKILL);
 
@@ -113,12 +113,12 @@ function NativeSkillsView() {
     return installMarkdownHandlers(mdBody.current, (url) => void invoke('app:openExternal', { url }));
   }, [mdHtml]);
 
-  // Keep the active tab on a real root; default to the first harness that has skills.
+  // Keep the active tab on a real root; default to the first harness that has skills. Decide from
+  // the latest state, not this render's: a tab clicked before the effect runs must not be undone.
   useEffect(() => {
     if (!roots) return;
-    if (roots.some((r) => r.harness === harness)) return;
-    setHarness(roots.find((r) => r.skills.length > 0)?.harness ?? roots[0]?.harness ?? null);
-  }, [roots, harness]);
+    setHarness((current) => (roots.some((r) => r.harness === current) ? current : roots.find((r) => r.skills.length > 0)?.harness ?? roots[0]?.harness ?? null));
+  }, [roots]);
 
   const q = query.trim().toLowerCase();
   const showBuiltin = canHousekeepHere() && (!q || `housekeep sessions built-in ${HOUSEKEEP_SKILL.toLowerCase()}`.includes(q));
@@ -272,7 +272,7 @@ function NativeSkillsView() {
               <div className="skills-preview-head">
                 <Icon name="puzzle" size={14} />
                 <span className="skills-preview-name">{selected.skill.name}</span>
-                <Badge tone={TONE[selected.root.harness]}>{selected.root.label}</Badge>
+                <HarnessPill harness={selected.root.harness} />
                 <span className="spacer" />
                 {selected.skill.file && <Button size="sm" variant="ghost" icon="edit" onClick={() => void openEditor(selected.skill)}>Edit</Button>}
                 <Button size="sm" variant="ghost" icon="external" onClick={() => void invoke('skills:reveal', { path: selected.skill.path })}>

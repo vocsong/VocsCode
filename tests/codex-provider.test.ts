@@ -15,6 +15,7 @@ import { defaultSettings } from '../src/main/settings';
 import type { HarnessContext } from '../src/main/harness/types';
 import type { AppSettings, HarnessRef, ModelRef, ProviderConfig, SessionEvent, SessionMeta } from '../src/shared/types';
 import { CODEX_STATIC_MODELS, emptyUsage } from '../src/main/models/static-models';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
@@ -119,7 +120,7 @@ function settingsWithOpenRouter(): AppSettings {
 function makeCtx(meta: SessionMeta, settings: AppSettings, owned: string[] = []): { ctx: HarnessContext; events: SessionEvent[]; keys: string[] } {
   const events: SessionEvent[] = [];
   const keys: string[] = [];
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id,
     session: () => meta,
     settings: () => settings,
@@ -140,7 +141,7 @@ function makeCtx(meta: SessionMeta, settings: AppSettings, owned: string[] = [])
     writeJson: async () => undefined,
     mcpServers: async () => [],
     ownedMcpIds: () => owned
-  } as unknown as HarnessContext;
+  });
   return { ctx, events, keys };
 }
 

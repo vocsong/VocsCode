@@ -2,7 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { MAX_SHARED_SKILL_COMMAND_CHARS, SHARED_SKILL_NAME } from '../../shared/shared-skills';
 import type { SessionConfig } from '../../shared/types';
-import { SharedSkillsStore } from '../shared-skills';
+import type { SharedSkillsStore } from '../shared-skills';
 import { sessionIdSchema, type HandlerContext } from './context';
 
 const name = z.string().max(64).regex(SHARED_SKILL_NAME);
@@ -31,9 +31,7 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
 }
 
 /** Do not join this with `skills:list/read`: those native inventory routes are remotely readable. */
-export function registerSharedSkillHandlers({ handle, deps, sessionFor, scheduleGitnexus }: HandlerContext): void {
-  let catalog = deps.sharedSkills;
-  const store = () => catalog ??= new SharedSkillsStore(path.join(deps.desktop.userDataPath(), 'shared-skills.json'));
+export function registerSharedSkillHandlers({ handle, deps, sessionFor, scheduleGitnexus }: HandlerContext, store: () => SharedSkillsStore): void {
   handle('sharedSkills:list', (request) => {
     if (request !== undefined) throw new Error('Invalid Shared skill request.');
     return store().list();

@@ -1,7 +1,7 @@
 /** Desktop-only hydration of inert transcript image placeholders; never changes cached HTML. */
 import { useLayoutEffect, useRef } from 'react';
 import { imageMimeType, type WorkspaceImage } from '../../shared/image-files';
-import { invoke, isWeb } from './api';
+import { invoke } from './api';
 import { workspaceRelativePath } from './file-refs';
 import type { LightboxImage } from './components/ImageLightbox';
 
@@ -19,6 +19,16 @@ function localPath(cwd: string, raw: string): string | null {
   if ((/^[a-z]:\//i.test(path) ? path.slice(2) : path).includes(':')) return null;
   const rel = workspaceRelativePath(cwd, path);
   return rel && imageMimeType(rel) ? rel : null;
+}
+
+/** An absolute local picture outside the session folder, read read-only on demand. */
+function externalPath(raw: string): string | null {
+  let path: string;
+  try { path = decodeURIComponent(raw).trim(); } catch { return null; }
+  if (!path || path.length > 4096 || /[\x00-\x1f\x7f%?#]/.test(path) || /^[\\/]{2}/.test(path)) return null;
+  if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(path)) return null;
+  if ((/^[a-z]:[\\/]/i.test(path) ? path.slice(2) : path).includes(':')) return null;
+  return imageMimeType(path) ? path : null;
 }
 
 function dataSource(image: WorkspaceImage | null, path: string): string | null {
@@ -55,15 +65,38 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
   useLayoutEffect(() => {
     const body = root.current;
     const scope = scopeRef.current;
-    if (!body || isWeb || !cwd || !scope) return;
+    if (!body || !cwd || !scope) return;
     let live = true;
     for (const placeholder of body.querySelectorAll<HTMLElement>('[data-local-image]')) {
       const alt = placeholder.getAttribute('data-image-alt') || 'Image';
       const unavailable = () => { placeholder.textContent = `${alt} (image unavailable)`; };
       unavailable();
-      const path = localPath(cwd, placeholder.getAttribute('data-local-image') ?? '');
-      if (!path) continue;
-      let pending = scope.cache.get(path);
+      const raw = placeholder.getAttribute('data-local-image') ?? '';
+      // A remote picture is not fetched (that would leak the page view to its host); the name
+      // becomes a link that opens it in the browser instead of a line of dead text.
+      if (/^https?:\/\//i.test(raw.trim())) {
+        const url = raw.trim();
+        // `[![alt](img)](target)` already wraps this placeholder in an anchor; nesting another is
+        // invalid DOM and would open the image instead of the author's target.
+        if (!placeholder.closest('a')) {
+          const link = document.createElement('a');
+          // A real href so the transcript labels it like any other web link and the shared click
+          // handler opens it; the page still never fetches the picture itself.
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noreferrer';
+          link.className = 'file-ref';
+          link.textContent = alt;
+          link.title = 'Open image in the browser';
+          placeholder.replaceChildren(link);
+        }
+        continue;
+      }
+      const inside = localPath(cwd, raw);
+      const outside = inside ? null : externalPath(raw);
+      const key = inside ?? outside;
+      if (!key) continue;
+      let pending = scope.cache.get(key);
       if (!pending) {
         if (scope.cache.size >= MAX_IMAGES) continue;
         // Serialize reads so a message cannot have eight 20 MB IPC responses in flight.
@@ -72,13 +105,16 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         pending = scope.queue.then(async () => {
           if (!scope.active || scope.generation !== generation || scope.chars >= MAX_DATA_CHARS) return null;
           try {
-            const src = dataSource(await invoke('fs:readImage', { sessionId, path }), path);
+            const image = inside
+              ? await invoke('fs:readImage', { sessionId, path: inside })
+              : await invoke('fs:readImageExternal', { path: key });
+            const src = dataSource(image, key);
             if (!scope.active || scope.generation !== generation || !src || scope.chars + src.length > MAX_DATA_CHARS) return null;
             scope.chars += src.length;
             return src;
           } catch { return null; }
         });
-        scope.cache.set(path, pending);
+        scope.cache.set(key, pending);
         scope.queue = pending.then(() => undefined);
       }
       placeholder.textContent = `${alt} (Loading image…)`;
@@ -91,7 +127,7 @@ export function useMarkdownImages(html: string, sessionId: string, cwd: string |
         image.style.height = 'auto';
         image.onerror = () => {
           if (!live || !scope.active) return;
-          scope.cache.set(path, Promise.resolve(null));
+          scope.cache.set(key, Promise.resolve(null));
           unavailable();
         };
         image.src = src;

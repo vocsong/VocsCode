@@ -20,6 +20,7 @@ export function SessionDefaultsSection({ settings, update }: { settings: AppSett
           hint="Used by folders that have no remembered choices yet: the New Session dialog keeps each project's own harness, model, permission mode and worktree setting."
         >
           <select value={settings.defaultHarness} onChange={(e) => update({ defaultHarness: e.target.value as HarnessId })}>
+            {settings.defaultHarness === 'native' && <option value="native" disabled>Choose a replacement</option>}
             {HARNESSES.map((h) => (
               <option key={h.id} value={h.id}>
                 {h.name}

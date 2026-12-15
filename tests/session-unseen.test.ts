@@ -1,4 +1,4 @@
-/** "Done · not viewed" (docs/superpowers/specs/2026-11-09-session-activity-tray-design.md): main
+/** "Done · not viewed": main
  *  marks a turn that finished while nobody was looking, keeps the mark until the session is viewed,
  *  and never lets viewing reshuffle the sidebar's ordering. */
 import os from 'node:os';
@@ -14,7 +14,6 @@ import type { AnalyticsStore } from '../src/main/analytics';
 import type { RuntimeResolver } from '../src/main/runtime';
 import type { SettingsStore } from '../src/main/settings';
 import type { HarnessAdapter } from '../src/main/harness/types';
-import { REMOTE_CHANNELS } from '../src/shared/remote-channels';
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -27,7 +26,7 @@ function session(patch: Partial<SessionMeta> = {}): SessionMeta {
     title: 'Work',
     createdAt: 1,
     updatedAt: 100,
-    config: { harness: 'native', projectRoot: 'G:/project', permissionMode: 'ask' },
+    config: { harness: 'pi', projectRoot: 'G:/project', permissionMode: 'ask' },
     cwd: 'G:/project',
     status: 'idle',
     harnessRef: {},
@@ -129,7 +128,7 @@ describe('sending', () => {
     const f = await fixture(session({ unseenAt: 5_000 }));
     const send = vi.fn(async () => undefined);
     const adapter = {
-      id: 'native', busy: false, start: vi.fn(async () => undefined), send, interrupt: vi.fn(async () => undefined),
+      id: 'pi', busy: false, start: vi.fn(async () => undefined), send, interrupt: vi.fn(async () => undefined),
       setModel: vi.fn(async () => undefined), setEffort: vi.fn(async () => undefined), setPermissionMode: vi.fn(async () => undefined), dispose: vi.fn(async () => undefined)
     } as unknown as HarnessAdapter;
     (f.manager as unknown as { active: Map<string, unknown> }).active.set('s1', {
@@ -194,9 +193,5 @@ describe('markViewed', () => {
     await expect(f.manager.markViewed('s1')).rejects.toThrow('disk full');
     expect(f.get()).toMatchObject({ unseenAt: 5_000, unseenFailed: true, lastViewedAt: 1 });
     expect(f.pushSessions).not.toHaveBeenCalled();
-  });
-
-  it('is a desktop-only channel, never on the remote surface', () => {
-    expect(REMOTE_CHANNELS.has('sessions:markViewed' as never)).toBe(false);
   });
 });

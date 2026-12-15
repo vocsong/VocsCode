@@ -14,6 +14,7 @@
  */
 import type { AppSettings, ModelRef, ProviderConfig, SessionEvent, SessionMeta } from '../src/shared/types';
 import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AsyncQueue, deferred } from '../src/main/util/async';
 
@@ -62,7 +63,7 @@ function stubCtx(s: AppSettings, model: ModelRef | undefined, events: SessionEve
     ...overrides,
     usage: { ...ZERO_USAGE, ...overrides.usage }
   };
-  return {
+  return makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => s,
@@ -80,7 +81,7 @@ function stubCtx(s: AppSettings, model: ModelRef | undefined, events: SessionEve
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
 }
 
 /** handle() is private; drive it directly with SDK-shaped messages. */

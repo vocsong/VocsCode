@@ -14,7 +14,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
 import { APP_INSTRUCTION_MAX_CHARS } from '../src/shared/app-instructions';
-import { isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { isolatedEnv, newSessionHarness, openNewSession, seedSettings } from './e2e-ui';
 
 const enabled = process.env.VOCS_CODE_E2E_UI === '1';
 const root = path.resolve(__dirname, '..');
@@ -44,7 +44,7 @@ describe.runIf(enabled)('instructions UI', () => {
     const codexInstructions = 'Keep Codex global instructions untouched.\n';
     await fs.writeFile(path.join(codexHome, 'AGENTS.md'), codexInstructions);
     await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, {
-      defaultHarness: 'native', agent: { enabled: false },
+      defaultHarness: 'pi', agent: { enabled: false },
       providers: [{ id: 'openai', enabled: true, hasApiKey: false, models: [{ id: 'gpt-5.4', provider: 'openai' }] }]
     }));
     const env = isolatedEnv(userData, {
@@ -63,20 +63,17 @@ describe.runIf(enabled)('instructions UI', () => {
     await win.getByRole('button', { name: 'Advanced', exact: true }).click();
     const supported = win.getByRole('textbox', { name: 'Append to system prompt', exact: true });
     await supported.fill('  Use concise session-specific answers.  ');
-    const pickHarness = async (name: string) => {
-      await win.locator('.harness-card').filter({ has: win.locator('.harness-card-name', { hasText: new RegExp(`^${name}$`) }) }).click();
-    };
     // Both Codex engines use a first-message preamble, not a replacement system prompt.
-    for (const name of ['Codex \\(app-server\\)', 'Codex \\(exec SDK\\)']) {
-      await pickHarness(name);
+    for (const name of ['Codex App Server (CLI / RPC)', 'Codex Exec (SDK)']) {
+      await newSessionHarness(win, name).click();
       const instructions = win.getByRole('textbox', { name: /^Session instructions/ });
       expect(await instructions.inputValue()).toBe('  Use concise session-specific answers.  ');
       expect(await win.getByText("Sent with the first message; does not replace the harness's own system prompt.", { exact: true }).isVisible()).toBe(true);
       expect(await win.getByText('Append to system prompt', { exact: true }).count()).toBe(0);
     }
-    await pickHarness('Native loop');
+    await newSessionHarness(win, 'Pi (CLI / RPC)').click();
     expect(await supported.inputValue()).toBe('  Use concise session-specific answers.  ');
-    await pickHarness('Codex \\(app-server\\)');
+    await newSessionHarness(win, 'Codex App Server (CLI / RPC)').click();
     // No first prompt: creating the session exercises config persistence without a paid turn.
     const start = win.getByRole('button', { name: /Start session/ });
     await expect.poll(() => start.isEnabled(), { timeout: 60_000 }).toBe(true);
@@ -123,7 +120,7 @@ describe.runIf(enabled)('instructions UI', () => {
 
     const editorGroup = win.getByRole('region', { name: 'Instruction editor', exact: true });
     expect(await editorGroup.getAttribute('id')).toBe('instructions-editor');
-    expect(await win.getByText('Most harnesses load instructions when starting. The native loop reloads them before each model step.', { exact: true }).isVisible()).toBe(true);
+    expect(await win.getByText('Start a new session to pick up instruction changes.', { exact: true }).isVisible()).toBe(true);
     const precedence = win.locator('details').filter({ has: win.locator('summary', { hasText: 'How instructions are applied' }) });
     expect(await precedence.getAttribute('open')).toBeNull();
     await precedence.locator('summary').click();
@@ -132,8 +129,8 @@ describe.runIf(enabled)('instructions UI', () => {
 
     // Every scope is offered, shared first, and none of them is set yet.
     const tabs = await win.locator('.pi-tab').allInnerTexts();
-    expect(tabs.map((t) => t.replace(/not set/g, '').trim())).toEqual(['All harnesses', 'Pi', 'Claude Agent SDK', 'Codex', 'Cursor', 'ACP agents', 'Native']);
-    await expect.poll(async () => win.locator('.pi-tab:has-text("not set")').count()).toBe(7);
+    expect(tabs.map((t) => t.replace(/not set/g, '').trim())).toEqual(['All harnesses', 'Pi', 'Claude Agent SDK', 'Codex', 'Cursor', 'ACP agents']);
+    await expect.poll(async () => win.locator('.pi-tab:has-text("not set")').count()).toBe(6);
 
     // The shared file lands under this run's userData, not under a harness's own config.
     const editor = editorGroup.getByRole('textbox', { name: 'Instructions text', exact: true });
@@ -158,7 +155,7 @@ describe.runIf(enabled)('instructions UI', () => {
     await save.click();
     const globalFile = path.join(userData, 'instructions', 'global.md');
     await expect.poll(async () => fs.readFile(globalFile, 'utf8').catch(() => '')).toBe(sharedText);
-    await expect.poll(async () => win.locator('.pi-tab:has-text("not set")').count()).toBe(6);
+    await expect.poll(async () => win.locator('.pi-tab:has-text("not set")').count()).toBe(5);
     await expect.poll(() => editorGroup.getByRole('status').innerText()).toBe('Saved');
     expect(await save.isDisabled()).toBe(true);
 

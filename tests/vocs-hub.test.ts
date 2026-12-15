@@ -528,7 +528,7 @@ describe('session injection', () => {
 
   it('is offered to every injecting or client harness while connected', async () => {
     const hubServers = vi.fn(async () => [proxied]);
-    for (const harness of ['claude', 'codex', 'codex-exec', 'pi', 'antigravity', 'acp', 'native'] as const) {
+    for (const harness of ['claude', 'codex', 'codex-exec', 'pi', 'antigravity', 'acp', 'freehand'] as const) {
       const out = await resolveForSession(await scope(harness), { getSecret: async () => undefined, hubServers });
       expect(out.map((s) => s.def.id), harness).toEqual(['vocs-openrouter']);
       expect(out[0].secretHeaderKeys).toEqual(['Authorization']);

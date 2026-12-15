@@ -127,6 +127,22 @@ export interface GitPullRequestList {
   error?: string;
 }
 
+export type GitMergeMethod = 'SQUASH' | 'MERGE';
+export interface GitMergeMessage { title: string; body: string }
+export interface GitMergePreview {
+  head: string;
+  branch: string;
+  base: string;
+  drafts: Partial<Record<GitMergeMethod, GitMergeMessage>>;
+  warning?: string;
+}
+export interface GitMergeRequest extends GitMergeMessage {
+  url: string;
+  head: string;
+  base: string;
+  method: GitMergeMethod;
+}
+
 /** The PR and conversation loaded on demand when a transcript links to it. */
 export type GitPullRequestDetail =
   | { pr: GitPullRequest; comments: GitComment[]; error?: never }

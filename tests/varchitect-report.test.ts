@@ -1,10 +1,10 @@
 /** @vitest-environment jsdom */
 /// <reference types="vite/client" />
 // ?raw imports, not node:fs: Node built-ins don't load under this jsdom environment.
-import reportDoc from '../resources/skills/varchitect/REPORT.md?raw';
-import skillDoc from '../resources/skills/varchitect/SKILL.md?raw';
-import exampleData from '../resources/skills/varchitect/report/example-data.js?raw';
-import template from '../resources/skills/varchitect/report/report.html?raw';
+import reportDoc from '../node_modules/vstack/skills/varchitect/REPORT.md?raw';
+import skillDoc from '../node_modules/vstack/skills/varchitect/SKILL.md?raw';
+import exampleData from '../node_modules/vstack/skills/varchitect/report/example-data.js?raw';
+import template from '../node_modules/vstack/skills/varchitect/report/report.html?raw';
 import { describe, expect, it } from 'vitest';
 
 const DATA_TAG = '<script src="./report-data.js"></script>';

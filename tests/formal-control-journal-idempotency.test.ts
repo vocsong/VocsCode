@@ -1,3 +1,12 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): one send intent, identified by
+ * its admission window and idempotency key, executes at most once, and its finished receipt never
+ * changes across retries, restart or pruning.
+ * Not covered: `sessions.create`, execution-phase write failures, real process termination,
+ * multi-process writers, grant changes, capacity limits, harness behaviour. Only the admission race
+ * overlaps two request calls: there is no barrier-controlled live retry at `accepted`, no multiple
+ * retries during one running job, and no arbitrary cross-step overlap.
+ */
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -40,7 +49,7 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       settings.folders = [root];
       const meta: SessionMeta = {
         id: 's_formal', title: 'Formal fixture', createdAt: now, updatedAt: now, cwd: root,
-        config: { harness: 'native', permissionMode: 'ask', projectRoot: root },
+        config: { harness: 'pi', permissionMode: 'ask', projectRoot: root },
         status: 'idle', harnessRef: {}, usage: emptyUsage(),
       };
       const attempts: string[] = [];
@@ -86,7 +95,7 @@ it('L3: a send intent executes at most once and its finished receipt is immutabl
       let { journal, service } = await open();
       const { instanceId, projects: [project] } = await service.ownerState();
       if (!project) throw new Error('fixture project not enrolled');
-      await service.grant({ ...principal, name: 'Formal fixture', projectIds: [project.id], permissionModes: ['ask'], harnesses: ['native'], expiresAt: now + 60 * grace });
+      await service.grant({ ...principal, name: 'Formal fixture', projectIds: [project.id], permissionModes: ['ask'], harnesses: ['pi'], expiresAt: now + 60 * grace });
       await service.setEnabled(true);
       const invoke = (method: string, params: object) => service.handle({ ...principal, validUntil: now + 30_000 }, { method, params: { instanceId, ...params } });
       const openWindow = async () => {

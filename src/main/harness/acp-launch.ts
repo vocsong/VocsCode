@@ -5,8 +5,10 @@ import { HARNESS_BY_ID } from '../../shared/harness-meta';
 import type { AcpAgentPreset, McpServerDef } from '../../shared/types';
 import { toAcp } from '../mcp/effective';
 import { which } from '../runtime';
+import { withSessionId } from '../session-env';
 import { errorMessage } from '../util/async';
 import { ANTIGRAVITY_ACP_ARGS, antigravityAccountEnv } from './antigravity';
+import { freehandLaunch } from './freehand';
 import { PROVIDER_ENV_KEYS } from './provider-env';
 import type { HarnessContext } from './types';
 
@@ -20,8 +22,13 @@ function resolveAcpPreset(ctx: HarnessContext): AcpAgentPreset {
 
 export async function resolveAcpLaunch(
   ctx: HarnessContext,
-  id: 'acp' | 'antigravity'
+  id: 'acp' | 'antigravity' | 'freehand'
 ): Promise<{ preset: AcpAgentPreset; command: string; args: string[]; env: NodeJS.ProcessEnv }> {
+  if (id === 'freehand') {
+    const launch = freehandLaunch(ctx.runtime, 'acp', ctx.session().config.model);
+    const preset = { id, name: HARNESS_BY_ID[id].name, description: '', ...launch };
+    return { preset, ...launch, env: withSessionId({ ...process.env }, ctx.sessionId) };
+  }
   if (id === 'antigravity') {
     const binary = ctx.runtime.resolve('agy');
     if (!binary) throw new Error('Install Antigravity CLI (agy) from Settings → Providers & keys → Harness logins.');
@@ -29,10 +36,10 @@ export async function resolveAcpLaunch(
       id, name: HARNESS_BY_ID[id].name, description: '',
       command: binary.path, args: [...ANTIGRAVITY_ACP_ARGS]
     };
-    return { preset, command: preset.command, args: preset.args, env: antigravityAccountEnv() };
+    return { preset, command: preset.command, args: preset.args, env: withSessionId(antigravityAccountEnv(), ctx.sessionId) };
   }
   const preset = resolveAcpPreset(ctx);
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(preset.env ?? {}) };
+  const env = { ...process.env, ...preset.env };
   for (const [pid, envKey] of Object.entries(PROVIDER_ENV_KEYS)) {
     if (!env[envKey]) {
       const key = await ctx.getApiKey(pid);
@@ -55,7 +62,7 @@ export async function resolveAcpLaunch(
       }
     }
   }
-  return { preset, command, args, env };
+  return { preset, command, args, env: withSessionId(env, ctx.sessionId) };
 }
 
 /**

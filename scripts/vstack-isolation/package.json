@@ -1,0 +1,7 @@
+{
+  "name": "vocscode-verification-pilot",
+  "private": true,
+  "devDependencies": {
+    "vstack": "https://codeload.github.com/vocsong/vstack/tar.gz/773e5c0baf3226de7b3f35f5ba9198f7ea5126cf"
+  }
+}

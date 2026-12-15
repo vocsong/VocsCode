@@ -173,7 +173,14 @@ export function Dropdown({
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Element;
+      if (ref.current?.contains(target)) return;
+      // A dialog anchored to one of this menu's items (Fast mode's cost confirmation) belongs to it:
+      // answering it is not a press outside the menu. Any other overlay (the command palette) is.
+      const dialog = target.closest?.('.modal[role="dialog"].is-anchored');
+      const anchor = document.querySelector(`[${DIALOG_ANCHOR_ATTR}]`);
+      if (dialog && anchor && menuRef.current?.contains(anchor)) return;
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;

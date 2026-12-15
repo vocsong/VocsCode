@@ -11,9 +11,11 @@ import { withProcessOwner } from '../process-context';
 
 export interface SharedGitnexusOptions {
   /** `gitnexus`, or a resolved absolute path. */
-  command: string;
+  command?: string;
   /** `['serve']`, or the npx fallback. */
-  baseArgs: string[];
+  baseArgs?: string[];
+  /** Lazy command resolver so startup never performs synchronous PATH scans before first use. */
+  resolve?: () => { command: string; baseArgs: string[] };
   log?: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   startupTimeoutMs?: number;
 }
@@ -85,12 +87,15 @@ export class SharedGitnexusServer {
       this.opts.log?.('warn', `gitnexus shared: no free port (${e instanceof Error ? e.message : String(e)})`);
       return null;
     }
-    const args = [...this.opts.baseArgs, '--port', String(port), '--host', '127.0.0.1'];
+    const resolved = this.opts.resolve?.();
+    const command = resolved?.command ?? this.opts.command ?? 'npx';
+    const baseArgs = resolved?.baseArgs ?? this.opts.baseArgs ?? [];
+    const args = [...baseArgs, '--port', String(port), '--host', '127.0.0.1'];
     let child: ChildProcess;
     try {
       // `gitnexus` on PATH is an npm `.cmd` shim on Windows; a bare spawn of one throws EINVAL.
       // App-wide, even when a session's start is what first asks for it.
-      child = withProcessOwner({ label: 'GitNexus server' }, () => spawnTool(this.opts.command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env }));
+      child = withProcessOwner({ label: 'GitNexus server' }, () => spawnTool(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env }));
     } catch (e) {
       this.opts.log?.('warn', `gitnexus shared: could not start (${e instanceof Error ? e.message : String(e)})`);
       return null;

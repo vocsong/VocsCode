@@ -53,6 +53,19 @@ const quotaReply: SubscriptionLimits = { groups: [{ name: 'Codex', buckets: [
 const connected = { available: true, authenticated: true, authMethod: 'subscription' } as const;
 
 describe('Usage panel', () => {
+  it('shows missing FreeHand billing as unavailable and preserves any prior recorded spend', () => {
+    vi.stubGlobal('harness', { invoke: vi.fn() });
+    const base = session();
+    const meta = session({ config: { ...base.config, harness: 'freehand', maxBudgetUsd: 5 }, usage: { ...base.usage, costUsd: 0, turns: 1 } });
+    const { rerender } = render(<SessionUsage session={meta} items={[]} />);
+    expect(screen.getByText('Unavailable', { exact: true })).toBeTruthy();
+    expect(screen.getByText(/FreeHand does not report/)).toBeTruthy();
+    expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
+    expect(screen.queryByText(/\$0\.00/)).toBeNull();
+    rerender(<SessionUsage session={{ ...meta, usage: { ...meta.usage, costUsd: 1.25 } }} items={[]} />);
+    expect(screen.getByText('$1.25 recorded')).toBeTruthy();
+  });
+
   it('does not display missing Cursor spend as a zero charge', () => {
     vi.stubGlobal('harness', { invoke: vi.fn() });
     const base = session();
@@ -67,6 +80,21 @@ describe('Usage panel', () => {
     expect(screen.queryByText(/\$0\.00/)).toBeNull();
     expect(screen.getByRole('radio', { name: 'Tokens' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('Token mix')).toBeTruthy();
+    expect(account('Cursor').getByRole('button', { name: 'Open usage page' })).toBeTruthy();
+  });
+
+  it('keeps recorded lifetime spend visible when the session switches to Cursor', () => {
+    vi.stubGlobal('harness', { invoke: vi.fn() });
+    const prior = session();
+    const { rerender } = render(<SessionUsage session={prior} items={items} />);
+    expect(screen.getByText('$1.50', { exact: true })).toBeTruthy();
+
+    const cursor = { ...prior, config: { ...prior.config, harness: 'cursor' as const, maxBudgetUsd: 5 } };
+    rerender(<SessionUsage session={cursor} items={items} />);
+
+    expect(screen.getByText('$1.50 recorded', { exact: true })).toBeTruthy();
+    expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Cost' })).toBeNull();
     expect(account('Cursor').getByRole('button', { name: 'Open usage page' })).toBeTruthy();
   });
 

@@ -1,8 +1,12 @@
 /** Shared git/gh subprocess runners, path helpers, and logging for `src/main/git/*`. */
-import fsCallback, { promises as fs } from 'node:fs';
+import fsCallback, { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { BotPrivateFiles } from '../bots/private-files';
 import type { Logger } from '../log';
 import { runCapture, which, type CaptureResult } from '../runtime';
+import { SingleFlight } from './singleflight';
+
+const gitRootFlight = new SingleFlight<string | null>();
 
 export const gitBin = () => which('git') ?? 'git';
 export const ghBin = () => which('gh');
@@ -41,8 +45,27 @@ export function describeArgs(args: string[]): string {
 }
 
 /** Reads a file only when it is small enough; a multi-GB artifact is never buffered just to be sized. */
-export async function readCapped(file: string, maxBytes: number): Promise<string | undefined> {
+export async function readCapped(file: string, maxBytes: number, policy?: BotPrivateFiles): Promise<string | undefined> {
   try {
+    if (policy) {
+      if (await policy.blocks(file) || !(await fs.stat(file)).isFile()) return undefined;
+      const flags = process.platform === 'win32' ? 0 : constants.O_NONBLOCK | constants.O_NOFOLLOW;
+      const handle = await fs.open(await fs.realpath(file), constants.O_RDONLY | flags);
+      try {
+        const opened = await handle.stat({ bigint: true });
+        if (!opened.isFile() || opened.size > BigInt(maxBytes) || await policy.blocks(file, opened)) return undefined;
+        const bytes = Buffer.alloc(Number(opened.size));
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
+        }
+        return bytes.toString('utf8', 0, offset);
+      } finally {
+        await handle.close();
+      }
+    }
     const st = await fs.stat(file);
     if (!st.isFile() || st.size > maxBytes) return undefined;
     return await fs.readFile(file, 'utf8');
@@ -71,9 +94,12 @@ export async function gh(cwd: string | undefined, args: string[], timeoutMs = 12
 }
 
 export async function gitRoot(cwd: string): Promise<string | null> {
-  const r = await git(cwd, ['rev-parse', '--show-toplevel']);
-  if (r.code !== 0 || r.truncated) return null;
-  return r.stdout.trim().replace(/\//g, path.sep);
+  const key = process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
+  return gitRootFlight.run(key, async () => {
+    const r = await git(cwd, ['rev-parse', '--show-toplevel']);
+    if (r.code !== 0 || r.truncated) return null;
+    return r.stdout.trim().replace(/\//g, path.sep);
+  });
 }
 
 /** Reads HEAD in this exact folder, including unborn branches and linked worktrees. */

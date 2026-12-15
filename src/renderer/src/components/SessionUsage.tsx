@@ -90,7 +90,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
         <div className="usage-hero-main">
           <div className="usage-hero-label">Session spend</div>
           <div className="usage-hero-value">{fmtSessionSpend(session.config.harness, u.costUsd)}</div>
-          {spendUnavailable && <div className="usage-hero-note">Cursor reports tokens here, not charges.</div>}
+          {spendUnavailable && <div className="usage-hero-note">{session.config.harness === 'freehand' ? 'FreeHand does not report tokens or charges.' : 'Cursor reports tokens here, not charges.'}</div>}
           <div className="usage-hero-sub">
             {turnCount} turn{turnCount === 1 ? '' : 's'} · {stats.tools.total} tool call{stats.tools.total === 1 ? '' : 's'}
             {stats.turns.totalMs > 0 ? ` · ${fmtDuration(stats.turns.totalMs)} working` : ''}
@@ -107,10 +107,10 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
       <SubscriptionUsage session={session} readLimitsOnOpen={readLimitsOnOpen} />
 
       <div className="usage-kpis">
-        <Kpi label="Tokens" value={fmtTokens(tokens)} sub={`${fmtTokens(u.inputTokens)} in · ${fmtTokens(u.outputTokens)} out`} title="Every token this session reported: input, output and cache traffic. Reasoning is counted inside output, the way the providers report it." />
+        <Kpi label="Tokens" value={session.config.harness === 'freehand' && !tokens ? '—' : fmtTokens(tokens)} sub={session.config.harness === 'freehand' && !tokens ? undefined : `${fmtTokens(u.inputTokens)} in · ${fmtTokens(u.outputTokens)} out`} title="Every token this session reported: input, output and cache traffic. Reasoning is counted inside output, the way the providers report it." />
         <Kpi label="Cache hit" value={fmtPct(cache)} sub={`${fmtTokens(u.cacheReadTokens)} reused`} title="Cache reads as a share of everything read into the model (cache reads + fresh input)." />
         <Kpi label="Output speed" value={fmtRate(speed.tokens, speed.ms) || '—'} sub={avgTurnMs > 0 ? `${fmtDuration(avgTurnMs)} / turn` : undefined} title="Output tokens per second of turn wall time, averaged over completed turns (includes tool execution and any subagents the turn ran)." />
-        <Kpi label="Avg turn" value={!spendUnavailable && avgTurnCost > 0 ? fmtCost(avgTurnCost) : '—'} sub={stats.turns.longestMs > 0 ? `longest ${fmtDuration(stats.turns.longestMs)}` : undefined} title={spendUnavailable ? 'Cursor session spend is unavailable.' : 'Session cost divided by the number of turns.'} />
+        <Kpi label="Avg turn" value={!spendUnavailable && avgTurnCost > 0 ? fmtCost(avgTurnCost) : '—'} sub={stats.turns.longestMs > 0 ? `longest ${fmtDuration(stats.turns.longestMs)}` : undefined} title={spendUnavailable ? 'This harness does not report session spend.' : 'Session cost divided by the number of turns.'} />
         <Kpi label="Tool calls" value={String(stats.tools.total)} sub={stats.tools.totalMs > 0 ? `${fmtDuration(stats.tools.totalMs)} in tools` : undefined} tone={stats.tools.running > 0 ? 'live' : undefined} title="Tool calls recorded in the loaded transcript." />
         <Kpi
           label="Failures"

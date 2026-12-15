@@ -131,6 +131,13 @@ export class PiSubagentTracker {
       return;
     }
     const run = this.subagentRuns.get(runId);
+    if (kind === 'configuration' && run) {
+      // The extension has already written the effective header. Refresh before the first call ends.
+      run.provider = text(payload.provider);
+      run.model = text(payload.model);
+      this.deps.emit({ type: 'subagent.run', run: { ...run, runId, status: 'running' } });
+      return;
+    }
     if (kind === 'call' && run) {
       const call = (payload.call ?? {}) as Record<string, unknown>;
       run.costUsd += number(call.costUsd);

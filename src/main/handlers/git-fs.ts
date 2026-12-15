@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { FILE_PREVIEW_MAX_BYTES } from '../../shared/ipc';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../shared/github-pull-request';
 import {
   gitBranches,
   gitBranchesOverview,
@@ -16,7 +17,6 @@ import {
   gitFolderBranch,
   gitGithubIdentity,
   gitInit,
-  gitInitialCommit,
   gitIssueComments,
   gitIssues,
   gitMergePr,
@@ -36,27 +36,58 @@ import {
   gitUpdateBranch,
   gitWorktrees,
   removeWorktree,
+  repoSlug,
   type SessionPrQuery
 } from '../git';
+import { mergePullRequest, previewMerge } from '../git/pr-merge';
+import type { PrResult } from '../git/exec';
+import { BotPrivateFiles } from '../bots/private-files';
 import { errorMessage } from '../util/async';
 import {
   listWorkspaceFiles,
+  readLocalFile,
+  readLocalImage,
   readWorkspaceFile,
   readWorkspaceImage,
   resolveWorkspaceFile,
   validateWorkspaceFileTarget,
   writeWorkspaceText
 } from '../workspace-files';
-import { fuzzyMatch, sessionIdSchema, type HandlerContext } from './context';
+import { isManagedSession } from '../managed-session';
+import { fuzzyMatch, localAbsolutePath, sessionIdSchema, type HandlerContext } from './context';
 
 export function registerGitFsHandlers(ctx: HandlerContext): void {
-  const { deps, handle, cwdOf, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
+  const { deps, handle, cwdOf, ordinaryMeta, knowledgeScopeOf, pickedFolders, scheduleGitnexus } = ctx;
   const { settings, sessions } = deps;
+  const privateFiles = () => new BotPrivateFiles(deps.desktop.userDataPath());
+  // Cache resolved `owner/repo` slugs per checkout cwd so transcript PR shorthand does not spawn
+  // git repeatedly; null/failed lookups are never cached so a newly added remote is seen immediately.
+  const repoSlugCache = new Map<string, Promise<string | null>>();
+  const cachedRepoSlug = (cwd: string): Promise<string | null> => {
+    let pending = repoSlugCache.get(cwd);
+    if (!pending) {
+      pending = repoSlug(cwd)
+        .then((slug) => {
+          if (!slug) {
+            if (repoSlugCache.get(cwd) === pending) repoSlugCache.delete(cwd);
+            return null;
+          }
+          return slug;
+        })
+        .catch(() => {
+          if (repoSlugCache.get(cwd) === pending) repoSlugCache.delete(cwd);
+          return null;
+        });
+      repoSlugCache.set(cwd, pending);
+    }
+    return pending;
+  };
 
   // Neither probe takes a session id, so both gate on a folder the app already knows about (or one
-  // the local user just picked): a paired browser must not be able to walk the host's disk.
+  // the local user just picked): an invoking caller must not be able to walk the host's disk.
   const knownFolder = (projectRoot: string) =>
-    pickedFolders.has(projectRoot) || settings.get().folders.includes(projectRoot) || sessions.list().some((s) => s.config.projectRoot === projectRoot);
+    !!projectRoot?.trim() && (pickedFolders.has(projectRoot) || settings.get().folders.includes(projectRoot) ||
+      sessions.list({ refreshGit: false }).some((s) => !isManagedSession(s) && s.config.projectRoot === projectRoot));
 
   handle('git:folderBranch', ({ projectRoot }) => (knownFolder(projectRoot) ? gitFolderBranch(projectRoot) : {}));
   // The new-session dialog disables worktree isolation for a folder that has no repository, because
@@ -70,12 +101,12 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     return { ...(current ? { current } : {}), branches: branches.map((b) => b.name) };
   });
 
-  handle('git:summary', ({ sessionId }) => gitSummary(cwdOf(sessionId)));
-  handle('git:diff', ({ sessionId, path: p, staged }) => gitDiff(cwdOf(sessionId), p, staged));
-  handle('git:revert', ({ sessionId, path: p }) => gitRevertFile(cwdOf(sessionId), p));
-  handle('git:stageAll', ({ sessionId }) => gitStageAll(cwdOf(sessionId)));
+  handle('git:summary', ({ sessionId }) => gitSummary(cwdOf(sessionId), privateFiles()));
+  handle('git:diff', ({ sessionId, path: p, staged }) => gitDiff(cwdOf(sessionId), p, staged, privateFiles()));
+  handle('git:revert', ({ sessionId, path: p }) => gitRevertFile(cwdOf(sessionId), p, privateFiles()));
+  handle('git:stageAll', ({ sessionId }) => gitStageAll(cwdOf(sessionId), privateFiles()));
   handle('git:commit', async ({ sessionId, message }) => {
-    const r = await gitCommit(cwdOf(sessionId), message);
+    const r = await gitCommit(cwdOf(sessionId), message, privateFiles());
     if (r.ok) {
       void deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
         kind: 'commit',
@@ -84,7 +115,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
         detail: r.output.slice(-600),
         at: new Date().toISOString()
       });
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'commit');
     }
     return r;
@@ -96,7 +127,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   // not be attributed to this one; transcript PR references, the other sessions' branch names
   // and the activity window keep the fallback honest.
   const prQueryOf = async (sessionId: string): Promise<SessionPrQuery> => {
-    const m = sessions.get(sessionId);
+    const m = ordinaryMeta(sessionId);
     if (!m) return {};
     return {
       prRefs: await sessions.sessionPrRefs(sessionId),
@@ -115,7 +146,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     else deps.log('warn', `[${sessionId}] PR creation failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
     if (r.ok) sessions.refreshGitState(sessionId);
     if (r.ok) {
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'pull-request');
       // PR reflection: the commits and a bounded patch are reflected over the whole wiki, then
       // ingested automatically. Gathering evidence is best-effort; the PR itself already succeeded.
@@ -135,15 +166,13 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     return r;
   });
 
-  handle('git:merge', async ({ sessionId, base, head }) => {
-    // An explicit head branch pins the PR (Branches panel); otherwise the session's own is resolved.
-    const r = await gitMergePr(cwdOf(sessionId), base, head, head ? {} : await prQueryOf(sessionId));
+  const recordMerge = (sessionId: string, r: PrResult, base?: string, head?: string) => {
     sessions.note(sessionId, r.ok ? `Merged${head ? ` ${head}` : ''}: ${r.url ?? 'PR merged'}` : r.output ?? 'Failed to merge the PR', r.ok ? 'info' : 'error');
     if (r.ok) deps.log('info', `[${sessionId}] PR merged${head ? ` (${head})` : ''}: ${r.url ?? ''}`.trim());
     else deps.log('warn', `[${sessionId}] PR merge failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
     if (r.ok) {
       sessions.refreshGitState(sessionId);
-      const session = sessions.get(sessionId);
+      const session = ordinaryMeta(sessionId);
       if (session) scheduleGitnexus(session, 'merge');
       void deps.knowledge?.recordEpisode(knowledgeScopeOf(sessionId), {
         kind: 'merge',
@@ -154,6 +183,31 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       });
     }
     return r;
+  };
+
+  handle('git:merge', async ({ sessionId, base, head }) => {
+    const r = await gitMergePr(cwdOf(sessionId), base, head, head ? {} : await prQueryOf(sessionId));
+    return recordMerge(sessionId, r, base, head);
+  });
+
+  const target = z.strictObject({
+    sessionId: z.string(),
+    url: z.string().refine((url) => parseGitHubPullRequestUrl(url)?.url === url, 'Invalid GitHub pull request link.')
+  });
+  handle('git:mergePreview', (input) => {
+    const { sessionId, url } = target.parse(input);
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
+    return previewMerge(url);
+  });
+  handle('git:mergePullRequest', async (input) => {
+    const { sessionId, ...request } = target.extend({
+      method: z.enum(['MERGE', 'SQUASH']), head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().min(1),
+      title: z.string().trim().min(1).max(1024).regex(/^[^\r\n\0]+$/), body: z.string().max(65536)
+    }).parse(input);
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
+    // A linked PR can belong to another repository. Name it in the session and project history.
+    const label = `${githubRepoFromUrl(request.url)}#${parseGitHubPullRequestUrl(request.url)?.number}`;
+    return recordMerge(sessionId, await mergePullRequest(request), request.base, label);
   });
 
   handle('git:branches', ({ sessionId }) => gitBranches(cwdOf(sessionId)));
@@ -163,16 +217,25 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   // Guided setup for a folder that is not a repository yet (or has no GitHub remote).
   handle('git:setupStatus', ({ sessionId }) => gitSetupStatus(cwdOf(sessionId)));
   handle('git:init', ({ sessionId }) => gitInit(cwdOf(sessionId)));
-  handle('git:initialCommit', ({ sessionId, message }) => gitInitialCommit(cwdOf(sessionId), message));
-  handle('git:setRemote', ({ sessionId, url }) => gitSetRemote(cwdOf(sessionId), url));
+  handle('git:initialCommit', ({ sessionId, message }) => gitCommit(cwdOf(sessionId), message, privateFiles(), { initial: true }));
+  handle('git:setRemote', async ({ sessionId, url }) => {
+    const cwd = cwdOf(sessionId);
+    const r = await gitSetRemote(cwd, url);
+    if (r.ok) repoSlugCache.delete(cwd);
+    return r;
+  });
   handle('git:push', async ({ sessionId }) => {
     const r = await gitPush(cwdOf(sessionId));
     if (r.ok) sessions.refreshGitState(sessionId);
     return r;
   });
   handle('git:createGitHubRepo', async ({ sessionId, name, private: isPrivate }) => {
-    const r = await gitCreateGitHubRepo(cwdOf(sessionId), name, !!isPrivate);
-    if (r.ok) sessions.refreshGitState(sessionId);
+    const cwd = cwdOf(sessionId);
+    const r = await gitCreateGitHubRepo(cwd, name, !!isPrivate);
+    if (r.ok) {
+      repoSlugCache.delete(cwd);
+      sessions.refreshGitState(sessionId);
+    }
     return r;
   });
   handle('git:setIdentity', ({ sessionId, name, email, global }) => gitSetIdentity(cwdOf(sessionId), name, email, !!global));
@@ -197,8 +260,12 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('git:pullRequests', ({ sessionId }) => gitPullRequests(cwdOf(sessionId)));
   handle('git:pullRequest', (input) => {
     const { sessionId, url } = z.strictObject({ sessionId: z.string(), url: z.string() }).parse(input);
-    if (!sessions.get(sessionId)) throw new Error('Session not found');
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
     return gitPullRequest(url);
+  });
+  handle('git:repoSlug', (input) => {
+    const { sessionId } = z.strictObject({ sessionId: sessionIdSchema }).parse(input);
+    return cachedRepoSlug(cwdOf(sessionId));
   });
   handle('git:issues', ({ sessionId }) => gitIssues(cwdOf(sessionId)));
   handle('git:issueComments', ({ sessionId, number }) => gitIssueComments(cwdOf(sessionId), number));
@@ -207,13 +274,14 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   handle('fs:resolve', async (input) => {
     const { sessionId, path: target } = z.strictObject({ sessionId: sessionIdSchema, path: z.string() }).parse(input);
     const relative = validateWorkspaceFileTarget(target);
-    return resolveWorkspaceFile(cwdOf(sessionId), relative);
+    return resolveWorkspaceFile(cwdOf(sessionId), relative, privateFiles());
   });
-  handle('fs:list', ({ sessionId, relPath }) => listWorkspaceFiles(cwdOf(sessionId), relPath));
+  handle('fs:list', ({ sessionId, relPath }) => listWorkspaceFiles(cwdOf(sessionId), relPath, privateFiles()));
   const searchFiles = async (root: string, query: string, limit?: number) => {
     const q = query.toLowerCase();
     const max = limit ?? 30;
     const out: string[] = [];
+    const policy = privateFiles();
     const skip = new Set(['node_modules', '.git', 'dist', 'out', 'build', '.next', '.venv', 'venv', 'target', '.vocs-code']);
     const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
       if (out.length >= max || depth > 8) return;
@@ -228,7 +296,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
         const r = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) {
           if (!skip.has(e.name)) await walk(path.join(dir, e.name), r, depth + 1);
-        } else if (!q || fuzzyMatch(r.toLowerCase(), q)) out.push(r);
+        } else if ((!q || fuzzyMatch(r.toLowerCase(), q)) && !(await policy.blocks(path.join(dir, e.name)))) out.push(r);
       }
     };
     await walk(root, '', 0);
@@ -252,9 +320,20 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       } catch {
         return false; // Inspection remains available for a target the preview cannot save.
       }
-    })
+    }, privateFiles())
   );
-  handle('fs:readImage', ({ sessionId, path: p }) => readWorkspaceImage(cwdOf(sessionId), p));
+  handle('fs:readImage', ({ sessionId, path: p }) => readWorkspaceImage(cwdOf(sessionId), p, privateFiles()));
+  // A file named outside the session folder is read only on an explicit click, read-only, capped,
+  // and never launched. `localAbsolutePath` refuses network, device and relative forms first.
+  handle('fs:readExternal', ({ path: p, maxBytes }) => {
+    const target = localAbsolutePath(p);
+    if (!target) throw new Error('Only a local absolute path can be previewed.');
+    return readLocalFile(target, maxBytes, privateFiles());
+  });
+  handle('fs:readImageExternal', ({ path: p }) => {
+    const target = localAbsolutePath(p);
+    return target ? readLocalImage(target, privateFiles()) : Promise.resolve(null);
+  });
   handle('fs:writeText', async (input) => {
     const text = z.string().max(FILE_PREVIEW_MAX_BYTES, 'Text exceeds the preview size limit.');
     const { sessionId, path: target, content, expectedContent } = z
@@ -268,6 +347,6 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     const relative = validateWorkspaceFileTarget(target);
     const cwd = cwdOf(sessionId);
     sessions.assertNotHousekeeping?.(sessionId);
-    await writeWorkspaceText(cwd, relative, content, expectedContent);
+    await writeWorkspaceText(cwd, relative, content, expectedContent, privateFiles());
   });
 }

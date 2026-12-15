@@ -14,3 +14,6 @@ indent_size = 4
 [*.md]
 # Two trailing spaces are a Markdown line break.
 trim_trailing_whitespace = false
+
+[*.rs]
+indent_size = 4

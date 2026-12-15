@@ -454,7 +454,7 @@
   margin: 0;
   min-height: 0;
 }
-:root[data-ui='zen'] .session-meta > :not(.session-side) {
+:root[data-ui='zen'] .session-meta > :not(.session-side, .session-routine-clock) {
   display: none;
 }
 :root[data-ui='zen'] .session-folder {
@@ -1117,9 +1117,7 @@
   padding: 0 2px;
 }
 :root[data-ui='zen'] .toasts {
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
+  align-self: center;
   align-items: center;
 }
 :root[data-ui='zen'] .toast {

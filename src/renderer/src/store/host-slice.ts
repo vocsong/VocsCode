@@ -17,6 +17,7 @@ type HostSliceKeys =
   | 'settings'
   | 'modelCatalog'
   | 'availability'
+  | 'harnessUpdates'
   | 'availabilityError'
   | 'terminals'
   | 'terminalsLoaded'
@@ -30,7 +31,6 @@ type HostSliceKeys =
   | 'updateState'
   | 'processSummary'
   | 'desktopFocus'
-  | 'remoteAccess'
   | 'agentPrefill'
   | 'toasts'
   | 'boot'
@@ -41,9 +41,12 @@ type HostSliceKeys =
   | 'openVesta'
   | 'toast'
   | 'dismissToast'
+  | 'openNotificationBanner'
   | 'openOnboarding'
   | 'dismissOnboarding'
   | 'recordHarnessAvailability'
+  | 'setHarnessUpdates'
+  | 'checkHarnessUpdates'
   | 'refreshAvailability'
   | 'ensureModelCatalog'
   | 'refreshModelCatalog'
@@ -60,6 +63,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     settings: null,
     modelCatalog: {},
     availability: {},
+    harnessUpdates: {},
     availabilityError: null,
     terminals: [],
     terminalsLoaded: false,
@@ -73,7 +77,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     updateState: { status: 'idle' },
     processSummary: null,
     desktopFocus: null,
-    remoteAccess: { viewOnly: false },
     agentPrefill: null,
     toasts: [],
 
@@ -91,12 +94,26 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
             on('push:settingsChanged', (s) => get().setSettings(s));
             on('push:sessionEvent', (env) => get().applyEvent(env));
             on('push:focusSession', ({ sessionId }) => void get().setActive(sessionId).catch(toastError));
+            on('push:notificationBanner', (banner) => {
+              const id = `t${++rt.toastCounter}`;
+              const kind = banner.event === 'turnFailed' ? 'error' : 'info';
+              set((s) => {
+                const banners = s.toasts.filter((t) => t.banner);
+                const oldest = banners.length >= 4 ? banners[0] : undefined;
+                return { toasts: [...s.toasts.filter((t) => t !== oldest), { id, kind, text: banner.body, banner }] };
+              });
+            });
             on('push:terminalsChanged', (list) => get().setTerminals(list));
             on('push:agentState', (s) => get().setAgentState(s));
             on('push:updateState', (s) => set({ updateState: s }));
             on('push:processSummary', (summary) => set({ processSummary: summary }));
             on('push:desktopFocus', (focus) => set({ desktopFocus: focus }));
-            on('push:remotePolicy', ({ viewOnly }) => set({ remoteAccess: { viewOnly } }));
+            on('push:modelCatalogChanged', ({ harness, piRuntime, models }) => {
+              if (!Array.isArray(models) || !models.length) return;
+              const key = modelCatalogKey(harness, piRuntime);
+              set((s) => ({ modelCatalog: { ...s.modelCatalog, [key]: { models, loading: false } } }));
+            });
+            on('push:harnessUpdatesChanged', (updates) => get().setHarnessUpdates(updates));
             rt.subscribed = true;
           } catch {
             // No usable bridge (a torn-down test window, a failed preload): the invoke below reports
@@ -105,9 +122,9 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         }
         try {
           const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
-          // A web shell cannot list local terminals: ask only for what this host can serve.
+          // Ask only for what this host can serve.
           const terminals = canInvoke('terminal:list') ? await invoke('terminal:list', undefined) : [];
-          set({ settings, sessions, terminals, terminalsLoaded: true, booted: true, remoteAccess: { viewOnly: settings.remote?.viewOnly === true } });
+          set({ settings, sessions, terminals, terminalsLoaded: true, booted: true });
           // Refused channels are never invoked: a browser cannot update the app or read Vesta's state.
           if (canInvoke('update:state')) void invoke('update:state', undefined).then((s) => set({ updateState: s })).catch(() => undefined);
           if (canInvoke('agent:state')) void invoke('agent:state', undefined).then((s) => get().setAgentState(s)).catch(() => undefined);
@@ -144,8 +161,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       const generation = rt.storeGeneration;
       const [settings, sessions] = await Promise.all([invoke('settings:get', undefined), invoke('sessions:list', undefined)]);
       if (generation !== rt.storeGeneration) return;
-      // The remote policy is live (`push:remotePolicy`) and boot owns its initial value; a resync
-      // must not overwrite a newer push with a settings read that raced it.
       set({ settings, sessions });
       if (canInvoke('desktop:focus')) {
         void invoke('desktop:focus', undefined).then((focus) => {
@@ -177,6 +192,7 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         models: {},
         modelCatalog: {},
         availability: {},
+        harnessUpdates: {},
         availabilityError: null,
         terminals: [],
         terminalsLoaded: false,
@@ -191,7 +207,6 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
         searchJump: null,
         processSummary: null,
         desktopFocus: null,
-        remoteAccess: { viewOnly: false },
         history: [],
         historyIndex: -1
       });
@@ -201,7 +216,13 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       set((s) => {
         // Discovery and its last-good fallback belong to this configuration. Do not resurrect a
         // removed endpoint or an old runtime's catalog after a settings change or in-flight probe.
-        const catalogInputs = (value: AppSettings) => [value.modelOverrides, value.providers, value.binaries, value.claude];
+        // Ignore `modelsUpdatedAt` timestamp bumps so unchanged TTL refreshes never wipe catalogs.
+        const catalogInputs = (value: AppSettings) => [
+          value.modelOverrides,
+          value.providers?.map(({ modelsUpdatedAt: _ignored, ...rest }) => rest),
+          value.binaries,
+          value.claude
+        ];
         const stale = !!s.settings && JSON.stringify(catalogInputs(s.settings)) !== JSON.stringify(catalogInputs(settings));
         if (stale) return { settings, modelCatalog: {} };
         if ((s.settings?.pi?.sdkPath?.trim() || undefined) !== (settings.pi?.sdkPath?.trim() || undefined)) return { settings, modelCatalog: { ...s.modelCatalog, 'pi-sdk': undefined } };
@@ -226,7 +247,14 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
     },
 
     dismissToast(id) {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+      set((s) => s.toasts.some((t) => t.id === id) ? { toasts: s.toasts.filter((t) => t.id !== id) } : s);
+    },
+
+    openNotificationBanner(id) {
+      const banner = get().toasts.find((t) => t.id === id)?.banner;
+      if (!banner) return;
+      get().dismissToast(id);
+      void get().setActive(banner.sessionId).catch(toastError);
     },
 
     openOnboarding(harness) {
@@ -243,6 +271,25 @@ export function createHostSlice(rt: StoreRuntime, toastError: (error: unknown) =
       // result without discarding the old check's still-useful results for the other harnesses.
       rt.availabilityOverrides[harness] = rt.availabilityRequest;
       set((s) => ({ availability: { ...s.availability, [harness]: availability } }));
+    },
+
+    setHarnessUpdates(updates) {
+      if (!updates || typeof updates !== 'object') return;
+      set((s) => ({ harnessUpdates: { ...s.harnessUpdates, ...updates } }));
+    },
+
+    async checkHarnessUpdates(ids, opts) {
+      try {
+        const req = ids?.length || opts?.background
+          ? { ...(ids?.length ? { ids } : {}), ...(opts?.background ? { background: true } : {}) }
+          : undefined;
+        const updates = (await invoke('harness:checkUpdates', req)) ?? {};
+        get().setHarnessUpdates(updates);
+        return updates;
+      } catch (e) {
+        if (opts?.silent) return {};
+        throw e;
+      }
     },
 
     async refreshAvailability() {

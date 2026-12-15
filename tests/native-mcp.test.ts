@@ -17,6 +17,7 @@ import { defaultSettings } from '../src/main/settings';
 import { vocsMemoryBaseDef } from '../src/main/mcp/memory';
 import { serializeKnowledgeDocument, type KnowledgePageMeta } from '../src/shared/knowledge';
 import type { PermissionMode, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const memoryScript = path.join(process.cwd(), 'resources', 'mcp', 'vocs-memory.mjs');
 const namedToolsScript = path.join(process.cwd(), 'tests', 'fixtures', 'mcp-named-tools-server.mjs');
@@ -105,7 +106,7 @@ function harness(mode: PermissionMode, servers: () => Promise<ResolvedServer[]>)
   const events: SessionEvent[] = [];
   let saved: unknown = null;
   const approval = vi.fn<HarnessContext['requestApproval']>(async () => ({ optionId: 'allow' }));
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 'test',
     session: () => meta,
     settings: () => settings,
@@ -117,7 +118,7 @@ function harness(mode: PermissionMode, servers: () => Promise<ResolvedServer[]>)
     requestApproval: approval,
     updateRef: (p: object) => Object.assign(meta.harnessRef, p),
     updateMeta: (p: object) => Object.assign(meta, p),
-    readJson: async () => structuredClone(saved),
+    readJson: async <T,>() => structuredClone(saved) as T | null,
     writeJson: async (_name: string, value: unknown) => {
       saved = structuredClone(value);
     },
@@ -125,7 +126,7 @@ function harness(mode: PermissionMode, servers: () => Promise<ResolvedServer[]>)
     mcpServers: servers,
     ownedMcpIds: () => [],
     runtime: {}
-  } as unknown as HarnessContext;
+  });
   const adapter = new NativeAdapter(ctx);
   return {
     approval,

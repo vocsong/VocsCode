@@ -25,6 +25,7 @@ export function createStoreRuntime(): StoreRuntime {
     bootInFlight: null,
     transcriptLoads: new Map(),
     transcriptEarlier: new Map(),
+    transcriptIndices: new Map(),
     bufferedEvents: new Map(),
     storeGeneration: 0,
     availabilityTimer: null,
@@ -43,6 +44,7 @@ export function resetStoreRuntime(rt: StoreRuntime): void {
   rt.flushScheduled = false;
   rt.transcriptLoads.clear();
   rt.transcriptEarlier.clear();
+  rt.transcriptIndices.clear();
   rt.bufferedEvents.clear();
   rt.bootInFlight = null;
   rt.navigating = false;

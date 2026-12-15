@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
-import type { ApprovalDraft, HarnessContext } from '../src/main/harness/types';
+import type { ApprovalDraft } from '../src/main/harness/types';
 import type { AnalyticsStore } from '../src/main/analytics';
 import type { RuntimeResolver } from '../src/main/runtime';
 import type { SettingsStore } from '../src/main/settings';
@@ -22,6 +22,7 @@ import { SessionManager } from '../src/main/session-manager';
 import { SessionStore } from '../src/main/store';
 import { emptyUsage } from '../src/main/models/static-models';
 import type { ApprovalDecision, SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -43,6 +44,7 @@ function fixture(persistedStore?: SessionStore) {
     list: () => [session],
     get: (id: string) => (id === session.id ? session : undefined),
     upsert: vi.fn(async () => undefined),
+    reserveTranscriptPosition: vi.fn(async () => undefined),
     appendTranscript: vi.fn(async (_id: string, item: TranscriptItem) => {
       appended.push(item);
     })
@@ -59,7 +61,7 @@ function fixture(persistedStore?: SessionStore) {
     log: vi.fn()
   });
 
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: session.id,
     session: () => session,
     settings: () => defaultSettings(),
@@ -75,7 +77,7 @@ function fixture(persistedStore?: SessionStore) {
     writeJson: async () => undefined,
     mcpServers: async () => [],
     ownedMcpIds: () => []
-  } as unknown as HarnessContext;
+  });
 
   const adapter = new CodexAppServerAdapter(ctx);
   const notifications = new Map<string, (params: unknown) => void>();

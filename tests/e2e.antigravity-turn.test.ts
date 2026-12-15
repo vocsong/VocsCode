@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication } from 'playwright-core';
-import { expectQuietWindow, isolatedEnv, openNewSession, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, newSessionHarness, openNewSession, seedSettings } from './e2e-ui';
 
 const root = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
@@ -156,7 +156,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       win.setDefaultTimeout(12_000);
 
       await openNewSession(win);
-      await win.getByRole('button', { name: /^Google Antigravity\b/ }).click();
+      await newSessionHarness(win, 'Google Antigravity (ACP)').click();
       await win.getByRole('button', { name: /^Start session/ }).click();
       const composer = win.locator('.composer');
       const draft = composer.locator('textarea');
@@ -218,7 +218,7 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       win.setDefaultTimeout(12_000);
 
       await openNewSession(win);
-      await win.getByRole('button', { name: /^Google Antigravity\b/ }).click();
+      await newSessionHarness(win, 'Google Antigravity (ACP)').click();
       await win.getByRole('button', { name: /^Start session/ }).click();
       const composer = win.locator('.composer');
       await composer.locator('textarea').fill(questionPrompt);
@@ -227,10 +227,14 @@ describe.runIf(process.env.VOCS_CODE_E2E_UI === '1')('electron e2e: Antigravity 
       const card = win.locator('.approval.pending');
       await card.waitFor({ state: 'visible', timeout: 20_000 });
       expect(await card.locator('.approval-title').innerText()).toBe('Antigravity has 2 questions');
-      await card.getByRole('button', { name: '10:00–10:30 ET', exact: true }).click();
-      await card.getByRole('button', { name: 'LightGBM', exact: true }).click();
-      await card.getByRole('button', { name: 'SideGuard', exact: true }).click();
+      // Confirm each choice registered before the next one, then that no later choice undid an earlier one.
+      const choices = ['10:00–10:30 ET', 'LightGBM', 'SideGuard'].map((name) => card.getByRole('button', { name, exact: true }));
+      for (const choice of choices) {
+        await choice.click();
+        await expect.poll(() => choice.getAttribute('aria-pressed'), { timeout: 5_000 }).toBe('true');
+      }
       await card.getByRole('textbox', { name: 'Additional context (optional)' }).fill('Use 2025 data.');
+      expect(await Promise.all(choices.map((choice) => choice.getAttribute('aria-pressed')))).toEqual(['true', 'true', 'true']);
       await card.getByRole('button', { name: 'Answer', exact: true }).click();
 
       const assistant = win.locator('.msg-assistant .md');

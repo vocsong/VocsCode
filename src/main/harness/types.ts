@@ -56,6 +56,8 @@ export interface HarnessContext {
   updateMeta(
     patch: Partial<Pick<SessionMeta, 'activeModel' | 'activeEffort' | 'fastModeStatus' | 'title' | 'queued' | 'statusDetail' | 'harnessCommands' | 'harnessCommandList'>>
   ): void;
+  /** Cached live Codex catalog models (best-effort) used to supplement Pi's `openai-codex` provider. */
+  cachedCodexModels?(): Promise<ModelInfo[]>;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   readJson<T>(name: string): Promise<T | null>;
   writeJson(name: string, data: unknown): Promise<void>;
@@ -95,6 +97,11 @@ export interface HarnessAdapter {
   listModels?(): Promise<ModelInfo[]>;
   /** The subagent types this engine can delegate to, when it can name them at all. */
   listAgents?(): Promise<AgentTypeInfo[]>;
+  /**
+   * Stops or steers one running subagent without sending the parent a message, interrupting it or
+   * starting a turn. Resolves only once the engine confirms the child took it; rejects otherwise.
+   */
+  controlSubagent?(runId: string, kind: 'stop' | 'steer', message?: string): Promise<void>;
   dispose(): Promise<void>;
 }
 

@@ -11,8 +11,8 @@ import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { codexSkillInvocation, listCodexSkills } from '../src/main/harness/codex-skills';
 import { defaultSettings } from '../src/main/settings';
 import { emptyUsage } from '../src/main/models/static-models';
-import type { HarnessContext } from '../src/main/harness/types';
 import type { HarnessRef, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
@@ -82,7 +82,7 @@ function makeCtx(harness: 'codex' | 'codex-exec', over: Partial<SessionMeta> = {
     ...over
   };
   const settings = defaultSettings();
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: 's1', session: () => meta, settings: () => settings,
     runtime: { resolve: () => null },
     sessionDir: process.cwd(), permissionMode: () => meta.config.permissionMode, effort: () => undefined,
@@ -90,7 +90,7 @@ function makeCtx(harness: 'codex' | 'codex-exec', over: Partial<SessionMeta> = {
     updateRef: (patch: Partial<HarnessRef>) => Object.assign(meta.harnessRef, patch),
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch),
     log: vi.fn(), readJson: async () => null, writeJson: async () => undefined, mcpServers: async () => [], ownedMcpIds: () => []
-  } as unknown as HarnessContext;
+  });
   return { ctx, meta };
 }
 

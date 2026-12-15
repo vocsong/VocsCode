@@ -126,7 +126,7 @@ const CODE_GRAPH_SERVER = 'gitnexus';
  * suggests reaching for them over grep. Attached to every tool of the server, since pi dedupes.
  */
 const CODE_GRAPH_GUIDELINES = [
-  'Use the GitNexus code graph (mcp__gitnexus__*) to find symbols, call paths and processes before falling back to grep, find or read'
+  'For symbols, call paths and processes, use GitNexus (mcp__gitnexus__*) before grep, find or read.'
 ];
 
 /**
@@ -155,7 +155,8 @@ const MEMORY_GATEWAY_URL_ENV = 'VOCS_MEMORY_GATEWAY_URL';
 const MEMORY_GATEWAY_TOKEN_ENV = 'VOCS_MEMORY_GATEWAY_TOKEN';
 
 /** The token-bearing servers the host hands over only through VOCS_CODE_MCP_EPHEMERAL, with their keys. */
-const GATEWAY_SERVERS: Readonly<Record<string, { url: string; token: string }>> = {
+// Standalone mirror of src/main/mcp/gateway-servers.ts; Pi cannot import the main process registry.
+export const GATEWAY_SERVERS: Readonly<Record<string, { url: string; token: string }>> = {
   [MEMORY_SERVER]: { url: MEMORY_GATEWAY_URL_ENV, token: MEMORY_GATEWAY_TOKEN_ENV },
 };
 

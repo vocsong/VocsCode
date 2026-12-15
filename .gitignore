@@ -1,5 +1,6 @@
 node_modules/
 out/
+out-bots-test/
 dist/
 # Build-only Graphify artifact cache and generated dev payloads.
 /.graphify-build-cache/
@@ -15,6 +16,8 @@ tests/artifacts/
 /audit/
 .gitnexus
 .claude/skills/gitnexus/
+.claude/settings.local.json
+.vstack-state/
 
 # Local Cloudflare Workers runs (relay/): wrangler dev state and local secrets
 .wrangler/

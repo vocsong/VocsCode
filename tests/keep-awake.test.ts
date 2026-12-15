@@ -4,7 +4,6 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { KEEP_AWAKE_CHANNEL } from '../src/shared/keep-awake';
 import { agentChannels } from '../src/shared/agent-manifest';
-import { isRemoteChannel } from '../src/shared/remote-channels';
 import type { SessionMeta } from '../src/shared/types';
 import { createAdapter } from '../src/main/harness/registry';
 import type { HarnessContext } from '../src/main/harness/types';
@@ -45,7 +44,7 @@ async function fixture() {
   vi.mocked(createAdapter).mockImplementation((_harness, ctx) => {
     contexts.set(ctx.session().id, ctx);
     return {
-      id: 'native', busy: false, start: async () => undefined, workspaceWriterState: () => 'quiescent',
+      id: 'pi', busy: false, start: async () => undefined, workspaceWriterState: () => 'quiescent',
       send: async () => { ctx.emit({ type: 'status', status: 'running' }); },
       dispose, interrupt: async () => undefined, setModel: async () => undefined,
       setEffort: async () => undefined, setPermissionMode: async () => undefined, compact: async () => undefined
@@ -66,7 +65,7 @@ async function fixture() {
   const seed = async (id: string, extras: Partial<SessionMeta> = {}) => {
     const meta: SessionMeta = {
       id, title: id, createdAt: 1, updatedAt: 1, cwd: dir, status: 'idle', harnessRef: {}, usage: emptyUsage(),
-      config: { harness: 'native', permissionMode: 'ask', projectRoot: dir }, ...extras
+      config: { harness: 'pi', permissionMode: 'ask', projectRoot: dir }, ...extras
     };
     await store.upsert(meta);
     return meta;
@@ -102,7 +101,6 @@ it('authorizes only the owner main frame and validates before touching session o
   expect(lookup).not.toHaveBeenCalled();
   for (const id of ['s_missing', 's_archived']) expect(() => choice(id, true)).toThrow(/ordinary, unarchived/);
   expect(registry.channels()).not.toContain(KEEP_AWAKE_CHANNEL);
-  expect(isRemoteChannel(KEEP_AWAKE_CHANNEL)).toBe(false);
   expect(agentChannels()).not.toContain(KEEP_AWAKE_CHANNEL);
   for (const actor of ['user', 'agent', 'desktop'] as const) {
     await expect(registry.invoke(KEEP_AWAKE_CHANNEL, { id: 's_live', enabled: true }, actor)).rejects.toThrow(/Unknown channel/);

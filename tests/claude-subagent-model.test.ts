@@ -17,6 +17,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import type { AppSettings, ModelRef, ProviderConfig, SessionEvent, SessionMeta } from '../src/shared/types';
 import type { HarnessContext } from '../src/main/harness/types';
+import { makeTestHarnessContext } from './support/harness-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }));
@@ -56,7 +57,7 @@ function ctxFor(projectRoot: string, model: ModelRef | undefined): HarnessContex
     harnessRef: {},
     usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 }
   } as unknown as SessionMeta;
-  return {
+  return makeTestHarnessContext({
     sessionId: 's1',
     session: () => meta,
     settings: () => settings,
@@ -74,7 +75,7 @@ function ctxFor(projectRoot: string, model: ModelRef | undefined): HarnessContex
     log: () => {},
     readJson: async () => null,
     writeJson: async () => {}
-  } as unknown as HarnessContext;
+  });
 }
 
 async function envFor(projectRoot: string, model: ModelRef | undefined, query?: object): Promise<Record<string, string | undefined>> {

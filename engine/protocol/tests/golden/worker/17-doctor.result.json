@@ -1,0 +1,1 @@
+{"v":1,"type":"doctor.result","routes":[{"route":"claude-code","status":"route_verified","auth":"subscription","version":"2.1.322","detail":null},{"route":"antigravity","status":"sign_in_needed","auth":null,"version":null,"detail":"Sign in with the official Antigravity CLI, then check again."}]}

@@ -5,8 +5,8 @@ import { promises as fs } from 'node:fs';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AnalyticsStore } from '../src/main/analytics';
 import { PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
-import type { ModelInfo, ModelRef, SessionEvent, SessionMeta } from '../src/shared/types';
+import type { AppSettings, ModelInfo, ModelRef, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const ZERO = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 0 };
 const NOW = Date.UTC(2026, 5, 10, 12);
@@ -35,9 +35,9 @@ function host(models = catalog) {
     activeModel: { provider: 'openai', model: 'parent' }
   };
   let store: AnalyticsStore | undefined;
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id, session: () => meta, sessionDir: '.',
-    settings: () => ({ pi: { extraArgs: [] } }), runtime: {},
+    settings: () => ({ pi: { extraArgs: [] as string[] } }) as AppSettings, runtime: {},
     permissionMode: () => 'ask', effort: () => undefined,
     emit: (event: SessionEvent) => {
       events.push(event);
@@ -48,7 +48,7 @@ function host(models = catalog) {
       else if (event.type === 'item.upsert' && event.item.kind === 'tool') store?.recordToolCall(meta.id, event.item, NOW, meta.activeModel);
     },
     updateMeta: (patch: Partial<SessionMeta>) => Object.assign(meta, patch), updateRef: () => {}, log: () => {}
-  } as unknown as HarnessContext;
+  });
   const adapter = new PiAdapter(ctx);
   const priv = adapter as unknown as { models: ModelInfo[]; child: unknown; request: (type: string) => Promise<unknown> };
   priv.models = models;

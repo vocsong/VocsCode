@@ -1,17 +1,16 @@
 /** Claude Agent SDK adapter: streaming query() turns, canUseTool approvals and file-change hooks, normalized to SessionEvents. */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import {
-  query,
-  type CanUseTool,
-  type HookCallback,
-  type ModelUsage,
-  type Options,
-  type PermissionResult,
-  type Query,
-  type SDKMessage,
-  type SDKUserMessage,
-  type SlashCommand
+import type {
+  CanUseTool,
+  HookCallback,
+  ModelUsage,
+  Options,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
+  SlashCommand
 } from '@anthropic-ai/claude-agent-sdk';
 import { isBuiltinReadOnlyMcpName } from '../../shared/builtin-tools';
 import { fastModeSupport } from '../../shared/fast-mode';
@@ -38,6 +37,7 @@ import {
   scrubClaudeLaunchEnv,
   subagentModelEnv
 } from './claude-provider';
+import { withSessionId } from '../session-env';
 import { SUBAGENT_TOOLS, ClaudeSubagentRuns, type NestedAssistantLike, type TaskNotificationLike, type TaskProgressLike, type TaskStartedLike, type TaskUpdatedLike } from './claude-subagents';
 import { allowsSubscriptionObservation, ClaudeSubscriptionTracker } from './claude-subscription';
 import {
@@ -227,7 +227,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       options.env = { ...(options.env ?? {}), ...overlay };
       auth = overlay.ANTHROPIC_BASE_URL ? 'configured-endpoint' : 'stored-key';
     }
-    options.env = { ...(options.env ?? {}), ...(await subagentModelEnv(meta.config.projectRoot, options.model)) };
+    options.env = withSessionId({ ...options.env, ...(await subagentModelEnv(meta.config.projectRoot, options.model)) }, this.ctx.sessionId);
     this.ctx.log('info', `claude runtime: ${options.pathToClaudeCodeExecutable ?? 'SDK-bundled'}; model=${options.model ?? 'default'} mode=${options.permissionMode}${options.resume ? ` resume=${options.resume}${options.forkSession ? ' (fork)' : ''}` : ''}${mcp.length ? ` mcp=${mcp.length}` : ''}${provider ? ` auth=${auth} provider=${provider.id}` : ''}`);
     for (const kind of GATEWAY_BRIDGES) {
       const defs = gatewayDefs.filter((def) => def.id === kind.id);
@@ -240,6 +240,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       } else this.ctx.log('warn', `[claude] ${kind.label} gateway MCP unavailable; skipping it for this launch`);
     }
     try {
+      const { query } = await import('@anthropic-ai/claude-agent-sdk');
       this.q = query({ prompt: this.input, options });
     } catch (error) {
       await this.gatewayBridges.closeAll();

@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import fsSync, { promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHandlerRegistry, type DesktopBridge, type HandlerRegistry, type HandlerDeps } from '../src/main/handlers';
 import { FILE_PREVIEW_MAX_BYTES, PUSH_CHANNELS } from '../src/shared/ipc';
 import { agentChannels } from '../src/shared/agent-manifest';
-import { isRemoteChannel, isRemotePushChannel } from '../src/shared/remote-channels';
 import type { AnalyticsStore } from '../src/main/analytics';
 import * as runtime from '../src/main/runtime';
 import type { RuntimeResolver } from '../src/main/runtime';
@@ -18,7 +18,6 @@ import { providerSecrets } from '../src/main/secret-ids';
 import type { SessionManager } from '../src/main/session-manager';
 import type { RemoteConfig, HarnessId, SessionMeta, TranscriptItem, AppInstructionFile } from '../src/shared/types';
 import type { RemoteHost } from '../src/main/remote/host';
-import { projectSessionMeta } from '../src/main/remote/project';
 import { signInProbe } from '../src/main/remote/relay-url';
 import { SettingsStore } from '../src/main/settings';
 import { PiConfigStore } from '../src/main/pi-config';
@@ -30,11 +29,13 @@ import type { SubscriptionLimits } from '../src/shared/subscription-usage';
 import type { SearchIndex } from '../src/main/search';
 import type { TerminalManager } from '../src/main/terminal';
 import { discoverChatImports } from '../src/main/chat-import';
-import { listHarnessModels } from '../src/main/harness/registry';
+import { createAdapter, listHarnessModels } from '../src/main/harness/registry';
+import { SharedSkillsStore } from '../src/main/shared-skills';
+import type { BotProfile, BotResult, BotTemplate } from '../src/shared/bots';
 import type { ChatImportPreview } from '../src/shared/chat-import';
 
 vi.mock('../src/main/chat-import', () => ({ discoverChatImports: vi.fn() }));
-vi.mock('../src/main/harness/registry', async (original) => ({ ...await original<typeof import('../src/main/harness/registry')>(), listHarnessModels: vi.fn() }));
+vi.mock('../src/main/harness/registry', async (original) => ({ ...await original<typeof import('../src/main/harness/registry')>(), listHarnessModels: vi.fn(), createAdapter: vi.fn() }));
 vi.mock('../src/main/harness-setup', async (original) => ({ ...await original<typeof import('../src/main/harness-setup')>(), openAntigravityUsage: vi.fn(), openHarnessLogin: vi.fn(), readHarnessSetup: vi.fn() }));
 vi.mock('../src/main/harness/codex-quota', () => ({ readCodexSubscriptionQuota: vi.fn() }));
 
@@ -84,7 +85,7 @@ function stubDeps(overrides: Partial<Deps> = {}): { registry: HandlerRegistry; d
     title: 'Test session',
     createdAt: 1,
     updatedAt: 1,
-    config: { harness: 'native', permissionMode: 'ask', projectRoot: ws },
+    config: { harness: 'freehand', permissionMode: 'ask', projectRoot: ws },
     cwd: ws,
     status: 'idle',
     harnessRef: {},
@@ -130,8 +131,6 @@ it('dispatches a local-only staleness-gated PR refresh without accepting caller-
   const refresh = vi.fn(async () => status);
   const { registry } = stubDeps({ pullRequests: { refresh } });
   const channel = 'analytics:refreshPullRequests';
-  expect(isRemoteChannel('analytics:summary')).toBe(true);
-  expect(isRemoteChannel(channel)).toBe(false);
   await expect(registry.invoke(channel, undefined, 'user')).rejects.toThrow(/desktop owner/);
   await expect(registry.invoke(channel, undefined, 'agent')).rejects.toThrow(/desktop owner/);
   await expect(registry.invoke(channel, { folder: '/unexpected' }, 'desktop')).rejects.toThrow('does not take arguments');
@@ -164,6 +163,122 @@ async function fileResolveRig() {
   return { registry, cwd, projectRoot, sibling };
 }
 
+it('opens private bot management without enabling chat or job execution', async () => {
+  const { registry, deps, pushes } = stubDeps();
+  const home = tmpDir('bots');
+  deps.desktop.userDataPath = () => home;
+  const invoke = (channel: string, input?: unknown) => registry.invoke(`bots:${channel}`, input, 'desktop');
+  // Named replay assertion: on the base, the ordinary registry exists but does not offer management.
+  expect(registry.channels()).toContain('bots:status');
+  expect(await invoke('status')).toEqual({ enabled: false });
+  await expect(invoke('snapshot')).resolves.toMatchObject({ ok: false, error: { code: 'preview_off' } });
+  expect(await fs.readdir(home)).toEqual([]);
+  const channels = registry.channels().filter((channel) => channel.startsWith('bots:'));
+  for (const channel of channels) {
+    expect(agentChannels()).not.toContain(channel);
+    for (const actor of ['user', 'agent'] as const) {
+      await expect(registry.invoke(channel, { enabled: true, actor: 'desktop' }, actor)).rejects.toThrow(/desktop owner/);
+    }
+  }
+  expect(await fs.readdir(home)).toEqual([]);
+  const create = vi.spyOn(deps.sessions, 'create');
+  const send = vi.spyOn(deps.sessions, 'send');
+  const resolve = vi.spyOn(deps.runtime, 'resolve');
+  const availability = vi.spyOn(deps.runtime, 'availability');
+  const secret = vi.spyOn(deps.secrets, 'get');
+  const list = vi.spyOn(deps.sessions, 'list');
+  await expect(invoke('setPreview', { enabled: true })).resolves.toEqual({ ok: true, value: { enabled: true } });
+  const profile = { name: 'Reviewer', instructions: 'Review carefully.', skills: [], harness: 'unavailable', model: 'saved-model', hostOverrideId: 'another-host' };
+  for (const extra of [{ ownerId: 'forged' }, { origin: 'desktop' }, { capability: { qualified: true } }, { instructions: 'x'.repeat(16001) }]) {
+    await expect(invoke('create', { ...profile, ...extra })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  }
+  const saved = await invoke('create', profile);
+  expect(saved).toMatchObject({ ok: true, value: { current: profile } });
+  const { value: { id: botId } } = saved as { value: { id: string } };
+  const draft = { botId, expectedVersion: 1, brief: 'Review a fixture', projectId: 'fixture', grants: [], hostOverrideId: 'job-host' };
+  const preflight = { status: 'blocked', draft, selection: { hostId: 'job-host', hostSource: 'job', harness: 'unavailable', model: 'saved-model', billingRoute: 'unknown' }, reasons: ['host_unavailable', 'runner_unqualified'] };
+  await expect(invoke('start', { draft: { ...draft, origin: 'desktop', ownerId: botId }, actionId: 'forged' })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  await expect(invoke('chat', { botId, expectedVersion: 1, text: 'fixture', billingRoute: 'subscription' })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+  await expect(invoke('preflight', draft)).resolves.toEqual({ ok: true, value: preflight });
+  const started = await invoke('start', { draft, actionId: 'click-1' });
+  expect(started).toMatchObject({ ok: true, value: { status: 'blocked', preflight,
+    receipt: { actionId: 'click-1', sessionId: null }, job: { state: 'blocked', binding: null, sessionId: null, workspaceRef: null } } });
+  await expect(invoke('start', { draft, actionId: 'click-1' })).resolves.toEqual(started);
+  await expect(invoke('start', { draft: { ...draft, projectId: 'different' }, actionId: 'click-1' })).resolves.toMatchObject({ ok: false, error: { code: 'action_conflict' } });
+  await expect(invoke('chat', { botId, expectedVersion: 1, text: 'Think this through' })).resolves.toMatchObject({ ok: true, value: { status: 'blocked', text: 'Think this through' } });
+  await expect(invoke('snapshot')).resolves.toMatchObject({ ok: true, value: { capabilities: { execution: 'blocked', runners: [] }, conversations: [] } });
+  for (const spy of [create, send, resolve, availability, secret, list, createAdapter, listHarnessModels, readHarnessSetup]) expect(spy).not.toHaveBeenCalled();
+  expect(await fs.readdir(home)).toEqual(['bots.json']);
+  expect(pushes).toEqual([]);
+});
+
+it('keeps reviewed skill pins, immutable revisions and explicit preferences across registry restarts', async () => {
+  const home = tmpDir('bots-restart');
+  const skills = new SharedSkillsStore(path.join(home, 'shared-skills.json'), path.join(home, 'skills'));
+  const skill = await skills.create({ name: 'review-checklist', description: 'Synthetic review checklist' });
+  function open() {
+    const { registry, deps } = stubDeps({ sharedSkills: skills });
+    deps.desktop.userDataPath = () => home;
+    return (channel: string, input?: unknown) => registry.invoke(`bots:${channel}`, input, 'desktop');
+  }
+  const first = open();
+  await first('setPreview', { enabled: true });
+  const template = await first('template', { id: 'review' }) as BotResult<BotTemplate>;
+  expect(template.ok).toBe(true);
+  if (!template.ok) throw new Error('Template missing');
+  const profile = { ...template.value.profile, skills: [{ name: skill.name, revision: skill.revision }] };
+  await expect(first('catalog')).resolves.toMatchObject({ ok: true, value: { skills: [] } });
+  await expect(first('create', profile)).resolves.toMatchObject({ ok: false, error: { code: 'skill_unavailable' } });
+  await skills.review({ name: skill.name, revision: skill.revision, enabled: true });
+  await expect(first('catalog')).resolves.toMatchObject({ ok: true, value: { skills: profile.skills } });
+  const created = await first('create', profile) as BotResult<BotProfile>;
+  expect(created.ok).toBe(true);
+  if (!created.ok) throw new Error('Profile missing');
+  const { id: botId, ownerId } = created.value;
+  const second = open();
+  const edit = { botId, expectedVersion: 1, profile: { ...profile, name: 'Updated' } };
+  const writes = await Promise.all([first('edit', edit), second('edit', edit)]);
+  expect(writes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ok: true, value: expect.objectContaining({ current: expect.objectContaining({ version: 2 }) }) }),
+    expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'version_conflict' }) })
+  ]));
+  await expect(second('memoryEdit', { botId, expectedVersion: 0, text: 'Personal canary' })).resolves.toMatchObject({ ok: true, value: { version: 1, text: 'Personal canary' } });
+  await expect(first('forget', { botId, expectedVersion: 0 })).resolves.toMatchObject({ ok: false, error: { code: 'version_conflict' } });
+  const restarted = open();
+  await expect(restarted('snapshot')).resolves.toMatchObject({ ok: true, value: { owner: { id: ownerId }, profiles: [{ preferences: { text: 'Personal canary' } }] } });
+  await expect(restarted('archive', { botId, expectedVersion: 2 })).resolves.toMatchObject({ ok: true, value: { current: { archived: true, version: 3 } } });
+  await expect(first('chat', { botId, expectedVersion: 3, text: 'fixture' })).resolves.toMatchObject({ ok: true, value: { status: 'blocked', reasons: ['archived', 'selection_required', 'runner_unqualified'] } });
+  await expect(restarted('forget', { botId, expectedVersion: 1 })).resolves.toMatchObject({ ok: true, value: { text: null, version: 2 } });
+  await restarted('setPreview', { enabled: false });
+  await expect(first('edit', edit)).resolves.toMatchObject({ ok: false, error: { code: 'preview_off' } });
+  await second('setPreview', { enabled: true });
+  await expect(open()('snapshot')).resolves.toMatchObject({ ok: true, value: { owner: { id: ownerId }, profiles: [{ id: botId, revisions: [
+    { name: 'Review Bot', version: 1, archived: false, skills: profile.skills },
+    { name: 'Updated', version: 2, archived: false }, { name: 'Updated', version: 3, archived: true }
+  ], preferences: { text: null, version: 2 } }] } });
+  expect(await fs.readFile(path.join(home, 'bots.json'), 'utf8')).not.toMatch(/Personal canary|"fixture"/);
+});
+
+it('fails closed on forged persisted capability fields before any bot write', async () => {
+  const { registry, deps } = stubDeps();
+  const home = tmpDir('bots-forged-disk');
+  deps.desktop.userDataPath = () => home;
+  const invoke = (channel: string, input?: unknown) => registry.invoke(`bots:${channel}`, input, 'desktop');
+  await expect(invoke('setPreview', { enabled: true })).resolves.toMatchObject({ ok: true });
+  const file = path.join(home, 'bots.json');
+  const raw = await fs.readFile(file, 'utf8');
+  const forged = raw.replace(/^{/, '{"capabilities":{"execution":"qualified"},');
+  await fs.writeFile(file, forged);
+  await expect(invoke('status')).resolves.toMatchObject({ enabled: false, error: { code: 'store_unavailable' } });
+  await expect(invoke('setPreview', { enabled: true })).resolves.toMatchObject({ ok: false, error: { code: 'store_unavailable' } });
+  const botId = randomUUID();
+  await expect(invoke('chat', { botId, expectedVersion: 1, text: 'fixture' })).resolves.toMatchObject({ ok: false, error: { code: 'store_unavailable' } });
+  const draft = { botId, expectedVersion: 1, brief: 'fixture', projectId: 'repo', grants: [], hostOverrideId: null };
+  await expect(invoke('start', { draft, actionId: 'fixture-action' })).resolves.toMatchObject({ ok: false, error: { code: 'store_unavailable' } });
+  expect(await fs.readFile(file, 'utf8')).toBe(forged);
+  await expect(registry.invoke('sessions:list', undefined, 'desktop')).resolves.toMatchObject([{ id: 's_test' }]);
+});
+
 describe('handler registry', () => {
   it('keeps the Shared catalog and invocation local without expanding ordinary remote prompts', async () => {
     const list = vi.fn(async () => []);
@@ -176,7 +291,6 @@ describe('handler registry', () => {
     for (const action of ['list', 'read', 'create', 'save', 'review', 'invoke', 'startSession']) {
       const channel = `sharedSkills:${action}`;
       expect(registry.channels()).toContain(channel);
-      expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels()).not.toContain(channel);
       for (const actor of ['agent', 'user'] as const) await expect(registry.invoke(channel, {}, actor)).rejects.toThrow(/desktop owner/);
     }
@@ -219,7 +333,6 @@ describe('handler registry', () => {
     await file('prompts/disabled.md', 'Disabled body');
     await file('prompts/nested/no.md', 'Not a default template');
     await file('settings.json', JSON.stringify({ prompts: ['-prompts/disabled.md'] }));
-    expect(isRemoteChannel(command)).toBe(false);
     expect(agentChannels()).not.toContain(command);
     await expect(registry.invoke(command, undefined, 'user')).rejects.toThrow(/desktop owner/);
     await expect(registry.invoke(command, { path: ws }, 'desktop')).rejects.toThrow();
@@ -246,7 +359,6 @@ describe('handler registry', () => {
     for (const action of ['status', 'setEnabled', 'dismissNotice']) {
       const channel = `skillPack:${action}`;
       expect(registry.channels()).toContain(channel);
-      expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels()).not.toContain(channel);
       for (const actor of ['agent', 'user'] as const) await expect(registry.invoke(channel, { harness: 'claude', enabled: false }, actor)).rejects.toThrow(/desktop owner/);
     }
@@ -265,7 +377,6 @@ describe('handler registry', () => {
     const list = vi.spyOn(deps.sessions, 'list');
     for (const channel of ['housekeep:preview', 'housekeep:assess', 'housekeep:apply', 'housekeep:inventory']) {
       expect(registry.channels()).toContain(channel);
-      expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels()).not.toContain(channel);
       await expect(registry.invoke(channel, {}, 'agent')).rejects.toThrow(/desktop owner/);
       await expect(registry.invoke(channel, {}, 'user')).rejects.toThrow(/desktop owner/);
@@ -338,7 +449,7 @@ describe('handler registry', () => {
     expect(forget).not.toHaveBeenCalled();
     const channels = registry.channels().filter((channel) => channel.startsWith('intelligence:'));
     expect(channels).toContain('intelligence:view');
-    expect(channels.every((channel) => !isRemoteChannel(channel) && !agentChannels().includes(channel))).toBe(true);
+    expect(channels.every((channel) => !agentChannels().includes(channel))).toBe(true);
     const session = deps.sessions.get('s_test')!;
     session.cwd = path.join(ws, 'worktree');
     session.worktreeBranch = 'vocs/test';
@@ -363,7 +474,6 @@ describe('handler registry', () => {
       expect(account[action]).not.toHaveBeenCalled();
       await expect(registry.invoke(channel, undefined, 'desktop')).resolves.toEqual(snapshot);
       expect(account[action]).toHaveBeenCalledTimes(1);
-      expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels().includes(channel as never)).toBe(false);
     }
     // Sign-in takes exactly one renderer choice, whether to keep the sign-in; nothing else.
@@ -389,7 +499,6 @@ describe('handler registry', () => {
       expect(account[action]).not.toHaveBeenCalled();
       await expect(registry.invoke(channel, { connectionId: 'openrouter' }, 'desktop')).resolves.toEqual(snapshot);
       expect(account[action]).toHaveBeenCalledExactlyOnceWith('openrouter');
-      expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels().includes(channel as never)).toBe(false);
     }
   });
@@ -405,7 +514,6 @@ describe('handler registry', () => {
     await expect(registry.invoke('harness:login', { harness: 'codex', device: true }, 'desktop')).resolves.toEqual({ ok: true });
     expect(login).toHaveBeenCalledOnce();
     expect(login.mock.calls[0]!.slice(1)).toEqual(['codex', true]);
-    expect(isRemoteChannel('harness:login')).toBe(false);
     expect(agentChannels().includes('harness:login' as never)).toBe(false);
   });
 
@@ -532,7 +640,6 @@ describe('handler registry', () => {
     const launch = vi.mocked(openAntigravityUsage).mockReset();
     for (const channel of ['subscriptions:read', 'subscriptions:openUsage'] as const) {
       expect(registry.channels()).toContain(channel);
-      expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels().includes(channel as never)).toBe(false);
       for (const actor of ['user', 'agent'] as const) {
         await expect(registry.invoke(channel, { provider: 'codex' }, actor)).rejects.toThrow(/desktop owner/);
@@ -553,7 +660,6 @@ describe('handler registry', () => {
     const { registry, pushes, calls } = stubDeps({ sessions: { claudeSubscriptionWindows: observe } as unknown as SessionManager });
     const channel = 'subscriptions:claudeObserved';
     const request = { sessionId: 's_claude' };
-    expect(isRemoteChannel(channel)).toBe(false);
     expect(agentChannels().includes(channel as never)).toBe(false);
     for (const actor of ['user', 'agent'] as const) {
       await expect(registry.invoke(channel, request, actor)).rejects.toThrow(/desktop owner/);
@@ -642,7 +748,6 @@ describe('handler registry', () => {
     await expect(registry.invoke('sessions:import', { source: 'claude', ids: ['unlisted'] })).rejects.toThrow('Scan again');
     expect(importChats).not.toHaveBeenCalled();
     for (const channel of ['sessions:importList', 'sessions:import']) {
-      expect(isRemoteChannel(channel)).toBe(false);
       expect(agentChannels().includes(channel as never)).toBe(false);
     }
   });
@@ -759,6 +864,25 @@ describe('handler registry', () => {
     }
   });
 
+  it('rejects invalid dialog merges through desktop dispatch before running gh', async () => {
+    const { registry } = stubDeps();
+    const target = { sessionId: 's_test', url: 'https://github.com/acme/repo/pull/42' };
+    const request = { ...target, method: 'MERGE', head: 'a'.repeat(40), base: 'main', title: 'Merge', body: '' };
+    const capture = vi.spyOn(runtime, 'runCapture').mockRejectedValue(new Error('Unexpected gh invocation'));
+    try {
+      for (const invalid of [{ sessionId: 'missing' }, { url: 'https://example.com/acme/repo/pull/42' }, { cwd: 'override' }]) {
+        await expect(registry.invoke('git:mergePreview', { ...target, ...invalid }, 'desktop')).rejects.toThrow();
+        await expect(registry.invoke('git:mergePullRequest', { ...request, ...invalid }, 'desktop')).rejects.toThrow();
+      }
+      for (const invalid of [{ head: 'main' }, { method: 'ADMIN' }, { title: 'One\nTwo' }, { title: ' ' }]) {
+        await expect(registry.invoke('git:mergePullRequest', { ...request, ...invalid }, 'desktop')).rejects.toThrow();
+      }
+      expect(capture).not.toHaveBeenCalled();
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
   it('reads a linked PR by its GitHub URL after the session worktree was removed', async () => {
     const { registry, deps } = stubDeps();
     const removedCheckout = path.join(ws, 'removed-worktree');
@@ -785,12 +909,33 @@ describe('handler registry', () => {
       await expect(registry.invoke(channel, { sessionId: archived.id, url: `${url}?source=chat#issuecomment-1` }, 'desktop'))
         .resolves.toEqual({ pr: { ...pr, comments: 1 }, comments: [comment] });
       expect(capture).toHaveBeenCalledExactlyOnceWith('fake-gh', ['pr', 'view', url, '--json', expect.stringContaining('comments')], expect.objectContaining({ cwd: undefined }));
-      expect(isRemoteChannel(channel)).toBe(false);
+      capture.mockResolvedValueOnce({ code: 0, stdout: JSON.stringify({ ...pr, url: 'https://github.com/wrong/project/pull/42' }), stderr: '' });
+      await expect(registry.invoke(channel, { sessionId: archived.id, url }, 'desktop')).resolves.toEqual({ error: 'GitHub did not return the linked pull request.' });
       expect(agentChannels()).not.toContain(channel);
     } finally {
       capture.mockRestore();
       which.mockRestore();
       getSession.mockRestore();
+    }
+  });
+
+  it('resolves and caches the GitHub repo slug per checkout, retries null lookups, and stays desktop-only', async () => {
+    const { registry } = stubDeps();
+    const channel = 'git:repoSlug';
+    const capture = vi.spyOn(runtime, 'runCapture')
+      .mockResolvedValueOnce({ code: 2, stdout: '', stderr: 'fatal: No such remote' })
+      .mockResolvedValue({ code: 0, stdout: 'https://github.com/example/project.git\n', stderr: '' });
+    try {
+      await expect(registry.invoke(channel, { sessionId: 's_missing' }, 'desktop')).rejects.toThrow();
+      await expect(registry.invoke(channel, { sessionId: 's_test', extra: true }, 'desktop')).rejects.toThrow();
+      // A missing/failed remote is not permanently cached as null.
+      await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBeNull();
+      await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBe('example/project');
+      await expect(registry.invoke(channel, { sessionId: 's_test' }, 'desktop')).resolves.toBe('example/project');
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(agentChannels()).not.toContain(channel);
+    } finally {
+      capture.mockRestore();
     }
   });
 
@@ -815,7 +960,7 @@ describe('handler registry', () => {
         }
       } as unknown as SessionManager
     });
-    // The floor travels beside the window so a remote client can follow with seq-filtered events.
+    // The floor travels beside the window so a paged reader can follow with seq-filtered events.
     await expect(registry.invoke('sessions:transcriptPage', { id: 's_test' })).resolves.toEqual({ items, start: 0, total: 1, seq: 7 });
     await expect(registry.invoke('sessions:transcriptPage', { id: 'nope' })).rejects.toThrow('Session not found');
   });
@@ -825,7 +970,7 @@ describe('handler registry', () => {
     const dir = tmpDir('instructions');
     const { registry } = stubDeps({ appInstructions: new AppInstructions(dir) });
     const files = (await registry.invoke('instructions:read', undefined)) as AppInstructionFile[];
-    expect(files.map((f) => f.scope)).toEqual(['global', 'pi', 'claude', 'codex', 'cursor', 'acp', 'native']);
+    expect(files.map((f) => f.scope)).toEqual(['global', 'pi', 'claude', 'codex', 'cursor', 'acp']);
     expect(files[0]).toMatchObject({ scope: 'global', exists: false, content: '' });
 
     const written = (await registry.invoke('instructions:write', { scope: 'global', content: 'Be proactive.\n' })) as AppInstructionFile[];
@@ -852,9 +997,6 @@ describe('handler registry', () => {
     await registry.invoke('processes:end', { targets: [{ pid: 42, startedAt: 7 }, { pid: -1, startedAt: 7 }, { pid: 1.5, startedAt: 7 }, { pid: 43 }, null] });
     expect(end).toHaveBeenCalledWith([{ pid: 42, startedAt: 7 }]);
     // Ending processes is a local action: a paired browser can neither list nor end them.
-    expect(isRemoteChannel('processes:list')).toBe(false);
-    expect(isRemoteChannel('processes:end')).toBe(false);
-    expect(isRemotePushChannel(PUSH_CHANNELS.processSummary)).toBe(false);
     expect(agentChannels()).not.toContain('processes:end');
     // Without a tracker (tests, a host that does not sample) the panel says so instead of failing.
     const bare = stubDeps().registry;
@@ -1052,7 +1194,6 @@ describe('handler registry', () => {
     await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.projectRoot, query: 'notes' }, 'desktop')).resolves.toEqual(['project-notes.txt']);
     await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.sibling, query: 'notes' }, 'desktop')).rejects.toThrow(/Choose a project folder/);
     await expect(r.registry.invoke('fs:searchProject', { projectRoot: r.projectRoot, query: 'notes', limit: 1000 }, 'desktop')).rejects.toThrow();
-    expect(isRemoteChannel('fs:searchProject')).toBe(false);
     expect(agentChannels()).not.toContain('fs:searchProject');
   });
 
@@ -1068,7 +1209,6 @@ describe('handler registry', () => {
     const preview = await r.registry.invoke('fs:read', { ...target, maxBytes: FILE_PREVIEW_MAX_BYTES });
     expect(preview).toEqual({ content: before, truncated: false });
     const req = { ...target, content, expectedContent: before };
-    expect(isRemoteChannel('fs:writeText')).toBe(false);
     for (const actor of ['user', 'agent'] as const) {
       await expect(r.registry.invoke('fs:writeText', req, actor)).rejects.toThrow(/local desktop owner/);
     }
@@ -1108,7 +1248,7 @@ describe('handler registry', () => {
     await fs.writeFile(path.join(r.cwd, 'notes.md'), 'current worktree');
     await fs.writeFile(path.join(r.cwd, 'nested', 'notes.md'), 'another suffix match');
     await fs.writeFile(path.join(r.projectRoot, 'notes.md'), 'project checkout');
-    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'notes.md' })).resolves.toEqual({ status: 'resolved', path: 'notes.md' });
+    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'notes.md' })).resolves.toEqual({ status: 'resolved', path: 'notes.md', kind: 'file' });
     await expect(r.registry.invoke('fs:read', { sessionId: 's_test', path: 'notes.md' })).resolves.toEqual({ content: 'current worktree', truncated: false });
   });
 
@@ -1117,7 +1257,7 @@ describe('handler registry', () => {
     await fs.mkdir(path.join(r.cwd, 'src', 'components'), { recursive: true });
     await fs.writeFile(path.join(r.cwd, 'src', 'components', 'Widget.tsx'), 'widget');
     for (const p of ['Widget.tsx', 'components/Widget.tsx']) {
-      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'resolved', path: 'src/components/Widget.tsx' });
+      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'resolved', path: 'src/components/Widget.tsx', kind: 'file' });
     }
     for (const p of ['ponents/Widget.tsx', 'other/Widget.tsx', 'Widget.ts', 'absent.tsx']) {
       await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'missing' });
@@ -1131,7 +1271,7 @@ describe('handler registry', () => {
       await fs.writeFile(path.join(r.cwd, dir, 'shared.ts'), dir);
     }
     await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'shared.ts' })).resolves.toEqual({ status: 'ambiguous', paths: ['a/shared.ts', 'b/shared.ts'] });
-    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'b/shared.ts' })).resolves.toEqual({ status: 'resolved', path: 'b/shared.ts' });
+    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'b/shared.ts' })).resolves.toEqual({ status: 'resolved', path: 'b/shared.ts', kind: 'file' });
   });
 
   it('never falls back to the project checkout or another session workspace', async () => {
@@ -1142,7 +1282,7 @@ describe('handler registry', () => {
     for (const p of ['project-only.ts', 'sibling-only.ts', 'src/sibling-only.ts']) {
       await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: p })).resolves.toEqual({ status: 'missing' });
     }
-    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_sibling', path: 'sibling-only.ts' })).resolves.toEqual({ status: 'resolved', path: 'src/sibling-only.ts' });
+    await expect(r.registry.invoke('fs:resolve', { sessionId: 's_sibling', path: 'sibling-only.ts' })).resolves.toEqual({ status: 'resolved', path: 'src/sibling-only.ts', kind: 'file' });
   });
 
   it('skips dependency and generated directories during fallback but permits an exact file there', async () => {
@@ -1154,7 +1294,7 @@ describe('handler registry', () => {
     }
     await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: 'generated.ts' })).resolves.toEqual({ status: 'missing' });
     for (const dir of skipped) {
-      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: `${dir}/generated.ts` })).resolves.toEqual({ status: 'resolved', path: `${dir}/generated.ts` });
+      await expect(r.registry.invoke('fs:resolve', { sessionId: 's_test', path: `${dir}/generated.ts` })).resolves.toEqual({ status: 'resolved', path: `${dir}/generated.ts`, kind: 'file' });
     }
   });
 
@@ -1206,6 +1346,45 @@ describe('handler registry', () => {
 
     expect(calls.filter((c) => c.startsWith('showItemInFolder:'))).toEqual([`showItemInFolder:${bundle}`]);
     expect(calls.some((c) => c.startsWith('openPath:'))).toBe(false);
+  });
+
+  it('previews a file outside the session read-only, and refuses network, device, relative and folder targets', async () => {
+    const { registry, calls } = stubDeps();
+    const elsewhere = tmpDir('external');
+    const note = path.join(elsewhere, 'note.txt');
+    fsSync.writeFileSync(note, 'outside the session');
+    await expect(registry.invoke('fs:readExternal', { path: note.replace(/\\/g, '/') })).resolves.toMatchObject({ content: 'outside the session', truncated: false, readOnly: true });
+    for (const refused of ['\\\\attacker\\share\\note.txt', '//attacker/share/note.txt', '\\\\?\\C:\\note.txt', 'relative/note.txt', '']) {
+      await expect(registry.invoke('fs:readExternal', { path: refused })).rejects.toThrow('Only a local absolute path can be previewed.');
+    }
+    // A folder has no bytes to preview; nothing is read and nothing is launched.
+    await expect(registry.invoke('fs:readExternal', { path: elsewhere })).rejects.toThrow('Only a regular file can be previewed.');
+    expect(calls.some((c) => c.startsWith('openPath:') || c.startsWith('showItemInFolder:'))).toBe(false);
+  });
+
+  it('serves a picture outside the session only for a known image extension', async () => {
+    const { registry } = stubDeps();
+    const elsewhere = tmpDir('external-image');
+    const shot = path.join(elsewhere, 'shot.png');
+    fsSync.writeFileSync(shot, Buffer.from('hello'));
+    await expect(registry.invoke('fs:readImageExternal', { path: shot })).resolves.toMatchObject({ mimeType: 'image/png', tooLarge: false });
+    await expect(registry.invoke('fs:readImageExternal', { path: path.join(elsewhere, 'note.txt') })).resolves.toBeNull();
+    await expect(registry.invoke('fs:readImageExternal', { path: '..\\shot.png' })).resolves.toBeNull();
+  });
+
+  it('opens a local HTML page in the browser and refuses any other extension', async () => {
+    const { registry, calls } = stubDeps();
+    const elsewhere = tmpDir('documents');
+    const page = path.join(elsewhere, 'report.html');
+    fsSync.writeFileSync(page, '<html></html>');
+    const script = path.join(elsewhere, 'report.ps1');
+    fsSync.writeFileSync(script, 'Write-Host');
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: page });
+    expect(calls.filter((c) => c.startsWith('openPath:'))).toEqual([`openPath:${page}`]);
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: script });
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: elsewhere });
+    await registry.invoke('app:openLocalDocument', { sessionId: 's_test', path: '\\\\attacker\\share\\report.html' });
+    expect(calls.filter((c) => c.startsWith('openPath:'))).toEqual([`openPath:${page}`]);
   });
 
   it('dispatches session handlers, passively indexes new sessions, and fails unknown sessions', async () => {
@@ -1502,20 +1681,19 @@ describe('vesta handlers', () => {
   });
 });
 
-describe('remote handlers', () => {
+describe('relay connection handlers', () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  /** The registered remote:* handlers with the privileged pieces mocked: the host records what it
-   *  was asked to connect to, the secret store what it was asked to keep. */
+  /** The registered remote:* handlers with the host mocked: it records which relay it was asked to
+   *  sign in to, and the secret store records any write. */
   function remoteRig(registered = false) {
-    const enabled: [string, string][] = [];
+    const signedIn: string[] = [];
     const saved = new Map<string, string>();
     const remote = {
       state: () => ({ status: 'off' }),
       listDevices: async () => [],
-      auditEntries: () => [],
       isRegistered: async () => registered,
-      enable: async (url: string, token: string) => void enabled.push([url, token]),
+      signIn: async (url: string) => void signedIn.push(url),
       disable: async () => undefined
     } as unknown as RemoteHost;
     const secrets = {
@@ -1524,18 +1702,29 @@ describe('remote handlers', () => {
       set: async (id: string, value: string) => void saved.set(id, value),
       clear: async () => undefined
     } as unknown as SecretStore;
-    return { enabled, saved, ...stubDeps({ remote, secrets }) };
+    return { signedIn, saved, ...stubDeps({ remote, secrets }) };
   }
 
-  it('persists analytics sharing and tells the uploader, keeping the rest of the remote config', async () => {
+  it('registers no channel of the retired paired-browser access', () => {
+    const { registry } = remoteRig();
+    for (const channel of ['remote:enable', 'remote:pairStart', 'remote:pairRespond', 'remote:setViewOnly', 'remote:setMirror', 'remote:clearAudit', 'terminal:watch', 'terminal:unwatch', 'terminal:watchAck']) {
+      expect(registry.channels()).not.toContain(channel);
+    }
+    // The desktop renderer pages long transcripts through this channel; it outlives the browser.
+    for (const channel of ['remote:get', 'remote:signIn', 'remote:disable', 'remote:revoke', 'remote:revokeAll', 'remote:setShareAnalytics', 'sessions:transcriptPage']) {
+      expect(registry.channels()).toContain(channel);
+    }
+  });
+
+  it('persists analytics sharing and tells the uploader, dropping flags of the retired browser access', async () => {
     const changed: Array<boolean | undefined> = [];
     const { registry, deps, pushes } = remoteRig();
     deps.analyticsSync = { sharingChanged: async () => void changed.push(deps.settings.get().remote?.shareAnalytics) };
-    await deps.settings.update({ remote: { enabled: true, viewOnly: true } });
+    await deps.settings.update({ remote: { enabled: true, viewOnly: true, mirror: true } as RemoteConfig });
     await registry.invoke('remote:setShareAnalytics', { share: false });
-    expect(deps.settings.get().remote).toEqual({ enabled: true, viewOnly: true, shareAnalytics: false });
+    expect(deps.settings.get().remote).toEqual({ enabled: true, shareAnalytics: false });
     await registry.invoke('remote:setShareAnalytics', { share: true });
-    expect(deps.settings.get().remote?.shareAnalytics).toBe(true);
+    expect(deps.settings.get().remote).toEqual({ enabled: true, shareAnalytics: true });
     // The uploader runs after the setting is saved, so it reads the new value.
     expect(changed).toEqual([false, true]);
     expect(pushes.filter(([channel]) => channel === 'push:settingsChanged')).toHaveLength(2);
@@ -1543,50 +1732,38 @@ describe('remote handlers', () => {
 
   it('refuses an insecure relay override before settings, secret writes, or host dispatch', async () => {
     vi.stubEnv('VOCS_CODE_RELAY_URL', 'http://user:password@192.168.1.2/?token=hidden');
-    const { registry, deps, enabled, saved, pushes } = remoteRig();
+    const { registry, deps, signedIn, saved, pushes } = remoteRig();
     const update = vi.spyOn(deps.settings, 'update');
-    for (const [channel, input] of [['remote:enable', { enrollToken: 'private' }], ['remote:signIn', undefined]] as const) {
-      await expect(registry.invoke(channel, input)).rejects.toThrow(/HTTPS/);
-    }
-    expect(update).not.toHaveBeenCalled(); expect(enabled).toEqual([]); expect(saved.size).toBe(0); expect(pushes).toEqual([]);
+    await expect(registry.invoke('remote:signIn', undefined)).rejects.toThrow(/HTTPS/);
+    expect(update).not.toHaveBeenCalled(); expect(signedIn).toEqual([]); expect(saved.size).toBe(0); expect(pushes).toEqual([]);
   });
 
-  it('connects to code.vocs.io with only the enrollment secret, dropping a relay URL an older build stored', async () => {
+  it('connects to code.vocs.io with no secret, dropping what an older build stored in settings', async () => {
     vi.stubEnv('VOCS_CODE_RELAY_URL', undefined);
-    const { registry, deps, enabled, saved } = remoteRig();
-    await deps.settings.update({ remote: { enabled: false, viewOnly: true, relayUrl: 'https://old-relay.workers.dev' } as RemoteConfig });
-    expect(((await registry.invoke('remote:get', undefined)) as { relayUrl: string }).relayUrl).toBe('https://code.vocs.io');
+    const { registry, deps, signedIn, saved } = remoteRig(true);
+    await deps.settings.update({ remote: { enabled: false, viewOnly: true, mirror: true, shareAnalytics: false, relayUrl: 'https://old-relay.workers.dev' } as RemoteConfig });
+    const got = (await registry.invoke('remote:get', undefined)) as { relayUrl: string; registered: boolean; config: RemoteConfig };
+    expect(got).toMatchObject({ relayUrl: 'https://code.vocs.io', registered: true, config: { enabled: false, shareAnalytics: false } });
+    expect(got.config).toEqual({ enabled: false, shareAnalytics: false });
+    expect('audit' in got).toBe(false);
 
-    await registry.invoke('remote:enable', { enrollToken: 'enroll-secret' });
-    expect(enabled).toEqual([['https://code.vocs.io', 'enroll-secret']]);
-    expect(saved.get('remote-enroll')).toBe('enroll-secret');
-    // The view-only policy survives; the typed-in relay of an older build does not.
-    expect(deps.settings.get().remote).toEqual({ enabled: true, viewOnly: true });
-  });
-
-  it('connects a registered computer without asking for the secret again', async () => {
-    vi.stubEnv('VOCS_CODE_RELAY_URL', undefined);
-    const { registry, enabled, saved } = remoteRig(true);
-    saved.set('remote-enroll', 'first-time-secret');
-    expect(((await registry.invoke('remote:get', undefined)) as { registered: boolean }).registered).toBe(true);
-    // An empty field neither overwrites the stored secret nor blocks the connection.
-    await registry.invoke('remote:enable', {});
-    await registry.invoke('remote:enable', { enrollToken: '   ' });
-    expect(enabled).toEqual([['https://code.vocs.io', 'first-time-secret'], ['https://code.vocs.io', 'first-time-secret']]);
-    expect(saved.get('remote-enroll')).toBe('first-time-secret');
+    await registry.invoke('remote:signIn', undefined);
+    expect(signedIn).toEqual(['https://code.vocs.io']);
+    expect(saved.size).toBe(0);
+    expect(deps.settings.get().remote).toEqual({ enabled: true, shareAnalytics: false });
   });
 
   it('points a development build at another relay through VOCS_CODE_RELAY_URL', async () => {
     vi.stubEnv('VOCS_CODE_RELAY_URL', 'http://127.0.0.1:8787/');
-    const { registry, enabled } = remoteRig();
+    const { registry, signedIn } = remoteRig();
     expect(((await registry.invoke('remote:get', undefined)) as { relayUrl: string }).relayUrl).toBe('http://127.0.0.1:8787');
-    await registry.invoke('remote:enable', { enrollToken: 'enroll-secret' });
-    expect(enabled).toEqual([['http://127.0.0.1:8787', 'enroll-secret']]);
+    await registry.invoke('remote:signIn', undefined);
+    expect(signedIn).toEqual(['http://127.0.0.1:8787']);
   });
 });
 
 describe('external control owner boundary', () => {
-  it('refuses browser/default and agent origins before any owner service call', async () => {
+  it('refuses default and agent origins before any owner service call', async () => {
     const ownerState = vi.fn(async () => ({ enabled: false }));
     const setEnabled = vi.fn();
     const grant = vi.fn();
@@ -1606,7 +1783,6 @@ describe('external control owner boundary', () => {
     await expect(registry.invoke('control:grant', { controllerId: '../escape' }, 'desktop')).rejects.toBeDefined();
     await expect(registry.invoke('control:revoke', { grantId: '../escape' }, 'desktop')).rejects.toBeDefined();
     expect(setEnabled).not.toHaveBeenCalled(); expect(grant).not.toHaveBeenCalled(); expect(revoke).not.toHaveBeenCalled();
-    for (const channel of ['control:get', 'control:enable', 'control:grant', 'control:revoke']) expect(isRemoteChannel(channel)).toBe(false);
   });
 
   it('checks control resources canonically without starting Git status refreshes', async () => {
@@ -1622,12 +1798,11 @@ describe('external control owner boundary', () => {
     expect(list.mock.calls.filter(([options]) => options?.refreshGit !== false)).toEqual([]);
   });
 
-  it('does not route local grant setup through browser access or an agent', async () => {
+  it('does not route local grant setup through a default or agent origin', async () => {
     const state = { supported: true, projects: [], approvedProjectIds: [], target: null };
     const ownerState = vi.fn(async () => state), enable = vi.fn(async () => state), disable = vi.fn(async () => state);
     const { registry } = stubDeps({ localControl: { ownerState, enable, disable } });
     for (const channel of ['control:local:get', 'control:local:enable', 'control:local:disable']) {
-      expect(isRemoteChannel(channel)).toBe(false);
       for (const actor of [undefined, 'user', 'agent'] as const) {
         await expect(registry.invoke(channel, { actor: 'desktop', projectIds: ['some-project'] }, actor)).rejects.toThrow('local desktop owner');
       }
@@ -1650,9 +1825,8 @@ describe('remote sign-in handlers', () => {
     vi.stubEnv('VOCS_CODE_RELAY_URL', undefined);
     const signedIn: string[] = [];
     const remote = {
-      state: () => ({ status: 'connecting', onlineClients: [], viewOnly: false }),
+      state: () => ({ status: 'connecting' }),
       listDevices: async () => [],
-      auditEntries: () => [],
       isRegistered: async () => false,
       signIn: async (url: string, open: (link: string) => Promise<void>) => {
         signedIn.push(url);
@@ -1671,7 +1845,7 @@ describe('remote sign-in handlers', () => {
   it('offers sign-in only where the relay origin answers /v1/me like a login gate, without blocking', async () => {
     const answers: Record<string, number> = { 'http://127.0.0.1:9911': 401, 'http://127.0.0.1:9912': 404, 'http://127.0.0.1:9913': 503 };
     vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ status: answers[new URL(url).origin] ?? 500 })));
-    const remote = { state: () => ({ status: 'off', onlineClients: [], viewOnly: false }), listDevices: async () => [], auditEntries: () => [], isRegistered: async () => false } as unknown as RemoteHost;
+    const remote = { state: () => ({ status: 'off' }), listDevices: async () => [], isRegistered: async () => false } as unknown as RemoteHost;
     const { registry } = stubDeps({ remote });
     for (const [relay, expected] of [['http://127.0.0.1:9911', true], ['http://127.0.0.1:9912', false], ['http://127.0.0.1:9913', false]] as const) {
       vi.stubEnv('VOCS_CODE_RELAY_URL', relay);
@@ -1689,9 +1863,113 @@ describe('harness:models catalog cache', () => {
   const sonnet = { id: 'claude-sonnet-5-5', provider: 'anthropic', displayName: 'Sonnet 5.5' };
   const rig = (userData: string) => {
     const { bridge } = bridgeStub();
-    return stubDeps({ desktop: { ...bridge, userDataPath: () => userData } });
+    const fixture = stubDeps({ desktop: { ...bridge, userDataPath: () => userData } });
+    // A developer's provider credentials must not start live refreshes in cache tests.
+    for (const p of fixture.deps.settings.get().providers) if (p.envKey) vi.stubEnv(p.envKey, undefined);
+    return fixture;
   };
+  afterEach(() => vi.unstubAllEnvs());
   const ids = (r: unknown) => (r as { models: { id: string }[] }).models.map((m) => m.id);
+
+  it('does not join or restore a pre-install Codex probe during a forced Pi refresh', async () => {
+    const { registry, deps } = rig(tmpDir('pi-install'));
+    const codex = await import('../src/main/harness/codex-models');
+    const old = { ...opus, provider: 'openai', id: 'old' };
+    const fresh = { ...old, id: 'fresh' };
+    let finish!: (models: typeof old[]) => void;
+    const pending = new Promise<typeof old[]>((resolve) => { finish = resolve; });
+    const list = vi.spyOn(codex, 'listCodexModels').mockReturnValueOnce(pending).mockResolvedValue([fresh]);
+    vi.spyOn(deps.runtime, 'resolve').mockReturnValue({ path: 'codex' } as NonNullable<ReturnType<RuntimeResolver['resolve']>>);
+    vi.mocked(listHarnessModels).mockReset().mockImplementation(async (opts) => ({ models: [...(opts.codexModels ?? await opts.resolveCodexModels?.() ?? [])] }));
+    const request = { harness: 'pi', refresh: true };
+    try {
+      const before = registry.invoke('harness:models', request, 'desktop');
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      await registry.invoke('harness:install', { id: 'codex' }, 'desktop');
+      const after = registry.invoke('harness:models', request, 'desktop');
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(ids(await after)).toContain('fresh');
+      finish([old]);
+      await before;
+      expect(ids(await registry.invoke('harness:models', { harness: 'codex' }))).toContain('fresh');
+      expect(ids(await registry.invoke('harness:models', { harness: 'pi' }))).toContain('fresh');
+    } finally {
+      finish([old]);
+      list.mockRestore();
+    }
+  });
+
+  it('serves stale Codex models to Pi without waiting and pushes the refreshed Pi list', async () => {
+    const { registry, deps, pushes } = rig(tmpDir('pi-stale'));
+    await deps.settings.update({ providers: [], modelOverrides: { 'openai/fresh': { supportsImages: false } } });
+    const codex = await import('../src/main/harness/codex-models');
+    const old = { ...opus, provider: 'openai', id: 'old' };
+    const fresh = { ...old, id: 'fresh' };
+    let finish!: (models: typeof old[]) => void;
+    const pending = new Promise<typeof old[]>((resolve) => { finish = resolve; });
+    const list = vi.spyOn(codex, 'listCodexModels').mockReturnValue(pending);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    vi.spyOn(deps.runtime, 'resolve').mockReturnValue({ path: 'codex' } as NonNullable<ReturnType<RuntimeResolver['resolve']>>);
+    vi.mocked(listHarnessModels).mockReset().mockResolvedValueOnce({ models: [old] })
+      .mockImplementation(async (opts) => ({ models: [...(opts.codexModels ?? await opts.resolveCodexModels?.() ?? [])] }));
+    try {
+      await registry.invoke('harness:models', { harness: 'codex' });
+      clock.mockReturnValue(1000 + 6 * 60 * 60 * 1000);
+      expect(ids(await registry.invoke('harness:models', { harness: 'pi' }))).toEqual(['old']);
+      expect(list).toHaveBeenCalledTimes(1);
+      finish([fresh]);
+      await vi.waitFor(() => expect(pushes).toContainEqual(['push:modelCatalogChanged', expect.objectContaining({ harness: 'pi', models: [fresh] })]));
+      const corrected = { ...fresh, supportsImages: false, overridden: true };
+      const cached = await registry.invoke('harness:models', { harness: 'codex' }) as { models: unknown[] };
+      // Other enabled providers can also contribute their own models to the Codex picker.
+      expect(cached).toEqual({ models: expect.arrayContaining([corrected]) });
+      expect(pushes).toContainEqual(['push:modelCatalogChanged', { harness: 'codex', ...cached }]);
+    } finally {
+      finish([fresh]);
+      clock.mockRestore();
+      list.mockRestore();
+    }
+  });
+
+  it('ignores timestamps and unrelated providers but fingerprints the disabled Claude endpoint', async () => {
+    const { registry, deps } = rig(tmpDir('provider-fingerprint'));
+    const discover = vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });
+    const provider = { id: 'anthropic', name: 'Claude', kind: 'anthropic' as const, enabled: false, models: [], hasApiKey: false };
+    const load = async (baseUrl: string, modelsUpdatedAt: number) => {
+      await deps.settings.update({ providers: [{ ...provider, baseUrl, modelsUpdatedAt }, { ...provider, id: 'other', name: String(modelsUpdatedAt) }] });
+      await registry.invoke('harness:models', { harness: 'claude' });
+    };
+    await load('https://one.example', 1);
+    await load('https://one.example', 2);
+    expect(discover).toHaveBeenCalledTimes(1);
+    await load('https://two.example', 3);
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
+  it('never reads provider keys to refresh catalogs on behalf of an agent', async () => {
+    const { registry, deps } = rig(tmpDir('agent-provider'));
+    vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });
+    await deps.settings.update({ providers: [{ id: 'testprov', name: 'Test', kind: 'openai', enabled: true, baseUrl: 'https://test.example', models: [], hasApiKey: true }] });
+    const secret = vi.spyOn(deps.secrets, 'get').mockResolvedValue(undefined);
+    for (const refresh of [true, false]) await registry.invoke('harness:models', { harness: 'codex', refresh }, 'agent');
+    expect(secret).not.toHaveBeenCalled();
+    await registry.invoke('harness:models', { harness: 'codex', refresh: true }, 'desktop');
+    expect(secret).toHaveBeenCalled();
+  });
+
+  it('respects nonnumeric updater disable flags for background checks only', async () => {
+    const { registry, deps } = rig(tmpDir('updates-disabled'));
+    deps.runtime.checkUpdates = vi.fn().mockResolvedValue({});
+    vi.stubEnv('VOCS_CODE_UPDATER_DISABLE', 'true');
+    try {
+      await registry.invoke('harness:checkUpdates', { background: true }, 'desktop');
+      expect(deps.runtime.checkUpdates).not.toHaveBeenCalled();
+      await registry.invoke('harness:checkUpdates', undefined, 'desktop');
+      expect(deps.runtime.checkUpdates).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('reuses a clean catalog across dialog opens and restarts, and rediscovers only on an explicit refresh', async () => {
     const discover = vi.mocked(listHarnessModels).mockReset().mockResolvedValue({ models: [opus] });
@@ -1821,12 +2099,11 @@ describe('sessions:switchHarness and sessions:discardHandoff IPC handlers', () =
     const { registry, deps } = stubDeps();
     (deps.sessions as unknown as { switchHarness: typeof switchHarness }).switchHarness = switchHarness;
 
-    expect(isRemoteChannel('sessions:switchHarness')).toBe(false);
-    expect(isRemoteChannel('sessions:discardHandoff')).toBe(false);
 
     await expect(registry.invoke('sessions:switchHarness', { id: '../escape', harness: 'native' })).rejects.toThrow();
     await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'not-a-harness' })).rejects.toThrow();
-    await expect(registry.invoke('sessions:switchHarness', { id: 's_missing', harness: 'native' })).rejects.toThrow(/Session not found/);
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'native' })).rejects.toThrow();
+    await expect(registry.invoke('sessions:switchHarness', { id: 's_missing', harness: 'freehand' })).rejects.toThrow(/Session not found/);
     await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'antigravity', extra: true })).rejects.toThrow();
     await expect(registry.invoke('sessions:switchHarness', { id: 's_test', harness: 'antigravity' }, 'agent')).rejects.toThrow(/direct user prompts/);
     expect(switchHarness).not.toHaveBeenCalled();
@@ -1849,10 +2126,5 @@ describe('sessions:switchHarness and sessions:discardHandoff IPC handlers', () =
     await expect(registry.invoke('sessions:discardHandoff', { id: 's_test', extra: true })).rejects.toThrow();
     await registry.invoke('sessions:discardHandoff', { id: 's_test' });
     expect(discardPendingHandoff).toHaveBeenCalledExactlyOnceWith('s_test');
-
-    // Remote session projections strip both handoff flags.
-    const projected = projectSessionMeta({ ...updated, pendingForkContext: true, pendingForkContextAlternate: true });
-    expect(projected.pendingForkContext).toBeUndefined();
-    expect(projected.pendingForkContextAlternate).toBeUndefined();
   });
 });

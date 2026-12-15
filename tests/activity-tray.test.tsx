@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-/** The activity tray (docs/superpowers/specs/2026-11-09-session-activity-tray-design.md): what
+/** The activity tray: what
  *  needs you, what is running, what finished since you last looked and what you viewed recently,
  *  across every folder, one hover or click away from the sidebar header. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -177,6 +177,21 @@ describe('the tray', () => {
     renderSidebar([session('r1', { status: 'running', lastUserMessageAt: Date.now() - 3 * 3_600_000 })]);
     fireEvent.click(screen.getByTestId('activity-trigger'));
     expect(screen.getByTestId('activity-row').querySelector('.activity-row-time')?.textContent).toBe('Working');
+  });
+
+  it('counts a merged Lead with portable Builder activity and does not double-count its supervisor', () => {
+    const { container } = renderSidebar([session('lead', { status: 'merged', ongoing: [
+      { id: 'builder:run/b1', kind: 'builder', label: 'S3 · builder/activity', detail: 'stalled', startedAt: 1 },
+      { id: 'task:t', kind: 'task', label: 'Watch', startedAt: 2 }
+    ] })]);
+    expect(badges(container)).toEqual(['1 running']);
+    fireEvent.click(screen.getByTestId('activity-trigger'));
+    expect(screen.getByTestId('activity-row').querySelector('.activity-row-time')?.textContent).toBe('1 builder');
+    act(() => {
+      const supervisor = { pid: 9, startedAt: 1, name: 'node.exe', label: 'builders.mjs _supervise', command: 'node builders.mjs _supervise', detached: true };
+      useStore.setState({ processSummary: { count: 1, orphaned: 0, bySession: { lead: [supervisor] } } });
+    });
+    expect(screen.getByTestId('activity-row').querySelector('.activity-row-time')?.textContent).toBe('1 builder');
   });
 
   it('lists a merged session with live builders or tasks as running, with an ongoing dot', () => {

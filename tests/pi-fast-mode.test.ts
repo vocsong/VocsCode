@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastMode, { PI_FAST_MODE_COMMAND, PI_FAST_MODE_MARKER } from '../resources/pi/vocs-code-fast-mode';
 import { PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
-import type { SessionEvent } from '../src/shared/types';
+import type { AppSettings, SessionEvent, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const spawn = vi.hoisted(() => ({ spawnTool: vi.fn(), shutdownChild: vi.fn(), usesWindowsCommandShim: () => false }));
 vi.mock('../src/main/harness/spawn', () => spawn);
@@ -186,12 +186,12 @@ async function host(options: { enabled?: boolean; model?: Ctx['model']; noExtens
     return child;
   });
   spawn.shutdownChild.mockImplementation(async (child) => { child.emit('close', 0); });
-  const ctx = {
-    session: () => meta, settings: () => ({ pi: {}, providers: [] }),
+  const ctx = makeTestHarnessContext({
+    session: () => meta as SessionMeta, settings: () => ({ pi: {}, providers: [] as AppSettings['providers'] }) as AppSettings,
     runtime: { resolve: () => ({ path: '/fake/pi' }), resource: (...parts: string[]) => path.join(root, 'resources', ...parts) },
     sessionDir: root, permissionMode: () => 'ask', effort: () => undefined, getApiKey: async () => undefined, mcpServers: async () => [],
     emit: (event: SessionEvent) => events.push(event), log: () => {}, updateRef: () => {}, updateMeta: (patch: unknown) => Object.assign(meta, patch),
-  } as unknown as HarnessContext;
+  });
   return { adapter: new PiAdapter(ctx), meta, commands, events, payloads, emit: (event: Record<string, unknown>) => emit(event) };
 }
 

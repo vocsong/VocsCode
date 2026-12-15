@@ -84,6 +84,51 @@ describe.runIf(enabled)('shell layout', () => {
     expect((await box(win, '.main')).width).toBe(820);
   }, 180_000);
 
+  it('fits all four destinations in the default-width sidebar in Standard and Zen', async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-code-sidebar-destinations-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData);
+    await fs.mkdir(project);
+    await fs.mkdir(shots, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { sidebarWidth: 280, uiMode: 'standard' }));
+    app = await electron.launch({ executablePath: require('electron') as string, args: [path.join(root, 'out', 'main', 'index.js')], env: isolatedEnv(userData), timeout: 60_000 });
+    const win = await app.firstWindow();
+    await win.setViewportSize({ width: 1280, height: 800 });
+    await win.locator('.sidebar-bottom').getByRole('button', { name: 'Settings', exact: true }).click();
+    const preview = win.getByRole('checkbox', { name: 'Vocs Bots preview' });
+    await expect.poll(() => preview.isEnabled()).toBe(true);
+    await preview.press('Space');
+    const row = win.locator('.sidebar-views');
+    await row.getByRole('button', { name: 'Vocs Bots', exact: true }).waitFor();
+
+    const checkDestinations = async (mode: 'standard' | 'zen') => {
+      const links = row.getByRole('button');
+      expect((await links.allTextContents()).map((label) => label.trim())).toEqual(['Analytics', 'Skills', 'MCP', 'Vocs Bots']);
+      const bounds = await links.evaluateAll((buttons) => buttons.map((button) => {
+        const range = document.createRange();
+        range.selectNode(button.lastChild!);
+        const { left, right } = range.getBoundingClientRect();
+        const { left: start, right: end, top } = button.getBoundingClientRect();
+        return { label: button.textContent!.trim(), left, right, start, end, top };
+      }));
+      for (const { label, left, right, start, end } of bounds) {
+        expect(left, `${mode}: ${label} fits inside its button`).toBeGreaterThanOrEqual(start);
+        expect(right, `${mode}: ${label} fits inside its button`).toBeLessThanOrEqual(end);
+      }
+      if (mode === 'zen') expect(new Set(bounds.map(({ top }) => top)).size).toBe(4);
+      await win.locator('.sidebar').screenshot({ path: path.join(shots, `layout-destinations-${mode}.png`), animations: 'disabled' });
+    };
+    expect((await box(win, '.sidebar')).width).toBe(280);
+    await checkDestinations('standard');
+    await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Appearance', exact: true }).click();
+    await win.getByRole('button', { name: 'Zen interface', exact: true }).click();
+    await win.locator('html[data-ui="zen"]').waitFor();
+    await win.locator('.sidebar').hover({ position: { x: 8, y: 40 } });
+    await expect.poll(async () => (await box(win, '.sidebar')).width).toBe(280);
+    await checkDestinations('zen');
+  }, 120_000);
+
   it('finds settings by task, saves moved defaults across a restart and keeps navigation usable at compact widths', async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-settings-redesign-'));
     const userData = path.join(tmp, 'userData');
@@ -130,7 +175,7 @@ describe.runIf(enabled)('shell layout', () => {
     const groups = ['Workspace', 'Agent behavior', 'Connections', 'System'];
     const sections = [
       'General', 'Appearance', 'Shortcuts', 'Terminal', 'Sound', 'Voice', 'Session defaults', 'Instructions',
-      'Vox Bot & utility', 'Vocs account', 'Providers & keys', 'Harnesses', 'Pi', 'ACP agents', 'Import chats', 'Housekeep', 'Remote access', 'About & doctor'
+      'Vox Bot & utility', 'Vocs account', 'MCP control', 'Providers & keys', 'Harnesses', 'Pi', 'ACP agents', 'Import chats', 'Housekeep', 'About & doctor'
     ];
     expect(await win.locator('.settings-nav-label').allTextContents()).toEqual(groups);
     expect(await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button').allTextContents()).toEqual(sections);
@@ -218,8 +263,8 @@ describe.runIf(enabled)('shell layout', () => {
     await win.getByRole('heading', { name: 'Session defaults', level: 1 }).waitFor();
 
     // Every moved control still crosses the real preload/settings boundary; no renderer state injection.
-    await win.getByLabel(/^Default harness/).selectOption('native');
-    await expect.poll(async () => (await readSettings()).defaultHarness).toBe('native');
+    await win.getByLabel(/^Default harness/).selectOption('freehand');
+    await expect.poll(async () => (await readSettings()).defaultHarness).toBe('freehand');
     await win.getByLabel(/^Default permission mode/).selectOption('plan');
     await win.getByLabel(/^Default reasoning effort/).selectOption('high');
     await win.getByLabel(/^Automatically compact context at/).selectOption('75%');
@@ -236,7 +281,7 @@ describe.runIf(enabled)('shell layout', () => {
     await navigate('Session defaults');
     await capture('sessions');
     const expectedDefaults = {
-      defaultHarness: 'native', defaultPermissionMode: 'plan', defaultEffort: 'high', autoCompactionThreshold: '75%',
+      defaultHarness: 'freehand', defaultPermissionMode: 'plan', defaultEffort: 'high', autoCompactionThreshold: '75%',
       goalDefaults: { autoContinue: false, maxIterations: 37, preferHarness: false }, customBranchPrefixes: ['review', 'ops']
     };
     await expect.poll(readSettings).toMatchObject(expectedDefaults);
@@ -294,7 +339,7 @@ describe.runIf(enabled)('shell layout', () => {
         anchoredTopics++;
       }
     }
-    expect(anchoredTopics).toBe(32);
+    expect(anchoredTopics).toBe(33);
 
     // Reproducible light/dark review frames for each major surface, using the real theme controls.
     for (const [theme, label] of [['light', 'Light'], ['dark', 'Dark']] as const) {
@@ -334,7 +379,7 @@ describe.runIf(enabled)('shell layout', () => {
     expect(await win.locator('.theme-mode-option.active').innerText()).toContain('Dark');
     await compact.selectOption('sessions');
     await win.getByRole('heading', { name: 'Session defaults', level: 1 }).waitFor();
-    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('native');
+    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('freehand');
     const compactNav = await box(win, '.settings-nav');
     const compactMain = await box(win, '.settings-main');
     expect(compactMain.y).toBeGreaterThanOrEqual(compactNav.y + compactNav.height - 1);
@@ -376,7 +421,7 @@ describe.runIf(enabled)('shell layout', () => {
     win = await launch();
     await win.locator('html[data-theme="dark"]').waitFor();
     await navigate('Session defaults');
-    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('native');
+    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('freehand');
     expect(await win.getByLabel(/^Default permission mode/).inputValue()).toBe('plan');
     expect(await win.getByLabel(/^Default reasoning effort/).inputValue()).toBe('high');
     expect(await win.getByLabel(/^Automatically compact context at/).inputValue()).toBe('75%');

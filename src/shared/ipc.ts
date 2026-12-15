@@ -3,6 +3,11 @@ import type { VocsAccountSignInRequest, VocsAccountState, VocsHubConnectionReque
 import type { ControlGrantInput, ControlOwnerState } from './control';
 import type { LocalControlOwnerState } from './local-control';
 import type { HousekeepInventory, HousekeepOutcome, HousekeepPreview } from './housekeep';
+import type {
+  BotCatalog, BotChatRequest, BotChatResult, BotEditRequest, BotJobDraft, BotJobStartRequest, BotJobStartResult,
+  BotMemoryEditRequest, BotPreferences, BotPreflight, BotPreviewStatus, BotProfile, BotProfileInput,
+  BotBoundJob, BotManagedHistory, BotManagedSessionEvent, BotManagedStopResult, BotRevokeGrantRequest, BotResult, BotSnapshot, BotTemplate, BotVersionRequest
+} from './bots';
 import type { SharedSkillDocument, SharedSkillInfo } from './shared-skills';
 import type { SkillPackStatus } from './skill-pack';
 import type { PullRequestRefreshStatus } from './analytics/pull-requests';
@@ -26,6 +31,8 @@ import type {
   GitBranchOverview,
   GitCommentList,
   GitIssueList,
+  GitMergePreview,
+  GitMergeRequest,
   GitPullRequestDetail,
   GitPullRequestList,
   GitSetupStatus,
@@ -52,7 +59,6 @@ import type {
   PiSetup,
   PiSubagentsPatch,
   ProviderConfig,
-  RemoteAuditEntry,
   RemoteConfig,
   RemoteDeviceInfo,
   RemoteState,
@@ -79,13 +85,12 @@ import type { ProjectAgentInfo } from './agent-info';
 import type { ClaudeAgentFileInfo } from './claude-agent-files';
 import type { ShellKind, ShellOption, TerminalInfo } from './terminal';
 import type { DictationLocalStatus, DictationResult, LocalModelId } from './dictation';
-import type { RemoteTerminalFrame, RemoteTerminalSnapshot } from './remote-terminal';
 import type { WorkspaceImage } from './image-files';
 import type { ProcessEndResult, ProcessList, ProcessSummary, ProcessTarget } from './processes';
 
 /** Paths are session/workspace-relative, with forward slashes. Incomplete scans cannot pick a file. */
 export type WorkspaceFileResolution =
-  | { status: 'resolved'; path: string }
+  | { status: 'resolved'; path: string; kind: 'file' | 'directory' }
   | { status: 'ambiguous'; paths: string[] }
   | { status: 'missing' }
   | { status: 'incomplete' };
@@ -152,7 +157,7 @@ export interface IpcContract {
   'desktop:setFocus': [{ sessionId: string | null }, void];
   /** The sessions in the panes on screen; local-only, so main can tell whether a finished turn was seen. */
   'desktop:setVisible': [{ sessionIds: string[] }, void];
-  /** The session the desktop is on, for a paired browser to open by default. */
+  /** The session the desktop is on, and whether its window is foregrounded. */
   'desktop:focus': [void, DesktopFocus];
 
   /** Local desktop owner only; no tokens, URLs or client configuration accepted. */
@@ -221,9 +226,9 @@ export interface IpcContract {
     { harness: HarnessId; piRuntime?: PiRuntime; acpAgent?: string; projectRoot?: string; refresh?: boolean },
     { models: ModelInfo[]; error?: string }
   ];
-  'harness:install': [{ id: 'pi' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
+  'harness:install': [{ id: 'freehand' | 'pi' | 'pi-sdk' | 'dsh' | 'codex' | 'claude' }, { ok: boolean; log: string }];
   /** On-demand comparison of the installed harness CLIs against what each npm package publishes. */
-  'harness:checkUpdates': [{ ids?: HarnessId[] } | void, Partial<Record<HarnessId, HarnessUpdate>>];
+  'harness:checkUpdates': [{ ids?: HarnessId[]; background?: boolean } | void, Partial<Record<HarnessId, HarnessUpdate>>];
 
   /** Global skills (SKILL.md folders) per harness, for the Skills page. */
   'skills:list': [void, SkillRootInfo[]];
@@ -239,6 +244,25 @@ export interface IpcContract {
   'skillPack:status': [void, SkillPackStatus];
   'skillPack:setEnabled': [{ harness: SkillHarness; enabled: boolean }, SkillPackStatus];
   'skillPack:dismissNotice': [void, SkillPackStatus];
+
+  /** Vocs Bots gated preview. These channels require the desktop owner. */
+  'bots:status': [void, BotPreviewStatus];
+  'bots:setPreview': [{ enabled: boolean }, BotResult<BotPreviewStatus>];
+  'bots:snapshot': [void, BotResult<BotSnapshot>];
+  'bots:catalog': [void, BotResult<BotCatalog>];
+  'bots:template': [{ id: BotTemplate['id'] }, BotResult<BotTemplate>];
+  'bots:create': [BotProfileInput, BotResult<BotProfile>];
+  'bots:edit': [BotEditRequest, BotResult<BotProfile>];
+  'bots:archive': [BotVersionRequest, BotResult<BotProfile>];
+  'bots:memoryEdit': [BotMemoryEditRequest, BotResult<BotPreferences>];
+  'bots:forget': [BotVersionRequest, BotResult<BotPreferences>];
+  'bots:preflight': [BotJobDraft, BotResult<BotPreflight>];
+  'bots:start': [BotJobStartRequest, BotResult<BotJobStartResult>];
+  'bots:chat': [BotChatRequest, BotResult<BotChatResult>];
+  'bots:history': [{ sessionId: string }, BotResult<BotManagedHistory>];
+  'bots:stop': [{ sessionId: string }, BotResult<BotManagedStopResult>];
+  'bots:clearCheck': [{ sessionId: string }, BotResult<BotBoundJob>];
+  'bots:revokeGrant': [BotRevokeGrantRequest, BotResult<BotBoundJob>];
 
   /** Personal skills. These channels are desktop-owner-only, unlike the native skills inventory. */
   'sharedSkills:list': [void, SharedSkillInfo[]];
@@ -392,28 +416,20 @@ export interface IpcContract {
 
   'approvals:respond': [{ sessionId: string; requestId: string; decision: ApprovalDecision }, void];
 
-  /** Remote access (docs/REMOTE-ACCESS.md). Enrollment + device tokens live in the secret store. */
-  /** `relayUrl` is the relay this desktop uses (code.vocs.io unless VOCS_CODE_RELAY_URL is set);
-   *  `registered` means this computer already has its own relay credential and needs no secret. */
-  'remote:get': [void, { config: RemoteConfig; state: RemoteState; devices: RemoteDeviceInfo[]; audit: RemoteAuditEntry[]; relayUrl: string; registered: boolean; signInAvailable: boolean }];
-  /** Connect with Vocs: opens the relay's page in the browser to add this computer; no secret. */
+  /** The relay connection (docs/CONTROL-MCP.md, docs/WEB-DASHBOARD.md). The device credential lives
+   *  in the secret store. `relayUrl` is the relay this desktop uses (code.vocs.io unless
+   *  VOCS_CODE_RELAY_URL is set); `registered` means this computer has its own relay credential. */
+  'remote:get': [void, { config: RemoteConfig; state: RemoteState; devices: RemoteDeviceInfo[]; relayUrl: string; registered: boolean; signInAvailable: boolean }];
+  /** Connect with Vocs: opens the relay's page in the browser to add this computer, or reconnects
+   *  a computer that is already registered. */
   'remote:signIn': [void, RemoteState];
-  /** `enrollToken` is needed only for this computer's first registration; the stored one is reused. */
-  'remote:enable': [{ enrollToken?: string }, RemoteState];
   'remote:disable': [void, RemoteState];
-  'remote:pairStart': [{ hostName?: string }, { code: string; expiresAt: number }];
-  'remote:pairRespond': [{ decision: 'approve' | 'deny' }, void];
   'remote:revoke': [{ deviceId: string }, void];
-  /** Kill switch: revoke every other device of the account (browsers and other computers). */
+  /** Kill switch: revoke every other device of the account. */
   'remote:revokeAll': [void, RemoteState];
-  /** P4: view-only mode is a desktop policy, persisted in settings and pushed to paired browsers. */
-  'remote:setViewOnly': [{ viewOnly: boolean }, RemoteState];
-  /** P4: the offline mirror is opt-in; enabling it syncs the existing sessions, disabling clears it. */
-  'remote:setMirror': [{ mirror: boolean }, RemoteState];
   /** Analytics sharing for the code.vocs.io dashboard: on by default; off deletes the relay copy. */
   'remote:setShareAnalytics': [{ share: boolean }, RemoteState];
-  'remote:clearAudit': [void, void];
-  /** Local desktop owner only: never in the remote browser manifest or agent invocation origin. */
+  /** Local desktop owner only: never in the agent invocation origin. */
   'control:get': [void, ControlOwnerState];
   'control:enable': [{ enabled: boolean }, ControlOwnerState];
   'control:grant': [ControlGrantInput, ControlOwnerState];
@@ -438,6 +454,8 @@ export interface IpcContract {
   'git:pr': [{ sessionId: string; base: string; head?: string }, { ok: boolean; url?: string; output?: string }];
   /** Merges the open PR for the session's branch (or `head`); `base`, when given, must match the PR's target. */
   'git:merge': [{ sessionId: string; base?: string; head?: string }, { ok: boolean; url?: string; output?: string }];
+  'git:mergePreview': [{ sessionId: string; url: string }, GitMergePreview | { error: string }];
+  'git:mergePullRequest': [GitMergeRequest & { sessionId: string }, { ok: boolean; url?: string; output?: string }];
   'git:branches': [{ sessionId: string }, { current?: string; branches: GitBranchInfo[] }];
   'git:worktrees': [{ sessionId: string }, { current: string; worktrees: GitWorktreeInfo[] }];
   'git:checkout': [{ sessionId: string; branch: string }, { ok: boolean; error?: string }];
@@ -468,6 +486,8 @@ export interface IpcContract {
   'git:pullRequests': [{ sessionId: string }, GitPullRequestList];
   /** Loads the exact GitHub pull request and conversation named by a desktop transcript link. */
   'git:pullRequest': [{ sessionId: string; url: string }, GitPullRequestDetail];
+  /** Resolves the session's `owner/repo` GitHub slug from origin so transcripts can link `PR #N`. */
+  'git:repoSlug': [{ sessionId: string }, string | null];
   /** Pulls the repo's issues (all states) from GitHub through gh, for the Git panel's Issues view. */
   'git:issues': [{ sessionId: string }, GitIssueList];
   /** Pulls one issue's conversation comments through gh, for the Git panel's issue preview. */
@@ -487,6 +507,12 @@ export interface IpcContract {
   'fs:writeText': [{ sessionId: string; path: string; content: string; expectedContent: string }, void];
   /** An image file as base64 for the Files panel preview; null outside the workspace or for a non-image path. */
   'fs:readImage': [{ sessionId: string; path: string }, WorkspaceImage | null];
+  /** Read-only preview of a local file outside the session folder. The path is absolute and the
+   *  main process refuses network, device and relative forms before touching the filesystem. */
+  'fs:readExternal': [{ path: string; maxBytes?: number }, { content: string; truncated: boolean; binary?: boolean; readOnly?: boolean }];
+  'fs:readImageExternal': [{ path: string }, WorkspaceImage | null];
+  /** Open a local HTML file in the default browser, inside or outside the session folder. */
+  'app:openLocalDocument': [{ sessionId: string; path: string }, void];
 
   /** Layer 2 project knowledge for one session's project: pages, proposals and review state. */
   'knowledge:view': [{ sessionId: string }, KnowledgeView];
@@ -547,7 +573,7 @@ export interface IpcContract {
   'intelligence:graph:clear': [{ sessionId: string }, IntelligenceView];
 
   'terminal:list': [void, TerminalInfo[]];
-  /** Read-only plain-text screen of one terminal (remote P3.5): never attaches, pauses or resizes it. */
+  /** Read-only plain-text screen of one terminal: never attaches, pauses or resizes it. */
   'terminal:screen': [{ terminalId: string; lines?: number }, { info: TerminalInfo; lines: string[]; seq: number }];
   'terminal:shells': [void, ShellOption[]];
   'terminal:create': [{ sessionId: string; shell?: ShellKind; cols?: number; rows?: number }, TerminalInfo];
@@ -563,13 +589,6 @@ export interface IpcContract {
   'terminal:close': [{ terminalId: string }, void];
   'terminal:clear': [{ terminalId: string }, void];
   'terminal:rename': [{ terminalId: string; title: string }, TerminalInfo];
-  /** Remote P3.5, served by the remote host (it needs the caller): stream one terminal to this
-   *  browser. Answers the current screen; output follows as `push:remoteTerminal` frames. */
-  'terminal:watch': [{ terminalId: string }, RemoteTerminalSnapshot];
-  'terminal:unwatch': [{ terminalId: string }, void];
-  /** The browser consumed `chars` of streamed output and, with `snapshot`, applied the snapshot of
-   *  that seq; past its window it gets a fresh snapshot once it has acknowledged both. */
-  'terminal:watchAck': [{ terminalId: string; chars: number; snapshot?: number }, void];
 }
 
 export type IpcChannel = keyof IpcContract;
@@ -579,10 +598,12 @@ export type IpcResponse<K extends IpcChannel> = IpcContract[K][1];
 /** Push channels main -> renderer. */
 export const PUSH_CHANNELS = {
   sessionEvent: 'push:sessionEvent',
+  botsSessionEvent: 'push:botsSessionEvent',
   sessionsChanged: 'push:sessionsChanged',
   settingsChanged: 'push:settingsChanged',
   focusSession: 'push:focusSession',
   notificationSound: 'push:notificationSound',
+  notificationBanner: 'push:notificationBanner',
   terminalData: 'push:terminalData',
   terminalsChanged: 'push:terminalsChanged',
   agentState: 'push:agentState',
@@ -592,27 +613,27 @@ export const PUSH_CHANNELS = {
   processSummary: 'push:processSummary',
   dictationStatus: 'push:dictationStatus',
   projectMemoryChanged: 'push:projectMemoryChanged',
+  modelCatalogChanged: 'push:modelCatalogChanged',
+  harnessUpdatesChanged: 'push:harnessUpdatesChanged',
 } as const;
 
 export type PushPayloads = {
   'push:sessionEvent': SessionEventEnvelope;
+  'push:botsSessionEvent': BotManagedSessionEvent;
   'push:sessionsChanged': SessionMeta[];
   'push:settingsChanged': AppSettings;
   'push:focusSession': { sessionId: string };
   /** Desktop-only live cue; no session or transcript content. */
   'push:notificationSound': Exclude<import('./notification-sounds').NotificationSound, 'off'>;
+  'push:notificationBanner': import('./notification-banners').NotificationBannerPayload;
   /** Raw PTY output for one terminal; `seq` orders it against an attach snapshot. */
   'push:terminalData': { terminalId: string; seq: number; data: string };
   'push:terminalsChanged': TerminalInfo[];
   /** Vesta's whole transcript; the list is short, so state is replaced rather than patched. */
   'push:agentState': AgentState;
   'push:remoteState': RemoteState;
-  /** Where the desktop's own window is looking, so a paired browser can open the same session. */
+  /** Where the desktop's own window is looking. */
   'push:desktopFocus': DesktopFocus;
-  /** Remote-only: the view-only policy, pushed to paired browsers over the e2e session. */
-  'push:remotePolicy': { viewOnly: boolean };
-  /** Remote-only: output of a terminal this browser watches, sealed to it alone (never broadcast). */
-  'push:remoteTerminal': RemoteTerminalFrame;
   'push:updateState': UpdateState;
   /** Tracked process counts for the Processes tab badge, sent with every background sample. */
   'push:processSummary': ProcessSummary;
@@ -620,20 +641,20 @@ export type PushPayloads = {
   'push:dictationStatus': DictationLocalStatus;
   /** Desktop-only invalidation after a passive capture; carries no memory content. */
   'push:projectMemoryChanged': { sessionId: string };
+  /** Refreshed model catalog pushed after background SWR revalidation or explicit refresh. */
+  'push:modelCatalogChanged': { harness: HarnessId; piRuntime?: PiRuntime; models: ModelInfo[] };
+  /** Latest installed-vs-published CLI update map from background or manual checks. */
+  'push:harnessUpdatesChanged': Partial<Record<HarnessId, HarnessUpdate>>;
 };
 
 export type PushChannel = keyof PushPayloads;
 
-/** Transport-agnostic renderer bridge: how the renderer reaches its host process.
- *  The preload script binds it to Electron IPC; web/remote builds (docs/REMOTE-ACCESS.md)
- *  bind the same interface to a WebSocket carrying the identical channel contract. */
+/** The renderer bridge to its host process; the preload script binds it to Electron IPC. */
 export interface Transport {
   invoke<K extends IpcChannel>(channel: K, request: IpcRequest<K>): Promise<IpcResponse<K>>;
   on<K extends PushChannel>(channel: K, listener: (payload: PushPayloads[K]) => void): () => void;
   platform: string;
-  /** Whether this transport can serve a channel. Absent means everything is allowed (desktop IPC).
-   *  A remote transport refuses channels off its allowlist and, in view-only mode, writes — so the
-   *  renderer can hide a control it would be refused instead of provoking an audited refusal. */
+  /** Whether this transport can serve a channel. Absent means everything is allowed (desktop IPC). */
   can?<K extends IpcChannel>(channel: K): boolean;
 }
 

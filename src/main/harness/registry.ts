@@ -4,23 +4,93 @@ import type { AppSettings, HarnessId, ModelInfo, PiRuntime } from '../../shared/
 import { applyModelOverrides } from '../../shared/model-overrides';
 import { errorMessage } from '../util/async';
 import { spawnableCodex, type RuntimeResolver } from '../runtime';
-import { CODEX_STATIC_MODELS, CURSOR_STATIC_MODELS, STATIC_MODELS_BY_PROVIDER } from '../models/static-models';
+import { CODEX_STATIC_MODELS, CURSOR_STATIC_MODELS } from '../models/static-models';
 import { claudeNativeModels, mergeClaudeCatalog, withSavedClaudeModels } from '../models/claude-catalog';
 import { mergeCodexCatalog } from '../models/codex-catalog';
 import { AcpAdapter } from './acp';
 import { listAntigravityModels } from './antigravity';
 import { ClaudeAdapter, listClaudeModels, resolveClaudeProviderEnv } from './claude';
 import { CodexAppServerAdapter, listCodexModels } from './codex-app-server';
-import { CursorAdapter, listCursorModels } from './cursor';
 import { CodexExecAdapter } from './codex-exec';
-import { NativeAdapter } from './native';
-import { mergePiCatalog } from '../models/pi-catalog';
+import { NATIVE_RETIRED } from '../../shared/harness-meta';
+import { freehandModels } from './freehand';
+import { codexModelsForPi, mergePiCatalog } from '../models/pi-catalog';
 import { PiAdapter, listPiModels } from './pi';
 import { discoverPiSdkModels } from './pi-runtime';
 import { PROVIDER_ENV_KEYS } from './provider-env';
 import type { HarnessAdapter, HarnessContext } from './types';
+import { assertOrdinarySession } from '../managed-session';
+
+/**
+ * Loads `./cursor` (and `@cursor/sdk`) only when a Cursor session actually runs, keeping the
+ * ~200 ms SDK import off the main-process startup path.
+ */
+class LazyCursorAdapter implements HarnessAdapter {
+  readonly id = 'cursor' as const;
+  private inner: HarnessAdapter | null = null;
+  private loading: Promise<HarnessAdapter> | null = null;
+
+  constructor(private readonly ctx: HarnessContext) {}
+
+  get busy(): boolean {
+    return this.inner?.busy ?? false;
+  }
+
+  private load(): Promise<HarnessAdapter> {
+    if (this.inner) return Promise.resolve(this.inner);
+    this.loading ??= import('./cursor').then(({ CursorAdapter }) => {
+      const adapter = new CursorAdapter(this.ctx);
+      this.inner = adapter;
+      return adapter;
+    });
+    return this.loading;
+  }
+
+  async start(): Promise<void> {
+    return (await this.load()).start();
+  }
+
+  async send(input: Parameters<HarnessAdapter['send']>[0]): Promise<void> {
+    return (await this.load()).send(input);
+  }
+
+  async interrupt(): Promise<void> {
+    if (this.inner) await this.inner.interrupt();
+    else if (this.loading) {
+      await this.loading.then((a) => a.interrupt()).catch((e) => {
+        this.ctx.log('debug', `cursor interrupt while loading skipped: ${errorMessage(e)}`);
+      });
+    }
+  }
+
+  async setModel(model: Parameters<HarnessAdapter['setModel']>[0]): Promise<void> {
+    return (await this.load()).setModel(model);
+  }
+
+  async setEffort(effort: Parameters<HarnessAdapter['setEffort']>[0]): Promise<void> {
+    return (await this.load()).setEffort(effort);
+  }
+
+  async setPermissionMode(mode: Parameters<HarnessAdapter['setPermissionMode']>[0]): Promise<void> {
+    return (await this.load()).setPermissionMode(mode);
+  }
+
+  async listModels(): Promise<ModelInfo[]> {
+    return (await this.load()).listModels?.() ?? CURSOR_STATIC_MODELS;
+  }
+
+  async dispose(): Promise<void> {
+    if (this.inner) await this.inner.dispose();
+    else if (this.loading) {
+      await this.loading.then((a) => a.dispose()).catch((e) => {
+        this.ctx.log('debug', `cursor dispose while loading skipped: ${errorMessage(e)}`);
+      });
+    }
+  }
+}
 
 export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapter {
+  assertOrdinarySession(undefined, ctx.sessionId);
   switch (id) {
     case 'claude':
       return new ClaudeAdapter(ctx);
@@ -29,15 +99,16 @@ export function createAdapter(id: HarnessId, ctx: HarnessContext): HarnessAdapte
     case 'codex-exec':
       return new CodexExecAdapter(ctx);
     case 'cursor':
-      return new CursorAdapter(ctx);
+      return new LazyCursorAdapter(ctx);
     case 'pi':
       return new PiAdapter(ctx);
     case 'acp':
       return new AcpAdapter(ctx);
+    case 'freehand':
     case 'antigravity':
-      return new AcpAdapter(ctx, 'antigravity');
+      return new AcpAdapter(ctx, id);
     case 'native':
-      return new NativeAdapter(ctx);
+      throw new Error(NATIVE_RETIRED);
   }
 }
 
@@ -48,6 +119,10 @@ export async function listHarnessModels(opts: {
   settings: AppSettings;
   runtime: RuntimeResolver;
   getApiKey: (id: string) => Promise<string | undefined>;
+  /** Optional Codex catalog models used to supplement Pi's `openai-codex` provider. */
+  codexModels?: readonly ModelInfo[];
+  /** Lazy Codex catalog loader invoked for Pi CLI only when Pi exposes `openai-codex`. */
+  resolveCodexModels?: () => Promise<readonly ModelInfo[]>;
   log?: (m: string) => void;
 }): Promise<{ models: ModelInfo[]; error?: string }> {
   const res = await listHarnessModelsRaw(opts);
@@ -83,6 +158,7 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
       case 'cursor': {
         const key = await opts.getApiKey('cursor');
         try {
+          const { listCursorModels } = await import('./cursor');
           const models = await listCursorModels(key);
           return { models: models.length ? models : CURSOR_STATIC_MODELS };
         } catch (e) {
@@ -91,7 +167,8 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
       }
       case 'pi': {
         if (opts.piRuntime === 'sdk') {
-          const models = await discoverPiSdkModels(settings, runtime);
+          const piCodex = codexModelsForPi(opts.codexModels ?? []);
+          const models = await discoverPiSdkModels(settings, runtime, piCodex);
           return models.length ? { models } : { models, error: 'Pi reported no available models. Sign in with Pi or configure a provider in the Pi profile.' };
         }
         const bin = runtime.resolve('pi');
@@ -103,10 +180,18 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
             if (k) env[envKey] = k;
           }
         }
-        return { models: mergePiCatalog(await listPiModels(bin.path, env), settings) };
+        const native = await listPiModels(bin.path, env);
+        // Only resolve Codex models when Pi actually exposes `openai-codex`, so Pi users without
+        // Codex configured never wait on a Codex CLI probe.
+        const rawCodex = native.some((m) => m.provider === 'openai-codex')
+          ? opts.codexModels ?? (opts.resolveCodexModels ? await opts.resolveCodexModels() : [])
+          : [];
+        return { models: mergePiCatalog(native, settings, undefined, codexModelsForPi(rawCodex)) };
       }
       case 'acp':
         return { models: [], error: 'ACP agents advertise their models once the session starts; pick one from the header afterwards.' };
+      case 'freehand':
+        return await freehandModels(runtime);
       case 'antigravity': {
         const bin = runtime.resolve('agy');
         if (!bin) return { models: [], error: 'Antigravity CLI (agy) was not found; install it to list your Google account’s models.' };
@@ -119,14 +204,8 @@ async function listHarnessModelsRaw(opts: Parameters<typeof listHarnessModels>[0
           return { models: [], error: `Antigravity model discovery failed (${errorMessage(e)}).` };
         }
       }
-      case 'native': {
-        const out: ModelInfo[] = [];
-        for (const p of settings.providers.filter((p) => p.enabled)) {
-          const models = p.models.length ? p.models : STATIC_MODELS_BY_PROVIDER[p.id] ?? [];
-          out.push(...models.map((m) => ({ ...m, provider: p.id })));
-        }
-        return { models: out };
-      }
+      case 'native':
+        return { models: [], error: NATIVE_RETIRED };
     }
   } catch (e) {
     return { models: [], error: errorMessage(e) };

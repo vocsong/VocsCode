@@ -1,10 +1,12 @@
 /** GitHub PR and issue detail dialogs with on-demand conversation comments. */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GitComment, GitIssue, GitPullRequest } from '../../../../shared/types';
+import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
 import { invoke } from '../../api';
 import { relTime } from '../../format';
 import { installMarkdownHandlers, renderMarkdown } from '../../markdown';
 import { Badge, Button, Modal, Spinner } from '../ui';
+import { PrMergeDialog } from './PrMergeDialog';
 
 /**
  * Pulls one issue's or PR's conversation comments when its preview opens. The list payload only
@@ -136,15 +138,16 @@ export function IssueDialog({
   );
 }
 
-export function ListedPrDialog({ pr, sessionId, onClose, onViewExternal, onMerge }: {
-  pr: GitPullRequest;
+interface PrActions {
   sessionId: string;
   onClose: () => void;
   onViewExternal: () => void;
-  onMerge: () => void;
-}) {
-  const { comments, error } = useGitComments('git:prComments', sessionId, pr.number);
-  return <PrDialog number={pr.number} pr={pr} comments={comments} commentsError={error} onClose={onClose} onViewExternal={onViewExternal} onMerge={onMerge} />;
+  onMerged: () => void;
+}
+
+export function ListedPrDialog({ pr, ...actions }: PrActions & { pr: GitPullRequest }) {
+  const { comments, error } = useGitComments('git:prComments', actions.sessionId, pr.number);
+  return <PrDialog number={pr.number} pr={pr} comments={comments} commentsError={error} {...actions} />;
 }
 
 export function PrDialog({
@@ -155,18 +158,20 @@ export function PrDialog({
   loadError,
   onClose,
   onViewExternal,
-  onMerge
-}: {
+  sessionId,
+  onMerged
+}: PrActions & {
   number: number;
   pr?: GitPullRequest;
   comments: GitComment[] | null;
   commentsError?: string;
   loadError?: string;
-  onClose: () => void;
-  onViewExternal: () => void;
-  onMerge?: () => void;
 }) {
-  const mergeable = pr?.state === 'OPEN' && !pr.isDraft && !!pr.headRefName;
+  const [reviewing, setReviewing] = useState(false);
+  const canReview = pr?.state === 'OPEN' && !pr.isDraft && parseGitHubPullRequestUrl(pr.url)?.number === number;
+  if (reviewing && canReview) {
+    return <PrMergeDialog key={pr.url} pr={pr} sessionId={sessionId} onCancel={() => setReviewing(false)} onMerged={onMerged} onViewExternal={onViewExternal} />;
+  }
   return (
     <Modal
       title={<><span className="mono muted">#{number}</span> {pr?.title}</>}
@@ -177,14 +182,9 @@ export function PrDialog({
           <Button variant="ghost" icon="external" onClick={onViewExternal}>
             Open on GitHub
           </Button>
-          {pr && onMerge && (
-            <Button
-              variant="primary"
-              icon="check"
-              disabled={!mergeable}
-              title={mergeable ? `Merge ${pr.headRefName} into ${pr.baseRefName ?? 'its target branch'}` : pr.isDraft ? 'Draft pull requests cannot be merged' : 'Only open pull requests can be merged'}
-              onClick={onMerge}
-            >
+          <span className="spacer" />
+          {canReview && (
+            <Button variant="primary" icon="check" title="Review merge options and commit message" onClick={() => setReviewing(true)}>
               Merge PR
             </Button>
           )}

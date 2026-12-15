@@ -25,7 +25,7 @@ import type { SessionEvent, SessionMeta } from '../src/shared/types';
 const registryMock = vi.hoisted(() => ({ startImpl: async (): Promise<void> => undefined }));
 vi.mock('../src/main/harness/registry', () => ({
   createAdapter: (_id: string, _ctx: HarnessContext): HarnessAdapter => ({
-    id: 'native',
+    id: 'pi',
     busy: false,
     start: () => registryMock.startImpl(),
     send: async () => undefined,
@@ -165,7 +165,7 @@ describe('SessionManager logging', () => {
       title: 'Logged session',
       createdAt: 1,
       updatedAt: 1,
-      config: { harness: 'native', projectRoot: 'G:/project', permissionMode: 'ask' },
+      config: { harness: 'pi', projectRoot: 'G:/project', permissionMode: 'ask' },
       cwd: 'G:/project',
       status: 'idle',
       harnessRef: {},
@@ -202,8 +202,8 @@ describe('SessionManager logging', () => {
     };
     const f = fixture();
     await expect(f.manager.send(f.session.id, { text: 'hello' })).rejects.toThrow('codex binary missing');
-    expect(has(f.lines, 'info', /\[s_log\] starting native \(model=default permissions=ask cwd=G:\/project\)/)).toBe(true);
-    expect(has(f.lines, 'error', /\[s_log\] native failed to start after \d+ms: .*codex binary missing/)).toBe(true);
+    expect(has(f.lines, 'info', /\[s_log\] starting pi \(model=default permissions=ask cwd=G:\/project\)/)).toBe(true);
+    expect(has(f.lines, 'error', /\[s_log\] pi failed to start after \d+ms: .*codex binary missing/)).toBe(true);
     expect(f.session.status).toBe('error');
   });
 
@@ -211,7 +211,7 @@ describe('SessionManager logging', () => {
     registryMock.startImpl = async () => undefined;
     const f = fixture();
     await f.manager.send(f.session.id, { text: 'top secret prompt text', images: [{ mimeType: 'image/png', data: 'AAAA' }] });
-    expect(has(f.lines, 'info', /\[s_log\] native started in \d+ms/)).toBe(true);
+    expect(has(f.lines, 'info', /\[s_log\] pi started in \d+ms/)).toBe(true);
     expect(has(f.lines, 'debug', /user input: 22 chars, 1 image\(s\)/)).toBe(true);
     expect(f.lines.some(([, m]) => m.includes('top secret prompt text'))).toBe(false);
   });
@@ -221,7 +221,7 @@ describe('SessionManager logging', () => {
     const f = fixture();
     await f.manager.send(f.session.id, { text: 'go' });
     f.emit({ type: 'error', message: 'context window exceeded', fatal: false });
-    expect(has(f.lines, 'warn', /\[s_log\] native error: context window exceeded/)).toBe(true);
+    expect(has(f.lines, 'warn', /\[s_log\] pi error: context window exceeded/)).toBe(true);
 
     const requestApproval = (f.manager as unknown as { requestApproval: (id: string, draft: { kind: string; title: string; options: { id: string; label: string }[] }) => Promise<{ optionId: string }> }).requestApproval.bind(f.manager);
     const decision = requestApproval(f.session.id, { kind: 'command', title: 'Run npm test', options: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }] });
@@ -236,7 +236,7 @@ describe('SessionManager logging', () => {
     expect(has(f.lines, 'info', /\[s_log\] harness stopped: pi exited \(1\)/)).toBe(true);
 
     f.emit({ type: 'error', message: 'process crashed', fatal: true });
-    expect(has(f.lines, 'error', /\[s_log\] native fatal error: process crashed/)).toBe(true);
+    expect(has(f.lines, 'error', /\[s_log\] pi fatal error: process crashed/)).toBe(true);
   });
 
   it('logs turn outcomes and permission mode changes', async () => {

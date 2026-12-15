@@ -1,13 +1,13 @@
 /** Electron entry point: app lifecycle, service composition, logging, and graceful shutdown. */
+import { scrubInheritedSessionId } from './session-env';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BrowserWindow, Menu, Notification, app, nativeTheme, net, powerSaveBlocker, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, app, ipcMain, nativeTheme, net, powerSaveBlocker, shell, type IpcMainInvokeEvent } from 'electron';
 import { PUSH_CHANNELS } from '../shared/ipc';
 import { hasOngoingWork } from '../shared/ongoing';
 import { sessionTitleText } from '../shared/session-title';
-import type { SessionEventEnvelope, SessionMeta } from '../shared/types';
 import { AnalyticsStore } from './analytics';
 import { reconcileForkInheritance, repriceClaudeFallbackTranscripts } from './analytics-migrations';
 import { DesktopFocusTracker, forgetVisibleOnRendererReset } from './desktop-focus';
@@ -15,6 +15,10 @@ import { watchEventLoop } from './diag';
 import { gitIdentityFacts, gitResolveCommit, setGitLog } from './git';
 import { resolveAppIdentity } from './identity';
 import { registerIpc, pushToRenderer } from './ipc';
+import { registerRoutineHandlers } from './handlers/routines';
+import { RoutineScheduler } from './routines/scheduler';
+import { RoutineStore } from './routines/store';
+import { withTimeout } from './util/async';
 import { SkillPackService } from './skill-pack';
 import { KeepAwake } from './keep-awake';
 import { KnowledgeService } from './knowledge/service';
@@ -35,16 +39,20 @@ import { GitnexusIndexer } from './mcp/indexer';
 import { createLogger, describeError, type Logger } from './log';
 import { SharedGitnexusServer } from './mcp/shared-server';
 import { RuntimeResolver, which } from './runtime';
+import { HarnessUpdateScheduler, harnessesUsingPackage, modelRefreshTargets } from './harness-update-scheduler';
+import { ModelCatalogCache } from './model-catalog-cache';
 import { SearchIndex } from './search';
 import { SecretStore } from './secrets';
 import { providerSecrets } from './secret-ids';
 import { createVocsAccount, VOCS_ACCOUNT_VAULT_IDS, vocsAccountRealm } from './vocs-account';
 import { createVocsHub, VOCS_HUB_VAULT_IDS } from './vocs-hub';
 import { SessionManager } from './session-manager';
+import { deliverSessionNotificationBanner } from './session-notification-banner';
 import { deliverSessionNotificationSound } from './session-notification-sound';
 import { retireLegacyMissionData } from './legacy-mission';
 import { createProcessSource } from './process-snapshot';
 import { ProcessTracker } from './process-tracker';
+import { createBuilderActivityReader, readBuilderStatusFiles, resolveBuilderCheckout } from './builder-activity';
 import { SettingsStore } from './settings';
 import { AppInstructions } from './app-instructions';
 import { runGracefulShutdown } from './shutdown';
@@ -58,22 +66,21 @@ import { LocalControl } from './control/local';
 import { ControlService } from './control/service';
 import { windowsLocalPipe } from './control/windows-pipe';
 import type { ControlResourceGuard } from './control/workspace';
-import { RemoteAudit } from './remote/audit';
-import { RemoteMirror } from './remote/mirror';
+import { createSharedPush } from './managed-content';
+import { bootstrapSessions } from './bootstrap-sessions';
+import { recoverBotsAtStartup } from './handlers/bots';
+import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { ANALYTICS_FIRST_SYNC_MS, AnalyticsSync } from './remote/analytics-sync';
 import { PullRequestService } from './pull-requests';
 import { relayUrl } from './remote/relay-url';
-import { WebServer } from './web-server';
+import { retireLegacyRemoteState } from './remote/legacy-cleanup';
 import { MainWindowController, resolvePreloadPath } from './window';
 import { registerAppUserModelId } from './windows-shell-identity';
 
+scrubInheritedSessionId();
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL;
-const rendererFile = path.join(here, '../renderer/index.html');
-const rendererEntry = new URL(isDev ? process.env.ELECTRON_RENDERER_URL! : pathToFileURL(rendererFile));
-const rendererDocument = rendererEntry.href.split('#', 1)[0];
-const localControlDocument = !isDev || (rendererEntry.protocol === 'http:' && !rendererEntry.username && !rendererEntry.password &&
-  ['localhost', '127.0.0.1', '[::1]'].includes(rendererEntry.hostname)) ? rendererDocument : undefined;
 const APP_NAME = 'Vocs Code';
 
 // The e2e suites drive real windows. Park them outside every display and never activate them, so a
@@ -107,7 +114,6 @@ if (!app.isPackaged || process.env.VOCS_CODE_USER_DATA) app.setPath('userData', 
 let windowController: MainWindowController | null = null;
 let sessions: SessionManager | null = null;
 let terminals: TerminalManager | null = null;
-let webServer: WebServer | null = null;
 let remoteHost: RemoteHost | null = null;
 let updater: UpdateService | null = null;
 let processErrorHandlersInstalled = false;
@@ -121,25 +127,46 @@ let log: Logger = (level, message) => {
   else console.log(line);
 };
 
-// Install before the async startup chain so failures while loading settings, secrets, or the
-// window are captured by the console fallback and then automatically use the file logger.
-installProcessErrorHandlers();
-
-if (!app.requestSingleInstanceLock()) {
-  log('warn', 'another Vocs Code instance is already running for this user-data directory; quitting');
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    log('info', 'a second launch was redirected to this instance');
-    windowController?.focus();
-  });
-  app.whenReady().then(main).catch((e) => {
-    log('error', `startup failed: ${describeError(e)}`);
-    app.quit();
-  });
+export interface DesktopAppOptions {
+  /** Test-only scripted runner; production builds never pass this option. */
+  scriptedBots?: ScriptedBotRunner;
+  /** Override the directory holding preload/renderer siblings for a separate test main bundle. */
+  assetDir?: string;
 }
 
-async function main(): Promise<void> {
+declare const __VOCS_BOTS_TEST_ENTRY__: boolean | undefined;
+
+export function startDesktopApp(options?: DesktopAppOptions): void {
+  // Install before the async startup chain so failures while loading settings, secrets, or the
+  // window are captured by the console fallback and then automatically use the file logger.
+  installProcessErrorHandlers();
+
+  if (!app.requestSingleInstanceLock()) {
+    log('warn', 'another Vocs Code instance is already running for this user-data directory; quitting');
+    app.quit();
+  } else {
+    app.on('second-instance', () => {
+      log('info', 'a second launch was redirected to this instance');
+      windowController?.focus();
+    });
+    app.whenReady().then(() => main(options)).catch((e) => {
+      log('error', `startup failed: ${describeError(e)}`);
+      app.quit();
+    });
+  }
+}
+
+if (typeof __VOCS_BOTS_TEST_ENTRY__ === 'undefined' || !__VOCS_BOTS_TEST_ENTRY__) {
+  startDesktopApp();
+}
+
+async function main(options?: DesktopAppOptions): Promise<void> {
+  const assetDir = options?.assetDir ?? here;
+  const activeRendererFile = path.join(assetDir, '../renderer/index.html');
+  const activeRendererEntry = new URL(isDev ? process.env.ELECTRON_RENDERER_URL! : pathToFileURL(activeRendererFile));
+  const activeRendererDocument = activeRendererEntry.href.split('#', 1)[0] ?? activeRendererEntry.href;
+  const activeLocalControlDocument = !isDev || (activeRendererEntry.protocol === 'http:' && !activeRendererEntry.username && !activeRendererEntry.password &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(activeRendererEntry.hostname)) ? activeRendererDocument : undefined;
   // Test hooks: optionally quit after a delay. (The user-data override is applied before the lock above.)
   if (process.env.VOCS_CODE_AUTOQUIT) setTimeout(() => app.quit(), Number(process.env.VOCS_CODE_AUTOQUIT));
   const userData = app.getPath('userData');
@@ -156,36 +183,36 @@ async function main(): Promise<void> {
   setGitLog(logTo);
   installAppProcessHandlers();
   const settings = new SettingsStore(userData, logTo);
-  await settings.load();
-  // Remote-access identity and enrollment secrets, a Vocs sign-in kept on this computer and a Vocs
-  // MCP Hub connection never fall back to obfuscated storage on disk: without a real OS keychain
-  // they live for this run only.
+  // The relay identity, a Vocs sign-in kept on this computer and a Vocs MCP Hub connection never
+  // fall back to obfuscated storage on disk: without a real OS keychain they live for this run only.
   const secrets = new SecretStore(userData, logTo, { sessionOnly: ['remote-host', 'remote-enroll'], keychainOnly: [...VOCS_ACCOUNT_VAULT_IDS, ...VOCS_HUB_VAULT_IDS] });
-  await secrets.load();
+  const store = new SessionStore(userData, logTo);
+  await Promise.all([settings.load(), secrets.load(), store.load()]);
   // Vocs MCP Hub connections: a refresh token in the keychain, access tokens in memory, and a
   // loopback proxy for sessions. Restoring reads the vault only; the first proxied call renews.
   const vocsHub = createVocsHub({ realm: vocsAccountRealm(), openExternal: (url) => shell.openExternal(url), vault: secrets, isOnline: () => net.isOnline(), log: logTo });
   void vocsHub.restore();
-  const store = new SessionStore(userData, logTo);
-  await store.load();
+  const ordinary = bootstrapSessions(store);
   // The app's own instruction layer (Settings → Instructions), shared by the session manager and
   // the settings handlers so both read the same files.
   const appInstructions = new AppInstructions(userData, logTo);
   const analytics = new AnalyticsStore(userData, { log: logTo });
   const providers = settings.get().providers;
-  await analytics.load(store.list(), (id) => store.readTranscript(id), providers, {
-    transcriptStamp: (id) => store.transcriptStamp(id)
-  });
-
-  // Spend the Claude adapter recorded at the CLI's fallback rates before it priced third-party
-  // models from the app catalog is corrected here, once and before anything reads it.
-  if (analytics.repricedSessions.length) {
-    await repriceClaudeFallbackTranscripts(analytics.repricedSessions, store, providers, logTo);
-  }
+  const analyticsReady = analytics
+    .load(ordinary.list(), ordinary.transcript, providers, {
+      transcriptStamp: (id) => store.transcriptStamp(id)
+    })
+    .then(async () => {
+      // Spend the Claude adapter recorded at the CLI's fallback rates before it priced third-party
+      // models from the app catalog is corrected here, once and before anything reads it.
+      if (analytics.repricedSessions.length) {
+        await repriceClaudeFallbackTranscripts(analytics.repricedSessions, store, providers, logTo);
+      }
+    });
 
   // Deep search index: derived from transcripts, so it lives beside them and rebuilds itself.
   const search = new SearchIndex(userData, { store, log });
-  await search.init();
+  const searchReady = search.init();
   // Assigned further down; a deleted session takes its capability and its unverified memory with it.
   let intelligence: IntelligenceService | null = null;
   let intelligenceGateway: IntelligenceGateway | null = null;
@@ -224,18 +251,31 @@ async function main(): Promise<void> {
   // Retire Mission and Assignment state, preserving worktrees with unsaved or unpublished work.
   void retireLegacyMissionData(userData, log, [...settings.get().folders, ...store.list().map((s) => s.config?.projectRoot)]);
 
-  // Prefer an installed `gitnexus`; otherwise run it through npx. Both are resolved, because a bare
-  // `npx` on Windows is a `.cmd` shim only the resolved path lets `spawnTool` find.
-  const gitnexusBinary = which('gitnexus');
-  const npxBinary = gitnexusBinary ? null : which('npx');
+  // Prefer an installed `gitnexus`; otherwise run it through npx. Resolved lazily on first use so
+  // cold startup does not scan PATH synchronously.
+  const resolveGitnexusTool = () => {
+    const gitnexusBinary = which('gitnexus');
+    const npxBinary = gitnexusBinary ? null : which('npx');
+    return { gitnexusBinary, npxBinary };
+  };
   const sharedGitnexus = new SharedGitnexusServer({
-    command: gitnexusBinary ?? npxBinary ?? 'npx',
-    baseArgs: gitnexusBinary ? ['serve'] : ['-y', 'gitnexus@latest', 'serve'],
+    resolve: () => {
+      const { gitnexusBinary, npxBinary } = resolveGitnexusTool();
+      return {
+        command: gitnexusBinary ?? npxBinary ?? 'npx',
+        baseArgs: gitnexusBinary ? ['serve'] : ['-y', 'gitnexus@latest', 'serve']
+      };
+    },
     log: logTo
   });
   const gitnexusIndexer = new GitnexusIndexer({
-    command: gitnexusBinary ?? npxBinary,
-    baseArgs: gitnexusBinary ? [] : ['-y', 'gitnexus@latest'],
+    resolve: () => {
+      const { gitnexusBinary, npxBinary } = resolveGitnexusTool();
+      return {
+        command: gitnexusBinary ?? npxBinary,
+        baseArgs: gitnexusBinary ? [] : ['-y', 'gitnexus@latest']
+      };
+    },
     enabled: (projectRoot) => {
       const current = settings.get();
       if ((current.mcpDisabledBuiltins ?? []).includes(GITNEXUS_SERVER_ID)) return false;
@@ -249,7 +289,7 @@ async function main(): Promise<void> {
   // Layer 2 project knowledge: the wiki store, its background jobs, and the digest every new
   // session may be primed with. The MCP server it feeds is a built-in, materialized per session.
   const transcriptLines = async (sessionId: string): Promise<string[]> => {
-    const items = await store.readTranscript(sessionId);
+    const items = await ordinary.transcript(sessionId);
     const lines: string[] = [];
     for (const item of items.slice(-60)) {
       if (item.kind === 'user') lines.push(`user: ${item.text.slice(0, 500)}`);
@@ -284,7 +324,7 @@ async function main(): Promise<void> {
   // wiki jobs and session reflection are separate paths.
   const intelligenceDir = path.join(userData, 'intelligence');
   const knowledgeUsage = new KnowledgeUsage(intelligenceDir, { log });
-  await knowledgeUsage.load();
+  const knowledgeUsageReady = knowledgeUsage.load();
   const projectRegistry = new ProjectRegistry(intelligenceDir, { log, facts: (root) => gitIdentityFacts(root) });
   const memoryStore = new MemoryStore(intelligenceDir, { log });
   memoryStore.init();
@@ -311,7 +351,7 @@ async function main(): Promise<void> {
     registry: projectRegistry,
     memory: memoryStore,
     graph: graphify,
-    sessions: () => store.list().map((s) => ({ id: s.id, title: s.title, projectRoot: s.config.projectRoot, ...(s.archived ? { archived: true } : {}) })),
+    sessions: ordinary.knowledgeSessions,
     history: (query, sessionIds, limit, opts) => search.recall({ q: query, sessionIds, limit, strict: opts?.strict }),
     transcript: transcriptLines,
     completer: knowledgeCompleter,
@@ -324,7 +364,7 @@ async function main(): Promise<void> {
   const intelligenceCore = intelligence;
   passiveLearning = new PassiveLearning({
     enabled: () => memoryStore.available && settings.get().intelligence?.reflection === 'local',
-    session: (id) => store.get(id),
+    session: ordinary.passiveSession,
     capture: async (ctx, observation, current) => {
       if (await intelligenceCore.captureLocalTurn(ctx, observation, current)) {
         pushToRenderer(currentWindow(), PUSH_CHANNELS.projectMemoryChanged, { sessionId: ctx.sessionId });
@@ -333,10 +373,7 @@ async function main(): Promise<void> {
     failed: () => log('warn', 'intelligence: could not save a local learning note')
   });
   const graphSettings = () => resolveIntelligenceSettings(settings.get().intelligence).graphify;
-  const graphSession = (id: string) => {
-    const meta = store.get(id);
-    return meta && !meta.archived && !meta.controlCreation && meta.cwd && meta.config?.projectRoot ? meta : null;
-  };
+  const graphSession = ordinary.graphSession;
   const graphScheduler = new GraphScheduler({
     enabled: () => graphSettings().enabled && graphCommand() !== null,
     refresh: async (id, signal) => {
@@ -355,8 +392,8 @@ async function main(): Promise<void> {
     // Scope comes from live app state. Plans can read but not write, and widening scope only
     // queues a request. Deleting durable memory is a desktop-owner action.
     session: (sessionId) => {
-      const meta = store.get(sessionId);
-      if (!meta || meta.archived) return null;
+      const meta = ordinary.intelligenceSession(sessionId);
+      if (!meta) return null;
       return {
         sessionId,
         projectRoot: meta.config.projectRoot,
@@ -369,33 +406,65 @@ async function main(): Promise<void> {
     beginUsage: (session, tool) => knowledgeUsage.begin(session, 'agent', tool),
     call: (session, tool, args, signal, observe) => callIntelligenceTool({ intelligence: intelligenceCore, knowledge }, session, tool, args, signal, observe)
   });
-  await intelligenceGateway.start();
+  const gatewayReady = intelligenceGateway.start();
   const memoryGateway = intelligenceGateway;
   // Session-end reflection, when the user chose `auto`: archiving a session or merging its PR is the
   // signal that it is finished. Remembered per session so a restart does not reflect on old ones.
-  const reflectedStates = new Map(store.list().map((session) => [session.id, session.archived === true || session.status === 'merged']));
+  const reflectedStates = new Map(ordinary.list().map((session) => [session.id, session.archived === true || session.status === 'merged']));
 
   // Git state can change outside the app (an agent may run `gh` itself). Remember the last state so
   // the existing PR/merge poll becomes a passive indexing hook too, without re-indexing old parked
   // sessions at every app start.
-  const indexedGitStates = new Map(store.list().map((session) => [session.id, session.status]));
+  const indexedGitStates = new Map(ordinary.list().map((session) => [session.id, session.status]));
 
   // Fan-out hooks that need to run on every sessions change (the update prompt waits for idle).
   const sessionsChangedHooks: Array<() => void> = [];
   const keepAwake = new KeepAwake(powerSaveBlocker, log);
-  // Declared before the manager so the push callbacks can mirror transcripts; assigned once the
-  // remote host exists (the callbacks only fire on real activity, long after boot).
-  let remoteMirror: RemoteMirror | null = null;
+  // Declared before the manager so the push callbacks can reach it; assigned once the relay host
+  // exists (the callbacks only fire on real activity, long after boot).
   let analyticsSync: AnalyticsSync | null = null;
   let processesRef: ProcessTracker | null = null;
+  let quitting = false;
+  const processSource = createProcessSource(runtime.resource('processes', 'windows-process-snapshot.ps1'));
+  const readBuilderActivity = createBuilderActivityReader({
+    resolveCheckout: resolveBuilderCheckout, readStatusFiles: readBuilderStatusFiles, now: Date.now, platform: process.platform
+  });
+  const builderLeads = ordinary.builderLeads;
+  const leadsUnchanged = (leads: ReturnType<typeof builderLeads>) => {
+    const current = new Map(builderLeads().map(({ id, cwd }) => [id, cwd]));
+    return current.size === leads.length && leads.every(({ id, cwd }) => current.get(id) === cwd);
+  };
+  // Routines live in main and use only the owning session's normal send path.
+  const routines = new RoutineScheduler(new RoutineStore(userData, logTo), {
+    state: (id) => sessions?.routineState(id) ?? 'missing',
+    deliver: async (id, routine, mode, delivery) => {
+      if (!sessions) throw new Error('Sessions are unavailable.');
+      await sessions.deliverRoutine(id, routine, mode, delivery);
+    }
+  }, logTo);
+  const modelCatalog = new ModelCatalogCache(userData, { log });
+  let turnScanRevision = 0;
   sessions = new SessionManager({
+    routines,
     store,
     settings,
     runtime,
     analytics,
     getSecret: providerSecrets((id) => secrets.get(id)),
+    cachedCodexModels: async () => (await modelCatalog.peek('codex')) ?? [],
     // Read on turn end only, long after the tracker below exists.
     isViewing: (id): boolean => desktopFocus.isViewing(id),
+    scanTurnBuilders: async ({ id, cwd }, signal) => {
+      if (quitting || signal.aborted) return undefined;
+      // The last cadence sample may predate a supervisor just spawned by the finishing turn.
+      const raw = await processSource.snapshot();
+      if (quitting || signal.aborted) return undefined;
+      const leads = builderLeads();
+      const items = await readBuilderActivity(leads, new Map(raw.map(({ pid, startedAt }) => [pid, startedAt])), cwd);
+      if (quitting || signal.aborted || !leadsUnchanged(leads)) return undefined;
+      turnScanRevision++; // Do not let an older, in-flight cadence scan clear this result.
+      return items.get(id) ?? [];
+    },
     sharedGitnexus: () => sharedGitnexus.ensure(),
     gitnexusProxyPath: runtime.resource('mcp', 'gitnexus-scope.mjs'),
     memoryServerPath: runtime.resource('mcp', 'vocs-memory.mjs'),
@@ -404,59 +473,70 @@ async function main(): Promise<void> {
     hubServers: () => vocsHub.servers(),
     revokeMemoryGateway: (sessionId) => memoryGateway.revoke(sessionId),
     restrictMemoryGateway: (sessionId) => memoryGateway.restrictToRead(sessionId),
-    appInstructions: (harness) => appInstructions.effective(harness),
+    appInstructions: (harness) => appInstructions.sessionPrompt(harness),
     knowledgeDigest: (scope) => knowledge.digest(scope, { seedIfEmpty: true }),
-    pushEvent: (env: SessionEventEnvelope) => {
+    pushEvent: ordinary.pushEvent((env) => {
       pushAll(PUSH_CHANNELS.sessionEvent, env);
-      remoteMirror?.notify(env.sessionId);
-      if (env.event.type === 'status' && (env.event.status === 'idle' || env.event.status === 'stopped')) {
-        processesRef?.soon(300);
+      if (env.event.type === 'status') {
+        if (env.event.status === 'idle' || env.event.status === 'stopped') processesRef?.soon(300);
+        else if (env.event.status === 'starting' || env.event.status === 'running') processesRef?.wake();
       }
-    },
-    pushSessions: (list: SessionMeta[]) => {
+    }),
+    pushSessions: ordinary.pushSessions((list) => {
       keepAwake.sync(list);
       search.syncMeta(list);
-      const liveIds = new Set(list.map((session) => session.id));
+      const reflectionMode = resolveIntelligenceSettings(settings.get().intelligence).reflection;
+      const liveIds = new Set<string>();
       for (const session of list) {
-        const previous = indexedGitStates.get(session.id);
-        indexedGitStates.set(session.id, session.status);
-        if (previous === session.status) continue;
-        if (session.status === 'pr' || session.status === 'merged') {
-          gitnexusIndexer.schedule({
-            cwd: session.cwd,
-            projectRoot: session.config.projectRoot,
-            reason: session.status === 'pr' ? 'pull-request' : 'merge'
-          });
+        const sid = session.id;
+        liveIds.add(sid);
+        const previous = indexedGitStates.get(sid);
+        if (previous !== session.status) {
+          indexedGitStates.set(sid, session.status);
+          if (session.status === 'pr' || session.status === 'merged') {
+            gitnexusIndexer.schedule({
+              cwd: session.cwd,
+              projectRoot: session.config.projectRoot,
+              reason: session.status === 'pr' ? 'pull-request' : 'merge'
+            });
+          }
+        }
+        const finished = session.archived === true || session.status === 'merged';
+        const before = reflectedStates.get(sid);
+        if (before !== finished) {
+          reflectedStates.set(sid, finished);
+          if (finished && before === false && reflectionMode === 'auto') {
+            void intelligenceCore
+              .reflect({ sessionId: sid, projectRoot: session.config.projectRoot, cwd: session.cwd, ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}) }, { title: session.title }, 'auto')
+              .catch((e) => log('debug', `intelligence: automatic reflection skipped: ${e instanceof Error ? e.message : String(e)}`));
+          }
         }
       }
-      for (const id of indexedGitStates.keys()) if (!liveIds.has(id)) indexedGitStates.delete(id);
-      for (const session of list) {
-        const finished = session.archived === true || session.status === 'merged';
-        const before = reflectedStates.get(session.id);
-        reflectedStates.set(session.id, finished);
-        if (!finished || before !== false || resolveIntelligenceSettings(settings.get().intelligence).reflection !== 'auto') continue;
-        void intelligenceCore
-          .reflect({ sessionId: session.id, projectRoot: session.config.projectRoot, cwd: session.cwd, ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}) }, { title: session.title }, 'auto')
-          .catch((e) => log('debug', `intelligence: automatic reflection skipped: ${e instanceof Error ? e.message : String(e)}`));
+      if (indexedGitStates.size > liveIds.size) {
+        for (const id of indexedGitStates.keys()) if (!liveIds.has(id)) indexedGitStates.delete(id);
       }
-      for (const id of reflectedStates.keys()) if (!liveIds.has(id)) reflectedStates.delete(id);
+      if (reflectedStates.size > liveIds.size) {
+        for (const id of reflectedStates.keys()) if (!liveIds.has(id)) reflectedStates.delete(id);
+      }
       for (const hook of sessionsChangedHooks) hook();
-      remoteMirror?.notifyIndex();
       analyticsSync?.notify();
       pushAll(PUSH_CHANNELS.sessionsChanged, list);
-    },
+    }),
     notify: (sessionId, title, body, soundEvent) => {
-      // Suppress both cues and native banners for off-screen test windows.
+      // Suppress notification cues and banners for off-screen test windows.
       if (e2eQuiet) return;
       const win = currentWindow();
       const prefs = settings.get();
       deliverSessionNotificationSound(prefs, soundEvent, (channel, cue) => pushToRenderer(win, channel, cue));
+      const session = store.get(sessionId);
+      const displayTitle = session ? sessionTitleText({ title, config: session.config }) : title;
+      deliverSessionNotificationBanner(prefs, { sessionId, title: displayTitle, body, event: soundEvent },
+        (channel, payload) => pushToRenderer(win, channel, payload));
       if (!prefs.notifications) return;
       if (win?.isFocused()) return;
       if (!Notification.isSupported()) return;
-      const session = store.get(sessionId);
       const n = new Notification({
-        title: session ? sessionTitleText({ title, config: session.config }) : title,
+        title: displayTitle,
         body: body.slice(0, 200),
         silent: true
       });
@@ -473,22 +553,19 @@ async function main(): Promise<void> {
 
   const sessionsRef = sessions;
 
-  // One push fan-out for the window and web clients alike.
-  const pushAll = (channel: string, payload: unknown) => {
+  // One push fan-out to the window, with managed bot content kept out of it.
+  const pushAll = createSharedPush((id) => store.get(id), (channel, payload) => {
     pushToRenderer(currentWindow(), channel, payload);
-    webServer?.broadcast(channel, payload);
-    void remoteHost?.broadcastPush(channel, payload);
-  };
+  });
 
-  // Which session the desktop window is on, pushed to paired browsers so they can open the same
-  // one. The window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a
-  // target that was deleted or archived since it was reported.
+  // Which session the desktop window is on (unseen-turn marks, the graph's selected session). The
+  // window's focus/blur is wired in `MainWindowController`; the list reconcile forgets a target that
+  // was deleted or archived since it was reported.
   const desktopFocus = new DesktopFocusTracker({
-    hasSession: (id) => !!sessionsRef.get(id),
+    hasSession: ordinary.hasSession,
     push: (focus) => {
       selectGraphSession(focus.sessionId);
       pushAll(PUSH_CHANNELS.desktopFocus, focus);
-      remoteMirror?.notifyIndex();
     }
   });
   sessionsChangedHooks.push(() => {
@@ -496,11 +573,13 @@ async function main(): Promise<void> {
     selectGraphSession(desktopFocus.state().sessionId);
   });
 
+  let scanningBuilders = false;
+
   // The Processes panel: every process the app starts, through any session, terminal or tool. It
   // observes spawns from here on, before a session, server or shell can start one, and saves what
   // it tracks so the next launch can find anything this run leaves behind.
   const processes = new ProcessTracker({
-    source: createProcessSource(runtime.resource('processes', 'windows-process-snapshot.ps1')),
+    source: processSource,
     rootPid: process.pid,
     internalPids: () => app.getAppMetrics().map((metric) => metric.pid),
     terminalRoots: () => {
@@ -509,7 +588,21 @@ async function main(): Promise<void> {
     },
     registryFile: path.join(userData, 'processes.json'),
     cpuCount: os.availableParallelism(),
+    hasWork: () => sessionsRef.list({ refreshGit: false }).some((s) => s.status === 'starting' || s.status === 'running' || s.status === 'awaiting' || hasOngoingWork(s)),
     onSummary: (summary) => pushAll(PUSH_CHANNELS.processSummary, summary),
+    onSnapshot: (raw) => {
+      if (quitting || scanningBuilders) return;
+      scanningBuilders = true;
+      const leads = builderLeads();
+      const revision = turnScanRevision;
+      const snapshot = new Map(raw.map(({ pid, startedAt }) => [pid, startedAt]));
+      void readBuilderActivity(leads, snapshot).then((items) => {
+        // A move, archive or new session can change cwd fallback while Git or disk reads are pending.
+        if (!quitting && revision === turnScanRevision && leadsUnchanged(leads)) sessionsRef.replaceBuilderActivity(items);
+      }).catch((e) => log('warn', `Builder activity sample failed: ${String(e)}`)).finally(() => {
+        scanningBuilders = false;
+      });
+    },
     log
   });
   processesRef = processes;
@@ -543,15 +636,13 @@ async function main(): Promise<void> {
     },
     log
   });
-  await terminals.load();
+  const terminalsReady = terminals.load();
 
-  // Remote access (docs/REMOTE-ACCESS.md): the host needs the registry lazily, since
-  // registerIpc itself consumes the host to bind the remote:* channels.
-  const remoteAudit = new RemoteAudit({ dir: userData, log });
-  await remoteAudit.load();
+  // The control resource guard needs the registry lazily, since registerIpc consumes the control
+  // service and the relay host.
   let registryRef: import('./handlers').HandlerRegistry | null = null;
   const controlJournal = new ControlJournal(userData);
-  await controlJournal.load().catch(() => log('warn', 'External control journal unavailable; automation is disabled.'));
+  const controlJournalReady = controlJournal.load().catch(() => log('warn', 'External control journal unavailable; automation is disabled.'));
   const guardControlResource: ControlResourceGuard = async (resource) => {
     if (!registryRef?.assertControlResource) throw new Error('Control resource guard is unavailable.');
     await registryRef.assertControlResource(resource);
@@ -564,38 +655,23 @@ async function main(): Promise<void> {
     sessions: sessionsRef, guard: guardControlResource,
     open: windowsLocalPipe(runtime.resource('control', 'windows-pipe.ps1')),
   });
+  // The relay connection (docs/CONTROL-MCP.md): external MCP controllers reach this computer over it
+  // and the analytics dashboard receives snapshots through it.
   remoteHost = new RemoteHost({
     control,
-    registry: () => registryRef!,
     secrets: { get: (key) => secrets.get(key), set: (key, value) => secrets.set(key, value) },
     pushState: () => pushAll(PUSH_CHANNELS.remoteState, remoteHost!.state()),
     log,
-    broadcast: (channel, payload) => void remoteHost?.broadcastPush(channel, payload),
-    audit: remoteAudit,
-    // Read live: toggling view-only must apply to an already-connected browser without a reconnect.
-    viewOnly: () => settings.get().remote?.viewOnly === true,
-    // A re-keyed mirror must be re-sealed: the relay copy under the old key was just dropped.
-    onMirrorRotated: () => remoteMirror?.sync(),
-    onOnline: () => analyticsSync?.connected(),
-    // P3.5: a paired browser streams a terminal it watches; it never attaches the desktop's view.
-    terminals: () => terminals
+    onOnline: () => analyticsSync?.connected()
   });
-
-  // Offline mirror (P4): the desktop seals transcript snapshots for paired browsers to read while
-  // it is offline. Off unless the user opts in; the key lives in the host's secret-store creds.
-  remoteMirror = new RemoteMirror({
-    host: () => remoteHost,
-    sessions: () => sessionsRef.list(),
-    transcript: (id) => sessionsRef.transcript(id),
-    focus: () => desktopFocus.state().sessionId,
-    enabled: () => settings.get().remote?.mirror === true,
-    log
-  });
+  // What the retired paired-browser access left on this computer: local cleanup only, before the
+  // deferred relay resume, so a computer whose connection is off stays off.
+  await retireLegacyRemoteState({ secrets, host: remoteHost, userData, log });
 
   // Seeded analytics runs must not contact GitHub or overwrite their cached PRs.
   const pullRequests = process.env.VOCS_CODE_PR_ANALYTICS_DISABLE === '1' ? undefined : new PullRequestService({
     store: analytics,
-    projectFolders: () => [...settings.get().folders, ...sessionsRef.list().map((session) => session.config.projectRoot)],
+    projectFolders: () => [...settings.get().folders, ...ordinary.projectRoots()],
     changed: () => pushAll(PUSH_CHANNELS.sessionsChanged, sessionsRef.list()),
     log
   });
@@ -603,7 +679,7 @@ async function main(): Promise<void> {
   // The code.vocs.io dashboard (docs/WEB-DASHBOARD.md): a connected computer uploads its analytics
   // snapshot unless sharing is off. Nothing is sent while remote access is off or unregistered.
   analyticsSync = new AnalyticsSync({
-    snapshot: () => analytics.snapshot({ appVersion: app.getVersion(), platform: `${process.platform} ${process.arch}` }),
+    snapshot: () => analytics.snapshotAsync({ appVersion: app.getVersion(), platform: `${process.platform} ${process.arch}` }),
     request: (requestPath, init) => remoteHost!.analyticsRequest(requestPath, init),
     sharing: () => settings.get().remote?.shareAnalytics !== false,
     onHeartbeat: () => { void pullRequests?.refresh(); },
@@ -638,41 +714,50 @@ async function main(): Promise<void> {
     remote: remoteHost,
     control,
     localControl,
-    localControlDocument,
+    localControlDocument: activeLocalControlDocument,
     desktopFocus,
-    remoteMirror: { sync: () => remoteMirror?.sync(), disable: () => void remoteMirror?.disable() },
     analyticsSync,
     updater: updater ?? undefined,
     processes,
     skillPack,
-    broadcast: (channel, payload) => {
-      webServer?.broadcast(channel, payload);
-    },
+    modelCatalog,
     getWindow: currentWindow,
     log
-  });
+  }, options?.scriptedBots);
   registryRef = registry;
-
-  // Resume remote access across restarts when it was left enabled; the relay is always relayUrl().
-  const remoteConfig = settings.get().remote;
-  if (remoteConfig?.enabled) {
-    // A registered computer reconnects with its own credential; the secret only matters before that.
-    await remoteHost.enable(relayUrl(), (await secrets.get('remote-enroll')) ?? '');
-    // The mirror resumes with it, reading the last snapshots back up from the same store.
-    if (remoteConfig.mirror) remoteMirror?.sync();
-  }
-
-  // Localhost web client (P1 dogfood, docs/REMOTE-ACCESS.md): explicit opt-in, dev-oriented.
-  // Serves the built renderer (npm run build first) and bridges the same handler registry to a browser tab.
-  if (process.env.VOCS_CODE_WEB === '1') {
-    webServer = new WebServer({
-      registry,
-      staticDir: path.join(appRoot, 'out', 'renderer'),
-      port: Number(process.env.VOCS_CODE_WEB_PORT) || 5177,
+  // Daily background check for npm-installed harness CLIs, with optional auto-update strictly for
+  // app-runtime binaries. Skipped in offline/E2E runs where updater checks are disabled.
+  let harnessUpdateScheduler: HarnessUpdateScheduler | null = null;
+  if (!process.env.VOCS_CODE_UPDATER_DISABLE && !e2eQuiet) {
+    harnessUpdateScheduler = new HarnessUpdateScheduler({
+      checkUpdates: () => runtime.checkUpdates(['claude', 'codex', 'pi', 'acp']),
+      availability: () => registry.invoke('harness:availability', { refresh: false }, 'desktop') as Promise<Partial<Record<import('../shared/types').HarnessId, import('../shared/types').HarnessAvailability>>>,
+      install: (id) => registry.invoke('harness:install', { id }, 'desktop') as Promise<{ ok: boolean; log: string }>,
+      autoUpdateEnabled: () => settings.get().autoUpdateManagedHarnesses === true,
+      hasActiveSession: (pkg) => sessions?.hasLiveHarness(harnessesUsingPackage(pkg)) ?? false,
+      onInstalled: async (packages) => {
+        await Promise.all(modelRefreshTargets(packages).map((harness) =>
+          registry.invoke('harness:models', { harness, refresh: true }, 'desktop').catch((e) => {
+            log('debug', `post-auto-update model refresh for ${harness} failed: ${describeError(e)}`);
+          })
+        ));
+      },
+      push: (updates) => pushAll(PUSH_CHANNELS.harnessUpdatesChanged, updates),
       log
     });
-    await webServer.start();
+    harnessUpdateScheduler.start();
   }
+  // Reconcile persisted bot jobs even if the owner never opens the preview after restart.
+  void recoverBotsAtStartup(() => registry.invoke('bots:status', undefined, 'desktop'), log);
+
+  await Promise.all([
+    analyticsReady,
+    searchReady,
+    knowledgeUsageReady,
+    gatewayReady,
+    terminalsReady,
+    controlJournalReady
+  ]);
 
   const watchRenderer = (contents: Electron.WebContents) => {
     forgetVisibleOnRendererReset(contents, desktopFocus);
@@ -680,16 +765,19 @@ async function main(): Promise<void> {
     contents.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument) cancelEnable();
     });
+    contents.on('did-finish-load', () => {
+      processes.republishSummary();
+    });
     contents.on('render-process-gone', cancelEnable);
     contents.once('destroyed', cancelEnable);
   };
   const winController = new MainWindowController({
     appName: APP_NAME,
     appRoot,
-    preloadPath: resolvePreloadPath(here),
-    rendererFile,
-    rendererEntry,
-    rendererDocument,
+    preloadPath: resolvePreloadPath(assetDir),
+    rendererFile: activeRendererFile,
+    rendererEntry: activeRendererEntry,
+    rendererDocument: activeRendererDocument,
     isDev,
     e2eQuiet,
     identity,
@@ -728,7 +816,26 @@ async function main(): Promise<void> {
   // application menu because the system requires one for the app menu and standard shortcuts.
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
 
+  // Desktop owner only: routine management is not exposed over the remote transport.
+  const disposeRoutineIpc = registerRoutineHandlers<IpcMainInvokeEvent>(ipcMain, routines,
+    () => currentWindow()?.webContents, (channel, payload) => pushToRenderer(currentWindow(), channel, payload));
+  void routines.start().catch((error) => log('warn', `routines: startup failed: ${describeError(error)}`));
+
   winController.open();
+  // Resume the relay connection across restarts AFTER opening the window so a slow/offline relay
+  // never blocks first paint; check quitting and current settings right before connecting so
+  // Disable/Quit wins. The relay is always relayUrl().
+  const activeRemoteHost = remoteHost;
+  if (settings.get().remote?.enabled && activeRemoteHost) {
+    void (async () => {
+      try {
+        if (quitting || !settings.get().remote?.enabled) return;
+        await activeRemoteHost.enable(relayUrl());
+      } catch (e) {
+        log('warn', `remote reconnect after startup failed: ${describeError(e)}`);
+      }
+    })();
+  }
   setTimeout(() => { void pullRequests?.refresh({ ifStale: true }); }, ANALYTICS_FIRST_SYNC_MS).unref();
   // A sign-in kept on this computer renews in the background; Settings shows "restoring" meanwhile.
   void vocsAccount.restore().catch(() => undefined);
@@ -738,7 +845,10 @@ async function main(): Promise<void> {
   // History written before a fork stopped inheriting its source's spend is corrected here rather
   // than in `analytics.load` with the other repairs: this one reads every transcript, so it runs
   // asynchronously once the window is up.
-  if (analytics.forkSweepPending) void reconcileForkInheritance(analytics, store, logTo);
+  if (analytics.forkSweepPending) void reconcileForkInheritance(analytics, {
+    list: ordinary.list, readTranscript: ordinary.transcript,
+    repriceTurns: store.repriceTurns.bind(store), persist: store.persist.bind(store)
+  }, logTo);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) winController.open();
@@ -748,16 +858,17 @@ async function main(): Promise<void> {
     log('debug', 'all windows closed');
     if (process.platform !== 'darwin') app.quit();
   });
-  let quitting = false;
   app.on('before-quit', (e) => {
     if (quitting) return;
     quitting = true;
     e.preventDefault();
-    void runGracefulShutdown({
+    harnessUpdateScheduler?.stop();
+    disposeRoutineIpc();
+    const routineDrain = withTimeout(routines.stop(), 3000, 'Routine shutdown').catch((error) => log('warn', describeError(error)));
+    void routineDrain.then(() => runGracefulShutdown({
       localControl,
       keepAwake,
       updater,
-      remoteMirror,
       analyticsSync,
       remoteHost,
       sessions,
@@ -770,12 +881,11 @@ async function main(): Promise<void> {
       passiveLearning,
       memoryStore,
       knowledgeUsage,
-      webServer,
       registry,
       sharedGitnexus,
       processes,
       log: logTo
-    }).then(() => app.exit(0));
+    })).then(() => app.exit(0));
   });
 }
 

@@ -11,13 +11,7 @@ const cli = (args: string[], input = '') => spawnSync(process.execPath, ['script
 
 describe('Builder lifecycle scope', () => {
   it.each([
-    ['resources/skills/vcore/scripts/builders.mjs', true],
-    ['resources/skills/vcore/scripts/helpers/nested.mjs', true],
-    ['resources/skills/vcore/scripts/.helpers/config.json', true],
-    ['resources/skills/vfeature/pi/builder-wake.ts', true],
-    ['resources/skills/vfeature/pi/nested/extension.ts', true],
-    // These suites invoke builders.mjs; v-playbooks only checks prose/file presence.
-    ['tests/playbook-acceptance.test.ts', true],
+    ['src/main/skill-pack-bundle.ts', true],
     ['tests/playbook-builders.test.ts', true],
     ['tests/playbook-builders-cleanup.test.ts', true],
     ['tests/pi-builder-wake.test.ts', true],
@@ -26,9 +20,6 @@ describe('Builder lifecycle scope', () => {
     ['tests/process-snapshot.test.ts', false],
     ['tests/playbook-builders-helper.ts', false],
     ['tests/playbook-builders/nested.test.ts', false],
-    ['resources/skills/vcore/scripts-extra/builders.mjs', false],
-    ['resources/skills/vfeature/pi-extra/builder-wake.ts', false],
-    ['resources/skills/vfeature/SKILL.md', false],
     ['resources/pi/builder-wake.ts', false],
     ['.github/workflows/ci.yml', false],
     ['scripts/builder-lifecycle-scope.mjs', false],
@@ -53,8 +44,7 @@ describe('Builder lifecycle scope', () => {
     expect(result.status, result.stderr).toBe(0);
     const files = result.stdout.trimEnd().split('\n');
     expect(files).toEqual(expect.arrayContaining([
-      'tests/pi-builder-wake.test.ts', 'tests/playbook-builders-cleanup.test.ts', 'tests/playbook-builders.test.ts',
-      'tests/playbook-acceptance.test.ts'
+      'tests/pi-builder-wake.test.ts', 'tests/playbook-builders-cleanup.test.ts', 'tests/playbook-builders.test.ts'
     ]));
     expect(new Set(files).size).toBe(files.length);
     expect(files.every(matchesBuilderLifecyclePath)).toBe(true);

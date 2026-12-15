@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createQuestionTool, parseQuestionInput, parseQuestionPayload, QUESTION_MARKER, type QuestionPayload } from '../resources/pi/question-tool';
 import { PiAdapter } from '../src/main/harness/pi';
-import type { HarnessContext } from '../src/main/harness/types';
-import type { ApprovalDecision } from '../src/shared/types';
+import type { ApprovalDecision, SessionMeta } from '../src/shared/types';
+import { makeTestHarnessContext } from './support/harness-context';
 
 const input = { question: 'Which environment?', options: [{ label: 'staging', description: 'Preview the release.' }, { label: 'production', description: 'Update the public service.' }] };
 const payload: QuestionPayload = { ...input, header: 'Deployment', version: 1, nonce: 'question-runtime', toolCallId: 'tool-question' };
@@ -16,7 +16,7 @@ afterEach(() => vi.unstubAllEnvs());
 function host(decision: ApprovalDecision = { optionId: 'allow', answers: { answer: 'staging' }, note: 'Wait for Friday.' }) {
   const requestApproval = vi.fn(async () => decision);
   const log = vi.fn();
-  const ctx = { session: () => ({ cwd: '/repo', usage: {} }), requestApproval, log, emit: vi.fn() } as unknown as HarnessContext;
+  const ctx = makeTestHarnessContext({ session: () => ({ cwd: '/repo', usage: {} }) as SessionMeta, requestApproval, log, emit: vi.fn() });
   const adapter = new PiAdapter(ctx);
   const access = adapter as unknown as { handleUiRequest(request: object): Promise<void>; extensionNonce: string; write(message: object): void };
   access.extensionNonce = 'question-runtime';

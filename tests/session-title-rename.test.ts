@@ -105,7 +105,7 @@ async function makeManager(
 }
 
 const create = (manager: SessionManager, extra: Record<string, unknown> = {}) =>
-  manager.create({ config: { harness: 'native', projectRoot: path.join(tmpRoot, 'proj'), permissionMode: 'ask' }, ...extra } as never);
+  manager.create({ config: { harness: 'pi', projectRoot: path.join(tmpRoot, 'proj'), permissionMode: 'ask' }, ...extra } as never);
 
 function finishTurn(status: Extract<TranscriptItem, { kind: 'turn' }>['status'], text: string): void {
   const { ctx } = mocks.sent.at(-1)!;

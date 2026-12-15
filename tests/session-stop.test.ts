@@ -2,6 +2,12 @@
  * Stop, disposal and quit for a session's runtime: a Stop never hangs on a runtime that is slow to
  * shut down or still starting, what a disposing runtime reports is still recorded, and a runtime
  * that has been superseded can no longer touch the session.
+ *
+ * The `L3:` case is the formal check for session completion ownership (a bounded fast-check model,
+ * not exhaustive proof): once a replacement runtime starts, no superseded runtime can publish a
+ * completed turn or persist it to the transcript. It does not assert that shutdown completions are
+ * suppressed before replacement. The model does not cover overlapping calls, hung startup or
+ * disposal, process restart, controlled sessions, or vendor protocols.
  */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -31,7 +37,7 @@ function scripted(ctx: HarnessContext) {
   const runtime = {
     ctx,
     adapter: {
-      id: 'native', busy: false,
+      id: 'pi', busy: false,
       start: vi.fn<HarnessAdapter['start']>(async () => undefined),
       send: vi.fn(async (_input: UserInput) => { ctx.emit({ type: 'status', status: 'running' }); }),
       interrupt: vi.fn(async () => undefined),
@@ -60,7 +66,7 @@ function dependencies(sessionStore: SessionStore) {
 }
 
 function request(projectRoot = root): CreateSessionRequest {
-  return { title: 'Ordinary', config: { harness: 'native', projectRoot, permissionMode: 'full-auto', model: { provider: 'local', model: 'exact-model' } } };
+  return { title: 'Ordinary', config: { harness: 'pi', projectRoot, permissionMode: 'full-auto', model: { provider: 'local', model: 'exact-model' } } };
 }
 
 const within = <T>(promise: Promise<T>, ms = 2_000) => Promise.race([promise.then(() => 'settled' as const), new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), ms))]);

@@ -3,13 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { HarnessId } from '../../../shared/types';
 import { HARNESS_BY_ID } from '../../../shared/harness-meta';
 import { harnessStatus, type HarnessSetupStatus, type LoginHarnessId } from '../../../shared/harness-setup';
-import { canInvoke, invoke, invokeErrorMessage, isWeb } from '../api';
+import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { useStore } from '../store';
 import { Badge, Button, Icon, Spinner } from './ui';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const loginLabels: Record<LoginHarnessId, string> = {
-  claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Open Pi sign-in', antigravity: 'Sign in with Google', cursor: 'Sign in with Cursor'
+  claude: 'Sign in with Claude', codex: 'Sign in with ChatGPT', pi: 'Open Pi sign-in', antigravity: 'Sign in with Google', cursor: 'Sign in with Cursor', freehand: 'Connect FreeHand'
 };
 
 export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
@@ -27,7 +27,7 @@ export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
   const change = useRef(onChange);
   change.current = onChange;
   const canOpenUsage = harness === 'antigravity' && status?.availability.available === true &&
-    status.availability.authenticated === true && !awaitingLogin && !isWeb && canInvoke('subscriptions:openUsage');
+    status.availability.authenticated === true && !awaitingLogin && canInvoke('subscriptions:openUsage');
 
   const check = async () => {
     const request = ++generation.current;
@@ -74,7 +74,7 @@ export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
     }
   };
 
-  const canLogin = harness !== 'cursor' || (!isWeb && canInvoke('harness:login'));
+  const canLogin = harness !== 'cursor' || canInvoke('harness:login');
   const login = async (device = false) => {
     if (!status?.loginId || busy || !canLogin) return;
     const request = ++generation.current;
@@ -149,7 +149,7 @@ export function HarnessSetup({ harness, refreshToken = 0, onChange }: {
       {!status.availability.available && <>
         {status.installId && <Button disabled={!!busy || !status.canInstall} onClick={() => void install()}>Install {status.installId === 'dsh' ? 'DeepSeek Harness' : HARNESS_BY_ID[harness].name}</Button>}
         {status.installReason && <p className="small">{status.installReason}</p>}
-        {!status.installReason && status.installId && <p className="muted small">Downloads the vendor’s npm package into Vocs Code’s own runtime folder. No SDK development setup is needed.</p>}
+        {!status.installReason && status.installId && <p className="muted small">{harness === 'freehand' ? 'Installs FreeHand in a private Python environment. Windows uses your default WSL2 distribution. ChatGPT sign-in and Anthropic API keys are separate billing options.' : 'Downloads the vendor’s npm package into Vocs Code’s own runtime folder. No SDK development setup is needed.'}</p>}
       </>}
       <ul className="setup-requirements" aria-label="Prerequisites">
         {status.requirements.map((r) => <li key={r.id}>

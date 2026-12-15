@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { changedFiles, fullRunReason, resolveBase } from './test-changed-scope.mjs';
+import { changedFiles, CSS_LAYER_SUITE, fullRunReason, rendererCssChanged, resolveBase } from './test-changed-scope.mjs';
 import { resolveVitestBin } from './vitest-bin.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,15 +39,25 @@ function compareCodeUnits(a, b) {
 
 const reason = fullRunReason(planOnly ? [...changed].sort(compareCodeUnits) : changed);
 const scope = reason ? [] : ['--changed', base, '--passWithNoTests'];
+const requiresCss = rendererCssChanged(changed);
+
+function withCss(action, listFile) {
+  return spawnSync(process.execPath, [path.join(root, 'scripts/test-changed-selected.mjs')], {
+    cwd: root,
+    input: JSON.stringify({ action, base: reason ? undefined : base, listFile }),
+    stdio: ['pipe', listFile ? 'ignore' : 'inherit', 'inherit'],
+  });
+}
 
 function discoverSuites() {
   // Like test:pr, use Vitest's JSON file rather than stdout (config can print logs).
   const dir = mkdtempSync(path.join(tmpdir(), 'vocs-test-plan-'));
   try {
     const list = path.join(dir, 'list.json');
-    const run = spawnSync(process.execPath, [vitest, 'list', '--filesOnly', ...scope, ...excludeLive, `--json=${list}`], {
-      cwd: root, stdio: ['ignore', 'ignore', 'inherit'],
-    });
+    const run = requiresCss ? withCss('list', list)
+      : spawnSync(process.execPath, [vitest, 'list', '--filesOnly', ...scope, ...excludeLive, `--json=${list}`], {
+        cwd: root, stdio: ['ignore', 'ignore', 'inherit'],
+      });
     if (run.error) throw run.error;
     if (run.status !== 0) throw new Error(`Vitest listing failed (${run.signal ?? run.status})`);
     const entries = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(list)));
@@ -96,7 +106,10 @@ if (planOnly) {
   log(reason
     ? `${reason} changed on this branch or worktree: ${action} the full offline suite.`
     : `${changed.length} file(s) changed against ${baseRef}: ${action} affected offline test files.`);
-  const run = spawnSync(process.execPath, [vitest, ...command, ...scope, ...excludeLive, ...args], { cwd: root, stdio: 'inherit' });
+  // Extra arguments keep the existing Vitest CLI semantics, including narrowing by file filter.
+  if (requiresCss && !reason && args.length) console.error(`Arguments given; not adding ${CSS_LAYER_SUITE} outside Vitest's import graph.`);
+  const run = requiresCss && !args.length ? withCss(listOnly ? 'list' : 'run')
+    : spawnSync(process.execPath, [vitest, ...command, ...scope, ...excludeLive, ...args], { cwd: root, stdio: 'inherit' });
   if (run.error) throw run.error;
   process.exit(run.status ?? 1);
 }

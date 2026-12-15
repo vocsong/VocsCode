@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AnalyticsSummary } from '../../../shared/types';
-import { canInvoke, invoke, isWeb, on } from '../api';
+import { canInvoke, invoke, on } from '../api';
 import { relTime } from '../format';
 import { useStore } from '../store';
 import { AnalyticsTabBody, AnalyticsTabs } from './analytics/AnalyticsView';
@@ -60,7 +60,7 @@ export function AnalyticsDashboard() {
 
   useEffect(() => {
     setPullRequestRefreshError(null);
-    if (tab !== 'pullRequests' || isWeb || !canInvoke('analytics:refreshPullRequests')) return;
+    if (tab !== 'pullRequests' || !canInvoke('analytics:refreshPullRequests')) return;
     let active = true;
     // Refresh publishes status and data changes through sessionsChanged. Keep the same throttle.
     void invoke('analytics:refreshPullRequests', undefined).catch((e: unknown) => {

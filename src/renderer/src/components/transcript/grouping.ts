@@ -1,8 +1,9 @@
 /** Pure transcript grouping, chunk comparison, link-kind routing, and scroll-pinning helpers. */
 import { imageMimeType } from '../../../../shared/image-files';
 import type { SessionMeta, TranscriptItem } from '../../../../shared/types';
-import { isWeb, platform } from '../../api';
+import { platform } from '../../api';
 import { workspaceRelativePath } from '../../file-refs';
+import { findCachedTranscriptAncestor } from '../../transcript-delta';
 import type { RenderChunk } from '../../transcript-window';
 
 export type ToolItem = Extract<TranscriptItem, { kind: 'tool' }>;
@@ -40,22 +41,27 @@ export function pinnedPromptIndex(userChunks: number[], tops: number[], base: nu
 }
 
 export function canOpenTranscriptPullRequest(session: SessionMeta | undefined, activeId: string | null): boolean {
-  return !isWeb && !!session && session.id === activeId;
+  return !!session && session.id === activeId;
 }
 
 /** Mirrors revealFile's routing without reading or resolving files ahead of a click. */
-export function transcriptFileKind(path: string, root: string, canRevealOutside: boolean) {
+export function transcriptFileKind(path: string, root: string, canOpenOutside: boolean) {
   const target = path.trim();
   if (!target || /^[\\/]{2}/.test(target)) return;
   const relative = workspaceRelativePath(root, target);
   if (relative === null) {
     const drivePath = /^[A-Za-z]:[\\/]/.test(target);
     const local = platform === 'win32' ? drivePath : target.startsWith('/') || (platform === 'unknown' && drivePath);
-    if (canRevealOutside && local) return 'explorer';
-    return;
+    if (!canOpenOutside || !local) return;
+    // A page opens in the browser; a picture opens in the lightbox; anything else previews here
+    // read-only. None of them is left as dead text for being outside the session folder.
+    if (/\.(?:html?|xhtml)$/i.test(target)) return 'html-file';
+    return imageMimeType(target) ? 'external-image' : 'external-file';
   }
   if (relative === '' || /[\\/]$/.test(target)) return 'folder';
-  return imageMimeType(relative) ? 'image-file' : 'file';
+  if (imageMimeType(relative)) return 'image-file';
+  // An HTML file opens in the browser: reading its source here would show markup, not the page.
+  return /\.(?:html?|xhtml)$/i.test(relative) ? 'html-file' : 'file';
 }
 
 export const isRunningEntry = (item: TranscriptItem): boolean =>
@@ -97,20 +103,99 @@ export function isWorkItem(item: TranscriptItem): boolean {
  * "Worked" header over nothing. With `showThinking` off a thinking-only row has nothing to render,
  * so it makes no row at all.
  */
+interface TurnBoundary {
+  /** First item index of the new turn (work buffer is empty and turnStart === chunkIdx here). */
+  itemIdx: number;
+  chunkIdx: number;
+}
+
+interface GroupedCacheEntry {
+  chunks: RenderChunk[];
+  boundaries: TurnBoundary[];
+}
+
+const groupCacheTrue = new WeakMap<readonly TranscriptItem[], GroupedCacheEntry>();
+const groupCacheFalse = new WeakMap<readonly TranscriptItem[], GroupedCacheEntry>();
+const chunkDeltaEdges = new WeakMap<readonly RenderChunk[], { prev: readonly RenderChunk[]; minChangedChunk: number }>();
+
+/** Returns the smallest chunk index that changed since `prev`, or -1 when `chunks` is not derived from `prev`. */
+export function chunkDeltaStart(chunks: readonly RenderChunk[], prev: readonly RenderChunk[]): number {
+  if (chunks === prev) return chunks.length;
+  let cursor = chunks;
+  let minChanged = chunks.length;
+  for (let hop = 0; hop < 32; hop++) {
+    const edge = chunkDeltaEdges.get(cursor);
+    if (!edge) return -1;
+    if (edge.minChangedChunk < minChanged) minChanged = edge.minChangedChunk;
+    if (edge.prev === prev) return minChanged;
+    cursor = edge.prev;
+  }
+  return -1;
+}
+
+/** Largest boundary index whose `itemIdx <= target`, or -1 if none. */
+function findBoundaryAtOrBefore(boundaries: readonly TurnBoundary[], target: number): number {
+  let lo = 0;
+  let hi = boundaries.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const b = boundaries[mid];
+    if (b && b.itemIdx <= target) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
 export function groupTranscript(items: TranscriptItem[], showThinking = true): RenderChunk[] {
-  const chunks: RenderChunk[] = [];
-  let work: TranscriptItem[] = [];
-  /** Where the current turn's chunks begin: just past the last user or turn row. */
+  const cache = showThinking ? groupCacheTrue : groupCacheFalse;
+  const exact = cache.get(items);
+  if (exact) return exact.chunks;
+
+  let chunks: RenderChunk[] = [];
+  let boundaries: TurnBoundary[] = [];
+  let startItem = 0;
   let turnStart = 0;
+  let prevChunks: readonly RenderChunk[] | null = null;
+  let resumeChunk = 0;
+
+  const ancestor = findCachedTranscriptAncestor(items, (list) => cache.get(list));
+  if (ancestor && ancestor.minChangedIndex > 0) {
+    const bIdx = findBoundaryAtOrBefore(ancestor.cached.boundaries, ancestor.minChangedIndex);
+    if (bIdx >= 0) {
+      const boundary = ancestor.cached.boundaries[bIdx];
+      if (boundary) {
+        chunks = ancestor.cached.chunks.slice(0, boundary.chunkIdx);
+        boundaries = ancestor.cached.boundaries.slice(0, bIdx + 1);
+        startItem = boundary.itemIdx;
+        turnStart = boundary.chunkIdx;
+        prevChunks = ancestor.cached.chunks;
+        resumeChunk = boundary.chunkIdx;
+      }
+    }
+  }
+
+  let work: TranscriptItem[] = [];
   const flush = (closedBy?: TranscriptItem) => {
     if (!work.length) return;
     // Reasoning that leads straight into a message belongs with that message, not with the steps
     // before it: a harness that reasons on a row of its own then reads like one that reasons on
     // the message's row. Until the message arrives it stays with the live work.
     let end = work.length;
-    if (closedBy?.kind === 'assistant') while (end > 0 && isThinkingOnly(work[end - 1]!)) end--;
+    if (closedBy?.kind === 'assistant') {
+      while (end > 0) {
+        const lastWork = work[end - 1];
+        if (!lastWork || !isThinkingOnly(lastWork)) break;
+        end--;
+      }
+    }
     const entries = work.slice(0, end);
-    if (entries.some(isStep)) chunks.push({ kind: 'work', id: entries[0]!.id, entries });
+    const firstEntry = entries[0];
+    if (firstEntry && entries.some(isStep)) chunks.push({ kind: 'work', id: firstEntry.id, entries });
     else end = 0;
     for (const item of work.slice(end)) chunks.push({ kind: 'single', item });
     work = [];
@@ -121,10 +206,19 @@ export function groupTranscript(items: TranscriptItem[], showThinking = true): R
    * row carries it instead.
    */
   const attachTurn = (turn: Extract<TranscriptItem, { kind: 'turn' }>) => {
-    const stretches = chunks.slice(turnStart).filter((c): c is Extract<RenderChunk, { kind: 'work' }> => c.kind === 'work');
-    if (stretches.length === 1) stretches[0]!.turn = { status: turn.status, durationMs: turn.durationMs };
+    let singleWork: Extract<RenderChunk, { kind: 'work' }> | null = null;
+    for (let i = turnStart; i < chunks.length; i++) {
+      const c = chunks[i];
+      if (c && c.kind === 'work') {
+        if (singleWork) return;
+        singleWork = c;
+      }
+    }
+    if (singleWork) singleWork.turn = { status: turn.status, durationMs: turn.durationMs };
   };
-  for (const item of items) {
+  for (let i = startItem; i < items.length; i++) {
+    const item = items[i];
+    if (!item) continue;
     if (item.kind === 'assistant' && isThinkingOnly(item) && !(showThinking && item.thinking)) continue;
     if (isWorkItem(item)) {
       work.push(item);
@@ -133,9 +227,14 @@ export function groupTranscript(items: TranscriptItem[], showThinking = true): R
     flush(item);
     if (item.kind === 'turn') attachTurn(item);
     chunks.push({ kind: 'single', item });
-    if (item.kind === 'turn' || item.kind === 'user') turnStart = chunks.length;
+    if (item.kind === 'turn' || item.kind === 'user') {
+      turnStart = chunks.length;
+      boundaries.push({ itemIdx: i + 1, chunkIdx: chunks.length });
+    }
   }
   flush();
+  cache.set(items, { chunks, boundaries });
+  if (prevChunks) chunkDeltaEdges.set(chunks, { prev: prevChunks, minChangedChunk: resumeChunk });
   return chunks;
 }
 
