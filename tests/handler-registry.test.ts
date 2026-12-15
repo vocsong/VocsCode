@@ -864,6 +864,54 @@ describe('handler registry', () => {
     }
   });
 
+  it.each(['git:mergeCard', 'git:mergePreview', 'git:mergePullRequest'])('requires the desktop actor before parsing %s', async channel => {
+    const { registry } = stubDeps();
+    for (const actor of ['agent', 'user'] as const) {
+      await expect(registry.invoke(channel, { actor: 'desktop' }, actor)).rejects.toThrow(/desktop owner/);
+    }
+  });
+
+  it('binds a decision to the pending host item, serializes clicks and keeps a failed squash pending', async () => {
+    const { registry, deps } = stubDeps();
+    const sessionId = 's_test';
+    const target = { url: 'https://github.com/acme/repo/pull/42', head: 'a'.repeat(40), base: 'main' };
+    const request = { ...target, sessionId, source: 'tool' as const, summary: 'Ready', reason: 'Owner' };
+    const card = { id: 'm', kind: 'info', level: 'info', text: 'Request', ts: 1, mergeRequest: request } as const;
+    const input = { sessionId, itemId: card.id, action: 'squash', ...target, title: 'Title', body: '' };
+    const transcript = vi.fn<typeof deps.sessions.transcript>().mockResolvedValue([card]);
+    const resolveMergeCard = vi.fn();
+    Object.assign(deps.sessions, { transcript, resolveMergeCard, note: vi.fn() });
+    const meta = deps.sessions.get(sessionId);
+    if (!meta) throw new Error('Missing fixture');
+    const decide = (patch = {}) => registry.invoke('git:mergeCard', { ...input, ...patch }, 'desktop');
+    const capture = vi.spyOn(runtime, 'runCapture').mockRejectedValue(new Error('Offline'));
+    const which = vi.spyOn(runtime, 'which').mockReturnValue('fake-gh');
+    try {
+      meta.archived = true;
+      await expect(decide()).rejects.toThrow(/Unavailable/);
+      meta.archived = false;
+      meta.config.permissionMode = 'plan';
+      await expect(decide()).rejects.toThrow(/Unavailable/);
+      meta.config.permissionMode = 'ask';
+      expect(transcript).not.toHaveBeenCalled();
+      for (const patch of [{ sessionId: 'other' }, { outcome: 'dismissed' as const }, { outcome: 'merged' as const }]) {
+        transcript.mockResolvedValueOnce([{ ...card, mergeRequest: { ...request, ...patch } }]);
+        await expect(decide()).rejects.toThrow(/no longer pending/);
+      }
+      for (const patch of [{ url: target.url.replace('acme', 'other') }, { head: 'b'.repeat(40) }, { base: 'other' }]) {
+        await expect(decide(patch)).rejects.toThrow(/original target/);
+      }
+      expect(capture).not.toHaveBeenCalled();
+      const first = decide();
+      await expect(decide()).rejects.toThrow(/already being handled/);
+      await expect(first).resolves.toMatchObject({ ok: false });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(resolveMergeCard).not.toHaveBeenCalled();
+      await registry.invoke('git:mergeCard', { sessionId, itemId: card.id, action: 'dismiss' }, 'desktop');
+      expect(resolveMergeCard).toHaveBeenCalledExactlyOnceWith(sessionId, card, 'dismissed');
+    } finally { capture.mockRestore(); which.mockRestore(); }
+  });
+
   it('rejects invalid dialog merges through desktop dispatch before running gh', async () => {
     const { registry } = stubDeps();
     const target = { sessionId: 's_test', url: 'https://github.com/acme/repo/pull/42' };

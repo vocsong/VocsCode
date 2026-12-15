@@ -19,6 +19,8 @@ import type {
   TranscriptItem,
   UserInput
 } from '../shared/types';
+import { handoffSuggestion, mergeSuggestion } from './merge-suggestion';
+import { MergeGateway } from './mcp/merge-gateway';
 import { branchNameFromText, branchSlug, normalizeBranchPrefix } from '../shared/branch-prefix';
 import { fastModeSupport } from '../shared/fast-mode';
 import { HARNESS_BY_ID, assertPermissionModeOffered, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
@@ -313,6 +315,34 @@ export class SessionManager {
   note(id: string, text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
     assertOrdinarySession(this.get(id), id);
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
+  }
+
+  private readonly mergeGateway = new MergeGateway();
+
+  private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff'): boolean {
+    const meta = this.get(id);
+    const active = this.active.get(id);
+    if (!meta || !active || active.tearingDown || active.sharedSkillTurn || this.controlled.has(id) || isManagedSession(meta) ||
+        meta.archived || meta.config.permissionMode === 'plan') return false;
+    const settings = this.settings();
+    if (settings.mcpDisabledBuiltins?.includes('vocs-merge') || settings.mcpProjectState?.[meta.config.projectRoot]?.disabledBuiltin?.includes('vocs-merge')) return false;
+    const parsed = mergeSuggestion.safeParse(input);
+    if (!parsed.success) return false;
+    const request = parsed.data;
+    for (const item of active.liveItems.values()) {
+      const previous = item.kind === 'info' && item.mergeRequest;
+      if (previous && !previous.outcome && previous.url === request.url && previous.head === request.head && previous.base === request.base) return true;
+    }
+    this.emit(id, { type: 'item.upsert', item: {
+      kind: 'info', level: 'info', id: shortId('merge_'), ts: Date.now(), text: `Merge requested: ${request.url} — ${request.summary}`,
+      mergeRequest: { ...request, sessionId: id, source }
+    } });
+    return true;
+  }
+
+  resolveMergeCard(id: string, item: Extract<TranscriptItem, { kind: 'info' }>, outcome: 'merged' | 'dismissed'): void {
+    if (!item.mergeRequest || item.mergeRequest.sessionId !== id || item.mergeRequest.outcome) throw new Error('This merge request is no longer pending.');
+    this.emit(id, { type: 'item.upsert', item: { ...item, text: `Merge request ${outcome}: ${item.mergeRequest.url}`, mergeRequest: { ...item.mergeRequest, outcome } } });
   }
 
   /** PRs this session itself referenced in its transcript (stat-cached per file revision). */
@@ -1135,6 +1165,8 @@ export class SessionManager {
             getSecret: this.deps.getSecret,
             sharedGitnexus: this.deps.sharedGitnexus,
             gitnexusProxyPath: this.deps.gitnexusProxyPath,
+            mergeServerPath: this.deps.mergeServerPath,
+            mergeEndpoint: () => this.mergeGateway.open(id, available, (input) => this.postMergeRequest(id, input, 'tool')),
             memoryServerPath: this.deps.memoryServerPath,
             memoryUserData: this.deps.memoryUserData,
             memoryGateway: (sessionId) => available() ? this.deps.memoryGateway?.(sessionId) ?? null : null,
@@ -1913,6 +1945,7 @@ export class SessionManager {
   private disposeRuntime(id: string, active: ActiveSession, status: 'idle' | 'stopped' | 'error' = 'stopped'): Promise<void> {
     // A late dispose from a retired runtime must never revoke its replacement's capability.
     if (this.active.get(id) === active) {
+      this.mergeGateway.revoke(id);
       this.deps.revokeMemoryGateway?.(id);
     }
     return this.retireOrdinary(id, active, status === 'idle');
@@ -2313,6 +2346,9 @@ export class SessionManager {
           revisions.set(item.id, (revisions.get(item.id) ?? 0) + 1);
           active.dirty.add(item.id);
           if (item.kind === 'assistant' && item.text) active.lastAssistantText = item.text;
+          if (item.kind === 'assistant' || item.kind === 'tool' || item.kind === 'user') {
+            active.mergeHandoffText = item.kind === 'assistant' && !item.streaming && (!item.phase || item.phase === 'final') ? item.text : undefined;
+          }
         }
         const streaming = item.kind === 'assistant' && item.streaming;
         if (active && item.kind === 'assistant') {
@@ -2570,6 +2606,12 @@ export class SessionManager {
     const text = active?.lastAssistantText ?? '';
     if (active) active.lastAssistantText = '';
     const skipFollowup = this.controlled.has(meta.id) || !!active?.sharedSkillTurn;
+    const handoff = active?.mergeHandoffText;
+    if (active) active.mergeHandoffText = undefined;
+    if (handoff && !skipFollowup && turn.status === 'completed' && (meta.config.harness === 'cursor' || meta.config.harness === 'codex-exec')) {
+      const request = handoffSuggestion(handoff);
+      if (request) this.postMergeRequest(meta.id, request, 'handoff');
+    }
     const scan = this.deps.scanTurnBuilders;
     if (!scan || !active || meta.archived || this.controlled.has(meta.id) || turn.status === 'interrupted') {
       this.finishTurnNotice(meta, turn, active, text, skipFollowup);

@@ -2,7 +2,7 @@
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import { z } from 'zod';
 import { isBotsChannel } from '../shared/bots';
-import { PUSH_CHANNELS } from '../shared/ipc';
+import { isPrMergeChannel, PUSH_CHANNELS } from '../shared/ipc';
 import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
@@ -36,6 +36,7 @@ import type { VocsAccountBroker } from './vocs-account';
 const SHARED_SKILLS_OWNER_REFUSAL = 'Shared skills require the local desktop owner in the trusted desktop page.';
 
 export function frameOwnerRefusal(channel: string, req: unknown): string | undefined {
+  if (isPrMergeChannel(channel)) return 'PR merging requires the local desktop owner in the trusted desktop page.';
   if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner in the trusted desktop page.';
   if (channel.startsWith('sharedSkills:')) return SHARED_SKILLS_OWNER_REFUSAL;
   if (isIntelligenceOwnerRequest(channel, req)) return 'Intelligence settings and memory management require the local desktop owner.';
@@ -203,7 +204,7 @@ export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): Handle
     if (ownerRefusal) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
-      const trustedPageOwner = isBotsChannel(channel) || channel.startsWith('sharedSkills:');
+      const trustedPageOwner = isBotsChannel(channel) || isPrMergeChannel(channel) || channel.startsWith('sharedSkills:');
       const requiresAttachedFrame = trustedPageOwner || channel.startsWith('subscriptions:');
       if (!contents || event.sender !== contents || frame !== contents.mainFrame || requiresAttachedFrame && (!frame || frame.detached)) {
         throw new Error(ownerRefusal);

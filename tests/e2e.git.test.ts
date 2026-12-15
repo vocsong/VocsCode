@@ -123,7 +123,8 @@ const GH_CMD = [
  * `seedRepo` runs after the initial commit so a test can add remotes, branches, and sessions.
  */
 async function seedAndLaunch(
-  { tag, panelWidth, assistantText = 'Hi', uiMode, seedRepo, windowBounds, openGit = true, sidebarSession }: {
+  { tag, panelWidth, assistantText = 'Hi', uiMode, seedRepo, windowBounds, openGit = true, sidebarSession, mergeSource }: {
+    mergeSource?: 'tool' | 'handoff';
     tag: string;
     panelWidth: number;
     openGit?: boolean;
@@ -175,6 +176,9 @@ async function seedAndLaunch(
     { id: 'u1', kind: 'user', ts: Date.now(), text: 'Hello' },
     { id: 'a1', kind: 'assistant', ts: Date.now(), text: assistantText }
   ];
+  if (mergeSource) items.push({ id: 'merge_test', kind: 'info', level: 'info', text: 'Merge requested', ts: Date.now(),
+    mergeRequest: { sessionId: sid, source: mergeSource, url: OPEN_PR.url, base: 'main', head: 'a'.repeat(40),
+      summary: 'Adds the widget to the panel. All tests passed.', reason: 'This changes access to the widget.' } });
   const sessions = [session, ...additionalSessions.map((meta, i) => ({
     ...session, ...meta, id: `${sid}-${i}`, updatedAt: session.updatedAt - i - 1
   }))];
@@ -262,6 +266,33 @@ describe.runIf(enabled)('sidebar PR status', () => {
 });
 
 describe.runIf(enabled)('git panel PR merge', () => {
+  it.each(['tool', 'handoff'] as const)('reopens a %s request and saves a single desktop decision', async (mergeSource) => {
+    let mutations = '';
+    const { app, win } = await seedAndLaunch({ tag: `inline-${mergeSource}`, panelWidth: 420, openGit: false, mergeSource,
+      seedRepo: project => { mutations = path.join(path.dirname(project), 'bin', 'mutations.jsonl'); } });
+    const card = win.getByRole('region', { name: 'Pull request handoff' });
+    const confirm = card.getByRole('button', { name: 'Confirm squash and merge' });
+    await confirm.waitFor({ timeout: 12_000 });
+    expect(await card.innerText()).toContain('acme/repo#7');
+    await card.getByText('Squash commit details').click();
+    expect(await card.innerText()).toContain('Ship the widget (#7)');
+    await fs.mkdir(shots, { recursive: true });
+    await card.screenshot({ path: path.join(shots, `inline-merge-${mergeSource}.png`) });
+    await expect(fs.access(mutations)).rejects.toMatchObject({ code: 'ENOENT' });
+    if (mergeSource === 'tool') await confirm.dblclick();
+    else await card.getByRole('button', { name: 'Dismiss' }).click();
+    const result = card.getByText(mergeSource === 'tool' ? 'Squashed and merged' : 'Merge request dismissed');
+    await result.waitFor({ timeout: 10_000 });
+    await win.reload();
+    await result.waitFor({ timeout: 12_000 });
+    expect(await confirm.count()).toBe(0);
+    if (mergeSource === 'tool') expect(JSON.parse(await fs.readFile(mutations, 'utf8'))).toEqual({
+      pullRequestId: 'PR_widget', mergeMethod: 'SQUASH', expectedHeadOid: 'a'.repeat(40), commitBody: 'Adds the widget to the panel.', commitHeadline: 'Ship the widget (#7)'
+    });
+    else await expect(fs.access(mutations)).rejects.toMatchObject({ code: 'ENOENT' });
+    await app.close();
+  }, 60_000);
+
   it.each(['SQUASH', 'MERGE'])('confirms %s with the reviewed message and exact head', async (method) => {
     const squash = method === 'SQUASH';
     let mutations = '';

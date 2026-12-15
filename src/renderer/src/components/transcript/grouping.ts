@@ -86,7 +86,7 @@ export const isStep = (item: TranscriptItem): boolean =>
 export function isWorkItem(item: TranscriptItem): boolean {
   if (isStep(item)) return true;
   // Warnings and errors are signals, not work: they stay on screen when the group is collapsed.
-  if (item.kind === 'info') return item.level === 'info';
+  if (item.kind === 'info') return item.level === 'info' && !item.mergeRequest;
   return isThinkingOnly(item);
 }
 

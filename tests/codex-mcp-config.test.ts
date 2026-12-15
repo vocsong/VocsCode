@@ -102,12 +102,14 @@ enabled = true
   expect(servers['cua-driver']).toEqual({ ...inherited['cua-driver'], enabled: false });
   expect(servers.personal).toEqual(inherited.personal);
   expect(servers['vocs-memory']).toMatchObject({ enabled: true, transport: { type: 'stdio', ...injected } });
-  // A Vocs MCP Hub connection is app-owned too: off unless this session is handed the proxy.
+  // Both gateways are app-owned: off unless this session is handed the corresponding proxy.
+  expect(servers['vocs-merge']).toMatchObject({ enabled: false, transport: { type: 'stdio', command: '' } });
   expect(servers['vocs-openrouter']).toMatchObject({ enabled: false, transport: { type: 'stdio', command: '' } });
   expect(config).toEqual({
     'vocs-memory': injected,
     gitnexus: { enabled: false },
     'cua-driver': { enabled: false },
+    'vocs-merge': { enabled: false, command: '' },
     'vocs-openrouter': { enabled: false, command: '' }
   });
   await fixture.expectUnchanged();

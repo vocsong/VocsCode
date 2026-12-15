@@ -1,6 +1,7 @@
 /** Codex app-server protocol item normalization, streaming delta buffers, and child subagent thread tracking. */
 import type { FileChange, OngoingItem, SessionEvent, TranscriptItem } from '../../shared/types';
-import { truncate } from '../util/async';
+import { shortId, truncate } from '../util/async';
+import { formatToolTitle, normalizePlanEntries } from './tool-presentation';
 
 export type FileChangeThreadItem = {
   type: 'fileChange';
@@ -91,6 +92,7 @@ export class CodexChildThreadTracker {
 /** Owns live Codex transcript items, applying streaming deltas and emitting shallow snapshots. */
 export class CodexItemTracker {
   private items = new Map<string, TranscriptItem>();
+  private fallbackPlanId: string | null = null;
 
   constructor(
     private readonly deps: {
@@ -147,6 +149,7 @@ export class CodexItemTracker {
           kind: 'tool',
           ts,
           name: 'shell',
+          title: formatToolTitle('shell'),
           hint: 'execute',
           summary: it.command,
           input: { command: it.command, cwd: it.cwd },
@@ -165,6 +168,7 @@ export class CodexItemTracker {
           kind: 'tool',
           ts,
           name: 'apply_patch',
+          title: formatToolTitle('apply_patch'),
           hint: 'edit',
           summary: changes.map((c) => c.path).join(', '),
           changes,
@@ -179,6 +183,7 @@ export class CodexItemTracker {
           kind: 'tool',
           ts,
           name: `${it.server}.${it.tool}`,
+          title: formatToolTitle(`${it.server}.${it.tool}`, it.arguments, { mcpServer: it.server, mcpTool: it.tool }),
           hint: 'mcp',
           input: it.arguments,
           summary: truncate(JSON.stringify(it.arguments ?? {}), 200, '…'),
@@ -195,6 +200,7 @@ export class CodexItemTracker {
           kind: 'tool',
           ts,
           name: it.tool,
+          title: formatToolTitle(it.tool, it.arguments),
           hint: 'other',
           input: it.arguments,
           summary: truncate(JSON.stringify(it.arguments ?? {}), 200, '…'),
@@ -205,7 +211,7 @@ export class CodexItemTracker {
       }
       case 'webSearch': {
         const it = item as Extract<ThreadItem, { type: 'webSearch' }>;
-        out = { id: it.id, kind: 'tool', ts, name: 'web_search', hint: 'fetch', summary: it.query ?? '', status: completed ? 'done' : 'running' };
+        out = { id: it.id, kind: 'tool', ts, name: 'web_search', title: formatToolTitle('web_search'), hint: 'fetch', summary: it.query ?? '', status: completed ? 'done' : 'running' };
         break;
       }
       case 'contextCompaction':
@@ -222,7 +228,8 @@ export class CodexItemTracker {
               ? `agent.${it.tool}`
               : 'Codex subagent';
         if (!completed) this.deps.onSubagentLabel(label);
-        out = { id: it.id, kind: 'tool', ts, name: typeof it.tool === 'string' ? `agent.${it.tool}` : 'subagent', hint: 'agent', input: it, summary: label, status: completed ? 'done' : 'running' };
+        const name = typeof it.tool === 'string' ? `agent.${it.tool}` : 'subagent';
+        out = { id: it.id, kind: 'tool', ts, name, title: formatToolTitle(name, it), hint: 'agent', input: it, summary: label, status: completed ? 'done' : 'running' };
         break;
       }
       case 'enteredReviewMode':
@@ -277,7 +284,15 @@ export class CodexItemTracker {
     }
   }
 
+  applyPlanUpdate(turnId: string | undefined, plan: unknown): void {
+    const entries = normalizePlanEntries(plan);
+    const id = turnId ? `plan_${turnId}` : (this.fallbackPlanId ??= shortId('plan_'));
+    if (!entries.length && !this.items.has(id)) return;
+    this.upsert({ id, kind: 'plan', ts: Date.now(), entries });
+  }
+
   finishStreaming(): void {
+    this.fallbackPlanId = null;
     for (const item of this.items.values()) {
       if (item.kind === 'assistant' && item.streaming) this.deps.emit({ type: 'item.upsert', item: { ...item, streaming: false } });
     }

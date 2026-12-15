@@ -7,7 +7,7 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { IpcChannel, IpcRequest, IpcResponse } from '../shared/ipc';
+import { isPrMergeChannel, type IpcChannel, type IpcRequest, type IpcResponse } from '../shared/ipc';
 import { isBotsChannel } from '../shared/bots';
 import { SharedSkillsStore } from './shared-skills';
 import { registerBotHandlers } from './handlers/bots';
@@ -49,6 +49,7 @@ export type { DesktopBridge, HandlerDeps, HandlerRegistry, OpenDialogOptions, Sa
  * two classifications in step.
  */
 export function desktopOwnerRefusal(channel: string, req: unknown): string | undefined {
+  if (isPrMergeChannel(channel)) return 'PR merges require the local desktop owner.';
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
   if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
   if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';

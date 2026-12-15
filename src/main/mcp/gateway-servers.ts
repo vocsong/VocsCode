@@ -11,6 +11,7 @@ export interface GatewayServer {
 
 /** App-owned stdio servers carrying per-session credentials. Pi's standalone mirror is pinned by tests. */
 export const GATEWAY_SERVERS: readonly GatewayServer[] = [
+  { id: 'vocs-merge', urlEnv: 'VOCS_MERGE_URL', credentialEnv: 'VOCS_MERGE_TOKEN', label: 'merge', title: 'Merge request' },
   { id: VOCS_MEMORY_SERVER_ID, urlEnv: MEMORY_GATEWAY_URL_ENV, credentialEnv: MEMORY_GATEWAY_TOKEN_ENV, label: 'memory', title: 'Memory' }
 ];
 

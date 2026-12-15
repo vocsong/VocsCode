@@ -12,6 +12,7 @@ import * as spawn from '../src/main/harness/spawn';
 const routes = {
   'git:summary': {}, 'git:diff': { path: 'fixture.txt', staged: false }, 'git:revert': { path: 'fixture.txt' }, 'git:stageAll': {},
   'git:commit': { message: 'Fixture commit' }, 'git:pr': { base: 'main' }, 'git:merge': { base: 'main' }, 'git:branches': {},
+  'git:mergeCard': { itemId: 'merge_1', action: 'dismiss' },
   'git:mergePreview': { url: 'https://github.com/o/r/pull/7' },
   'git:mergePullRequest': { url: 'https://github.com/o/r/pull/7', method: 'SQUASH', head: 'a'.repeat(40), base: 'main', title: 'Merge', body: '' },
   'git:worktrees': {}, 'git:checkout': { branch: 'fixture' }, 'git:branchesOverview': {}, 'git:setupStatus': {}, 'git:init': {},
