@@ -238,6 +238,22 @@ describe('acp adapter', () => {
     expect(h.meta.harnessRef.acpSessionId).toBe('saved');
   });
 
+  it.each([false, true])('applies FreeHand effort without a model selector (load: %s)', async (load) => {
+    const h = makeHarness({ harness: 'freehand', permissionMode: 'ask', ref: load ? { acpSessionId: 'fh' } : {} });
+    h.ctx.effort = () => h.meta.activeEffort ?? (load ? 'low' : undefined);
+    const option = { id: 'reasoning_effort', name: 'Effort', type: 'select', category: 'thought_level', currentValue: 'high',
+      options: ['low', 'high'].map(value => ({ name: value, value })) };
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on(load ? 'session/load' : 'session/new', () => ({ sessionId: 'fh', configOptions: [option] }));
+    h.agent.on('session/set_config_option', (params: AnyRecord) => ({ configOptions: [{ ...option, currentValue: params.value }] }));
+    await h.adapter.start();
+    expect(h.meta.activeEffort).toBe(load ? 'low' : 'high');
+    await h.adapter.setEffort(load ? 'high' : 'low');
+    const requests = h.agent.requests.filter(r => r.method === 'session/set_config_option');
+    expect(requests.map(r => r.params.value)).toEqual(load ? ['low', 'high'] : ['low']);
+    expect(h.events.some(e => e.type === 'models')).toBe(false);
+  });
+
   it('routes FreeHand MCP through an approved Bash call and revokes the binding when it ends', async () => {
     const h = makeHarness({ harness: 'freehand', permissionMode: 'ask', cwd: process.cwd() });
     h.ctx.mcpServers = async () => [{ def: { id: 'fixture', transport: 'stdio', command: process.execPath,

@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { isEffortLevel } from '../../shared/harness-meta';
 import type { HarnessAvailability, ModelInfo, ModelRef } from '../../shared/types';
 import type { RuntimeResolver } from '../runtime';
 
@@ -68,6 +69,7 @@ export async function installFreehand(runtime: RuntimeResolver) {
 export async function freehandModels(runtime: RuntimeResolver): Promise<{ models: ModelInfo[]; error?: string }> {
   try {
     const rows = z.array(z.object({ id: z.string().min(1), provider: z.string().min(1), displayName: z.string(),
+      supportedEfforts: z.array(z.string()).transform(levels => levels.filter(isEffortLevel)),
       isDefault: z.boolean(), contextWindow: z.number().positive().nullable() })).min(1).parse(JSON.parse(await invoke(runtime, 'models')));
     return { models: rows.map(row => ({ ...row, contextWindow: row.contextWindow ?? undefined })) };
   } catch {

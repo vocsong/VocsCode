@@ -18,6 +18,13 @@ class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        assert self.path == '/models'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"fixture"}]}')
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert body['model'] == 'fixture'
@@ -87,6 +94,10 @@ def run(home, server):
         skill.parent.mkdir(parents=True)
         skill.write_text(f'---\nname: {name}\ndescription: fixture\n---\nprivate skill body')
     params = {'cwd': str(project), 'mcpServers': [{'name': 'fixture', 'command': '/usr/bin/false', 'args': [], 'env': []}]}
+    catalog = subprocess.check_output([sys.executable, '-I', str(BRIDGE), 'models'], env=env)
+    model = next(m for m in json.loads(catalog) if m['id'] == 'fixture')
+    assert model.get('supportedEfforts') == ['low', 'medium', 'high', 'xhigh', 'max'], model
+    print('model effort catalog: OK')
     for reload in (False, True):
         with subprocess.Popen([sys.executable, '-I', str(BRIDGE), 'acp', 'openai-responses', 'fixture'],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, bufsize=0) as proc:
@@ -100,19 +111,30 @@ def run(home, server):
                     params['sessionId'] = result['sessionId']
                 else:
                     before = len(server.calls)
-                    _, replay = exchange(proc, 'session/load', params)
+                    result, replay = exchange(proc, 'session/load', params)
                     assert [u['sessionUpdate'] for u in replay] == ['available_commands_update'] and len(server.calls) == before
+                option, = result.get('configOptions', [])
+                assert option['id'] == 'reasoning_effort' and option['category'] == 'thought_level'
+                assert [o['value'] for o in option['options']] == model['supportedEfforts']
+                choice = 'xhigh' if reload else 'low'
+                setting = dict(sessionId=params['sessionId'], configId=option['id'], value=choice)
+                changed, _ = exchange(proc, 'session/set_config_option', setting)
+                assert changed['configOptions'][0]['currentValue'] == choice
+                assert json.loads((home / 'config.json').read_text()) == config
                 prompt = {'sessionId': params['sessionId'], 'prompt': [{'type': 'text', 'text': 'test'}]}
                 if reload:
                     server.steps = [None]
                     result, updates = exchange(proc, 'session/prompt', prompt)
                     assert result['stopReason'] == 'end_turn' and len(server.calls) == before + 1
                     assert sum(u['sessionUpdate'] == 'agent_message_chunk' for u in updates) == 1
+                    assert server.calls[-1]['reasoning']['effort'] == choice
                     print('exact load, no replay, continue: OK')
                     continue
                 server.steps = [None]
                 exchange(proc, 'session/prompt', {**prompt, 'prompt': [{'type': 'text', 'text': 'instructions'},
                                                                      {'type': 'text', 'text': '/personal apple'}]})
+                assert server.calls[-1]['reasoning']['effort'] == choice
+                print('session-only reasoning effort: OK')
                 body = json.dumps(server.calls[-1])
                 assert 'Use the `personal` skill' in body and 'apple' in body and 'private skill body' not in body
                 print('skill expansion, arguments and trust: OK')

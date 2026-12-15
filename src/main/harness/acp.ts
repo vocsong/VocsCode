@@ -157,8 +157,8 @@ export class AcpAdapter implements HarnessAdapter {
       if (this.id === 'freehand' && meta.harnessRef.acpSessionId) {
         // FreeHand loads the exact session or fails. Never silently start an empty conversation.
         const sessionId = meta.harnessRef.acpSessionId;
-        await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
-        res = { sessionId };
+        const r = await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
+        res = { sessionId, configOptions: r.configOptions };
       } else if (meta.harnessRef.acpSessionId && sessionCaps.resume) {
         try {
           const r = await withTimeout(this.conn.resumeSession({ sessionId: meta.harnessRef.acpSessionId, cwd: meta.cwd, mcpServers } as acp.ResumeSessionRequest), 120_000, 'session/resume');
@@ -185,7 +185,13 @@ export class AcpAdapter implements HarnessAdapter {
       // Apply the configured model / effort if the agent exposes them.
       if (this.id !== 'freehand' && meta.config.model?.model) await this.setModel(meta.config.model).catch((e) => this.ctx.log('warn', `setModel: ${errorMessage(e)}`));
       const effort = this.ctx.effort();
-      if (effort) await this.setEffort(effort).catch((e) => this.ctx.log('debug', `setEffort(${effort}) not applied: ${errorMessage(e)}`));
+      // FreeHand selects its model at launch, so publishModels can't report its effort.
+      // Read the saved choice before reporting the bridge default (including on load).
+      if (this.id === 'freehand') {
+        const option = this.effortOption();
+        if (effort && option && flattenSelect(option).some(o => o.value === effort)) await this.setEffort(effort);
+        else if (isEffortLevel(option?.currentValue)) this.ctx.updateMeta({ activeEffort: option.currentValue });
+      } else if (effort) await this.setEffort(effort).catch((e) => this.ctx.log('debug', `setEffort(${effort}) not applied: ${errorMessage(e)}`));
     } catch (e) {
       // Handshake failed: tear the agent down so it cannot linger holding injected API keys.
       await this.killChild();
