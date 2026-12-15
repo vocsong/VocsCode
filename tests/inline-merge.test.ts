@@ -23,7 +23,10 @@ it('recognizes only a complete, bounded final handoff', () => {
   for (const block of ['```mermaid\nflowchart LR\n```', '~~~text\n```\n~~~~']) {
     expect(handoffSuggestion(`${block}\n\n${text}`)).toEqual(suggestion);
   }
-  for (const sample of [`> ${text}`, '```\n\n' + text, '````\n```\n\n' + text, '~~~js\n```\n\n' + text, `${text}\nMore.`, text.replace('github.com', 'github.com.example'), text.replace(suggestion.head, 'aaaaaa'), text.replace('main', 'bad branch')]) {
+  for (const block of ['```', '````\n```', '~~~js\n```', '```md\n    ```', '```x```\n```', '<pre>']) {
+    expect(handoffSuggestion(`${block}\n\n${text}`), block).toBeUndefined();
+  }
+  for (const sample of [`> ${text}`, `${text}\nMore.`, text.replace('github.com', 'github.com.example'), text.replace(suggestion.head, 'aaaaaa'), text.replace('main', 'bad branch')]) {
     expect(handoffSuggestion(sample)).toBeUndefined();
   }
 });
