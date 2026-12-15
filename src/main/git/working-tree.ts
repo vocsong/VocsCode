@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { GitFileStatus, GitSummary } from '../../shared/types';
 import { PRIVATE_FILE_ERROR, type BotPrivateFiles } from '../bots/private-files';
-import { isOutsideWorkspace } from '../harness/permissions';
+import { isOutsideWorkspace, requiresPathApproval } from '../harness/permissions';
 import { makeFileChange } from '../util/file-changes';
 import { canonicalDir, failure, git, gitRoot, readCapped, timedOut } from './exec';
 import { SingleFlight } from './singleflight';
@@ -36,6 +36,48 @@ function lineCount(text: string): number {
 function singleFilePathspec(selected: string): string[] {
   const glob = selected.replace(/[\\*?[\]]/g, (character) => character === '\\' ? '\\\\' : `[${character}]`);
   return [`:(literal)${selected}`, `:(exclude,glob)${glob}/**`];
+}
+
+/** Resolve one repository-relative path to the absolute path the filesystem uses and the
+ *  POSIX-style relative path Git receives, from the same input. */
+function repoPath(root: string, file: string): { abs: string; rel: string } {
+  const abs = path.resolve(root, file);
+  return { abs, rel: path.relative(root, abs).split(path.sep).join('/') };
+}
+
+/** Decode a C-quoted Git status path (`core.quotePath` escapes tabs, control bytes and non-ASCII). */
+function unquoteGitPath(p: string): string {
+  if (!(p.startsWith('"') && p.endsWith('"'))) return p;
+  const chars = Array.from(p.slice(1, -1));
+  const simple: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  const bytes: number[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch === undefined) continue;
+    if (ch === '\\') {
+      const next = chars[i + 1];
+      if (next === undefined) { bytes.push(92); continue; }
+      if (next >= '0' && next <= '7') {
+        let oct = next;
+        i++;
+        while (oct.length < 3) {
+          const digit = chars[i + 1];
+          if (digit === undefined || digit < '0' || digit > '7') break;
+          oct += digit;
+          i++;
+        }
+        bytes.push(parseInt(oct, 8));
+        continue;
+      }
+      const mapped = simple[next];
+      if (mapped !== undefined) { bytes.push(mapped); i++; continue; }
+      bytes.push(...Buffer.from(next, 'utf8'));
+      i++;
+      continue;
+    }
+    bytes.push(...Buffer.from(ch, 'utf8'));
+  }
+  return Buffer.from(bytes).toString('utf8');
 }
 
 export async function gitSummary(cwd: string, policy?: BotPrivateFiles): Promise<GitSummary> {
@@ -72,7 +114,7 @@ async function gitSummaryUncached(cwd: string, policy?: BotPrivateFiles): Promis
     const x = raw[0];
     const y = raw[1];
     let p = policy ? raw.slice(3) : raw.slice(3).trim();
-    if (!policy && p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
+    if (!policy) p = unquoteGitPath(p);
     if (await policy?.blocks(path.join(root, p))) continue;
     const code = (y !== ' ' ? y : x) as GitFileStatus['status'];
     const st: GitFileStatus['status'] = code === '?' ? '?' : (['M', 'A', 'D', 'R', 'U', 'C', 'T'].includes(code) ? code : 'M') as GitFileStatus['status'];
@@ -113,20 +155,22 @@ async function gitDiffUncached(cwd: string, file?: string, staged = false, polic
   if (!root) return { diff: '' };
   if (file) {
     if (isOutsideWorkspace(root, file, path)) return { diff: 'Path outside workspace' };
-    const abs = path.join(root, file);
-    const selected = path.relative(root, abs).split(path.sep).join('/');
-    if (policy && (!selected || await policy.blocks(abs))) return { diff: '', error: PRIVATE_FILE_ERROR };
-    const target = policy ? singleFilePathspec(selected) : [file];
-    const tracked = await git(policy ? root : cwd, ['ls-files', '--error-unmatch', '--', ...target]);
+    const { abs, rel } = repoPath(root, file);
+    if (!rel) return { diff: 'Path outside workspace' };
+    if (policy && await policy.blocks(abs)) return { diff: '', error: PRIVATE_FILE_ERROR };
+    const target = singleFilePathspec(rel);
+    const tracked = await git(root, ['ls-files', '--error-unmatch', '--', ...target]);
     if (timedOut(tracked)) return { diff: '', error: `git timed out while checking ${file}.` };
     if (tracked.truncated) return { diff: '', error: `git output was truncated while checking ${file}.` };
-    if (tracked.code !== 0) {
-      // Untracked: synthesize an add diff, size-checked before reading.
+    if (tracked.code !== 0 && tracked.code !== 1) return { diff: '', error: `git could not check ${file}: ${failure(tracked)}` };
+    if (tracked.code === 1) {
+      // Untracked: read follows links, so refuse a path that resolves outside the repository.
+      if (await requiresPathApproval(root, abs)) return { diff: 'Path outside workspace' };
       const content = await readCapped(abs, MAX_SINGLE_FILE_DIFF_BYTES, policy);
       if (content === undefined) return { diff: '', error: `Binary or very large file: ${file}` };
-      return { diff: makeFileChange(root, file, null, content, { oldFileName: '/dev/null' }).diff ?? '' };
+      return { diff: makeFileChange(root, rel, null, content, { oldFileName: '/dev/null' }).diff ?? '' };
     }
-    const r = await git(policy ? root : cwd, ['diff', ...refs, '--', ...target], DIFF_TIMEOUT_MS);
+    const r = await git(root, ['diff', ...refs, '--', ...target], DIFF_TIMEOUT_MS);
     if (timedOut(r)) return { diff: '', error: diffTimeoutMessage() };
     if (r.truncated) return { diff: '', error: `Diff output was truncated; narrow the change or select a smaller file: ${file}` };
     return { diff: r.stdout };
@@ -186,20 +230,34 @@ export async function gitRevertFile(cwd: string, file: string, policy?: BotPriva
   const root = await gitRoot(cwd);
   if (!root) return { ok: false, error: 'Not a git repository' };
   if (isOutsideWorkspace(root, file, path)) return { ok: false, error: 'Path outside workspace' };
-  const absolute = path.join(root, file);
-  const selected = path.relative(root, absolute).split(path.sep).join('/');
-  if (policy && (!selected || await policy.blocks(absolute))) return { ok: false, error: PRIVATE_FILE_ERROR };
-  const target = policy ? singleFilePathspec(selected) : [file];
-  const tracked = await git(policy ? root : cwd, ['ls-files', '--error-unmatch', '--', ...target]);
-  if (tracked.code !== 0) {
+  const { abs, rel } = repoPath(root, file);
+  if (!rel) return { ok: false, error: 'Path outside workspace' };
+  let stat: Awaited<ReturnType<typeof fs.lstat>> | undefined;
+  try {
+    stat = await fs.lstat(abs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false, error: `could not inspect ${file}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (stat?.isDirectory()) return { ok: false, error: 'Only a single file can be discarded.' };
+  if (policy && await policy.blocks(abs)) return { ok: false, error: PRIVATE_FILE_ERROR };
+  const target = singleFilePathspec(rel);
+  const tracked = await git(root, ['ls-files', '--error-unmatch', '--', ...target]);
+  // Only a definite "not tracked" (exit 1) may delete: a timeout or other failure must never
+  // fall through to removing what might be a tracked file.
+  if (timedOut(tracked) || tracked.truncated || (tracked.code !== 0 && tracked.code !== 1)) {
+    return { ok: false, error: `git could not check ${file}: ${timedOut(tracked) ? 'timed out' : failure(tracked)}` };
+  }
+  if (tracked.code === 1) {
+    // Removing follows links in parent folders, never the last one (a link is removed itself).
+    if (await requiresPathApproval(root, path.dirname(abs))) return { ok: false, error: 'Path outside workspace' };
     try {
-      await fs.rm(path.join(root, file), { force: true });
+      await fs.rm(abs, { force: true });
       return { ok: true };
     } catch (e) {
       return { ok: false, error: String(e) };
     }
   }
-  const r = await git(policy ? root : cwd, ['checkout', 'HEAD', '--', ...target]);
+  const r = await git(root, ['checkout', 'HEAD', '--', ...target]);
   return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr || r.stdout };
 }
 

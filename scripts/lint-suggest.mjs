@@ -444,8 +444,11 @@ export function suggestFiles(root = REPO_ROOT, files = [], options = {}) {
   const normalizedFiles = [];
   const seen = new Set();
   for (const raw of files) {
-    const rel = path.isAbsolute(raw) ? toPosix(path.relative(root, raw)) : toPosix(raw);
-    if (!rel || rel.startsWith('..') || seen.has(rel)) continue;
+    // An absolute input keeps its spelling (a POSIX root may contain a literal backslash). A
+    // relative input has both separators normalised before resolving so no `..` segment escapes.
+    const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw.replace(/\\/g, '/'));
+    const rel = toPosix(path.relative(path.resolve(root), resolved));
+    if (!rel || /^\.\.(?:\/|$)/.test(rel) || path.isAbsolute(rel) || seen.has(rel)) continue;
     seen.add(rel);
     normalizedFiles.push(rel);
   }
