@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { BUILTIN_APP_PROMPT } from '../src/main/app-instructions';
 import { isWorkItem } from '../src/renderer/src/components/transcript/grouping';
 import { handoffSuggestion, mergeSuggestion } from '../src/main/merge-suggestion';
 import { MergeGateway } from '../src/main/mcp/merge-gateway';
@@ -17,7 +18,12 @@ it('keeps a posted merge request visible after the agent finishes work', () => {
 it('recognizes only a complete, bounded final handoff', () => {
   const text = `Merge handoff: ${suggestion.url} @ ${suggestion.head} -> main\nSummary: Ship the widget.\nWhy you: Access rules changed.`;
   expect(handoffSuggestion(`Done.\n\n${text}`)).toEqual(suggestion);
-  for (const sample of [`> ${text}`, '```\n\n' + text, `${text}\nMore.`, text.replace('github.com', 'github.com.example'), text.replace(suggestion.head, 'aaaaaa'), text.replace('main', 'bad branch')]) {
+  expect(BUILTIN_APP_PROMPT).toContain('request_pr_merge');
+  expect(BUILTIN_APP_PROMPT).toContain('Merge handoff: <URL> @ <40-char head SHA> -> <base>\nSummary: <change>\nWhy you: <reason>');
+  for (const block of ['```mermaid\nflowchart LR\n```', '~~~text\n```\n~~~~']) {
+    expect(handoffSuggestion(`${block}\n\n${text}`)).toEqual(suggestion);
+  }
+  for (const sample of [`> ${text}`, '```\n\n' + text, '````\n```\n\n' + text, '~~~js\n```\n\n' + text, `${text}\nMore.`, text.replace('github.com', 'github.com.example'), text.replace(suggestion.head, 'aaaaaa'), text.replace('main', 'bad branch')]) {
     expect(handoffSuggestion(sample)).toBeUndefined();
   }
 });

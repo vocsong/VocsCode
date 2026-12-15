@@ -593,6 +593,11 @@ export interface IpcContract {
 }
 
 export type IpcChannel = keyof IpcContract;
+
+export function isPrMergeChannel(channel: string): boolean {
+  return channel === 'git:mergeCard' || channel === 'git:mergePreview' || channel === 'git:mergePullRequest';
+}
+
 export type IpcRequest<K extends IpcChannel> = IpcContract[K][0];
 export type IpcResponse<K extends IpcChannel> = IpcContract[K][1];
 

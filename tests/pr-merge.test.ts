@@ -34,6 +34,13 @@ it('uses GitHub defaults for allowed methods only and never exposes merge channe
   expect(JSON.parse(String(opts?.input)).variables).toEqual({ owner: 'other', repo: 'repo', number: 17 });
 });
 
+it('signals merge hooks to the card without changing the editable dialog warning', async () => {
+  capture().mockResolvedValueOnce(reply({ repository: { ...repository, pullRequest: { ...pr, mergeStateStatus: 'HAS_HOOKS' } } }));
+  const preview = await previewMerge(url);
+  expect(preview).toMatchObject({ hasHooks: true });
+  expect(preview).not.toHaveProperty('warning');
+});
+
 it('rejects inline confirmation if the draft or check status changed before the click', async () => {
   const original = { ...request, title: pr.squashTitle, body: pr.squashBody };
   for (const change of [{ squashTitle: 'Changed' }, { squashBody: 'Changed' }, { mergeStateStatus: 'UNSTABLE' }, { mergeStateStatus: 'HAS_HOOKS' }]) {

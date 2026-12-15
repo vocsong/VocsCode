@@ -2,7 +2,7 @@
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import { z } from 'zod';
 import { isBotsChannel } from '../shared/bots';
-import { PUSH_CHANNELS } from '../shared/ipc';
+import { isPrMergeChannel, PUSH_CHANNELS } from '../shared/ipc';
 import type { ScriptedBotRunner } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import { KEEP_AWAKE_CHANNEL } from '../shared/keep-awake';
@@ -175,12 +175,13 @@ export function registerIpc(deps: IpcDeps, scripted?: ScriptedBotRunner): Handle
   for (const channel of registry.channels()) ipcMain.handle(channel, (event, req: unknown) => {
     const intelligenceOwner = isIntelligenceOwnerRequest(channel, req);
     const subscriptionOwner = channel.startsWith('subscriptions:');
-    const botsOwner = isBotsChannel(channel);
-    if (botsOwner || channel.startsWith('sharedSkills:')) {
+    const trustedFeature = isBotsChannel(channel) ? 'Vocs Bots' : isPrMergeChannel(channel) ? 'PR merging'
+      : channel.startsWith('sharedSkills:') ? 'Shared skills' : undefined;
+    if (trustedFeature) {
       const contents = deps.getWindow()?.webContents;
       const frame = event.senderFrame;
       if (!contents || event.sender !== contents || !frame || frame !== contents.mainFrame || !trustedDocument(contents)) {
-        throw new Error(`${botsOwner ? 'Vocs Bots' : 'Shared skills'} requires the local desktop owner in the trusted desktop page.`);
+        throw new Error(`${trustedFeature} requires the local desktop owner in the trusted desktop page.`);
       }
     }
     if (intelligenceOwner || subscriptionOwner || channel.startsWith('control:') || channel.startsWith('vocsAccount:') || channel.startsWith('housekeep:') || channel.startsWith('skillPack:') || channel === 'harness:login' || channel === 'fs:writeText' || channel === 'desktop:setFocus') {

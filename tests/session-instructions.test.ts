@@ -87,13 +87,49 @@ async function fixture(appText: string | undefined | ((harness: HarnessId) => Pr
     knowledgeDigest: async () => 'Project knowledge.'
   });
   managers.push(manager);
-  return { manager, store };
+  return { manager, store, settings };
 }
 
 const config = (harness: HarnessId, appendSystemPrompt = '  Session instructions.  ') => ({ harness, projectRoot: dir, permissionMode: 'plan' as const, appendSystemPrompt });
 
 // These all share the existing first-message priming contract, not a replacement system prompt.
 describe('session instruction preamble', () => {
+  it('checks live session ownership and tool switches on every post and coalesces repeat requests', async () => {
+    const { manager, settings } = await fixture();
+    const { id } = await manager.create({ config: { ...config('pi'), permissionMode: 'auto' }, title: 'Review' });
+    await manager.send(id, { text: 'Report' });
+    const input = { url: 'https://github.com/o/r/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Fix exports.', reason: 'Permissions.' };
+    const post = () => manager['postMergeRequest'](id, input, 'tool');
+    const meta = manager.get(id);
+    const active = manager['active'].get(id);
+    if (!meta || !active) throw new Error('Missing runtime');
+    const get = vi.spyOn(manager, 'get');
+    get.mockReturnValueOnce({ ...meta, archived: true });
+    expect(post()).toBe(false);
+    get.mockReturnValueOnce({ ...meta, config: { ...meta.config, permissionMode: 'plan' } });
+    expect(post()).toBe(false);
+    get.mockReturnValueOnce({ ...meta, id: 'managed_fixture' });
+    expect(post()).toBe(false);
+    get.mockRestore();
+    const controlled = vi.spyOn(manager['controlled'], 'has').mockReturnValueOnce(true);
+    expect(post()).toBe(false);
+    controlled.mockRestore();
+    active.sharedSkillTurn = true;
+    expect(post()).toBe(false);
+    active.sharedSkillTurn = undefined;
+    settings.mcpDisabledBuiltins = ['vocs-merge'];
+    expect(post()).toBe(false);
+    settings.mcpDisabledBuiltins = [];
+    settings.mcpProjectState = { [meta.config.projectRoot]: { disabledBuiltin: ['vocs-merge'] } };
+    expect(post()).toBe(false);
+    settings.mcpProjectState = {};
+    const cards = async () => (await manager.transcript(id)).filter(item => item.kind === 'info' && item.mergeRequest);
+    expect(await cards()).toEqual([]);
+    expect(post()).toBe(true);
+    expect(post()).toBe(true);
+    expect(await cards()).toHaveLength(1);
+  });
+
   it.each(['cursor', 'codex-exec', 'pi'] as const)('delivers only a completed fallback merge handoff in %s', async harness => {
     const { manager, store } = await fixture();
     const meta = await manager.create({ config: { ...config(harness), permissionMode: 'auto' }, title: 'Review' });

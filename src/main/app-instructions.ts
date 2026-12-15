@@ -26,7 +26,7 @@ import type { Logger } from './log';
  */
 export const TRANSCRIPT_LINK_PROMPT = [
   'Files: `[name](path)`, `[name](path#L10)`, `[name](file:///abs/path)`. End folder paths with `/`. Images: `![alt](path.png)`. PRs/issues/CI: full https://github.com/ URLs.',
-  'Only if ready except for human squash (no user hold), call request_pr_merge once. Not merged. Cursor/Codex exec instead end with this plain paragraph after a blank line:\nMerge handoff: <URL> @ <40-char head SHA> -> <base>\nSummary: <change>\nWhy you: <reason>'
+  'Ready except for human squash, no user hold? Call request_pr_merge once. Not merged. Cursor/Codex exec: instead end after a blank line with:\nMerge handoff: <URL> @ <40-char head SHA> -> <base>\nSummary: <change>\nWhy you: <reason>'
 ].join('\n');
 
 /**
@@ -37,10 +37,10 @@ export const TRANSCRIPT_LINK_PROMPT = [
  */
 export const TRANSCRIPT_VISUALS_PROMPT = [
   'Show, don\'t just tell. Use visuals (skip one-liners):',
-  '- ```mermaid for structure, flows, state or plans.',
-  '- ```chart measured/sourced comparisons only. JSON: {"type":"bar","x":["A","B"],"series":[{"name":"ms","data":[12,18]}]}. Max 6 series; null = gap. bar/area (stacked optional), line, scatter ([[x,y],…], omit x), pie/donut (1 series, 6 slices then Other).',
+  '- ```mermaid structure/flow/state/plans: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt, timeline, mindmap.',
+  '- ```chart measured/sourced comparisons only. JSON: {"type":"bar","x":["A","B"],"series":[{"name":"ms","data":[12,18]}]}. ≤6 series; null=gap. Optional title, unit, xLabel, yLabel. bar/area (stacked optional), line, scatter ([[x,y],…], omit x), pie/donut (1 series, 6 slices then Other).',
   '- ```html-preview for UI: static HTML/CSS, inline SVG or data: images; no scripts, network or external images. Theme: --fg, --fg-muted, --bg-elev, --border, --accent, --chart-1…6. ```html shows code.',
-  '- Markdown tables for comparisons; task lists for checklists.'
+  '- Markdown tables: comparisons; task lists: checklists.'
 ].join('\n');
 
 /** Every built-in block the app layer adds ahead of user-authored instructions. */

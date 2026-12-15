@@ -29,6 +29,7 @@ export function MergeRequestCard({ sessionId, itemId, request }: { sessionId: st
       if ('error' in result) setError(result.error);
       else if (result.head !== head || result.base !== base) setError('The PR changed. Review the latest version.');
       else if (!result.drafts.SQUASH) setError('Squash is unavailable. Review the PR for other options.');
+      else if (result.hasHooks) setError('This branch has merge hooks. Review the PR before merging.');
       else if (result.warning) setError(result.warning);
       else setPreview(result);
     }, (err: Error) => { if (live) setError(err.message); });

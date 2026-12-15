@@ -64,7 +64,7 @@ async function loadMerge(url: string, inline = false): Promise<{ id: string; pre
   if (repository.mergeCommitAllowed && pr.mergeTitle) drafts.MERGE = { title: pr.mergeTitle, body: pr.mergeBody ?? '' };
   if (!drafts.SQUASH && !drafts.MERGE) throw new Error('Neither squash nor merge commits are available. Open GitHub for other options.');
   const preview: GitMergePreview = { head: pr.headRefOid, base: pr.baseRefName, branch: pr.headRefName, drafts };
-  if (pr.mergeStateStatus === 'HAS_HOOKS') preview.warning = 'This branch has merge hooks. Review the PR before merging.';
+  if (pr.mergeStateStatus === 'HAS_HOOKS') preview.hasHooks = true;
   if (pr.mergeStateStatus === 'UNSTABLE') preview.warning = 'Not all checks have passed. Review them on GitHub before merging.';
   return { id: pr.id, preview };
 }

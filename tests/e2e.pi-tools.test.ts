@@ -446,8 +446,12 @@ export default (pi) => {
       expect(saved.filter((item) => item.kind === 'approval')).toHaveLength(3);
       expect(saved.filter((item) => item.kind === 'tool')).toHaveLength(3);
       expect(new Set(saved.map((item) => item.id)).size).toBe(saved.length);
-      await app!.close(); app = undefined;
-      win = await launch();
+      const restart = async () => {
+        if (!app) throw new Error('Missing Electron instance');
+        await app.close(); app = undefined;
+        return launch();
+      };
+      win = await restart();
       expect(await invoke(win, 'sessions:transcript', { id })).toEqual(saved);
       await win.getByTestId('session-row').filter({ hasText: 'Pi structured questions' }).click();
       const decided = win.locator('.approval.decided');
@@ -464,8 +468,7 @@ export default (pi) => {
       const posted = await invoke(win, 'sessions:transcript', { id });
       expect(tool(posted, 'request-merge').output).toContain('Not merged');
       expect(posted.filter(item => item.kind === 'info' && item.mergeRequest)).toMatchObject([{ mergeRequest: { ...merge, source: 'tool', sessionId: id } }]);
-      await app?.close(); app = undefined;
-      win = await launch();
+      win = await restart();
       await win.getByTestId('session-row').filter({ hasText: 'Pi structured questions' }).click();
       const handoff = win.getByRole('region', { name: 'Pull request handoff' });
       await handoff.getByRole('button', { name: 'Dismiss' }).click();

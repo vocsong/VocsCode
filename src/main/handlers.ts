@@ -7,7 +7,7 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { IpcChannel, IpcRequest, IpcResponse } from '../shared/ipc';
+import { isPrMergeChannel, type IpcChannel, type IpcRequest, type IpcResponse } from '../shared/ipc';
 import { isBotsChannel } from '../shared/bots';
 import { SharedSkillsStore } from './shared-skills';
 import { registerBotHandlers } from './handlers/bots';
@@ -147,6 +147,7 @@ export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotR
   }
 
   async function invokeChannel(channel: string, req: unknown, actor: 'user' | 'agent' | 'desktop' = 'user'): Promise<unknown> {
+    if (isPrMergeChannel(channel) && actor !== 'desktop') throw new Error('PR merges require the local desktop owner.');
     if (channel.startsWith('vocsAccount:') && actor !== 'desktop') throw new Error('Vocs account sign-in requires the local desktop owner.');
     if (channel.startsWith('control:') && actor !== 'desktop') throw new Error('External control grants require the local desktop owner.');
     if (channel.startsWith('housekeep:') && actor !== 'desktop') throw new Error('Housekeep requires the local desktop owner.');

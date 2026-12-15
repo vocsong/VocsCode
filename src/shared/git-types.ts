@@ -134,6 +134,7 @@ export interface GitMergePreview {
   branch: string;
   base: string;
   drafts: Partial<Record<GitMergeMethod, GitMergeMessage>>;
+  hasHooks?: boolean;
   warning?: string;
 }
 export interface GitMergeRequest extends GitMergeMessage {
