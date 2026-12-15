@@ -325,7 +325,7 @@ export class SessionManager {
   private readonly pendingMerges = new WeakMap<SessionMeta, Map<string, MergeCard>>();
   private readonly mergeReads = new WeakMap<ActiveSession, Promise<TranscriptItem[]>>();
 
-  private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff'): boolean | Promise<boolean> {
+  private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff', connected = () => true): boolean | Promise<boolean> {
     const meta = this.get(id);
     const active = this.active.get(id);
     if (!meta || !active || active.tearingDown || active.sharedSkillTurn || this.controlled.has(id) || isManagedSession(meta) ||
@@ -352,7 +352,7 @@ export class SessionManager {
           this.pendingMerges.set(meta, restored);
         }
         // Recheck ownership and switches, then check and insert without another await.
-        return this.postMergeRequest(id, request, source);
+        return connected() && this.postMergeRequest(id, request, source, connected);
       }).catch(() => {
         this.deps.log('warn', `[${id}] could not restore pending merge requests`);
         return false;
@@ -1202,7 +1202,7 @@ export class SessionManager {
             sharedGitnexus: this.deps.sharedGitnexus,
             gitnexusProxyPath: this.deps.gitnexusProxyPath,
             mergeServerPath: this.deps.mergeServerPath,
-            mergeEndpoint: () => this.mergeGateway.open(id, available, (input) => this.postMergeRequest(id, input, 'tool')),
+            mergeEndpoint: () => this.mergeGateway.open(id, available, (input, connected) => this.postMergeRequest(id, input, 'tool', connected)),
             memoryServerPath: this.deps.memoryServerPath,
             memoryUserData: this.deps.memoryUserData,
             memoryGateway: (sessionId) => available() ? this.deps.memoryGateway?.(sessionId) ?? null : null,
@@ -2650,7 +2650,12 @@ export class SessionManager {
     if (active) active.mergeHandoffText = undefined;
     if (handoff && !skipFollowup && turn.status === 'completed' && (meta.config.harness === 'cursor' || meta.config.harness === 'codex-exec')) {
       const request = handoffSuggestion(handoff);
-      if (request) void this.postMergeRequest(meta.id, request, 'handoff');
+      if (request) {
+        const posted = this.postMergeRequest(meta.id, request, 'handoff');
+        if (posted instanceof Promise) void posted.then(accepted => {
+          if (!accepted) this.deps.log('warn', `[${meta.id}] merge handoff reply did not produce a card`);
+        });
+      }
     }
     const scan = this.deps.scanTurnBuilders;
     if (!scan || !active || meta.archived || this.controlled.has(meta.id) || turn.status === 'interrupted') {

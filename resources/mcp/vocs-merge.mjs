@@ -22,9 +22,10 @@ async function call(args) {
   if (token && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(url)) {
     const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(args) }).catch(() => null);
-    if (response?.status === 204) return { content: [{ type: 'text', text: 'Posted for the user. Not merged. Do not wait, retry or merge it yourself.' }] };
+    if (!response) return { isError: true, content: [{ type: 'text', text: 'Could not confirm delivery. Check the transcript before retrying. No merge performed.' }] };
+    if (response.status === 204) return { content: [{ type: 'text', text: 'Posted for the user. Not merged. Do not wait, retry or merge it yourself.' }] };
   }
-  return { isError: true, content: [{ type: 'text', text: 'Could not post the request. Check the URL, reviewed head, base and one-line summary and reason. No merge performed.' }] };
+  return { isError: true, content: [{ type: 'text', text: 'Could not post the request. Check the session and request details. No merge performed.' }] };
 }
 
 for await (const line of createInterface({ input: process.stdin })) {

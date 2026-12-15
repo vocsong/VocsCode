@@ -184,6 +184,32 @@ describe('session instruction preamble', () => {
     expect((await manager.transcript(id)).filter(item => item.kind === 'info' && item.mergeRequest)).toHaveLength(1);
   });
 
+  it('does not post after the tool disconnects and logs a fallback lost to teardown', async () => {
+    const { manager, store } = await fixture();
+    const { id } = await manager.create({ config: { ...config('cursor'), permissionMode: 'auto' }, title: 'Review' });
+    await manager.send(id, { text: 'Report' });
+    await manager.clearTranscript(id);
+    const input = { url: 'https://github.com/o/r/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Fix exports.', reason: 'Permissions.' };
+    let connected = true;
+    const tool = manager['postMergeRequest'](id, input, 'tool', () => connected);
+    connected = false;
+    expect(await tool).toBe(false);
+    expect((await manager.transcript(id)).some(item => item.kind === 'info' && item.mergeRequest)).toBe(false);
+
+    await manager.clearTranscript(id);
+    const ctx = script.contexts.at(-1);
+    if (!ctx) throw new Error('No harness');
+    const gate = Promise.withResolvers<[]>();
+    vi.spyOn(store, 'readTranscript').mockReturnValueOnce(gate.promise);
+    const text = `Merge handoff: ${input.url} @ ${input.head} -> main\nSummary: Fix exports.\nWhy you: Permissions.`;
+    ctx.emit({ type: 'item.upsert', item: { id: 'reply', kind: 'assistant', ts: 3, text } });
+    ctx.emit({ type: 'item.upsert', item: { id: 'final', kind: 'turn', ts: 4, status: 'completed' } });
+    await manager.stop(id);
+    gate.resolve([]);
+    await vi.waitFor(() => expect(manager['deps'].log).toHaveBeenCalledWith('warn', `[${id}] merge handoff reply did not produce a card`));
+    expect((await manager.transcript(id)).some(item => item.kind === 'info' && item.mergeRequest)).toBe(false);
+  });
+
   it.each(['cursor', 'codex-exec', 'pi'] as const)('delivers only a completed fallback merge handoff in %s', async harness => {
     const { manager, store } = await fixture();
     const meta = await manager.create({ config: { ...config(harness), permissionMode: 'auto' }, title: 'Review' });
