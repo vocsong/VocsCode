@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppInstructions, TRANSCRIPT_LINK_PROMPT } from '../src/main/app-instructions';
+import { AppInstructions, BUILTIN_APP_PROMPT } from '../src/main/app-instructions';
 import type { HarnessAdapter, HarnessContext } from '../src/main/harness/types';
 import { sessionAppendPrompt } from '../src/main/harness/system-prompt';
 import { SessionManager, type SessionManagerDeps } from '../src/main/session-manager';
@@ -94,7 +94,7 @@ const config = (harness: HarnessId, appendSystemPrompt = '  Session instructions
 
 // These all share the existing first-message priming contract, not a replacement system prompt.
 describe('session instruction preamble', () => {
-  it.each(['codex', 'codex-exec', 'cursor', 'acp'] as const)('primes %s once, in app/session/knowledge order, without changing the transcript', async (harness) => {
+  it.each(['codex', 'codex-exec', 'cursor', 'acp', 'freehand'] as const)('primes %s once, in app/session/knowledge order, without changing the transcript', async (harness) => {
     const { manager, store } = await fixture();
     const meta = await manager.create({ config: config(harness), title: 'Instruction fixture' });
     const images = [{ mimeType: 'image/png', data: 'fixture' }];
@@ -169,7 +169,7 @@ describe('session instruction preamble', () => {
     expect(manager.get(fork.id)?.pendingForkContext).toBeUndefined();
   });
 
-  it.each(['pi', 'claude', 'native'] as const)('leaves %s instructions to its supported append-system-prompt path', async (harness) => {
+  it.each(['pi', 'claude'] as const)('leaves %s instructions to its supported append-system-prompt path', async (harness) => {
     const { manager } = await fixture();
     const meta = await manager.create({ config: config(harness), title: 'Supported fixture' });
     await manager.send(meta.id, { text: 'Question' });
@@ -183,12 +183,12 @@ describe('session instruction preamble', () => {
     const { manager } = await fixture((harness) => instructions.sessionPrompt(harness));
     const codex = await manager.create({ config: config('codex', ''), title: 'Codex links' });
     await manager.send(codex.id, { text: 'Explain README' });
-    expect(script.sent[0].text).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nProject knowledge.\n\nExplain README`);
+    expect(script.sent[0].text).toBe(`${BUILTIN_APP_PROMPT}\n\nProject knowledge.\n\nExplain README`);
 
     const claude = await manager.create({ config: config('claude', ''), title: 'Claude links' });
     await manager.send(claude.id, { text: 'Explain README' });
     expect(script.sent[1].text).toBe('Explain README');
     const claudeCtx = script.contexts[1];
-    expect(sessionAppendPrompt(claudeCtx.session(), await claudeCtx.appInstructions?.())).toBe(`${TRANSCRIPT_LINK_PROMPT}\n\nProject knowledge.`);
+    expect(sessionAppendPrompt(claudeCtx.session(), await claudeCtx.appInstructions?.())).toBe(`${BUILTIN_APP_PROMPT}\n\nProject knowledge.`);
   });
 });

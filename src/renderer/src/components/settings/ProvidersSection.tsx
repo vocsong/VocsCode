@@ -143,7 +143,7 @@ export function ProvidersSection({ settings }: { settings: AppSettings }) {
               <input aria-label="Provider base URL" placeholder="Base URL (…/v1)" value={custom.baseUrl} onChange={(e) => setCustom({ ...custom, baseUrl: e.target.value })} />
               <input aria-label="Provider key environment variable" placeholder="Env var for key (optional)" value={custom.envKey} onChange={(e) => setCustom({ ...custom, envKey: e.target.value })} />
             </div>
-            <Field label="Kind" inline hint={custom.kind === 'anthropic' ? 'Claude Code runs on this endpoint, so its models appear for the Claude harness.' : 'OpenAI-compatible endpoints power the native harness.'}>
+            <Field label="Kind" inline hint={custom.kind === 'anthropic' ? 'Claude Code runs on this endpoint, so its models appear for the Claude harness.' : 'Use an OpenAI-compatible endpoint with a supported harness or a utility model.'}>
               <select value={custom.kind} onChange={(e) => setCustom({ ...custom, kind: e.target.value as ProviderKind })}>
                 <option value="openai-compatible">OpenAI-compatible</option>
                 <option value="anthropic">Anthropic-compatible (Claude Code)</option>

@@ -8,7 +8,7 @@ these section numbers, so keep them.
 | # | Question | Decision |
 | --- | --- | --- |
 | 1 | How data reaches the web | Each desktop **uploads a snapshot** to its account on the relay. Signing in with Vocs Login is enough to see every computer, including ones that are asleep or off. The relay can read the aggregates (Cloudflare encrypts at rest). This is not end-to-end encryption. |
-| 2 | The existing web remote client | **Removed** (session view, composer, terminal, browser pairing). The relay's pairing, mirror and control endpoints stay for now; the MCP track may build on them. |
+| 2 | The existing web remote client | **Removed** (session view, composer, terminal, browser pairing). The desktop side of browser access is removed too ([RELAY.md](RELAY.md#retired-paired-browser-access)). The relay's pairing and mirror endpoints stay until released desktops no longer call them; its control endpoints carry MCP control. |
 | 4 | Projects on several computers | **Merged by folder name**, with a per-computer split. A same-name clash between unrelated projects is an accepted edge case. |
 | 5 | Desktop Analytics screen | **Unchanged** (local only). The combined view is web only. A combined view on the desktop is a possible follow-up. |
 
@@ -33,11 +33,12 @@ Checks: `tests/relay-analytics.test.ts`.
 Code: `src/main/remote/analytics-sync.ts`. Checks: `tests/analytics-sync.test.ts`,
 `tests/formal-analytics-sync.test.ts`.
 
-**Remote panel cleanup (not built; its own PR).** Remove the browser-pairing link/QR, the pairing
-request, view-only mode and the transcript-mirror toggle. Keep **External MCP control**
-(`ControlSettings`), the device list with Revoke all, and anything the MCP track depends on. Stop
-mirror uploads and send a one-time `DELETE /v1/mirror` on upgrade. `tests/remote-ui.test.tsx` and
-`e2e.remote` follow.
+**Remote panel cleanup (done).** The browser-pairing link/QR, the pairing request, view-only mode
+and the transcript-mirror toggle are gone; the panel is now Settings → MCP control, keeping
+**External MCP control** (`ControlSettings`) and the computer list with Remove all. Mirror uploads
+stopped, and an upgraded computer sends a one-time `DELETE /v1/mirror`
+([RELAY.md](RELAY.md#upgrading-from-paired-browser-builds)). `tests/remote-host-lifecycle.test.ts`,
+`tests/remote-ui.test.tsx` and `e2e.remote` cover it.
 
 ## 6. Web (`src/web`)
 

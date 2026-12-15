@@ -1,7 +1,7 @@
 /**
- * End-to-end approval flow: native harness in Ask mode → the agent proposes write_file →
+ * End-to-end approval flow: Pi in Ask mode → the agent proposes write →
  * an approval card appears → the test clicks "Allow once" → the file exists on disk and the
- * tool card shows the diff, then the fallback grep worker verifies the file. Supports the
+ * tool card shows the change, then Pi's grep tool verifies the file. Requires Pi on PATH. Supports the
  * packaged executable. Gated by HARNESS_E2E=1; needs DEEPSEEK_API_KEY or OPENAI_API_KEY.
  */
 import os from 'node:os';
@@ -45,9 +45,8 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ANTHROPIC_BASE_URL' && k !== 'CLAUDECODE' && !k.startsWith('CLAUDE_CODE_')) env[k] = v;
     env.VOCS_CODE_USER_DATA = userData;
-    // Exercise the packaged JavaScript grep worker, not a machine-specific ripgrep.
-    for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
-    env.PATH = '';
+    env.PI_CODING_AGENT_DIR = path.join(userData, 'pi');
+    await fs.mkdir(env.PI_CODING_AGENT_DIR, { recursive: true });
 
     const packaged = process.env.HARNESS_E2E_EXE;
     app = await electron.launch({ executablePath: packaged || require('electron') as string, args: packaged ? [] : [path.join(root, 'out', 'main', 'index.js')], env, timeout: 60_000 });
@@ -55,11 +54,10 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     await win.waitForSelector('.brand', { timeout: 60_000 });
 
     await openNewSession(win);
-    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
+    await newSessionHarness(win, 'Pi (CLI / RPC)').click();
     await pickModel(win, process.env.DEEPSEEK_API_KEY ? 'deepseek/deepseek-v4-flash' : 'openai/gpt-5.4-mini');
-    // Permissions is the second select in the model column (effort, permissions).
-    await win.locator('.ns-col-model select').nth(1).selectOption('ask');
-    await win.fill('textarea[placeholder="What should the agent do?"]', 'Use write_file exactly once to create approved.txt containing exactly approved by vocs code (no newline). Then use grep exactly once with pattern "approved" and path "approved.txt" to verify it. Do not run other tools or narrate. Reply with exactly DONE.');
+    await win.getByLabel('Permissions', { exact: true }).selectOption('ask');
+    await win.fill('textarea[placeholder="What should the agent do?"]', 'Use write exactly once to create approved.txt containing exactly approved by vocs code (no newline). Then use grep exactly once with pattern "approved" and path "approved.txt" to verify it. Do not run other tools or narrate. Reply with exactly DONE.');
     await win.click('button:has-text("Start session")');
 
     // The approval card must appear and the file must NOT exist yet.
@@ -67,7 +65,13 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     await expect(fs.access(path.join(project, 'approved.txt'))).rejects.toBeTruthy();
     await win.screenshot({ path: path.join(shots, 'e2e-05-approval-pending.png') });
     const card = win.locator('.approval.pending').first();
-    expect(await card.innerText()).toMatch(/approved\.txt|write_file/);
+    expect(await card.innerText()).toContain('approved.txt');
+    const pending = await win.evaluate(async () => {
+      const [session] = await window.harness.invoke('sessions:list', undefined);
+      const items = await window.harness.invoke('sessions:transcript', { id: session.id });
+      return items.flatMap(item => item.kind === 'approval' && !item.decision ? [item.request] : []);
+    });
+    expect(pending).toMatchObject([{ toolName: 'write', input: { path: 'approved.txt', content: 'approved by vocs code' } }]);
 
     await card.locator('button:has-text("Allow once")').click();
     await win.waitForSelector('.approval.decided', { timeout: 30_000 });

@@ -27,7 +27,7 @@ Run affected no-provider Electron suites with `node scripts/e2e-guard.mjs <suite
 - **Live harness smoke:** `HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=<adapter> npm run test:smoke` (requires logged-in runtime + provider credit).
 - **Real Pi integration / Vesta:** `VOCS_CODE_PI_INTEGRATION=1` with installed Pi (see [TESTING.md](../docs/TESTING.md#which-suite-a-change-must-keep-passing)).
 - **Packaged auto-update smoke:** `npm run dist:dir -- --publish never` + `node scripts/e2e-guard.mjs tests/e2e.update.test.ts` with `HARNESS_E2E_EXE`.
-- **Deployed relay smoke:** `REMOTE_LIVE=1 npm run test:remote-live` after an authorized deploy.
+- **Deployed relay checks:** after an authorized relay deploy, the [live verification checklist](../docs/RELAY.md#live-verification).
 
 ## Additional verification notes
 

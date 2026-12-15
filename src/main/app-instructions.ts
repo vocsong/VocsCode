@@ -25,12 +25,26 @@ import type { Logger } from './log';
  * ahead of user-authored app instructions so user rules always take precedence.
  */
 export const TRANSCRIPT_LINK_PROMPT = [
-  'Transcript links (Vocs Code renders these as clickable actions):',
-  '- Reference files as Markdown links `[name](path)` or `[name](path#L10)` (use `[name](file:///abs/path)` for files outside the workspace) so nested or external paths stay concise and open in the file preview.',
-  '- End folder paths with `/` (e.g. `src/main/` or `[docs/](docs/)`) so they open in the Files panel.',
-  '- Link GitHub PRs, issues, and CI runs with full `https://github.com/...` URLs so PRs open in-app and issues/runs open in the browser.',
-  '- Embed local workspace images with `![alt](path.png)` so they render inline.'
+  'Link files as `[name](path)` or `[name](path#L10)`, external files as `[name](file:///abs/path)`. End folder paths with `/`: `[docs/](docs/)`. Embed local images as `![alt](path.png)`.',
+  'Use full `https://github.com/...` URLs for PRs, issues and CI runs.'
 ].join('\n');
+
+/**
+ * Built-in guidance teaching every harness the visual blocks the transcript draws as cards
+ * (`mermaid-diagrams.ts`, `visual-blocks.ts`, `chart-svg.ts` in the renderer), and nudging agents
+ * to use them. Plain fenced blocks rather than a tool, so every harness can use them, they survive
+ * in history and export, and an engine that ignores the guidance loses nothing.
+ */
+export const TRANSCRIPT_VISUALS_PROMPT = [
+  'Show, don\'t just tell. Include a visual when explaining structure, flow, state, UI or numeric comparisons (skip one-liners):',
+  '- ```mermaid for structure, flows, state or plans: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, gantt, timeline, mindmap.',
+  '- ```chart for measured or sourced comparisons only. JSON: {"type":"bar","x":["A","B"],"series":[{"name":"ms","data":[12,18]}]}. Max 6 series; null = gap. Optional title, unit, xLabel, yLabel. Types: bar/area (stacked optional), line, scatter ([[x,y],…], omit x), pie/donut (1 series, 6 slices then Other).',
+  '- ```html-preview for UI: static HTML/CSS, inline SVG or data: images; no scripts, network or external images. Theme: --fg, --fg-muted, --bg-elev, --border, --accent, --chart-1…6. ```html shows code.',
+  '- Markdown tables for comparisons; task lists for checklists.'
+].join('\n');
+
+/** Every built-in block the app layer adds ahead of user-authored instructions. */
+export const BUILTIN_APP_PROMPT = [TRANSCRIPT_LINK_PROMPT, TRANSCRIPT_VISUALS_PROMPT].join('\n\n');
 
 export class AppInstructions {
   private readonly root: string;
@@ -77,12 +91,12 @@ export class AppInstructions {
   }
 
   /**
-   * The full app-layer prompt passed to every harness session: built-in transcript link guidance
-   * followed by any user-authored global and harness-family instructions.
+   * The full app-layer prompt passed to every harness session: built-in transcript link and visual
+   * guidance followed by any user-authored global and harness-family instructions.
    */
   async sessionPrompt(harness: HarnessId): Promise<string> {
     const user = await this.effective(harness);
-    return user ? `${TRANSCRIPT_LINK_PROMPT}\n\n${user}` : TRANSCRIPT_LINK_PROMPT;
+    return user ? `${BUILTIN_APP_PROMPT}\n\n${user}` : BUILTIN_APP_PROMPT;
   }
 
   private fileFor(scope: AppInstructionScope): string {

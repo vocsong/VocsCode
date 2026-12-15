@@ -3,8 +3,8 @@ import DOMPurify from 'dompurify';
 import { Marked, Renderer, type RendererObject, type Tokens } from 'marked';
 import { isGithubRepoSlug, matchPullRequestShorthand } from '../../shared/github-pull-request';
 import { joinRelative, parseFileLink, parseFileRef, type FileRef } from './file-refs';
-import { isWeb } from './api';
 import { installMermaidDiagrams } from './mermaid-diagrams';
+import { installVisualBlocks } from './visual-blocks';
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -17,8 +17,6 @@ export interface MarkdownOptions {
   fileLinks?: boolean;
   /** Reuse and retain rendered HTML (default true). Set false for intermediate streaming renders. */
   cache?: boolean;
-  /** Override the platform's default: a web page drops images and opens links `noopener`. */
-  web?: boolean;
   /**
    * Workspace-relative folder of the markdown file being rendered. Relative link targets inside a
    * file are relative to that file (`../src/a.ts` in `docs/guide.md`), not to the workspace root.
@@ -69,7 +67,7 @@ function isProseFolderFalsePositive(path: string): boolean {
 }
 
 /** Links explicit `PR #N` / `pull request #N` mentions in an unlinked prose gap and escapes the rest. */
-function linkPrShorthand(text: string, web: boolean): string {
+function linkPrShorthand(text: string): string {
   const repo = activeGithubRepo;
   if (!repo) return escapeHtml(text);
   let out = '';
@@ -78,14 +76,14 @@ function linkPrShorthand(text: string, web: boolean): string {
     const start = match.index ?? 0;
     const href = `https://github.com/${repo}/pull/${match[1]}`;
     out += escapeHtml(text.slice(at, start)) +
-      `<a href="${escapeHtml(href)}" target="_blank" rel="${web ? 'noopener noreferrer' : 'noreferrer'}">${escapeHtml(match[0])}</a>`;
+      `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${escapeHtml(match[0])}</a>`;
     at = start + match[0].length;
   }
   return out + escapeHtml(text.slice(at));
 }
 
 /** Escapes everything the prose did not turn into a file reference or pull-request link. */
-function linkProsePaths(text: string, web: boolean): string {
+function linkProsePaths(text: string): string {
   let out = '';
   let at = 0;
   for (const match of text.matchAll(PROSE_PATH)) {
@@ -97,18 +95,23 @@ function linkProsePaths(text: string, web: boolean): string {
     const ref = trimmed.length > 2 ? parseFileRef(trimmed, { link: true, any: isDrive }) : null;
     if (!ref || (!isDrive && isProseFolderFalsePositive(ref.path))) continue;
     const inner = escapeHtml(trimmed);
-    out += linkPrShorthand(text.slice(at, start), web) +
+    out += linkPrShorthand(text.slice(at, start)) +
       `<a class="file-ref" role="link" tabindex="0" data-file="${escapeHtml(ref.path)}"${fileAttrs(ref)} title="${escapeHtml(fileTitle(ref))}">${inner}</a>`;
     at = start + trimmed.length;
   }
-  return out + linkPrShorthand(text.slice(at), web);
+  return out + linkPrShorthand(text.slice(at));
 }
 
-function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
+function buildRenderer(fileLinks: boolean): RendererObject {
   return {
     table(token) {
       // Keep Marked's native table (including alignments and inline tokens) inside a scrollport.
       return `<div class="md-table" role="region" aria-label="Scrollable table" tabindex="0">${Renderer.prototype.table.call(this, token)}</div>\n`;
+    },
+    checkbox({ checked }) {
+      // A task-list box. Marked's own <input type="checkbox"> would be stripped with every
+      // <input>, leaving a checklist with no state; a drawn box keeps it and has nothing to submit.
+      return `<span class="md-task${checked ? ' md-task-done' : ''}" role="img" aria-label="${checked ? 'Done' : 'Not done'}"></span> `;
     },
     code({ text, lang }) {
       const language = (lang ?? '').split(/\s+/)[0];
@@ -125,8 +128,7 @@ function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
         linkDepth--;
       }
       if (/^https?:\/\//i.test(href ?? '')) {
-        // `noopener` on the web: the page that opens is a different origin and must not reach back.
-        return `<a href="${escapeHtml(href)}" title="${escapeHtml(title ?? '')}" target="_blank" rel="${web ? 'noopener noreferrer' : 'noreferrer'}">${inner}</a>`;
+        return `<a href="${escapeHtml(href)}" title="${escapeHtml(title ?? '')}" target="_blank" rel="noreferrer">${inner}</a>`;
       }
       const ref = fileLinks ? linkFileRef(href ?? '') : null;
       if (ref) {
@@ -153,7 +155,7 @@ function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
       if (t.escaped) return escapeHtml(t.text);
       // A link's own text is not a second link (no nested anchors), and the plain renderer used for
       // skills and issue bodies leaves paths as text.
-      return fileLinks && linkDepth === 0 ? linkProsePaths(t.text, web) : escapeHtml(t.text);
+      return fileLinks && linkDepth === 0 ? linkProsePaths(t.text) : escapeHtml(t.text);
     },
     html({ text }) {
       // Authored HTML cannot declare a file reference. `data-file`/`data-line` are the renderer's
@@ -161,8 +163,6 @@ function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
       return text.replace(/\sdata-(?:file|line)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
     },
     image({ href, title, text }) {
-      // A remote page must not fetch images from arbitrary hosts; drop them entirely.
-      if (web) return '';
       // Transcript images are inert until the assistant resolves them in its own workspace.
       // Never put local paths (or arbitrary URL schemes) into a browser image request.
       if (fileLinks) return `<span data-local-image="${escapeHtml(href ?? '')}" data-image-alt="${escapeHtml(text)}">${escapeHtml(text || 'Image')} (image unavailable)</span>`;
@@ -172,12 +172,12 @@ function buildRenderer(fileLinks: boolean, web: boolean): RendererObject {
 }
 
 const instances = new Map<string, Marked>();
-function renderer(fileLinks: boolean, web: boolean): Marked {
-  const key = `${fileLinks ? 'L' : 'P'}${web ? 'W' : ''}`;
+function renderer(fileLinks: boolean): Marked {
+  const key = fileLinks ? 'L' : 'P';
   let instance = instances.get(key);
   if (!instance) {
     instance = new Marked({ gfm: true, breaks: false });
-    instance.use({ renderer: buildRenderer(fileLinks, web) });
+    instance.use({ renderer: buildRenderer(fileLinks) });
     instances.set(key, instance);
   }
   return instance;
@@ -193,12 +193,11 @@ let cacheBytes = 0;
 export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   if (!md) return '';
   const fileLinks = !!opts.fileLinks;
-  const web = opts.web ?? isWeb;
   const base = fileLinks ? opts.fileBase : undefined;
   const repo = fileLinks && isGithubRepoSlug(opts.githubRepo) ? opts.githubRepo : undefined;
   const key = opts.cache === false
     ? undefined
-    : `${fileLinks ? 'L' : 'P'}${web ? 'W' : ''}${base !== undefined ? `B${base.length}:${base}` : ''}${repo !== undefined ? `R${repo.length}:${repo}` : ''}:${md}`;
+    : `${fileLinks ? 'L' : 'P'}${base !== undefined ? `B${base.length}:${base}` : ''}${repo !== undefined ? `R${repo.length}:${repo}` : ''}:${md}`;
   if (key !== undefined) {
     const hit = cache.get(key);
     if (hit !== undefined) {
@@ -212,7 +211,7 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
   activeGithubRepo = repo;
   linkDepth = 0;
   try {
-    html = renderer(fileLinks, web).parse(md, { async: false });
+    html = renderer(fileLinks).parse(md, { async: false });
   } catch {
     html = `<pre>${escapeHtml(md)}</pre>`;
   } finally {
@@ -229,7 +228,7 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
     ADD_URI_SAFE_ATTR: ['tabindex', 'target', 'rel'],
     // Transcript link kinds are assigned by the UI after sanitization, never supplied by Markdown.
     FORBID_ATTR: ['data-link-kind'],
-    FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input', ...(web ? ['img', 'image', 'feimage'] : [])],
+    FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input'],
     ALLOWED_URI_REGEXP: /^https?:\/\//i
   });
   if (key !== undefined) {
@@ -252,7 +251,8 @@ export function renderMarkdown(md: string, opts: MarkdownOptions = {}): string {
  * Delegated handlers for copy buttons, file references and links inside rendered markdown.
  * Every anchor click is intercepted: http(s) links open in the system browser, file references go
  * to `openFile` when the caller supplied one, and anything else is ignored so the app window never
- * navigates away from the renderer page. Mermaid code blocks under `root` are drawn as diagrams.
+ * navigates away from the renderer page. Mermaid, chart and html-preview code blocks under `root`
+ * are drawn as visual cards (`mermaid-diagrams.ts`, `visual-blocks.ts`).
  */
 export function installMarkdownHandlers(root: HTMLElement, openExternal: (url: string) => void, openFile?: (path: string, line?: number) => void): () => void {
   const activate = (el: HTMLElement | null): boolean => {
@@ -304,8 +304,10 @@ export function installMarkdownHandlers(root: HTMLElement, openExternal: (url: s
   root.addEventListener('auxclick', onAuxClick);
   if (openFile) root.addEventListener('keydown', onKeyDown);
   const stopDiagrams = installMermaidDiagrams(root);
+  const stopVisuals = installVisualBlocks(root, openExternal);
   return () => {
     stopDiagrams();
+    stopVisuals();
     root.removeEventListener('click', onClick);
     root.removeEventListener('auxclick', onAuxClick);
     root.removeEventListener('keydown', onKeyDown);

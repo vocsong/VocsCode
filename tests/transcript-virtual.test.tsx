@@ -6,7 +6,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Transcript, UserMessage } from '../src/renderer/src/components/Transcript';
-import { TranscriptCapabilitiesProvider } from '../src/renderer/src/capabilities';
 import { useStore } from '../src/renderer/src/store';
 import { fmtStamp, fmtStampFull } from '../src/renderer/src/format';
 import type { SessionMeta, TranscriptItem } from '../src/shared/types';
@@ -234,16 +233,5 @@ describe('windowed transcript', () => {
     act(() => { useStore.setState({ transcripts: { s1: [...older, ...messages(10)] } }); });
     // Five rows (500px) were added above; the same content must sit at the same distance from the top.
     expect(el.scrollTop).toBe(750);
-  });
-
-  it('honours the host capabilities: no edit control, and the header slot renders', () => {
-    useStore.setState({ transcripts: { s1: [{ id: 'u1', kind: 'user', ts: 1, text: 'hello' }] }, loaded: { s1: true }, showThinking: false, searchJump: null });
-    render(
-      <TranscriptCapabilitiesProvider value={{ contextMenu: true, editAndResend: false, openFile: false, header: <div data-testid="web-banner">banner</div> }}>
-        <Transcript session={session} />
-      </TranscriptCapabilitiesProvider>
-    );
-    expect(screen.queryByRole('button', { name: 'Edit and rerun message' })).toBeNull();
-    expect(screen.getByTestId('web-banner')).toBeTruthy();
   });
 });

@@ -383,7 +383,7 @@ describe('harness capabilities', () => {
       pi: 'inject',
       antigravity: 'inject',
       acp: 'inject',
-      native: 'client'
+      freehand: 'client'
     });
   });
 });

@@ -144,7 +144,7 @@ function liveItem(file: StatusFile, record: Record<string, unknown>, snapshot: R
     const endedAt = typeof record.endedAt === 'string' ? Date.parse(record.endedAt) : NaN;
     if (!Number.isFinite(endedAt) || endedAt < startedAt || processStart > endedAt) return undefined;
   }
-  // Only Builder display metadata crosses to paired web shells, not the PID, worktree or launch data.
+  // Only Builder display metadata reaches session metadata, not the PID, worktree or launch data.
   return { id: `builder:${file.run}/${id}`, kind: 'builder', label: `${slice} · ${branch}`, detail: status, startedAt };
 }
 

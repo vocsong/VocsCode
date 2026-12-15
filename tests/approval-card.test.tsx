@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /** The approval card answers with the harness's real option ids, carries question answers and
- *  edited input, and degrades honestly when the host refuses the answer (view-only or a browser). */
+ *  edited input, and degrades honestly when the transport refuses the answer. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DEFAULT_DICTATION } from '../src/shared/dictation';
@@ -33,7 +33,6 @@ beforeEach(() => {
   recording.cancel.mockReset();
   (window as unknown as { harness: unknown }).harness = { platform: 'win32', invoke, on: () => () => undefined, can };
   useStore.setState({
-    remoteAccess: { viewOnly: false },
     toasts: [],
     settings: {
       providers: [{ id: 'openrouter', kind: 'openrouter', name: 'OpenRouter', hasApiKey: true, models: [], enabled: true }],

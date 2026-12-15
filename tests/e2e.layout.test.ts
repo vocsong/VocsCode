@@ -175,7 +175,7 @@ describe.runIf(enabled)('shell layout', () => {
     const groups = ['Workspace', 'Agent behavior', 'Connections', 'System'];
     const sections = [
       'General', 'Appearance', 'Shortcuts', 'Terminal', 'Sound', 'Voice', 'Session defaults', 'Instructions',
-      'Vox Bot & utility', 'Vocs account', 'Providers & keys', 'Harnesses', 'Pi', 'ACP agents', 'Import chats', 'Housekeep', 'Remote access', 'About & doctor'
+      'Vox Bot & utility', 'Vocs account', 'MCP control', 'Providers & keys', 'Harnesses', 'Pi', 'ACP agents', 'Import chats', 'Housekeep', 'About & doctor'
     ];
     expect(await win.locator('.settings-nav-label').allTextContents()).toEqual(groups);
     expect(await win.getByRole('navigation', { name: 'Settings sections' }).getByRole('button').allTextContents()).toEqual(sections);
@@ -263,8 +263,8 @@ describe.runIf(enabled)('shell layout', () => {
     await win.getByRole('heading', { name: 'Session defaults', level: 1 }).waitFor();
 
     // Every moved control still crosses the real preload/settings boundary; no renderer state injection.
-    await win.getByLabel(/^Default harness/).selectOption('native');
-    await expect.poll(async () => (await readSettings()).defaultHarness).toBe('native');
+    await win.getByLabel(/^Default harness/).selectOption('freehand');
+    await expect.poll(async () => (await readSettings()).defaultHarness).toBe('freehand');
     await win.getByLabel(/^Default permission mode/).selectOption('plan');
     await win.getByLabel(/^Default reasoning effort/).selectOption('high');
     await win.getByLabel(/^Automatically compact context at/).selectOption('75%');
@@ -281,7 +281,7 @@ describe.runIf(enabled)('shell layout', () => {
     await navigate('Session defaults');
     await capture('sessions');
     const expectedDefaults = {
-      defaultHarness: 'native', defaultPermissionMode: 'plan', defaultEffort: 'high', autoCompactionThreshold: '75%',
+      defaultHarness: 'freehand', defaultPermissionMode: 'plan', defaultEffort: 'high', autoCompactionThreshold: '75%',
       goalDefaults: { autoContinue: false, maxIterations: 37, preferHarness: false }, customBranchPrefixes: ['review', 'ops']
     };
     await expect.poll(readSettings).toMatchObject(expectedDefaults);
@@ -379,7 +379,7 @@ describe.runIf(enabled)('shell layout', () => {
     expect(await win.locator('.theme-mode-option.active').innerText()).toContain('Dark');
     await compact.selectOption('sessions');
     await win.getByRole('heading', { name: 'Session defaults', level: 1 }).waitFor();
-    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('native');
+    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('freehand');
     const compactNav = await box(win, '.settings-nav');
     const compactMain = await box(win, '.settings-main');
     expect(compactMain.y).toBeGreaterThanOrEqual(compactNav.y + compactNav.height - 1);
@@ -421,7 +421,7 @@ describe.runIf(enabled)('shell layout', () => {
     win = await launch();
     await win.locator('html[data-theme="dark"]').waitFor();
     await navigate('Session defaults');
-    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('native');
+    expect(await win.getByLabel(/^Default harness/).inputValue()).toBe('freehand');
     expect(await win.getByLabel(/^Default permission mode/).inputValue()).toBe('plan');
     expect(await win.getByLabel(/^Default reasoning effort/).inputValue()).toBe('high');
     expect(await win.getByLabel(/^Automatically compact context at/).inputValue()).toBe('75%');

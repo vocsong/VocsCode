@@ -4,12 +4,12 @@ import type { IpcChannel } from '../../../shared/ipc';
 import type { SessionMeta } from '../../../shared/types';
 import { hasOngoingWork } from '../../../shared/ongoing';
 import { parseSharedSkillCommand, sharedSkillSupported, type SharedSkillDocument, type SharedSkillInfo } from '../../../shared/shared-skills';
-import { canInvoke, invoke, invokeErrorMessage, isWeb } from '../api';
+import { canInvoke, invoke, invokeErrorMessage } from '../api';
 import { useStore } from '../store';
 import { Badge, Button, EmptyState, Field, Icon, Modal, Spinner } from './ui';
 import './shared-skills.css';
 
-export const canUseSharedSkills = (channel: Extract<IpcChannel, `sharedSkills:${string}`>): boolean => !isWeb && canInvoke(channel);
+export const canUseSharedSkills = (channel: Extract<IpcChannel, `sharedSkills:${string}`>): boolean => canInvoke(channel);
 
 /** Renderer affordances only; main rechecks eligibility when the user sends. */
 export function sharedSkillSessionBlocker(session: SessionMeta | undefined, archiving?: boolean): string | undefined {

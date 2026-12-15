@@ -1,10 +1,16 @@
 # Remote access: decisions of record
 
 Design decisions and threat model for remote access: the relay, pairing, end-to-end crypto and the
-desktop remote host. Source comments cite these section numbers, so keep them. The browser remote
-client was removed in v0.12.0; `code.vocs.io` now serves the analytics dashboard
-([WEB-DASHBOARD.md](WEB-DASHBOARD.md)), while the desktop host and the relay's pairing, mirror and
-control endpoints remain.
+desktop remote host. Source comments cite these section numbers, so keep them.
+
+> **Paired-browser access is retired.** The browser remote client was removed in v0.12.0, and the
+> desktop's pairing, end-to-end session bridge, terminal streams, offline mirror, view-only mode
+> and remote audit trail were removed after v0.14.0. The relay keeps its pairing and mirror routes
+> only for released desktops (v0.14.0 and older) and drops them in a follow-up. This document is the
+> decision record for those routes and for the protocol they implement; the desktop's current relay
+> connection (Connect with Vocs, MCP control, analytics upload) is described in
+> [RELAY.md](RELAY.md), and `code.vocs.io` serves the analytics dashboard
+> ([WEB-DASHBOARD.md](WEB-DASHBOARD.md)).
 
 The [retired roadmap](https://github.com/vocsong/VocsCode/blob/f809b44c8daed24772dc195b272b81a44128937b/docs/REMOTE-ACCESS-ROADMAP.md) records earlier rollout decisions and evidence, not current deployment status. For current deployment checks, use the [relay runbook](../relay/README.md).
 

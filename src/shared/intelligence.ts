@@ -567,7 +567,7 @@ export function compileContextPacket(input: {
     `# Context — ${input.query.replace(/\s+/g, ' ').trim().slice(0, 200)}`,
     '',
     `Scope: ${scopeLine}. Intent: ${input.intent}.`,
-    'Explicit project rules (AGENTS.md) and the current source code outrank everything below. History is what happened, not what is true now.'
+    'AGENTS.md and current code take precedence. History is not current fact.'
   ];
   const tail: string[] = [];
   if (conflicts.length) {
@@ -580,8 +580,8 @@ export function compileContextPacket(input: {
   }
   const groups: Array<{ heading: string; note?: string; pick: (e: IntelligenceEvidence) => boolean }> = [
     { heading: 'Current knowledge', pick: (e) => !e.historical && e.provider !== 'graph' },
-    { heading: 'History', note: 'Past events and unverified recollection — confirm against the code before acting.', pick: (e) => e.historical && e.provider !== 'graph' },
-    { heading: 'Graph references', note: 'Derived from an index at the cited revision; verify against the working tree.', pick: (e) => e.provider === 'graph' }
+    { heading: 'History', note: 'Past events and unverified recollection: check code first.', pick: (e) => e.historical && e.provider !== 'graph' },
+    { heading: 'Graph references', note: 'Check the cited index revision against the working tree.', pick: (e) => e.provider === 'graph' }
   ];
   const fixed = estimateTokens([...header, ...tail].join('\n'));
   let used = fixed;
@@ -663,7 +663,7 @@ export interface GraphEdge {
 /* Settings and app-facing views                                      */
 /* ------------------------------------------------------------------ */
 
-/** Used at both dispatch boundaries; these operations never originate from a paired client or agent. */
+/** Used at both dispatch boundaries; these operations never originate from an agent. */
 export function isIntelligenceOwnerRequest(channel: string, req: unknown): boolean {
   return channel.startsWith('intelligence:') || (channel === 'settings:update' && !!req && typeof req === 'object' && 'intelligence' in req);
 }

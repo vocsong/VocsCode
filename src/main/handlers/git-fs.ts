@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { FILE_PREVIEW_MAX_BYTES } from '../../shared/ipc';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../shared/github-pull-request';
 import {
   gitBranches,
   gitBranchesOverview,
@@ -38,6 +39,8 @@ import {
   repoSlug,
   type SessionPrQuery
 } from '../git';
+import { mergePullRequest, previewMerge } from '../git/pr-merge';
+import type { PrResult } from '../git/exec';
 import { BotPrivateFiles } from '../bots/private-files';
 import { errorMessage } from '../util/async';
 import {
@@ -81,7 +84,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
   };
 
   // Neither probe takes a session id, so both gate on a folder the app already knows about (or one
-  // the local user just picked): a paired browser must not be able to walk the host's disk.
+  // the local user just picked): an invoking caller must not be able to walk the host's disk.
   const knownFolder = (projectRoot: string) =>
     !!projectRoot?.trim() && (pickedFolders.has(projectRoot) || settings.get().folders.includes(projectRoot) ||
       sessions.list({ refreshGit: false }).some((s) => !isManagedSession(s) && s.config.projectRoot === projectRoot));
@@ -163,9 +166,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     return r;
   });
 
-  handle('git:merge', async ({ sessionId, base, head }) => {
-    // An explicit head branch pins the PR (Branches panel); otherwise the session's own is resolved.
-    const r = await gitMergePr(cwdOf(sessionId), base, head, head ? {} : await prQueryOf(sessionId));
+  const recordMerge = (sessionId: string, r: PrResult, base?: string, head?: string) => {
     sessions.note(sessionId, r.ok ? `Merged${head ? ` ${head}` : ''}: ${r.url ?? 'PR merged'}` : r.output ?? 'Failed to merge the PR', r.ok ? 'info' : 'error');
     if (r.ok) deps.log('info', `[${sessionId}] PR merged${head ? ` (${head})` : ''}: ${r.url ?? ''}`.trim());
     else deps.log('warn', `[${sessionId}] PR merge failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
@@ -182,6 +183,31 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       });
     }
     return r;
+  };
+
+  handle('git:merge', async ({ sessionId, base, head }) => {
+    const r = await gitMergePr(cwdOf(sessionId), base, head, head ? {} : await prQueryOf(sessionId));
+    return recordMerge(sessionId, r, base, head);
+  });
+
+  const target = z.strictObject({
+    sessionId: z.string(),
+    url: z.string().refine((url) => parseGitHubPullRequestUrl(url)?.url === url, 'Invalid GitHub pull request link.')
+  });
+  handle('git:mergePreview', (input) => {
+    const { sessionId, url } = target.parse(input);
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
+    return previewMerge(url);
+  });
+  handle('git:mergePullRequest', async (input) => {
+    const { sessionId, ...request } = target.extend({
+      method: z.enum(['MERGE', 'SQUASH']), head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().min(1),
+      title: z.string().trim().min(1).max(1024).regex(/^[^\r\n\0]+$/), body: z.string().max(65536)
+    }).parse(input);
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
+    // A linked PR can belong to another repository. Name it in the session and project history.
+    const label = `${githubRepoFromUrl(request.url)}#${parseGitHubPullRequestUrl(request.url)?.number}`;
+    return recordMerge(sessionId, await mergePullRequest(request), request.base, label);
   });
 
   handle('git:branches', ({ sessionId }) => gitBranches(cwdOf(sessionId)));

@@ -158,6 +158,26 @@ export const HARNESSES: HarnessDescriptor[] = [
     }
   },
   {
+    id: 'freehand',
+    name: 'FreeHand',
+    tagline: 'Microsoft’s Bash-based coding agent',
+    vendor: 'Microsoft',
+    description: 'Runs FreeHand in an isolated Python environment (WSL2 on Windows). Sign in with ChatGPT or use an API key. Ask reviews each Bash command, including skill reads and MCP calls. Approved commands are not sandboxed.',
+    docsUrl: 'https://github.com/microsoft/FreeHand',
+    capabilities: {
+      streaming: true, approvals: true, steer: false, queue: true, interrupt: true,
+      liveModelSwitch: false, effort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      images: true, dropsUnsupportedImages: false,
+      resume: true, fork: false, plan: true, costReporting: false, systemPrompt: false,
+      mcp: 'client', slashCommands: 'listed', modelSource: 'harness',
+      permissionModes: ['plan', 'ask', 'full-auto'],
+      permissionModeNotes: {
+        plan: 'Chat only. Blocking Bash also blocks file reads and MCP calls.',
+        ask: 'Approve each Bash command, including reads and MCP calls. Commands run without a sandbox.'
+      }
+    }
+  },
+  {
     id: 'antigravity',
     name: 'Google Antigravity',
     tagline: 'Gemini through your Google account',
@@ -218,41 +238,30 @@ export const HARNESSES: HarnessDescriptor[] = [
       },
       modelSource: 'acp-config'
     }
-  },
-  {
-    id: 'native',
-    name: 'Native loop',
-    tagline: 'Built-in agent, bring any API key',
-    vendor: 'Vocs Code',
-    description:
-      'A lightweight agent loop implemented in the app with bash, read, write, edit, glob and grep tools. Talks directly to Anthropic or any OpenAI-compatible endpoint (OpenAI, DeepSeek, OpenRouter, Ollama, LM Studio, Groq, xAI, Mistral, Gemini).',
-    capabilities: {
-      streaming: true,
-      approvals: true,
-      steer: true,
-      queue: true,
-      interrupt: true,
-      liveModelSwitch: true,
-      effort: true,
-      images: true,
-      dropsUnsupportedImages: false,
-      resume: true,
-      fork: true,
-      plan: true,
-      costReporting: true,
-      // `buildSystemPrompt` takes an `append` string; the loop owns the prompt.
-      systemPrompt: true,
-      mcp: 'client',
-      slashCommands: 'none',
-      permissionModes: ['ask', 'accept-edits', 'plan', 'auto', 'full-auto'],
-      modelSource: 'providers'
-    }
   }
 ];
 
-export const HARNESS_BY_ID: Record<HarnessId, HarnessDescriptor> = Object.fromEntries(
-  HARNESSES.map((h) => [h.id, h])
+export const NATIVE_RETIRED = 'Native loop is retired. Choose another harness to continue.';
+
+/** Retain the identity in history and saved restrictions, never in a launch list. */
+const retiredNative: HarnessDescriptor = {
+  id: 'native', name: 'Native loop', tagline: 'Retired', vendor: 'Vocs Code', description: NATIVE_RETIRED,
+  capabilities: {
+    streaming: false, approvals: false, steer: false, queue: false, interrupt: false,
+    liveModelSwitch: false, effort: false, images: false, dropsUnsupportedImages: false,
+    resume: false, fork: false, plan: false, costReporting: false, systemPrompt: false,
+    mcp: 'none', slashCommands: 'none', permissionModes: ['plan'], modelSource: 'providers'
+  }
+};
+
+export const HARNESS_BY_ID = Object.fromEntries(
+  [...HARNESSES, retiredNative].map((h) => [h.id, h])
 ) as Record<HarnessId, HarnessDescriptor>;
+
+export function assertRunnableHarness(id: HarnessId): void {
+  if (id === 'native') throw new Error(NATIVE_RETIRED);
+  if (!Object.hasOwn(HARNESS_BY_ID, id)) throw new Error('Unknown harness');
+}
 
 export const PERMISSION_MODE_LABELS: Record<PermissionMode, { label: string; short: string; description: string }> = {
   ask: {

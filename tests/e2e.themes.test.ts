@@ -247,7 +247,7 @@ describe.runIf(enabled)('color themes (e2e)', () => {
     // slots themselves are checked for every variant in tests/themes.test.ts.)
     await win.locator('.settings-title button[title="Back"]').click();
     await openNewSession(win);
-    await newSessionHarness(win, 'Vocs Code Native (Built-in)').click();
+    await newSessionHarness(win, 'Claude Code (SDK)').click();
     // No prompt, so nothing is ever sent to a harness and no API key is needed.
     await win.click('button:has-text("Start session")');
     await win.waitForSelector('.header', { timeout: 30_000 });

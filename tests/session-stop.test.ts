@@ -37,7 +37,7 @@ function scripted(ctx: HarnessContext) {
   const runtime = {
     ctx,
     adapter: {
-      id: 'native', busy: false,
+      id: 'pi', busy: false,
       start: vi.fn<HarnessAdapter['start']>(async () => undefined),
       send: vi.fn(async (_input: UserInput) => { ctx.emit({ type: 'status', status: 'running' }); }),
       interrupt: vi.fn(async () => undefined),
@@ -66,7 +66,7 @@ function dependencies(sessionStore: SessionStore) {
 }
 
 function request(projectRoot = root): CreateSessionRequest {
-  return { title: 'Ordinary', config: { harness: 'native', projectRoot, permissionMode: 'full-auto', model: { provider: 'local', model: 'exact-model' } } };
+  return { title: 'Ordinary', config: { harness: 'pi', projectRoot, permissionMode: 'full-auto', model: { provider: 'local', model: 'exact-model' } } };
 }
 
 const within = <T>(promise: Promise<T>, ms = 2_000) => Promise.race([promise.then(() => 'settled' as const), new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), ms))]);

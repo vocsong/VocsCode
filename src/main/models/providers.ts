@@ -1,5 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
 import type { ModelInfo, ProviderConfig } from '../../shared/types';
 import { isEffortLevel } from '../../shared/harness-meta';
 import { assertEndpointUrl, credentialFetch } from '../../shared/endpoint-policy';
@@ -31,6 +29,14 @@ export async function resolveProviderApiKey(provider: ProviderConfig, getSecret:
 
 // Note: "-instruct" models are chat-capable on most OpenAI-compatible hosts, so they stay listed.
 const NON_CHAT = /(embed|embedding|whisper|tts|dall-e|image|moderation|realtime|transcribe|audio|rerank|search-preview|babbage|davinci|guard)/i;
+
+/** Best-effort vision and reasoning detection for generic OpenAI-compatible `/models` endpoints. */
+export function inferOpenAiCompatibleCapabilities(id: string): { supportsImages: boolean; supportsReasoning: boolean } {
+  return {
+    supportsImages: /gpt-4o|gpt-4\.1|gpt-(?:[5-9]|\d{2,})|vision|llava|gemini|pixtral|vl/i.test(id),
+    supportsReasoning: /^(?:o\d|gpt-(?:[5-9]|\d{2,}))|reason|r1|thinking|deepseek/i.test(id)
+  };
+}
 
 /** Common non-standard fields returned by OpenAI-compatible model catalogs. */
 function compatibleContextWindow(model: unknown): number | undefined {
@@ -67,6 +73,7 @@ export async function fetchProviderModels(provider: ProviderConfig, apiKey: stri
           'For a newer model, add its id under Models.'
       );
     }
+    const { default: Anthropic } = await import('@anthropic-ai/sdk');
     const client = new Anthropic({ apiKey, baseURL: provider.baseUrl, defaultHeaders: provider.headers, fetch: credentialFetch() });
     const out: ModelInfo[] = [];
     for await (const m of client.models.list({ limit: 100 })) {
@@ -78,8 +85,8 @@ export async function fetchProviderModels(provider: ProviderConfig, apiKey: stri
         contextWindow: mm.max_input_tokens,
         maxOutputTokens: mm.max_tokens,
         supportsImages: true,
-        supportsReasoning: /claude-(opus|sonnet|fable|mythos|haiku)-(4|5)/.test(mm.id),
-        supportedEfforts: /claude-(opus-4-[6-9]|opus-5|sonnet-4-6|sonnet-5|fable|mythos)/.test(mm.id) ? ['low', 'medium', 'high', 'xhigh', 'max'] : undefined,
+        supportsReasoning: /claude-(opus|sonnet|fable|mythos|haiku)-(?:[4-9]|\d{2,})/.test(mm.id),
+        supportedEfforts: /claude-(opus-4-[6-9]|opus-(?:[5-9]|\d{2,})|sonnet-4-6|sonnet-(?:[5-9]|\d{2,})|fable|mythos)/.test(mm.id) ? ['low', 'medium', 'high', 'xhigh', 'max'] : undefined,
         pricing: findPricing('anthropic', mm.id)
       });
     }
@@ -123,12 +130,14 @@ export async function fetchProviderModels(provider: ProviderConfig, apiKey: stri
       .sort((a, b) => a.id.localeCompare(b.id));
   }
   // Generic OpenAI-compatible /models
+  const { default: OpenAI } = await import('openai');
   const client = new OpenAI({ apiKey: apiKey || 'not-needed', baseURL: provider.baseUrl, defaultHeaders: provider.headers, maxRetries: 1, fetch: credentialFetch() });
   const out: ModelInfo[] = [];
   const page = await client.models.list();
   for await (const m of page) {
     if (NON_CHAT.test(m.id)) continue;
-    out.push({ id: m.id, provider: provider.id, displayName: m.id, contextWindow: compatibleContextWindow(m), supportsImages: /gpt-4o|gpt-4\.1|gpt-5|vision|llava|gemini|pixtral|vl/i.test(m.id), supportsReasoning: /^(o\d|gpt-5)|reason|r1|thinking|deepseek/i.test(m.id), pricing: findPricing(provider.id, m.id) });
+    const caps = inferOpenAiCompatibleCapabilities(m.id);
+    out.push({ id: m.id, provider: provider.id, displayName: m.id, contextWindow: compatibleContextWindow(m), ...caps, pricing: findPricing(provider.id, m.id) });
   }
   return mergeWithStatic(out.sort((a, b) => a.id.localeCompare(b.id)), provider);
 }

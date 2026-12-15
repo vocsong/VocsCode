@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { sessionTitleText } from '../../../shared/session-title';
-import { invoke, isMac, isWeb, modKey } from '../api';
+import { invoke, isMac, modKey } from '../api';
 import { useActiveSession, useStore } from '../store';
 import type { PanelTab } from '../store';
 import { useRoutines } from '../store/routines';
@@ -14,8 +14,8 @@ import { Icon, MenuItem } from './ui';
 import { ForkIntoItems } from './ForkInto';
 import { SwitchHarnessItems } from './SwitchHarness';
 import { SessionTitle } from './SessionTitle';
-import { openSettings } from './SettingsView';
-import { VestaLauncher } from './Vesta';
+import { openSettings } from '../settings-nav';
+import { VestaLauncher } from './VestaLauncher';
 import { setUiMode, useMinimalUi, useUiMode } from '../ui-mode';
 import { UI_MODES } from '../../../shared/ui-modes';
 
@@ -44,7 +44,7 @@ export function TitleBar() {
   const title = place ? `${place} · Vocs Code` : 'Vocs Code';
 
   return (
-    <div className={`titlebar ${isMac ? 'titlebar-mac' : ''} ${isWeb ? 'titlebar-web' : ''}`}>
+    <div className={`titlebar ${isMac ? 'titlebar-mac' : ''}`}>
       <div className="titlebar-lead">
         <TitleBarButton icon="sidebar" label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} hint={`${modKey}+B`} onClick={toggleSidebar} />
         <TitleBarButton icon="arrowLeft" label="Back" hint={isMac ? '⌘[' : 'Alt+←'} disabled={!canBack} onClick={() => void navBack()} />
@@ -64,7 +64,7 @@ export function TitleBar() {
       <div className="titlebar-trail">
         <VestaLauncher />
       </div>
-      <div className="titlebar-tail">{isWeb && <span className="web-badge">web</span>}</div>
+      <div className="titlebar-tail" />
     </div>
   );
 }

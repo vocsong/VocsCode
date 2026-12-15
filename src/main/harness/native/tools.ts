@@ -23,13 +23,13 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
   {
     name: 'bash',
     description:
-      'Run a shell command in the project working directory and return its combined stdout/stderr and exit code. Use for builds, tests, git, package managers, and quick inspection. Long outputs are truncated. Prefer dedicated file tools for reading and editing files.',
+      'Run builds, tests, git, packages or inspection in cwd. Returns exit code and combined stdout/stderr (head, omitted count, tail if long). Prefer file tools for reads/edits.',
     parameters: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'The command line to execute.' },
-        timeout_ms: { type: 'integer', description: 'Timeout in milliseconds (default 120000, max 600000).' },
-        description: { type: 'string', description: 'Short description of what the command does.' }
+        command: { type: 'string', description: 'Shell command.' },
+        timeout_ms: { type: 'integer', description: 'Milliseconds (default 120000, max 600000).' },
+        description: { type: 'string', description: 'Brief purpose.' }
       },
       required: ['command'],
       additionalProperties: false
@@ -39,14 +39,14 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a UTF-8 text file with line numbers. Use offset/limit or the returned byte_offset for continuation. Read all pages of the current version before overwriting or editing an existing file.',
+    description: 'Read numbered UTF-8 lines. Follow offset/limit or returned byte_offset through all current pages before editing.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'File path, absolute or relative to the working directory.' },
-        offset: { type: 'integer', description: '1-based line number to start from; cannot combine with byte_offset.' },
-        byte_offset: { type: 'integer', description: '0-based UTF-8 byte position returned by a truncated read.' },
-        limit: { type: 'integer', description: 'Maximum number of lines to return (default 2000).' }
+        path: { type: 'string', description: 'Absolute or cwd-relative path.' },
+        offset: { type: 'integer', description: 'First line (1-based); excludes byte_offset.' },
+        byte_offset: { type: 'integer', description: '0-based UTF-8 offset from truncated read.' },
+        limit: { type: 'integer', description: 'Max lines (default 2000).' }
       },
       required: ['path'],
       additionalProperties: false
@@ -56,7 +56,7 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
   },
   {
     name: 'write_file',
-    description: 'Create or overwrite a file with the given content. Existing files require reading all current content with read_file in this session (continuation pages count). Creates parent directories as needed.',
+    description: 'Write a whole file, creating parents. Overwrites require a full current read_file this session.',
     parameters: {
       type: 'object',
       properties: {
@@ -72,7 +72,7 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
   {
     name: 'edit_file',
     description:
-      'Replace an exact string in a file. old_string must match exactly once unless replace_all is true. Include enough surrounding context to make the match unique.',
+      'Replace exact old_string. Include context for a unique match unless replace_all is true.',
     parameters: {
       type: 'object',
       properties: {
@@ -89,10 +89,10 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
   },
   {
     name: 'list_dir',
-    description: 'List entries of a directory (name, type, size). Hidden and ignored folders like node_modules are included but marked.',
+    description: 'List names, types and sizes; mark hidden and ignored folders.',
     parameters: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'Directory path (default: working directory).' } },
+      properties: { path: { type: 'string', description: 'Directory (default cwd).' } },
       additionalProperties: false
     },
     mutating: false,
@@ -100,12 +100,12 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
   },
   {
     name: 'glob',
-    description: 'Find files matching a glob pattern (supports ** and *), e.g. "src/**/*.ts". Ignores node_modules, .git, dist and build folders.',
+    description: 'Match files (e.g. src/**/*.ts), skipping node_modules, .git, dist and build.',
     parameters: {
       type: 'object',
       properties: {
         pattern: { type: 'string' },
-        path: { type: 'string', description: 'Root directory to search (default: working directory).' }
+        path: { type: 'string', description: 'Root (default cwd).' }
       },
       required: ['pattern'],
       additionalProperties: false
@@ -115,14 +115,14 @@ export const NATIVE_TOOLS: NativeToolDef[] = [
   },
   {
     name: 'grep',
-    description: 'Search file contents with smart-case (case-insensitive unless the pattern contains uppercase literals). Returns path:line: text. Uses ripgrep when installed, otherwise JavaScript regex; advanced regex syntax differs between engines. Ignored directories and binary files are excluded; fallback also skips files over 2 MB.',
+    description: 'Search text; case-sensitive only for uppercase literals. Returns path:line: text. Skips ignored dirs and binaries. JavaScript fallback differs from ripgrep on advanced regex and skips files over 2 MB.',
     parameters: {
       type: 'object',
       properties: {
-        pattern: { type: 'string', description: 'Regular expression (JavaScript / ripgrep syntax).' },
-        path: { type: 'string', description: 'Directory or file to search (default: working directory).' },
-        glob: { type: 'string', description: 'File name glob filter, e.g. "*.ts".' },
-        max_results: { type: 'integer', description: 'Maximum matches to return (default 200).' }
+        pattern: { type: 'string', description: 'Regex (ripgrep or JS).' },
+        path: { type: 'string', description: 'File or directory (default cwd).' },
+        glob: { type: 'string', description: 'Filename glob, e.g. *.ts.' },
+        max_results: { type: 'integer', description: 'Max matches (default 200).' }
       },
       required: ['pattern'],
       additionalProperties: false

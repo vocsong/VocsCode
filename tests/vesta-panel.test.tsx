@@ -6,14 +6,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { Vesta, VestaLauncher } from '../src/renderer/src/components/Vesta';
+import { Vesta } from '../src/renderer/src/components/Vesta';
+import { VestaLauncher } from '../src/renderer/src/components/VestaLauncher';
 import { ConfirmHost } from '../src/renderer/src/components/ui';
 import { useStore } from '../src/renderer/src/store';
 import type { AgentItem, AgentState } from '../src/shared/agent';
 import type { AppSettings } from '../src/shared/types';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('../src/renderer/src/api', () => ({ canInvoke: () => true, invoke, on: () => () => undefined, isMac: false, modKey: 'Ctrl', platform: 'win32', isWeb: false }));
+vi.mock('../src/renderer/src/api', () => ({ canInvoke: () => true, invoke, on: () => () => undefined, isMac: false, modKey: 'Ctrl', platform: 'win32' }));
 
 function setup(items: AgentItem[], agentState: Partial<AgentState> = {}, agentSettings: AppSettings['agent'] = { enabled: true, collapsed: false }) {
   useStore.setState({
