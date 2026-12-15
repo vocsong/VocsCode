@@ -59,6 +59,7 @@ function transcript(): TranscriptItem[] {
       kind: 'tool',
       ts: T + 4,
       name: 'shell',
+      title: 'Run command',
       hint: 'execute',
       summary: 'Get-CimInstance Win32_Process | Where-Object { $_.Name -in @(\'electron.exe\',\'node.exe\') } | Select-Object ProcessId,CommandLine',
       output: '51964  "node" "…\\node_modules\\electron\\cli.js" tests/e2e.ui',
@@ -300,6 +301,13 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     // Thinking opens on its own click, not with the work around it.
     await win.locator('.thinking-toggle').click();
     expect(await win.locator('.thinking-body').innerText()).toContain('Enumerate electron processes');
+
+    // Historical shell rows and the newer titled call still count as one tool.
+    await win.locator('.panel-tab:has-text("Usage")').click();
+    const usage = win.getByTestId('usage-panel');
+    await usage.locator('.usage-switch').getByText('Tools', { exact: true }).click();
+    expect(await usage.locator('.usage-detail').innerText()).toContain('3 distinct tools');
+    expect(await usage.locator('.usage-detail').innerText()).toContain('Run command');
 
     // Quit the Electron process completely, then reopen the same on-disk session without reseeding.
     await app.close();

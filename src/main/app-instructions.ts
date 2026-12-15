@@ -26,7 +26,7 @@ import type { Logger } from './log';
  */
 export const TRANSCRIPT_LINK_PROMPT = [
   'Files: `[name](path)`, `[name](path#L10)`, `[name](file:///abs/path)`. End folder paths with `/`. Images: `![alt](path.png)`. PRs/issues/CI: full https://github.com/ URLs.',
-  '```mermaid: quote labels `A["x (y)"]`. Alerts: `> [!NOTE]`, `[!WARNING]`.',
+  '```mermaid: `A["x (y)"]`. Alerts: `> [!NOTE]` or `> [!WARNING]` then `> text`.',
   'Ready except for human squash, no user hold? Call request_pr_merge once. Not merged. Cursor/Codex exec: instead end after a blank line with:\nMerge handoff: <URL> @ <40-char head SHA> -> <base>\nSummary: <change>\nWhy you: <reason>'
 ].join('\n');
 

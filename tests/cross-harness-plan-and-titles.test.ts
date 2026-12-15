@@ -1,6 +1,6 @@
 /**
  * Cross-harness plan checklists (`kind: 'plan'`) and human-readable tool-card titles (`item.title`)
- * across Claude, Codex app-server, Pi, and Native.
+ * across Claude, Codex app-server and Pi.
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionEvent, SessionMeta, TranscriptItem } from '../src/shared/types';
@@ -8,7 +8,6 @@ import type { HarnessContext } from '../src/main/harness/types';
 import { ClaudeAdapter } from '../src/main/harness/claude';
 import { CodexAppServerAdapter } from '../src/main/harness/codex-app-server';
 import { PiAdapter } from '../src/main/harness/pi';
-import { NativeAdapter } from '../src/main/harness/native';
 import { NATIVE_TOOLS } from '../src/main/harness/native/tools';
 import { buildSystemPrompt } from '../src/main/harness/native/prompt';
 import { defaultSettings } from '../src/main/settings';
@@ -74,6 +73,37 @@ const toolItem = (events: SessionEvent[], id: string): Extract<TranscriptItem, {
 describe('Claude plan checklists and readable tool titles', () => {
   const feed = (a: ClaudeAdapter, msg: Record<string, unknown>) =>
     (a as unknown as { handle: (m: unknown, q: unknown) => void }).handle(msg as never, null);
+
+  const result = (tool_use_id: string, is_error = false) => ({ type: 'tool_result', tool_use_id, is_error, content: is_error ? 'Rejected' : 'OK' });
+
+  it('restores the accepted plan after a rejected TodoWrite', () => {
+    const { ctx, events } = stubCtx('claude');
+    const adapter = new ClaudeAdapter(ctx);
+    const write = (id: string, status: string) => feed(adapter, { type: 'assistant', message: { content: [
+      { type: 'tool_use', name: 'TodoWrite', id, input: { todos: [{ content: 'Run tests', status }] } }
+    ] } });
+    write('one', 'pending');
+    feed(adapter, { type: 'user', message: { content: [result('one')] } });
+    write('two', 'completed');
+    expect(planItems(events).at(-1)?.entries[0]?.status).toBe('completed');
+    feed(adapter, { type: 'user', message: { content: [result('two', true)] } });
+    expect(toolItem(events, 'two')?.status).toBe('error');
+    expect(planItems(events).at(-1)?.entries).toEqual([{ content: 'Run tests', status: 'pending' }]);
+  });
+
+  it.each([false, true])('replays overlapping task patches without rejected fields (reverse results: %s)', (reverse) => {
+    const { ctx, events } = stubCtx('claude');
+    const adapter = new ClaudeAdapter(ctx);
+    const update = (id: string, fields: Record<string, string>) => ({ type: 'tool_use', name: 'TaskUpdate', id, input: { taskId: '1', ...fields } });
+    feed(adapter, { type: 'assistant', message: { content: [update('init', { subject: 'Test', status: 'pending' })] } });
+    feed(adapter, { type: 'user', message: { content: [result('init')] } });
+    feed(adapter, { type: 'assistant', message: { content: [
+      update('first', { subject: 'Rejected rename', status: 'in_progress' }), update('second', { status: 'completed' })
+    ] } });
+    const results = [result('first', true), result('second')];
+    feed(adapter, { type: 'user', message: { content: reverse ? results.reverse() : results } });
+    expect(planItems(events).at(-1)?.entries).toEqual([{ content: 'Test', status: 'completed' }]);
+  });
 
   it('translates TodoWrite into unique per-turn kind:plan items across turns and restarts, ignoring subagents', () => {
     const { ctx, events } = stubCtx('claude');
@@ -311,6 +341,20 @@ describe('Claude plan checklists and readable tool titles', () => {
     ]);
   });
 
+  it('counts a tool across old and new transcripts without combining distinct MCP names', () => {
+    const { ctx, events, meta } = stubCtx('claude');
+    const names = ['mcp__catalog__list_files', 'mcp__catalog__list-files'];
+    feed(new ClaudeAdapter(ctx), { type: 'assistant', message: { content: names.map((name, i) => ({
+      type: 'tool_use', name, id: `call_${i}`, input: {}
+    })) } });
+    const old = { id: 'old', kind: 'tool', name: 'mcp__catalog__list_files', ts: Date.now(), status: 'done' } as const;
+    const rows = sessionUsageStats(meta, [old, ...upserts(events)]).tools.byName;
+    expect(rows.map(row => [row.name, row.calls])).toEqual([[names[0], 2], [names[1], 1]]);
+    const read = { ...old, name: 'Read' };
+    expect(sessionUsageStats(meta, [read, { ...read, id: 'new', title: 'Read file' }]).tools.byName)
+      .toMatchObject([{ name: 'Read file', calls: 2 }]);
+  });
+
   it('populates stable readable item.title labels so Usage groups repeated subagent calls together', () => {
     const { ctx, events, meta } = stubCtx('claude');
     const a = new ClaudeAdapter(ctx);
@@ -526,118 +570,16 @@ describe('Pi readable tool titles and MCP hint', () => {
   });
 });
 
-describe('Native update_plan tool, MCP hint, and readable tool titles', () => {
-  it('registers update_plan as a non-mutating tool and documents it in the native prompt', async () => {
-    const def = NATIVE_TOOLS.find((t) => t.name === 'update_plan');
-    expect(def).toBeDefined();
-    expect(def?.mutating).toBe(false);
-    expect(def?.isEdit).toBe(false);
+describe('retired Native loop', () => {
+  it('does not register a checklist tool on the retired adapter', () => {
+    expect(NATIVE_TOOLS.map(tool => tool.name)).not.toContain('update_plan');
+  });
 
+  it('does not instruct the retired adapter to use update_plan', async () => {
     const prompt = await buildSystemPrompt(process.cwd(), {
       planMode: false,
       model: { provider: 'deepseek', model: 'deepseek-v4-flash' }
     });
-    expect(prompt).toContain('update_plan');
-  });
-
-  it('executes update_plan without prompting in plan mode, validates all entries, reuses ID per turn, avoids restart collisions, and labels MCP tools', async () => {
-    const { ctx, events, requestApproval } = stubCtx('native', 'plan');
-    const a = new NativeAdapter(ctx);
-    // Attach one read-only MCP tool stub to verify `hint: 'mcp'` and server-qualified title.
-    (a as unknown as { mcp: unknown }).mcp = {
-      tools: [
-        {
-          name: 'mcp__vocs_memory__knowledge_search',
-          serverId: 'vocs-memory',
-          toolName: 'knowledge_search',
-          description: 'Search wiki',
-          parameters: { type: 'object' },
-          mutating: false,
-          isEdit: false,
-          call: vi.fn(async () => ({ output: 'found', isError: false }))
-        }
-      ]
-    };
-
-    const execTool = (adapter: NativeAdapter) =>
-      (
-        adapter as unknown as {
-          executeTool: (
-            call: { id: string; name: string; args: Record<string, unknown> },
-            signal: AbortSignal
-          ) => Promise<{ output: string; isError?: boolean }>;
-        }
-      ).executeTool.bind(adapter);
-
-    const run = execTool(a);
-    const ac = new AbortController();
-
-    const res1 = await run(
-      {
-        id: 'n_plan_1',
-        name: 'update_plan',
-        args: {
-          steps: [
-            { content: 'Read schema', status: 'completed' },
-            { content: 'Implement endpoint', status: 'in_progress' },
-            { content: 'Run tests', status: 'pending' }
-          ]
-        }
-      },
-      ac.signal
-    );
-    expect(res1.isError).toBeFalsy();
-    expect(res1.output).toContain('1/3');
-    expect(requestApproval).not.toHaveBeenCalled();
-
-    // Second call in the same turn reuses the same plan ID.
-    const res2 = await run(
-      {
-        id: 'n_plan_2',
-        name: 'update_plan',
-        args: {
-          steps: [
-            { content: 'Read schema', status: 'completed' },
-            { content: 'Implement endpoint', status: 'completed' },
-            { content: 'Run tests', status: 'in_progress' }
-          ]
-        }
-      },
-      ac.signal
-    );
-    expect(res2.isError).toBeFalsy();
-
-    // Reject empty array and partially malformed entries rather than silently dropping steps.
-    const empty = await run({ id: 'n_plan_empty', name: 'update_plan', args: { steps: [] } }, ac.signal);
-    expect(empty.isError).toBe(true);
-    const partial = await run(
-      {
-        id: 'n_plan_partial',
-        name: 'update_plan',
-        args: { steps: [{ content: 'Valid', status: 'pending' }, { content: '   ', status: 'pending' }] }
-      },
-      ac.signal
-    );
-    expect(partial.isError).toBe(true);
-
-    // A fresh adapter instance (restart/resume/fork) emits a distinct plan ID.
-    const restarted = new NativeAdapter(ctx);
-    await execTool(restarted)(
-      { id: 'n_plan_3', name: 'update_plan', args: { steps: [{ content: 'Resume work', status: 'in_progress' }] } },
-      ac.signal
-    );
-
-    // Readable titles + MCP hint.
-    await run({ id: 'n_ls', name: 'list_dir', args: { path: '.' } }, ac.signal);
-    await run({ id: 'n_mcp', name: 'mcp__vocs_memory__knowledge_search', args: { query: 'plan' } }, ac.signal);
-
-    const plans = planItems(events);
-    expect(plans).toHaveLength(3);
-    expect(plans[1].id).toBe(plans[0].id);
-    expect(plans[2].id).not.toBe(plans[0].id);
-    expect(toolItem(events, 'n_plan_1')?.title).toBe('Update plan');
-    expect(toolItem(events, 'n_ls')?.title).toBe('List directory');
-    expect(toolItem(events, 'n_mcp')?.title).toBe('vocs-memory: knowledge search');
-    expect(toolItem(events, 'n_mcp')?.hint).toBe('mcp');
+    expect(prompt).not.toContain('update_plan');
   });
 });
