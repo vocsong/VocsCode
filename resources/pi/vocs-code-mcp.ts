@@ -157,6 +157,7 @@ const MEMORY_GATEWAY_TOKEN_ENV = 'VOCS_MEMORY_GATEWAY_TOKEN';
 /** The token-bearing servers the host hands over only through VOCS_CODE_MCP_EPHEMERAL, with their keys. */
 // Standalone mirror of src/main/mcp/gateway-servers.ts; Pi cannot import the main process registry.
 export const GATEWAY_SERVERS: Readonly<Record<string, { url: string; token: string }>> = {
+  'vocs-merge': { url: 'VOCS_MERGE_URL', token: 'VOCS_MERGE_TOKEN' },
   [MEMORY_SERVER]: { url: MEMORY_GATEWAY_URL_ENV, token: MEMORY_GATEWAY_TOKEN_ENV },
 };
 
@@ -164,7 +165,7 @@ export const GATEWAY_SERVERS: Readonly<Record<string, { url: string; token: stri
  * The app's built-in server ids, mirroring `MCP_BUILTIN_IDS` in src/shared/types.ts. Their names are
  * reserved in every spelling that folds to the same tool names (see `reservedKey`).
  */
-export const BUILTIN_SERVERS: readonly string[] = [CODE_GRAPH_SERVER, MEMORY_SERVER, 'cua-driver', 'vocs-openrouter'];
+export const BUILTIN_SERVERS: readonly string[] = [CODE_GRAPH_SERVER, MEMORY_SERVER, 'cua-driver', 'vocs-openrouter', 'vocs-merge'];
 
 /**
  * Tools the app's own built-in servers expose read-only, mirroring `BUILTIN_READ_ONLY_TOOLS` in
@@ -254,7 +255,7 @@ function gatewayToken(cfg: PiMcpServerConfig): string | undefined {
 }
 
 /**
- * The runtime-only memory definition: at most one, proven app-owned by its
+ * Runtime-only gateway definitions: at most one per server, proven app-owned by their
  * provenance, over stdio, with its complete URL and token pair. Anything else refuses them all.
  */
 function parseEphemeral(raw: string): PiMcpServerConfig[] {

@@ -40,7 +40,7 @@ async function graphql<T>(query: string, variables: object, schema: z.ZodType<T>
   return result.data.data;
 }
 
-async function loadMerge(url: string): Promise<{ id: string; preview: GitMergePreview }> {
+async function loadMerge(url: string, inline = false): Promise<{ id: string; preview: GitMergePreview }> {
   const link = parseGitHubPullRequestUrl(url);
   const slug = link && githubRepoFromUrl(link.url);
   if (!link || !slug || link.url !== url) throw new Error('Invalid GitHub pull request link.');
@@ -58,11 +58,13 @@ async function loadMerge(url: string): Promise<{ id: string; preview: GitMergePr
   if (pr.mergeable !== 'MERGEABLE' || !['CLEAN', 'UNSTABLE', 'HAS_HOOKS'].includes(pr.mergeStateStatus)) {
     throw new Error('GitHub has not confirmed mergeability yet. Retry in a moment.');
   }
+  if (inline && pr.mergeStateStatus !== 'CLEAN') throw new Error('Review the latest checks in the PR before merging.');
   const drafts: GitMergePreview['drafts'] = {};
   if (repository.squashMergeAllowed && pr.squashTitle) drafts.SQUASH = { title: pr.squashTitle, body: pr.squashBody ?? '' };
   if (repository.mergeCommitAllowed && pr.mergeTitle) drafts.MERGE = { title: pr.mergeTitle, body: pr.mergeBody ?? '' };
   if (!drafts.SQUASH && !drafts.MERGE) throw new Error('Neither squash nor merge commits are available. Open GitHub for other options.');
   const preview: GitMergePreview = { head: pr.headRefOid, base: pr.baseRefName, branch: pr.headRefName, drafts };
+  if (pr.mergeStateStatus === 'HAS_HOOKS') preview.hasHooks = true;
   if (pr.mergeStateStatus === 'UNSTABLE') preview.warning = 'Not all checks have passed. Review them on GitHub before merging.';
   return { id: pr.id, preview };
 }
@@ -75,11 +77,13 @@ export async function previewMerge(url: string): Promise<GitMergePreview | { err
   }
 }
 
-export async function mergePullRequest(request: GitMergeRequest): Promise<PrResult> {
+export async function mergePullRequest(request: GitMergeRequest, inline = false): Promise<PrResult> {
   try {
     // Recheck the target and policy after editing. GitHub enforces the head atomically at mutation time.
-    const { id, preview } = await loadMerge(request.url);
-    if (preview.head !== request.head || preview.base !== request.base || !preview.drafts[request.method]) {
+    const { id, preview } = await loadMerge(request.url, inline);
+    const draft = preview.drafts[request.method];
+    if (preview.head !== request.head || preview.base !== request.base || !draft ||
+      (inline && (request.method !== 'SQUASH' || draft.title !== request.title || draft.body !== request.body))) {
       return { ok: false, output: 'The PR or its merge options changed. Cancel and review the latest version.' };
     }
     const input = { pullRequestId: id, expectedHeadOid: request.head, mergeMethod: request.method, commitHeadline: request.title, commitBody: request.body };

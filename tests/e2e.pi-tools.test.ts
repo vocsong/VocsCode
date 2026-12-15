@@ -383,6 +383,11 @@ export default (pi) => {
       }
       Object.assign(env, { VOCS_CODE_USER_DATA: userData, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', PI_TELEMETRY: '0' });
       const packaged = process.env.HARNESS_E2E_EXE;
+      // The transcript preview must never reach the real GitHub account.
+      await fs.writeFile(path.join(tmp, process.platform === 'win32' ? 'gh.cmd' : 'gh'),
+        process.platform === 'win32' ? '@exit /b 1\r\n' : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH';
+      env[pathKey] = `${tmp}${path.delimiter}${env[pathKey] ?? ''}`;
       const launch = async () => {
         app = await electron.launch({ executablePath: packaged || (require('electron') as string),
           args: desktopArgs(userData, packaged), env, timeout: 60_000 });
@@ -441,13 +446,33 @@ export default (pi) => {
       expect(saved.filter((item) => item.kind === 'approval')).toHaveLength(3);
       expect(saved.filter((item) => item.kind === 'tool')).toHaveLength(3);
       expect(new Set(saved.map((item) => item.id)).size).toBe(saved.length);
-      await app!.close(); app = undefined;
-      win = await launch();
+      const restart = async () => {
+        if (!app) throw new Error('Missing Electron instance');
+        await app.close(); app = undefined;
+        return launch();
+      };
+      win = await restart();
       expect(await invoke(win, 'sessions:transcript', { id })).toEqual(saved);
       await win.getByTestId('session-row').filter({ hasText: 'Pi structured questions' }).click();
       const decided = win.locator('.approval.decided');
       for (const expected of cases) await decided.filter({ hasText: expected.comment }).waitFor({ state: 'visible', timeout: 20_000 });
       expect(await decided.count()).toBe(cases.length);
+
+      // Unlike a question, the handoff must settle before the user responds, even in Full.
+      const merge = { url: 'https://github.com/acme/repo/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Ship the widget.', reason: 'Owner review.' };
+      await invoke(win, 'sessions:send', { id, input: { text: JSON.stringify({ calls: [
+        { id: 'request-merge', name: 'mcp__vocs_merge__request_pr_merge', arguments: merge }
+      ] }) } });
+      await expect.poll(async () => (await invoke(win, 'sessions:transcript', { id })).filter(item => item.kind === 'turn').length,
+        { timeout: 40_000 }).toBe(4);
+      const posted = await invoke(win, 'sessions:transcript', { id });
+      expect(tool(posted, 'request-merge').output).toContain('Not merged');
+      expect(posted.filter(item => item.kind === 'info' && item.mergeRequest)).toMatchObject([{ mergeRequest: { ...merge, source: 'tool', sessionId: id } }]);
+      win = await restart();
+      await win.getByTestId('session-row').filter({ hasText: 'Pi structured questions' }).click();
+      const handoff = win.getByRole('region', { name: 'Pull request handoff' });
+      await handoff.getByRole('button', { name: 'Dismiss' }).click();
+      await handoff.getByText('Merge request dismissed').waitFor();
     } finally {
       await app?.close();
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

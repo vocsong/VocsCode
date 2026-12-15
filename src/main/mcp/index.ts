@@ -37,6 +37,8 @@ export interface McpHostDeps {
   sharedGitnexus?: () => Promise<string | null>;
   /** Path to the scope proxy the harness spawns in place of the GitNexus binary. */
   gitnexusProxyPath?: string;
+  mergeServerPath?: string;
+  mergeEndpoint?: () => Promise<{ url: string; token: string } | null>;
   /** Path to resources/mcp/vocs-memory.mjs, the Layer 2 wiki server. */
   memoryServerPath?: string;
   /** userData path, so the memory server can recall session history (search.db). */
@@ -82,7 +84,11 @@ export function rejectedServers(globals: readonly McpServerDef[], repo: readonly
 
 /** The app-shipped built-in servers, with the installed binary preferred over `npx`. */
 function builtinDefs(settings: AppSettings): McpServerDef[] {
-  return [gitnexusBaseDef(which(GITNEXUS_SERVER_ID)), vocsMemoryBaseDef(), cuaBaseDef(settings)];
+  return [gitnexusBaseDef(which(GITNEXUS_SERVER_ID)), vocsMemoryBaseDef(), cuaBaseDef(settings), {
+    id: 'vocs-merge', builtin: 'vocs-merge', transport: 'stdio', command: 'node',
+    harnesses: ['pi', 'claude', 'codex', 'acp', 'antigravity', 'freehand'],
+    description: 'Post a pull request for human review in the transcript. Cannot merge.'
+  }];
 }
 
 /**
@@ -145,6 +151,14 @@ async function resolveBuiltins(scope: SessionScope, state: McpProjectState, deps
     if (def.id === GITNEXUS_SERVER_ID) {
       materialized = await sharedGitnexusDef(scope, def, deps);
       if (!materialized) continue;
+    } else if (def.id === 'vocs-merge') {
+      if (!deps.mergeServerPath || !scope.sessionId || scope.readOnly) continue;
+      const endpoint = await deps.mergeEndpoint?.();
+      if (!endpoint) continue;
+      const node = which('node');
+      materialized = { ...def, command: node ?? process.execPath, args: [deps.mergeServerPath], env: {
+        ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), VOCS_MERGE_URL: endpoint.url, VOCS_MERGE_TOKEN: endpoint.token
+      } };
     } else if (def.id === VOCS_MEMORY_SERVER_ID) {
       if (!deps.memoryServerPath) continue;
       let memoryGateway: ReturnType<NonNullable<McpHostDeps['memoryGateway']>> = null;
@@ -239,6 +253,11 @@ export async function projectInfo(scope: SessionScope): Promise<McpProjectInfo> 
           : scope.readOnly ? 'Legacy memory is not available in Plan mode.'
           : wiki ? 'Legacy mode: reads .vocs-code/wiki in this project.' : 'No project wiki yet — generate one from the Knowledge panel.'
       };
+    }
+    if (def.id === 'vocs-merge') {
+      return { def, enabled: injectable && !off && !scope.readOnly && !!def.harnesses?.includes(scope.harness),
+        disabledGlobally: globalDisabled.includes(def.id), shared: false, indexed: true, claimed: canClaimBuiltins(scope.harness),
+        note: def.harnesses?.includes(scope.harness) ? def.description : 'This harness uses a reply handoff instead of a tool.' };
     }
     if (def.id === CUA_SERVER_ID) {
       return {

@@ -5,6 +5,7 @@ import { fmtCost, fmtDuration, fmtRate, fmtTokens } from '../../format';
 import { useStore } from '../../store';
 import { chunkKey, type RenderChunk } from '../../transcript-window';
 import { Badge, Icon, Spinner } from '../ui';
+import { MergeRequestCard } from './MergeRequestCard';
 import { ApprovalCard } from './ApprovalCard';
 import { groupCommands, isRunningEntry, sameChunk, type ToolItem } from './grouping';
 import { AssistantMessage, UserMessage } from './MessageViews';
@@ -86,6 +87,7 @@ function renderItem(item: TranscriptItem, sessionId: string, canEdit: boolean, s
     case 'approval':
       return <ApprovalCard item={item} sessionId={sessionId} />;
     case 'info':
+      if (item.mergeRequest) return <MergeRequestCard key={item.id} sessionId={sessionId} itemId={item.id} request={item.mergeRequest} />;
       return (
         <div className={`info-line info-${item.level}`}>
           {item.pending ? <Spinner size={13} /> : <Icon name={item.level === 'error' ? 'alert' : item.level === 'warn' ? 'alert' : 'info'} size={13} />} <span className="info-text">{item.text}</span>
