@@ -77,7 +77,7 @@ async function fixture(appText: string | undefined | ((harness: HarnessId) => Pr
     store,
     settings: { get: () => settings, update: async (patch) => Object.assign(settings, patch) } as SessionManagerDeps['settings'],
     runtime: {} as SessionManagerDeps['runtime'],
-    analytics: { touchSession: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordTurn: vi.fn(), recordUserMessage: vi.fn() } as unknown as SessionManagerDeps['analytics'],
+    analytics: { touchSession: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(), recordTurn: vi.fn(), recordUserMessage: vi.fn(), recordUserInputs: vi.fn(), flush: vi.fn() } as unknown as SessionManagerDeps['analytics'],
     getSecret: async () => undefined,
     pushEvent: vi.fn(),
     pushSessions: vi.fn(),
@@ -128,6 +128,60 @@ describe('session instruction preamble', () => {
     expect(post()).toBe(true);
     expect(post()).toBe(true);
     expect(await cards()).toHaveLength(1);
+  });
+
+  it('coalesces a pending merge request after restart but accepts a new one after resolution', async () => {
+    const { manager } = await fixture();
+    const { id } = await manager.create({ config: { ...config('pi'), permissionMode: 'auto' }, title: 'Review' });
+    const input = { url: 'https://github.com/o/r/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Fix exports.', reason: 'Permissions.' };
+    await manager.send(id, { text: 'Report' });
+    expect(await manager['postMergeRequest'](id, input, 'tool')).toBe(true);
+    await manager.stopAll();
+    await manager.flushPendingPersists();
+
+    const { manager: resumed, store } = await fixture();
+    const original = (await store.readTranscript(id)).find(item => item.kind === 'info' && item.mergeRequest);
+    if (original?.kind !== 'info') throw new Error('Missing persisted card');
+    expect(original.mergeRequest).toMatchObject({ ...input, sessionId: id });
+    const read = vi.spyOn(store, 'readTranscript');
+    await resumed.send(id, { text: 'Resume' });
+    expect(read).not.toHaveBeenCalled();
+    const post = () => resumed['postMergeRequest'](id, { ...input, summary: 'Updated summary.' }, 'handoff');
+    const cards = async () => (await resumed.transcript(id)).filter(item => item.kind === 'info' && item.mergeRequest);
+    expect(await post()).toBe(true);
+    expect(await cards()).toEqual([original]);
+    resumed.resolveMergeCard(id, original, 'dismissed');
+    expect(await Promise.all([post(), post()])).toEqual([true, true]);
+    expect(await cards()).toMatchObject([
+      { id: original.id, mergeRequest: { outcome: 'dismissed' } },
+      { mergeRequest: { ...input, summary: 'Updated summary.', source: 'handoff' } }
+    ]);
+  });
+
+  it('shares a cold merge lookup and rechecks runtime ownership and switches before posting', async () => {
+    const { manager, store, settings } = await fixture();
+    const { id } = await manager.create({ config: { ...config('pi'), permissionMode: 'auto' }, title: 'Review' });
+    await manager.send(id, { text: 'Report' });
+    const input = { url: 'https://github.com/o/r/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Fix exports.', reason: 'Permissions.' };
+    const post = () => manager['postMergeRequest'](id, input, 'tool');
+    expect(await post()).toBe(true);
+    await manager.clearTranscript(id);
+    const gate = Promise.withResolvers<[]>();
+    const read = vi.spyOn(store, 'readTranscript').mockReturnValueOnce(gate.promise);
+    const stale = post();
+    await manager.stop(id);
+    await manager.send(id, { text: 'Resume' });
+    gate.resolve([]);
+    expect(await stale).toBe(false);
+    const first = post();
+    const second = post();
+    settings.mcpDisabledBuiltins = ['vocs-merge'];
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect((await manager.transcript(id)).some(item => item.kind === 'info' && item.mergeRequest)).toBe(false);
+    settings.mcpDisabledBuiltins = [];
+    expect(await post()).toBe(true);
+    expect((await manager.transcript(id)).filter(item => item.kind === 'info' && item.mergeRequest)).toHaveLength(1);
   });
 
   it.each(['cursor', 'codex-exec', 'pi'] as const)('delivers only a completed fallback merge handoff in %s', async harness => {

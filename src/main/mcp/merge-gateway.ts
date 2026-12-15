@@ -8,7 +8,7 @@ interface Endpoint { url: string; token: string }
 export class MergeGateway {
   private readonly sessions = new Map<string, { endpoint: Promise<Endpoint | null>; close: () => void }>();
 
-  open(id: string, current: () => boolean, post: (input: unknown) => boolean): Promise<Endpoint | null> {
+  open(id: string, current: () => boolean, post: (input: unknown) => boolean | Promise<boolean>): Promise<Endpoint | null> {
     if (!current()) return Promise.resolve(null);
     const existing = this.sessions.get(id);
     if (existing) return existing.endpoint;
@@ -28,7 +28,7 @@ export class MergeGateway {
           if (size > 16_384) { res.writeHead(413).end(); return; }
           chunks.push(chunk);
         }
-        const accepted = !revoked && current() && post(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const accepted = !revoked && current() && await post(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         res.writeHead(accepted ? 204 : 400).end();
       } catch { res.writeHead(400).end(); }
     });
