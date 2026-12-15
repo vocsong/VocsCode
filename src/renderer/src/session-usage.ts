@@ -195,6 +195,7 @@ export function sessionUsageStats(session: SessionMeta, items: readonly Transcri
     series: []
   };
   const byName = new Map<string, ToolStat>();
+  const titles = new Map<string, string | null>();
   const byHint = new Map<ToolKindHint, HintStat>();
   const seenFiles = new Set<string>();
   let toolsThisTurn = 0;
@@ -224,7 +225,14 @@ export function sessionUsageStats(session: SessionMeta, items: readonly Transcri
           stats.tools.totalMs += ms;
           stats.tools.timed++;
         }
-        const name = item.title?.trim() || item.name;
+        // Titles are presentation, not identity. Old transcripts may lack them and some
+        // adapters supply a different description on every call of the same tool.
+        const name = item.name;
+        const title = item.title?.trim();
+        if (title) {
+          const previous = titles.get(name);
+          titles.set(name, previous === undefined || previous === title ? title : null);
+        }
         const stat = byName.get(name) ?? { name, hint, calls: 0, errors: 0, declined: 0, totalMs: 0, timed: 0, files: 0 };
         stat.calls++;
         if (item.status === 'error') stat.errors++;
@@ -244,7 +252,7 @@ export function sessionUsageStats(session: SessionMeta, items: readonly Transcri
           seenFiles.add(change.path);
         }
         byName.set(name, stat);
-        if (item.status === 'error') stats.errors.push({ id: item.id, ts: item.ts, source: 'tool', label: name, detail: toolDetail(item) });
+        if (item.status === 'error') stats.errors.push({ id: item.id, ts: item.ts, source: 'tool', label: title || name, detail: toolDetail(item) });
         break;
       }
       case 'approval': {
@@ -296,6 +304,13 @@ export function sessionUsageStats(session: SessionMeta, items: readonly Transcri
   }
 
   stats.files.touched = seenFiles.size;
+  // The panel also keys rows by label. Reserve raw names and use only unique titles.
+  const counts = new Map<string, number>();
+  for (const title of titles.values()) if (title) counts.set(title, (counts.get(title) ?? 0) + 1);
+  for (const [name, stat] of byName) {
+    const title = titles.get(name);
+    if (title && counts.get(title) === 1 && !byName.has(title)) stat.name = title;
+  }
   stats.tools.byName = [...byName.values()].sort((a, b) => b.calls - a.calls || a.name.localeCompare(b.name));
   stats.tools.byHint = HINT_ORDER.map((hint) => byHint.get(hint)).filter((h): h is HintStat => h !== undefined);
   stats.errors.sort((a, b) => b.ts - a.ts);

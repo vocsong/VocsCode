@@ -55,7 +55,8 @@ import { ClaudeUsageTracker } from './claude-usage';
 import { reportHarnessCommands } from './commands';
 import { gateAction, OPTIONS_ALLOW_DENY, PLAN_MODE_DENIAL, requiresPathApproval, type GateVerdict } from './permissions';
 import { sessionAppendPrompt } from './system-prompt';
-import { formatToolTitle, normalizePlanEntries, normalizePlanStatus, type PlanEntry } from './tool-presentation';
+import { ClaudePlan } from './claude-plan';
+import { formatToolTitle, type PlanEntry } from './tool-presentation';
 import type { HarnessAdapter, HarnessContext } from './types';
 
 export { claudeHarnessCommands, claudeProjectInstructions, claudeProviderEnv, claudeProviderFor, listClaudeModels, resolveClaudeProviderEnv };
@@ -96,9 +97,7 @@ export class ClaudeAdapter implements HarnessAdapter {
   private toolItems = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   private fileSnapshots = new Map<string, string | null>();
   private currentPlanId: string | null = null;
-  private claudeTasks = new Map<string, PlanEntry>();
-  private pendingTaskCreates = new Map<string, string>();
-  private pendingTaskUpdates = new Map<string, { taskId: string; prev: PlanEntry | undefined }>();
+  private readonly plan = new ClaudePlan();
   private turnStartedAt = 0;
   private readonly usage: ClaudeUsageTracker;
   private started = false;
@@ -490,7 +489,7 @@ export class ClaudeAdapter implements HarnessAdapter {
             }
             this.toolItems.set(block.id, item);
             this.ctx.emit({ type: 'item.upsert', item });
-            if (!msg.parent_tool_use_id) this.handlePlanToolUse(block.id, block.name, input);
+            if (!msg.parent_tool_use_id) this.emitPlan(this.plan.start(block.id, block.name, input));
             // A tool call closes the current text bubble so the next text starts fresh below the tool card.
             if (!msg.parent_tool_use_id) this.finishAssistant(msg.message.model);
           }
@@ -510,7 +509,9 @@ export class ClaudeAdapter implements HarnessAdapter {
           // place the reason it refused can be read from.
           else {
             this.subagents.onCallResult(block.tool_use_id, !!block.is_error, output);
-            this.reconcilePlanToolResult(block.tool_use_id, output, !!block.is_error);
+            const entries = this.plan.finish(block.tool_use_id, output, !!block.is_error);
+            // A result may correct an existing preview but must never open a new card.
+            if (this.currentPlanId) this.emitPlan(entries);
           }
           const item = this.toolItems.get(block.tool_use_id);
           if (!item) continue;
@@ -540,6 +541,9 @@ export class ClaudeAdapter implements HarnessAdapter {
         }
         const interrupted = turnMsg.terminal_reason === 'aborted_streaming' || turnMsg.terminal_reason === 'aborted_tools';
         const status = interrupted ? 'interrupted' : isError ? 'failed' : 'completed';
+        const reconciled = this.plan.endTurn(status !== 'completed');
+        if (this.currentPlanId) this.emitPlan(reconciled);
+        this.currentPlanId = null;
         // The turn is as long as the app watched it, the way every other harness reports it and the
         // way the Usage panel reads "turn wall time". The SDK's `duration_ms` measures the CLI's own
         // agent loop and drops the wall time a subagent fan-out spends working (9.2s reported against
@@ -560,7 +564,6 @@ export class ClaudeAdapter implements HarnessAdapter {
           }
         });
         this.turnStartedAt = 0;
-        this.currentPlanId = null;
         this.ctx.emit({ type: 'status', status: 'idle' });
         return;
       }
@@ -569,104 +572,10 @@ export class ClaudeAdapter implements HarnessAdapter {
     }
   }
 
-  private emitPlan(entries: PlanEntry[]): void {
+  private emitPlan(entries: PlanEntry[] | undefined): void {
+    if (!entries || (!entries.length && !this.currentPlanId)) return;
     const id = this.currentPlanId ?? (this.currentPlanId = shortId('plan_'));
     this.ctx.emit({ type: 'item.upsert', item: { id, kind: 'plan', ts: Date.now(), entries } });
-  }
-
-  /**
-   * Translates main-thread TodoWrite / TaskCreate / TaskUpdate calls into normalized `kind: 'plan'`
-   * items. Nested subagent calls (`parent_tool_use_id` set) are deliberately skipped at the call
-   * site so delegated subagents do not hijack the parent transcript's checklist.
-   */
-  private handlePlanToolUse(toolUseId: string, toolName: string, input: Record<string, unknown>): void {
-    if (toolName === 'TodoWrite') {
-      const entries = normalizePlanEntries(input.todos);
-      if (entries.length || this.currentPlanId) this.emitPlan(entries);
-      return;
-    }
-    if (toolName === 'TaskCreate') {
-      const subject =
-        typeof input.subject === 'string' && input.subject.trim()
-          ? input.subject.trim()
-          : typeof input.activeForm === 'string' && input.activeForm.trim()
-            ? input.activeForm.trim()
-            : '';
-      if (!subject) return;
-      // Use a disjoint `pending:` namespace so provisional keys can never collide with server task IDs.
-      const provisionalId = `pending:${toolUseId}`;
-      this.claudeTasks.set(provisionalId, { content: truncate(subject, 500, '…'), status: 'pending' });
-      this.pendingTaskCreates.set(toolUseId, provisionalId);
-      this.emitPlan([...this.claudeTasks.values()]);
-      return;
-    }
-    if (toolName === 'TaskUpdate') {
-      const taskId = input.taskId !== undefined ? String(input.taskId).trim() : '';
-      if (!taskId) return;
-      const rawStatus = typeof input.status === 'string' ? input.status.trim().toLowerCase() : '';
-      const existing = this.claudeTasks.get(taskId);
-      if (rawStatus === 'deleted') {
-        if (this.claudeTasks.delete(taskId)) {
-          this.pendingTaskUpdates.set(toolUseId, { taskId, prev: existing });
-          this.emitPlan([...this.claudeTasks.values()]);
-        }
-        return;
-      }
-      // After a restart, a TaskUpdate without a subject for an earlier-session task has no label to render.
-      const subject =
-        typeof input.subject === 'string' && input.subject.trim()
-          ? truncate(input.subject.trim(), 500, '…')
-          : existing?.content ?? '';
-      if (!subject) return;
-      const status = rawStatus ? normalizePlanStatus(rawStatus) : existing?.status ?? 'pending';
-      this.pendingTaskUpdates.set(toolUseId, { taskId, prev: existing });
-      this.claudeTasks.set(taskId, { content: subject, status });
-      this.emitPlan([...this.claudeTasks.values()]);
-    }
-  }
-
-  private reconcilePlanToolResult(toolUseId: string, output: string, isError: boolean): void {
-    const pendingUpdate = this.pendingTaskUpdates.get(toolUseId);
-    if (pendingUpdate) {
-      this.pendingTaskUpdates.delete(toolUseId);
-      if (isError) {
-        if (pendingUpdate.prev) this.claudeTasks.set(pendingUpdate.taskId, pendingUpdate.prev);
-        else this.claudeTasks.delete(pendingUpdate.taskId);
-        this.emitPlan([...this.claudeTasks.values()]);
-      }
-      return;
-    }
-    const provisionalId = this.pendingTaskCreates.get(toolUseId);
-    if (!provisionalId) return;
-    this.pendingTaskCreates.delete(toolUseId);
-    if (isError) {
-      if (this.claudeTasks.delete(provisionalId)) this.emitPlan([...this.claudeTasks.values()]);
-      return;
-    }
-    const textMatch = /task\s*#([a-z0-9_-]+)|task\s+(\d+)/i.exec(output);
-    let actualId = textMatch?.[1] ?? textMatch?.[2];
-    if (!actualId && output.trim().startsWith('{')) {
-      try {
-        const parsed = JSON.parse(output) as { id?: unknown; taskId?: unknown };
-        const candidate = parsed.taskId ?? parsed.id;
-        if (candidate !== undefined && String(candidate).trim()) actualId = String(candidate).trim();
-      } catch (e) {
-        this.ctx.log('debug', `claude: TaskCreate result was not JSON: ${errorMessage(e)}`);
-      }
-    }
-    if (!actualId) {
-      this.ctx.log('debug', `claude: TaskCreate result did not include a parsable task ID (${toolUseId})`);
-      return;
-    }
-    const entry = this.claudeTasks.get(provisionalId);
-    if (!entry) return;
-    // Preserve insertion order when re-keying from the disjoint `pending:` key to the real task ID.
-    const rebuilt = new Map<string, PlanEntry>();
-    for (const [k, v] of this.claudeTasks) {
-      if (k === provisionalId) rebuilt.set(actualId, v);
-      else if (k !== actualId) rebuilt.set(k, v);
-    }
-    this.claudeTasks = rebuilt;
   }
 
   private handleSystem(msg: Extract<SDKMessage, { type: 'system' }>, q: Query): void {
