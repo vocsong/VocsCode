@@ -890,6 +890,8 @@ describe('handler registry', () => {
       await expect(registry.invoke(channel, { sessionId: archived.id, url: `${url}?source=chat#issuecomment-1` }, 'desktop'))
         .resolves.toEqual({ pr: { ...pr, comments: 1 }, comments: [comment] });
       expect(capture).toHaveBeenCalledExactlyOnceWith('fake-gh', ['pr', 'view', url, '--json', expect.stringContaining('comments')], expect.objectContaining({ cwd: undefined }));
+      capture.mockResolvedValueOnce({ code: 0, stdout: JSON.stringify({ ...pr, url: 'https://github.com/wrong/project/pull/42' }), stderr: '' });
+      await expect(registry.invoke(channel, { sessionId: archived.id, url }, 'desktop')).resolves.toEqual({ error: 'GitHub did not return the linked pull request.' });
       expect(agentChannels()).not.toContain(channel);
     } finally {
       capture.mockRestore();

@@ -435,7 +435,9 @@ export async function gitPullRequest(url: string): Promise<GitPullRequestDetail>
   try {
     const data = JSON.parse(r.stdout.trim()) as Record<string, unknown>;
     const pr = ghPullRequest(data);
-    if (!pr || pr.number !== link.number) return { error: 'GitHub did not return the linked pull request.' };
+    if (!pr || pr.number !== link.number || pr.url.toLowerCase() !== link.url.toLowerCase()) {
+      return { error: 'GitHub did not return the linked pull request.' };
+    }
     return { pr, comments: ghComments(data.comments) };
   } catch {
     return { error: 'gh pr view returned something that is not JSON' };

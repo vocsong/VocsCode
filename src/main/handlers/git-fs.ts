@@ -38,6 +38,8 @@ import {
   repoSlug,
   type SessionPrQuery
 } from '../git';
+import { mergePullRequest, previewMerge } from '../git/pr-merge';
+import type { PrResult } from '../git/exec';
 import { BotPrivateFiles } from '../bots/private-files';
 import { errorMessage } from '../util/async';
 import {
@@ -163,9 +165,7 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     return r;
   });
 
-  handle('git:merge', async ({ sessionId, base, head }) => {
-    // An explicit head branch pins the PR (Branches panel); otherwise the session's own is resolved.
-    const r = await gitMergePr(cwdOf(sessionId), base, head, head ? {} : await prQueryOf(sessionId));
+  const recordMerge = (sessionId: string, r: PrResult, base?: string, head?: string) => {
     sessions.note(sessionId, r.ok ? `Merged${head ? ` ${head}` : ''}: ${r.url ?? 'PR merged'}` : r.output ?? 'Failed to merge the PR', r.ok ? 'info' : 'error');
     if (r.ok) deps.log('info', `[${sessionId}] PR merged${head ? ` (${head})` : ''}: ${r.url ?? ''}`.trim());
     else deps.log('warn', `[${sessionId}] PR merge failed: ${(r.output ?? 'unknown error').trim().slice(0, 600)}`);
@@ -182,6 +182,26 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       });
     }
     return r;
+  };
+
+  handle('git:merge', async ({ sessionId, base, head }) => {
+    const r = await gitMergePr(cwdOf(sessionId), base, head, head ? {} : await prQueryOf(sessionId));
+    return recordMerge(sessionId, r, base, head);
+  });
+
+  const target = z.strictObject({ sessionId: z.string(), url: z.string() });
+  handle('git:mergePreview', (input) => {
+    const { sessionId, url } = target.parse(input);
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
+    return previewMerge(url);
+  });
+  handle('git:mergePullRequest', async (input) => {
+    const { sessionId, ...request } = target.extend({
+      method: z.enum(['MERGE', 'SQUASH']), head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().min(1),
+      title: z.string().trim().min(1).max(1024).regex(/^[^\r\n\0]+$/), body: z.string().max(65536)
+    }).parse(input);
+    if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
+    return recordMerge(sessionId, await mergePullRequest(request), request.base);
   });
 
   handle('git:branches', ({ sessionId }) => gitBranches(cwdOf(sessionId)));
