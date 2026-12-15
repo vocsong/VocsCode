@@ -89,7 +89,7 @@ export class ClaudePlan {
       apply(this.accepted, entry.change);
       this.changes.delete(id);
     }
-    if (failed || pending.change.kind === 'create') return this.preview();
+    return failed || pending.change.kind === 'create' ? this.preview() : undefined;
   }
 
   endTurn(): void {
