@@ -33,6 +33,16 @@ it('uses GitHub defaults for allowed methods only and never exposes merge channe
   expect(JSON.parse(String(opts?.input)).variables).toEqual({ owner: 'other', repo: 'repo', number: 17 });
 });
 
+it('warns for unstable checks and refuses read-only accounts or unavailable methods', async () => {
+  capture().mockResolvedValueOnce(reply({ repository: { ...repository, pullRequest: { ...pr, mergeStateStatus: 'UNSTABLE' } } }));
+  expect(await previewMerge(url)).toMatchObject({ warning: expect.stringContaining('Not all checks'), drafts: { SQUASH: { title: pr.squashTitle } } });
+  for (const settings of [{ viewerPermission: 'READ' }, { squashMergeAllowed: false, mergeCommitAllowed: false }, { squashMergeAllowed: false }]) {
+    capture().mockResolvedValueOnce(reply({ repository: { ...repository, ...settings } }));
+    expect((await mergePullRequest(request)).ok).toBe(false);
+  }
+  expect(capture()).toHaveBeenCalledTimes(4);
+});
+
 it('binds the mutation to the freshly resolved PR and reviewed SHA, with user text only on stdin', async () => {
   capture().mockResolvedValueOnce(reply({ repository })).mockResolvedValueOnce(reply({ mergePullRequest: { pullRequest: { id: pr.id, merged: true } } }));
   expect(await mergePullRequest(request)).toEqual({ ok: true, url });
@@ -46,7 +56,7 @@ it('binds the mutation to the freshly resolved PR and reviewed SHA, with user te
 it.each([
   { headRefOid: 'b'.repeat(40) }, { baseRefName: 'release' }, { url: 'https://github.com/another/repo/pull/17' },
   { state: 'CLOSED' }, { state: 'MERGED' }, { isDraft: true }, { isMergeQueueEnabled: true }, { mergeable: 'CONFLICTING' },
-  { mergeStateStatus: 'UNKNOWN' }, { mergeStateStatus: 'BLOCKED' }, { mergeStateStatus: 'BEHIND' }
+  { mergeStateStatus: 'DIRTY' }, { mergeStateStatus: 'UNKNOWN' }, { mergeStateStatus: 'BLOCKED' }, { mergeStateStatus: 'BEHIND' }
 ])('does not submit a mutation when PR state changes: %j', async (change) => {
   capture().mockResolvedValueOnce(reply({ repository: { ...repository, pullRequest: { ...pr, ...change } } }));
   expect((await mergePullRequest(request)).ok).toBe(false);
