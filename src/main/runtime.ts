@@ -5,10 +5,13 @@ import { homedir } from 'node:os';
 import type { AppSettings, HarnessAvailability, HarnessBinarySource, HarnessId, HarnessUpdate } from '../shared/types';
 import { ANTIGRAVITY_MIN_VERSION } from '../shared/harness-setup';
 import { ANTIGRAVITY_SIGN_IN_MESSAGE, checkAntigravityAccount } from './harness/antigravity';
+import { probeFreehand } from './harness/freehand';
+import { readClaudeAuthStatus } from './harness/claude-auth-status';
 import { killTree, spawnTool } from './harness/spawn';
 import { exists } from './util/fs';
 import { claudeConfigDir, piAgentDir } from './harness-homes';
 import { CURSOR_SDK_REPAIR, cursorAccountDetected, loadCursorAuth } from './cursor-sign-in';
+import { PI_SDK_COMPATIBLE_VERSION, managedPiSdkPrefix, piSdkStatus } from './pi/sdk-runtime';
 
 /**
  * Discovers external harness binaries (claude, codex, pi, dsh, npx) on PATH, in the
@@ -405,7 +408,11 @@ export class RuntimeResolver {
 
   /** Path to a bundled resource (e.g. the pi approvals extension). */
   resource(...segments: string[]): string {
-    return path.join(this.paths.resourcesDir, ...segments);
+    const primary = path.join(this.paths.resourcesDir, ...segments);
+    if (segments[0] === 'skills' && segments[1]?.startsWith('v') && !statSync(primary, { throwIfNoEntry: false })) {
+      return path.join(this.paths.appRoot, 'node_modules', 'vstack', 'skills', ...segments.slice(1));
+    }
+    return primary;
   }
 
   async availability(id: HarnessId): Promise<HarnessAvailability> {
@@ -417,20 +424,7 @@ export class RuntimeResolver {
           : { available: false, detail: 'No Claude Code runtime found.', installHint: 'npm install -g @anthropic-ai/claude-code' };
         const v = await probeOnce(bin.path, ['--version'], 20_000);
         const login = v.code === 0 ? await probeOnce(bin.path, ['auth', 'status', '--json'], 20_000) : undefined;
-        let authenticated: HarnessAvailability['authenticated'] = 'unknown';
-        let authMethod: HarnessAvailability['authMethod'];
-        // A credential file can be empty, expired, or unused (macOS also uses the keychain).
-        // Ask the selected runtime. Never return its email, account id, tokens or raw auth output.
-        if (login && !login.timedOut && !login.truncated) {
-          try {
-            const auth = JSON.parse(login.stdout) as { loggedIn?: unknown; authMethod?: unknown };
-            if (auth?.loggedIn === false) authenticated = false;
-            if (auth?.loggedIn === true && login.code === 0) {
-              authenticated = true;
-              authMethod = auth.authMethod === 'claude.ai' ? 'subscription' : typeof auth.authMethod === 'string' && /api[_ -]?key|console/i.test(auth.authMethod) ? 'api-key' : 'other';
-            }
-          } catch { /* Older CLIs may not support auth status: unknown is not ready. */ }
-        }
+        const { authenticated, authMethod } = readClaudeAuthStatus(login);
         return {
           available: v.code === 0,
           version: v.stdout.trim() || undefined,
@@ -465,10 +459,12 @@ export class RuntimeResolver {
       }
       case 'pi': {
         const bin = this.resolve('pi');
-        if (!bin) return { available: false, detail: 'pi not found on PATH.', installHint: 'npm install -g @earendil-works/pi-coding-agent' };
+        const piSdk = piSdkStatus(this, this.getSettings().pi?.sdkPath);
+        // Pi SDK sessions share the profile's sign-in, so it is checked even without a Pi CLI.
+        if (!bin) return { available: false, detail: 'pi not found on PATH.', installHint: 'npm install -g @earendil-works/pi-coding-agent', piSdk, authenticated: await piHasCredentials() };
         const v = await probeOnce(bin.path, ['--version'], 20_000);
         const authenticated = await piHasCredentials();
-        return { available: v.code === 0, version: v.stdout.trim() || undefined, binaryPath: bin.path, source: bin.source, authenticated };
+        return { available: v.code === 0, version: v.stdout.trim() || undefined, binaryPath: bin.path, source: bin.source, authenticated, piSdk };
       }
       case 'acp': {
         const dsh = this.resolve('dsh');
@@ -495,6 +491,8 @@ export class RuntimeResolver {
           };
         return { available: false, detail: 'Neither dsh nor npx found.', installHint: 'npm install -g @deepseek-ai/dsh' };
       }
+      case 'freehand':
+        return probeFreehand(this);
       case 'antigravity': {
         const bin = this.resolve('agy');
         const installHint = `Install Google Antigravity CLI ${ANTIGRAVITY_MIN_VERSION} or newer.`;
@@ -529,18 +527,23 @@ export class RuntimeResolver {
         };
       }
       case 'native':
-        return { available: true, detail: 'Built in. Add an API key under Settings → Providers.', authenticated: 'unknown' };
+        return { available: false, detail: 'Native loop is retired. Choose another harness.' };
     }
   }
 
-  /** Installs a harness CLI into the app runtime dir with npm. */
-  async install(id: InstallableHarness): Promise<{ ok: boolean; log: string }> {
-    if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id)) throw new Error('Unsupported harness installer');
-    const pkg = HARNESS_PACKAGES[id];
-    await fs.mkdir(this.paths.appRuntimeDir, { recursive: true });
+  /**
+   * Installs a harness CLI into the app runtime dir with npm. `pi-sdk` installs the Pi version this
+   * build pins under a prefix of its own, so a Pi CLI the user runs keeps its version.
+   */
+  async install(id: InstallableHarness | 'pi-sdk'): Promise<{ ok: boolean; log: string }> {
+    const sdk = id === 'pi-sdk';
+    if (typeof id !== 'string' || (!sdk && !Object.prototype.hasOwnProperty.call(HARNESS_PACKAGES, id))) throw new Error('Unsupported harness installer');
+    const pkg = sdk ? `${HARNESS_PACKAGES.pi}@${PI_SDK_COMPATIBLE_VERSION}` : `${HARNESS_PACKAGES[id as InstallableHarness]}@latest`;
+    const prefix = sdk ? managedPiSdkPrefix(this.paths.appRuntimeDir) : this.paths.appRuntimeDir;
     const npm = which('npm');
     if (!npm) return { ok: false, log: 'Node.js/npm is not available. Install Node.js from https://nodejs.org, restart Vocs Code, then retry. Bundled Claude/Codex runtimes do not require this installer.' };
-    const r = await runCapture(npm, ['install', '-g', '--prefix', this.paths.appRuntimeDir, `${pkg}@latest`], {
+    await fs.mkdir(prefix, { recursive: true });
+    const r = await runCapture(npm, ['install', '-g', '--prefix', prefix, pkg], {
       timeoutMs: 600_000
     });
     // The install put a new binary in the runtime dir; drop the memoized misses so it is found,
@@ -704,7 +707,10 @@ export async function claudeHasCredentials(): Promise<boolean> {
 export async function piHasCredentials(): Promise<boolean> {
   if (process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY) return true;
   try {
-    const raw = await fs.readFile(path.join(piAgentDir(), 'auth.json'), 'utf8');
+    const file = path.join(piAgentDir(), 'auth.json');
+    // A FIFO or device here would block the read, and with it every harness's availability check.
+    if (!(await fs.stat(file)).isFile()) return false;
+    const raw = await fs.readFile(file, 'utf8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return Object.values(parsed).some((v) => v !== null && v !== undefined && (typeof v !== 'object' || Object.keys(v as object).length > 0));
   } catch {

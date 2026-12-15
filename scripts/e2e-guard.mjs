@@ -7,6 +7,8 @@
  * failure, so an automated check cannot pass while the E2E layer is dark.
  *
  * Usage: node scripts/e2e-guard.mjs tests/e2e.vision.test.ts [...]
+ * With VOCS_CODE_TEST_SHARD=<index>/<total> (test-shard.mjs) it runs and validates only this CI
+ * shard's share of the named suites.
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,12 +18,20 @@ import { fileURLToPath } from 'node:url';
 import { resolveVitestBin } from './vitest-bin.mjs';
 import { validateE2eReport } from './e2e-guard-report.mjs';
 import { staleBuildReason } from './e2e-guard-freshness.mjs';
+import { parseShard, SHARD_ENV, shardFiles } from './test-shard.mjs';
 
-const files = process.argv.slice(2);
-if (files.length === 0) {
+const named = process.argv.slice(2);
+if (named.length === 0) {
   console.error('usage: node scripts/e2e-guard.mjs <test file> [...]');
   process.exit(2);
 }
+const shard = parseShard(process.env[SHARD_ENV]);
+const files = shard ? shardFiles(named, shard) : named;
+if (files.length === 0) {
+  console.error(`e2e guard: shard ${shard?.index}/${shard?.total} owns none of the ${named.length} named suite(s)`);
+  process.exit(2);
+}
+if (shard) console.log(`e2e guard: shard ${shard.index}/${shard.total} runs ${files.length} of ${named.length} suite(s): ${files.join(' ')}`);
 
 const stale = staleBuildReason({ root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), files });
 if (stale) {
@@ -35,6 +45,8 @@ const report = path.join(dir, 'report.json');
 // The gates the suites check. Only the files named on the command line are collected, so this
 // cannot pull in a suite that needs provider credit.
 const env = { ...process.env, VOCS_CODE_E2E_UI: '1', HARNESS_E2E: '1' };
+// The shard belongs to this guard run only; suites that spawn a guard must not inherit it.
+delete env[SHARD_ENV];
 
 const run = spawnSync(
   process.execPath,

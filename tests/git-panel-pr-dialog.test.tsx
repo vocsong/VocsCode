@@ -26,7 +26,7 @@ const session = (): SessionMeta => ({
   title: 'test',
   createdAt: 1,
   updatedAt: 2,
-  config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'auto' },
+  config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'auto' },
   cwd: 'G:/proj/a',
   status: 'idle',
   harnessRef: {},
@@ -81,6 +81,11 @@ beforeEach(() => {
     if (channel === 'git:branchesOverview') return Promise.resolve(OVERVIEW);
     if (channel === 'git:pullRequests') return Promise.resolve({ prs: [...prs], fetchedAt: Date.now() } satisfies GitPullRequestList);
     if (channel === 'git:pullRequest') return linkedPr;
+    if (channel === 'git:mergePreview') return Promise.resolve({
+      head: 'a'.repeat(40), base: 'develop', branch: 'feature/thing',
+      drafts: { SQUASH: { title: 'Add the thing (#7)', body: 'From GitHub' }, MERGE: { title: 'Merge pull request #7 from o/feature/thing', body: 'Add the thing' } }
+    });
+    if (channel === 'git:mergePullRequest') return Promise.resolve({ ok: true, url: PR.url });
     if (channel === 'git:issues') return Promise.resolve({ issues: [...issues], fetchedAt: Date.now() } satisfies GitIssueList);
     if (channel === 'git:issueComments') return Promise.resolve({ comments: [{ author: 'octocat', body: 'Me **too**', createdAt: Date.now() - 7_200_000, url: 'https://github.com/o/r/issues/12#issuecomment-1' }] });
     if (channel === 'git:prComments') return Promise.resolve({ comments: [{ author: 'reviewer', body: 'Looks **good**', createdAt: Date.now() - 3_600_000, url: 'https://github.com/o/r/pull/7#issuecomment-1', authorAssociation: 'MEMBER' }] });
@@ -100,11 +105,11 @@ const prTab = () => screen.getByTitle('Pull requests on GitHub (via gh)');
 const issueTab = () => screen.getByTitle('Issues on GitHub (via gh)');
 
 /** Renders the panel on the PR view of an open repository with one pull request on GitHub. */
-async function openPrList(withConfirm = false) {
+async function openPrList(withConfirm = false, current = session()) {
   prs = [PR];
   render(
     <>
-      <RightPanel session={session()} />
+      <RightPanel session={current} />
       {withConfirm && <ConfirmHost />}
     </>
   );
@@ -190,6 +195,48 @@ describe('Git panel PR detail dialog', () => {
     expect(invokeMock).toHaveBeenCalledWith('app:openExternal', { url: 'https://github.com/o/r/pull/7' });
   });
 
+  it('offers a prefilled squash from a transcript link and sends only the confirmed edits', async () => {
+    const current = session();
+    useStore.setState({ activeId: current.id, view: 'chat' });
+    linkedPr = Promise.resolve({ pr: PR, comments: [] });
+    render(<RightPanel session={current} />);
+    await act(async () => { useStore.getState().openPullRequestLink(current.id, PR.url); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Merge PR' })); });
+    expect(invokeMock).toHaveBeenCalledWith('git:mergePreview', { sessionId: current.id, url: PR.url });
+    expect(screen.getByDisplayValue('From GitHub')).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue('Add the thing (#7)'), { target: { value: 'Better title' } });
+    fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Edited\nbody' } });
+    expect(invokeMock.mock.calls.some(([channel]) => channel.startsWith('git:merge') && channel !== 'git:mergePreview')).toBe(false);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirm squash and merge' })); });
+    expect(invokeMock).toHaveBeenCalledWith('git:mergePullRequest', {
+      sessionId: current.id, url: PR.url, head: 'a'.repeat(40), base: 'develop', method: 'SQUASH', title: 'Better title', body: 'Edited\nbody'
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('preserves edits on failure and switches methods without submitting another merge', async () => {
+    const row = await openPrList();
+    await act(async () => { fireEvent.click(row); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Merge PR' })); });
+    fireEvent.change(screen.getByLabelText('Commit title'), { target: { value: '   ' } });
+    const confirm = screen.getByRole('button', { name: 'Confirm squash and merge' });
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByLabelText('Commit title'), { target: { value: 'Revised' } });
+    fireEvent.change(screen.getByLabelText('Merge method'), { target: { value: 'MERGE' } });
+    fireEvent.change(screen.getByLabelText('Merge method'), { target: { value: 'SQUASH' } });
+    let resolve!: (result: object) => void;
+    invokeMock.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    fireEvent.click(confirm);
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(confirm);
+    await act(async () => { resolve({ ok: false, output: 'Head changed' }); });
+    expect(screen.getByRole('alert').textContent).toContain('Head changed');
+    expect(screen.getByDisplayValue('Revised')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'Merge PR' })).toBeTruthy();
+    expect(invokeMock.mock.calls.filter(([channel]) => channel === 'git:mergePullRequest')).toHaveLength(1);
+  });
+
   it('merges from the dialog through the confirmation and closes it', async () => {
     const row = await openPrList(true);
     await act(async () => {
@@ -199,16 +246,18 @@ describe('Git panel PR detail dialog', () => {
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge PR' }));
     });
 
-    // The confirm stacks over the details; its own Merge PR is the one that executes.
-    const dialogs = screen.getAllByRole('dialog');
-    const confirm = dialogs[dialogs.length - 1];
-    expect(confirm.textContent).toContain('Merge PR #7?');
-    await act(async () => {
-      fireEvent.click(within(confirm).getByRole('button', { name: 'Merge PR' }));
+    const confirm = screen.getByRole('dialog', { name: 'Merge o/r#7' });
+    expect(confirm.textContent).toContain('feature/thing @ aaaaaaaa → develop');
+    fireEvent.change(within(confirm).getByLabelText('Merge method'), { target: { value: 'MERGE' } });
+    expect(screen.getByDisplayValue('Merge pull request #7 from o/feature/thing')).toBeTruthy();
+    invokeMock.mockClear();
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm merge' })); });
+    expect(invokeMock).toHaveBeenCalledWith('git:branchesOverview', { sessionId: 's1' });
+    expect(invokeMock).toHaveBeenCalledWith('git:pullRequests', { sessionId: 's1' });
+    expect(useStore.getState().toasts.some((t) => t.kind === 'success' && t.text === 'Merged #7')).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith('git:mergePullRequest', {
+      sessionId: 's1', url: PR.url, head: 'a'.repeat(40), base: 'develop', method: 'MERGE', title: 'Merge pull request #7 from o/feature/thing', body: 'Add the thing'
     });
-    await act(async () => {});
-
-    expect(invokeMock).toHaveBeenCalledWith('git:merge', { sessionId: 's1', head: 'feature/thing' });
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
@@ -233,6 +282,18 @@ describe('Git panel issue detail dialog', () => {
  * itself, after a dialog confirms the first message (the template, editable before it starts).
  */
 describe('Git panel PR review session', () => {
+  it('asks for a replacement before collecting a prompt on a retired Native chat', async () => {
+    const current = session();
+    current.config.harness = 'native';
+    await openPrList(true, current);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'New session to review PR #7' }));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(useStore.getState().toasts.some(t => t.text.includes('Native loop is retired'))).toBe(true);
+    expect(invokeMock.mock.calls.some(([channel]) => channel === 'sessions:create')).toBe(false);
+  });
+
   it('confirms the first message in a dialog before starting the session', async () => {
     await openPrList(true);
 
@@ -246,7 +307,7 @@ describe('Git panel PR review session', () => {
     expect(within(dialog).getByText('Start a session to review PR #7?')).toBeTruthy();
     const prompt = within(dialog).getByTestId('pr-review-prompt') as HTMLTextAreaElement;
     expect(prompt.value).toBe(
-      'Review pull request #7 "Add the thing" (https://github.com/o/r/pull/7), branch `feature/thing` into `develop`. Run `gh pr diff 7` for the patch: summarize what it changes, flag risks, and say whether it is ready to merge.'
+      'Review pull request #7 "Add the thing" (https://github.com/o/r/pull/7), branch `feature/thing` into `develop`. Run `gh pr diff 7`. Summarize changes, risks and merge readiness.'
     );
     // Nothing is created while the dialog is open.
     expect(invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create')).toHaveLength(0);
@@ -264,7 +325,7 @@ describe('Git panel PR review session', () => {
     const created = invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create');
     expect(created).toHaveLength(1);
     expect(created[0]![1]).toEqual({
-      config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
+      config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
       title: 'Review PR #7',
       initialPrompt: 'Review PR #7, focusing on the migration.'
     });
@@ -306,7 +367,7 @@ describe('Git panel issue session', () => {
     expect(within(dialog).getByText('Start a session on issue #12?')).toBeTruthy();
     const prompt = within(dialog).getByTestId('issue-prompt') as HTMLTextAreaElement;
     expect(prompt.value).toBe(
-      'Fix issue #12 "Widget is wobbly" (https://github.com/o/r/issues/12): figure out the cause and implement a fix.'
+      'Fix issue #12 "Widget is wobbly" (https://github.com/o/r/issues/12). Diagnose and fix the cause.'
     );
     // Nothing is created while the dialog is open.
     expect(invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create')).toHaveLength(0);
@@ -320,7 +381,7 @@ describe('Git panel issue session', () => {
     const created = invokeMock.mock.calls.filter(([channel]) => channel === 'sessions:create');
     expect(created).toHaveLength(1);
     expect(created[0]![1]).toEqual({
-      config: { harness: 'native', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
+      config: { harness: 'pi', projectRoot: 'G:/proj/a', permissionMode: 'auto', useWorktree: false },
       title: 'Fix issue #12',
       initialPrompt: 'Fix issue #12, starting with the regression test.'
     });

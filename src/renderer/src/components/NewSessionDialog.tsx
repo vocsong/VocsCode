@@ -1,16 +1,15 @@
 /** New session dialog: project directory, harness, model, permission mode and worktree isolation (with its branch prefix). */
 import React, { useEffect, useId, useRef, useState } from 'react';
-import type { AppSettings, EffortLevel, FileAttachment, HarnessDescriptor, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, PiRuntime, SessionConfig } from '../../../shared/types';
+import type { AppSettings, EffortLevel, FileAttachment, HarnessId, ImageAttachment, ModelInfo, ModelRef, PermissionMode, PiRuntime, SessionConfig } from '../../../shared/types';
 import { branchNameFromText, branchPrefixOptions, branchSlug, normalizeBranchPrefix } from '../../../shared/branch-prefix';
-import { HARNESSES, PERMISSION_MODE_LABELS, SLASH_COMMANDS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
-import { harnessNeedsSetup, harnessStatus } from '../../../shared/harness-setup';
+import { PERMISSION_MODE_LABELS, SLASH_COMMANDS, closestPermissionMode, effortOptionsFor, permissionModeHint } from '../../../shared/harness-meta';
 import { FAST_MODE_COST_WARNING, fastModeSupport } from '../../../shared/fast-mode';
 import { insertTranscript } from '../../../shared/dictation';
 import { modelName as formatModelName } from '../../../shared/model-names';
 import { rememberedModel, resolveNewSessionDefaults, withFolderSessionDefaults } from '../../../shared/session-defaults';
 import { harnessRoutedText, type HarnessCommand } from '../../../shared/harness-commands';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../../../shared/shared-skills';
-import { canInvoke, invoke, isWeb, modKey } from '../api';
+import { canInvoke, invoke, modKey } from '../api';
 import { extractDroppedFiles, isFileDrag, readAttachments } from '../attachments';
 import { rememberEffort, rememberWithoutEffort } from '../sessionActions';
 import { useStore } from '../store';
@@ -22,6 +21,10 @@ import { DictationControl, type DictationHandle } from './DictationControl';
 import { ModelPicker } from './ModelPicker';
 import { FolderPicker } from './FolderPicker';
 import { folderChoices } from '../folderChoices';
+import { HARNESS_CARDS, HARNESS_GROUPS, harnessCardKey, harnessCardLabel, harnessCardSetupName, type HarnessCard } from '../harness-cards';
+import { HARNESS_PATH_SETTING, harnessPinned, setupReadiness } from '../../../shared/setup-steps';
+import { SetupChecklist, type PathSetting } from './setup/SetupChecklist';
+import { openHarnessRow } from './setup/harness-row-request';
 
 /** The prefix select's "Custom…" option; never a valid prefix itself (`:` cannot be in a ref). */
 const CUSTOM_PREFIX = ':custom';
@@ -31,16 +34,24 @@ const FIRST_PROMPT_COMMANDS = SLASH_COMMANDS.filter(({ name }) => name === 'skil
 /** How long typing must pause before the first prompt is sent to the background model for a branch name. */
 const NAME_SUGGEST_DELAY_MS = 700;
 
-const PI_RUNTIME_LABELS: Record<PiRuntime, string> = { cli: 'Pi CLI (RPC)', sdk: 'Pi SDK' };
-const HARNESS_CARDS = HARNESSES.flatMap<{ descriptor: HarnessDescriptor; runtime?: PiRuntime }>((descriptor) =>
-  descriptor.id === 'pi' ? [{ descriptor, runtime: 'cli' }, { descriptor, runtime: 'sdk' }] : [{ descriptor }]
-);
+/** Maps harnesses with npm-distributed CLIs to their `harness:install` target id. */
+const UPDATE_INSTALL_ID: Partial<Record<HarnessId, 'claude' | 'codex' | 'pi' | 'dsh'>> = {
+  claude: 'claude',
+  codex: 'codex',
+  'codex-exec': 'codex',
+  pi: 'pi',
+  acp: 'dsh'
+};
+
 
 export function NewSessionDialog() {
   const settings = useStore((s) => s.settings)!;
   const availability = useStore((s) => s.availability);
+  const harnessUpdates = useStore((s) => s.harnessUpdates);
+  const checkHarnessUpdates = useStore((s) => s.checkHarnessUpdates);
   const availabilityError = useStore((s) => s.availabilityError);
   const refreshAvailability = useStore((s) => s.refreshAvailability);
+  const [updatingCli, setUpdatingCli] = useState(false);
   const close = () => useStore.getState().openNewSession(false);
   const setActive = useStore((s) => s.setActive);
   const toast = useStore((s) => s.toast);
@@ -52,7 +63,8 @@ export function NewSessionDialog() {
   const projectRoot = useStore((s) => s.newSessionRoot) ?? activeSession?.config.projectRoot ?? '';
   const sessions = useStore((s) => s.sessions);
   const initial = resolveNewSessionDefaults(settings, projectRoot);
-  const [harness, setHarness] = useState<HarnessId>(initial.harness);
+  const [needsChoice, setNeedsChoice] = useState(initial.harness === 'native');
+  const [harness, setHarness] = useState<HarnessId>(initial.harness === 'native' ? 'pi' : initial.harness);
   const [piRuntime, setPiRuntime] = useState<PiRuntime>('cli');
   const sdk = harness === 'pi' && piRuntime === 'sdk';
   const sdkPath = sdk ? settings.pi?.sdkPath?.trim() || undefined : undefined;
@@ -69,6 +81,10 @@ export function NewSessionDialog() {
     previousSetupOpen.current = onboardingOpen;
   }, [onboardingOpen]);
   const [model, setModel] = useState<ModelRef | undefined>(initial.model);
+  // The branch-name suggestion fires after a typing pause; it asks with the model picked by then,
+  // not the one (possibly still loading) when typing started.
+  const modelRef = useRef(model);
+  modelRef.current = model;
   const [effort, setEffort] = useState<EffortLevel | ''>(initial.effort);
   const [fastMode, setFastMode] = useState(false);
   const [mode, setMode] = useState<PermissionMode>(initial.permissionMode);
@@ -104,6 +120,7 @@ export function NewSessionDialog() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dictationRef = useRef<DictationHandle>(null);
   const promptId = useId();
+  const harnessCardsId = useId();
   const permissionsId = useId();
   const permissionsHintId = useId();
   const fastModeLabelId = useId();
@@ -118,7 +135,8 @@ export function NewSessionDialog() {
     if (appliedRoot.current === projectRoot) return;
     appliedRoot.current = projectRoot;
     const next = resolveNewSessionDefaults(useStore.getState().settings ?? settings, projectRoot);
-    setHarness(next.harness);
+    setNeedsChoice(next.harness === 'native');
+    setHarness(next.harness === 'native' ? 'pi' : next.harness);
     setPiRuntime('cli');
     setEffort(next.effort);
     setMode(next.permissionMode);
@@ -185,7 +203,8 @@ export function NewSessionDialog() {
     void invoke('settings:update', { folderSessionDefaults: withFolderSessionDefaults(current, projectRoot, { branchPrefix: value }) }).catch(() => undefined);
   };
 
-  const descriptor = HARNESSES.find((h) => h.id === harness)!;
+  const selectedCard = HARNESS_CARDS.find(({ descriptor, runtime }) => descriptor.id === harness && (runtime === undefined || runtime === piRuntime))!;
+  const { descriptor } = selectedCard;
   const modes = descriptor.capabilities.permissionModes;
   const modelsAfterStart = descriptor.capabilities.modelSource === 'acp-config';
 
@@ -197,6 +216,7 @@ export function NewSessionDialog() {
     let cancelled = false;
     setModels([]);
     setModelsError(undefined);
+    if (needsChoice) { setModel(undefined); setModelsLoading(false); return; }
     setModelsLoading(!!projectRoot);
     const remembered = rememberedModel(settings, projectRoot, harness);
     setModel(sdk ? undefined : remembered);
@@ -221,8 +241,53 @@ export function NewSessionDialog() {
     return () => {
       cancelled = true;
     };
-  }, [harness, acpAgent, projectRoot, modelRefresh, sdk, sdkPath]);
+  }, [harness, needsChoice, acpAgent, projectRoot, modelRefresh, sdk, sdkPath]);
 
+  const catalogs = useStore((s) => s.modelCatalog);
+  const selectedKey = harnessCardKey(selectedCard);
+  const selectedCatalog = needsChoice ? undefined : catalogs[selectedKey as keyof typeof catalogs];
+  // Reflect background stale-while-revalidate refreshes into the open dialog without clobbering
+  // an explicit loading state.
+  useEffect(() => {
+    if (!projectRoot || modelsLoading || !selectedCatalog || selectedCatalog.loading || !selectedCatalog.models.length) return;
+    setModels(selectedCatalog.models);
+    if (!selectedCatalog.error) setModelsError(undefined);
+  }, [projectRoot, modelsLoading, selectedCatalog]);
+
+  const acpCommand = settings.acpAgents.find((a) => a.id === acpAgent)?.command;
+  const readinessFor = (card: HarnessCard, catalog: { loading: boolean; count: number; error?: string } | undefined) => setupReadiness({
+    harness: card.descriptor.id, name: harnessCardSetupName(card), sdk: card.runtime === 'sdk', availability: availability[card.descriptor.id], catalog,
+    pinned: card.runtime !== 'sdk' && harnessPinned(settings, card.descriptor.id), acpCommand
+  });
+  const cardReadiness = (card: HarnessCard) => {
+    const cached = catalogs[harnessCardKey(card) as keyof typeof catalogs];
+    return readinessFor(card, cached && { loading: cached.loading, count: cached.models.length, error: cached.error });
+  };
+  const selectedReadiness = readinessFor(selectedCard, projectRoot ? { loading: modelsLoading, count: models.length, error: modelsError } : undefined);
+  // The checklist replaces the picker only when a session can't start: nothing installed, or no
+  // models at all. Anything else that needs attention (signed out with an API route still listing
+  // models, an unconfirmed sign-in, saved suggestions) keeps the picker under a one-step notice.
+  const setupStep = needsChoice ? undefined : selectedReadiness.next;
+  // Listed models can belong to another route (an API provider for a signed-out Claude), so any
+  // listed model keeps the picker; the notice above it carries the sign-in step.
+  const needsSetup = !!setupStep && (setupStep.id === 'install' || (!modelsLoading && models.length === 0));
+  const setupNotice = !!setupStep && !needsSetup && !modelsLoading;
+  const pathTool = HARNESS_PATH_SETTING[harness];
+  const saveSettings = async (patch: Partial<AppSettings>) => {
+    useStore.setState({ settings: await invoke('settings:update', patch) });
+    await refreshAvailability();
+  };
+  const setupPath: PathSetting | undefined = sdk
+    ? { label: 'Pi SDK path', value: settings.pi?.sdkPath ?? '', save: (value) => saveSettings({ pi: { ...settings.pi, sdkPath: value } }) }
+    : pathTool && { label: `${harnessCardSetupName(selectedCard)} path`, value: settings.binaries?.[pathTool] ?? '', save: (value) => saveSettings({ binaries: { ...settings.binaries, [pathTool]: value } }) };
+  const setupProps = {
+    name: harnessCardSetupName(selectedCard),
+    readiness: selectedReadiness,
+    path: setupPath,
+    onSettled: () => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); },
+    onOpenSettings: () => { close(); openHarnessRow(selectedKey); },
+    onGuide: () => useStore.getState().openOnboarding(harness),
+  };
   const selectedModel = models.find((m) => model && m.id === model.model && m.provider === model.provider);
   const effortOptions = effortOptionsFor(descriptor, selectedModel);
   // Use the selected ref, not catalog metadata: a custom or remembered id may not be listed.
@@ -261,7 +326,7 @@ export function NewSessionDialog() {
     let cancelled = false;
     const timer = setTimeout(() => {
       setSuggesting(true);
-      invoke('git:suggestBranchName', { prompt: promptText, model })
+      invoke('git:suggestBranchName', { prompt: promptText, model: modelRef.current })
         .then((r) => !cancelled && r?.name && setSuggested({ prompt: promptText, name: r.name }))
         .catch(() => undefined)
         .finally(() => !cancelled && setSuggesting(false));
@@ -272,8 +337,8 @@ export function NewSessionDialog() {
       setSuggesting(false);
     };
   }, [wantsSuggestion, promptText]);
-  const ready = !!projectRoot && !modelsLoading && folderIsRepo !== undefined && (!isolate || !!branchPrefix);
-  const canStartShared = !isWeb && canInvoke('sharedSkills:startSession') && sharedSkillSupported(harness);
+  const ready = !needsChoice && !!projectRoot && !modelsLoading && folderIsRepo !== undefined && (!isolate || !!branchPrefix);
+  const canStartShared = canInvoke('sharedSkills:startSession') && sharedSkillSupported(harness);
   const sharedBlocked = !!(images.length || files.length || goal.trim());
   const listShared = canStartShared && canInvoke('sharedSkills:list') && !sharedBlocked;
   const canSearchProject = !!projectRoot && canInvoke('fs:searchProject');
@@ -281,7 +346,7 @@ export function NewSessionDialog() {
     if (sharedPin && parseSharedSkillCommand(next)?.name !== sharedPin.name) setSharedPin(undefined);
     setPrompt(next);
   };
-  const canListPi = harness === 'pi' && !!projectRoot && !isWeb && canInvoke('pi:firstPromptCommands');
+  const canListPi = harness === 'pi' && !!projectRoot && canInvoke('pi:firstPromptCommands');
   const [piCommands, setPiCommands] = useState<{ projectRoot: string; piRuntime: PiRuntime; entries: HarnessCommand[]; failed?: boolean }>();
   const piCommandsMatch = canListPi && piCommands?.projectRoot === projectRoot && piCommands.piRuntime === piRuntime;
   const localCommands = piCommandsMatch ? piCommands.entries : [];
@@ -314,7 +379,7 @@ export function NewSessionDialog() {
   }, [slashOpen, canListPi, projectRoot, piRuntime, sdk]);
 
   const create = async () => {
-    if (creating || modelsLoading) return;
+    if (needsChoice || creating || modelsLoading) return;
     if (!projectRoot) {
       toast('Choose a project folder first.', 'error');
       return;
@@ -499,6 +564,64 @@ export function NewSessionDialog() {
     promptRef.current?.focus();
   };
 
+  const recheckModels = () => {
+    forceModelRefresh.current = true;
+    setModelRefresh((v) => v + 1);
+    void refreshAvailability();
+    if (canInvoke('harness:checkUpdates')) {
+      const checkIds: HarnessId[] = harness === 'pi'
+        ? ['pi', 'codex']
+        : UPDATE_INSTALL_ID[harness]
+          ? [harness]
+          : [];
+      if (checkIds.length) void checkHarnessUpdates(checkIds, { silent: true, background: true });
+    }
+  };
+
+  const cliUpdateNudge = (() => {
+    const own = !sdk ? harnessUpdates[harness] : undefined;
+    const ownInstall = UPDATE_INSTALL_ID[harness];
+    if (own?.newer && own.latest && ownInstall) {
+      return {
+        installId: ownInstall,
+        name: descriptor.name,
+        update: own,
+        suffix: 'update to get newer models'
+      };
+    }
+    if (harness === 'pi' && models.some((m) => m.provider === 'openai-codex') && harnessUpdates.codex?.newer && harnessUpdates.codex.latest && harnessUpdates.codex.updatable) {
+      return {
+        installId: 'codex' as const,
+        name: 'Codex',
+        update: harnessUpdates.codex,
+        suffix: 'update to discover newer Codex models in Pi'
+      };
+    }
+    return null;
+  })();
+
+  const installCliUpdate = async (installId: 'claude' | 'codex' | 'pi' | 'dsh', name: string) => {
+    if (updatingCli) return;
+    setUpdatingCli(true);
+    try {
+      const r = await invoke('harness:install', { id: installId });
+      if (!r.ok) {
+        toast(`Update failed: ${r.log.slice(-400)}`, 'error');
+        return;
+      }
+      toast(`${name} updated; refreshing models…`, 'success');
+      await refreshAvailability();
+      const ids: HarnessId[] = installId === 'codex' ? ['codex', 'codex-exec', 'pi'] : [harness];
+      if (canInvoke('harness:checkUpdates')) await checkHarnessUpdates(ids, { silent: true });
+      forceModelRefresh.current = true;
+      setModelRefresh((v) => v + 1);
+    } catch (e) {
+      toast(`Update failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setUpdatingCli(false);
+    }
+  };
+
   const titleEl = (
     <span className="ns-header">
       <span className="row gap8">
@@ -530,7 +653,7 @@ export function NewSessionDialog() {
       footer={
         <>
           <span className="muted small ns-summary">
-            {harness === 'pi' ? PI_RUNTIME_LABELS[piRuntime] : descriptor.name} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}
+            {needsChoice ? 'Choose a harness' : <>{harnessCardLabel(selectedCard)} · {selectedModel?.displayName ?? model?.model ?? (modelsAfterStart ? 'Agent default' : 'Harness default')}</>}
             {isolate && branchPreview && <> · <code>{branchPreview}</code></>}
           </span>
           <span className="spacer" />
@@ -550,48 +673,49 @@ export function NewSessionDialog() {
         <section className="ns-col">
           <div className="field">
             <span className="field-label">Harness</span>
+            {needsChoice && <div role="status">Native loop is retired. Choose a harness to start.</div>}
             {availabilityError && <div className="field-hint">Could not check harnesses. <button type="button" className="link-btn" onClick={() => void refreshAvailability()}>Retry</button></div>}
             <div className="harness-cards">
-              {HARNESS_CARDS.map(({ descriptor: h, runtime }) => {
-                const name = runtime ? PI_RUNTIME_LABELS[runtime] : h.name;
-                const selected = harness === h.id && (runtime === undefined || piRuntime === runtime);
-                const av = availability[h.id];
-                const status = harnessStatus(h.id, av);
-                const sdkCard = runtime === 'sdk';
-                return (
-                  <button
-                    key={runtime ? `pi-${runtime}` : h.id}
-                    type="button"
-                    className={`harness-card ${selected ? 'active' : ''}`}
-                    aria-pressed={selected}
-                    aria-label={runtime ? name : undefined}
-                    title={sdkCard ? 'Opt in to the Pi SDK for this chat' : h.tagline}
-                    disabled={runtime !== undefined && creating}
-                    onClick={() => { setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
-                  >
-                    <span className="harness-card-name" title={name}>{name}</span>
-                    <span className="harness-card-status">
-                      {sdkCard ? <Badge tone="blue">Opt-in</Badge> : av ? <Badge tone={status.tone} title={status.label}>{status.label}</Badge> : !availabilityError && <Spinner size={10} />}
-                    </span>
-                  </button>
-                );
-              })}
+              {HARNESS_GROUPS.map(({ type, cards }) => (
+                <div key={type} className="harness-card-group" role="group" aria-label={type}>
+                  <span className="harness-card-group-label" aria-hidden="true">{type}</span>
+                  {cards.map((card) => {
+                    const { descriptor: h, runtime, name } = card;
+                    const key = harnessCardKey(card);
+                    const status = card === selectedCard ? selectedReadiness : cardReadiness(card);
+                    const showStatus = !!availability[h.id];
+                    const checking = !availability[h.id] && !availabilityError;
+                    const statusId = showStatus || checking ? `${harnessCardsId}-${key}` : undefined;
+                    const sdkCard = runtime === 'sdk';
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`harness-card ${!needsChoice && card === selectedCard ? 'active' : ''}`}
+                        aria-pressed={!needsChoice && card === selectedCard}
+                        aria-label={harnessCardLabel(card)}
+                        aria-describedby={statusId}
+                        title={sdkCard ? 'Opt in to the Pi SDK for this chat' : h.tagline}
+                        disabled={runtime !== undefined && creating}
+                        onClick={() => { setNeedsChoice(false); setHarness(h.id); setPiRuntime(runtime ?? 'cli'); }}
+                      >
+                        <span className="harness-card-name" title={name}>{name}</span>
+                        <span className="harness-card-status" id={checking ? undefined : statusId}>
+                          {showStatus ? <Badge tone={status.tone} title={status.next?.detail ?? status.summary}>{status.summary}</Badge> : checking && <>
+                            <Spinner size={10} />
+                            <span id={statusId} hidden>{status.summary}</span>
+                          </>}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
             <div className="field-hint">
               {sdk ? 'Uses the Pi SDK for this chat only, with the same Pi profile. CLI arguments do not apply.' : descriptor.description}
             </div>
-            {!sdk && availability[harness] && !availability[harness]!.available && (
-              <div className="callout warn">
-                {availability[harness]!.detail} {availability[harness]!.installHint && <code>{availability[harness]!.installHint}</code>}
-              </div>
-            )}
           </div>
-          {!sdk && harnessNeedsSetup(harness, availability[harness], { loading: modelsLoading, count: models.length, error: modelsError }) && (
-            <>
-              <Button size="sm" onClick={() => useStore.getState().openOnboarding(harness)}>Set up / sign in</Button>
-              <p className="muted small">Setup opens above this dialog and keeps your prompt and session options.</p>
-            </>
-          )}
           {harness === 'acp' && (
             <AcpPresetSelect presets={settings.acpAgents} value={acpAgent} onChange={setAcpAgent} />
           )}
@@ -601,9 +725,28 @@ export function NewSessionDialog() {
           <section className="ns-col">
             <div className="ns-model-heading">
               <span className="field-label">Model</span>
-              <Button size="sm" variant="ghost" icon="refresh" disabled={modelsLoading} onClick={() => { forceModelRefresh.current = true; setModelRefresh((v) => v + 1); void refreshAvailability(); }}>Recheck models and sign-in</Button>
+              <Button size="sm" variant="ghost" icon="refresh" disabled={modelsLoading || updatingCli} onClick={recheckModels}>Recheck models and sign-in</Button>
             </div>
-            {modelsError && !modelsAfterStart && !sdk && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. Use Set up / sign in to repair the connection.</p>}
+            {cliUpdateNudge && (
+              <div className="ns-model-update" role="status">
+                <span className="muted small">
+                  {cliUpdateNudge.name} {cliUpdateNudge.update.latest} available — {cliUpdateNudge.update.updatable ? cliUpdateNudge.suffix : (cliUpdateNudge.update.reason ?? 'update your runtime to get newer models')}
+                </span>
+                {cliUpdateNudge.update.updatable && canInvoke('harness:install') && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={updatingCli}
+                    onClick={() => void installCliUpdate(cliUpdateNudge.installId, cliUpdateNudge.name)}
+                  >
+                    {updatingCli ? <Spinner size={11} /> : `Update to ${cliUpdateNudge.update.latest}`}
+                  </Button>
+                )}
+              </div>
+            )}
+            {needsSetup ? <SetupChecklist key={selectedKey} {...setupProps} /> : <>
+            {setupNotice && <SetupChecklist key={selectedKey} {...setupProps} compact />}
+            {modelsError && !modelsAfterStart && !sdk && !setupNotice && <p className="muted small ns-model-notice">Any listed suggestions may be fallbacks, not verified account access. If a model is rejected, recheck your sign-in.</p>}
             <ModelPicker
               models={models}
               loading={modelsLoading}
@@ -615,6 +758,7 @@ export function NewSessionDialog() {
               // No onSelectCustom here: a new session starts on a listed model only; an unlisted id is switched in the header afterwards.
               onSelect={(m) => setModel(m ? { provider: m.provider, model: m.id } : undefined)}
             />
+            </>}
           </section>
 
           <section className="ns-span2 ns-run-options">

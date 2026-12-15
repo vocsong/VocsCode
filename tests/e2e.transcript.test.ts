@@ -1,8 +1,9 @@
 /**
  * Electron end-to-end for the transcript's layers of collapse: every assistant message stays on
  * screen, the steps between two messages sit behind a "Worked …" header, thinking stays behind its
- * own toggle, and commands render as compact rows that expand into a shell panel. The session and
- * transcript are seeded on disk, so no harness and no provider key are involved. Requires
+ * own toggle, and commands render as compact rows that expand into a shell panel. Completed replies
+ * can be copied as raw Markdown. The session and transcript are seeded on disk, so no harness and
+ * no provider key are involved. Requires
  * `npm run build` first; gated by VOCS_CODE_E2E_UI=1.
  */
 import os from 'node:os';
@@ -11,6 +12,7 @@ import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
+import type { Routine } from '../src/shared/routines';
 import type { ApprovalRequest, SessionMeta, TranscriptItem } from '../src/shared/types';
 import { expectQuietWindow, isolatedEnv, RUNNER_WINDOW, seedSettings } from './e2e-ui';
 
@@ -26,6 +28,7 @@ afterAll(async () => {
 
 const SID = 's_transcript_e2e';
 const T = Date.now() - 600_000;
+const FINAL_MARKDOWN = '\n## Done\n\n- **Task** — resolved the `npm run update` Electron EBUSY failure.\n- **Files** — no tracked source files changed.\n';
 
 /** A finished turn that worked in two stretches around a message, then a turn with a reply and a background follow-up. */
 function transcript(): TranscriptItem[] {
@@ -78,7 +81,7 @@ function transcript(): TranscriptItem[] {
       id: 'f1',
       kind: 'assistant',
       ts: T + 7,
-      text: '## Done\n\n- **Task** — resolved the `npm run update` Electron EBUSY failure.\n- **Files** — no tracked source files changed.',
+      text: FINAL_MARKDOWN,
       phase: 'final'
     },
     { id: 'turn1', kind: 'turn', ts: T + 8, status: 'completed', durationMs: 197_000, costUsd: 0.04, usage: { inputTokens: 4200, outputTokens: 900 } },
@@ -112,14 +115,87 @@ async function completionTimes(win: Page) {
   return actual;
 }
 
+async function copyHistoricalReply(win: Page, mode: 'standard' | 'zen') {
+  await expect.poll(() => win.locator('html').getAttribute('data-ui')).toBe(mode);
+  const copy = win.locator('[data-item-id="f1"]').getByRole('button', { name: 'Copy response', exact: true });
+  await copy.scrollIntoViewIfNeeded({ timeout: 10_000 });
+  expect(await win.getByRole('button', { name: 'Copy response', exact: true }).count()).toBe(5);
+
+  // Visibility alone would accept an opacity: 0 hover-only button. Check it before pointing at it.
+  await win.mouse.move(1, 1);
+  expect(await copy.evaluate((el) => ({
+    rowHovered: el.closest('.msg-assistant')?.matches(':hover'),
+    opacity: getComputedStyle(el).opacity,
+    label: el.textContent?.trim(),
+    width: el.getBoundingClientRect().width
+  }))).toEqual({ rowHovered: false, opacity: '1', label: '', width: 20 });
+  await win.screenshot({ path: path.join(shots, `transcript-copy-response-${mode}.png`) });
+
+  // Intercept only the write boundary; never alter the real system clipboard.
+  const writes = await win.evaluateHandle(() => {
+    const copied: string[] = [];
+    navigator.clipboard.writeText = async (text) => { copied.push(text); };
+    return copied;
+  });
+  try {
+    await copy.click();
+    await expect.poll(() => writes.evaluate((copied) => copied), { timeout: 10_000 }).toEqual([FINAL_MARKDOWN]);
+    await win.getByRole('status').getByText('Response copied', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
+  } finally {
+    await writes.dispose();
+  }
+}
+
 describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
+  it('shows each saved Codex Exec answer after its own question when the SDK reused item_0', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-exec-order-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    const dir = path.join(userData, 'sessions', SID);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    const session: SessionMeta = {
+      id: SID, title: 'Exec order', createdAt: T, updatedAt: T + 6,
+      config: { harness: 'codex-exec', projectRoot: project, permissionMode: 'auto' },
+      cwd: project, status: 'idle', harnessRef: {},
+      usage: { inputTokens: 2, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 2 }
+    };
+    const rows: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T, text: 'First question' },
+      { id: 'item_0', kind: 'assistant', ts: T + 1, text: 'First answer' },
+      { id: 'turn1', kind: 'turn', ts: T + 2, status: 'completed', durationMs: 2 },
+      { id: 'u2', kind: 'user', ts: T + 3, text: 'Second question' },
+      { id: 'item_0', kind: 'assistant', ts: T + 1, text: 'Second answer' },
+      { id: 'turn2', kind: 'turn', ts: T + 6, status: 'completed', durationMs: 3 }
+    ];
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    await fs.writeFile(path.join(dir, 'transcript.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const packaged = process.env.HARNESS_E2E_EXE;
+    try {
+      app = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: [...(packaged ? [] : [path.join(root, 'out', 'main', 'index.js')]), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData), timeout: 60_000
+      });
+      const win = await app.firstWindow();
+      await win.getByText('Second answer', { exact: true }).waitFor({ timeout: 30_000 });
+      expect(await win.getByText(/^(First|Second) (question|answer)$/).allTextContents())
+        .toEqual(['First question', 'First answer', 'Second question', 'Second answer']);
+    } finally {
+      await app?.close();
+      app = null;
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   it('keeps every message visible, expands work and commands, and preserves completion times after restart', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-transcript-'));
     const userData = path.join(tmp, 'userData');
     const project = path.join(tmp, 'project');
     await fs.mkdir(userData, { recursive: true });
     await fs.mkdir(project, { recursive: true });
-    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project));
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard' }));
 
     const session: SessionMeta = {
       id: SID,
@@ -152,8 +228,8 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     // Collapsed: every message and the worked headers are on screen, the steps themselves are not.
     const work = win.locator('.work-head');
     await work.first().waitFor({ timeout: 30_000 });
-    const messages = win.locator('.msg-assistant .md');
-    const replies = await messages.allInnerTexts();
+    const messages = win.locator('.msg-assistant');
+    const replies = await messages.locator('.md').allInnerTexts();
     expect(replies).toEqual([
       expect.stringContaining('find the exact processes first'),
       expect.stringContaining('A blanket kill would be unsafe'),
@@ -190,6 +266,8 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       expect(gap).toBeGreaterThanOrEqual(0);
       expect(gap).toBeLessThanOrEqual(12);
     }
+
+    await copyHistoricalReply(win, 'standard');
 
     // Expanded by the user: each stretch shows its own command rows, and nothing else moves.
     await work.nth(0).click();
@@ -235,6 +313,11 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(await reopened.getByText('A blanket kill would be unsafe', { exact: false }).isVisible()).toBe(true);
     expect(await reopened.locator('.work-head').count()).toBe(3);
     expect(await reopened.locator('.work-body').count()).toBe(0);
+
+    await reopened.keyboard.press('Control+k');
+    await reopened.locator('.palette input').fill('Zen interface');
+    await reopened.locator('.palette-item', { hasText: 'Switch to the Zen interface' }).click();
+    await copyHistoricalReply(reopened, 'zen');
   }, 180_000);
 
   it('shows question details, keeps context separate from the answer, and renders saved decisions', async () => {
@@ -444,6 +527,122 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     await win.screenshot({ path: path.join(shots, 'transcript-08-pinned-standard-jumped.png') });
   }, 120_000);
 
+  it('labels a saved Routine fire and keeps the Routines tab and sidebar clock in sync', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-routines-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    const sid = 's_routines_e2e';
+    const dir = path.join(userData, 'sessions', sid);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(project);
+    const session: SessionMeta = {
+      id: sid, title: 'Routine notes', createdAt: T, updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      cwd: project, status: 'idle', harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 2 }
+    };
+    const recurring: Routine = {
+      id: 'r_0000000000000001', sessionId: sid, name: 'Review notes', prompt: 'Summarize the latest notes.',
+      kind: 'every', spec: '15m', createdAt: T - 900_000, nextRunAt: Date.now() + 900_000,
+      runs: 1, lastRunAt: T, lastOutcome: { at: T, result: 'sent' }, paused: false, pending: false
+    };
+    const once: Routine = {
+      ...recurring, id: 'r_0000000000000002', name: 'Check reminders', kind: 'in', spec: '45m',
+      nextRunAt: Date.now() + 2_700_000, runs: 0, lastRunAt: undefined, lastOutcome: undefined
+    };
+    const items: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T - 100, text: 'Find my notes.' },
+      { id: 'a1', kind: 'assistant', ts: T - 99, text: 'I found the notes.' },
+      { id: 't1', kind: 'turn', ts: T - 98, status: 'completed' },
+      { id: 'u2', kind: 'user', ts: T, text: recurring.prompt, routine: { id: recurring.id, name: recurring.name } },
+      { id: 'a2', kind: 'assistant', ts: T + 1, text: Array.from({ length: 30 }, (_, i) => `Note ${i + 1}: a point from the review.`).join('\n\n') },
+      { id: 't2', kind: 'turn', ts: T + 2, status: 'completed' }
+    ];
+    let routineApp: ElectronApplication | undefined;
+    try {
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { uiMode: 'standard', windowBounds: RUNNER_WINDOW }));
+      await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+      await fs.writeFile(path.join(userData, 'routines.json'), JSON.stringify({ version: 1, routines: [recurring, once] }));
+      await fs.writeFile(path.join(dir, 'transcript.jsonl'), items.map((item) => JSON.stringify(item)).join('\n') + '\n');
+      const packaged = process.env.HARNESS_E2E_EXE;
+      routineApp = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+        env: isolatedEnv(userData), timeout: 60_000
+      });
+      const win = await routineApp.firstWindow();
+      await win.waitForSelector('.brand', { timeout: 60_000 });
+      await expectQuietWindow(routineApp);
+      await win.setViewportSize({ width: 1280, height: 860 });
+      const clock = win.getByTestId('session-row').getByRole('button', { name: 'Open routines' });
+      await clock.waitFor({ state: 'visible' });
+      const topTabs = win.locator('.panel-top > .panel-tabs');
+      const titleMenu = win.locator('.menubar');
+      const viewMenu = titleMenu.getByRole('button', { name: 'View', exact: true });
+      const menuRoutines = titleMenu.getByRole('button', { name: 'Routines', exact: true });
+      await viewMenu.click();
+      await menuRoutines.click();
+      const routinesTab = topTabs.getByRole('button', { name: 'Routines', exact: true });
+      await expect.poll(() => routinesTab.getAttribute('class')).toContain('active');
+      await topTabs.getByRole('button', { name: 'Goal', exact: true }).click();
+      await topTabs.getByRole('button', { name: 'Close panel' }).click();
+      await topTabs.waitFor({ state: 'detached' });
+      await clock.click({ button: 'right' });
+      await win.getByTestId('context-menu').getByRole('menuitem', { name: 'Rename' }).waitFor();
+      await win.keyboard.press('Escape');
+      await clock.click();
+      const list = win.getByRole('list', { name: 'Session Routines' });
+      const review = list.getByRole('listitem').filter({ hasText: 'Review notes' });
+      const reminders = list.getByRole('listitem').filter({ hasText: 'Check reminders' });
+      await review.getByText('every 15m · Runs: 1').waitFor();
+      await reminders.getByText('Once · Runs: 0').waitFor();
+      await expect.poll(() => list.getByRole('listitem').count()).toBe(2);
+      await fs.mkdir(shots, { recursive: true });
+      await win.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect((await win.locator('aside.panel').boundingBox())?.width).toBe(420);
+      await topTabs.screenshot({ path: path.join(shots, 'routines-tabstrip-with-routines.png') });
+      await win.locator('aside.panel').screenshot({ path: path.join(shots, 'routines-tab.png') });
+
+      // At the bottom of the long Routine answer, only the actual user's message is pinnable.
+      await expect.poll(() => win.locator('.pinned-prompt').allTextContents(), { timeout: 10_000 }).toEqual([expect.stringContaining('Find my notes.')]);
+      const fire = win.locator('.msg-user').filter({ hasText: recurring.prompt });
+      await fire.getByText('Routine · Review notes', { exact: true }).waitFor({ state: 'visible' });
+      expect(await fire.getByRole('button', { name: 'Edit and rerun message' }).count()).toBe(0);
+      await fire.screenshot({ path: path.join(shots, 'routines-transcript-label.png') });
+
+      await review.getByRole('button', { name: 'Pause' }).click();
+      await review.getByRole('button', { name: 'Resume' }).waitFor();
+      expect(await clock.isVisible()).toBe(true);
+      await reminders.getByRole('button', { name: 'Pause' }).click();
+      await clock.waitFor({ state: 'detached' });
+      await reminders.getByRole('button', { name: 'Resume' }).click();
+      await clock.waitFor({ state: 'visible' });
+      await reminders.getByRole('button', { name: 'Remove' }).click();
+      await win.getByRole('dialog', { name: 'Remove Routine?' }).getByRole('button', { name: 'Remove Routine' }).click();
+      await reminders.waitFor({ state: 'detached' });
+      await clock.waitFor({ state: 'detached' });
+      expect(await list.getByRole('listitem').count()).toBe(1);
+      expect(await review.getByRole('button', { name: 'Resume' }).isVisible()).toBe(true);
+      await review.getByRole('button', { name: 'Remove' }).click();
+      await win.getByRole('dialog', { name: 'Remove Routine?' }).getByRole('button', { name: 'Remove Routine' }).click();
+      await routinesTab.waitFor({ state: 'detached' });
+      await list.waitFor({ state: 'detached' });
+      await expect.poll(() => topTabs.getByRole('button', { name: 'Changes', exact: true }).getAttribute('class')).toContain('active');
+      await viewMenu.click();
+      await titleMenu.getByRole('button', { name: 'Changes', exact: true }).waitFor();
+      expect(await menuRoutines.count()).toBe(0);
+      await win.keyboard.press('Escape');
+      const tabTops = await topTabs.locator('.panel-tab').evaluateAll((tabs) => tabs.map((tab) => tab.getBoundingClientRect().top));
+      expect(tabTops).toHaveLength(6);
+      expect(new Set(tabTops).size).toBe(1);
+      expect((await topTabs.boundingBox())?.height, 'tabs and close button fit on one row at 420px without Routines').toBe(40);
+      await topTabs.screenshot({ path: path.join(shots, 'routines-tabstrip-after.png') });
+    } finally {
+      await routineApp?.close();
+      await fs.rm(tmp, { recursive: true, force: true, maxRetries: 4 });
+    }
+  }, 120_000);
+
   it('draws a mermaid block as a diagram, keeps its source a click away, and leaves a broken one as code', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-mermaid-'));
     const userData = path.join(tmp, 'userData');
@@ -488,7 +687,12 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
       '```mermaid',
       'flowchart TD',
       '    Broken -->',
-      '```'
+      '```',
+      '',
+      '> [!WARNING] Layer 1 writes directly to Prod Bifrost.',
+      '',
+      '> [!NOTE]',
+      '> Audit logs stay in Mongo.'
     ].join('\n');
     const items: TranscriptItem[] = [
       { id: 'u1', kind: 'user', ts: T, text: 'Draw the retirement flow.' },
@@ -587,11 +791,161 @@ describe.runIf(enabled)('electron e2e: transcript collapse layers', () => {
     expect(await broken.locator('.codeblock-diagram').count()).toBe(0);
     expect(await win.locator('body > [id^="dvocs-mermaid"], body > [id^="vocs-mermaid"]').count()).toBe(0);
 
+    // GitHub alert callouts render with typed labels and distinct accent border colors.
+    const warningAlert = win.locator('.msg-assistant .md-alert-warning');
+    const noteAlert = win.locator('.msg-assistant .md-alert-note');
+    expect(await warningAlert.locator('.md-alert-title').innerText()).toMatch(/^warning$/i);
+    expect(await warningAlert.innerText()).toContain('Layer 1 writes directly to Prod Bifrost.');
+    expect(await warningAlert.innerText()).not.toContain('[!WARNING]');
+    expect(await noteAlert.locator('.md-alert-title').innerText()).toMatch(/^note$/i);
+    expect(await noteAlert.innerText()).toContain('Audit logs stay in Mongo.');
+    expect(await noteAlert.innerText()).not.toContain('[!NOTE]');
+    const [warnBorder, noteBorder] = await Promise.all([
+      warningAlert.evaluate((el) => getComputedStyle(el).borderLeftColor),
+      noteAlert.evaluate((el) => getComputedStyle(el).borderLeftColor)
+    ]);
+    expect(warnBorder).not.toBe(noteBorder);
+
     // Switching to dark redraws the diagram in the dark palette.
     await win.evaluate(() => document.documentElement.setAttribute('data-scheme', 'dark'));
     await expect.poll(nodeFill, { timeout: 10_000 }).not.toBe(lightFill);
     await svg.getByText('executeLifecycleRun()').first().waitFor({ state: 'visible', timeout: 10_000 });
     await win.screenshot({ path: path.join(shots, 'transcript-10-mermaid-dark.png') });
+
+    expect(blocked).toEqual([]);
+  }, 120_000);
+
+  it('draws chart and html-preview blocks as visual cards, sandboxes the preview, and expands a card', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-visuals-'));
+    const userData = path.join(tmp, 'userData');
+    const project = path.join(tmp, 'project');
+    await fs.mkdir(userData, { recursive: true });
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(project, { theme: 'light', windowBounds: RUNNER_WINDOW }));
+
+    const sid = 's_visuals_e2e';
+    const session: SessionMeta = {
+      id: sid,
+      title: 'Visual blocks',
+      createdAt: T,
+      updatedAt: T,
+      config: { harness: 'native', projectRoot: project, permissionMode: 'ask' },
+      cwd: project,
+      status: 'idle',
+      harnessRef: {},
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: 0, turns: 1 }
+    };
+    const chart = JSON.stringify({ type: 'bar', title: 'Cold start', x: ['before', 'after'], unit: 'ms', series: [{ name: 'p50', data: [840, 310] }, { name: 'p95', data: [1400, 520] }] });
+    const preview = [
+      '<style>.tile{padding:16px;border:1px solid var(--border);border-radius:8px;color:var(--fg)} .tile b{color:var(--accent)}</style>',
+      '<div class="tile"><b>Mockup</b> card<p style="height:180px">Tall enough to need a fitted frame.</p><a href="https://example.com/docs">Docs</a></div>',
+      '<div style="min-height:100vh">Fills the viewport, which must not grow an expanded frame.</div>',
+      '<img alt="beacon" src="https://beacon.invalid/pixel.png">',
+      '<script>document.body.dataset.ran = "yes"</script>'
+    ].join('\n');
+    const text = ['Startup got faster:', '```chart', chart, '```', 'And the new tile:', '```html-preview', preview, '```'].join('\n');
+    const items: TranscriptItem[] = [
+      { id: 'u1', kind: 'user', ts: T, text: 'Show the results.' },
+      { id: 'a1', kind: 'assistant', ts: T + 1, text },
+      { id: 't1', kind: 'turn', ts: T + 2, status: 'completed', durationMs: 2000 }
+    ];
+    await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+    await fs.mkdir(path.join(userData, 'sessions', sid), { recursive: true });
+    await fs.writeFile(path.join(userData, 'sessions', sid, 'transcript.jsonl'), items.map((i) => JSON.stringify(i)).join('\n') + '\n');
+
+    await app?.close().catch(() => undefined);
+    const packaged = process.env.HARNESS_E2E_EXE;
+    app = await electron.launch({
+      executablePath: packaged || (require('electron') as string),
+      args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js'), `--user-data-dir=${userData}`],
+      env: isolatedEnv(userData),
+      timeout: 60_000
+    });
+    const win: Page = await app.firstWindow();
+    const blocked: string[] = [];
+    win.on('console', (message) => {
+      if (/Content Security Policy/i.test(message.text())) blocked.push(message.text());
+    });
+    // Nothing in a preview may reach the network: any request to the beacon host is a leak.
+    const leaked: string[] = [];
+    win.on('request', (request) => {
+      if (request.url().includes('beacon.invalid')) leaked.push(request.url());
+    });
+    await win.waitForSelector('.brand', { timeout: 60_000 });
+    await expectQuietWindow(app);
+    // A preview link opens through the system browser, stubbed here to record the URL.
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = [];
+      (globalThis as unknown as { __openedPreviewLinks: string[] }).__openedPreviewLinks = opened;
+      shell.openExternal = async (url: string) => void opened.push(url);
+    });
+    const opened = () => app!.evaluate(() => (globalThis as unknown as { __openedPreviewLinks: string[] }).__openedPreviewLinks);
+    await fs.mkdir(shots, { recursive: true });
+
+    // The chart: a labelled card with one bar per value, painted from the theme's series slots.
+    const chartCard = win.locator('.msg-assistant .codeblock[data-visual-kind="chart"]');
+    await chartCard.waitFor({ timeout: 30_000 });
+    expect(await chartCard.locator('.codeblock-lang').innerText()).toBe('Chart');
+    const bars = chartCard.locator('.codeblock-diagram svg rect');
+    expect(await bars.count()).toBe(4);
+    expect(await bars.first().evaluate((el) => getComputedStyle(el).fill)).toBe('rgb(42, 120, 214)');
+    expect(await chartCard.locator('.vchart-legend').innerText()).toContain('p95');
+    expect(await chartCard.locator('pre').isVisible()).toBe(false);
+    // Drawn at the column's own width, so axis text keeps its size instead of shrinking to fit.
+    const scale = await chartCard.locator('.codeblock-diagram svg').evaluate((el) => (el as SVGSVGElement).getBoundingClientRect().width / (el as SVGSVGElement).viewBox.baseVal.width);
+    expect(scale).toBeCloseTo(1, 1);
+
+    // The preview: rendered in a frame fitted to its content, styled from the theme, scripts inert.
+    const previewCard = win.locator('.msg-assistant .codeblock[data-visual-kind="preview"]');
+    await previewCard.waitFor({ timeout: 30_000 });
+    expect(await previewCard.locator('.codeblock-lang').innerText()).toBe('Preview');
+    const frameEl = previewCard.locator('iframe.visual-preview');
+    expect(await frameEl.getAttribute('sandbox')).toBe('allow-same-origin');
+    const frame = previewCard.frameLocator('iframe.visual-preview');
+    await frame.getByText('Tall enough to need a fitted frame.').waitFor({ state: 'visible', timeout: 10_000 });
+    await expect.poll(async () => (await frameEl.boundingBox())?.height ?? 0, { timeout: 10_000 }).toBeGreaterThan(200);
+    expect(await frame.locator('body').getAttribute('data-ran')).toBeNull();
+    expect(await frame.locator('.tile b').evaluate((el) => getComputedStyle(el).color)).not.toBe('rgb(0, 0, 0)');
+    // The inline frame is capped, however tall its content asks to be.
+    expect((await frameEl.boundingBox())!.height).toBeLessThanOrEqual(561);
+    // The remote image lost its source before framing, and no request left for it.
+    expect(await frame.locator('img[alt="beacon"]').getAttribute('src')).toBeNull();
+    // A link leaves the frame only through the system browser; the frame itself stays put.
+    await frame.getByRole('link', { name: 'Docs' }).click();
+    await expect.poll(opened, { timeout: 10_000 }).toEqual(['https://example.com/docs']);
+    await frame.getByText('Tall enough to need a fitted frame.').waitFor({ state: 'visible' });
+    expect(leaked).toEqual([]);
+    await win.screenshot({ path: path.join(shots, 'transcript-11-visual-cards.png') });
+
+    // An expanded preview fills the dialog and settles: 100vh content does not grow it.
+    await previewCard.getByRole('button', { name: 'Expand', exact: true }).click();
+    const previewDialog = win.locator('dialog.visual-dialog');
+    await previewDialog.waitFor({ state: 'visible' });
+    const bigFrame = previewDialog.locator('iframe.visual-preview');
+    await previewDialog.frameLocator('iframe.visual-preview').getByText('Fills the viewport').waitFor({ state: 'visible', timeout: 10_000 });
+    const firstHeight = (await bigFrame.boundingBox())!.height;
+    await win.waitForTimeout(600);
+    expect((await bigFrame.boundingBox())!.height).toBe(firstHeight);
+    const dialogBox = (await previewDialog.boundingBox())!;
+    expect(firstHeight).toBeLessThanOrEqual(dialogBox.height);
+    expect(firstHeight).toBeGreaterThan(dialogBox.height * 0.8);
+    await previewDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => previewDialog.count()).toBe(0);
+
+    // Expand opens a larger copy in a modal dialog; Close removes it.
+    await chartCard.getByRole('button', { name: 'Expand', exact: true }).click();
+    const dialog = win.locator('dialog.visual-dialog');
+    await dialog.waitFor({ state: 'visible' });
+    expect(await dialog.locator('svg rect').count()).toBe(4);
+    const big = await dialog.locator('svg').boundingBox();
+    const small = await chartCard.locator('.codeblock-diagram svg').boundingBox();
+    expect(big!.width).toBeGreaterThan(small!.width);
+    // Drawn again at the dialog's width, not scaled up from the column's.
+    const bigScale = await dialog.locator('svg').evaluate((el) => (el as SVGSVGElement).getBoundingClientRect().width / (el as SVGSVGElement).viewBox.baseVal.width);
+    expect(bigScale).toBeCloseTo(1, 1);
+    await win.screenshot({ path: path.join(shots, 'transcript-12-visual-expanded.png') });
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => dialog.count()).toBe(0);
 
     expect(blocked).toEqual([]);
   }, 120_000);

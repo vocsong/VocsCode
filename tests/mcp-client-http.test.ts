@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { connectServer, inspectServer, originBoundFetch } from '../src/main/mcp/client';
 import type { McpServerDef } from '../src/shared/types';
 import { PiMcpConnection } from '../resources/pi/mcp-client';
+import { FreehandMcp } from '../src/main/harness/freehand-mcp';
 
 interface Seen { method: string; url: string; headers: IncomingMessage['headers']; body: string }
 
@@ -86,6 +87,25 @@ const TRANSPORTS = [
   { transport: 'sse' as const, path: '/sse', handler: sseHandler }
 ];
 const REDIRECTS = [301, 302, 303, 307, 308];
+
+it('keeps FreeHand HTTP credentials on the host and binds calls to one approved command', async () => {
+  const server = await listen(streamableHandler());
+  const bridge = new FreehandMcp(process.cwd(), [{ def: def('http', `${server.origin}/mcp`), missing: [], secretEnvKeys: [], secretHeaderKeys: ['X-API-Key'] }]);
+  const call = { name: 'remote', toolCallId: 'command', method: 'call', tool: 'echo', arguments: { text: 'ok' } };
+  try {
+    expect(JSON.stringify(bridge.bindings())).not.toContain('fixture-key');
+    expect(JSON.stringify(bridge.bindings())).not.toContain(server.origin);
+    expect(await bridge.handle(call)).toEqual({ ok: false });
+    expect(server.seen).toHaveLength(0);
+    bridge.authorize('command');
+    expect(await bridge.handle(call)).toMatchObject({ ok: true, result: { content: [{ text: 'echo:ok' }] } });
+    expect(server.seen.every(r => r.headers['x-api-key'] === 'fixture-key')).toBe(true);
+    bridge.cancel();
+    expect(await bridge.handle(call)).toEqual({ ok: false });
+  } finally {
+    await bridge.close();
+  }
+});
 
 function def(transport: 'http' | 'sse', url: string): McpServerDef {
   return { id: 'remote', transport, url, headers: { ...HEADERS } };

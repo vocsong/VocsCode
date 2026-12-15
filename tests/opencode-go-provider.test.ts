@@ -1,7 +1,7 @@
 /**
  * OpenCode Go is the OpenCode team's $10/month plan over the Zen gateway: an OpenAI-wire endpoint
- * (`/zen/go/v1`) that also publishes an Anthropic-format route, so Codex, Claude Code, pi and the
- * native loop can each run it. These offline tests pin the pieces a harness reads: the built-in
+ * (`/zen/go/v1`) that also publishes an Anthropic-format route, so Codex, Claude Code and
+ * Pi can each run it. These offline tests pin the pieces a harness reads: the built-in
  * provider row and its key env var, the bundled catalog with pricing and context windows, and the
  * seams that decide which harnesses are offered the models.
  */
@@ -76,22 +76,21 @@ describe('OpenCode Go bundled catalog', () => {
 });
 
 describe('OpenCode Go harness catalogs', () => {
-  const list = (harness: 'native' | 'codex') =>
-    listHarnessModels({ harness, settings: enabledSettings(), runtime: { resolve: () => null } as never, getApiKey: async () => undefined });
+  const list = (settings: ReturnType<typeof defaultSettings>) =>
+    listHarnessModels({ harness: 'codex', settings, runtime: { resolve: () => null } as never, getApiKey: async () => undefined });
 
-  it('offers its models to the native loop', async () => {
-    const { models } = await list('native');
+  it('offers Kimi through the bundled Pi catalog when the provider is reachable', () => {
+    const models = mergePiCatalog([{ provider: 'opencode-go', id: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro' }], enabledSettings());
     expect(models.some((m) => m.provider === 'opencode-go' && m.id === 'kimi-k2.6')).toBe(true);
   });
 
   it('offers its models to Codex, which registers the endpoint per session', async () => {
-    const { models } = await list('codex');
+    const { models } = await list(enabledSettings());
     expect(models.some((m) => m.provider === 'opencode-go' && m.id === 'deepseek-v4-pro')).toBe(true);
   });
 
   it('keeps the catalog hidden while the provider is off', async () => {
-    const settings = defaultSettings();
-    const { models } = await listHarnessModels({ harness: 'native', settings, runtime: { resolve: () => null } as never, getApiKey: async () => undefined });
+    const { models } = await list(defaultSettings());
     expect(models.some((m) => m.provider === 'opencode-go')).toBe(false);
   });
 });

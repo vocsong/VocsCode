@@ -1,8 +1,9 @@
 // Accessibility semantics for the shared primitives: modal focus management, toast live regions
 // and dropdown menu ARIA plus keyboard navigation.
 /** @vitest-environment jsdom */
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { NotificationBannerPayload } from '../src/shared/notification-banners';
 
 // Stub the preload bridge before any renderer module runs.
 const invokeMock = vi.fn().mockResolvedValue({});
@@ -113,6 +114,155 @@ describe('Modal accessibility', () => {
 });
 
 describe('Toast announcements', () => {
+  let receive: ((payload: NotificationBannerPayload) => void) | undefined;
+  beforeAll(async () => {
+    const bridge = vi.mocked(window.harness.on);
+    invokeMock.mockImplementation(async (channel: string) => channel === 'sessions:list' ? [] : {});
+    try {
+      await useStore.getState().boot();
+      receive = bridge.mock.calls.find(([channel]) => channel === 'push:notificationBanner')?.[1];
+    } finally {
+      invokeMock.mockResolvedValue({});
+    }
+  });
+
+  it('mounts a persistent polite banner region without nested live regions', () => {
+    render(<Toasts />);
+    const region = screen.getByRole('region', { name: 'In-app notifications' });
+    expect(region.getAttribute('aria-live'), 'banner region is polite before any notification').toBe('polite');
+    expect(region.getAttribute('aria-atomic')).toBe('false');
+    expect(region.textContent).toBe('');
+
+    act(() => {
+      receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Approval needed', event: 'approval' });
+      receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Turn failed', event: 'turnFailed' });
+    });
+    expect(screen.getByRole('region', { name: 'In-app notifications' })).toBe(region);
+    expect(region.contains(screen.getByText('Approval needed'))).toBe(true);
+    expect(region.querySelector('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Turn failed');
+    expect(region.contains(alert)).toBe(false);
+  });
+
+  it('keeps a focused banner past its deadline and dismisses it after focus leaves', () => {
+    vi.useFakeTimers();
+    try {
+      render(<><button type="button">Outside</button><Toasts /></>);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Done', event: 'turnCompleted' }));
+      const close = screen.getByRole('button', { name: 'Dismiss notification' });
+      act(() => close.focus());
+      act(() => { vi.advanceTimersByTime(11_000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' }), 'focused banner survives its deadline').toBe(close);
+      expect(document.activeElement).toBe(close);
+      act(() => screen.getByRole('button', { name: 'Outside' }).focus());
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a focused banner past its deadline when the window blurs', () => {
+    vi.useFakeTimers();
+    try {
+      render(<><button type="button">Outside</button><Toasts /></>);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Done', event: 'turnCompleted' }));
+      const close = screen.getByRole('button', { name: 'Dismiss notification' });
+      act(() => close.focus());
+      // Window deactivation sends focusout without changing the document's active element.
+      fireEvent.focusOut(close, { relatedTarget: null });
+      expect(document.activeElement).toBe(close);
+      act(() => { vi.advanceTimersByTime(11_000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' }), 'banner survives window blur').toBe(close);
+      expect(document.activeElement).toBe(close);
+      act(() => screen.getByRole('button', { name: 'Outside' }).focus());
+      act(() => { vi.advanceTimersByTime(6000); });
+      expect(screen.queryByRole('button', { name: 'Dismiss notification' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a hovered banner after focus leaves, until the pointer also leaves', () => {
+    vi.useFakeTimers();
+    try {
+      render(<><button type="button">Outside</button><Toasts /></>);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Approval needed', event: 'approval' }));
+      const region = screen.getByRole('region', { name: 'In-app notifications' });
+      const open = screen.getByRole('button', { name: /Build report.*Approval needed/ });
+      expect(region.contains(open)).toBe(true);
+      act(() => open.focus());
+      fireEvent.mouseEnter(open);
+      const outside = screen.getByRole('button', { name: 'Outside' });
+      act(() => outside.focus());
+      act(() => { vi.advanceTimersByTime(11_000); });
+      expect(region.contains(open)).toBe(true);
+      fireEvent.mouseLeave(open);
+      act(() => { vi.advanceTimersByTime(10_000); });
+      expect(region.contains(open)).toBe(false);
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores previous focus when the close button dismisses a banner', () => {
+    render(<><button type="button">Outside</button><Toasts /></>);
+    act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Done' }));
+    const outside = screen.getByRole('button', { name: 'Outside' });
+    const close = screen.getByRole('button', { name: 'Dismiss notification' });
+    act(() => {
+      outside.focus();
+      close.focus();
+    });
+    fireEvent.click(close);
+    expect(document.activeElement).toBe(outside);
+    expect(screen.queryByRole('button', { name: 'Dismiss notification' })).toBeNull();
+  });
+
+  it('opens the target session when a pushed banner is selected', () => {
+    const original = useStore.getState().setActive;
+    const open = vi.fn().mockResolvedValue(undefined);
+    useStore.setState({ setActive: open });
+    vi.useFakeTimers();
+    try {
+      render(<><main className="main" /><button type="button">Outside</button><Toasts /></>);
+      act(() => receive?.({ sessionId: 'session-1', title: 'Build report', body: 'Ready for review' }));
+      const bannerButton = screen.getByRole('button', { name: /Build report.*Ready for review/ });
+      act(() => bannerButton.focus());
+      fireEvent.click(bannerButton);
+      const main = screen.getByRole('main');
+      expect(document.activeElement).toBe(main);
+      act(() => screen.getByRole('button', { name: 'Outside' }).focus());
+      expect(main.hasAttribute('tabindex')).toBe(false);
+      expect(open).toHaveBeenCalledExactlyOnceWith('session-1');
+      expect(screen.queryByText('Ready for review')).toBeNull();
+
+      act(() => {
+        useStore.getState().toast('Ordinary toast');
+        for (const [index, event] of (['approval', 'turnCompleted', 'turnFailed', 'question', undefined] as const).entries()) {
+          receive?.({ sessionId: 'session-1', title: 'Build report', body: `Update ${index}`, event });
+        }
+      });
+      expect(screen.getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(4);
+      expect(screen.queryByText('Update 0')).toBeNull();
+      expect(screen.getByText('Ordinary toast')).toBeTruthy();
+      expect(screen.getByRole('alert').textContent).toContain('Update 2');
+      act(() => { vi.advanceTimersByTime(5999); });
+      expect(screen.getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(4);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.queryByText('Update 1')).toBeNull();
+      act(() => { vi.advanceTimersByTime(3999); });
+      expect(screen.getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(3);
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(screen.queryAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      useStore.setState({ setActive: original });
+      invokeMock.mockResolvedValue({});
+    }
+  });
   it('uses a polite status stack and assertive error toasts', () => {
     useStore.setState({
       toasts: [

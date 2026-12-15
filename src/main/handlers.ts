@@ -1,13 +1,17 @@
 /**
  * Transport-agnostic handler registry: every invoke channel, bound once, Electron-free.
  *
- * `ipc.ts` binds it to Electron's `ipcMain`; the remote host (`docs/REMOTE-ACCESS.md`) binds the
- * same registry to its WebSocket transport. Electron affordances arrive via `DesktopBridge`, push
- * delivery via `deps.push`, and domain channels live under `src/main/handlers/`.
+ * `ipc.ts` binds it to Electron's `ipcMain`; agent tools invoke it with the `agent` actor. Electron
+ * affordances arrive via `DesktopBridge`, push delivery via `deps.push`, and domain channels live
+ * under `src/main/handlers/`.
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { IpcChannel, IpcRequest, IpcResponse } from '../shared/ipc';
+import { isBotsChannel } from '../shared/bots';
+import { SharedSkillsStore } from './shared-skills';
+import { registerBotHandlers } from './handlers/bots';
+import type { ScriptedBotRunner, PublishScriptedEvent } from './bots/scripted-seam';
 import { isIntelligenceOwnerRequest } from '../shared/intelligence';
 import type { HarnessAvailability, HarnessId, SessionMeta } from '../shared/types';
 import { spawnTool } from './harness/spawn';
@@ -15,6 +19,7 @@ import type { GitnexusIndexReason } from './mcp';
 import { ModelCatalogCache } from './model-catalog-cache';
 import { clearRuntimeProbeCache, which } from './runtime';
 import { errorMessage } from './util/async';
+import { assertOrdinarySession } from './managed-session';
 import { registerAccountRemoteHandlers } from './handlers/account-remote';
 import { registerAppHandlers } from './handlers/app';
 import {
@@ -47,6 +52,7 @@ export function desktopOwnerRefusal(channel: string, req: unknown): string | und
   if (channel.startsWith('vocsAccount:')) return 'Vocs account sign-in requires the local desktop owner.';
   if (channel.startsWith('control:')) return 'External control grants require the local desktop owner.';
   if (channel.startsWith('housekeep:')) return 'Housekeep requires the local desktop owner.';
+  if (isBotsChannel(channel)) return 'Vocs Bots requires the local desktop owner.';
   if (channel.startsWith('sharedSkills:')) return 'Shared skills require the local desktop owner.';
   // The playbook pack writes into the user's harness homes: the desktop owner only.
   if (channel.startsWith('skillPack:')) return 'Playbook skill sync requires the local desktop owner.';
@@ -60,9 +66,9 @@ export function desktopOwnerRefusal(channel: string, req: unknown): string | und
   return undefined;
 }
 
-export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
+export function createHandlerRegistry(deps: HandlerDeps, scripted?: ScriptedBotRunner, publishScripted?: PublishScriptedEvent): HandlerRegistry {
   const { settings, sessions } = deps;
-  const handlers = new Map<IpcChannel, (req: never) => unknown>();
+  const handlers = new Map<IpcChannel, (req: never, actor?: 'user' | 'agent' | 'desktop') => unknown>();
   const shutdownHooks: Array<() => Promise<void> | void> = [];
 
   const availabilityCache = new Map<HarnessId, { at: number; value: HarnessAvailability }>();
@@ -74,7 +80,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   };
 
   // Built on first use: a registry that never lists models must not need a userData path.
-  let modelCatalogCache: ModelCatalogCache | undefined;
+  let modelCatalogCache: ModelCatalogCache | undefined = deps.modelCatalog;
   const modelCatalog = (): ModelCatalogCache => {
     if (modelCatalogCache) return modelCatalogCache;
     let dir: string | undefined;
@@ -93,25 +99,39 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
 
   let housekeepSettingsWrites = 0;
 
-  function handle<K extends IpcChannel>(channel: K, fn: (req: IpcRequest<K>) => Promise<IpcResponse<K>> | IpcResponse<K>): void {
-    handlers.set(channel, fn as (req: never) => unknown);
+  function handle<K extends IpcChannel>(channel: K, fn: (req: IpcRequest<K>, actor?: 'user' | 'agent' | 'desktop') => Promise<IpcResponse<K>> | IpcResponse<K>): void {
+    handlers.set(channel, fn as (req: never, actor?: 'user' | 'agent' | 'desktop') => unknown);
   }
 
+  const ordinaryMeta = (id: string) => {
+    const session = sessions.get(id);
+    assertOrdinarySession(session, id);
+    return session;
+  };
+
+  const workspaceMeta = (id: string) => {
+    const session = ordinaryMeta(id);
+    if (session && !session.cwd?.trim()) throw new Error('Session has no workspace');
+    return session;
+  };
+
   const sessionFor = (id: unknown): SessionMeta => {
-    const session = sessions.get(sessionIdSchema.parse(id));
+    const session = ordinaryMeta(sessionIdSchema.parse(id));
     if (!session) throw new Error('Session not found');
     return session;
   };
 
-  const cwdOf = (sessionId: string): string => {
-    const m = sessions.get(sessionId);
-    if (!m) throw new Error('Session not found');
-    return m.cwd;
+  const workspaceFor = (id: string): SessionMeta => {
+    const session = workspaceMeta(id);
+    if (!session) throw new Error('Session not found');
+    return session;
   };
 
+  const cwdOf = (sessionId: string): string => workspaceFor(sessionId).cwd;
+
   const knowledgeScopeOf = (sessionId: string) => {
-    const m = sessions.get(sessionId);
-    if (!m) throw new Error('Session not found');
+    const m = workspaceFor(sessionId);
+    if (!m.config.projectRoot?.trim()) throw new Error('Session has no project workspace');
     return { projectRoot: m.config.projectRoot, cwd: m.cwd, ...(m.worktreeBranch ? { branch: m.worktreeBranch } : {}) };
   };
 
@@ -138,7 +158,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   function guardAgentBoundary(channel: string, input: unknown): void {
     if (channel === 'app:fileSaveAs') throw new Error('User export cannot originate from an agent tool.');
     const req = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-    if (channel === 'sessions:send' && typeof req.id === 'string' && sessions.get(req.id)?.config.harness === 'antigravity') {
+    if (channel === 'sessions:send' && typeof req.id === 'string' && ordinaryMeta(req.id)?.config.harness === 'antigravity') {
       throw new Error('Antigravity sessions are driven by direct user prompts.');
     }
     if (channel === 'sessions:switchHarness' && req.harness === 'antigravity') {
@@ -161,7 +181,7 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     const t0 = Date.now();
     try {
       if (actor === 'agent') guardAgentBoundary(channel, req);
-      return await fn(req as never);
+      return await fn(req as never, actor);
     } catch (e) {
       // The renderer shows the message as a toast, but a toast is gone in seconds; the log line
       // is what a bug report has. Only the channel and the error — never the request, which for
@@ -178,6 +198,9 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
     deps,
     handle,
     invokeChannel,
+    ordinaryMeta,
+    workspaceMeta,
+    workspaceFor,
     sessionFor,
     cwdOf,
     knowledgeScopeOf,
@@ -206,7 +229,10 @@ export function createHandlerRegistry(deps: HandlerDeps): HandlerRegistry {
   registerAppHandlers(ctx);
   registerSettingsProviderHandlers(ctx);
   registerHarnessHandlers(ctx);
-  registerSharedSkillHandlers(ctx);
+  let sharedSkills = deps.sharedSkills;
+  const skills = () => sharedSkills ??= new SharedSkillsStore(path.join(deps.desktop.userDataPath(), 'shared-skills.json'));
+  registerSharedSkillHandlers(ctx, skills);
+  registerBotHandlers(ctx, skills, scripted, publishScripted);
   registerMcpCuaHandlers(ctx);
   registerSessionHandlers(ctx);
   registerGitFsHandlers(ctx);

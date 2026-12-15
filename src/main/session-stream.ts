@@ -20,6 +20,7 @@ const STREAM_CHECKPOINT_GROWTH = 0.25;
 
 export interface SessionStreamHost {
   getActive(id: string): ActiveSession | undefined;
+  getBuilders(id: string): readonly OngoingItem[] | undefined;
   getSession(id: string): SessionMeta | undefined;
   isControlled(id: string): boolean;
   isViewing(id: string): boolean;
@@ -42,13 +43,54 @@ export class SessionStreamController {
    */
   async flushLive(sessionId: string, active: ActiveSession, settle = false): Promise<void> {
     if (settle) this.resetCheckpoints(active);
-    for (const id of [...active.dirty]) {
+    const writes: Array<{
+      id: string;
+      item: TranscriptItem;
+      saved: TranscriptItem;
+      streaming: boolean;
+      rev: number | undefined;
+      result: Promise<{ ok: true } | { ok: false; error: unknown }>;
+    }> = [];
+    // Register the entire accepted flush before a store read can capture its write barrier.
+    for (const id of active.dirty) {
       const item = active.liveItems.get(id);
-      if (!item) continue;
-      const streaming = item.kind === 'assistant' && item.streaming;
+      // A reentrant observer can request a flush while an outer upsert is still unpublished.
+      if (!item || !active.firstUpsertSeq?.has(id)) continue;
+      const streaming = Boolean(item.kind === 'assistant' && item.streaming);
       if (streaming && !settle) continue;
-      const saved: TranscriptItem = streaming ? { ...item, streaming: false } : item;
-      await this.host.writeTranscriptItem(sessionId, saved);
+      const rev = active.itemRevisions?.get(id);
+      if (!streaming && rev !== undefined && active.persistedRevisions?.get(id) === rev) {
+        active.dirty.delete(id);
+        continue;
+      }
+      const inFlight = !streaming && rev !== undefined ? active.inFlightWrites?.get(id) : undefined;
+      if (inFlight && inFlight.rev === rev) {
+        // The exact current settled revision is already being persisted; await it instead of writing twice.
+        const result = inFlight.promise.then(
+          () => ({ ok: true } as const),
+          (error: unknown) => ({ ok: false, error } as const)
+        );
+        writes.push({ id, item, saved: item, streaming: false, rev, result });
+        continue;
+      }
+      const saved = structuredClone(item);
+      if (saved.kind === 'assistant' && streaming) saved.streaming = false;
+      // Observe every rejection immediately, but process outcomes in settlement order.
+      const result = this.host.writeTranscriptItem(sessionId, saved).then(
+        () => ({ ok: true } as const),
+        (error: unknown) => ({ ok: false, error } as const)
+      );
+      writes.push({ id, item, saved, streaming, rev, result });
+    }
+    for (const { id, item, saved, streaming, rev, result } of writes) {
+      const outcome = await result;
+      if (!outcome.ok) throw outcome.error;
+      // Keep a new upsert or delta dirty for the next flush, rather than settling a stale copy.
+      if (active.liveItems.get(id) !== item) continue;
+      if (item.kind === 'assistant' && saved.kind === 'assistant' && (item.text !== saved.text || item.thinking !== saved.thinking)) continue;
+      if (item.kind === 'tool' && saved.kind === 'tool' && item.output !== saved.output) continue;
+      if (rev !== undefined && active.itemRevisions?.get(id) !== rev) continue;
+      if (rev !== undefined) (active.persistedRevisions ??= new Map()).set(id, rev);
       active.dirty.delete(id);
       if (streaming) {
         active.liveItems.set(id, saved);
@@ -93,20 +135,20 @@ export class SessionStreamController {
 
   /**
    * Recomputes the session's live `meta.ongoing` list from running `nativeChildren` (`subagent.run`)
-   * plus per-source `ongoing` events (`tasks`, `hooks`, `wakeup`, `threads`). Deduplicates subagents
+   * plus per-source `ongoing` events, including Builders that can run without an adapter. Deduplicates subagents
    * reported on both channels by `runId` (preferring the richer `subagent.run` metadata), pushes
    * immediately when changed (without persisting to disk), and schedules the post-settlement check
    * when all autonomous background work finishes.
    */
-  syncOngoing(sessionId: string, active: ActiveSession): void {
-    if (this.host.getActive(sessionId) !== active || active.tearingDown) return;
+  syncOngoing(sessionId: string, active: ActiveSession | undefined): void {
+    if (this.host.getActive(sessionId) !== active || active?.tearingDown) return;
     const meta = this.host.getSession(sessionId);
     if (!meta) return;
     const canStopSubagent = subagentSupport(meta.config.harness).control;
     const items: OngoingItem[] = [];
     const seenRunIds = new Set<string>();
     const seenIds = new Set<string>();
-    for (const [runId, child] of active.nativeChildren ?? []) {
+    for (const [runId, child] of active?.nativeChildren ?? []) {
       if (!child.running) continue;
       seenRunIds.add(runId);
       const id = `subagent:${runId}`;
@@ -123,7 +165,8 @@ export class SessionStreamController {
         canStop: canStopSubagent
       });
     }
-    for (const sourceItems of active.ongoingBySource?.values() ?? []) {
+    const sources = [...(active?.ongoingBySource?.values() ?? []), this.host.getBuilders(sessionId) ?? []];
+    for (const sourceItems of sources) {
       for (const item of sourceItems) {
         if (item.runId && seenRunIds.has(item.runId)) continue;
         if (seenIds.has(item.id)) continue;
@@ -139,6 +182,7 @@ export class SessionStreamController {
       meta.ongoing = next;
       this.host.pushSessions();
     }
+    if (!active) return;
     if (next && active.ongoingSettleTimer) {
       clearTimeout(active.ongoingSettleTimer);
       active.ongoingSettleTimer = null;

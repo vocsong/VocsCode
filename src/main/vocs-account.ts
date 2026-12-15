@@ -249,6 +249,11 @@ export function createVocsAccount(options: Options) {
     if (grant) {
       const access = accessTokenSchema.safeParse(fields);
       if (s.ended) { void revokeDevice(grant.refreshToken); return { kind: 'stale' }; }
+      if (fields?.scope !== 'catalog:read') {
+        // A refused rotation never reaches the session or vault. Revoke it even if settle is skipped.
+        if (grant.refreshToken !== record.refreshToken) void revokeDevice(grant.refreshToken);
+        return { kind: 'ended', revoke: record.refreshToken };
+      }
       if (!access.success || grant.deviceId !== record.deviceId) return { kind: 'ended', revoke: grant.refreshToken };
       const next: VaultRecord = { ...record, refreshToken: grant.refreshToken, deviceExpiresAt: Math.min(record.deviceExpiresAt, grant.deviceExpiresAt) };
       // Memory holds the newest token even if the vault write fails, so this run stays signed in.

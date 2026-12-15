@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { FsEntry, SessionMeta } from '../../../shared/types';
 import { nativeGoalCommands } from '../../../shared/goal-driver';
 import { runningSubagentCount } from '../../../shared/ongoing';
@@ -8,20 +8,25 @@ import { useGitDiff, useGitSummary } from '../gitReads';
 import { GitPanelCache } from '../git-panel-cache';
 import { workspaceRelativePath } from '../file-refs';
 import { clamp, relTime } from '../format';
-import { useStore, type FileReveal, type PanelBottomTab, type PanelTab } from '../store';
+import { DEFAULT_PANEL_TAB, useStore, type FileReveal, type PanelBottomTab, type PanelTab } from '../store';
+import { useRoutines } from '../store/routines';
 import { useMinimalUi } from '../ui-mode';
 import { BranchesTab } from './BranchesTab';
 import { DiffView } from './DiffView';
 import { GitSetup } from './GitSetup';
-import { McpTab } from './McpTab';
-import { DesktopTab } from './DesktopTab';
-import { KnowledgeTab } from './KnowledgeTab';
-import { ProcessesTab } from './ProcessesTab';
 import { Resizer, SplitResizer } from './Resizer';
-import { SessionUsage } from './SessionUsage';
-import { SubagentsTab } from './SubagentsTab';
-import { TerminalPanel } from './TerminalPanel';
 import { Badge, Button, Field, Icon, Spinner, Toggle } from './ui';
+
+// Every tab except Changes and Git is reached by a click; the Git tab stays inline because it is the
+// panel's main content, not an occasional visit.
+const KnowledgeTab = lazy(() => import('./KnowledgeTab').then(({ KnowledgeTab }) => ({ default: KnowledgeTab })));
+const SessionUsage = lazy(() => import('./SessionUsage').then(({ SessionUsage }) => ({ default: SessionUsage })));
+const TerminalPanel = lazy(() => import('./TerminalPanel').then(({ TerminalPanel }) => ({ default: TerminalPanel })));
+const DesktopTab = lazy(() => import('./DesktopTab').then(({ DesktopTab }) => ({ default: DesktopTab })));
+const McpTab = lazy(() => import('./McpTab').then(({ McpTab }) => ({ default: McpTab })));
+const ProcessesTab = lazy(() => import('./ProcessesTab').then(({ ProcessesTab }) => ({ default: ProcessesTab })));
+const RoutinesTab = lazy(() => import('./RoutinesTab').then(({ RoutinesTab }) => ({ default: RoutinesTab })));
+const SubagentsTab = lazy(() => import('./SubagentsTab').then(({ SubagentsTab }) => ({ default: SubagentsTab })));
 
 /** Stable fallback so zustand selectors never return a fresh array (React #185 infinite loop). */
 const EMPTY: never[] = [];
@@ -31,6 +36,7 @@ const TABS: { id: PanelTab; label: string; icon: string }[] = [
   { id: 'files', label: 'Files', icon: 'folder' },
   { id: 'branches', label: 'Git', icon: 'branch' },
   { id: 'goal', label: 'Goal', icon: 'target' },
+  { id: 'routines', label: 'Routines', icon: 'clock' },
   { id: 'usage', label: 'Usage', icon: 'chart' },
   { id: 'terminal', label: 'Terminal', icon: 'terminal' }
 ];
@@ -47,7 +53,10 @@ const BOTTOM_TABS: { id: PanelBottomTab; label: string; icon: string }[] = [
 export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; gitPanelCache?: GitPanelCache }) {
   const cache = useMemo(() => gitPanelCache ?? new GitPanelCache(), [gitPanelCache]);
   const preview = useStore((s) => s.layout.filePreview);
-  const tab = useStore((s) => s.panelTab);
+  const selectedTab = useStore((s) => s.panelTab);
+  const routines = useRoutines((s) => s.bySession.get(session.id));
+  const routinesBridge = routines?.length ? window.routines : undefined;
+  const tab = selectedTab === 'routines' && !routinesBridge ? DEFAULT_PANEL_TAB : selectedTab;
   const setTab = useStore((s) => s.setPanelTab);
   const bottomTab = useStore((s) => s.panelBottomTab);
   const openBottom = useStore((s) => s.setPanelBottomTab);
@@ -108,7 +117,8 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
       {runningSubagents}
     </span>
   ) : null;
-  const currentTop = TABS.find((t) => t.id === tab);
+  const tabs = TABS.filter((t) => t.id !== 'routines' || routinesBridge);
+  const currentTop = tabs.find((t) => t.id === tab);
   const currentLabel = focus === 'bottom' ? BOTTOM_TABS.find((t) => t.id === bottomTab)?.label : currentTop?.label;
   return (
     <aside
@@ -122,7 +132,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
     >
       {minimal && (
         <nav className="panel-rail" aria-label="Side panel">
-          {TABS.map((t) => {
+          {tabs.map((t) => {
             const label = t.label;
             const active = focus === 'top' && tab === t.id;
             return (
@@ -155,7 +165,7 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
       <div className="panel-section panel-top">
         {!minimal && (
           <div className="panel-tabs">
-            {TABS.map((t) => (
+            {tabs.map((t) => (
               <button key={t.id} type="button" className={`panel-tab ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}>
                 <Icon name={t.icon} size={13} /> {t.label}
                 {t.id === 'goal' && session.goal?.status === 'active' && <span className="dot-live" />}
@@ -170,8 +180,9 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           {tab === 'files' && <FilesTab key={`${session.id}:${session.cwd}`} session={session} />}
           {tab === 'branches' && <BranchesTab session={session} cache={cache} />}
           {tab === 'goal' && <GoalTab session={session} />}
-          {tab === 'usage' && <UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} />}
-          {tab === 'terminal' && <TerminalPanel session={session} />}
+          {tab === 'routines' && routinesBridge && routines && <Suspense fallback={<Spinner />}><RoutinesTab routines={routines} bridge={routinesBridge} /></Suspense>}
+          {tab === 'usage' && <Suspense fallback={<Spinner />}><UsageTabPanel session={session} readLimitsOnOpen={readLimitsOnOpen} /></Suspense>}
+          {tab === 'terminal' && <Suspense fallback={<Spinner />}><TerminalPanel session={session} /></Suspense>}
         </div>
       </div>
       {!bottomIdle && <SplitResizer />}
@@ -189,11 +200,11 @@ export function RightPanel({ session, gitPanelCache }: { session: SessionMeta; g
           </div>
         )}
         <div className="panel-body">
-          {bottomTab === 'mcp' && opened.includes('mcp') && <McpTab session={session} />}
-          {bottomTab === 'desktop' && opened.includes('desktop') && <DesktopTab session={session} />}
-          {bottomTab === 'subagents' && opened.includes('subagents') && <SubagentsTab session={session} />}
-          {bottomTab === 'knowledge' && opened.includes('knowledge') && <KnowledgeTab session={session} />}
-          {bottomTab === 'processes' && opened.includes('processes') && <ProcessesTab session={session} />}
+          {bottomTab === 'mcp' && opened.includes('mcp') && <Suspense fallback={<Spinner />}><McpTab session={session} /></Suspense>}
+          {bottomTab === 'desktop' && opened.includes('desktop') && <Suspense fallback={<Spinner />}><DesktopTab session={session} /></Suspense>}
+          {bottomTab === 'subagents' && opened.includes('subagents') && <Suspense fallback={<Spinner />}><SubagentsTab session={session} /></Suspense>}
+          {bottomTab === 'knowledge' && opened.includes('knowledge') && <Suspense fallback={<Spinner />}><KnowledgeTab session={session} /></Suspense>}
+          {bottomTab === 'processes' && opened.includes('processes') && <Suspense fallback={<Spinner />}><ProcessesTab session={session} /></Suspense>}
         </div>
       </div>
       <Resizer target="panel" />

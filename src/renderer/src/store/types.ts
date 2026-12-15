@@ -3,6 +3,7 @@
  */
 import type { AgentState } from '../../../shared/agent';
 import type { IpcRequest } from '../../../shared/ipc';
+import type { NotificationBannerPayload } from '@shared/notification-banners';
 import type { ProcessSummary } from '../../../shared/processes';
 import type { SharedSkillReceipt } from '../../../shared/shared-skills';
 import type { TerminalInfo } from '../../../shared/terminal';
@@ -12,6 +13,7 @@ import type {
   GitPullRequestDetail,
   HarnessAvailability,
   HarnessId,
+  HarnessUpdate,
   ModelInfo,
   PiRuntime,
   SessionEventEnvelope,
@@ -22,12 +24,13 @@ import type {
 import type { DropZone, PaneLayout, PaneOrientation, PaneSide } from '../panes';
 import type { Pins, PinSide } from '../pins';
 
-export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'usage' | 'terminal';
+export type PanelTab = 'changes' | 'files' | 'branches' | 'goal' | 'routines' | 'usage' | 'terminal';
+export const DEFAULT_PANEL_TAB: PanelTab = 'changes';
 /** The Git panel's inner view: the repo, its worktrees, or the two GitHub lists. */
 export type GitPanelView = 'branches' | 'worktrees' | 'prs' | 'issues';
 /** The panel's lower half: live session services rather than workspace views. */
 export type PanelBottomTab = 'mcp' | 'subagents' | 'knowledge' | 'desktop' | 'processes';
-export type View = 'chat' | 'settings' | 'analytics' | 'skills' | 'mcp';
+export type View = 'chat' | 'settings' | 'analytics' | 'skills' | 'mcp' | 'bots';
 export type AnalyticsTab = 'overview' | 'spend' | 'tokens' | 'activity' | 'tools' | 'code' | 'pullRequests' | 'reliability' | 'sessions';
 /** Days in the analytics range; 0 is all time. */
 export type AnalyticsRange = 7 | 30 | 90 | 0;
@@ -61,6 +64,7 @@ export interface Toast {
   id: string;
   kind: 'info' | 'success' | 'error';
   text: string;
+  banner?: NotificationBannerPayload;
 }
 
 /** What a host shell asks of the shared store (web shells configure it before mounting). */
@@ -100,6 +104,8 @@ export interface State {
   /** Shared by all model pickers using the same harness and (for Pi) runtime. */
   modelCatalog: Partial<Record<ModelCatalogKey, ModelCatalogEntry>>;
   availability: Partial<Record<HarnessId, HarnessAvailability>>;
+  /** Latest installed-vs-published CLI update checks, shared by Settings and New Session. */
+  harnessUpdates: Partial<Record<HarnessId, HarnessUpdate>>;
   /** Set when the last availability check failed; setup surfaces a retry instead of an endless spinner. */
   availabilityError: string | null;
   /** Every session's terminals, as the main process reports them; the xterm instances live in terminal/host.ts. */
@@ -181,8 +187,6 @@ export interface State {
   desktopFocus: DesktopFocus | null;
   /** The sessions in the panes actually on screen (SessionPanes); empty while another view hides them. */
   visibleSessionIds: string[];
-  /** The host's remote policy, pushed over the e2e session; view-only gates write controls. */
-  remoteAccess: { viewOnly: boolean };
   /** Text another part of the UI wants Vesta's composer to start from. */
   agentPrefill: { text: string; nonce: number } | null;
   toasts: Toast[];
@@ -215,6 +219,7 @@ export interface State {
   setSessions(list: SessionMeta[]): void;
   setView(v: View): void;
   setAnalyticsView(patch: { tab?: AnalyticsTab; range?: AnalyticsRange }): void;
+  removeViewFromHistory(view: Exclude<View, 'chat'>): void;
   navBack(): Promise<void>;
   navForward(): Promise<void>;
   toggleSidebar(): void;
@@ -250,8 +255,11 @@ export interface State {
   openVesta(prefill?: string): void;
   toast(text: string, kind?: Toast['kind']): void;
   dismissToast(id: string): void;
+  openNotificationBanner(id: string): void;
   refreshAvailability(): Promise<void>;
   recordHarnessAvailability(harness: HarnessId, availability: HarnessAvailability): void;
+  setHarnessUpdates(updates: Partial<Record<HarnessId, HarnessUpdate>>): void;
+  checkHarnessUpdates(ids?: HarnessId[], opts?: { silent?: boolean; background?: boolean }): Promise<Partial<Record<HarnessId, HarnessUpdate>>>;
   /** Fetches a model catalog only when that lane has no cached or pending entry. */
   ensureModelCatalog(harness: HarnessId, piRuntime?: PiRuntime): Promise<void>;
   /** `refresh` skips main's 7-day catalog cache: the user's explicit recheck. */
@@ -289,6 +297,8 @@ export interface StoreRuntime {
   transcriptLoads: Map<string, Promise<void>>;
   /** Share the "load earlier" reads of a paged transcript, keyed by session. */
   transcriptEarlier: Map<string, Promise<void>>;
+  /** Per-session O(1) item-id -> index lookup tied to the current transcript array reference. */
+  transcriptIndices: Map<string, { list: readonly TranscriptItem[]; map: Map<string, number> }>;
   /** Events that arrived while a page was in flight; replayed once the page's floor is known. */
   bufferedEvents: Map<string, SessionEventEnvelope[]>;
   /** Bumped by reset(): in-flight reads from the previous host must not write into the new one. */

@@ -1,9 +1,10 @@
 /** Codex exec SDK adapter. It cannot ask for approval, so the sandbox mode is the only boundary; prefer the app-server adapter for interactive work. */
-import { Codex, type CodexOptions, type ModelReasoningEffort, type SandboxMode, type Thread, type ThreadEvent, type ThreadItem, type UserInput as CodexInput } from '@openai/codex-sdk';
+import type { Codex, CodexOptions, ModelReasoningEffort, SandboxMode, Thread, ThreadEvent, ThreadItem, UserInput as CodexInput } from '@openai/codex-sdk';
 import type { EffortLevel, ModelInfo, ModelRef, PermissionMode, TranscriptItem, UserInput } from '../../shared/types';
 import { errorMessage, shortId, truncate } from '../util/async';
 import { toCodex } from '../mcp/effective';
 import { bundledCodexPath, spawnableCodex, type ResolvedBinary } from '../runtime';
+import { withSessionId } from '../session-env';
 import { applyCodexMcpSuppression, readCodexMcpServers } from './codex-mcp-config';
 import { codexModelSpeedTiers, listCodexModels } from './codex-models';
 import { CODEX_FAST_PRICING_UNAVAILABLE_MSG, codexFastModeCapability, codexFastModeStatus, codexFastServiceTier, writeCodexSessionImage } from './codex-provider';
@@ -50,7 +51,7 @@ export class CodexExecAdapter implements HarnessAdapter {
   /** The provider the session's model ref names; Codex's own models arrive as 'openai'/'codex'. */
   private modelProvider: string | undefined;
   private effort: EffortLevel | undefined;
-  private items = new Map<string, TranscriptItem>();
+
   private turnStartedAt = 0;
   private usage: TurnUsageTracker;
 
@@ -70,10 +71,10 @@ export class CodexExecAdapter implements HarnessAdapter {
     const bin = this.ctx.runtime.resolve('codex');
     const exe = this.executable();
     const override = exe?.path;
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    const inherited: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) inherited[k] = v;
     const key = await this.ctx.getApiKey('openai');
-    if (key && !env.CODEX_API_KEY && !env.OPENAI_API_KEY) env.OPENAI_API_KEY = key;
+    if (key && !inherited.CODEX_API_KEY && !inherited.OPENAI_API_KEY) inherited.OPENAI_API_KEY = key;
     // The exec SDK flattens `config` into `--config key=value` argv, which any process listing
     // can read, so resolved secrets travel in the environment instead (docs/MCP.md §8).
     const mcp = await this.ctx.mcpServers().catch((e) => {
@@ -84,9 +85,9 @@ export class CodexExecAdapter implements HarnessAdapter {
     await applyCodexMcpSuppression(mcpServers, this.ctx.ownedMcpIds(), () => {
       const executable = override ?? bundledCodexPath(this.ctx.runtime.runtimePaths.appRoot);
       if (!executable) throw new Error('Codex SDK runtime not found. Select a native Codex executable in Settings.');
-      return readCodexMcpServers(executable, meta.cwd, env);
+      return readCodexMcpServers(executable, meta.cwd, withSessionId(inherited, this.ctx.sessionId));
     });
-    Object.assign(env, mcpEnv);
+    const env = withSessionId({ ...inherited, ...mcpEnv }, this.ctx.sessionId);
     this.model = (meta.config.model ?? meta.activeModel)?.model;
     this.modelProvider = (meta.config.model ?? meta.activeModel)?.provider;
     this.fastMode = meta.config.fastMode === true;
@@ -100,7 +101,7 @@ export class CodexExecAdapter implements HarnessAdapter {
     const config = Object.keys(mcpServers).length ? { mcp_servers: mcpServers } : undefined;
     this.ctx.log('info', `codex exec SDK: ${exe ? `${exe.path} (${exe.source} runtime${bin && bin.path !== exe.path ? `, in place of the shim ${bin.path}` : ''})` : 'SDK-bundled binary'}${config ? `, ${mcp.length} MCP server(s)` : ''}`);
     this.codexOptions = { codexPathOverride: override, env, config };
-    this.configureFastMode(this.fastMode);
+    await this.configureFastMode(this.fastMode);
     this.effort = this.ctx.effort();
     this.usage = new TurnUsageTracker(meta.usage);
     this.ensureThread();
@@ -202,11 +203,13 @@ export class CodexExecAdapter implements HarnessAdapter {
 
   private async streamTurn(thread: Thread, parts: CodexInput[]): Promise<void> {
     const { events } = await thread.runStreamed(parts, { signal: this.abort!.signal });
-    for await (const ev of events) this.handle(ev);
+    // Each exec process restarts at item_0, even on resume. Only updates within this stream share identity.
+    const items = new Map<string, Pick<TranscriptItem, 'id' | 'ts'>>();
+    for await (const ev of events) this.handle(ev, items);
     if (thread.id) this.ctx.updateRef({ codexThreadId: thread.id });
   }
 
-  private handle(ev: ThreadEvent): void {
+  private handle(ev: ThreadEvent, items: Map<string, Pick<TranscriptItem, 'id' | 'ts'>>): void {
     switch (ev.type) {
       case 'thread.started':
         this.ctx.updateRef({ codexThreadId: ev.thread_id });
@@ -215,9 +218,12 @@ export class CodexExecAdapter implements HarnessAdapter {
         return;
       case 'item.started':
       case 'item.updated':
-      case 'item.completed':
-        this.upsertItem(ev.item, ev.type === 'item.completed');
+      case 'item.completed': {
+        const identity = items.get(ev.item.id) ?? { id: shortId('exec_'), ts: Date.now() };
+        items.set(ev.item.id, identity);
+        this.upsertItem(ev.item, ev.type === 'item.completed', identity);
         return;
+      }
       case 'turn.completed': {
         const u = ev.usage;
         // input_tokens includes cached_input_tokens (OpenAI convention); count the uncached
@@ -261,38 +267,35 @@ export class CodexExecAdapter implements HarnessAdapter {
     }
   }
 
-  private upsertItem(item: ThreadItem, completed: boolean): void {
-    const existing = this.items.get(item.id);
-    const ts = existing?.ts ?? Date.now();
+  private upsertItem(item: ThreadItem, completed: boolean, { id, ts }: Pick<TranscriptItem, 'id' | 'ts'>): void {
     let out: TranscriptItem | null = null;
     switch (item.type) {
       case 'agent_message':
-        out = { id: item.id, kind: 'assistant', ts, text: item.text, streaming: !completed, model: this.model, phase: 'final' };
+        out = { id, kind: 'assistant', ts, text: item.text, streaming: !completed, model: this.model, phase: 'final' };
         break;
       case 'reasoning':
-        out = { id: item.id, kind: 'assistant', ts, text: '', thinking: item.text, streaming: !completed, phase: 'commentary' };
+        out = { id, kind: 'assistant', ts, text: '', thinking: item.text, streaming: !completed, phase: 'commentary' };
         break;
       case 'command_execution':
-        out = { id: item.id, kind: 'tool', ts, name: 'bash', hint: 'execute', summary: item.command, input: { command: item.command }, output: truncate(item.aggregated_output ?? '', 40_000), status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done', exitCode: item.exit_code ?? null };
+        out = { id, kind: 'tool', ts, name: 'bash', hint: 'execute', summary: item.command, input: { command: item.command }, output: truncate(item.aggregated_output ?? '', 40_000), status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done', exitCode: item.exit_code ?? null };
         break;
       case 'file_change':
-        out = { id: item.id, kind: 'tool', ts, name: 'apply_patch', hint: 'edit', summary: item.changes.map((c) => c.path).join(', '), status: item.status === 'failed' ? 'error' : 'done', changes: item.changes.map((c) => ({ path: c.path, kind: c.kind })) };
+        out = { id, kind: 'tool', ts, name: 'apply_patch', hint: 'edit', summary: item.changes.map((c) => c.path).join(', '), status: item.status === 'failed' ? 'error' : 'done', changes: item.changes.map((c) => ({ path: c.path, kind: c.kind })) };
         break;
       case 'mcp_tool_call':
-        out = { id: item.id, kind: 'tool', ts, name: `${item.server}.${item.tool}`, hint: 'mcp', input: item.arguments, summary: JSON.stringify(item.arguments).slice(0, 200), output: item.error ? item.error.message : item.result ? truncate(JSON.stringify(item.result.content ?? item.result.structured_content ?? '', null, 2), 40_000) : undefined, status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done' };
+        out = { id, kind: 'tool', ts, name: `${item.server}.${item.tool}`, hint: 'mcp', input: item.arguments, summary: JSON.stringify(item.arguments).slice(0, 200), output: item.error ? item.error.message : item.result ? truncate(JSON.stringify(item.result.content ?? item.result.structured_content ?? '', null, 2), 40_000) : undefined, status: item.status === 'in_progress' ? 'running' : item.status === 'failed' ? 'error' : 'done' };
         break;
       case 'web_search':
-        out = { id: item.id, kind: 'tool', ts, name: 'web_search', hint: 'fetch', summary: item.query, status: completed ? 'done' : 'running' };
+        out = { id, kind: 'tool', ts, name: 'web_search', hint: 'fetch', summary: item.query, status: completed ? 'done' : 'running' };
         break;
       case 'todo_list':
-        out = { id: item.id, kind: 'plan', ts, entries: item.items.map((t) => ({ content: t.text, status: t.completed ? 'completed' : 'pending' })) };
+        out = { id, kind: 'plan', ts, entries: item.items.map((t) => ({ content: t.text, status: t.completed ? 'completed' : 'pending' })) };
         break;
       case 'error':
-        out = { id: item.id, kind: 'info', ts, level: 'error', text: item.message };
+        out = { id, kind: 'info', ts, level: 'error', text: item.message };
         break;
     }
     if (out) {
-      this.items.set(item.id, out);
       this.ctx.emit({ type: 'item.upsert', item: out });
     }
   }
@@ -312,12 +315,13 @@ export class CodexExecAdapter implements HarnessAdapter {
     });
   }
 
-  private configureFastMode(enabled: boolean): void {
+  private async configureFastMode(enabled: boolean): Promise<void> {
     if (!this.codexOptions) throw new Error('Codex exec is not ready.');
     const support = this.fastModeCapability();
     const fast = enabled && support.supported;
     const tier = codexFastServiceTier(this.model, this.models, this.speedTiers);
     const options = { ...this.codexOptions, config: { ...this.codexOptions.config, features: { fast_mode: fast }, service_tier: fast ? tier : 'default' } };
+    const { Codex } = await import('@openai/codex-sdk');
     const codex = new Codex(options);
     this.codexOptions = options;
     this.codex = codex;
@@ -330,14 +334,14 @@ export class CodexExecAdapter implements HarnessAdapter {
     if (enabled) await this.listModels();
     const support = this.fastModeCapability();
     if (enabled && !support.supported) throw new Error(support.reason);
-    this.configureFastMode(enabled);
+    await this.configureFastMode(enabled);
   }
 
   async setModel(model: ModelRef): Promise<void> {
     this.model = model.model;
     this.modelProvider = model.provider;
     this.thread = null; // rebuilt with the new model on the next turn (resumes the same thread id)
-    if (this.codexOptions) this.configureFastMode(this.fastMode);
+    if (this.codexOptions) await this.configureFastMode(this.fastMode);
     this.ctx.updateMeta({ activeModel: model });
   }
 

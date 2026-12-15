@@ -15,14 +15,29 @@ import type * as HeadlessModule from '@xterm/headless';
 import type * as SerializeModule from '@xterm/addon-serialize';
 import { FLOW_HIGH_WATER, FLOW_LOW_WATER, baseName, cleanTitle, parseOscCwd, type ShellKind, type ShellOption, type TerminalInfo, type TerminalSettings } from '../shared/terminal';
 import { which } from './runtime';
+import { scrubInheritedSessionId, withSessionId } from './session-env';
 import { errorMessage, shortId } from './util/async';
 import { ensureDir, readJson, writeJson } from './util/fs';
 
-// These packages ship CommonJS only; loading them through require keeps the ESM main bundle honest
-// about it (a static named import of the xterm bundles fails at runtime).
+// These packages ship CommonJS only; loading them lazily through require keeps both the ESM main
+// bundle honest and cold startup free of @xterm/headless until a terminal is actually created or attached.
 const require = createRequire(import.meta.url);
-const { Terminal: HeadlessTerminal } = require('@xterm/headless') as typeof HeadlessModule;
-const { SerializeAddon } = require('@xterm/addon-serialize') as typeof SerializeModule;
+let xtermModules: {
+  HeadlessTerminal: typeof HeadlessModule.Terminal;
+  SerializeAddon: typeof SerializeModule.SerializeAddon;
+} | null = null;
+
+function loadXterm(): {
+  HeadlessTerminal: typeof HeadlessModule.Terminal;
+  SerializeAddon: typeof SerializeModule.SerializeAddon;
+} {
+  if (!xtermModules) {
+    const { Terminal: HeadlessTerminal } = require('@xterm/headless') as typeof HeadlessModule;
+    const { SerializeAddon } = require('@xterm/addon-serialize') as typeof SerializeModule;
+    xtermModules = { HeadlessTerminal, SerializeAddon };
+  }
+  return xtermModules;
+}
 
 type PtySpawn = typeof PtyModule.spawn;
 let ptyModule: typeof PtyModule | null | undefined;
@@ -129,14 +144,18 @@ export function resolveShell(ts: TerminalSettings, override?: ShellKind, shells:
 }
 
 /** The PTY's environment: the app's, minus Electron's node-mode switch, plus what terminals advertise. */
-export function terminalEnv(base: NodeJS.ProcessEnv, version: string): Record<string, string> {
+export function terminalEnv(base: NodeJS.ProcessEnv, version: string, sessionId?: string): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(base)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_NO_ATTACH_CONSOLE') env[k] = v;
+  for (const [k, v] of Object.entries(base)) {
+    if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_NO_ATTACH_CONSOLE') env[k] = v;
+  }
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
   env.TERM_PROGRAM = 'vocs-code';
   env.TERM_PROGRAM_VERSION = version;
   env.VOCS_CODE = '1';
+  if (sessionId) return withSessionId(env, sessionId);
+  scrubInheritedSessionId(env);
   return env;
 }
 
@@ -169,18 +188,6 @@ export interface TerminalManagerDeps {
   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void;
   /** Test seam: replaces node-pty's spawn. */
   spawn?: PtySpawn;
-}
-
-/** A remote viewer of one terminal (docs/REMOTE-ACCESS.md P3.5): it sees every chunk the screen
- *  mirror sees, independent of the desktop renderer's attach and flow control, so a slow viewer
- *  can never pause the shell the desktop is using. */
-export interface TerminalWatcher {
-  /** One PTY chunk; `seq` orders it against a snapshot, exactly like `push:terminalData`. */
-  data(seq: number, data: string): void;
-  /** The desktop resized the terminal; a viewer renders at the desktop's geometry. */
-  resize(cols: number, rows: number): void;
-  /** The screen was cleared (`closed` false: take a fresh snapshot) or the tab is gone. */
-  reset(closed: boolean): void;
 }
 
 /** The screen as it is right now plus the seq of the last chunk in it, at the desktop's geometry. */
@@ -221,8 +228,11 @@ interface Term {
   shellFile: string;
   /** Generation of the current PTY; handlers of a killed predecessor must not touch the record. */
   gen: number;
-  screen: HeadlessModule.Terminal;
-  serializer: SerializeModule.SerializeAddon;
+  /** Null until first attach/read/spawn so restored tabs never parse scrollback during startup. */
+  screen: HeadlessModule.Terminal | null;
+  serializer: SerializeModule.SerializeAddon | null;
+  /** Raw serialized screen carried from disk until `screen` is hydrated (or persisted untouched). */
+  pendingSnapshot?: string;
   cols: number;
   rows: number;
   /** Count of chunks fed so far; every push carries its seq so an attaching renderer can skip what its snapshot already has. */
@@ -233,8 +243,6 @@ interface Term {
   /** Input that arrived before a restored tab's shell started; flushed into the PTY at spawn. */
   pendingInput: string[];
   disposables: { dispose(): void }[];
-  /** Remote viewers (P3.5); they never touch `attached`, `unacked` or `paused`. */
-  watchers: Set<TerminalWatcher>;
   /** Settles pending snapshots when the tab closes, since a disposed screen never drains. */
   closed: Promise<never>;
   markClosed: () => void;
@@ -272,6 +280,7 @@ export class TerminalManager {
     const id = shortId('t_');
     const info: TerminalInfo = { id, sessionId, title: shell.name, shell: shell.kind, shellName: shell.name, cwd, createdAt: Date.now() };
     const t = this.newTerm(info, opts.cols ?? 80, opts.rows ?? 24);
+    this.ensureScreen(t);
     try {
       this.spawnInto(t, shell);
     } catch (e) {
@@ -279,7 +288,7 @@ export class TerminalManager {
       t.gen++;
       for (const r of this.resources) if (r.activity.terminalId === id) this.stopResource(r);
       for (const d of t.disposables) d.dispose();
-      t.screen.dispose();
+      t.screen?.dispose();
       throw e;
     }
     this.terms.set(id, t);
@@ -307,6 +316,7 @@ export class TerminalManager {
   private async attachOnce(id: string, cols: number, rows: number): Promise<{ snapshot: string; seq: number; info: TerminalInfo }> {
     const t = this.must(id);
     if (cols > 0 && rows > 0) this.resize(id, cols, rows);
+    const { screen, serializer } = this.ensureScreen(t);
     if (!t.pty && t.info.restored) {
       this.feed(t, '\r\n\x1b[2m─── restored from the previous session ───\x1b[0m\r\n');
       try {
@@ -321,9 +331,9 @@ export class TerminalManager {
     // Nothing may reach the screen between the drain and the snapshot, or the renderer would see it twice.
     t.attached = false;
     t.pty?.pause();
-    await new Promise<void>((r) => t.screen.write('', r));
+    await new Promise<void>((r) => screen.write('', r));
     if (this.terms.get(id) !== t) throw new Error('Terminal not found');
-    const snapshot = t.serializer.serialize({ scrollback: this.deps.settings().scrollback });
+    const snapshot = serializer.serialize({ scrollback: this.deps.settings().scrollback });
     const seq = t.seq;
     t.attached = true;
     t.unacked = 0;
@@ -333,16 +343,17 @@ export class TerminalManager {
   }
 
   /**
-   * A read-only, plain-text view of a terminal for a paired browser (docs/REMOTE-ACCESS.md P3.5,
-   * read-only first): the last `maxLines` rows of scrollback and screen once pending output has
-   * reached the headless screen. It never attaches, pauses, resizes or spawns, so a remote viewer
-   * cannot disturb the desktop's own view, its flow control or a restored tab's lazy shell.
+   * A read-only, plain-text view of a terminal (`terminal:screen`): the last `maxLines` rows of
+   * scrollback and screen once pending output has reached the headless screen. It never attaches,
+   * pauses, resizes or spawns, so a reader cannot disturb the desktop's own view, its flow control
+   * or a restored tab's lazy shell.
    */
   async screenText(id: string, maxLines = 200): Promise<{ info: TerminalInfo; lines: string[]; seq: number }> {
     const t = this.must(id);
-    await new Promise<void>((r) => t.screen.write('', r));
+    const { screen } = this.ensureScreen(t);
+    await new Promise<void>((r) => screen.write('', r));
     if (this.terms.get(id) !== t) throw new Error('Terminal not found');
-    const buffer = t.screen.buffer.active;
+    const buffer = screen.buffer.active;
     const lines: string[] = [];
     for (let i = Math.max(0, buffer.length - Math.min(Math.max(1, Math.floor(maxLines)), 1000)); i < buffer.length; i++) {
       lines.push(buffer.getLine(i)?.translateToString(true) ?? '');
@@ -353,28 +364,18 @@ export class TerminalManager {
   }
 
   /**
-   * Adds a remote viewer. Register it before taking a snapshot: chunks fed in between reach the
-   * watcher with a seq above the snapshot's, so the viewer applies exactly what the snapshot lacks.
-   * Returns the function that removes it.
-   */
-  watch(id: string, watcher: TerminalWatcher): () => void {
-    const t = this.must(id);
-    t.watchers.add(watcher);
-    return () => { t.watchers.delete(watcher); };
-  }
-
-  /**
-   * A remote viewer's snapshot: serialized at the moment every chunk up to `seq` has been parsed,
-   * without pausing the shell or touching the desktop renderer's attach. `scrollback` bounds the
-   * history so it fits a relay frame. Never spawns a restored tab's shell.
+   * The screen serialized at the moment every chunk up to `seq` has been parsed, without pausing the
+   * shell or touching the desktop renderer's attach. `scrollback` bounds the history. Hydrates only
+   * this tab's screen and never spawns a restored tab's shell.
    */
   async snapshot(id: string, scrollback: number): Promise<TerminalSnapshot> {
     const t = this.must(id);
     const seq = t.seq;
+    const { screen, serializer } = this.ensureScreen(t);
     // The callback of an empty write runs right after every earlier chunk is parsed and before any
     // later one, so the serialized screen holds chunks 1..seq exactly.
     const snapshot = await Promise.race([
-      new Promise<string>((resolve) => t.screen.write('', () => resolve(t.serializer.serialize({ scrollback: Math.max(0, Math.floor(scrollback)) })))),
+      new Promise<string>((resolve) => screen.write('', () => resolve(serializer.serialize({ scrollback: Math.max(0, Math.floor(scrollback)) })))),
       t.closed
     ]);
     return { snapshot, seq, cols: t.cols, rows: t.rows, info: { ...t.info } };
@@ -405,8 +406,7 @@ export class TerminalManager {
     if (cols === t.cols && rows === t.rows) return;
     t.cols = cols;
     t.rows = rows;
-    t.screen.resize(cols, rows);
-    this.notify(t, (w) => w.resize(cols, rows));
+    t.screen?.resize(cols, rows);
     try {
       t.pty?.resize(cols, rows);
     } catch {
@@ -459,11 +459,9 @@ export class TerminalManager {
     t.attached = false;
     t.gen++;
     t.markClosed();
-    this.notify(t, (w) => w.reset(true));
-    t.watchers.clear();
     for (const r of [...this.resources]) if (r.activity.terminalId === id) this.stopResource(r);
     for (const d of t.disposables) d.dispose();
-    t.screen.dispose();
+    t.screen?.dispose();
     this.pushList();
     this.deps.log('debug', `terminal ${id} (${t.info.shellName}) closed`);
     await fs.rm(this.file(id), { force: true }).catch((e) => this.deps.log('debug', `terminal ${id}: could not remove its snapshot file: ${errorMessage(e)}`));
@@ -471,8 +469,8 @@ export class TerminalManager {
 
   clear(id: string): void {
     const t = this.must(id);
-    t.screen.clear();
-    this.notify(t, (w) => w.reset(false));
+    if (t.screen) t.screen.clear();
+    else t.pendingSnapshot = '';
   }
 
   rename(id: string, title: string): TerminalInfo {
@@ -507,7 +505,9 @@ export class TerminalManager {
   }
 
   updateSettings(ts: TerminalSettings): void {
-    for (const t of this.terms.values()) t.screen.options.scrollback = ts.scrollback;
+    for (const t of this.terms.values()) {
+      if (t.screen) t.screen.options.scrollback = ts.scrollback;
+    }
   }
 
   /** Writes every screen to disk so the tabs come back after a restart. Restored tabs go first. */
@@ -524,14 +524,21 @@ export class TerminalManager {
         }
         break;
       }
-      await new Promise<void>((r) => t.screen.write('', r)); // output still queued in the parser must make it in
-      const snapshot = t.serializer.serialize({ scrollback: this.deps.settings().scrollback });
+      let snapshot: string;
+      if (t.screen && t.serializer) {
+        const screen = t.screen;
+        await new Promise<void>((r) => screen.write('', r)); // output still queued in the parser must make it in
+        snapshot = t.serializer.serialize({ scrollback: this.deps.settings().scrollback });
+      } else {
+        // Untouched restored tabs keep their raw snapshot without hydrating a headless screen.
+        snapshot = t.pendingSnapshot ?? '';
+      }
       const data: Persisted = { info: { ...t.info, pid: undefined, exit: undefined, restored: true }, cols: t.cols, rows: t.rows, snapshot };
       await writeJson(this.file(t.info.id), data).catch((e) => this.deps.log('warn', `terminal snapshot failed for ${t.info.id} (${t.info.title}): ${errorMessage(e)}`));
     }
   }
 
-  /** Reads persisted screens into lazy tabs; screens of deleted sessions are dropped. */
+  /** Reads persisted screens into lazy, unhydrated tabs; screens of deleted sessions are dropped. */
   async load(): Promise<void> {
     let files: string[] = [];
     try {
@@ -542,23 +549,32 @@ export class TerminalManager {
       return;
     }
     // Earlier builds kept process-ownership records beside the snapshots; nothing reads them now.
-    for (const f of files.filter((f) => f.endsWith('.owner') || f === 'process-ownership')) {
-      const full = path.join(this.deps.dir, f);
-      await fs.rm(full, { recursive: true, force: true }).catch((err) => this.deps.log('debug', `could not remove legacy terminal ownership record ${full}: ${errorMessage(err)}`));
-    }
+    await Promise.all(
+      files
+        .filter((f) => f.endsWith('.owner') || f === 'process-ownership')
+        .map((f) => {
+          const full = path.join(this.deps.dir, f);
+          return fs.rm(full, { recursive: true, force: true }).catch((err) => this.deps.log('debug', `could not remove legacy terminal ownership record ${full}: ${errorMessage(err)}`));
+        })
+    );
     const restore = this.deps.settings().restoreOnStartup;
     let restored = 0;
     let dropped = 0;
-    for (const f of files.filter((f) => f.endsWith('.json'))) {
-      const full = path.join(this.deps.dir, f);
-      const data = await readJson<Persisted | undefined>(full, undefined, { log: this.deps.log });
+    const jsonFiles = files.filter((f) => f.endsWith('.json'));
+    const loadedEntries = await Promise.all(
+      jsonFiles.map(async (f) => {
+        const full = path.join(this.deps.dir, f);
+        const data = await readJson<Persisted | undefined>(full, undefined, { log: this.deps.log });
+        return { full, data };
+      })
+    );
+    for (const { full, data } of loadedEntries) {
       if (!restore || !data?.info?.id || !this.deps.cwdOf(data.info.sessionId)) {
         dropped++;
         await fs.rm(full, { force: true }).catch((err) => this.deps.log('debug', `could not remove stale terminal snapshot ${full}: ${errorMessage(err)}`));
         continue;
       }
-      const t = this.newTerm({ ...data.info, pid: undefined, exit: undefined, restored: true }, data.cols || 80, data.rows || 24);
-      t.screen.write(data.snapshot ?? '');
+      const t = this.newTerm({ ...data.info, pid: undefined, exit: undefined, restored: true }, data.cols || 80, data.rows || 24, data.snapshot ?? '');
       t.seq = 1;
       this.terms.set(t.info.id, t);
       restored++;
@@ -578,14 +594,39 @@ export class TerminalManager {
     for (const r of [...this.resources]) this.stopResource(r);
   }
 
-  private newTerm(info: TerminalInfo, cols: number, rows: number): Term {
-    const screen = new HeadlessTerminal({ cols, rows, scrollback: this.deps.settings().scrollback, allowProposedApi: true });
-    const serializer = new SerializeAddon();
-    screen.loadAddon(serializer);
+  private newTerm(info: TerminalInfo, cols: number, rows: number, pendingSnapshot?: string): Term {
     let markClosed = (): void => undefined;
     const closed = new Promise<never>((_, reject) => { markClosed = () => reject(new Error('Terminal not found')); });
     closed.catch(() => undefined); // nobody may be waiting on a snapshot when the tab closes
-    const t: Term = { info, pty: null, shellFile: '', gen: 0, screen, serializer, cols, rows, seq: 0, attached: false, unacked: 0, paused: false, pendingInput: [], disposables: [], watchers: new Set(), closed, markClosed };
+    return {
+      info,
+      pty: null,
+      shellFile: '',
+      gen: 0,
+      screen: null,
+      serializer: null,
+      pendingSnapshot,
+      cols,
+      rows,
+      seq: 0,
+      attached: false,
+      unacked: 0,
+      paused: false,
+      pendingInput: [],
+      disposables: [],
+      closed,
+      markClosed
+    };
+  }
+
+  private ensureScreen(t: Term): { screen: HeadlessModule.Terminal; serializer: SerializeModule.SerializeAddon } {
+    if (t.screen && t.serializer) return { screen: t.screen, serializer: t.serializer };
+    const { HeadlessTerminal, SerializeAddon } = loadXterm();
+    const screen = new HeadlessTerminal({ cols: t.cols, rows: t.rows, scrollback: this.deps.settings().scrollback, allowProposedApi: true });
+    const serializer = new SerializeAddon();
+    screen.loadAddon(serializer);
+    t.screen = screen;
+    t.serializer = serializer;
     t.disposables.push(
       screen.onTitleChange((raw) => {
         if (t.info.customTitle) return;
@@ -597,7 +638,12 @@ export class TerminalManager {
       screen.parser.registerOscHandler(7, (data) => this.onCwd(t, parseOscCwd(7, data, process.platform))),
       screen.parser.registerOscHandler(9, (data) => this.onCwd(t, parseOscCwd(9, data, process.platform)))
     );
-    return t;
+    if (t.pendingSnapshot !== undefined) {
+      const initial = t.pendingSnapshot;
+      t.pendingSnapshot = undefined;
+      if (initial) screen.write(initial);
+    }
+    return { screen, serializer };
   }
 
   private onCwd(t: Term, cwd: string | undefined): boolean {
@@ -620,7 +666,7 @@ export class TerminalManager {
     }
     let proc: IPty;
     try {
-      proc = spawn(shell.file, shell.args, { name: 'xterm-256color', cols: t.cols, rows: t.rows, cwd: t.info.cwd, env: terminalEnv(process.env, this.deps.version) });
+      proc = spawn(shell.file, shell.args, { name: 'xterm-256color', cols: t.cols, rows: t.rows, cwd: t.info.cwd, env: terminalEnv(process.env, this.deps.version, t.info.sessionId) });
     } catch (e) {
       const message = `Could not start ${shell.name} (${shell.file}) in ${t.info.cwd}: ${errorMessage(e)}`;
       this.deps.log('warn', `terminal ${t.info.id}: ${message}`);
@@ -690,25 +736,13 @@ export class TerminalManager {
 
   private feed(t: Term, data: string): void {
     t.seq++;
-    t.screen.write(data);
-    if (t.watchers.size) this.notify(t, (w) => w.data(t.seq, data));
+    this.ensureScreen(t).screen.write(data);
     if (!t.attached) return;
     this.deps.push('push:terminalData', { terminalId: t.info.id, seq: t.seq, data });
     t.unacked += data.length;
     if (!t.paused && t.unacked > FLOW_HIGH_WATER && t.pty) {
       t.paused = true;
       t.pty.pause();
-    }
-  }
-
-  /** A throwing remote viewer must not break the PTY's data path or the desktop's own view. */
-  private notify(t: Term, call: (w: TerminalWatcher) => void): void {
-    for (const w of [...t.watchers]) {
-      try {
-        call(w);
-      } catch (e) {
-        this.deps.log('warn', `terminal ${t.info.id}: a remote viewer failed: ${errorMessage(e)}`);
-      }
     }
   }
 

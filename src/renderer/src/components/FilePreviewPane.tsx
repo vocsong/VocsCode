@@ -86,7 +86,8 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const [matches, setMatches] = useState<{ reference: string; paths: string[]; line?: number } | null>(null);
   const [resolving, setResolving] = useState(false);
   const [reading, setReading] = useState(false);
-  const [failure, setFailure] = useState<{ message: string; path: string; retry: () => void; missing?: boolean } | null>(null);
+  // `seq` is the read that failed: each failed attempt gets its own alert node.
+  const [failure, setFailure] = useState<{ seq: number; message: string; path: string; retry: () => void; missing?: boolean } | null>(null);
   const [copyStatus, setCopyStatus] = useState('');
   const mdBody = useRef<HTMLDivElement>(null);
   const shown = useRef<Preview | null>(null);
@@ -101,9 +102,9 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const sessionId = target.sessionId;
   const current = (seq: number) => mounted.current && readSeq.current === seq && useStore.getState().layout.filePreview === target;
   const close = () => useStore.getState().closeFilePreview();
-  const fail = (message: string, path: string, retry: () => void, missing = false) => {
+  const fail = (seq: number, message: string, path: string, retry: () => void, missing = false) => {
     setCopyStatus('');
-    setFailure({ message, path, retry, missing });
+    setFailure({ seq, message, path, retry, missing });
   };
 
   const keyFor = (path: string) => JSON.stringify([scopeKey, path]);
@@ -117,9 +118,13 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       const pending = pendingWrites.get(key);
       if (pending) await pending;
       if (!current(seq)) return;
-      const r = imageMimeType(rel)
-        ? { content: '', truncated: false, image: await invoke('fs:readImage', { sessionId, path: rel }) }
-        : await invoke('fs:read', { sessionId, path: rel, maxBytes: FILE_PREVIEW_MAX_BYTES });
+      const r = target.external
+        ? imageMimeType(rel)
+          ? { content: '', truncated: false, image: await invoke('fs:readImageExternal', { path: rel }) }
+          : await invoke('fs:readExternal', { path: rel, maxBytes: FILE_PREVIEW_MAX_BYTES })
+        : imageMimeType(rel)
+          ? { content: '', truncated: false, image: await invoke('fs:readImage', { sessionId, path: rel }) }
+          : await invoke('fs:read', { sessionId, path: rel, maxBytes: FILE_PREVIEW_MAX_BYTES });
       if (!current(seq)) return;
       if (discard) updateDraft(key);
       // Don't carry undo history across files, an explicit discard, or a changed disk baseline.
@@ -130,7 +135,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       setMdView(false);
       setScrollLine(line && line > 0 ? { line } : null);
     } catch (err) {
-      if (current(seq)) fail(invokeErrorMessage(err), path, () => void openFile(rel, line, ++readSeq.current, discard));
+      if (current(seq)) fail(seq, invokeErrorMessage(err), path, () => void openFile(rel, line, ++readSeq.current, discard));
     } finally {
       if (current(seq)) setReading(false);
     }
@@ -141,7 +146,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
     setFailure(null);
     setMatches(null);
     setReading(false);
-    if (target.exact || !canInvoke('fs:resolve')) {
+    if (target.exact || target.external || !canInvoke('fs:resolve')) {
       setResolving(false);
       void openFile(target.path, target.line, seq);
       return;
@@ -151,15 +156,24 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       .then((result) => {
         if (!current(seq)) return;
         setResolving(false);
-        if (result.status === 'resolved') void openFile(result.path, target.line, seq);
+        if (result.status === 'resolved') {
+          // A reply can name a folder (`.github/workflows`); browsing it is the only useful open.
+          if (result.kind === 'directory') {
+            // The drawer holds this target; close it first or it spins on an empty preview forever.
+            close();
+            useStore.getState().revealFile(sessionId, `${result.path}/`, undefined, { exact: true });
+            return;
+          }
+          void openFile(result.path, target.line, seq);
+        }
         else if (result.status === 'ambiguous') setMatches({ reference: target.path, paths: result.paths, line: target.line });
-        else if (result.status === 'missing') fail(`${target.path} was not found in ${root}`, target.path, lookup, true);
-        else fail(`Could not finish searching for ${target.path}. Use its full workspace-relative path.`, target.path, lookup);
+        else if (result.status === 'missing') fail(seq, `${target.path} was not found in ${root}`, target.path, lookup, true);
+        else fail(seq, `Could not finish searching for ${target.path}. Use its full workspace-relative path.`, target.path, lookup);
       })
       .catch((err) => {
         if (!current(seq)) return;
         setResolving(false);
-        fail(invokeErrorMessage(err), target.path, lookup);
+        fail(seq, invokeErrorMessage(err), target.path, lookup);
       });
   };
 
@@ -182,6 +196,8 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
   const editable = isText && !preview.truncated && !preview.readOnly && canInvoke('fs:writeText');
   const blocked = reading || resolving || !!matches;
   const pathKey = keyFor(preview?.path ?? '');
+  /** An external target is already absolute; joining it to the session root invents a path. */
+  const absolutePath = (p: string) => target.external ? p : `${root.replace(/[\\/]+$/, '')}/${p}`;
   const draft = drafts.get(pathKey);
   const text = draft?.text ?? (preview ? editorText(preview.content) : '');
   const dirty = !!draft;
@@ -250,7 +266,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
         {isMd && (
           <Button size="sm" variant="ghost" icon={mdView ? 'file' : 'eye'} onClick={() => setMdView((v) => !v)} title={mdView ? 'Show source' : 'Show markdown preview'} aria-label={mdView ? 'Show source' : 'Show markdown preview'} />
         )}
-        {preview && canInvoke('app:openInEditor') && (
+        {preview && !target.external && canInvoke('app:openInEditor') && (
           <Button
             size="sm"
             variant="ghost"
@@ -288,13 +304,14 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
       ) : null}
       {failure && (
         <div className="callout warn file-preview-error">
-          <div role="alert">{failure.message}</div>
+          {/* Keyed by attempt: a lookup that clears and fails again in one commit still announces anew. */}
+          <div role="alert" key={failure.seq}>{failure.message}</div>
           {failure.missing && <div className="muted small">If this file was generated in another folder, use its full absolute path.</div>}
           <div className="row gap8 file-preview-error-actions">
             <Button size="sm" icon="refresh" onClick={failure.retry}>Retry</Button>
             <Button size="sm" icon="copy" onClick={async () => {
               const seq = readSeq.current;
-              const path = `${root.replace(/[\\/]+$/, '')}/${failure.path}`;
+              const path = absolutePath(failure.path);
               try {
                 await navigator.clipboard.writeText(/^[A-Za-z]:/.test(root) ? path.replace(/\//g, '\\') : path);
                 if (current(seq)) setCopyStatus('Path copied');
@@ -321,7 +338,7 @@ function ScopedPreview({ target, session, root, scopeKey, drafts, updateDraft, p
             <div className="file-binary">
               <span className="muted small">Binary file, no text preview.</span>
               {canInvoke('app:showInFolder') && (
-                <Button size="sm" icon="folder" onClick={() => void invoke('app:showInFolder', { sessionId, path: `${root}/${preview.path}` }).then((r) => !r.ok && toast(r.error ?? 'Could not show the file', 'error'))}>
+                <Button size="sm" icon="folder" onClick={() => void invoke('app:showInFolder', { sessionId, path: absolutePath(preview.path) }).then((r) => !r.ok && toast(r.error ?? 'Could not show the file', 'error'))}>
                   Show in {fileManagerName()}
                 </Button>
               )}

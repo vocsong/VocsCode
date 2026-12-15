@@ -1,12 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { SKILL_PACK_VERSION } from '../src/main/skill-pack-bundle';
+import { EXCLUDED_VSTACK_SKILLS, SKILL_PACK_VERSION } from '../src/main/skill-pack-bundle';
 import { parseFrontmatter } from '../src/main/skills';
 
 const root = path.resolve(__dirname, '..');
-const skillsDir = path.join(root, 'resources', 'skills');
-const overlayDir = path.join(root, '.vocs', 'playbooks');
+const skillsDir = path.join(root, 'node_modules', 'vstack', 'skills');
+const overlayDir = path.join(root, '.vstack');
 
 const PLAYBOOKS = ['vbugfix', 'vfeature', 'vredesign', 'vrefactor'];
 const FULL_CORE_READERS = [...PLAYBOOKS, 'varchitect'];
@@ -15,7 +16,7 @@ const BLOCKS = ['varchitect', 'vcore', 'vformal', 'vgrill', 'vmerge', 'vretro', 
 const USER_INVOKED = ['varchitect', 'vcore', 'vformal', 'vmerge', 'vretro', 'vsetup', 'vslice', 'vspec'];
 
 const vSkills = readdirSync(skillsDir, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && /^v[a-z]+$/.test(entry.name))
+  .filter((entry) => entry.isDirectory() && /^v[a-z]+$/.test(entry.name) && !EXCLUDED_VSTACK_SKILLS.has(entry.name))
   .map((entry) => entry.name)
   .sort();
 
@@ -116,12 +117,14 @@ describe('bundled v* playbook skills', () => {
     expect(text).toContain('Do not advance an incomplete review');
   });
 
-  it('routes the small and large vfeature paths through builder dispatch', () => {
+  it('routes single-slice vfeature paths to the lead and multi-slice large runs through builder dispatch', () => {
     const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
-    for (const size of ['Small', 'Large']) {
-      const section = text.split(new RegExp(`^## .*${size} path`, 'm'))[1]?.split(/^## /m)[0];
-      expect(section).toContain('[Dispatch a builder](#dispatch-builders)');
-    }
+    const small = text.split(/^## .*Small path/m)[1]?.split(/^## /m)[0];
+    const large = text.split(/^## .*Large path/m)[1]?.split(/^## /m)[0];
+    expect(small).toMatch(/single slice/i);
+    expect(small).toMatch(/no builder/i);
+    expect(large).toContain('[Dispatch a builder](#dispatch-builders)');
+    expect(large).toMatch(/two or more independent slices/i);
   });
 
   it('keeps integrated acceptance separate from slice merges', () => {
@@ -182,17 +185,17 @@ describe('bundled v* playbook skills', () => {
     expect(dispatch).toContain('**Gate: builder unavailable.**');
   });
 
-  it('routes vfeature follow-ups to a builder in the existing worktree', () => {
+  it('routes routine vfeature fixes to the lead and large reworks through resumed builders', () => {
     const text = readFileSync(path.join(skillsDir, 'vfeature', 'SKILL.md'), 'utf8');
     const dispatch = text.split(/^## Dispatch builders\r?$/m)[1]?.split(/^## /m)[0];
     const rule = dispatch?.match(/^\d+\. \*\*Re-dispatch\.\*\*[^\r\n]*(?:\r?\n {3}[^\r\n]*)*/m)?.[0].replace(/\s+/g, ' ') ?? '';
     expect(rule).toContain('NOT VERIFIED');
-    expect(rule).toContain('a blocking review finding or a builder question');
-    expect(rule).toContain('a fresh run with the same configured builder on the same branch and worktree');
+    expect(rule).toContain('rebases, conflict resolution, and routine review or verify fixes');
+    expect(rule).toContain('builders.mjs resume-id');
     expect(rule).toContain('the original brief path');
     expect(rule).toContain('the exact findings and failing commands');
     expect(rule).toContain('Resume a harness subagent instead if it supports resuming');
-    expect(rule).toContain('The lead still does not edit the feature code');
+    expect(text).toContain('unreported');
   });
 
   it('tells the lead how to answer status requests and stop a prior attempt', () => {
@@ -227,12 +230,18 @@ describe('bundled v* playbook skills', () => {
   });
 
   it('every relative reference between skills resolves', () => {
+    const packageRoot = path.dirname(skillsDir);
+    // Upstream vstack's vcore/SKILL.md links to vstack's own ../../docs/history.md reference doc.
+    const allowedPackageRefs = new Set(['vcore/SKILL.md -> ../../docs/history.md']);
     const broken: string[] = [];
     for (const name of vSkills) {
       for (const file of markdownFiles(path.join(skillsDir, name))) {
+        const relFile = path.relative(skillsDir, file).replace(/\\/g, '/');
         for (const target of relativeTargets(readFileSync(file, 'utf8'))) {
           const resolved = path.resolve(path.dirname(file), target);
-          if (!resolved.startsWith(skillsDir + path.sep) || !existsSync(resolved)) {
+          const inSkills = resolved.startsWith(skillsDir + path.sep);
+          const allowedInPackage = allowedPackageRefs.has(`${relFile} -> ${target}`) && resolved.startsWith(packageRoot + path.sep);
+          if ((!inSkills && !allowedInPackage) || !existsSync(resolved)) {
             broken.push(`${path.relative(root, file)} -> ${target}`);
           }
         }
@@ -267,31 +276,68 @@ describe('Vocs Code repo overlay', () => {
     expect(broken).toEqual([]);
   });
 
-  it('uses the repo’s fixed final report instead of defining another one', () => {
-    const agents = readFileSync(path.join(root, 'AGENTS.md'), 'utf8').replace(/\r\n/g, '\n');
-    const report = /^## Report tight\n([\s\S]*?)(?=^## )/m.exec(agents)?.[1] ?? '';
-    const fields = [...report.matchAll(/^- \*\*([^*]+)\*\* —/gm)].map((match) => match[1]);
-    expect(fields).toEqual(['Task', 'Done', 'Files', 'Verification', 'PR', 'Notes']);
-    expect(readFileSync(path.join(overlayDir, 'merge.md'), 'utf8')).toContain('../../AGENTS.md#report-tight');
-  });
-
   it('declares a merge policy and the develop base', () => {
     const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8');
     expect(merge).toMatch(/^## Policy: (auto|hold)$/m);
     expect(merge).toContain('**Base branch:** `develop`');
+    expect(merge).toContain('node .vstack/develop.mjs');
+    expect(merge).toContain('`master`');
+    expect(merge).toContain('owner approval');
   });
 
-  it('reports readiness without making the helper the only merge path', () => {
-    const merge = readFileSync(path.join(overlayDir, 'merge.md'), 'utf8').replace(/\s+/g, ' ');
-    expect(merge).toMatch(/report-only pilot.*pr-readiness\.mjs check.*Verification/);
-    expect(merge).toMatch(/NOT READY.*resolve or explain.*not an automatic block/);
-    expect(merge).toContain('--match-head-commit <sha> --subject "<conventional title>"');
-    expect(merge).toMatch(/pr-readiness\.mjs merge.*is not required/);
+  it('keeps failures, missing proof and release targets out of the develop exception', async () => {
+    const url = pathToFileURL(path.join(overlayDir, 'develop.mjs')).href;
+    const { developChecklist } = await import(/* @vite-ignore */ url) as {
+      developChecklist(pr: unknown, plan: unknown, report: unknown): { blocked: string[]; evidence: string[]; advisory: string[] };
+    };
+    const pr = { baseRefName: 'develop', headRefName: 'feature', baseRefOid: 'a'.repeat(40), headRefOid: 'b'.repeat(40) };
+    const binding = { base: pr.baseRefOid, candidate: pr.headRefOid, policySha256: 'p', taskSha256: 't', patchId: 'diff' };
+    const pins = { schemaVersion: 2, profile: 'project', policySource: { mode: 'base', path: '.vstack/policy.json' }, binding };
+    const counts = { tests: 5, pass: 4, skipped: 1, fail: 0, todo: 0, cancelled: 0 };
+    const offline = { id: 'offline.changed-tests', source: 'run', status: 'FAIL', reason: 'MISSING_OR_INCOMPLETE_TEST_SUMMARY', exitCode: 0, signal: null, counts };
+    const e2e = { id: 'e2e.models', source: 'attested', status: 'NOT_RUN' };
+    const live = { ...e2e, id: 'live.harness' };
+    const checks = [offline, e2e, live];
+    const plan = { ...pins, checks, errors: [], violations: [], reasons: [] };
+    const report = { ...pins, checks, outcome: 'FAIL', reasons: [{ code: 'CHECK_FAILED', check: offline.id }] };
+    expect(developChecklist(pr, plan, report)).toEqual({ blocked: [], evidence: ['offline.changed-tests: review 1 skips against base', 'e2e.models'], advisory: ['live.harness'] });
+    const unsigned = { ...report, reasons: [...report.reasons, { code: 'UNSIGNED_REPORT' }, { code: 'REVIEW_MISSING', detail: 'reviewer' }, { code: 'APPROVAL_MISSING', detail: 'owner' }] };
+    expect(developChecklist(pr, plan, unsigned)).toMatchObject({ blocked: [], evidence: expect.arrayContaining(['reviewer', 'owner']) });
+    const missing = { ...offline, status: 'NOT_RUN' };
+    const gate = { ...report, checks: [missing, e2e, live], reasons: [{ code: 'CHECK_NOT_RUN', check: offline.id }] };
+    expect(developChecklist(pr, plan, gate).blocked).toContain(offline.id);
+    for (const id of ['live.approval', 'live.packaged-update', 'live.deployed-relay', 'attested.security']) {
+      const selected = [offline, e2e, { ...live, id }];
+      expect(developChecklist(pr, { ...plan, checks: selected }, { ...report, checks: selected }).evidence).toContain(id);
+    }
+    for (const change of [
+      { baseRefName: 'master' }, { headRefName: 'master' }, { baseRefName: 'release' },
+      { headRefName: 'vocscode/sync-v1.2.3' }, { headRefName: 'release-please--branches--master--components--vocs-code' },
+      { headRefOid: 'c'.repeat(40) }, { baseRefOid: 'c'.repeat(40) }
+    ]) {
+      expect(developChecklist({ ...pr, ...change }, plan, report).blocked.length).toBeGreaterThan(0);
+    }
+    for (const change of [
+      { exitCode: 1 }, { signal: 'SIGTERM' }, { status: 'BLOCKED' }, { reason: 'OTHER' },
+      { counts: { ...counts, fail: 1 } }, { counts: { ...counts, pass: 0, skipped: 5 } },
+      { counts: { ...counts, cancelled: 1 } }, { counts: { ...counts, tests: 6 } }
+    ]) expect(developChecklist(pr, plan, { ...report, checks: [{ ...offline, ...change }, e2e, live] }).blocked).toContain(offline.id);
+    for (const change of [
+      { checks: [offline, live] }, { checks: [offline, e2e, { ...live, status: 'FAIL' }] },
+      { binding: { ...binding, taskSha256: 'stale' } }, { reasons: [{ code: 'CANDIDATE_CHANGED' }] }
+    ]) expect(developChecklist(pr, plan, { ...report, ...change }).blocked.length).toBeGreaterThan(0);
   });
 
-  it('shows how to run the trusted base planner', () => {
+  it('points at the vstack policy and validates it against the vstack engine', async () => {
     const map = readFileSync(path.join(overlayDir, 'feature-map.md'), 'utf8');
-    expect(map).toContain('git show <base>:scripts/check-plan.mjs > <tmp>/check-plan.mjs');
-    expect(map).toContain('node <tmp>/check-plan.mjs --repo . --base <sha> --candidate <sha>');
+    expect(map).toContain('.vstack/policy.json');
+    const policyPath = path.join(overlayDir, 'policy.json');
+    expect(existsSync(policyPath)).toBe(true);
+    const policy = JSON.parse(readFileSync(policyPath, 'utf8')) as { version: number; checks: unknown[] };
+    expect(policy.version).toBe(2);
+    expect(policy.checks.length).toBeGreaterThan(0);
+    const policyModUrl = pathToFileURL(path.join(root, 'node_modules', 'vstack', 'src', 'policy.mjs')).href;
+    const { validatePolicy } = await import(/* @vite-ignore */ policyModUrl) as { validatePolicy: (p: unknown) => unknown[] };
+    expect(validatePolicy(policy)).toEqual([]);
   });
 });

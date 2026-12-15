@@ -6,10 +6,10 @@
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IPty } from '@lydell/node-pty';
 import { DEFAULT_TERMINAL_SETTINGS, FLOW_HIGH_WATER, baseName, cleanTitle, parseOscCwd, type TerminalSettings } from '../src/shared/terminal';
-import { TerminalManager, detectShells, interactiveArgs, resolveShell, terminalEnv } from '../src/main/terminal';
+import { TerminalManager, detectShells, interactiveArgs, resolveShell, terminalEnv, type TerminalManagerDeps } from '../src/main/terminal';
 import { normalizeSettings } from '../src/main/settings';
 
 describe('parseOscCwd', () => {
@@ -147,6 +147,26 @@ async function waitFor(cond: () => boolean, ms: number, label: string): Promise<
 }
 
 describe('TerminalManager (fake pty)', () => {
+  it.each(['s_app_session', ''])('spawns with the correct session ID env for owner %j', (sessionId) => {
+    const spawn = vi.fn<NonNullable<TerminalManagerDeps['spawn']>>(() => fakePty());
+    const m = new TerminalManager({
+      dir: os.tmpdir(), cwdOf: () => os.tmpdir(), settings: () => DEFAULT_TERMINAL_SETTINGS,
+      version: 'test', push: () => undefined, log: () => undefined, spawn, killTree: (pty) => pty.kill()
+    });
+    managers.push(m);
+    vi.stubEnv('VOCS_CODE_SESSION_ID', 'spoofed-parent');
+    try {
+      m.create(sessionId);
+      expect(spawn).toHaveBeenCalledOnce();
+      const env = spawn.mock.calls[0]?.[2].env;
+      expect(env).toBeDefined();
+      if (sessionId) expect(env?.VOCS_CODE_SESSION_ID).toBe(sessionId);
+      else expect(env).not.toHaveProperty('VOCS_CODE_SESSION_ID');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('snapshots the screen on attach and streams only what came after', async () => {
     const fake = fakePty();
     const { m, data } = manager([fake], await tmpDir());

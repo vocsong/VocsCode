@@ -51,6 +51,8 @@ export interface UserInput {
   images?: ImageAttachment[];
   files?: FileAttachment[];
   mode?: SendMode;
+  /** Internal: the literal slash-command block following an app-generated preamble. */
+  commandSuffix?: string;
   /** Internal link to the persisted user item; adapters use it to checkpoint rewindable context. */
   transcriptItemId?: string;
 }
@@ -81,6 +83,8 @@ export type TranscriptItem =
       userInput?: { id: string; sessionId: string; ts: number; tokens: number };
       /** Host receipt of the Shared skill revision dispatched for this command, never the skill body. */
       sharedSkill?: import('./shared-skills').SharedSkillReceipt;
+      /** Host provenance for a routine fire, including queued fires. */
+      routine?: { id: string; name: string };
       /** Historical host-authored text. Readable, but not a user prompt or editable input. */
       origin?: string;
     }
@@ -198,6 +202,8 @@ export interface ApprovalRequest {
   createdAt: number;
   /** Related transcript tool item id, when known. */
   toolItemId?: string;
+  /** The subagent run whose child asked, when a child (not the parent) requested it. */
+  subagentRunId?: string;
 }
 
 

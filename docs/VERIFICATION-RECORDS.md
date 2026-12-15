@@ -1,139 +1,74 @@
 # Portable verification records
 
-A version 1 record stores what was checked, the inputs it applied to, and the observed result. Use
-it to hand off evidence or decide what to rerun. Keep using your project's test runner or CI; the
-verifier **never runs the stored check**, reads the referenced evidence, infers success from notes,
-or authorizes any action. A match is a freshness and completeness check, not a signature or proof
-that a check really ran. Trust the record producer and review the referenced artifacts separately.
+Schema, commands and exit codes are owned by `vstack` (`vstack plan`, `vstack verify`, `vstack gate`,
+and `vstack replay`) against [`.vstack/policy.json`](../.vstack/policy.json).
 
-## Local changed-test evidence
-
-The [local changed-test plan](TESTING.md#before-marking-a-develop-pr-ready-for-review) publishes
-`offline.changed-tests`. Reuse it as the `criterion` when recording the corresponding actual
-offline run. Set `check` to the exact command you executed (for example, `npm run test:changed`,
-with any actual filters), not the discovery command. Record material inputs: the resolved base
-commit, the code and test inputs in the checkout (including local edits), selected suites, runner
-and configuration, dependencies, and relevant non-secret environment settings such as platform
-and versions. A plan can help identify inputs but does not fingerprint them or record outcomes.
-
-Neither `--plan` nor `--list` can earn `PASS` for `offline.changed-tests`, even with exit `0`.
-Use `NOT RUN` if you only inspected selection. For `PASS`, reference evidence from the actual
-run showing that the required tests were collected, executed, and passed.
-
-## Replay and readiness
-
-[`regression-replay.mjs`](../scripts/regression-replay.mjs) with `--record <file>` writes a version 1
-record for the named assertion. The entry binds the pinned baseline and candidate, runner
-versions and seed to the replay invocation and relative report references. Only `CONFIRMED`
-earns `PASS`. Review the reports for private data before sharing them.
-
-[`pr-readiness.mjs check`](../scripts/pr-readiness.mjs) consumes the record and a current snapshot
-fingerprinted independently for the observed head. Match each `criterion` to the trusted plan's
-check ID and each `check` to its command or procedure. A standalone replay record is evidence
-for that assertion, not a replacement for the PR's required checks. The report names which
-checks can carry forward and which must rerun; a matching patch-id is not enough. The report
-does not write a new verification record or replace approvals, review, or required CI.
-
-## Standalone example
-
-Copy [`verify-evidence.mjs`](../scripts/verify-evidence.mjs) into any directory. It needs Node.js 20+
-and no packages. For this example, create `sample.txt` containing exactly `abc` (no newline), and
-save this as `size.mjs`:
-
-```js
-import { readFileSync } from 'node:fs';
-const actual = readFileSync(process.argv[2]).length;
-const expected = Number(process.argv[3]);
-console.log(`bytes=${actual}, expected=${expected}`);
-process.exitCode = actual === expected ? 0 : 1;
-```
-
-Save the independently maintained requirements and material inputs as `current.json`:
-
-```json
-{
-  "version": 1,
-  "task": "Check a sample file",
-  "entries": [{
-    "criterion": "sample-size",
-    "required": true,
-    "check": "node size.mjs sample.txt 3",
-    "inputs": [{ "name": "expected", "value": "3" }, { "path": "size.mjs" }, { "path": "sample.txt" }]
-  }]
-}
-```
-
-```sh
-node verify-evidence.mjs snapshot current.json > inputs.json
-node size.mjs sample.txt 3 > size.log
-```
-
-`snapshot` emits only fingerprints and check metadata, not a result. Capture fingerprints for the
-inputs the runner actually used. Keep inputs unchanged through the run, or compare snapshots before
-and after and discard the result if they differ. Copy the snapshot fields into `record.json` and
-add the notes and observed outcomes. The example check exits `0` with `bytes=3, expected=3`, so the
-record is (digests shown for files with LF line endings):
-
-```json
-{
-  "version": 1,
-  "task": "Check a sample file",
-  "decisions": ["Measure bytes, not characters."],
-  "holds": [],
-  "next": ["Rerun after changing the sample."],
-  "entries": [{
-    "criterion": "sample-size",
-    "required": true,
-    "check": "node size.mjs sample.txt 3",
-    "inputs": [
-      { "id": "file:sample.txt", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
-      { "id": "file:size.mjs", "sha256": "5b97185fd532285b43a4fa100122d986810ced50216bff999473ffe9cf32a463" },
-      { "id": "value:expected", "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce" }
-    ],
-    "status": "PASS",
-    "evidenceRefs": ["size.log"]
-  }]
-}
-```
-
-To re-evaluate without rerunning the check:
-
-```sh
-node verify-evidence.mjs verify record.json current.json
-```
-
-| Exit | Output |
-| --- | --- |
-| `0` | `PASS: 1 required check` (count varies), on stdout. |
-| `1` | A required entry is missing, stale, or not `PASS`. Each problem goes to stderr. |
-| `2` | Usage, malformed JSON/schema, unsupported version, or unreadable input. Diagnostic on stderr. |
-
-If you change `sample.txt` to `abcd`, the old record reports `"sample-size": STALE (input "file:sample.txt" changed)`.
-A new run prints `bytes=4, expected=3` and exits `1`; a fresh record of that run reports `"sample-size": FAIL`.
-
-## Record and input rules
-
-- Use UTF-8 JSON with exactly the fields shown. `task` and `criterion` are non-blank, stable identifiers;
-  criteria are unique per document. `check` is the exact invocation or manual procedure, compared as
-  text. `decisions`, `holds`, and `next` are note arrays (possibly empty); a note does not gate a pass.
-- Each entry names at least one material input. Include the check implementation, relevant data,
-  configuration, and any other material setting such as a runtime version. The CLI reads only
-  caller-selected files; it resolves relative paths from `current.json`'s directory. Use stable
-  relative paths with `/` for portability. `file:<path>` hashes raw file bytes and `value:<name>`
-  hashes the exact UTF-8 string value. Fingerprint IDs are unique and sorted lexicographically by
-  UTF-16 code unit, with lowercase hex SHA-256 digests. A path spelling change changes the ID.
-- Supply a trusted current plan, not one reconstructed from the old record. At least one entry must
-  be required now. Anything marked required in either document must exist and be required in both,
-  match the same task, check and complete input set, and have recorded `PASS`. Optional results do
-  not gate success, but malformed entries or unreadable files are still input errors.
-- Record `PASS` for a check that ran and passed, `FAIL` for one that ran and failed, `BLOCKED` when a
-  prerequisite prevents it from running, and `NOT RUN` for skipped or not yet attempted checks. A
-  runner's green exit does not count if the required check was skipped or not collected. `PASS` and
-  `FAIL` require at least one evidence reference (e.g. a run ID or sanitized log path); the others
-  may have an empty array.
+- A match is a freshness and completeness check, not a signature or proof that a check really ran.
+  Trust the record producer and review the referenced artifacts separately.
+- Supply a trusted current plan, not one reconstructed from the old record.
+- Each entry's inputs include the check implementation, relevant data, configuration, and any other
+  material setting such as a runtime version. Use stable relative paths with `/` for portability.
+- Capture fingerprints for the inputs the runner actually used. Keep inputs unchanged through the
+  run, or compare snapshots before and after and discard the result if they differ.
+- A runner's green exit does not count if the required check was skipped or not collected.
 - Don't supply secrets in files, values, invocations, notes, or artifact references. A hash is not
   redaction. Keep only non-secret identifiers and references in the record, not raw logs.
 
-For library use, import `validateEvidence(record, currentSnapshot)` from the same `.mjs` file. Both
-arguments are parsed JSON objects; `currentSnapshot` has the shape emitted by `snapshot`. The pure
-function returns `{ exitCode, required, problems }` without reading files or changing either argument.
+## Local changed-test evidence
+
+- Record material inputs for an `offline.changed-tests` run: the resolved base commit, the code and
+  test inputs in the checkout (including local edits), selected suites, runner and configuration,
+  dependencies, and relevant non-secret environment settings such as platform and versions.
+- Neither `--plan` nor `--list` can earn `PASS` for `offline.changed-tests`, even with exit `0`.
+  Use `NOT RUN` if you only inspected selection.
+- For `PASS`, reference evidence from the actual run showing that the required tests were
+  collected, executed, and passed.
+
+## Replay and readiness
+
+`vstack replay` writes a pinned fails-before / passes-after record; `vstack gate` verifies
+freshness, completeness, and signatures for the observed PR head.
+
+- Review the replay reports for private data before sharing them.
+- A standalone replay record is evidence for that assertion, not a replacement for the PR's
+  required checks.
+
+## Bootstrap signing trust (owner action, not a gate waiver)
+
+This section describes the proposed **strict signed gate**, not ordinary `develop` integration. For those PRs use the [develop checklist](../.vstack/merge.md#develop-checklist), including its independent review, evidence and advisory live-check rules. The [key-free isolation pilot](../scripts/vstack-isolation/README.md) is advisory only. It neither requests signing keys nor satisfies a signed gate.
+
+An empty `keys` array in the [protected policy](../.vstack/policy.json) cannot authenticate a runner report or a `review.prose` attestation. Passing hosted CI and an owner request to merge are not substitutes. Adding keys on a candidate branch cannot authorize that candidate.
+
+For plans requiring runnable checks and `review.prose` only, the proposed minimum is two **distinct** Ed25519 public keys. This template is deliberately incomplete and inactive. Do not use placeholder strings as keys or overwrite an existing allowlist.
+
+```json
+{
+  "keys": [
+    { "id": "vocscode-runner", "roles": ["runner"], "publicKey": "<controller public PEM>" },
+    { "id": "vocscode-reviewer", "roles": ["reviewer"], "publicKey": "<independent reviewer public PEM>" }
+  ]
+}
+```
+
+1. The owner names the controller and independent reviewer, verifies both public PEM fingerprints out of band and records their custody and rotation contacts. Do not send private keys to an agent or place them in a checkout, test process, artifact or PR. The implementer must not sign. Neither role above grants policy-owner or general approval authority.
+2. The owner establishes the initial trust root through protected repository administration before relying on it. Keep that change separate from product changes. Preserve the protected base policy byte-for-byte apart from the reviewed `keys` entries. Do not weaken checks, use candidate-supplied pins, or accept a self-signed bootstrap. If the existing controller cannot authorize initial trust, stop for the repository administrator. Replan protected policy work separately; the two roles above do not cover every possible plan.
+3. After trusted provisioning, the controller obtains a fresh protected base, exact candidate, owner-approved v2 task and its trusted SHA-256. Rebase where needed: an old merge base with no keys is still untrusted. Recompute `vstack plan` and run `vstack verify` in a disposable isolated checkout. Sign runnable results using the protected vstack `runner` identity, never from a process accessible to candidate code.
+4. The independent reviewer reads the exact prose diff, runs `node scripts/check-doc-links.mjs`, and supplies `vstack attest --type evidence` for `review.prose` with the current binding, check definition and input fingerprints. A generic review alone does not satisfy that check. The current policy classifies `review.prose` as `contract`: the pinned CLI also requires `--counts` from a real, complete test run (at least one test, all passing, zero failures, skips, cancellations and todos). A file count from the link checker is not a test count. Until the protected policy defines a reproducible counted contract or separately resolves this mismatch, leave signed prose verification blocked. Never invent counts. Collect any other independent reviews or approvals the plan and repository require.
+5. The controller runs `vstack gate` against the same pins with the signed report (`--carry`) and evidence (`--attestations`). On a disposable test candidate, verify that missing evidence, an unlisted key, a changed binding and a modified signature all fail. Require a successful positive control before rollout. Replan on any input change. Keep branch protections, CI, permission holds and manual live gates independent.
+
+For revocation, remove the affected public key through the protected trust process, discard evidence relying on it, and obtain fresh signatures. Do not revert to unsigned acceptance.
+
+### Proposed GitHub Actions workflow (inactive design)
+
+For a rehearsal only, use a manual dispatch on protected `develop` with a PR number as the only request input. This does not qualify `master` or a release: each strict target needs its own approved controller, base policy, environment restrictions and evidence. Keep the existing PR checks. Do not reuse a deployment environment or grant a PR job signing secrets.
+
+| Stage | Trust boundary | Required output |
+| --- | --- | --- |
+| Resolve | Read-only controller from protected code; require the expected repository, open PR into `develop`, immutable head and trusted base. Pin tool, task and policy independently of the candidate. | Exact binding and required checks for the reviewer. |
+| Verify | A dedicated branch-restricted `vstack-runner` environment, not a repository-wide secret. Require owner approval before releasing the runner key. Only the trusted controller can sign. Run candidate code in an isolated execution boundary with no access to the signing process, workspace, tokens or report channel. | Signed verification report for that binding. Stop here until the isolation boundary is proven. |
+| Review | The independent human reviewer reviews the exact diff and test results. Run candidate checks without signing material. Sign `review.prose` separately on a trusted device using the reviewer identity; submit the signed envelope, never the key. | Independently signed evidence. Neither a PR comment nor a GitHub environment approval is this signature. |
+| Gate | Protected controller, no execution of PR code. Validate the signed inputs, re-fetch the PR head and base, reject drift, and report the result for the exact head. | A recorded decision, not an automatic merge or deployment. |
+
+A GitHub-hosted PR job plus a second job that signs whatever the first uploads is insufficient. The pinned CLI cannot turn an unsigned report into trusted carry by signing a later gate result. Before enabling this workflow, demonstrate isolation and tamper rejection on disposable inputs. If an isolated verification environment is unavailable, leave signing disabled.
+
+When the owner also opened the PR, do not rely on a GitHub self-approval. The controller must distinguish the actual implementer from the independent human signer. If the owner implemented the change or the task does not establish independence, use another reviewer.

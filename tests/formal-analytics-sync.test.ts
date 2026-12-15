@@ -1,3 +1,11 @@
+/**
+ * L3 formal checks for AnalyticsSync: bounded fast-check models, not exhaustive proof.
+ * Clear before upload: a later sync sends no upload until the relay confirms an owed clear. This is
+ * about subsequent syncs, not retries inside an active upload: a manifest 409 can still cause a
+ * resend before the queued DELETE. Not covered: process restarts, real relay storage.
+ * Coalescing: syncs run one at a time and every request made during an active sync folds into one
+ * follow-up. Not covered: clear ordering, relay failures, process restarts.
+ */
 import { setImmediate } from 'node:timers/promises';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';

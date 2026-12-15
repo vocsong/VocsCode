@@ -21,11 +21,13 @@ import type {
 } from '../shared/types';
 import { branchNameFromText, branchSlug, normalizeBranchPrefix } from '../shared/branch-prefix';
 import { fastModeSupport } from '../shared/fast-mode';
-import { HARNESS_BY_ID, assertPermissionModeOffered, closestPermissionMode } from '../shared/harness-meta';
-import { hasOngoingWork } from '../shared/ongoing';
+import { HARNESS_BY_ID, assertPermissionModeOffered, assertRunnableHarness, closestPermissionMode } from '../shared/harness-meta';
+import { hasOngoingWork, sameOngoingItems, type OngoingItem } from '../shared/ongoing';
 import { validateQuestionResponse } from '../shared/question-response';
 import { isSharedSkillCommand, parseSharedSkillCommand, sharedSkillSupported, type SharedSkillReceipt } from '../shared/shared-skills';
 import { createAdapter } from './harness/registry';
+import { assertOrdinarySession, isManagedSession, readManagedProvenance } from './managed-session';
+import type { ManagedSessionProvenance } from '../shared/session-types';
 import { ownedAdapter } from './process-context';
 import { renderForkContext } from './fork-context';
 import { promptWithFiles, retainMessageFiles } from './message-files';
@@ -38,6 +40,8 @@ import { emptyUsage, enrichModelsFromProviders } from './models/static-models';
 import { applyModelOverrides } from '../shared/model-overrides';
 import { deferred, errorMessage, shortId } from './util/async';
 import { readJson, writeJson } from './util/fs';
+import { finalizeTranscriptPage, resolvePageBounds, type ByteSpan } from './transcript-index';
+import type { TranscriptPage } from '../shared/transcript-page';
 import { generateBranchName, generateSessionTitle, titleFromPrompt } from './session-title';
 import type { ParsedChatImport } from './chat-import';
 import { representsChatImport } from './chat-import-identity';
@@ -58,8 +62,11 @@ import {
   type ControlledTurn,
   type ControlledTurnResult,
   type SessionActivity,
-  type SessionManagerDeps
+  type SessionManagerDeps,
+  type SessionSendSource
 } from './session-types';
+import type { Routine } from '../shared/routines';
+import type { RoutineDelivery, RoutineSessionState } from './routines/scheduler';
 
 export { titleFromPrompt };
 export type { ControlledTurnResult, SessionActivity, SessionManagerDeps };
@@ -77,6 +84,14 @@ class ControlledStartRefused extends Error {}
 const SHARED_SKILL_RUNTIME_ERROR = 'The harness reported an error during the Shared skill turn.';
 
 /** Internal only: never read the payload or authority for a Shared turn from a generic UserInput. */
+type RoutineReceipt = { provenance: Pick<Routine, 'id' | 'name'>; delivery?: RoutineDelivery };
+interface RoutineAdmission {
+  handOff?: () => void;
+  check(): void;
+  record(): void;
+  reportFailure(error: unknown): void;
+}
+
 interface SharedSkillAdmission {
   assertCurrent(): void;
   beforeSend(): Promise<void>;
@@ -90,6 +105,7 @@ type SharedSkillResolver = (name: string) => Promise<{ receipt: SharedSkillRecei
 
 export class SessionManager {
   private active = new Map<string, ActiveSession>();
+  private managedRuns = new Map<string, AbortController>();
   /** Reserved synchronously, including preparation and the terminal persistence barrier. */
   private controlled = new Map<string, ControlledTurn>();
   private controlledCreations = new Map<string, { hash: string; promise: Promise<SessionMeta> }>();
@@ -117,6 +133,8 @@ export class SessionManager {
    * they never block the session itself. */
   private retiring = new Map<string, Set<ActiveSession>>();
   private listeners = new Set<(env: SessionEventEnvelope) => void>();
+  // Builders are app-owned, so they can outlive a harness runtime or precede its startup.
+  private builderItems = new Map<string, OngoingItem[]>();
   private persistTimers = new Map<string, NodeJS.Timeout>();
   /**
    * Title calls made for a session this run. A failed call leaves the placeholder, so the next
@@ -158,7 +176,7 @@ export class SessionManager {
       log: (level, message) => this.deps.log(level, message)
     });
     this.goals = new SessionGoalController({
-      listSessions: () => this.deps.store.list(),
+      listSessions: () => this.deps.store.list().filter((meta) => !isManagedSession(meta)),
       getSession: (id) => this.get(id),
       getActive: (id) => this.active.get(id),
       isControlled: (id) => this.controlled.has(id),
@@ -173,6 +191,7 @@ export class SessionManager {
     });
     this.stream = new SessionStreamController({
       getActive: (id) => this.active.get(id),
+      getBuilders: (id) => this.builderItems.get(id),
       getSession: (id) => this.get(id),
       isControlled: (id) => this.controlled.has(id),
       isViewing: (id) => this.deps.isViewing?.(id) ?? false,
@@ -189,12 +208,43 @@ export class SessionManager {
   list({ refreshGit = true }: { refreshGit?: boolean } = {}): SessionMeta[] {
     const list = this.deps.store.list();
     if (!refreshGit) return list;
-    this.gitState.scheduleRestoredChecks(list);
+    this.gitState.scheduleRestoredChecks(list.filter((meta) => !isManagedSession(meta)));
     return list;
   }
 
   get(id: string): SessionMeta | undefined {
     return this.deps.store.get(id);
+  }
+
+  /** True when any live or retiring adapter process is using one of `harnesses`. */
+  hasLiveHarness(harnesses: readonly HarnessId[]): boolean {
+    if (!harnesses.length) return false;
+    const set = new Set<HarnessId>(harnesses);
+    for (const id of this.active.keys()) {
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    for (const [id, retiring] of this.retiring.entries()) {
+      if (!retiring.size) continue;
+      const harness = this.get(id)?.config.harness;
+      if (harness && set.has(harness)) return true;
+    }
+    return false;
+  }
+
+  /** Replace the Builders source for every Lead, including those without a live adapter. */
+  replaceBuilderActivity(bySession: ReadonlyMap<string, OngoingItem[]>): void {
+    for (const id of new Set([...this.builderItems.keys(), ...bySession.keys()])) {
+      this.replaceBuilderItems(id, bySession.get(id) ?? []);
+    }
+  }
+
+  private replaceBuilderItems(id: string, sample: OngoingItem[]): void {
+    const meta = this.get(id);
+    const items = meta && !meta.archived ? sample : [];
+    if (sameOngoingItems(this.builderItems.get(id), items)) return;
+    if (meta) this.emit(id, { type: 'ongoing', source: 'builders', items });
+    else this.builderItems.delete(id);
   }
 
   /** Observers see normalized events only after the manager has updated its own bookkeeping. */
@@ -235,6 +285,7 @@ export class SessionManager {
   /** Debounced per session; a persist never resurrects a session deleted in the meantime. */
   private schedulePersist(meta: SessionMeta): void {
     meta.updatedAt = Date.now();
+    this.deps.store.markDirty?.(meta.id);
     const prev = this.persistTimers.get(meta.id);
     if (prev) clearTimeout(prev);
     this.persistTimers.set(
@@ -260,6 +311,7 @@ export class SessionManager {
 
   /** Appends a persistent info line to a session's transcript (renderer-visible, survives restart). */
   note(id: string, text: string, level: 'info' | 'warn' | 'error' = 'info'): void {
+    assertOrdinarySession(this.get(id), id);
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level, text } });
   }
 
@@ -305,6 +357,7 @@ export class SessionManager {
           for (const { candidate, items } of chats) {
             const existing = this.deps.store.list().find((session) => representsChatImport(session, candidate));
             if (existing) {
+              assertOrdinarySession(existing);
               // A previous batch may have saved the session but failed to register its project.
               if (existing.config?.projectRoot) roots.add(existing.config.projectRoot);
               skipped++;
@@ -313,7 +366,9 @@ export class SessionManager {
             // Repair must never recreate a chat deleted since its preview was shown.
             if (options.repairOnly) throw new Error('This conversation is no longer in Vocs Code. Scan again before repairing registration.');
             const id = `import_${createHash('sha256').update(`${candidate.source}\0${candidate.sourceSessionId}`).digest('hex').slice(0, 32)}`;
-            if (this.deps.store.get(id)) throw new Error('Imported session identifier is already in use');
+            const collision = this.deps.store.get(id);
+            assertOrdinarySession(collision, id);
+            if (collision) throw new Error('Imported session identifier is already in use');
             const harness = candidate.source;
             const model = this.settings().defaultModelByHarness[harness];
             const meta: SessionMeta = {
@@ -353,6 +408,57 @@ export class SessionManager {
     });
     this.importQueue = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  /** The bot store commits the association before calling this path. No ordinary runtime or project is created. */
+  async admitManagedRun(
+    id: string, managed: ManagedSessionProvenance, harness: HarnessId, model: string, text: string,
+    run: (emit: (event: Extract<SessionEvent, { type: 'item.upsert' }>) => Promise<void>, signal: AbortSignal) => Promise<void>,
+    publish: (envelope: SessionEventEnvelope) => void,
+    controller = new AbortController()
+  ): Promise<(() => Promise<void>) | undefined> {
+    if (controller.signal.aborted) return;
+    const at = Date.now();
+    await this.deps.store.admitManaged({
+      id, managed, title: 'Vocs Bots · Scripted', createdAt: at, updatedAt: at, status: 'idle', queued: 0,
+      config: { harness, model: { provider: 'scripted', model }, projectRoot: '', permissionMode: 'ask' },
+      cwd: '', harnessRef: {}, usage: emptyUsage()
+    });
+    return async () => {
+      if (controller.signal.aborted) return;
+      this.managedRuns.set(id, controller);
+      const emit = async (event: Extract<SessionEvent, { type: 'item.upsert' }>) => {
+        if (this.managedRuns.get(id) !== controller || controller.signal.aborted) return;
+        await this.deps.store.appendTranscript(id, event.item);
+        if (this.managedRuns.get(id) === controller && !controller.signal.aborted) publish({ sessionId: id, event, ts: Date.now(), seq: ++this.seq });
+      };
+      try {
+        await emit({ type: 'item.upsert', item: { kind: 'user', id: shortId('u_'), text, ts: at } });
+        if (!controller.signal.aborted) await run(emit, controller.signal);
+      } finally {
+        this.managedRuns.delete(id);
+      }
+    };
+  }
+
+  private matchingManaged(id: string, expected: ManagedSessionProvenance): SessionMeta | undefined {
+    const meta = this.get(id);
+    return meta && isDeepStrictEqual(readManagedProvenance(meta), expected) ? meta : undefined;
+  }
+
+  async managedHistory(id: string, expected: ManagedSessionProvenance) {
+    const session = this.matchingManaged(id, expected);
+    if (!session) return undefined;
+    const seq = this.seq;
+    return { session, runner: expected.runner, items: await this.deps.store.readTranscript(id), seq };
+  }
+
+  requestManagedStop(id: string, expected: ManagedSessionProvenance): 'requested' | 'not_running' | undefined {
+    if (!this.matchingManaged(id, expected)) return undefined;
+    const controller = this.managedRuns.get(id);
+    if (!controller) return 'not_running';
+    controller.abort();
+    return 'requested';
   }
 
   async create(req: CreateSessionRequest): Promise<SessionMeta> {
@@ -410,7 +516,7 @@ export class SessionManager {
     const runtime = requestedConfig.harness === 'pi' && (piRuntime === 'sdk' || piRuntime === 'cli') ? piRuntime : undefined;
     const sdk = runtime === 'sdk';
     let cfg: SessionConfig = { ...requestedConfig, ...(runtime ? { piRuntime: runtime } : {}), fastMode: req.config.fastMode === true };
-    if (!HARNESS_BY_ID[cfg.harness]) throw new Error('Unknown harness');
+    assertRunnableHarness(cfg.harness);
     assertPermissionModeOffered(cfg.harness, cfg.permissionMode);
     if (cfg.harness === 'antigravity') {
       if (controlCreation || req.goal?.trim()) throw new Error('Antigravity sessions are driven by direct user prompts.');
@@ -604,6 +710,7 @@ export class SessionManager {
     }
     const tWorktree = Date.now();
     await this.deps.store.remove(id);
+    await this.cleanupRoutines(id);
     const tStore = Date.now();
     this.deps.log('info', `[${id}] session deleted (${meta.config.harness}, "${meta.title.slice(0, 60)}")${meta.worktreeBranch ? `; worktree ${meta.worktreeBranch} ${removeWt ? 'removed' : 'kept'}` : ''}`);
     if (tStore - t0 >= 1000) this.deps.log('warn', `slow session delete ${id}: stop ${tStop - t0}ms, worktree ${tWorktree - tStop}ms, store ${tStore - tWorktree}ms`);
@@ -611,6 +718,7 @@ export class SessionManager {
   }
 
   async patch(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta> {
+    if (Object.hasOwn(patch, 'managed')) throw new Error('Managed provenance is set only by Vocs Bots admission.');
     return this.withoutControlled(id, () => this.patchUncontrolled(id, patch));
   }
 
@@ -618,6 +726,7 @@ export class SessionManager {
     if ('controlCreation' in patch) throw new Error('Control creation identity is host-owned');
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    if (patch.config && patch.config.harness !== meta.config.harness) throw new Error('Use Switch harness to change a session’s harness.');
     if (patch.config && patch.config.piRuntime !== meta.config.piRuntime) throw new Error('Pi runtime cannot be changed after session creation');
     // A rename is the user naming the session: no title model may overwrite it afterwards.
     const named = patch.title !== undefined ? { titleIsPlaceholder: undefined, titleIsAutomatic: false } : {};
@@ -633,6 +742,7 @@ export class SessionManager {
    * reordering pins must not reshuffle the rest of the list.
    */
   async setPinned(id: string, pinned: boolean): Promise<SessionMeta> {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotHousekeeping(id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
@@ -653,6 +763,7 @@ export class SessionManager {
    * tray's Recent list. Like pinning, it must not bump updatedAt — viewing must not reorder rows.
    */
   async markViewed(id: string): Promise<SessionMeta> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     // Every return to the window re-views what is on screen. With no mark to clear and a fresh
@@ -675,6 +786,7 @@ export class SessionManager {
 
   /** Persists a pinned-section drag reorder: ids in display order get ascending pin stamps. */
   async setPinOrder(ids: string[]): Promise<void> {
+    for (const id of ids) assertOrdinarySession(this.get(id), id);
     let changed = false;
     for (let i = 0; i < ids.length; i++) {
       const meta = this.get(ids[i]);
@@ -696,7 +808,8 @@ export class SessionManager {
 
   private housekeepIdle(id: string): boolean {
     const meta = this.get(id);
-    if (!meta || meta.archived || meta.pinned || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
+    if (isManagedSession(meta)) return false;
+    if (!meta || meta.archived || meta.pinned || hasOngoingWork(meta) || this.configDispatches.has(id) || this.sharedSkillAdmissions.has(id) || this.persistTimers.has(id) ||
         this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) || this.harnessSwitches.has(id)) return false;
     const activity = this.activity(id);
     return !activity.active && activity.quiescent;
@@ -729,6 +842,7 @@ export class SessionManager {
         Object.assign(meta, before);
         throw new Error(removed ? 'Worktree removed; the session archive could not be saved. Its branch is retained.' : 'The session archive could not be saved.', { cause: error });
       }
+      await this.cleanupRoutines(id);
       this.deps.log('info', `[${id}] session archived by Housekeep${removed ? ' (worktree removed)' : ''}`);
       this.pushSessions();
       return removed;
@@ -765,7 +879,19 @@ export class SessionManager {
       }
     }
     this.deps.log('info', `[${id}] session ${archived ? 'archived' : 'unarchived'}${archived && removeWt && meta.worktreeBranch ? ` (worktree removed${forceWt ? ', forced' : ''})` : ''}`);
-    return this.patch(id, { archived });
+    // Retry while still archived so a stale routine cannot fire during a successful cleanup.
+    if (!archived && meta.archived) await this.cleanupRoutines(id);
+    const updated = await this.patch(id, { archived });
+    if (archived) await this.cleanupRoutines(id);
+    return updated;
+  }
+
+  private async cleanupRoutines(id: string): Promise<void> {
+    try { await this.deps.routines?.removeForSession(id); }
+    catch (error) {
+      // Deleted and archived sessions remain ineligible even if routine storage is unavailable.
+      this.deps.log('warn', `[${id}] could not remove routines: ${errorMessage(error)}`);
+    }
   }
 
   /**
@@ -773,6 +899,7 @@ export class SessionManager {
    * so the panel reads the run files instead; a missing session or directory is simply "none".
    */
   async subagentRuns(id: string): Promise<SubagentRunSummary[]> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) return [];
     // The panel is often opened after a restart, when nothing is running: runs whose process is gone
@@ -782,6 +909,7 @@ export class SessionManager {
 
   /** One subagent run with its transcript and per-call rows, or null when it is gone. */
   async subagentRun(id: string, runId: string): Promise<SubagentRun | null> {
+    assertOrdinarySession(this.get(id), id);
     const meta = this.get(id);
     if (!meta) return null;
     return readSubagentRun(this.deps.store.sessionDir(id), meta.config.harness, runId, { live: this.active.has(id) });
@@ -792,6 +920,7 @@ export class SessionManager {
    * them, so an idle session answers with none rather than starting one to ask.
    */
   async subagentTypes(id: string): Promise<AgentTypeInfo[]> {
+    assertOrdinarySession(this.get(id), id);
     const adapter = this.active.get(id)?.adapter;
     if (!adapter?.listAgents) return [];
     return adapter.listAgents().catch(() => []);
@@ -804,10 +933,10 @@ export class SessionManager {
   }
 
   /**
-   * Stops or steers one subagent run by sending the extension command straight to the harness.
-   * The command is not a user message: it must not appear in the transcript or start a turn, so it
-   * bypasses `send` and talks to the live adapter. Only harnesses with per-run control accept it —
-   * the Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
+   * Stops or steers one subagent run through the live adapter's acknowledged per-run control.
+   * It is not a user message: it must not reach the parent, appear in the transcript or start a
+   * turn, so it never goes through `send`. Only harnesses with per-run control accept it — the
+   * Claude SDK can interrupt a turn but not one child, so it must refuse rather than no-op.
    */
   async subagentCommand(id: string, runId: string, kind: 'stop' | 'steer', message?: string): Promise<{ ok: boolean; error?: string }> {
     return this.withoutControlled(id, () => this.subagentCommandUncontrolled(id, runId, kind, message));
@@ -821,9 +950,12 @@ export class SessionManager {
     if (kind === 'steer' && !message?.trim()) return { ok: false, error: 'Message cannot be empty' };
     const active = this.active.get(id);
     if (!active) return { ok: false, error: 'Session is not running' };
-    const text = kind === 'stop' ? `/vocs-subagent-stop ${runId}` : `/vocs-subagent-steer ${runId} ${message!.trim()}`;
+    if (!active.adapter.controlSubagent) return { ok: false, error: `Subagent stop/steer is not available for the ${meta.config.harness} harness` };
     try {
-      await active.adapter.send({ text });
+      await active.adapter.controlSubagent(runId, kind, kind === 'steer' ? message!.trim() : undefined);
+      // A stopped child can be parked on an approval card. Deny it here so the child settles, and so
+      // no later "Allow for session" from a card nobody needs can grant the session anything.
+      if (kind === 'stop') this.cancelApprovals(id, active, 'Subagent stopped', (request) => request.subagentRunId === runId);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
@@ -835,13 +967,15 @@ export class SessionManager {
   }
 
   housekeepTranscript(id: string): Promise<TranscriptItem[]> {
+    assertOrdinarySession(this.get(id), id);
     return this.deps.store.readHousekeepTranscript(id);
   }
 
-  /** The transcript plus the event-sequence floor its live overlay reflects. A remote client keeps
-   *  the floor beside the snapshot and applies only later events, so the stream that follows can
-   *  neither double the text the snapshot already has nor lose an event the snapshot missed. */
+  /** The transcript plus the event-sequence floor its live overlay reflects. A reader that keeps
+   *  the floor beside the snapshot and applies only later events can neither double the text the
+   *  snapshot already has nor lose an event the snapshot missed. */
   async transcriptSnapshot(id: string): Promise<{ items: TranscriptItem[]; seq: number }> {
+    assertOrdinarySession(this.get(id), id);
     if (!this.get(id)) throw new Error('Session not found');
     const beforeActive = this.active.get(id);
     const beforeSeq = this.seq;
@@ -880,12 +1014,97 @@ export class SessionManager {
     return { items: ordered, seq: this.seq };
   }
 
+  /**
+   * Serves one transcript page via the disposable byte-offset index without reading or decoding
+   * historical items outside the requested window, while preserving live overlay and `seq` floor.
+   */
+  async transcriptPage(
+    id: string,
+    request: { start?: unknown; end?: unknown; limit?: unknown }
+  ): Promise<TranscriptPage & { seq: number }> {
+    assertOrdinarySession(this.get(id), id);
+    if (!this.get(id)) throw new Error('Session not found');
+    const beforeActive = this.active.get(id);
+    const beforeSeq = this.seq;
+    const prefixBytesPromise = beforeActive?.transcriptPrefixBytes;
+    const diskIndex = await this.deps.store.getTranscriptIndex(id);
+    const prefixBytes = prefixBytesPromise ? await prefixBytesPromise : undefined;
+    const prefixIds =
+      diskIndex && prefixBytes !== undefined
+        ? await this.deps.store.readTranscriptPrefixIds(id, diskIndex, prefixBytes)
+        : undefined;
+    const active = this.active.get(id);
+    const live = active?.liveItems;
+    const activeStable = !!active && active === beforeActive && active.transcriptPrefixBytes === prefixBytesPromise;
+    const firstUpserts = activeStable ? active.firstUpsertSeq : undefined;
+
+    if (!activeStable || !firstUpserts?.size) {
+      const seq = activeStable ? this.seq : beforeSeq;
+      if (!diskIndex || diskIndex.orderedIds.length === 0) return { items: [], start: 0, total: 0, seq };
+      const { start, end, total } = resolvePageBounds(diskIndex.orderedIds.length, request);
+      if (start >= end) return { items: [], start, total, seq };
+      const raw = await this.deps.store.readTranscriptSpans(id, diskIndex.spans.slice(start, end));
+      const settled = raw.map((item) => (item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item));
+      return { ...finalizeTranscriptPage(settled, start, total), seq };
+    }
+
+    // Build logical slot descriptors without reading disk items outside the requested window.
+    type Slot = { kind: 'disk'; span: ByteSpan } | { kind: 'live'; item: TranscriptItem };
+    const slots: Slot[] = [];
+    if (diskIndex) {
+      for (let i = 0; i < diskIndex.orderedIds.length; i++) {
+        const itemId = diskIndex.orderedIds[i];
+        const span = diskIndex.spans[i];
+        if (!itemId || !span) continue;
+        const current = active.liveItems.get(itemId);
+        if (!current) {
+          slots.push({ kind: 'disk', span });
+        } else if (prefixIds?.has(itemId)) {
+          slots.push({ kind: 'live', item: { ...current } });
+        }
+      }
+    }
+    for (const liveId of firstUpserts.keys()) {
+      if (prefixIds?.has(liveId)) continue;
+      const current = active.liveItems.get(liveId);
+      if (current) slots.push({ kind: 'live', item: { ...current } });
+    }
+    const seq = this.seq;
+    const { start, end, total } = resolvePageBounds(slots.length, request);
+    if (start >= end) return { items: [], start, total, seq };
+
+    const slice = slots.slice(start, end);
+    const diskPositions: number[] = [];
+    const diskSpans: ByteSpan[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'disk') {
+        diskPositions.push(i);
+        diskSpans.push(slot.span);
+      }
+    }
+    const loadedDisk = diskSpans.length ? await this.deps.store.readTranscriptSpans(id, diskSpans) : [];
+    const windowItems: TranscriptItem[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const slot = slice[i];
+      if (slot?.kind === 'live') windowItems[i] = slot.item;
+    }
+    for (let i = 0; i < diskPositions.length; i++) {
+      const pos = diskPositions[i];
+      const item = loadedDisk[i];
+      if (pos === undefined || !item) continue;
+      windowItems[pos] = item.kind === 'assistant' && item.streaming && !live?.has(item.id) ? { ...item, streaming: false } : item;
+    }
+    return { ...finalizeTranscriptPage(windowItems, start, total), seq };
+  }
+
   private buildContext(meta: SessionMeta, id: string, current = () => true, runtime?: () => ActiveSession): HarnessContext {
     const store = this.deps.store;
     const sessionDir = store.sessionDir(id);
     // A runtime always reads the live session: a permission mode tightened after start must still
     // govern the approvals it raises while it shuts down.
     const session = () => this.get(id) ?? meta;
+    const readCachedCodex = this.deps.cachedCodexModels;
     return {
       sessionId: id,
       session,
@@ -896,6 +1115,7 @@ export class SessionManager {
       // the adapter runs the closest stricter tier, never a looser one.
       permissionMode: () => closestPermissionMode(session().config.harness, session().config.permissionMode),
       ...(this.deps.appInstructions ? { appInstructions: () => this.deps.appInstructions!(session().config.harness) } : {}),
+      ...(readCachedCodex ? { cachedCodexModels: () => readCachedCodex() } : {}),
       effort: () => {
         const m = session();
         // An explicit omission must not borrow the preference retained for effort-capable models.
@@ -970,6 +1190,7 @@ export class SessionManager {
   }
 
   private async ensureActive(id: string, beforeStart?: () => void): Promise<ActiveSession> {
+    assertOrdinarySession(this.get(id), id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
     const existing = this.active.get(id);
     if (existing) {
@@ -979,6 +1200,7 @@ export class SessionManager {
     }
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    assertRunnableHarness(meta.config.harness);
     // The previous run's advertised commands say nothing about this one: the harness re-reports them
     // once it starts. Recompute the driver before the first send, so a `/goal` opening a resumed
     // session is not handed to a command this harness no longer has.
@@ -1175,6 +1397,7 @@ export class SessionManager {
   }
 
   private assertNotControlled(id: string): void {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotHousekeeping(id);
     this.assertNotSwitchingHarness(id);
     if (this.controlled.has(id)) throw new Error('Session is busy with a controlled turn');
@@ -1189,6 +1412,7 @@ export class SessionManager {
   }
 
   private async withConfigDispatch<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    assertOrdinarySession(this.get(id), id);
     this.configDispatches.set(id, (this.configDispatches.get(id) ?? 0) + 1);
     try {
       return await operation();
@@ -1207,6 +1431,7 @@ export class SessionManager {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (meta.config.harness === 'antigravity') throw new Error('Antigravity sessions are driven by direct user prompts.');
+    assertRunnableHarness(meta.config.harness);
     if (!input.text.trim() || /^\s*\//.test(input.text)) throw new Error('Controlled input must be a nonempty text turn, not a harness command');
     if (!control.operationId || !/^[A-Za-z0-9_-]+$/.test(control.inputId)) throw new Error('Invalid control identity');
     const previous = this.active.get(id);
@@ -1397,17 +1622,61 @@ export class SessionManager {
     if (lease.writeFailed) throw new Error('Controlled turn persistence failed');
   }
 
-  /**
-   * `source` is host provenance, never supplied by a renderer or model. Goal dispatch is not a user
-   * action: it confers no new authority and must not affect user recency.
-   */
-  private async sendAs(id: string, input: UserInput, source: 'user' | 'goal', originalText = input.text): Promise<void> {
-    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText));
+  routineState(id: string): RoutineSessionState {
+    return this.routineStateDuringDispatch(id, 0);
   }
 
-  private async sendUncontrolled(id: string, input: UserInput, source: 'user' | 'goal', originalText = input.text): Promise<void> {
+  private routineStateDuringDispatch(id: string, ownDispatches: number): RoutineSessionState {
+    const meta = this.get(id);
+    if (isManagedSession(meta)) return 'unsupported';
+    if (!meta || meta.archived) return 'missing';
+    if (meta.config.harness === 'native' || meta.config.harness === 'antigravity' || meta.config.harness === 'cursor') return 'unsupported';
+    const active = this.active.get(id);
+    if (meta.status === 'awaiting' || active?.approvals.size || meta.goal?.status === 'active' || meta.nativeGoal ||
+        meta.controlCreation || this.controlled.has(id) || active?.pendingGoalKickoff || active?.goalContinuationTimer || active?.deferredGoalContinuation ||
+        active?.sharedSkillTurn || this.sharedSkillAdmissions.has(id) || active?.compactionInFlight || active?.tearingDown || active?.uncertain ||
+        this.housekeepArchives.has(id) || this.harnessSwitches.has(id) || this.fastModeUpdates.has(id) || this.antigravityModeUpdates.has(id) ||
+        this.retiring.has(id) || this.unprovenDisposals.has(id) || (this.configDispatches.get(id) ?? 0) > ownDispatches) return 'blocked';
+    if (!active) return 'stopped';
+    if (active.starting || active.adapter.busy || active.turnPending || meta.queued || meta.status === 'running' || meta.status === 'starting') {
+      // Codex exec rejects busy sends despite advertising queue support in harness metadata.
+      return active.adapter.id === 'codex-exec' || !HARNESS_BY_ID[meta.config.harness].capabilities.queue ? 'blocked' : 'busy';
+    }
+    return 'idle';
+  }
+
+  async deliverRoutine(id: string, routine: Pick<Routine, 'id' | 'name' | 'prompt'>, mode: 'now' | 'queue', delivery?: RoutineDelivery): Promise<void> {
+    assertOrdinarySession(this.get(id), id);
+    delivery?.signal.throwIfAborted();
+    const receipt = { provenance: { id: routine.id, name: routine.name }, delivery };
+    this.assertRoutineDispatch(id, mode, 0);
+    await this.sendAs(id, { text: routine.prompt, mode }, 'routine', routine.prompt, receipt);
+  }
+
+  private assertRoutineDispatch(id: string, mode: UserInput['mode'], ownDispatches: number): void {
+    const state = this.routineStateDuringDispatch(id, ownDispatches);
+    if (state === 'missing') throw new Error('Session not found or archived.');
+    if (state === 'unsupported' || state === 'blocked' || (state === 'busy' && mode !== 'queue')) {
+      throw new Error('Session no longer accepts this routine fire.');
+    }
+  }
+
+  private reportRoutineIdle(id: string): void {
+    void this.deps.routines?.onSessionIdle(id).catch((error) => this.deps.log('warn', `[${id}] could not clear pending routines: ${errorMessage(error)}`));
+  }
+
+  /**
+   * `source` is host provenance, never supplied by a renderer or model. A host-authored send is not a user
+   * action: it confers no new authority and must not affect user recency.
+   */
+  private async sendAs(id: string, input: UserInput, source: SessionSendSource, originalText = input.text, routine?: RoutineReceipt): Promise<void> {
+    return this.withoutControlled(id, () => this.sendUncontrolled(id, input, source, originalText, routine));
+  }
+
+  private async sendUncontrolled(id: string, input: UserInput, source: SessionSendSource, originalText: string, routine?: RoutineReceipt): Promise<void> {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
+    assertRunnableHarness(meta.config.harness);
     if (meta.config.harness === 'antigravity' && source !== 'user') throw new Error('Antigravity sessions are driven by direct user prompts.');
     if (this.active.get(id)?.sharedSkillTurn) throw new Error('Wait for the Shared skill turn to end before sending another message.');
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
@@ -1419,8 +1688,21 @@ export class SessionManager {
     const userItem: TranscriptItem = {
       id: shortId('u_'), kind: 'user', ts: Date.now(), text: input.text,
       images: input.images, files: files.length ? files : undefined, queuedAs: input.mode,
-      userInput: source === 'user' ? measureUserInput(id, originalText) : undefined
+      userInput: source === 'user' ? measureUserInput(id, originalText) : undefined,
+      ...(routine ? { routine: routine.provenance } : {})
     };
+    if (source === 'routine') {
+      await this.dispatchInput(id, { ...input, transcriptItemId: userItem.id }, undefined, {
+        check: () => {
+          routine?.delivery?.signal.throwIfAborted();
+          this.assertRoutineDispatch(id, input.mode, 2);
+        },
+        handOff: routine?.delivery?.handOff,
+        record: () => this.emit(id, { type: 'item.upsert', item: userItem }),
+        reportFailure: (error) => this.note(id, `Routine "${routine?.provenance.name}" could not be delivered: ${errorMessage(error)}`, 'warn')
+      });
+      return;
+    }
     this.emit(id, { type: 'item.upsert', item: userItem });
     // The sidebar orders rows by the user's own last message: stamp it before the harness even
     // starts, so the row moves up on the send rather than on whatever the turn does next.
@@ -1463,6 +1745,7 @@ export class SessionManager {
     const index = items.findIndex((item) => item.id === userItemId && item.kind === 'user');
     if (index < 0) throw new Error('Message no longer exists in this transcript');
     const previous = items[index] as Extract<TranscriptItem, { kind: 'user' }>;
+    if (previous.routine) throw new Error('Routine fires cannot be edited and resent. Start a new turn from the composer.');
     if (previous.sharedSkill || isSharedSkillCommand(input.text)) {
       throw new Error('Shared skills cannot be edited and resent. Start a new turn from the composer.');
     }
@@ -1500,14 +1783,15 @@ export class SessionManager {
     return this.transcript(id);
   }
 
-  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
+  private async dispatchInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
     this.assertNotSwitchingHarness(id);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
-    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared));
+    return this.withConfigDispatch(id, () => this.dispatchReservedInput(id, input, shared, routine));
   }
 
-  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission): Promise<void> {
-    const active = await this.ensureActive(id, shared?.assertCurrent);
+  private async dispatchReservedInput(id: string, input: UserInput, shared?: SharedSkillAdmission, routine?: RoutineAdmission): Promise<void> {
+    const active = await this.ensureActive(id, shared?.assertCurrent ?? routine?.check);
+    routine?.check();
     // Compaction can run without marking an adapter busy. Keep a new turn from reading or
     // mutating its context until that operation has settled.
     if (active.compactionInFlight) await active.compactionInFlight.catch(() => undefined);
@@ -1521,7 +1805,11 @@ export class SessionManager {
       shared.assertCurrent();
     }
     assertCurrent();
+    routine?.check();
+    const queuedBehindClaudeTurn = routine && active.adapter.id === 'claude' && input.mode === 'queue' &&
+      (active.adapter.busy || active.turnPending || this.get(id)?.status === 'running');
     const pending = active.turnPending = Symbol();
+    if (queuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = pending;
     if (shared) {
       // Even if a saved app preamble starts with '/', the prepared text cannot invoke a native command.
       prepared.text = `Vocs Code Shared skill turn\n\n${prepared.text}`;
@@ -1533,8 +1821,12 @@ export class SessionManager {
       if (active.adapter.id === 'pi' && active.adapter.busy && input.mode !== 'queue') {
         this.cancelApprovals(id, active, 'Interrupted');
       }
+      // An adapter can emit its turn before acknowledging the send.
+      routine?.record();
+      routine?.handOff?.();
       await active.adapter.send(prepared);
     } catch (e) {
+      if (active.routineQueuedBehindClaudeTurn === pending) active.routineQueuedBehindClaudeTurn = undefined;
       // A refused send may go idle without a turn item. Retire only its own marker.
       if (active.turnPending === pending && !active.adapter.busy) active.turnPending = undefined;
       if (shared) {
@@ -1543,6 +1835,7 @@ export class SessionManager {
         if (active.sharedSkillTurn && this.active.get(id) === active) active.uncertain = true;
         throw new Error('Could not confirm the Shared skill send. Check the session before trying again; Vocs did not retry.');
       }
+      routine?.reportFailure(e);
       throw e;
     }
     await this.preamble.consume(id, shared ? 'shared-skill' : undefined);
@@ -1585,11 +1878,16 @@ export class SessionManager {
       });
   }
 
-  /** Denies every pending approval and records the decision on its transcript card. */
-  private cancelApprovals(id: string, active: ActiveSession, note: string): void {
-    if (!active.approvals.size) return;
-    this.deps.log('info', `[${id}] denying ${active.approvals.size} pending approval(s): ${note}`);
-    for (const [reqId, d] of [...active.approvals]) {
+  /** Denies pending approvals (every one, or those `which` selects) and records each on its card. */
+  private cancelApprovals(id: string, active: ActiveSession, note: string, which?: (request: ApprovalRequest) => boolean): void {
+    const selected = [...active.approvals].filter(([reqId]) => {
+      if (!which) return true;
+      const item = active.liveItems.get(reqId);
+      return item?.kind === 'approval' && which(item.request);
+    });
+    if (!selected.length) return;
+    this.deps.log('info', `[${id}] denying ${selected.length} pending approval(s): ${note}`);
+    for (const [reqId, d] of selected) {
       const decision: ApprovalDecision = { optionId: 'deny', note };
       active.approvals.delete(reqId);
       d.resolve(decision);
@@ -1638,8 +1936,12 @@ export class SessionManager {
     active.deferredGoalContinuation = null;
     active.ongoingBySource?.clear();
     const metaClearing = this.get(id);
-    if (metaClearing && this.active.get(id) === active) metaClearing.ongoing = undefined;
-    if (this.active.get(id) === active) this.active.delete(id);
+    if (metaClearing && this.active.get(id) === active) metaClearing.ongoing = this.builderItems.get(id);
+    if (this.active.get(id) === active) {
+      this.active.delete(id);
+      // This runtime's adapter queue will not survive disposal.
+      this.reportRoutineIdle(id);
+    }
     const retiring = this.retiring.get(id) ?? new Set<ActiveSession>();
     retiring.add(active);
     this.retiring.set(id, retiring);
@@ -1691,6 +1993,7 @@ export class SessionManager {
   }
 
   async interrupt(id: string): Promise<void> {
+    assertOrdinarySession(this.get(id), id);
     this.assertNotSwitchingHarness(id);
     const skill = this.sharedSkillAdmissions.get(id);
     if (skill) skill.canceled = true;
@@ -1923,6 +2226,7 @@ export class SessionManager {
   }
 
   async respondApproval(sessionId: string, requestId: string, decision: ApprovalDecision): Promise<void> {
+    assertOrdinarySession(this.get(sessionId), sessionId);
     const active = this.active.get(sessionId);
     const d = active?.approvals.get(requestId);
     if (!active || !d) {
@@ -2005,11 +2309,12 @@ export class SessionManager {
         const item = event.item;
         if (active) {
           active.liveItems.set(item.id, item);
+          const revisions = (active.itemRevisions ??= new Map());
+          revisions.set(item.id, (revisions.get(item.id) ?? 0) + 1);
           active.dirty.add(item.id);
           if (item.kind === 'assistant' && item.text) active.lastAssistantText = item.text;
         }
         const streaming = item.kind === 'assistant' && item.streaming;
-        if (!streaming || !active) this.appendTranscript(sessionId, item);
         if (active && item.kind === 'assistant') {
           if (streaming) this.stream.checkpointStream(sessionId, active, item);
           else active.checkpoints?.delete(item.id);
@@ -2038,7 +2343,11 @@ export class SessionManager {
             if (event.thinkingDelta) item.thinking = (item.thinking ?? '') + event.thinkingDelta;
             if (item.streaming) this.stream.checkpointStream(sessionId, active!, item);
           } else if (item.kind === 'tool' && event.outputDelta) item.output = (item.output ?? '') + event.outputDelta;
-          active?.dirty.add(event.id);
+          if (active) {
+            const revisions = (active.itemRevisions ??= new Map());
+            revisions.set(event.id, (revisions.get(event.id) ?? 0) + 1);
+            active.dirty.add(event.id);
+          }
         }
         break;
       }
@@ -2050,6 +2359,8 @@ export class SessionManager {
             this.gitState.invalidate(meta);
           }
           if (event.status === 'running' && active) {
+            active.turnBuilderScan?.abort();
+            active.turnBuilderScan = undefined;
             if (active.ongoingSettleTimer) {
               clearTimeout(active.ongoingSettleTimer);
               active.ongoingSettleTimer = null;
@@ -2068,7 +2379,7 @@ export class SessionManager {
             for (const [childId, child] of active.nativeChildren ?? []) {
               if (child.running) active.nativeChildren.set(childId, { ...child, running: false });
             }
-            meta.ongoing = undefined;
+            meta.ongoing = this.builderItems.get(sessionId);
           }
           // The harness process exiting says nothing about the branch's git state: a session
           // parked on pr/merged keeps its git-derived status instead of flipping to stopped.
@@ -2098,6 +2409,9 @@ export class SessionManager {
           // persist above, but every transition must be published immediately.
           this.pushSessions();
           if (event.status === 'idle') {
+            // Several adapters emit intermediate idle while draining their follow-up queue.
+            if (active?.routineQueuedBehindClaudeTurn) active.routineQueuedBehindClaudeTurn = undefined;
+            else if (!meta.queued && !active?.adapter.busy && !active?.turnPending && !active?.tearingDown) this.reportRoutineIdle(sessionId);
             this.compaction.scheduleAuto(meta.id);
             this.gitState.schedule(meta.id);
             // A goal installed while another turn was in flight belongs to the next turn, not
@@ -2134,7 +2448,12 @@ export class SessionManager {
         break;
       }
       case 'ongoing': {
-        if (active) {
+        if (event.source === 'builders') {
+          if (runtime || !meta) return;
+          if (event.items.length && !meta.archived) this.builderItems.set(sessionId, event.items);
+          else this.builderItems.delete(sessionId);
+          this.stream.syncOngoing(sessionId, active);
+        } else if (active) {
           const sources = (active.ongoingBySource ??= new Map());
           if (event.items.length) sources.set(event.source, event.items);
           else sources.delete(event.source);
@@ -2176,22 +2495,35 @@ export class SessionManager {
       default:
         break;
     }
-    this.publish(sessionId, event);
+    this.publish(sessionId, event, true);
   }
 
   /** Stamps a monotonic sequence onto every event this manager pushes and hands the same
    *  timestamped envelope to observers. `transcriptSnapshot` reports the counter these events
    *  count against, which is what makes a snapshot plus a live stream reconcilable for a remote
    *  client. */
-  private publish(sessionId: string, event: SessionEvent): void {
+  private publish(sessionId: string, event: SessionEvent, persistUpsert = false): void {
     const lease = this.controlled.get(sessionId);
     const control = lease?.dispatched ? { operationId: lease.operationId, inputId: lease.inputId, runtimeId: lease.runtimeId, ...(lease.turnId ? { turnId: lease.turnId } : {}) } : undefined;
     const env: SessionEventEnvelope = { sessionId, event, ts: Date.now(), seq: ++this.seq, ...(control ? { control } : {}) };
     if (event.type === 'item.upsert') {
+      const { item } = event;
       const active = this.active.get(sessionId);
-      if (active?.liveItems.has(event.item.id)) {
+      let first = false;
+      if (active?.liveItems.has(item.id)) {
         const firstUpserts = (active.firstUpsertSeq ??= new Map());
-        if (!firstUpserts.has(event.item.id)) firstUpserts.set(event.item.id, env.seq);
+        first = !firstUpserts.has(item.id);
+        if (first) firstUpserts.set(item.id, env.seq);
+      }
+      // Register before delivery can reenter emit, but after Goal/turn handling can publish
+      // its own rows. The stream settlement path has already written and only publishes.
+      if (persistUpsert) {
+        if (active && item.kind === 'assistant' && item.streaming) {
+          if (first) void this.deps.store.reserveTranscriptPosition(sessionId, item).catch((e) => this.deps.log('warn', `[${sessionId}] transcript reservation failed (${item.id}): ${errorMessage(e)}`));
+        } else {
+          const rev = active?.itemRevisions?.get(item.id);
+          this.appendTranscript(sessionId, item, active, rev);
+        }
       }
     }
     this.deps.pushEvent(env);
@@ -2202,8 +2534,28 @@ export class SessionManager {
   }
 
   /** Transcript appends must never reject into the void; log a warning instead. */
-  private appendTranscript(sessionId: string, item: TranscriptItem): void {
-    this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item)).catch((e) => this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`));
+  private appendTranscript(sessionId: string, item: TranscriptItem, active?: ActiveSession, rev?: number): void {
+    const raw = this.trackControlledWrite(sessionId, this.deps.store.appendTranscript(sessionId, item));
+    let flightEntry: { rev: number; promise: Promise<void> } | undefined;
+    if (active && rev !== undefined) {
+      const inFlight = (active.inFlightWrites ??= new Map());
+      flightEntry = { rev, promise: raw };
+      inFlight.set(item.id, flightEntry);
+    }
+    raw.then(
+      () => {
+        if (active && rev !== undefined) {
+          if (flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+          const persisted = (active.persistedRevisions ??= new Map());
+          if ((persisted.get(item.id) ?? 0) < rev) persisted.set(item.id, rev);
+          if (active.itemRevisions?.get(item.id) === rev) active.dirty.delete(item.id);
+        }
+      },
+      (e) => {
+        if (active && flightEntry && active.inFlightWrites?.get(item.id) === flightEntry) active.inFlightWrites.delete(item.id);
+        this.deps.log('warn', `[${sessionId}] transcript append failed (${item.kind} ${item.id}): ${errorMessage(e)}`);
+      }
+    );
   }
 
   private onTurnFinished(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>): void {
@@ -2214,6 +2566,43 @@ export class SessionManager {
       `[${meta.id}] turn ${turn.status}${turn.durationMs !== undefined ? ` in ${(turn.durationMs / 1000).toFixed(1)}s` : ''}${turn.usage ? ` (${turn.usage.inputTokens} in / ${turn.usage.outputTokens} out)` : ''}${turn.costUsd ? ` $${turn.costUsd.toFixed(4)}` : ''}${turn.error ? `: ${turn.error}` : ''}`
     );
     const active = this.active.get(meta.id);
+    // Capture the answer and turn ownership synchronously, before another turn can change either.
+    const text = active?.lastAssistantText ?? '';
+    if (active) active.lastAssistantText = '';
+    const skipFollowup = this.controlled.has(meta.id) || !!active?.sharedSkillTurn;
+    const scan = this.deps.scanTurnBuilders;
+    if (!scan || !active || meta.archived || this.controlled.has(meta.id) || turn.status === 'interrupted') {
+      this.finishTurnNotice(meta, turn, active, text, skipFollowup);
+      return;
+    }
+
+    const cwd = meta.cwd;
+    active.turnBuilderScan?.abort();
+    const scanController = active.turnBuilderScan = new AbortController();
+    const { signal } = scanController;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => { scanController.abort(); resolve(undefined); }, 1_000);
+      timer.unref?.();
+    });
+    // Scan only the Lead's checkout; never hold completion past the deadline or apply a late scan.
+    void Promise.race([deadline, Promise.resolve().then(() => scan({ id: meta.id, cwd }, signal))])
+      .catch((error) => {
+        this.deps.log('debug', `[${meta.id}] turn-end Builder scan failed: ${errorMessage(error)}`);
+        return undefined;
+      }).then((items) => {
+        clearTimeout(timer);
+        if (active.turnBuilderScan !== scanController) return;
+        active.turnBuilderScan = undefined;
+        const current = this.get(meta.id);
+        if (!current || current.archived || current.cwd !== cwd || this.active.get(meta.id) !== active || active.tearingDown || active.turnPending) return;
+        if (!signal.aborted && items) this.replaceBuilderItems(meta.id, items);
+        this.finishTurnNotice(current, turn, active, text, skipFollowup);
+      });
+  }
+
+  private finishTurnNotice(meta: SessionMeta, turn: Extract<TranscriptItem, { kind: 'turn' }>, active: ActiveSession | undefined,
+    text: string, skipFollowup: boolean): void {
     const ongoingActive = !!active && hasOngoingWork(meta);
     // If autonomous background work (subagents, background tasks, hooks) is still running when this
     // parent turn finishes, defer the "done · not viewed" badge and desktop notification until that
@@ -2239,12 +2628,8 @@ export class SessionManager {
         );
       }
     }
-    // An answer belongs to one turn only. In particular, a pre-goal answer must not be
-    // mistaken for the next kickoff's answer if that turn produces no assistant text.
-    const text = active?.lastAssistantText ?? '';
-    if (active) active.lastAssistantText = '';
     // The selected model may echo skill text. Do not forward its reply to a titling model.
-    if (this.controlled.has(meta.id) || active?.sharedSkillTurn) return;
+    if (skipFollowup) return;
     if (active && turn.status === 'completed') {
       this.scheduleLlmTitle(meta.id, { turnReply: text });
       this.goals.onTurnCompleted(meta, active, text, ongoingActive);
@@ -2282,7 +2667,7 @@ export class SessionManager {
     const meta = this.get(id);
     if (!meta) throw new Error('Session not found');
     if (meta.archived) throw new Error('Restore this session before switching harnesses.');
-    if (!HARNESS_BY_ID[harness]) throw new Error('Unknown harness');
+    assertRunnableHarness(harness);
     if (this.fastModeUpdates.has(id)) throw new Error('Wait for the Fast mode update to finish.');
     const settings = this.settings();
     let targetAcpAgent: string | undefined;
@@ -2357,13 +2742,14 @@ export class SessionManager {
     if (hasConversation) {
       await this.deps.store.writeBlob(id, alternate ? ALTERNATE_FORK_CONTEXT_FILE : FORK_CONTEXT_FILE, renderForkContext(items, fromHarness, harness, 'switch'));
     }
-    // Native reads its history even without a resume ref. Enter it only with a clean slate.
-    if (harness === 'native') await this.deps.store.clearNativeHistory(id);
+    // A retired session has no runtime to drain. Never transfer its background work or grants.
+    const retired = fromHarness === 'native';
+    if (retired) await this.deps.routines?.pauseForRetirement(id);
     const nativeGoal = (await this.goals.harnessGoal(harness)) ?? undefined;
     const systemPrompt = HARNESS_BY_ID[harness].capabilities.systemPrompt;
-    const nextPermission = closestPermissionMode(harness, meta.config.permissionMode);
+    const nextPermission = closestPermissionMode(harness, retired && meta.config.permissionMode !== 'plan' ? 'ask' : meta.config.permissionMode);
     const permissionClamped = nextPermission !== meta.config.permissionMode;
-    const goalPaused = harness === 'antigravity' && meta.goal?.status === 'active';
+    const goalPaused = (retired || harness === 'antigravity') && meta.goal?.status === 'active';
     const nextUsage = { ...meta.usage };
     delete nextUsage.contextTokens;
     delete nextUsage.contextWindow;
@@ -2375,6 +2761,7 @@ export class SessionManager {
         effort: undefined,
         fastMode: false,
         permissionMode: nextPermission,
+        ...(retired ? { appendSystemPrompt: undefined, maxBudgetUsd: undefined, piRuntime: undefined } : {}),
         acpAgent: targetAcpAgent,
         codexModelProvider: undefined
       },
@@ -2394,12 +2781,9 @@ export class SessionManager {
       pendingKnowledgeDigest: meta.knowledgeDigest && !systemPrompt ? true : undefined,
       pendingForkContext: hasConversation ? true : undefined,
       pendingForkContextAlternate: hasConversation && alternate ? true : undefined,
+      ...(fromHarness === 'codex-exec' && items.some(item => /^item_\d+$/.test(item.id)) ? { legacyExecHistory: true as const } : {}),
       updatedAt: Date.now()
     });
-    // Don't delete the source's resume history until the new configuration is durable.
-    if (fromHarness === 'native') {
-      await this.deps.store.clearNativeHistory(id).catch((e) => this.deps.log('warn', `[${id}] clear native history after switch failed: ${errorMessage(e)}`));
-    }
     this.deps.analytics.touchSession(meta);
     this.pushSessions();
     const acpPresets = this.settings().acpAgents;
@@ -2410,7 +2794,8 @@ export class SessionManager {
     const parts = [`Switched harness from ${fromName} to ${toName} in the same workspace.`];
     if (hasConversation) parts.push('The conversation above will be handed over as context on your next message unless you choose to continue without prior chat.');
     if (permissionClamped) parts.push(`Permission mode tightened to ${nextPermission}.`);
-    if (goalPaused) parts.push('Active goal paused (Antigravity requires direct user prompts).');
+    if (retired) parts.push('Prior routines and active goals remain paused.');
+    else if (goalPaused) parts.push('Active goal paused (Antigravity requires direct user prompts).');
     this.emit(id, { type: 'item.upsert', item: { id: shortId('i_'), kind: 'info', ts: Date.now(), level: 'info', text: parts.join(' ') } });
     this.deps.log('info', `[${id}] harness switched ${fromHarness} → ${harness}${targetAcpAgent ? `:${targetAcpAgent}` : ''} (model=${describeModel(meta.activeModel)} permissions=${meta.config.permissionMode} cwd=${meta.cwd}${hasConversation ? '; handoff queued' : ''})`);
     return meta;
@@ -2539,6 +2924,7 @@ export class SessionManager {
   }
 
   async exportMarkdown(id: string): Promise<string> {
+    assertOrdinarySession(this.get(id), id);
     return exportSessionMarkdown(this.get(id), await this.transcript(id));
   }
 

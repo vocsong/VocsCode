@@ -63,14 +63,14 @@ export function InstructionsSection() {
     <div className="settings-section">
       <h2>Instructions</h2>
       <p className="muted">Set shared guidance for every harness, then add any harness-specific instructions.</p>
-      <SettingsNote>Most harnesses load instructions when starting. The native loop reloads them before each model step.</SettingsNote>
+      <SettingsNote>Start a new session to pick up instruction changes.</SettingsNote>
       <details className="settings-details">
         <summary>How instructions are applied</summary>
         <p className="muted small">
           Text this app adds to a session&rsquo;s system prompt, whichever harness runs it. The shared file applies to every harness; a harness tab is added after it, so nothing here replaces the shared text. This does not touch a harness&rsquo;s own global file (<code>APPEND_SYSTEM.md</code>, <code>~/.claude/CLAUDE.md</code>, <code>~/.codex/AGENTS.md</code>) — that keeps applying on its own, so put a rule in one place or the other, not both. Saving an empty file removes it.
         </p>
         <p className="muted small">
-          Pi and Claude Agent SDK take this in their system prompt at session start; Codex, Cursor and ACP agents get it on the first message instead, because their engines own the prompt. Start a new session for those harnesses to pick up edits. The native loop reloads this text before every model step, including in a running session.
+          Pi and Claude Agent SDK take this in their system prompt at session start; Codex, Cursor, FreeHand and other ACP agents get it on the first message instead, because their engines own the prompt.
         </p>
       </details>
 

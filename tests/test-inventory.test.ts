@@ -8,6 +8,7 @@ const root = path.resolve(import.meta.dirname, '..');
 /** Deliberately opt-in E2E tiers. Every new e2e file needs either the no-key CI gate or a reason here. */
 const excluded: Record<string, string> = {
   'e2e.approval.test.ts': 'live provider approval',
+  'e2e.bots-scripted.test.ts': 'isolated test-only scripted Electron build',
   'e2e.electron.test.ts': 'live provider session',
   'e2e.packaged.test.ts': 'Windows unpacked app, dedicated release-tier CI job',
   'e2e.pi-tools.test.ts': 'installed Pi offline runtime',

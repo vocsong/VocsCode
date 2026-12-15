@@ -1,10 +1,9 @@
 /** Message-level transcript views: pinned prompt, user bubbles, and assistant prose/reasoning. */
 import { useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../../../shared/github-pull-request';
 import type { TranscriptItem } from '../../../../shared/types';
-import { invoke, isWeb } from '../../api';
-import { useCanInvoke, useTranscriptCapabilities } from '../../capabilities';
-import { fileManagerName } from '../../file-open';
+import { invoke } from '../../api';
+import { useCanInvoke } from '../../capabilities';
 import { useStore } from '../../store';
 import { useMarkdownImages } from '../../use-markdown-images';
 import { useStreamingMarkdown } from '../../use-streaming-markdown';
@@ -72,7 +71,8 @@ export function UserMessage({ item, sessionId, canEdit = true, onImageExpand }: 
       <div className="msg-bubble">
         {item.queuedAs && item.queuedAs !== 'now' && <Badge tone="blue">{item.queuedAs}</Badge>}
         {item.sharedSkill && <Badge tone="neutral" title={`Shared skill revision ${item.sharedSkill.revision}`}>Shared skill: {item.sharedSkill.name}</Badge>}
-        {editing ? (
+        {item.routine && <Badge tone="neutral">Routine · {item.routine.name}</Badge>}
+        {editing && !item.routine ? (
           <div className="msg-edit">
             <textarea aria-label="Edit message" value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.max(2, Math.min(8, draft.split('\n').length))} autoFocus />
             <div className="msg-edit-actions">
@@ -112,7 +112,7 @@ export function UserMessage({ item, sessionId, canEdit = true, onImageExpand }: 
       <div className="msg-user-meta">
         <Stamp ts={item.ts} />
         <button type="button" className="msg-action" title="Copy message" aria-label="Copy message" onClick={() => void copy()}><Icon name="copy" size={14} /></button>
-        {sessionId && canEdit && !item.sharedSkill && <button type="button" className="msg-action" title="Edit and rerun message" aria-label="Edit and rerun message" onClick={() => setEditing(true)} disabled={rerunning}><Icon name="edit" size={14} /></button>}
+        {sessionId && canEdit && !item.sharedSkill && !item.routine && <button type="button" className="msg-action" title="Edit and rerun message" aria-label="Edit and rerun message" onClick={() => setEditing(true)} disabled={rerunning}><Icon name="edit" size={14} /></button>}
       </div>
     </div>
   );
@@ -127,15 +127,16 @@ interface AssistantMessageProps {
 
 export function AssistantMessage(props: AssistantMessageProps) {
   const ctx = useContext(TranscriptSessionContext);
-  if (ctx) return <AssistantMessageBody {...props} cwd={ctx.cwd} canOpenPr={ctx.canOpenPr} />;
+  if (ctx) return <AssistantMessageBody {...props} cwd={ctx.cwd} canOpenPr={ctx.canOpenPr} githubRepo={ctx.githubRepo} />;
   return <StandaloneAssistantMessage {...props} />;
 }
 
 /** Fallback when a WorkGroup/ToolGroup is rendered outside `<Transcript>` (such as unit tests). */
 function StandaloneAssistantMessage(props: AssistantMessageProps) {
   const cwd = useStore((s) => s.sessions.find((candidate) => candidate.id === props.sessionId)?.cwd);
-  const canOpenPr = useStore((s) => !isWeb && s.activeId === props.sessionId && s.sessions.some((candidate) => candidate.id === props.sessionId));
-  return <AssistantMessageBody {...props} cwd={cwd} canOpenPr={canOpenPr} />;
+  const canOpenPr = useStore((s) => s.activeId === props.sessionId && s.sessions.some((candidate) => candidate.id === props.sessionId));
+  const githubRepo = useStore((s) => githubRepoFromUrl(s.sessions.find((candidate) => candidate.id === props.sessionId)?.pullRequest?.url));
+  return <AssistantMessageBody {...props} cwd={cwd} canOpenPr={canOpenPr} githubRepo={githubRepo} />;
 }
 
 function AssistantMessageBody({
@@ -144,16 +145,21 @@ function AssistantMessageBody({
   showThinking,
   onImageExpand,
   cwd,
-  canOpenPr
-}: AssistantMessageProps & { cwd: string | undefined; canOpenPr: boolean }) {
+  canOpenPr,
+  githubRepo
+}: AssistantMessageProps & { cwd: string | undefined; canOpenPr: boolean; githubRepo?: string }) {
   // open === null means the user has not toggled; then reasoning shows only while it is being written.
   const [open, setOpen] = useState<boolean | null>(null);
-  const html = useStreamingMarkdown(item.text, item.streaming);
-  // React must leave the hydrated DOM alone when only the active pane or link capability changes.
+  const html = useStreamingMarkdown(item.text, item.streaming, githubRepo);
+  // React must leave the hydrated DOM alone when only the active pane changes.
   const markup = useMemo(() => ({ __html: html }), [html]);
-  const { openFile } = useTranscriptCapabilities();
+  const toast = useStore((s) => s.toast);
   const canRevealOutside = useCanInvoke('app:showInFolder');
-  const root = !isWeb && openFile && cwd !== undefined ? cwd : undefined;
+  const canReadOutside = useCanInvoke('fs:readExternal');
+  const canOpenDocument = useCanInvoke('app:openLocalDocument');
+  // Any way out of the session folder is enough to colour the reference; the click picks one.
+  const canOpenOutside = canRevealOutside || canReadOutside || canOpenDocument;
+  const root = cwd;
   const body = useMarkdownImages(html, sessionId, cwd, onImageExpand);
   useLayoutEffect(() => {
     // Use only the sanitized targets, not labels or Markdown-supplied link-kind attributes.
@@ -161,7 +167,7 @@ function AssistantMessageBody({
     for (const el of body.current?.querySelectorAll<HTMLElement>('a[href], [data-file]') ?? []) {
       const path = el.getAttribute('data-file');
       const href = el.getAttribute('href');
-      const kind = path && root !== undefined ? transcriptFileKind(path, root, canRevealOutside)
+      const kind = path && root !== undefined ? transcriptFileKind(path, root, canOpenOutside)
         : path === null && href && /^https?:\/\//i.test(href) ? (canOpenPr && parseGitHubPullRequestUrl(href) ? 'pr' : 'external')
         : undefined;
       if (kind) el.dataset.linkKind = kind;
@@ -171,8 +177,8 @@ function AssistantMessageBody({
           el.setAttribute('role', 'link');
           el.tabIndex = 0;
           const line = el.getAttribute('data-line');
-          el.title = kind === 'explorer' ? `Show ${path} in ${fileManagerName()}`
-            : kind === 'folder' ? `Show ${path} in the Files panel`
+          el.title = kind === 'folder' ? `Show ${path} in the Files panel`
+            : kind === 'html-file' ? `Open ${path} in the browser`
             : `Preview ${path}${line ? ` at line ${line}` : ''}`;
         } else {
           el.removeAttribute('role');
@@ -181,7 +187,7 @@ function AssistantMessageBody({
         }
       }
     }
-  }, [body, markup, cwd, root, canOpenPr, canRevealOutside]);
+  }, [body, markup, cwd, root, canOpenPr, canOpenOutside]);
   // A deep-search jump into a row that is only reasoning matched that reasoning: show it.
   const jumpHere = useStore((s) => !!s.searchJump && s.searchJump.sessionId === sessionId && s.searchJump.itemId === item.id);
   const proseless = !item.text;
@@ -193,11 +199,21 @@ function AssistantMessageBody({
   // own: open while it streams with no prose yet, one collapsed toggle once it is done.
   const thinkingLive = !item.text && !!item.thinking && !!item.streaming;
   const expanded = open ?? thinkingLive;
+  const copyable = !item.streaming && item.text.trim() !== '';
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(item.text);
+      toast('Response copied', 'success');
+    } catch {
+      toast('Could not copy response', 'error');
+    }
+  };
   return (
     <div className={`msg msg-assistant ${item.phase === 'plan' ? 'msg-plan' : ''}`}>
-      {/* One time per row, floated into the right-hand column the step times share, so it costs no
-          height: on the reasoning toggle's line when there is one, else beside the first line of prose. */}
-      <Stamp ts={item.ts} className="msg-stamp" />
+      {/* One time per row. A finished reply shows it beside its copy button; a row without one
+          (streaming, reasoning only, web) floats it into the right-hand column the step times share,
+          so it costs no height: on the reasoning toggle's line, else beside the first line of prose. */}
+      {!copyable && <Stamp ts={item.ts} className="msg-stamp" />}
       {item.thinking && showThinking && (
         <div className={`thinking ${expanded ? 'open' : ''}`}>
           <button type="button" className="thinking-toggle" aria-expanded={expanded} onClick={() => setOpen(!expanded)}>
@@ -208,6 +224,14 @@ function AssistantMessageBody({
       )}
       {item.text && <div key={`${sessionId}:${cwd}`} ref={body} className={`md ${item.streaming ? 'streaming' : ''}`} dangerouslySetInnerHTML={markup} />}
       {item.phase === 'plan' && <Badge tone="purple">plan</Badge>}
+      {copyable && (
+        <div className="msg-foot">
+          <button type="button" className="msg-action msg-copy-response" title="Copy response" aria-label="Copy response" onClick={() => void copy()}>
+            <Icon name="copy" size={14} />
+          </button>
+          <Stamp ts={item.ts} className="msg-foot-stamp" />
+        </div>
+      )}
     </div>
   );
 }

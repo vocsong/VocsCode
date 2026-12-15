@@ -96,4 +96,24 @@ describe('playbook skill pack UI', () => {
     await waitFor(() => expect(useStore.getState().toasts.at(-1)?.text).toContain('EBUSY'));
     await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Vocs playbooks for Codex' }).checked).toBe(false));
   });
+
+  it('keeps a harness tab clicked the moment the list appears', async () => {
+    // A loaded machine can deliver the click after the list renders but before the default-tab
+    // effect runs; the effect must not then put the first harness back.
+    const { container } = render(<SkillsView />);
+    let clicked = false;
+    const clickCodexOnSight = new MutationObserver(() => {
+      const codexTab = [...container.querySelectorAll<HTMLButtonElement>('.skills-library-panel button.atab')].find((b) => b.textContent?.startsWith('Codex'));
+      if (clicked || !codexTab) return;
+      clicked = true;
+      fireEvent.click(codexTab);
+    });
+    clickCodexOnSight.observe(container, { childList: true, subtree: true });
+    fireEvent.click(screen.getByRole('tab', { name: 'Native & built-in' }));
+    await waitFor(() => expect(clicked).toBe(true));
+    clickCodexOnSight.disconnect();
+    expect(await screen.findByRole('checkbox', { name: 'Vocs playbooks for Codex' })).toBeTruthy();
+    expect([...container.querySelectorAll('.skills-library-panel button.atab.active')].map((b) => b.textContent)).toEqual(['Codex1']);
+    expect(screen.queryByRole('checkbox', { name: 'Vocs playbooks for Claude Agent SDK' })).toBeNull();
+  });
 });

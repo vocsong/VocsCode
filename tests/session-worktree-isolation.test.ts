@@ -92,7 +92,7 @@ describe('worktree isolation at session creation', () => {
     logs.length = 0;
     const manager = await makeManager();
 
-    const meta = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true } } as never);
+    const meta = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true } } as never);
 
     expect(meta.cwd).toBe(projectRoot);
     expect(meta.worktreeBranch).toBeUndefined();
@@ -107,7 +107,7 @@ describe('worktree isolation at session creation', () => {
     const projectRoot = await repoFolder();
     const manager = await makeManager();
 
-    const meta = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'isolate me' } as never);
+    const meta = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'isolate me' } as never);
 
     expect(meta.worktreeBranch).toBe('vocscode/isolate-me');
     expect(meta.cwd).toBe(path.join(projectRoot, '.vocs-code', 'worktrees', 'isolate-me'));
@@ -119,7 +119,7 @@ describe('worktree isolation at session creation', () => {
     const manager = await makeManager();
 
     // A trailing slash, as a user types it, is the same prefix.
-    const meta = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'team/feat/' }, title: 'prefixed work' } as never);
+    const meta = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'team/feat/' }, title: 'prefixed work' } as never);
 
     expect(meta.worktreeBranch).toBe('team/feat/prefixed-work');
     expect(meta.cwd).toBe(path.join(projectRoot, '.vocs-code', 'worktrees', 'prefixed-work'));
@@ -140,7 +140,7 @@ describe('worktree isolation at session creation', () => {
     await runGit(projectRoot, ['checkout', '-q', 'main']);
     const manager = await makeManager();
 
-    const meta = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'feat' }, title: 'ignored title', worktreeName: 'Fix Login Redirect', worktreeBase: 'develop' } as never);
+    const meta = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'feat' }, title: 'ignored title', worktreeName: 'Fix Login Redirect', worktreeBase: 'develop' } as never);
 
     expect(meta.worktreeBranch).toBe('feat/fix-login-redirect');
     expect(meta.cwd).toBe(path.join(projectRoot, '.vocs-code', 'worktrees', 'fix-login-redirect'));
@@ -152,7 +152,7 @@ describe('worktree isolation at session creation', () => {
     const manager = await makeManager();
 
     // No explicit name, as with a spawned agent: use the prompt's intent and drop filler.
-    const meta = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true }, initialPrompt: 'Can you please fix the login redirect when users sign in with Google' } as never);
+    const meta = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true }, initialPrompt: 'Can you please fix the login redirect when users sign in with Google' } as never);
 
     expect(meta.worktreeBranch).toBe('vocscode/fix-login-redirect-users-sign');
   });
@@ -168,7 +168,7 @@ describe('worktree isolation at session creation', () => {
     const projectRoot = await repoFolder();
     const manager = await makeManager();
 
-    await expect(manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'opt', worktreeBase: '--orphan' } as never)).rejects.toThrow('Invalid base branch');
+    await expect(manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'opt', worktreeBase: '--orphan' } as never)).rejects.toThrow('Invalid base branch');
 
     expect(manager.list()).toHaveLength(0);
     expect(await exists(path.join(projectRoot, '.vocs-code', 'worktrees', 'opt'))).toBe(false);
@@ -178,7 +178,7 @@ describe('worktree isolation at session creation', () => {
     const projectRoot = await repoFolder();
     const manager = await makeManager();
 
-    await expect(manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'bad..prefix' }, title: 'nope' } as never)).rejects.toThrow('Invalid branch prefix');
+    await expect(manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'bad..prefix' }, title: 'nope' } as never)).rejects.toThrow('Invalid branch prefix');
 
     expect(manager.list()).toHaveLength(0);
     expect(await exists(path.join(projectRoot, '.vocs-code', 'worktrees', 'nope'))).toBe(false);
@@ -191,7 +191,7 @@ describe('forking a worktree session', () => {
   it('gives the fork its own worktree, so archiving the source with its worktree leaves the fork intact', async () => {
     const projectRoot = await repoFolder();
     const manager = await makeManager();
-    const src = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'fork source' } as never);
+    const src = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'fork source' } as never);
     expect(src.worktreeBranch).toBe('vocscode/fork-source');
     // Committed work in the source is the fork's starting point.
     await fs.writeFile(path.join(src.cwd, 'work.txt'), 'carried\n');
@@ -218,7 +218,7 @@ describe('forking a worktree session', () => {
   it('gives the fork a branch under its source session\'s prefix', async () => {
     const projectRoot = await repoFolder();
     const manager = await makeManager();
-    const src = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'fix' }, title: 'bug source' } as never);
+    const src = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true, branchPrefix: 'fix' }, title: 'bug source' } as never);
     expect(src.worktreeBranch).toBe('fix/bug-source');
 
     const fork = (await manager.fork(src.id))!;
@@ -231,7 +231,7 @@ describe('forking a worktree session', () => {
   it('starts from the kept branch when the source worktree is already gone', async () => {
     const projectRoot = await repoFolder();
     const manager = await makeManager();
-    const src = await manager.create({ config: { harness: 'native', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'gone source' } as never);
+    const src = await manager.create({ config: { harness: 'pi', projectRoot, permissionMode: 'ask', useWorktree: true }, title: 'gone source' } as never);
     await fs.writeFile(path.join(src.cwd, 'kept.txt'), 'kept\n');
     await runGit(src.cwd, ['add', 'kept.txt']);
     await runGit(src.cwd, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'kept']);

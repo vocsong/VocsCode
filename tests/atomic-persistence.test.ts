@@ -8,7 +8,6 @@ import path from 'node:path';
 import { promises as fs, readdirSync, readFileSync, statSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionStore } from '../src/main/store';
-import { RemoteAudit } from '../src/main/remote/audit';
 import { writeProjectMcp, readProjectMcp } from '../src/main/mcp/file';
 import { installAgentOverride, installPiSubagentsReportUsage } from '../src/main/pi-agents';
 import { PiConfigStore } from '../src/main/pi-config';
@@ -117,30 +116,6 @@ describe('other whole-file rewrites of user data', () => {
     expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
   });
 
-  it('a failed remote audit rotation keeps the trail, and the next record rotates it', async () => {
-    const dir = await tempDir();
-    const file = path.join(dir, 'remote-audit.jsonl');
-    // Past the 256 KB rotation threshold, so the next record rewrites the file.
-    const line = JSON.stringify({ at: 1, action: 'pair-start', detail: 'x'.repeat(1000) }) + '\n';
-    await fs.writeFile(file, line.repeat(300), 'utf8');
-    const before = await fs.readFile(file, 'utf8');
-    const audit = new RemoteAudit({ dir, log: () => undefined });
-    await audit.load();
-
-    await injectDiskFull();
-    audit.record('device-revoke', { device: 'phone' });
-    await audit.flush();
-    const kept = await fs.readFile(file, 'utf8');
-    expect(kept.length).toBe(before.length); // a truncate-in-place rotation leaves 0 here
-    expect(kept === before).toBe(true);
-
-    audit.record('device-revoke', { device: 'tablet' });
-    await audit.flush();
-    const rows = (await fs.readFile(file, 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as { device?: string });
-    expect(rows).toHaveLength(200);
-    expect(rows.at(-1)?.device).toBe('tablet');
-    expect(await leftovers(dir)).toEqual([]);
-  });
 
   it('a failed pi override install leaves no torn file, so the next start installs it', async () => {
     const dir = await tempDir();

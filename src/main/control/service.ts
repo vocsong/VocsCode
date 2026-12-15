@@ -1,3 +1,4 @@
+import { isManagedSession } from '../managed-session';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -52,7 +53,7 @@ export class ControlService {
 
   async ownerState(): Promise<ControlOwnerState> {
     const current = this.snapshot();
-    const known = [...this.deps.settings().folders, ...this.deps.sessions.list().map((s) => s.config.projectRoot)];
+    const known = [...this.deps.settings().folders, ...this.deps.sessions.list().filter((s) => !isManagedSession(s)).map((s) => s.config.projectRoot)];
     const projects = [...current.projects];
     for (const root of new Set(known)) {
       if (!path.isAbsolute(root) || projects.some((p) => key(p.root) === key(root))) continue;
@@ -95,6 +96,8 @@ export class ControlService {
 
   async grant(input: ControlGrantInput): Promise<ControlOwnerState> {
     const parsed = controlGrantInputSchema.parse(input);
+    // Old journals still carry Native grants; never mint or renew one after retirement.
+    if (parsed.harnesses.includes('native')) throw new ControlError('invalid_request');
     const now = this.now();
     if (parsed.expiresAt <= now || parsed.expiresAt > now + MAX_GRANT_MS) throw new ControlError('invalid_request');
     for (const projectId of parsed.projectIds) await this.project(projectId);
@@ -171,7 +174,7 @@ export class ControlService {
     this.authorize(principal, method, projectId);
     const project = await this.project(projectId);
     const session = this.deps.sessions.get(sessionId);
-    if (!session || session.archived) throw new ControlError('denied');
+    if (!session || isManagedSession(session) || session.archived) throw new ControlError('denied');
     const checked = sessionIdentity(session);
     await checkControlWorkspace(session, project.canonicalRoot, this.deps.guard);
     // Synchronously after the last await: the workspace, mode and harness approved above are
@@ -239,7 +242,7 @@ export class ControlService {
         const checked: Array<{ session: SessionMeta; identity: string; workspace: string | undefined }> = [];
         for (const session of candidates) {
           try {
-            if (!session || session.archived || !grant.permissionModes.includes(session.config.permissionMode) ||
+            if (!session || isManagedSession(session) || session.archived || !grant.permissionModes.includes(session.config.permissionMode) ||
               !grant.harnesses.includes(session.config.harness)) continue;
             const identity = sessionIdentity(session);
             const workspace = await checkControlWorkspace(session, project.canonicalRoot, this.deps.guard, true);

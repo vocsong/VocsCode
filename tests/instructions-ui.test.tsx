@@ -31,14 +31,14 @@ afterEach(() => {
 });
 
 describe('InstructionsSection saves', () => {
-  it('distinguishes native per-step reloads from other harness startup timing', async () => {
+  it('distinguishes system prompt loading from first-message instructions', async () => {
     invoke.mockResolvedValue(files());
     render(<InstructionsSection />);
-    expect(screen.getByText('Most harnesses load instructions when starting. The native loop reloads them before each model step.')).toBeTruthy();
+    expect(screen.getByText('Start a new session to pick up instruction changes.')).toBeTruthy();
     fireEvent.click(screen.getByText('How instructions are applied'));
     expect(screen.getByText(/Pi and Claude Agent SDK take this in their system prompt at session start/)).toBeTruthy();
-    expect(screen.getByText(/Codex, Cursor and ACP agents get it on the first message/)).toBeTruthy();
-    expect(screen.getByText(/The native loop reloads this text before every model step, including in a running session/)).toBeTruthy();
+    expect(screen.getByText(/Codex, Cursor, FreeHand and other ACP agents get it on the first message/)).toBeTruthy();
+    expect(screen.queryByText(/The native loop reloads/)).toBeNull();
     expect(screen.queryByText('Changes apply to your next session, not one already running.')).toBeNull();
     await waitFor(() => expect((screen.getByRole('textbox', { name: 'Instructions text' }) as HTMLTextAreaElement).disabled).toBe(false));
   });

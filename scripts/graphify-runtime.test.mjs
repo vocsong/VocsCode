@@ -5,12 +5,13 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { afterPack, assertArchitecture, assertPayload, getArtifact, loadPlan, readPlan, triples } from './graphify-runtime.mjs';
+import { afterPack, assertArchitecture, assertPayload, getArtifact, loadPlan, readPlan, triples, unpackPython } from './graphify-runtime.mjs';
 
 const require = createRequire(import.meta.url);
 const builderRequire = createRequire(require.resolve('app-builder-lib/package.json'));
 const { Arch } = builderRequire('builder-util');
 const { load } = builderRequire('js-yaml');
+const tar = builderRequire('tar');
 const lock = JSON.parse(await fs.readFile(new URL('../resources/graphify/artifacts.lock.json', import.meta.url), 'utf8'));
 
 async function temp(t) {
@@ -19,11 +20,13 @@ async function temp(t) {
   return dir;
 }
 
-test('each builder target has the complete pinned non-extra wheel set and its own interpreter', async () => {
+void test('each builder target has the complete pinned non-extra wheel set and its own interpreter', async () => {
   const config = load(await fs.readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
   assert.equal(config.beforePack, './scripts/graphify-runtime.mjs');
   assert.equal(config.afterPack, './scripts/graphify-runtime.mjs');
   assert.deepEqual(config.publish, { provider: 'github', releaseType: 'draft' });
+  assert.equal(config.npmRebuild, false);
+  assert.notEqual(config.nodeGypRebuild, true);
   const targets = new Set();
   for (const [key, platform] of [['win', 'win32'], ['mac', 'darwin'], ['linux', 'linux']]) {
     for (const target of config[key].target) for (const arch of target.arch) targets.add(`${platform}-${arch}`);
@@ -39,7 +42,7 @@ test('each builder target has the complete pinned non-extra wheel set and its ow
   assert.equal(distros.size, targets.size);
 });
 
-test('preflight refuses unpinned, incompatible and unsupported artifacts before fetching', () => {
+void test('preflight refuses unpinned, incompatible and unsupported artifacts before fetching', () => {
   assert.throws(() => readPlan(lock, 'darwin-universal'), /No locked runtime/);
   const wrongDistro = structuredClone(lock);
   wrongDistro.python.artifacts['darwin-arm64'] = lock.python.artifacts['darwin-x64'];
@@ -57,7 +60,7 @@ test('preflight refuses unpinned, incompatible and unsupported artifacts before 
   assert.throws(() => readPlan(unlocked, 'win32-x64'), /valid SHA-256/);
 });
 
-test('wrong download never becomes a cache entry, and cached bytes are rehashed', async (t) => {
+void test('wrong download never becomes a cache entry, and cached bytes are rehashed', async (t) => {
   const cache = await temp(t);
   const good = Buffer.from('verified');
   const bad = Buffer.from('modified'); // same size, so length validation alone is insufficient
@@ -73,7 +76,23 @@ test('wrong download never becomes a cache entry, and cached bytes are rehashed'
   await assert.rejects(getArtifact(artifact, cache, unexpectedDownload), /Unverified Graphify cache entry/);
 });
 
-test('pack hook will not use a stale payload and validator requires the current receipt and files', async (t) => {
+void test('unpacks Python archive bytes and keeps only the required payload', async (t) => {
+  const dir = await temp(t);
+  await fs.mkdir(path.join(dir, 'python/Lib/test'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'python/python.exe'), 'interpreter fixture');
+  await fs.writeFile(path.join(dir, 'python/Lib/test/fixture.py'), 'excluded fixture');
+  const archive = path.join(dir, 'python.tar.gz');
+  await tar.create({ file: archive, cwd: dir, gzip: true }, ['python']);
+  const output = path.join(dir, 'unpacked');
+  await fs.mkdir(output);
+
+  await unpackPython(await fs.readFile(archive), output, 'win32-x64');
+
+  assert.equal(await fs.readFile(path.join(output, 'python/python.exe'), 'utf8'), 'interpreter fixture');
+  await assert.rejects(fs.stat(path.join(output, 'python/Lib/test')), { code: 'ENOENT' });
+});
+
+void test('pack hook will not use a stale payload and validator requires the current receipt and files', async (t) => {
   const dir = await temp(t);
   const payload = path.join(dir, 'resources/graphify-runtime');
   await fs.mkdir(payload, { recursive: true });
@@ -89,7 +108,7 @@ test('pack hook will not use a stale payload and validator requires the current 
     packager: { getResourcesDir: () => path.join(dir, 'resources') } }), /No verified Graphify stage/);
 });
 
-test('cross staging checks actual machine headers, including a single-slice fat Mach-O', async (t) => {
+void test('cross staging checks actual machine headers, including a single-slice fat Mach-O', async (t) => {
   const dir = await temp(t);
   const machFile = path.join(dir, 'binding.so');
   const mach = Buffer.alloc(128);

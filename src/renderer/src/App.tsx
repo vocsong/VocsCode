@@ -1,33 +1,40 @@
 /** Top-level layout: sidebar, transcript, composer and the right-hand panel. */
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { invoke } from './api';
+import { updateBotsPreview, useBotsEnabled } from './bots-preview';
 import { useActiveSession, useStore, toastError } from './store';
-import { Vesta } from './components/Vesta';
-import { AnalyticsDashboard } from './components/AnalyticsDashboard';
-import { CommandPalette } from './components/CommandPalette';
-import { FilePreviewPane } from './components/FilePreviewPane';
-import { HousekeepDialog } from './components/HousekeepDialog';
-import { SkillPackNotice } from './components/SkillPackControls';
-import { NewSessionDialog } from './components/NewSessionDialog';
-import { OnboardingWizard } from './components/OnboardingWizard';
+import type { NotificationBannerPayload } from '@shared/notification-banners';
 import { RightPanel } from './components/RightPanel';
-import { SearchModal } from './components/SearchModal';
-import { SettingsView } from './components/SettingsView';
 import { nextFolderTarget, nextSessionTarget, sidebarNavModel, sidebarViewOf, Sidebar } from './components/Sidebar';
-import { McpView } from './components/McpView';
-import { SkillsView } from './components/SkillsView';
 import { SessionPanes } from './components/SessionPanes';
 import { TitleBar } from './components/TitleBar';
 import { Button, ConfirmHost, Icon, Spinner } from './components/ui';
 import { Welcome } from './components/Welcome';
 import { ContextMenuHost } from './components/ContextMenu';
 import { handleCustomShortcut } from './shortcuts';
-import { createTerminal } from './terminal/host';
+import { createTerminal } from './terminal/actions';
 import { applyTheme, applyTypography, applyUiMode } from './theme';
 import { useReportDesktopFocus, useSessionViewing } from './desktop-focus';
 import { activeComposer } from './panes';
 import { GitPanelCache } from './git-panel-cache';
 import { canHousekeepHere, HOUSEKEEP_OPEN, type HousekeepOpenOptions } from './housekeep';
+import { clearRequestedSettingsSection } from './settings-nav';
+import { takeRequestedHarnessRow } from './components/setup/harness-row-request';
+
+const AnalyticsDashboard = lazy(() => import('./components/AnalyticsDashboard').then(({ AnalyticsDashboard }) => ({ default: AnalyticsDashboard })));
+const BotsView = lazy(() => import('./components/bots/BotsView').then(({ BotsView }) => ({ default: BotsView })));
+const CommandPalette = lazy(() => import('./components/CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
+const McpView = lazy(() => import('./components/McpView').then(({ McpView }) => ({ default: McpView })));
+const OnboardingWizard = lazy(() => import('./components/OnboardingWizard').then(({ OnboardingWizard }) => ({ default: OnboardingWizard })));
+const SearchModal = lazy(() => import('./components/SearchModal').then(({ SearchModal }) => ({ default: SearchModal })));
+const SettingsView = lazy(() => import('./components/SettingsView').then(({ SettingsView }) => ({ default: SettingsView })));
+const SkillsView = lazy(() => import('./components/SkillsView').then(({ SkillsView }) => ({ default: SkillsView })));
+// Overlays the shell does not need until something opens them.
+const NewSessionDialog = lazy(() => import('./components/NewSessionDialog').then(({ NewSessionDialog }) => ({ default: NewSessionDialog })));
+const HousekeepDialog = lazy(() => import('./components/HousekeepDialog').then(({ HousekeepDialog }) => ({ default: HousekeepDialog })));
+const Vesta = lazy(() => import('./components/Vesta').then(({ Vesta }) => ({ default: Vesta })));
+const SkillPackNotice = lazy(() => import('./components/SkillPackControls').then(({ SkillPackNotice }) => ({ default: SkillPackNotice })));
+const FilePreviewPane = lazy(() => import('./components/FilePreviewPane').then(({ FilePreviewPane }) => ({ default: FilePreviewPane })));
 
 export function App() {
   const [gitPanelCache] = useState(() => new GitPanelCache());
@@ -39,10 +46,21 @@ export function App() {
     return () => window.removeEventListener(HOUSEKEEP_OPEN, open);
   }, []);
   const booted = useStore((s) => s.booted);
+  const botsEnabled = useBotsEnabled();
   const bootError = useStore((s) => s.bootError);
   const boot = useStore((s) => s.boot);
   const settings = useStore((s) => s.settings);
   const view = useStore((s) => s.view);
+  useEffect(() => {
+    // Leaving before the deferred Settings module mounts abandons its pending deep link.
+    if (view === 'settings') {
+      return () => {
+        clearRequestedSettingsSection();
+        takeRequestedHarnessRow();
+      };
+    }
+    return undefined;
+  }, [view]);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const panelOpen = useStore((s) => s.panelOpen);
@@ -61,13 +79,21 @@ export function App() {
   const hasFilePreview = useStore((s) => !!s.layout.filePreview);
   const showPanel = (panelOpen || hasFilePreview) && !!panelSession && view === 'chat';
   const previewOnly = showPanel && !panelOpen;
-  // Tell main (and through it, paired browsers) which session this window is on.
+  // Tell main which session this window is on and which sessions are on screen.
   useReportDesktopFocus();
   useSessionViewing();
 
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  useEffect(() => {
+    if (booted) void updateBotsPreview();
+  }, [booted]);
+
+  useEffect(() => {
+    if (!botsEnabled) useStore.getState().removeViewFromHistory('bots');
+  }, [view, botsEnabled]);
 
   useEffect(() => {
     applyTheme(settings?.theme ?? 'system', settings?.palette);
@@ -161,12 +187,13 @@ export function App() {
         // shortcuts above keep priority.
       } else if (e.key === 'Escape' && !st.newSessionOpen && !st.paletteOpen && !st.searchOpen) {
         // Escape interrupts the agent only when nothing else would consume it: no open menu, dialog or
-        // popover, and focus is on the page body or an empty composer.
+        // popover, and focus is on the page body, the banner hand-off, or an empty composer.
         if (document.querySelector('.dropdown-menu, .modal, .popover, .activity-tray, .session-rename, .find-bar')) return;
         const el = document.activeElement as HTMLElement | null;
         const onBody = !el || el === document.body;
         const onEmptyComposer = el?.tagName === 'TEXTAREA' && el.closest('.composer') !== null && !(el as HTMLTextAreaElement).value;
-        if (!onBody && !onEmptyComposer) return;
+        const onBannerHandoff = el?.matches('main.main[tabindex="-1"]');
+        if (!onBody && !onEmptyComposer && !onBannerHandoff) return;
         // A freshly split pane is empty and holds focus, so `activeId` is null. The turn still
         // running in the other pane has to stay interruptible from the keyboard.
         const targetId = st.activeId ?? st.layout.panes.find((p) => p.sessionId)?.sessionId;
@@ -215,50 +242,133 @@ export function App() {
         {sidebarOpen && <div className="sidebar-backdrop" onClick={toggleSidebar} />}
         {sidebarOpen && <Sidebar />}
         <main className="main">
-          {view === 'settings' ? (
-            <SettingsView />
-          ) : view === 'analytics' ? (
-            <AnalyticsDashboard />
-          ) : view === 'skills' ? (
-            <SkillsView />
-          ) : view === 'mcp' ? (
-            <McpView />
-          ) : (
+          {view === 'settings' || view === 'analytics' || view === 'skills' || view === 'mcp' ? (
+            <Suspense key={view} fallback={<div className="pad row gap8" role="status"><Spinner /> Loading view…</div>}>
+              {view === 'settings' ? <SettingsView /> : view === 'analytics' ? <AnalyticsDashboard /> : view === 'skills' ? <SkillsView /> : <McpView />}
+            </Suspense>
+          ) : view !== 'bots' || !botsEnabled ? (
             <SessionPanes empty={<Welcome />} />
-          )}
+          ) : null}
+          {botsEnabled && <Suspense fallback={null}><BotsView visible={view === 'bots'} /></Suspense>}
         </main>
         {showPanel && <RightPanel session={panelSession} gitPanelCache={gitPanelCache} />}
-        <FilePreviewPane visible={showPanel} />
+        <Suspense fallback={null}><FilePreviewPane visible={showPanel} /></Suspense>
       </div>
-      {newSessionOpen && <NewSessionDialog />}
-      {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />}
-      {paletteOpen && <CommandPalette />}
-      {searchOpen && <SearchModal />}
-      {housekeepOpen && <HousekeepDialog key={housekeepOpen.recentDaysOverride ?? 'configured'} {...housekeepOpen} onClose={() => setHousekeepOpen(null)} />}
+      {newSessionOpen && <Suspense fallback={null}><NewSessionDialog /></Suspense>}
+      {(onboardingOpen || (!settings.onboardingDone && !onboardingDismissed)) && (
+        <Suspense fallback={null}>
+          <OnboardingWizard initialHarness={onboardingHarness ?? undefined} onClose={() => useStore.getState().dismissOnboarding()} />
+        </Suspense>
+      )}
+      {paletteOpen && <Suspense fallback={null}><CommandPalette /></Suspense>}
+      {searchOpen && <Suspense fallback={null}><SearchModal /></Suspense>}
+      {housekeepOpen && (
+        <Suspense fallback={null}>
+          <HousekeepDialog key={housekeepOpen.recentDaysOverride ?? 'configured'} {...housekeepOpen} onClose={() => setHousekeepOpen(null)} />
+        </Suspense>
+      )}
       <ConfirmHost />
       <ContextMenuHost />
-      {settings.onboardingDone && <Vesta />}
-      {settings.onboardingDone && <SkillPackNotice />}
+      <Suspense fallback={null}>
+        {settings.onboardingDone && <Vesta />}
+        {settings.onboardingDone && <SkillPackNotice />}
+      </Suspense>
       <Toasts />
     </div>
   );
 }
 
-/** Bottom-right toast stack: polite for status, assertive for errors. */
+/** Separate announcement stacks share the bottom edge without covering each other. */
 export function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
-    <div className="toasts" role="status" aria-live="polite" aria-atomic="false">
-      {toasts.map((t) => (
-        <div
-          key={t.id}
-          className={`toast toast-${t.kind}`}
-          role={t.kind === 'error' ? 'alert' : 'status'}
-          onClick={() => useStore.getState().dismissToast(t.id)}
-        >
-          <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'success' ? 'check' : 'info'} size={14} /> <span>{t.text}</span>
+    <div className="toast-area">
+      <div className="notification-banners">
+        <section aria-label="In-app notifications" aria-live="polite" aria-atomic="false">
+          {toasts.map((t) => t.banner && t.banner.event !== 'turnFailed' && <NotificationBanner key={t.id} id={t.id} banner={t.banner} />)}
+        </section>
+        {/* Failed turns announce as alerts, outside the polite region. */}
+        <div>
+          {toasts.map((t) => t.banner?.event === 'turnFailed' && <NotificationBanner key={t.id} id={t.id} banner={t.banner} />)}
         </div>
-      ))}
+      </div>
+      <div className="toasts" role="status" aria-live="polite" aria-atomic="false">
+        {toasts.map((t) => !t.banner && (
+          <div
+            key={t.id}
+            className={`toast toast-${t.kind}`}
+            role={t.kind === 'error' ? 'alert' : 'status'}
+            onClick={() => useStore.getState().dismissToast(t.id)}
+          >
+            <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'success' ? 'check' : 'info'} size={14} /> <span>{t.text}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function NotificationBanner({ id, banner }: { id: string; banner: NotificationBannerPayload }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const card = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const dismiss = useStore((s) => s.dismissToast);
+  const failed = banner.event === 'turnFailed';
+  useEffect(() => {
+    if (hovered || focused) return;
+    // Give the user a fresh display interval once both hover and focus leave the card.
+    const timer = setTimeout(() => dismiss(id), banner.event === 'turnCompleted' ? 6000 : 10000);
+    return () => clearTimeout(timer);
+  }, [hovered, focused, dismiss, id, banner.event]);
+
+  const moveFocus = (opening: boolean) => {
+    if (!card.current?.contains(document.activeElement)) return;
+    // Opening switches views, so the previous control may be unmounted. The main landmark stays.
+    if (!opening && previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
+    if (!card.current.contains(document.activeElement)) return;
+    const main = document.querySelector<HTMLElement>('main.main');
+    if (!main) return;
+    // Don't turn ordinary clicks on the transcript or Welcome into a focus target.
+    const release = () => {
+      if (document.activeElement === main) return;
+      main.removeAttribute('tabindex');
+      main.removeEventListener('blur', release);
+    };
+    main.tabIndex = -1;
+    main.focus({ preventScroll: true });
+    if (document.activeElement === main) main.addEventListener('blur', release);
+    else release();
+  };
+
+  return (
+    <div ref={card} className="notification-banner" data-event={banner.event} role={failed ? 'alert' : undefined}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={(e) => {
+        if (focused || e.currentTarget.contains(e.relatedTarget)) return;
+        previousFocus.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
+        setFocused(true);
+      }}
+      onBlur={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget)) return;
+        // Window blur has no related target and leaves the focused button in this card.
+        if (e.relatedTarget === null && e.currentTarget.contains(document.activeElement)) return;
+        setFocused(false);
+      }}>
+      <button type="button" className="notification-banner-body" onClick={() => {
+        moveFocus(true);
+        useStore.getState().openNotificationBanner(id);
+      }}>
+        <Icon name="bell" size={14} />
+        <span><strong>{banner.title}</strong>{banner.body}</span>
+      </button>
+      <button type="button" className="icon-btn" aria-label="Dismiss notification" onClick={() => {
+        moveFocus(false);
+        dismiss(id);
+      }}>
+        <Icon name="x" size={14} />
+      </button>
     </div>
   );
 }

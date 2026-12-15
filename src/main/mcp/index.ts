@@ -12,7 +12,8 @@ import { which } from '../runtime';
 import { builtinEntries, effectiveEntries, effectiveServers, normalizeStdio, resolveVars, type ResolvedServer } from './effective';
 import { globalStores, projectStores, readProjectMcp, readStores } from './file';
 import { GITNEXUS_SERVER_ID, gitnexusBaseDef, gitnexusSharedRoots, isBuiltinServerId, isGitnexusIndexed, readGitnexusRegistry, realGitnexusHome, visibleGitnexusEntries } from './gitnexus';
-import { MEMORY_GATEWAY_TOKEN_ENV, VOCS_MEMORY_SERVER_ID, hasMemoryWiki, memoryServerDef, vocsMemoryBaseDef } from './memory';
+import { VOCS_MEMORY_SERVER_ID, hasMemoryWiki, memoryServerDef, vocsMemoryBaseDef } from './memory';
+import { GATEWAY_SERVERS } from './gateway-servers';
 import { CUA_SERVER_ID, cuaBaseDef, cuaDefState } from './cua';
 
 export * from './effective';
@@ -159,7 +160,9 @@ async function resolveBuiltins(scope: SessionScope, state: McpProjectState, deps
     if (resolved.missing.length) deps.log?.('warn', `mcp ${def.id}: no value for ${resolved.missing.join(', ')}`);
     // The capability token is a secret like any `${VAR}`-resolved value: an adapter that flattens
     // its MCP config into argv must hand it over through the environment instead.
-    if (def.id === VOCS_MEMORY_SERVER_ID && resolved.def.env?.[MEMORY_GATEWAY_TOKEN_ENV]) resolved.secretEnvKeys.push(MEMORY_GATEWAY_TOKEN_ENV);
+    for (const { id, credentialEnv } of GATEWAY_SERVERS) {
+      if (def.id === id && resolved.def.env?.[credentialEnv]) resolved.secretEnvKeys.push(credentialEnv);
+    }
     out.push({ ...resolved, def: normalizeStdio(resolved.def, { which: (cmd) => which(cmd) }) });
   }
   return out;

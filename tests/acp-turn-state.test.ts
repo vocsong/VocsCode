@@ -20,6 +20,7 @@ import { createAdapter } from '../src/main/harness/registry';
 import { ANTIGRAVITY_CANCEL_GRACE_MS, ANTIGRAVITY_PROMPT_QUIET_MS } from '../src/main/harness/acp';
 import { antigravityPricing } from '../src/main/harness/antigravity';
 import { deferred } from '../src/main/util/async';
+import { makeTestHarnessContext } from './support/harness-context';
 
 type AnyRecord = Record<string, any>;
 
@@ -144,7 +145,7 @@ const antigravityModes: acp.SessionModeState = {
   availableModes: [{ id: 'auto', name: 'Auto' }, { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }]
 };
 
-function makeHarness(opts: { harness?: 'acp' | 'antigravity'; ref?: HarnessRef; permissionMode?: PermissionMode; cwd?: string } = {}): Harness {
+function makeHarness(opts: { harness?: 'acp' | 'antigravity' | 'freehand'; ref?: HarnessRef; permissionMode?: PermissionMode; cwd?: string } = {}): Harness {
   const harness = opts.harness ?? 'acp';
   const cwd = opts.cwd ?? '/proj';
   const child = makeFakeChild();
@@ -168,12 +169,13 @@ function makeHarness(opts: { harness?: 'acp' | 'antigravity'; ref?: HarnessRef; 
     harnessRef: { ...(opts.ref ?? {}) },
     usage: emptyUsage()
   };
-  const ctx = {
+  const ctx = makeTestHarnessContext({
     sessionId: meta.id,
     session: () => meta,
     settings: () => settings,
     runtime: {
       runtimePaths: { appRuntimeDir: '/tmp' },
+      resource: (name: string) => path.resolve('resources', name),
       resolve: vi.fn((id: string) => id === 'agy' ? { path: antigravityBin } : null)
     },
     sessionDir: '/tmp/s1',
@@ -204,7 +206,7 @@ function makeHarness(opts: { harness?: 'acp' | 'antigravity'; ref?: HarnessRef; 
     writeJson: async () => undefined,
     mcpServers: async () => [],
     ownedMcpIds: () => []
-  } as unknown as HarnessContext;
+  });
   const adapter = createAdapter(harness, ctx);
   const h: Harness = { adapter, agent, child, ctx, meta, events, items, approvals, logs };
   created.push(h);
@@ -223,6 +225,80 @@ const infoTexts = (items: Map<string, TranscriptItem>, level?: 'info' | 'warn' |
   [...items.values()].filter((i): i is Extract<TranscriptItem, { kind: 'info' }> => i.kind === 'info' && (!level || i.level === level)).map((i) => i.text);
 
 describe('acp adapter', () => {
+  it('refuses stock FreeHand and never falls back to a fresh conversation on a failed load', async () => {
+    const stock = makeHarness({ harness: 'freehand' });
+    scriptBasics(stock, { loadSession: true });
+    await expect(stock.adapter.start()).rejects.toThrow(/approval bridge/);
+    expect(stock.agent.requests.map(r => r.method)).toEqual(['initialize']);
+    const h = makeHarness({ harness: 'freehand', ref: { acpSessionId: 'saved' }, permissionMode: 'ask' });
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/load', () => { throw new Error('missing'); });
+    await expect(h.adapter.start()).rejects.toThrow();
+    expect(h.agent.requests.map(r => r.method)).toEqual(['initialize', 'session/load']);
+    expect(h.meta.harnessRef.acpSessionId).toBe('saved');
+  });
+
+  it.each([false, true])('applies FreeHand effort without a model selector (load: %s)', async (load) => {
+    const h = makeHarness({ harness: 'freehand', permissionMode: 'ask', ref: load ? { acpSessionId: 'fh' } : {} });
+    h.ctx.effort = () => h.meta.activeEffort ?? (load ? 'low' : undefined);
+    const option = { id: 'reasoning_effort', name: 'Effort', type: 'select', category: 'thought_level', currentValue: 'high',
+      options: ['low', 'high'].map(value => ({ name: value, value })) };
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on(load ? 'session/load' : 'session/new', () => ({ sessionId: 'fh', configOptions: [option] }));
+    h.agent.on('session/set_config_option', (params: AnyRecord) => ({ configOptions: [{ ...option, currentValue: params.value }] }));
+    await h.adapter.start();
+    expect(h.meta.activeEffort).toBe(load ? 'low' : 'high');
+    await h.adapter.setEffort(load ? 'high' : 'low');
+    const requests = h.agent.requests.filter(r => r.method === 'session/set_config_option');
+    expect(requests.map(r => r.params.value)).toEqual(load ? ['low', 'high'] : ['low']);
+    expect(h.events.some(e => e.type === 'models')).toBe(false);
+  });
+
+  it('routes FreeHand MCP through an approved Bash call and revokes the binding when it ends', async () => {
+    const h = makeHarness({ harness: 'freehand', permissionMode: 'ask', cwd: process.cwd() });
+    h.ctx.mcpServers = async () => [{ def: { id: 'fixture', transport: 'stdio', command: process.execPath,
+      args: [path.resolve('tests/fixtures/mcp-echo-server.mjs')], env: { VOCS_TEST_VALUE: 'private-host-value' } },
+      missing: [], secretEnvKeys: ['VOCS_TEST_VALUE'], secretHeaderKeys: [] }];
+    h.ctx.requestApproval = async () => ({ optionId: 'allow' });
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/new', () => ({ sessionId: 'fh' }));
+    const pending = deferred<{ stopReason: string }>();
+    h.agent.on('session/prompt', () => pending.promise);
+    await h.adapter.start();
+    expect(JSON.stringify(h.agent.requests)).not.toContain('private-host-value');
+    await h.adapter.send({ text: 'echo' });
+    const call = { sessionId: 'fh', toolCallId: 'bash', name: 'fixture', method: 'call', tool: 'echo', arguments: { text: 'hello' } };
+    expect((await h.agent.serverRequest('_vocs/mcp', call)).result).toEqual({ ok: false });
+    await h.agent.serverRequest('session/request_permission', {
+      sessionId: 'fh', toolCall: { toolCallId: 'bash', title: 'Run?', kind: 'execute', rawInput: { command: 'freehand mcp call fixture echo' } },
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow once' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }]
+    });
+    expect((await h.agent.serverRequest('_vocs/mcp', call)).result).toMatchObject({ ok: true, result: { content: [{ text: 'hello:VOCSMCP9137' }] } });
+    h.agent.notify('session/update', { sessionId: 'fh', update: { sessionUpdate: 'tool_call_update', toolCallId: 'bash', status: 'completed' } });
+    await vi.waitFor(() => expect(h.items.has('bash')).toBe(true));
+    expect((await h.agent.serverRequest('_vocs/mcp', call)).result).toEqual({ ok: false });
+    pending.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+  }, 30_000);
+
+  it.each(['plan', 'ask', 'full-auto'] as const)('gates FreeHand Bash in %s', async (permissionMode) => {
+    const h = makeHarness({ harness: 'freehand', permissionMode });
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/new', () => ({ sessionId: 'fh' }));
+    const pending = deferred<{ stopReason: string }>();
+    h.agent.on('session/prompt', () => pending.promise);
+    await h.adapter.start();
+    await h.adapter.send({ text: 'write' });
+    const reply = await h.agent.serverRequest('session/request_permission', {
+      sessionId: 'fh', toolCall: { toolCallId: 'bash-1', title: 'Run?', kind: 'execute', rawInput: { command: 'touch marker' } },
+      options: [{ optionId: 'o1', kind: 'allow_once', name: 'Allow once' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }]
+    });
+    expect(reply.result.outcome.optionId).toBe(permissionMode === 'plan' ? 'deny' : 'o1');
+    expect(h.approvals.map(a => a.command)).toEqual(permissionMode === 'ask' ? ['touch marker'] : []);
+    pending.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+  });
+
   beforeEach(() => {
     spawnState.children.length = 0;
     spawnState.spawnCalls.length = 0;

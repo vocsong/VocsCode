@@ -8,6 +8,7 @@ export type OnImageExpand = (images: LightboxImage[], index: number) => void;
 export interface TranscriptSessionContextValue {
   cwd: string | undefined;
   canOpenPr: boolean;
+  githubRepo?: string;
 }
 
 /**

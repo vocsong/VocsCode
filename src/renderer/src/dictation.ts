@@ -4,7 +4,6 @@
  * else without ffmpeg). Main does the transcription, so no key or model ever reaches this side.
  */
 
-import { isWeb } from './api';
 import { loadMicrophoneDeviceId } from './microphone-preference';
 
 export const DICTATION_SAMPLE_RATE = 16_000;
@@ -142,7 +141,7 @@ function waitForAudio(recorder: MediaRecorder, signal: AbortSignal): Promise<voi
 export async function startRecording(signal: AbortSignal): Promise<Recording> {
   signal.throwIfAborted();
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This window cannot use a microphone.');
-  const deviceId = isWeb ? '' : loadMicrophoneDeviceId();
+  const deviceId = loadMicrophoneDeviceId();
   let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: {

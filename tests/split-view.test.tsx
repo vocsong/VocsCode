@@ -9,7 +9,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import type { AppSettings, SessionMeta, TranscriptItem } from '../src/shared/types';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('../src/renderer/src/api', () => ({ invoke, on: vi.fn(), isMac: false, isWeb: false, platform: 'win32', modKey: 'Ctrl', canInvoke: () => true }));
+vi.mock('../src/renderer/src/api', () => ({ invoke, on: vi.fn(), isMac: false, platform: 'win32', modKey: 'Ctrl', canInvoke: () => true }));
 vi.mock('../src/renderer/src/terminal/host', () => ({ createTerminal: vi.fn().mockResolvedValue(null) }));
 
 import { App } from '../src/renderer/src/App';
@@ -18,7 +18,7 @@ import { singlePaneLayout } from '../src/renderer/src/panes';
 
 const settings = {
   theme: 'dark',
-  defaultHarness: 'native',
+  defaultHarness: 'pi',
   defaultPermissionMode: 'ask',
   defaultModelByHarness: {},
   favoriteModels: [],
@@ -47,7 +47,7 @@ const session = (id: string, title: string, cwd: string, patch: Partial<SessionM
   title,
   createdAt: 1_000,
   updatedAt: 1_000,
-  config: { harness: 'native', projectRoot: '/repo', permissionMode: 'ask' } as SessionMeta['config'],
+  config: { harness: 'pi', projectRoot: '/repo', permissionMode: 'ask' } as SessionMeta['config'],
   cwd,
   status: 'idle',
   harnessRef: {},
@@ -298,6 +298,22 @@ describe('file reveals with session panes', () => {
     expect(useStore.getState().layout.filePreview).toBeUndefined();
     expect(panes()).toHaveLength(1);
   });
+});
+
+it('interrupts the running turn after opening its in-app banner', async () => {
+  useStore.setState({
+    sessions: [{ ...A, status: 'running' }, B],
+    toasts: [{ id: 'approval', kind: 'info', text: '', banner: { sessionId: A.id, title: A.title, body: 'Approval needed', event: 'approval' } }]
+  });
+  render(<App />);
+  const banner = screen.getByRole('button', { name: /Architecture.*Approval needed/ });
+  act(() => banner.focus());
+  await act(async () => { fireEvent.click(banner); });
+  expect(screen.queryByText('Approval needed')).toBeNull();
+
+  invoke.mockClear();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  expect(invoke, 'Escape after opening the banner interrupts the running turn').toHaveBeenCalledWith('sessions:interrupt', { id: A.id });
 });
 
 describe('Escape with the activity tray open', () => {

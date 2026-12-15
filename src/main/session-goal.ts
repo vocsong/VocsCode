@@ -44,11 +44,11 @@ export class SessionGoalController {
   constructor(private readonly host: SessionGoalHost) {}
 
   kickoffPrompt(goal: GoalState): string {
-    return `You have a persistent goal for this session:\n\n<goal>\n${goal.objective}\n</goal>\n\n<execution_instructions>\nWork toward the goal above autonomously. When you believe it is fully achieved and verified, run a completion audit (restate deliverables, map each requirement to concrete evidence, note gaps) and end your reply with the exact token ${GOAL_COMPLETE_TOKEN} on its own line. If anything is missing, keep working instead of declaring completion.\n</execution_instructions>`;
+    return `You have a persistent goal for this session:\n\n<goal>\n${goal.objective}\n</goal>\n\n<execution_instructions>\nWork autonomously. Audit deliverables against each requirement with evidence. Note and close gaps. Only after full verification, end with ${GOAL_COMPLETE_TOKEN} alone on the last line.\n</execution_instructions>`;
   }
 
   resumePrompt(goal: GoalState): string {
-    return `Resuming the goal: ${goal.objective}\nContinue where you left off.`;
+    return `Resuming the goal: ${goal.objective}\nContinue from prior work.`;
   }
 
   /** Evaluates goal completion or continuation when a non-controlled turn finishes. */
@@ -122,7 +122,7 @@ export class SessionGoalController {
     goal.updatedAt = Date.now();
     this.host.log('info', `[${meta.id}] goal continuation ${goal.iterations}/${goal.maxIterations} scheduled`);
     this.host.schedulePersist(meta);
-    const prompt = `Goal check-in ${goal.iterations}/${goal.maxIterations}.\n\n<goal>\n${goal.objective}\n</goal>\n\n<execution_instructions>\nContinue executing the goal above. Use prior results as context and avoid repeating completed work; prioritize concrete progress.\nOnly when the goal is fully achieved and verified, provide a brief completion audit and end your reply with the exact token ${GOAL_COMPLETE_TOKEN} on its own line. Otherwise keep working without asking for permission to continue.\n</execution_instructions>`;
+    const prompt = `Goal check-in ${goal.iterations}/${goal.maxIterations}.\n\n<goal>\n${goal.objective}\n</goal>\n\n<execution_instructions>\nBuild on prior results without repeating work or asking to continue. Only when fully done and verified, briefly audit completion and end with ${GOAL_COMPLETE_TOKEN} alone on the last line.\n</execution_instructions>`;
     this.scheduleContinuation(meta.id, prompt);
   }
 

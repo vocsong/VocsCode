@@ -90,7 +90,7 @@ export interface SessionProcessLike {
 
 /**
  * True for the detached `node …/builders.mjs _supervise` process the v* playbooks start per builder
- * (`resources/skills/vcore/scripts/builders.mjs`). It lives exactly as long as the builder does,
+ * (`vcore/scripts/builders.mjs` from the bundled `vstack` skill pack). It lives exactly as long as the builder does,
  * whichever harness leads and whether or not the lead is watching. The command line is parsed, so a
  * shell that merely mentions the words, or `notbuilders.mjs`, does not count.
  *

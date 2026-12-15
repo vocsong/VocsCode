@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 
+/** Non-playbook vstack meta-skills excluded from the Vocs Code bundled skill pack. */
+export const EXCLUDED_VSTACK_SKILLS: ReadonlySet<string> = new Set(['vstack', 'vstack-install']);
+
 /** Content hash recorded in the harness manifest, with LF line endings. */
 export function fileHash(text: string): string {
   return createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');

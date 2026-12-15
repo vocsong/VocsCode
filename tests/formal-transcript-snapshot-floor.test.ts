@@ -1,3 +1,12 @@
+/**
+ * L3 formal check (bounded fast-check model, not exhaustive proof): a live transcript snapshot
+ * followed by only the events above its sequence floor gives the same transcript as replaying
+ * every event from the start.
+ * Not covered: the remote transport, edit-and-resend, transcript clear, runtime replacement, and
+ * durable reload after a full restart (a reply can still appear after a note persisted before the
+ * reply's first checkpoint once the in-memory order is gone). Generated cases do not cross the
+ * checkpoint interval.
+ */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,7 +40,7 @@ function captureHarness(): () => HarnessContext {
   vi.mocked(createAdapter).mockImplementation((_harness, context) => {
     ctx = context;
     return {
-      id: 'native', busy: true,
+      id: 'pi', busy: true,
       start: async () => undefined, send: async () => undefined, interrupt: async () => undefined,
       setModel: async () => undefined, setEffort: async () => undefined,
       setPermissionMode: async () => undefined, dispose: async () => undefined,
@@ -60,7 +69,7 @@ it('keeps a streaming reply ahead of a later note in live snapshots', async () =
     await store.load();
     await store.upsert({
       id, title: 'Snapshot order', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
-      config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+      config: { harness: 'pi', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
     });
     await manager.send(id, { text: 'go' });
     const ctx = harness();
@@ -72,11 +81,14 @@ it('keeps a streaming reply ahead of a later note in live snapshots', async () =
 
     clock.mockReturnValue(3_001);
     ctx.emit({ type: 'item.delta', id: 'A', textDelta: ' middle' }); // Triggers the first checkpoint.
-    expect((await store.readTranscript(id)).slice(-2).map((item) => item.id)).toEqual(['N', 'A']);
+    expect((await store.readTranscript(id)).slice(-2).map((item) => item.id), 'disk follows first publication').toEqual(['A', 'N']);
     ctx.emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'start middle end', streaming: false } });
     ctx.emit({ type: 'item.upsert', item: { id: 'T', kind: 'turn', ts: 3_001, status: 'completed' } });
     const settled = await manager.transcriptSnapshot(id);
     expect(settled.items.map((item) => item.id), 'after checkpoint and final upsert').toEqual([...firstUpserts]);
+    const reopened = new SessionStore(root);
+    await reopened.load();
+    expect(await reopened.readTranscript(id)).toEqual(settled.items);
   } finally {
     clock.mockRestore();
     try {
@@ -106,7 +118,7 @@ it('keeps a non-fatal error card after the prompt and reply that preceded it', a
     await store.load();
     await store.upsert({
       id, title: 'Error order', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
-      config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+      config: { harness: 'pi', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
     });
     await manager.send(id, { text: 'go' });
     harness().emit({ type: 'item.upsert', item: { id: 'A', kind: 'assistant', ts: 1, text: 'reply', streaming: false } });
@@ -203,7 +215,7 @@ it('L3: a transcript snapshot plus its event suffix equals replay from the start
         await store.load();
         await store.upsert({
           id, title: 'Snapshot floor', createdAt: 1, updatedAt: 1, cwd: root, status: 'idle', harnessRef: {},
-          config: { harness: 'native', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
+          config: { harness: 'pi', permissionMode: 'ask', projectRoot: root }, usage: emptyUsage(),
         });
         await manager.send(id, { text: 'go' });
         expect(prompt).toMatchObject({ kind: 'user', text: 'go' });

@@ -48,6 +48,12 @@ describe('gate decision table', () => {
     }
   });
 
+  it.each(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])('never exempts native %s via the app read-only allowlist', async (tool) => {
+    const readOnlyMcp = new Set([tool]);
+    expect(await decide('plan', tool, {}, { readOnlyMcp })).toMatchObject({ action: 'block' });
+    expect(await decide('ask', tool, {}, { readOnlyMcp })).toMatchObject({ action: 'ask' });
+  });
+
   it('full-auto allows everything, including dangerous commands', async () => {
     for (const [tool, input] of [['bash', { command: 'rm -rf /' }], ['write', { path: '../outside.txt' }], ['mcp__server__tool', { x: 1 }]] as const) {
       expect(ALLOW(await decide('full-auto', tool, input))).toBe(true);

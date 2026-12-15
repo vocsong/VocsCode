@@ -11,7 +11,18 @@
  * inherited auth or HARNESS_SMOKE_SHARED_HOME, an already-configured, dedicated test home
  * (not a personal profile; disable Pi's retry setting there). HARNESS_SMOKE_MODEL can select a
  * model for one harness, with HARNESS_SMOKE_PI_PROVIDER to override Pi's default provider.
+ *
+ * Pi offline smoke (no sign-in, no credits):
+ *   HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi VOCS_CODE_PI_SDK_PACKAGE_DIR=<pi-coding-agent dir> npm run test:smoke -- -t 'pi offline'
+ * This verifies the SDK loads, harness starts, and permission wiring works without spending
+ * credits. Run it for PR readiness verification. Without a compatible SDK it reports skipped.
+ *
+ * Pi live smoke (requires sign-in and credits — post-merge user verification):
+ *   HARNESS_SMOKE=1 HARNESS_SMOKE_ONLY=pi HARNESS_SMOKE_PI_LIVE=1 npm run test:smoke
+ * This exercises the full provider round-trip. Run it manually after merging to develop,
+ * not as part of PR verification.
  */
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +38,7 @@ import { RuntimeResolver } from '../src/main/runtime';
 import { defaultSettings, SettingsStore } from '../src/main/settings';
 import { emptyUsage } from '../src/main/models/static-models';
 import { deferred, errorMessage, withTimeout } from '../src/main/util/async';
+import { piSdkStatus, resolvePiSdkLaunch } from '../src/main/pi/sdk-runtime';
 
 const enabled = process.env.HARNESS_SMOKE === '1';
 const sharedEnabled = process.env.HARNESS_SMOKE_SHARED === '1';
@@ -36,8 +48,11 @@ const want = (id: string) => enabled && !sharedEnabled && selected(id);
 // Resume round-trips cost a second turn per harness, so they stay behind their own flag.
 const wantResume = (id: string) => want(id) && process.env.HARNESS_SMOKE_RESUME === '1';
 const piOauthParity = process.env.HARNESS_SMOKE_PI_OAUTH_PARITY === '1';
+// Pi live tests require sign-in and credits; they're for post-merge user verification.
+const piLive = process.env.HARNESS_SMOKE_PI_LIVE === '1';
 const smokeModelProviders: Partial<Record<HarnessId, string>> = {
   antigravity: 'antigravity',
+  freehand: 'openai-responses',
   claude: 'anthropic',
   pi: 'openai-codex',
 };
@@ -107,6 +122,7 @@ async function makeCtx(harness: HarnessId, extra: Partial<SessionMeta['config']>
       if (event.type === 'status' && (event.status === 'error' || event.status === 'stopped')) resolveIdle?.();
     },
     requestApproval: async (draft: ApprovalDraft): Promise<ApprovalDecision> => {
+      if (harness === 'freehand') return { optionId: 'deny' };
       events.push({ type: 'log', level: 'info', message: `auto-approving ${draft.kind}: ${draft.command ?? draft.title}` });
       return { optionId: draft.options[0]?.id ?? 'allow' };
     },
@@ -356,7 +372,9 @@ async function runSharedSkillSmoke(harness: SharedSmokeHarness): Promise<void> {
 
 describe.sequential('Shared skill live smoke', () => {
   for (const harness of Object.keys(sharedHarnessRefs) as SharedSmokeHarness[]) {
-    it.runIf(enabled && sharedEnabled && selected(harness))(`${harness} completes one owner-invoked turn`, { retry: 0 }, () => runSharedSkillSmoke(harness));
+    // Pi shared tests require sign-in and credits like other Pi live tests.
+    const piCondition = harness === 'pi' ? piLive : true;
+    it.runIf(enabled && sharedEnabled && selected(harness) && piCondition)(`${harness} completes one owner-invoked turn`, { retry: 0 }, () => runSharedSkillSmoke(harness));
   }
 });
 
@@ -444,7 +462,30 @@ describe('live harness smoke', () => {
     expect(meta.harnessRef.cursorAgentId).toBeTruthy();
   });
 
-  it.runIf(want('pi'))('pi rpc answers a prompt and lists models', async () => {
+  it.runIf(want('pi'))('pi offline smoke: SDK loads, harness creates, permission wiring works', async ({ skip }) => {
+    const settings = defaultSettings();
+    // The temp runtime dir has no app-managed install, so point at one with VOCS_CODE_PI_SDK_PACKAGE_DIR.
+    const sdkPath = process.env.VOCS_CODE_PI_SDK_PACKAGE_DIR || settings.pi?.sdkPath;
+    const runtime = new RuntimeResolver({ appRuntimeDir: path.join(tmpRoot, 'runtime'), resourcesDir: path.join(appRoot, 'resources'), appRoot }, () => settings);
+    const status = piSdkStatus(runtime, sdkPath);
+    // Report a missing SDK as skipped, never as a pass: a skipped run is not readiness evidence.
+    if (!status.compatible) skip(`Pi SDK ${status.required} not found (${JSON.stringify(status)}); set VOCS_CODE_PI_SDK_PACKAGE_DIR`);
+    expect(status.path).toBeTruthy();
+    const launch = resolvePiSdkLaunch(runtime, { mode: 'check' }, sdkPath);
+    expect(path.basename(launch.command).toLowerCase()).toMatch(/^node(?:\.exe)?$/);
+    // Check mode loads the real SDK and verifies its export contract without reading any profile.
+    const check = spawnSync(launch.command, launch.args, { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    expect(check.error, 'spawning the Pi SDK check').toBeUndefined();
+    expect(check.stderr).toBe('');
+    expect(check.status).toBe(0);
+    const { ctx, meta } = await makeCtx('pi', { permissionMode: 'plan' });
+    expect(meta.config.permissionMode).toBe('plan');
+    expect(ctx.permissionMode()).toBe('plan');
+    const adapter = createAdapter('pi', ctx);
+    cleanups.push(() => adapter.dispose());
+  });
+
+  it.runIf(want('pi') && piLive)('pi rpc answers a prompt and lists models (live, requires sign-in and credits)', async () => {
     const { ctx, events, items, waitTurn, meta } = await makeCtx('pi');
     const adapter = createAdapter('pi', ctx);
     cleanups.push(() => adapter.dispose());
@@ -455,12 +496,11 @@ describe('live harness smoke', () => {
     await waitTurn(170_000);
     assertSuccessfulTurn(items, events, 'PONG');
     expect(meta.harnessRef.piSessionFile).toBeTruthy();
-    // The completed turn must also be counted against the session's usage totals.
     const usage = events.filter((e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage');
     expect(usage.at(-1)?.totals.turns).toBe(1);
   });
 
-  it.runIf(want('pi') && piOauthParity).each(['cli', 'sdk'] as const)('Pi OAuth parity: %s uses a CLI sign-in', async (piRuntime) => {
+  it.runIf(want('pi') && piLive && piOauthParity).each(['cli', 'sdk'] as const)('Pi OAuth parity: %s uses a CLI sign-in (live, requires sign-in and credits)', async (piRuntime) => {
     const agentDir = process.env.PI_CODING_AGENT_DIR;
     const bin = process.env.HARNESS_SMOKE_PI_BIN;
     const model = process.env.HARNESS_SMOKE_MODEL;
@@ -493,7 +533,7 @@ describe('live harness smoke', () => {
     }
   });
 
-  it.runIf(want('pi') && process.env.HARNESS_SMOKE_QUESTIONS === '1')('pi asks a structured question and receives selection plus context', async () => {
+  it.runIf(want('pi') && piLive && process.env.HARNESS_SMOKE_QUESTIONS === '1')('pi asks a structured question and receives selection plus context (live, requires sign-in and credits)', async () => {
     const { ctx, events, items, waitTurn } = await makeCtx('pi');
     const drafts: ApprovalDraft[] = [];
     ctx.requestApproval = async (draft) => {
@@ -626,12 +666,9 @@ describe('live harness smoke', () => {
     expect(drafts[0]!.questions?.[0]?.options?.map((option) => option.label)).toEqual(expect.arrayContaining(['Red', 'Blue']));
   });
 
-  it.runIf(want('native'))('native loop answers a prompt through an OpenAI-compatible provider', async () => {
-    const provider = process.env.DEEPSEEK_API_KEY ? 'deepseek' : process.env.OPENAI_API_KEY ? 'openai' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : null;
-    if (!provider) throw new Error('Native smoke requested but no DEEPSEEK_API_KEY, OPENAI_API_KEY or ANTHROPIC_API_KEY is available.');
-    const model = provider === 'deepseek' ? 'deepseek-v4-flash' : provider === 'openai' ? 'gpt-5.4-mini' : 'claude-sonnet-5';
-    const { ctx, items, waitTurn, events } = await makeCtx('native', { model: { provider, model } });
-    const adapter = createAdapter('native', ctx);
+  it.runIf(want('freehand'))('FreeHand answers a prompt through the managed bridge', async () => {
+    const { ctx, items, waitTurn, events } = await makeCtx('freehand', { permissionMode: 'ask' });
+    const adapter = createAdapter('freehand', ctx);
     cleanups.push(() => adapter.dispose());
     await adapter.start();
     await adapter.send({ text: PROMPT });
@@ -639,21 +676,27 @@ describe('live harness smoke', () => {
     assertSuccessfulTurn(items, events, 'PONG');
   });
 
-  it.runIf(want('native-tools'))('native loop uses tools with approvals', async () => {
-    const provider = process.env.DEEPSEEK_API_KEY ? 'deepseek' : process.env.OPENAI_API_KEY ? 'openai' : null;
-    if (!provider) throw new Error('Native tool smoke requested but no DEEPSEEK_API_KEY or OPENAI_API_KEY is available.');
-    const model = provider === 'deepseek' ? 'deepseek-v4-flash' : 'gpt-5.4-mini';
-    const { ctx, items, waitTurn, meta, events } = await makeCtx('native', { model: { provider, model }, permissionMode: 'ask' });
-    const adapter = createAdapter('native', ctx);
+  it.runIf(want('freehand-tools'))('FreeHand asks before both the write and the read', async () => {
+    const { ctx, items, waitTurn, meta, events } = await makeCtx('freehand', { permissionMode: 'ask' });
+    const commands = ["printf 'hello from vocs code' > hello.txt", 'cat hello.txt'];
+    const requested: string[] = [];
+    ctx.requestApproval = async draft => {
+      const expected = commands[requested.length];
+      requested.push(draft.command ?? '');
+      return { optionId: expected && draft.command === expected ? 'allow' : 'deny' };
+    };
+    const adapter = createAdapter('freehand', ctx);
     cleanups.push(() => adapter.dispose());
     await adapter.start();
-    await adapter.send({ text: 'Call write_file exactly once to create hello.txt containing exactly hello from vocs code (no trailing newline). Then call read_file exactly once to read hello.txt. Do not call any other tools or narrate. Reply with exactly DONE.' });
+    await adapter.send({ text: `Run these two Bash commands exactly, one at a time, no other commands:\n${commands.join('\n')}\nReply with exactly DONE.` });
     await waitTurn(170_000);
     const content = await fs.readFile(path.join(meta.cwd, 'hello.txt'), 'utf8');
     expect(content).toBe('hello from vocs code');
     assertSuccessfulTurn(items, events, 'DONE');
     const tools = [...items.values()].filter((i) => i.kind === 'tool');
-    expect(tools.map((i) => [i.name, i.status])).toEqual([['write_file', 'done'], ['read_file', 'done']]);
+    expect(requested).toEqual(commands);
+    expect(tools.map((i) => [i.name, i.status])).toEqual([['execute', 'done'], ['execute', 'done']]);
+    expect(tools[1]?.output).toContain('hello from vocs code');
   });
 
   // Resume round-trips after a dispose (HARNESS_SMOKE_RESUME=1): a second adapter is built from
@@ -689,10 +732,7 @@ describe('live harness smoke', () => {
     await resumeRoundTrip('antigravity', 'acpSessionId', { permissionMode: 'ask' });
   });
 
-  it.runIf(wantResume('native'))('native resumes after dispose', async () => {
-    const provider = process.env.DEEPSEEK_API_KEY ? 'deepseek' : process.env.OPENAI_API_KEY ? 'openai' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : null;
-    if (!provider) throw new Error('Native resume smoke requested but no provider API key is available.');
-    const model = provider === 'deepseek' ? 'deepseek-v4-flash' : provider === 'openai' ? 'gpt-5.4-mini' : 'claude-sonnet-5';
-    await resumeRoundTrip('native', 'nativeHistory', { model: { provider, model } });
+  it.runIf(wantResume('freehand'))('FreeHand resumes after dispose', async () => {
+    await resumeRoundTrip('freehand', 'acpSessionId', { permissionMode: 'ask' });
   });
 });

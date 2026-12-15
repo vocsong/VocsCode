@@ -23,7 +23,7 @@ let releases: (() => void)[];
 function meta(id: string): SessionMeta {
   return {
     id, title: id, createdAt: 1, updatedAt: 1,
-    config: { harness: 'native', permissionMode: 'ask', projectRoot: root },
+    config: { harness: 'pi', permissionMode: 'ask', projectRoot: root },
     cwd: root, status: 'idle', harnessRef: {}, usage: emptyUsage(), queued: 0,
   };
 }
@@ -235,7 +235,7 @@ it('overlays streamed items in persisted order with linear ID work and survives 
   vi.mocked(createAdapter).mockImplementation((_id, ctx) => {
     context = ctx;
     return {
-      id: 'native', busy: false,
+      id: 'pi', busy: false,
       start: async () => undefined,
       send: async () => {
         ctx.emit({ type: 'status', status: 'running' });

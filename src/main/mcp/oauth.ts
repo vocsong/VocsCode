@@ -157,7 +157,7 @@ export function createNativeMcpOAuth(options: NativeMcpOAuthOptions): NativeMcpO
   let endpointError: NativeOAuthError | undefined;
   const keepRefresh = options.keepRefreshToken === true;
 
-  /** `detached`: a device code exchange. Once sent, it is allowed to finish (bounded) even if the
+  /** `detached`: a code exchange that can return a retained grant. Once sent, it can finish (bounded) even if the
    *  sign-in is cancelled, so a grant it returns can be revoked instead of left live. */
   const guardedFetch = async (input: string | URL, init?: RequestInit, detached?: { signal: AbortSignal }): Promise<Response> => {
     const url = secureUrl(input);
@@ -251,22 +251,20 @@ export function createNativeMcpOAuth(options: NativeMcpOAuthOptions): NativeMcpO
     endpointError = undefined;
   }
 
-  /** The token response, minus everything the SDK must not hold: refresh and device fields are
-   *  kept here (device client only) and stripped from what the SDK parses, so its own refresh
-   *  logic can never see a refresh token. Error codes are noted for the caller's message. A read
-   *  that finishes after its attempt was cancelled changes nothing. */
-  async function inspectTokenResponse(response: Response, attempt: AbortSignal): Promise<Response> {
+  /** Strip refresh and device fields before SDK parsing. Keep grants for callers that take custody,
+   *  or notify them for revocation if the attempt was cancelled. */
+  async function inspectTokenResponse(response: Response, attempt: AbortSignal, exchangeClientId: string | undefined): Promise<Response> {
     const headers = new Headers(response.headers);
     headers.delete('content-length'); headers.delete('content-encoding');
     const init = { status: response.status, statusText: response.statusText, headers };
     let value: unknown;
-    // Read to the end even after a cancel (bounded): a device grant in a late body must still be revoked.
+    // Read to the end even after a cancel (bounded): a grant in a late body must still be revoked.
     try { value = await boundedJson(response); }
     catch { attempt.throwIfAborted(); return new Response(null, init); }
     if (attempt.aborted) {
       const late = response.ok && options.deviceName && value && typeof value === 'object' && !Array.isArray(value) ? parseDeviceGrant(value as Record<string, unknown>) : undefined;
       if (late) abandon(late);
-      const lateRefresh = response.ok && keepRefresh && value && typeof value === 'object' && !Array.isArray(value) ? refreshGrantFrom(value as Record<string, unknown>) : undefined;
+      const lateRefresh = response.ok && keepRefresh && value && typeof value === 'object' && !Array.isArray(value) ? refreshGrantFrom(value as Record<string, unknown>, exchangeClientId) : undefined;
       if (lateRefresh) abandonRefresh(lateRefresh);
       attempt.throwIfAborted();
     }
@@ -281,7 +279,7 @@ export function createNativeMcpOAuth(options: NativeMcpOAuthOptions): NativeMcpO
     if (options.deviceName) device = parseDeviceGrant(record);
     if (keepRefresh) {
       // One code exchange per attempt; should a second grant ever arrive, the first is not left live.
-      const next = refreshGrantFrom(record);
+      const next = refreshGrantFrom(record, exchangeClientId);
       if (refresh && refresh.refreshToken !== next?.refreshToken) abandonRefresh(refresh);
       refresh = next;
     }
@@ -289,9 +287,8 @@ export function createNativeMcpOAuth(options: NativeMcpOAuthOptions): NativeMcpO
   }
 
   /** The refresh token of a token response with the public client it was issued to. */
-  function refreshGrantFrom(value: Record<string, unknown>): NativeRefreshGrant | undefined {
+  function refreshGrantFrom(value: Record<string, unknown>, clientId: string | undefined): NativeRefreshGrant | undefined {
     const refreshToken = value.refresh_token;
-    const clientId = options.clientId ?? client?.client_id;
     if (typeof refreshToken !== 'string' || !REFRESH_TOKEN.test(refreshToken) || typeof clientId !== 'string' || !/^[\x21-\x7e]{1,256}$/.test(clientId)) return undefined;
     return { refreshToken, clientId };
   }
@@ -425,10 +422,12 @@ export function createNativeMcpOAuth(options: NativeMcpOAuthOptions): NativeMcpO
             body.set('device_name', options.deviceName);
           }
           const attemptInit = { ...init, body, signal: AbortSignal.any([controller.signal, ...(init?.signal ? [init.signal] : [])]) };
-          const response = isCodeExchange && options.deviceName
+          // Cancellation can clear the dynamic registration before the token response arrives.
+          const exchangeClientId = options.clientId ?? client?.client_id;
+          const response = isCodeExchange && (options.deviceName || keepRefresh)
             ? await guardedFetch(input, attemptInit, { signal: AbortSignal.timeout(30_000) })
             : await guardedFetch(input, attemptInit);
-          return isToken ? inspectTokenResponse(response, controller.signal) : response;
+          return isToken ? inspectTokenResponse(response, controller.signal, exchangeClientId) : response;
         };
         const result = await abortable(auth(attemptProvider, { serverUrl: resource, scope: scopes.join(' '), fetchFn: attemptFetch }), controller.signal);
         if (result !== 'REDIRECT') throw new Error('Expected an interactive MCP sign-in');

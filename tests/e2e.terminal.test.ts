@@ -14,7 +14,8 @@ import { createRequire } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { SessionMeta } from '../src/shared/types';
-import { expectQuietWindow, openNewSession, seedSettings } from './e2e-ui';
+import { expectQuietWindow, isolatedEnv, newSessionHarness, openNewSession, seedSettings } from './e2e-ui';
+import { emptyUsage } from '../src/main/models/static-models';
 
 const enabled = process.env.HARNESS_E2E === '1';
 const root = path.resolve(__dirname, '..');
@@ -42,6 +43,50 @@ async function waitForFile(file: string, ms: number): Promise<string> {
 }
 
 describe.runIf(enabled)('electron e2e: terminal', () => {
+  it('scrubs the parent session ID at boot and injects the seeded ID into its real PTY', async () => {
+    const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-terminal-session-id-'));
+    const sessionId = 's_terminal_env_e2e';
+    const isWin = process.platform === 'win32';
+    const session: SessionMeta = {
+      id: sessionId, title: 'Terminal env fixture', cwd: userData, status: 'idle', createdAt: 0, updatedAt: 0,
+      config: { harness: 'pi', projectRoot: userData, permissionMode: 'ask' }, harnessRef: {}, usage: emptyUsage()
+    };
+    const packaged = process.env.HARNESS_E2E_EXE;
+    let launched: ElectronApplication | undefined;
+    try {
+      await fs.writeFile(path.join(userData, 'settings.json'), seedSettings(userData, { terminal: { shell: isWin ? 'cmd' : 'auto' } }));
+      await fs.writeFile(path.join(userData, 'sessions.json'), JSON.stringify([session]));
+      launched = await electron.launch({
+        executablePath: packaged || (require('electron') as string),
+        args: packaged ? [`--user-data-dir=${userData}`] : [path.join(root, 'out', 'main', 'index.js')],
+        env: isolatedEnv(userData, { VOCS_CODE_SESSION_ID: 'spoofed-parent' }), timeout: 60_000
+      });
+      const win = await launched.firstWindow();
+      // A session PTY overwrites the value even with a broken scrub, so check the main process too.
+      expect.soft(await launched.evaluate(() => process.env.VOCS_CODE_SESSION_ID), 'main must not retain the parent session ID').toBeUndefined();
+      await win.locator('.session-title').getByText(session.title, { exact: true }).click();
+      await win.click('.panel-tab:has-text("Terminal")');
+      await win.locator('.term-new button[aria-label="New terminal"]').click();
+      await win.locator('.xterm-helper-textarea').waitFor({ state: 'attached', timeout: 20_000 });
+      const terminalId = await win.evaluate(async (id) => {
+        const term = (await window.harness.invoke('terminal:list', undefined)).find((t) => t.sessionId === id);
+        if (!term) throw new Error(`No terminal for ${id}`);
+        return term.id;
+      }, sessionId);
+      const command = isWin ? 'echo VOCS_ID=[%VOCS_CODE_SESSION_ID%]' : 'echo "VOCS_ID=[$VOCS_CODE_SESSION_ID]"';
+      await win.evaluate(({ id, data }) => window.harness.invoke('terminal:input', { terminalId: id, data }), { id: terminalId, data: `${command}\r` });
+      const readId = () => win.evaluate(async (id) => {
+        const { lines } = await window.harness.invoke('terminal:screen', { terminalId: id });
+        return lines.map((line) => /^VOCS_ID=\[(.*)\]\s*$/.exec(line)?.[1]).find((value) => value !== undefined);
+      }, terminalId);
+      await expect.poll(readId, { timeout: 10_000, message: 'the real PTY must print a session ID result' }).not.toBeUndefined();
+      expect(await readId(), 'the session PTY must print the app ID, not the launch environment').toBe(sessionId);
+    } finally {
+      await launched?.close();
+      await fs.rm(userData, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('types into a real PTY, keeps shells across a reload, closes and exits tabs', async () => {
     const tmp = path.join(os.tmpdir(), `vocs-code-e2e-terminal-${Date.now()}`);
     const userData = path.join(tmp, 'userData');
@@ -97,7 +142,7 @@ describe.runIf(enabled)('electron e2e: terminal', () => {
     try {
       // A session with no prompt: nothing is sent to a harness, so this runs without any API key.
       await openNewSession(win);
-      await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: /^Native loop$/ }) }).click();
+      await newSessionHarness(win, 'Claude Code (SDK)').click();
       await win.click('button:has-text("Start session")');
       await win.waitForSelector('.header', { timeout: 30_000 });
 
@@ -111,13 +156,50 @@ describe.runIf(enabled)('electron e2e: terminal', () => {
       expect(seeded, 'the dialog is seeded with the folder of the session that is active').toBe(project.replace(/\\/g, '/'));
       // The header's folder menu opens on its filter box, at its own width rather than squeezed to
       // the header button's, lists the folder once with its path, and closes on Escape before the dialog.
-      await win.locator('.ns-root-btn').click();
+      const headerRoot = win.locator('.ns-header-root');
+      await headerRoot.locator('.ns-root-btn').click();
       const filter = win.getByRole('textbox', { name: 'Filter folders' });
       await filter.waitFor({ timeout: 15_000 });
       expect(await filter.evaluate((el) => el === document.activeElement), 'the folder filter takes focus').toBe(true);
-      const menuWidth = await win.locator('.ns-header-root .dropdown-menu').evaluate((el) => el.getBoundingClientRect().width);
-      const buttonWidth = await win.locator('.ns-root-btn').evaluate((el) => el.getBoundingClientRect().width);
-      expect(menuWidth, 'the folder menu is not clamped to the header button').toBeGreaterThan(Math.max(buttonWidth, 300));
+      const menu = headerRoot.getByRole('menu').filter({ has: filter });
+      const { narrow, wide } = await menu.evaluate((el) => {
+        const slot = el.closest<HTMLElement>('.ns-header-root');
+        const button = slot?.querySelector<HTMLElement>('.ns-root-btn');
+        if (!slot || !button) throw new Error('Folder menu is missing its header trigger');
+        const slotStyle = slot.getAttribute('style');
+        const buttonStyle = button.getAttribute('style');
+        const sample = (width: number) => {
+          slot.style.width = button.style.width = `${width}px`;
+          const trigger = button.getBoundingClientRect();
+          const { width: menuWidth, left, right } = el.getBoundingClientRect();
+          return { viewport: window.innerWidth, triggerWidth: trigger.width, triggerRight: trigger.right, menuWidth, left, right };
+        };
+        try {
+          // Change the trigger and its containing slot, not the menu. The header is right-aligned.
+          slot.style.maxWidth = 'none';
+          return { narrow: sample(240), wide: sample(520) };
+        } finally {
+          if (slotStyle === null) slot.removeAttribute('style');
+          else slot.setAttribute('style', slotStyle);
+          if (buttonStyle === null) button.removeAttribute('style');
+          else button.setAttribute('style', buttonStyle);
+        }
+      });
+      const cap = Math.min(440, narrow.viewport - 32);
+      const tolerance = 0.5; // CSS px: allow fractional layout rounding, not a visible width change.
+      expect(wide.viewport, 'the trigger samples use the same viewport').toBe(narrow.viewport);
+      expect(Math.abs(wide.triggerRight - narrow.triggerRight), 'the fixture keeps the trigger right edge fixed').toBeLessThan(tolerance);
+      expect(narrow.triggerWidth, 'the narrow trigger is below the menu cap').toBeLessThan(cap - tolerance);
+      expect(wide.triggerWidth, 'the wide trigger exceeds the menu cap').toBeGreaterThan(cap + tolerance);
+      expect(Math.abs(wide.menuWidth - narrow.menuWidth),
+        `the folder menu width is independent of the header trigger (trigger/menu: ${narrow.triggerWidth}/${narrow.menuWidth} → ${wide.triggerWidth}/${wide.menuWidth} CSS px)`
+      ).toBeLessThan(tolerance);
+      for (const sample of [narrow, wide]) {
+        expect(Math.abs(sample.menuWidth - cap), 'the folder menu uses the viewport-aware width cap').toBeLessThan(tolerance);
+        expect(Math.abs(sample.right - sample.triggerRight), 'the folder menu aligns with the trigger right edge').toBeLessThan(tolerance);
+        expect(sample.left, 'the folder menu stays inside the left viewport edge').toBeGreaterThanOrEqual(-tolerance);
+        expect(sample.right, 'the folder menu stays inside the right viewport edge').toBeLessThanOrEqual(sample.viewport + tolerance);
+      }
       const folderRows = win.getByRole('menuitemradio');
       expect(await folderRows.count(), 'the session folder is listed once').toBe(1);
       expect((await folderRows.first().locator('.folder-choice-path').innerText()).replace(/\\/g, '/')).toBe(project.replace(/\\/g, '/'));
@@ -447,7 +529,7 @@ describe.runIf(enabled)('electron e2e: fork a worktree session', () => {
 
       // A session isolated in a worktree on the feat/ branch prefix, started from the dialog with no prompt.
       await openNewSession(win);
-      await win.locator('.harness-card', { has: win.locator('.harness-card-name', { hasText: /^Native loop$/ }) }).click();
+      await newSessionHarness(win, 'Claude Code (SDK)').click();
       const isolate = win.locator('.toggle', { hasText: 'Isolate in a git worktree' });
       await isolate.locator('.muted', { hasText: 'new branch in' }).waitFor({ timeout: 15_000 });
       await isolate.click();
@@ -465,7 +547,7 @@ describe.runIf(enabled)('electron e2e: fork a worktree session', () => {
       const srcRow = win.locator(`[data-session-id="${src.id}"]`);
       await srcRow.hover();
       await srcRow.locator('[aria-label="Fork session"]').click();
-      await win.locator('.dropdown-menu .menu-item', { hasText: 'Native' }).click();
+      await win.locator('.dropdown-menu .menu-item', { hasText: 'Claude' }).click();
       await expect.poll(async () => (await stored()).length, { timeout: 20_000 }).toBe(2);
 
       const fork = (await stored()).find((s) => s.forkedFrom === src.id)!;
