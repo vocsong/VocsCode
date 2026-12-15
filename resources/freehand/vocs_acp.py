@@ -120,13 +120,32 @@ class VocsServer(acp.Server):
         commands = usercommands.available(Path(cwd), project=self.project)
         conv.update(sessionUpdate='available_commands_update', availableCommands=[
             {'name': c['name'], 'description': c['description'], 'input': {'hint': 'arguments'}} for c in commands])
+        self.efforts = session.model_efforts(agent.cfg)
+        self.effort = agent.cfg.get('reasoning_effort')
+        result['configOptions'] = self.config_options()
         return result
 
+    def config_options(self):
+        if not self.efforts:
+            return []
+        return [dict(id='reasoning_effort', name='Reasoning effort', category='thought_level', type='select',
+                     currentValue=self.effort, options=[dict(value=v, name=v) for v in self.efforts])]
+
     def dispatch(self, method, params, rid):
+        if method == 'session/set_config_option':
+            if (acp.string(params, 'sessionId') not in self.sessions or params.get('configId') != 'reasoning_effort'
+                    or params.get('value') not in self.efforts):
+                raise acp.RpcError(-32602, 'Invalid FreeHand session or effort.')
+            self.effort = params['value']
+            return {'configOptions': self.config_options()}
         if method == 'session/prompt':
             conv = self.sessions.get(params.get('sessionId'))
             if not conv or not self.gate or conv.ctl.agent.pre_bash_hook is not self.gate:
                 raise acp.RpcError(-32000, 'FreeHand approval bridge is unavailable.')
+            # Vocs persists and restores this choice. Controller.configure would also
+            # change the user's FreeHand defaults. Never change an in-flight turn.
+            if self.efforts and not conv.active:
+                conv.ctl.agent.cfg['reasoning_effort'] = self.effort
             blocks = [b for b in params['prompt'] if b.get('type') == 'text']
             if blocks and blocks[-1]['text'].startswith('/'):
                 cwd = conv.ctl.cwd

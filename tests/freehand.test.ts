@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { HARNESSES, closestPermissionMode } from '../src/shared/harness-meta';
+import { HARNESSES, closestPermissionMode, effortOptionsFor } from '../src/shared/harness-meta';
 import { setupReadiness } from '../src/shared/setup-steps';
 import { sharedSkillSupported } from '../src/shared/shared-skills';
 import { CONTROL_HARNESSES } from '../src/shared/control';
@@ -32,4 +32,12 @@ it('offers FreeHand as a distinct managed harness with only enforceable permissi
   const input = { harness: harness!.id, name: 'FreeHand' };
   expect(setupReadiness({ ...input, availability: { available: false } }).next?.action).toMatchObject({ kind: 'install', id: 'freehand' });
   expect(setupReadiness({ ...input, availability: { available: true, authenticated: false } }).next?.action).toMatchObject({ kind: 'login', id: 'freehand' });
+});
+
+it('offers FreeHand model-specific reasoning effort without treating minimal as off', () => {
+  const harness = HARNESSES.find(h => h.id === 'freehand')!;
+  expect(harness.capabilities.effort).toBe(true);
+  expect(effortOptionsFor(harness, undefined)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+  expect(effortOptionsFor(harness, { supportedEfforts: ['medium', 'high'] })).toEqual(['medium', 'high']);
+  expect(effortOptionsFor(harness, { supportedEfforts: [] })).toEqual([]);
 });
