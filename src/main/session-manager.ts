@@ -10,6 +10,7 @@ import type {
   EffortLevel,
   HarnessId,
   HarnessRef,
+  MergeCard,
   ModelRef,
   PermissionMode,
   SessionConfig,
@@ -319,7 +320,12 @@ export class SessionManager {
 
   private readonly mergeGateway = new MergeGateway();
 
-  private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff'): boolean {
+  // A pending suggestion belongs to the session, not the adapter that posted it. Restore only
+  // on demand; ordinary turns and runtime starts never need to load the transcript for this.
+  private readonly pendingMerges = new WeakMap<SessionMeta, Map<string, MergeCard>>();
+  private readonly mergeReads = new WeakMap<ActiveSession, Promise<TranscriptItem[]>>();
+
+  private postMergeRequest(id: string, input: unknown, source: 'tool' | 'handoff', connected = () => true): boolean | Promise<boolean> {
     const meta = this.get(id);
     const active = this.active.get(id);
     if (!meta || !active || active.tearingDown || active.sharedSkillTurn || this.controlled.has(id) || isManagedSession(meta) ||
@@ -329,19 +335,48 @@ export class SessionManager {
     const parsed = mergeSuggestion.safeParse(input);
     if (!parsed.success) return false;
     const request = parsed.data;
-    for (const item of active.liveItems.values()) {
-      const previous = item.kind === 'info' && item.mergeRequest;
-      if (previous && !previous.outcome && previous.url === request.url && previous.head === request.head && previous.base === request.base) return true;
+    const pending = this.pendingMerges.get(meta);
+    if (!pending) {
+      const prefix = active.transcriptPrefixBytes;
+      const read = this.mergeReads.get(active) ?? this.deps.store.readTranscript(id);
+      this.mergeReads.set(active, read);
+      return read.then(items => {
+        if (this.active.get(id) !== active || this.get(id) !== meta || active.transcriptPrefixBytes !== prefix) return false;
+        if (!this.pendingMerges.has(meta)) {
+          const restored = new Map<string, MergeCard>();
+          for (const stored of items) {
+            // A dismissal or merge may have overtaken the read.
+            const item = active.liveItems.get(stored.id) ?? stored;
+            if (item.kind === 'info' && item.mergeRequest?.sessionId === id && !item.mergeRequest.outcome) restored.set(item.id, item.mergeRequest);
+          }
+          this.pendingMerges.set(meta, restored);
+        }
+        // Recheck ownership and switches, then check and insert without another await.
+        return connected() && this.postMergeRequest(id, request, source, connected);
+      }).catch(() => {
+        this.deps.log('warn', `[${id}] could not restore pending merge requests`);
+        return false;
+      }).finally(() => {
+        if (this.mergeReads.get(active) === read) this.mergeReads.delete(active);
+      });
     }
+    for (const previous of pending.values()) {
+      if (previous.url === request.url && previous.head === request.head && previous.base === request.base) return true;
+    }
+    const cardId = shortId('merge_');
+    const mergeRequest = { ...request, sessionId: id, source };
+    pending.set(cardId, mergeRequest);
     this.emit(id, { type: 'item.upsert', item: {
-      kind: 'info', level: 'info', id: shortId('merge_'), ts: Date.now(), text: `Merge requested: ${request.url} — ${request.summary}`,
-      mergeRequest: { ...request, sessionId: id, source }
+      kind: 'info', level: 'info', id: cardId, ts: Date.now(), text: `Merge requested: ${request.url} — ${request.summary}`,
+      mergeRequest
     } });
     return true;
   }
 
   resolveMergeCard(id: string, item: Extract<TranscriptItem, { kind: 'info' }>, outcome: 'merged' | 'dismissed'): void {
     if (!item.mergeRequest || item.mergeRequest.sessionId !== id || item.mergeRequest.outcome) throw new Error('This merge request is no longer pending.');
+    const meta = this.get(id);
+    if (meta) this.pendingMerges.get(meta)?.delete(item.id);
     this.emit(id, { type: 'item.upsert', item: { ...item, text: `Merge request ${outcome}: ${item.mergeRequest.url}`, mergeRequest: { ...item.mergeRequest, outcome } } });
   }
 
@@ -644,6 +679,7 @@ export class SessionManager {
         autoContinue: s.goalDefaults.autoContinue
       };
     }
+    this.pendingMerges.set(meta, new Map());
     await this.deps.store.upsert(meta);
     this.deps.log('info', `[${id}] session created: harness=${cfg.harness} model=${describeModel(meta.activeModel)} permissions=${cfg.permissionMode} cwd=${cwd}${worktreeBranch ? ` worktree=${worktreeBranch}` : ''}${meta.goal ? ' goal=yes' : ''}${meta.nativeGoal ? ` native-goal=${meta.nativeGoal}` : ''}`);
     this.deps.analytics.touchSession(meta);
@@ -1166,7 +1202,7 @@ export class SessionManager {
             sharedGitnexus: this.deps.sharedGitnexus,
             gitnexusProxyPath: this.deps.gitnexusProxyPath,
             mergeServerPath: this.deps.mergeServerPath,
-            mergeEndpoint: () => this.mergeGateway.open(id, available, (input) => this.postMergeRequest(id, input, 'tool')),
+            mergeEndpoint: () => this.mergeGateway.open(id, available, (input, connected) => this.postMergeRequest(id, input, 'tool', connected)),
             memoryServerPath: this.deps.memoryServerPath,
             memoryUserData: this.deps.memoryUserData,
             memoryGateway: (sessionId) => available() ? this.deps.memoryGateway?.(sessionId) ?? null : null,
@@ -1803,6 +1839,8 @@ export class SessionManager {
     active.dirty.clear();
     this.stream.resetCheckpoints(active);
     active.lastAssistantText = '';
+    this.pendingMerges.delete(meta);
+    this.mergeReads.delete(active);
     const rewrite = this.deps.store.rewriteTranscript(id, [...items.slice(0, index), revised]);
     active.transcriptPrefixBytes = this.deps.store.transcriptPrefixBytes(id);
     await rewrite;
@@ -2251,9 +2289,11 @@ export class SessionManager {
     if (active) {
       active.liveItems.clear();
       active.firstUpsertSeq?.clear();
+      this.mergeReads.delete(active);
       active.transcriptPrefixBytes = Promise.resolve(0);
       this.stream.resetCheckpoints(active);
     }
+    this.pendingMerges.delete(meta);
     await this.deps.store.rewriteTranscript(id, []);
     this.deps.log('info', `[${id}] transcript cleared`);
   }
@@ -2610,7 +2650,12 @@ export class SessionManager {
     if (active) active.mergeHandoffText = undefined;
     if (handoff && !skipFollowup && turn.status === 'completed' && (meta.config.harness === 'cursor' || meta.config.harness === 'codex-exec')) {
       const request = handoffSuggestion(handoff);
-      if (request) this.postMergeRequest(meta.id, request, 'handoff');
+      if (request) {
+        const posted = this.postMergeRequest(meta.id, request, 'handoff');
+        if (posted instanceof Promise) void posted.then(accepted => {
+          if (!accepted) this.deps.log('warn', `[${meta.id}] merge handoff reply did not produce a card`);
+        });
+      }
     }
     const scan = this.deps.scanTurnBuilders;
     if (!scan || !active || meta.archived || this.controlled.has(meta.id) || turn.status === 'interrupted') {
