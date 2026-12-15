@@ -166,7 +166,8 @@ export const HARNESSES: HarnessDescriptor[] = [
     docsUrl: 'https://github.com/microsoft/FreeHand',
     capabilities: {
       streaming: true, approvals: true, steer: false, queue: true, interrupt: true,
-      liveModelSwitch: false, effort: false, images: true, dropsUnsupportedImages: false,
+      liveModelSwitch: false, effort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      images: true, dropsUnsupportedImages: false,
       resume: true, fork: false, plan: true, costReporting: false, systemPrompt: false,
       mcp: 'client', slashCommands: 'listed', modelSource: 'harness',
       permissionModes: ['plan', 'ask', 'full-auto'],

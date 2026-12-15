@@ -60,6 +60,7 @@ def inspect_runtime(action):
     models = ui.offered_models(cfg)
     cache = session.models_cache().get('models') or {}
     print(json.dumps([{'id': name, 'provider': cfg['provider'], 'displayName': name,
+                       'supportedEfforts': session.model_efforts(cfg, name),
                        'isDefault': name == cfg.get('model'), 'contextWindow': session.context_window(name, cache=cache)}
                       for name in models if isinstance(name, str) and name]))
 
