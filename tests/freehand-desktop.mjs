@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as home, f['ThreadingHTTPServer'](('127.0.0.1
     print(home)
     for line in sys.stdin:
         body=json.dumps(fake.calls)
-        print(json.dumps({'skill':'Use the '+chr(96)+'personal'+chr(96)+' skill' in body, 'echo':'proof:VOCSMCP9137' in body, 'handoff':'previous message' in body, 'calls':len(fake.calls)}))
+        print(json.dumps({'skill':'Use the '+chr(96)+'personal'+chr(96)+' skill' in body, 'echo':'proof:VOCSMCP9137' in body, 'handoff':'previous message' in body, 'efforts':[c['reasoning']['effort'] for c in fake.calls]}))
     fake.shutdown()
 `, data], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
 let app;
@@ -74,15 +74,28 @@ try {
     await invoke('approvals:respond',{sessionId:id,requestId:item.request.id,decision:{optionId}});
   };
   const finished = n=>until(items=>items.filter(i=>i.kind==='turn' && i.status==='completed').length===n);
+  const catalog = await invoke('harness:models', { harness: 'freehand', refresh: true });
+  assert.deepEqual(catalog.models.find(m => m.id === 'fixture')?.supportedEfforts, ['low','medium','high','xhigh','max'], catalog.error);
+  const chooseEffort = async level => {
+    const win = await app.firstWindow();
+    const controls = win.locator('.composer .run-controls');
+    await controls.getByRole('button', {name:/^Model:/}).click({timeout:10000});
+    const group = controls.getByRole('group', {name:'Reasoning effort',exact:true});
+    await group.getByRole('menuitemradio', {name:level,exact:true}).click({timeout:10000});
+    await group.getByRole('menuitemradio', {name:level,exact:true,checked:true}).waitFor({timeout:10000});
+    await win.keyboard.press('Escape');
+  };
   await invoke('sessions:switchHarness',{id,harness:'freehand',model:{provider:'openai-responses',model:'fixture'}});
+  await chooseEffort('low');
   await send('/personal apple');
   await decide(/touch forbidden/,'deny');
   await decide(/mcp call fixture echo/,'allow');
   await finished(1);
   await assert.rejects(fs.stat(path.join(project,'forbidden')), {code:'ENOENT'});
   provider.stdin.write('report\n');
-  assert.deepEqual(JSON.parse(String((await once(provider.stdout,'data'))[0])),{skill:true,echo:true,handoff:true,calls:3});
+  assert.deepEqual(JSON.parse(String((await once(provider.stdout,'data'))[0])),{skill:true,echo:true,handoff:true,efforts:['low','low','low']});
   console.log('Native transcript → FreeHand, skill, denial and Windows MCP: OK');
+  await chooseEffort('xhigh');
   await send('interrupt');
   await decide(/sleep 60/,'allow');
   await delay(500);
@@ -92,6 +105,9 @@ try {
   invoke = await launch();
   await send('continue');
   await finished(2);
+  provider.stdin.write('report\n');
+  assert.deepEqual(JSON.parse(String((await once(provider.stdout,'data'))[0])).efforts,['low','low','low','xhigh','xhigh']);
+  console.log('FreeHand picker → provider, live switch and restart: OK');
   const items = await invoke('sessions:transcript');
   assert.deepEqual(items.filter(i=>i.kind==='user').map(i=>i.text),['previous message','/personal apple','interrupt','continue']);
   console.log('Interrupt, restart and exact continuation: OK');
