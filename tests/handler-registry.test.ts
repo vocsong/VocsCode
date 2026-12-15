@@ -864,6 +864,25 @@ describe('handler registry', () => {
     }
   });
 
+  it('rejects invalid dialog merges through desktop dispatch before running gh', async () => {
+    const { registry } = stubDeps();
+    const target = { sessionId: 's_test', url: 'https://github.com/acme/repo/pull/42' };
+    const request = { ...target, method: 'MERGE', head: 'a'.repeat(40), base: 'main', title: 'Merge', body: '' };
+    const capture = vi.spyOn(runtime, 'runCapture').mockRejectedValue(new Error('Unexpected gh invocation'));
+    try {
+      for (const invalid of [{ sessionId: 'missing' }, { url: 'https://example.com/acme/repo/pull/42' }, { cwd: 'override' }]) {
+        await expect(registry.invoke('git:mergePreview', { ...target, ...invalid }, 'desktop')).rejects.toThrow();
+        await expect(registry.invoke('git:mergePullRequest', { ...request, ...invalid }, 'desktop')).rejects.toThrow();
+      }
+      for (const invalid of [{ head: 'main' }, { method: 'ADMIN' }, { title: 'One\nTwo' }, { title: ' ' }]) {
+        await expect(registry.invoke('git:mergePullRequest', { ...request, ...invalid }, 'desktop')).rejects.toThrow();
+      }
+      expect(capture).not.toHaveBeenCalled();
+    } finally {
+      capture.mockRestore();
+    }
+  });
+
   it('reads a linked PR by its GitHub URL after the session worktree was removed', async () => {
     const { registry, deps } = stubDeps();
     const removedCheckout = path.join(ws, 'removed-worktree');

@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { FILE_PREVIEW_MAX_BYTES } from '../../shared/ipc';
+import { githubRepoFromUrl, parseGitHubPullRequestUrl } from '../../shared/github-pull-request';
 import {
   gitBranches,
   gitBranchesOverview,
@@ -189,7 +190,10 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
     return recordMerge(sessionId, r, base, head);
   });
 
-  const target = z.strictObject({ sessionId: z.string(), url: z.string() });
+  const target = z.strictObject({
+    sessionId: z.string(),
+    url: z.string().refine((url) => parseGitHubPullRequestUrl(url)?.url === url, 'Invalid GitHub pull request link.')
+  });
   handle('git:mergePreview', (input) => {
     const { sessionId, url } = target.parse(input);
     if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
@@ -201,7 +205,9 @@ export function registerGitFsHandlers(ctx: HandlerContext): void {
       title: z.string().trim().min(1).max(1024).regex(/^[^\r\n\0]+$/), body: z.string().max(65536)
     }).parse(input);
     if (!ordinaryMeta(sessionId)) throw new Error('Session not found');
-    return recordMerge(sessionId, await mergePullRequest(request), request.base);
+    // A linked PR can belong to another repository. Name it in the session and project history.
+    const label = `${githubRepoFromUrl(request.url)}#${parseGitHubPullRequestUrl(request.url)?.number}`;
+    return recordMerge(sessionId, await mergePullRequest(request), request.base, label);
   });
 
   handle('git:branches', ({ sessionId }) => gitBranches(cwdOf(sessionId)));

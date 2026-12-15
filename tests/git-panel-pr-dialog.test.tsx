@@ -246,11 +246,15 @@ describe('Git panel PR detail dialog', () => {
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge PR' }));
     });
 
-    const confirm = screen.getByRole('dialog');
-    expect(confirm.textContent).toContain('o/r');
+    const confirm = screen.getByRole('dialog', { name: 'Merge o/r#7' });
+    expect(confirm.textContent).toContain('feature/thing @ aaaaaaaa → develop');
     fireEvent.change(within(confirm).getByLabelText('Merge method'), { target: { value: 'MERGE' } });
     expect(screen.getByDisplayValue('Merge pull request #7 from o/feature/thing')).toBeTruthy();
+    invokeMock.mockClear();
     await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm merge' })); });
+    expect(invokeMock).toHaveBeenCalledWith('git:branchesOverview', { sessionId: 's1' });
+    expect(invokeMock).toHaveBeenCalledWith('git:pullRequests', { sessionId: 's1' });
+    expect(useStore.getState().toasts.some((t) => t.kind === 'success' && t.text === 'Merged #7')).toBe(true);
     expect(invokeMock).toHaveBeenCalledWith('git:mergePullRequest', {
       sessionId: 's1', url: PR.url, head: 'a'.repeat(40), base: 'develop', method: 'MERGE', title: 'Merge pull request #7 from o/feature/thing', body: 'Add the thing'
     });
