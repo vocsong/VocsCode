@@ -157,6 +157,47 @@ describe('Connect with Vocs registration', () => {
     expect(await host.isRegistered()).toBe(true);
   });
 
+  it.each([
+    ['enable loading', 'enable', 'load'], ['enable saving', 'enable', 'save'], ['signIn loading', 'signIn', 'load'], ['signIn saving', 'signIn', 'save']
+  ] as const)('stays off when disabled during %s credentials', async (_label, mode, phase) => {
+    const { relay: r, base } = await relay();
+    const seed = desktop();
+    await register(seed, base);
+    await seed.host.disable();
+    await until(() => r.connected().length === 0, 'the seed desktop to disconnect');
+    const snapshot = seed.secrets.get('remote-host')!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let holding = false;
+    let online = 0;
+    const secrets = new Map<string, string>([['remote-host', snapshot]]);
+    const host = new RemoteHost({
+      secrets: {
+        get: async (key) => {
+          if (phase === 'load' && key === 'remote-host' && !holding) { holding = true; await held; }
+          return secrets.get(key);
+        },
+        set: async (key, value) => {
+          if (phase === 'save' && key === 'remote-host' && !holding) { holding = true; await held; }
+          secrets.set(key, value);
+        }
+      },
+      pushState: () => undefined,
+      log: () => undefined,
+      onOnline: () => { online++; }
+    });
+    desktops.push(host);
+    const action = mode === 'enable' ? host.enable(base) : host.signIn(base, async () => undefined);
+    await until(() => holding, `${mode} credential ${phase} step to start`);
+    await host.disable();
+    release();
+    await action;
+    await sleep(200);
+    expect(host.state().status).toBe('off');
+    expect(online).toBe(0);
+    expect(r.connected()).toEqual([]);
+  });
+
   it('tells an unregistered computer to connect with Vocs instead of retrying', async () => {
     const { relay: r, base } = await relay();
     const d = desktop();

@@ -111,7 +111,8 @@ export class RemoteHost implements RemoteHostPort {
 
   /** Connects as an already registered computer (start-up resume). */
   async enable(relayUrl: string): Promise<void> {
-    await this.prepare(relayUrl);
+    const gen = await this.prepare(relayUrl);
+    if (gen === null || gen !== this.generation) return;
     await this.connect();
   }
 
@@ -120,12 +121,13 @@ export class RemoteHost implements RemoteHostPort {
    *  computer. Meanwhile this desktop polls the relay with the secret, and receives its credential
    *  sealed to its own key. An already registered computer just connects. */
   async signIn(relayUrl: string, open: (url: string) => Promise<void>, hostName = os.hostname() || 'desktop'): Promise<void> {
-    await this.prepare(relayUrl);
+    const gen = await this.prepare(relayUrl);
+    if (gen === null || gen !== this.generation) return;
     if (this.enrolled()) {
       await this.connect();
       return;
     }
-    await this.signInFlow.begin(relayUrl, open, hostName, this.generation);
+    await this.signInFlow.begin(relayUrl, open, hostName, gen);
   }
 
   async disable(): Promise<void> {
@@ -144,16 +146,23 @@ export class RemoteHost implements RemoteHostPort {
     this.signInFlow.cancel();
   }
 
-  /** Loads or creates this computer's identity for `relayUrl`, without connecting. */
-  private async prepare(relayUrl: string): Promise<void> {
+  /** Loads or creates this computer's identity for `relayUrl`, without connecting. Returns the
+   *  generation this start owns, or null when disable/close superseded it while preparing. */
+  private async prepare(relayUrl: string): Promise<number | null> {
     const endpoint = assertEndpointUrl(relayUrl);
     await this.disable();
+    const gen = this.generation;
     const stored = await this.loadCreds();
-    this.creds = stored ?? { identity: await generateIdentity(), relayUrl };
+    if (gen !== this.generation) return null;
+    const creds = stored ?? { identity: await generateIdentity(), relayUrl };
+    if (gen !== this.generation) return null;
+    this.creds = creds;
     this.creds.relayUrl = relayUrl;
     await this.saveCreds();
-    // The relay URL is configuration; tokens and keys stay out of the log.
+    // The relay URL is configuration; tokens and keys stay out of the log. Record the completed
+    // write even when the caller's generation check cancels the connection.
     this.deps.log('info', `remote: enabled for ${endpoint.origin} (${stored ? 'stored identity' : 'new identity'}${this.creds.deviceId ? ', registered' : ', not yet registered'})`);
+    return gen === this.generation ? gen : null;
   }
 
   /** The computers registered to this account, plus any browsers an older build paired. */
@@ -204,9 +213,13 @@ export class RemoteHost implements RemoteHostPort {
    *  Stop using it but keep the identity, so registering again reuses the same key. */
   private async forgetRegistration(creds: HostCredentials, detail: string, rejected?: string): Promise<void> {
     if (this.creds !== creds || (rejected !== undefined && creds.deviceToken !== rejected) || !creds.deviceToken) return;
+    const gen = this.generation;
     delete creds.deviceToken;
     this.relayClient.clearAccess();
     await this.saveCreds();
+    // The credential write happened even if disable/close superseded the connection meanwhile.
+    this.deps.log('warn', `remote: ${detail}`);
+    if (gen !== this.generation || this.creds !== creds) return;
     // Stop reconnecting with a credential the relay refuses; Connect with Vocs registers it again.
     this.generation++;
     const ws = this.ws;
@@ -214,7 +227,6 @@ export class RemoteHost implements RemoteHostPort {
     ws?.close();
     this.status = 'error';
     this.detail = detail;
-    this.deps.log('warn', `remote: ${detail}`);
     this.push();
   }
 
