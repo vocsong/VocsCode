@@ -313,3 +313,25 @@ describe('lint-suggest suggestFiles, budget slack, and CLI', () => {
     expect(strictStatus).toBe(1);
   });
 });
+
+describe('file selection', () => {
+  it('keeps ..name files and drops paths that leave the root', () => {
+    const root = path.resolve(os.tmpdir(), 'vocs-lint-root');
+    const read: string[] = [];
+    const result = suggestFiles(root, ['..foo/a.ts', '..foo/../../outside.ts', String.raw`..foo\..\..\back.ts`, '../x.ts', path.resolve(root, '..', 'y.ts'), './/src/main/git/working-tree.ts'], {
+      strictIndexCounts: {}, readText: (rel: string) => { read.push(rel); return ''; },
+    });
+    expect(result.files).toEqual(['..foo/a.ts', 'src/main/git/working-tree.ts']);
+    expect(read).toEqual(['..foo/a.ts', 'src/main/git/working-tree.ts']);
+  });
+
+  it.runIf(process.platform !== 'win32')('preserves a literal backslash in a POSIX checkout root', () => {
+    const root = '/tmp/vocs\\checkout';
+    const read: string[] = [];
+    const result = suggestFiles(root, [`${root}/src/a.ts`], {
+      strictIndexCounts: {}, readText: (rel: string) => { read.push(rel); return ''; },
+    });
+    expect(result.files).toEqual(['src/a.ts']);
+    expect(read).toEqual(['src/a.ts']);
+  });
+});

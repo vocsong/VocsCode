@@ -35,7 +35,7 @@ function readTargetPath() {
 function toRepoRel(filePath) {
   const abs = path.isAbsolute(filePath) ? filePath : path.resolve(REPO_ROOT, filePath);
   const rel = path.relative(REPO_ROOT, abs).split(path.sep).join('/');
-  if (!rel || rel.startsWith('..') || !existsSync(abs)) return undefined;
+  if (!rel || /^\.\.(?:\/|$)/.test(rel) || !existsSync(abs)) return undefined;
   return rel;
 }
 

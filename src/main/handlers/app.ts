@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { TEXT_EXPORT_MAX_BYTES } from '../../shared/ipc';
 import { HARNESSES } from '../../shared/harness-meta';
 import type { DoctorReport, HarnessAvailability, HarnessId, UpdateState } from '../../shared/types';
-import { isOutsideWorkspace } from '../harness/permissions';
+import { isOutsideWorkspace, requiresPathApproval } from '../harness/permissions';
 import { spawnTool } from '../harness/spawn';
 import { which } from '../runtime';
 import { errorMessage } from '../util/async';
@@ -53,8 +53,10 @@ export function registerAppHandlers(ctx: HandlerContext): void {
   handle('app:openPath', async ({ sessionId, path: p }) => {
     const m = workspaceMeta(sessionId);
     if (!m) return;
-    const target = path.isAbsolute(p) ? p : path.resolve(m.cwd, p);
-    if (isOutsideWorkspace(m.cwd, target, path)) return;
+    // Resolve to one collapsed absolute path before checking and launching: a raw `link/../x`
+    // spelling must neither bypass the containment check nor reach the OS launcher unchanged.
+    const target = path.resolve(m.cwd, p);
+    if (isOutsideWorkspace(m.cwd, target, path) || await requiresPathApproval(m.cwd, target)) return;
     await deps.desktop.openPath(target);
   });
 
@@ -95,8 +97,9 @@ export function registerAppHandlers(ctx: HandlerContext): void {
   handle('app:openInEditor', async ({ path: p, line, sessionId }) => {
     const session = workspaceMeta(sessionId);
     if (!session) return { ok: false, error: 'Session not found' };
-    const target = path.isAbsolute(p) ? p : path.resolve(session.cwd, p);
-    if (isOutsideWorkspace(session.config.projectRoot || session.cwd, target, path)) return { ok: false, error: 'Path is outside the session workspace' };
+    const root = session.config.projectRoot || session.cwd;
+    const target = path.resolve(session.cwd, p);
+    if (isOutsideWorkspace(root, target, path) || await requiresPathApproval(root, target)) return { ok: false, error: 'Path is outside the session workspace' };
     return launchEditor(target, line);
   });
 
