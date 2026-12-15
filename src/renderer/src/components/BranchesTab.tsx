@@ -17,12 +17,25 @@ import { askConfirm, askPrompt, Button, Dropdown, MenuItem, Spinner } from './ui
 export function BranchesTab({ session, cache }: { session: SessionMeta; cache: GitPanelCache }) {
   const preview = useStore((s) => s.gitPullRequestPreview?.sessionId === session.id ? s.gitPullRequestPreview : null);
   const closePreview = useStore((s) => s.closePullRequestPreview);
+  const polling = useGitPanelPolling({ sessionId: session.id, cwd: session.cwd, status: session.status, cache });
+  const onMerged = (number: number) => {
+    if (polling.liveVisit.current !== polling.visit) return;
+    useStore.getState().toast(`Merged #${number}`, 'success');
+    void polling.refresh();
+    void polling.refreshPrs();
+  };
   return (
     <>
-      <RepositoryGitTab session={session} cache={cache} />
+      <RepositoryGitTab session={session} polling={polling} onMerged={onMerged} />
       {preview && (
         <PrDialog
+          key={`${session.id}:${preview.url}`}
+          sessionId={session.id}
           number={preview.number}
+          onMerged={() => {
+            if (useStore.getState().gitPullRequestPreview === preview) closePreview();
+            onMerged(preview.number);
+          }}
           pr={preview.detail?.pr}
           comments={preview.detail?.comments ?? null}
           loadError={preview.detail?.error}
@@ -37,7 +50,11 @@ export function BranchesTab({ session, cache }: { session: SessionMeta; cache: G
   );
 }
 
-function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: GitPanelCache }) {
+function RepositoryGitTab({ session, polling, onMerged }: {
+  session: SessionMeta;
+  polling: ReturnType<typeof useGitPanelPolling>;
+  onMerged: (number: number) => void;
+}) {
   const toast = useStore((s) => s.toast);
   const setActive = useStore((s) => s.setActive);
   const canUseHarness = () => {
@@ -64,7 +81,7 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
     refreshPrs,
     refreshIssues,
     refreshAll
-  } = useGitPanelPolling({ sessionId, cwd, status: session.status, cache });
+  } = polling;
 
   /** Guided-setup state reported by GitSetup, for the housekeeping menu's "Set up GitHub" entry. */
   const [setup, setSetup] = useState<GitSetupStatus | null>(null);
@@ -136,25 +153,6 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
     });
     if (!ok) return;
     void act(invoke('git:merge', { sessionId: session.id, head: b.name }), `Merged ${b.name}`);
-  };
-
-  /** Merging from the PR list goes through the same gh path, pinned to the PR's head branch; both lists are refreshed after. Returns true when a merge was attempted (the user confirmed). */
-  const mergeListedPr = async (pr: GitPullRequest): Promise<boolean> => {
-    if (!pr.headRefName) return false;
-    const ok = await askConfirm({
-      title: `Merge PR #${pr.number}?`,
-      body: `${pr.title}\n\n${pr.headRefName} → ${pr.baseRefName ?? 'its target branch'}, via gh.`.trim(),
-      confirmLabel: 'Merge PR'
-    });
-    if (!ok) return false;
-    const r = await invoke('git:merge', { sessionId: session.id, head: pr.headRefName });
-    if (!r.ok) toast(r.output ?? 'Failed to merge the PR', 'error');
-    else {
-      toast(`Merged #${pr.number}`, 'success');
-      void refresh();
-      void refreshPrs();
-    }
-    return true;
   };
 
   /** Starts a review session on this repo: the PR table's New session action, no folder picker. */
@@ -410,8 +408,9 @@ function RepositoryGitTab({ session, cache }: { session: SessionMeta; cache: Git
             setSelectedPr(null);
             void invoke('app:openExternal', { url: selectedPr.url });
           }}
-          onMerge={async () => {
-            if (await mergeListedPr(selectedPr) && liveVisit.current === visit) setSelectedPr(null);
+          onMerged={() => {
+            setSelectedPr((current) => current === selectedPr ? null : current);
+            onMerged(selectedPr.number);
           }}
         />
       )}
