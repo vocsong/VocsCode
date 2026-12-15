@@ -323,6 +323,10 @@ export class CodexAppServerAdapter implements HarnessAdapter {
       const n = p as { itemId: string; delta: string };
       this.items.applyTextDelta(n.itemId, n.delta);
     });
+    onThreadNotification('turn/plan/updated', (p) => {
+      const n = p as { turnId?: string; plan?: unknown };
+      this.items.applyPlanUpdate(n.turnId, n.plan);
+    });
     const reasoningDelta = (p: unknown) => {
       const n = p as { itemId: string; delta: string };
       this.items.applyReasoningDelta(n.itemId, n.delta);

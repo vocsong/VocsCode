@@ -15,6 +15,7 @@ export async function buildSystemPrompt(cwd: string, opts: { planMode: boolean; 
       '- Before any edit or overwrite, use read_file this session for every page of the current version. Follow offsets; failed or stale reads don’t count. Reread after restart or stale errors. Your successful edits refresh coverage.',
       '- Prefer edit_file for small changes, write_file for new files. Never truncate rewrites. Paths default to the working directory.',
       '- Follow search truncation notices; omissions prove nothing. Check bash exit codes and timeouts. Inspect state before retrying timed-out mutations.',
+      '- For multi-step tasks, use update_plan to keep a short live checklist of pending, in_progress, and completed steps.',
       '- Verify, fix failures you caused, then summarize changes, checks and remaining work.'
     ].join('\n')
   );

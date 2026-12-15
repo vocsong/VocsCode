@@ -1,7 +1,7 @@
 /**
  * End-to-end approval flow: Pi in Ask mode → the agent proposes write →
  * an approval card appears → the test clicks "Allow once" → the file exists on disk and the
- * tool card shows the change, then Pi's grep tool verifies the file. Requires Pi on PATH. Supports the
+ * tool card shows the change, then Pi's rg search tool verifies the file. Requires Pi on PATH. Supports the
  * packaged executable. Gated by HARNESS_E2E=1; needs DEEPSEEK_API_KEY or OPENAI_API_KEY.
  */
 import os from 'node:os';
@@ -57,7 +57,7 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     await newSessionHarness(win, 'Pi (CLI / RPC)').click();
     await pickModel(win, process.env.DEEPSEEK_API_KEY ? 'deepseek/deepseek-v4-flash' : 'openai/gpt-5.4-mini');
     await win.getByLabel('Permissions', { exact: true }).selectOption('ask');
-    await win.fill('textarea[placeholder="What should the agent do?"]', 'Use write exactly once to create approved.txt containing exactly approved by vocs code (no newline). Then use grep exactly once with pattern "approved" and path "approved.txt" to verify it. Do not run other tools or narrate. Reply with exactly DONE.');
+    await win.fill('textarea[placeholder="What should the agent do?"]', 'Use write exactly once to create approved.txt containing exactly approved by vocs code (no newline). Then use the rg tool exactly once with pattern "approved" and path "approved.txt" to verify it. Do not run other tools or narrate. Reply with exactly DONE.');
     await win.click('button:has-text("Start session")');
 
     // The approval card must appear and the file must NOT exist yet.
@@ -86,10 +86,10 @@ describe.runIf(enabled)('electron e2e: approvals', () => {
     // The turn's work sits behind its header — one per stretch of work around the approval.
     for (const head of await win.locator('.work-head').all()) await head.click();
     expect(await win.locator('.tool-card').count()).toBe(2);
-    expect(await win.locator('.tool-name').allTextContents()).toEqual(['write', 'grep']);
+    expect(await win.locator('.tool-name').allTextContents()).toEqual(['Write file', 'Search files']);
     // Successful cards no longer show a status badge; the rendered state still distinguishes done from errors.
     expect(await win.locator('.tool-card.tool-done').count()).toBe(2);
-    const grep = win.locator('.tool-card').filter({ has: win.locator('.tool-name', { hasText: /^grep$/ }) });
+    const grep = win.locator('.tool-card').filter({ has: win.locator('.tool-name', { hasText: /^Search files$/ }) });
     await grep.getByRole('button').first().click();
     expect(await grep.innerText()).toContain('approved by vocs code');
     await win.getByRole('button', { name: 'Changes', exact: true }).click();
