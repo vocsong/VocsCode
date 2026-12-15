@@ -156,6 +156,8 @@ def run(home, server):
                 proc.stdin.close()
                 proc.wait(timeout=12)
                 assert proc.returncode == 0
+                assert json.loads((home / 'config.json').read_text()) == config
+                print('FreeHand defaults unchanged after shutdown: OK')
 
 
 if __name__ == '__main__':
