@@ -1,5 +1,20 @@
 # Operations
 
+## Updating a source checkout
+
+Run `npm run update` from an external terminal. On Windows, close the listed
+Vocs Code windows, preview and other tools running from this checkout's
+`node_modules`. The updater waits up to two minutes, then stops safely if
+they remain open. It never kills processes.
+
+The updater fast-forwards Git, sets aside dependencies and generated builds,
+installs from the lockfile, checks Electron and rebuilds before starting.
+If installation or build fails it restores the previous directories and removes
+partial outputs that didn't exist before. Git stays at the pulled commit.
+After an interruption, let any active update command finish, then retry
+`npm run update` to recover the backup. Leave `.vocs-update/` intact.
+To retry a failed launch without rebuilding, use `npm start -- --skipBuild`.
+
 ## Logs
 
 The main process log is `<userData>/logs/main.log` (implementation: `src/main/log.ts`):
