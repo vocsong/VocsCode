@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory() as home, f['ThreadingHTTPServer'](('127.0.0.1
     p=pathlib.Path(home)
     cfg=dict(provider='openai-responses',model='fixture',api_key_env='OFFLINE_TEST_KEY',api_base='http://127.0.0.1:'+str(fake.server_port),session_titles='off')
     (p/'config.json').write_text(json.dumps(cfg))
+    (p/'models.json').write_text(json.dumps(dict(models=dict(fixture=dict(pricing=dict(input=0.001,cached_input=0.0001,output=0.01))))))
     sk=p/'skills'/'personal'; sk.mkdir(parents=True)
     (sk/'SKILL.md').write_text('---\\nname: personal\\ndescription: Fixture\\n---\\nprivate skill body')
     fake.calls=[]
@@ -47,7 +48,7 @@ try {
   await fs.writeFile(path.join(root, 'settings.json'), JSON.stringify({ onboardingDone: true, recentProjects: [project], folders: [project],
     mcpServers: [{ id:'fixture', transport:'stdio', command:process.execPath, args:[path.resolve('tests/fixtures/mcp-echo-server.mjs')] }] }));
   await fs.writeFile(path.join(root, 'sessions.json'), JSON.stringify([{ id, title:'History', createdAt:1, updatedAt:1, cwd:project, status:'idle',
-    config:{harness:'native',projectRoot:project,permissionMode:'ask'},harnessRef:{nativeHistory:true},usage:{turns:0,costUsd:0,inputTokens:0,outputTokens:0} }]));
+    config:{harness:'native',projectRoot:project,permissionMode:'ask'},harnessRef:{nativeHistory:true},usage:{turns:0,costUsd:0,inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,reasoningTokens:0} }]));
   await fs.writeFile(path.join(sessionDir, 'transcript.jsonl'), JSON.stringify({kind:'user',id:'before',ts:1,text:'previous message'})+'\n');
   const launch = async () => {
     app = await electron.launch({ executablePath:createRequire(import.meta.url)('electron'), args:[path.resolve('out/main/index.js'),`--user-data-dir=${root}`], env });
@@ -95,6 +96,24 @@ try {
   provider.stdin.write('report\n');
   assert.deepEqual(JSON.parse(String((await once(provider.stdout,'data'))[0])),{skill:true,echo:true,handoff:true,efforts:['low','low','low']});
   console.log('Native transcript → FreeHand, skill, denial and Windows MCP: OK');
+  // Each priced fixture response: 100 input (40 cached), 10 output, $0.164. The first turn made three.
+  const tracked = async () => {
+    for (let i = 0; i < 80; i++) {
+      const usage = (await invoke('analytics:summary', { days: 0 })).sessions.find(s => s.id === id)?.usage;
+      if (usage?.turns >= 1) return usage;
+      await delay(120);
+    }
+    throw new Error('FreeHand usage never reached analytics');
+  };
+  const spent = await tracked();
+  assert.deepEqual([spent.inputTokens, spent.cacheReadTokens, spent.outputTokens], [180, 120, 30]);
+  assert.ok(Math.abs(spent.costUsd - 3 * 0.164) < 1e-9, String(spent.costUsd));
+  const usageWin = await app.firstWindow();
+  await usageWin.locator('aside.panel').getByRole('button', { name: 'Usage', exact: true }).click();
+  assert.equal(await usageWin.locator('.usage-hero-value').innerText(), '$0.49 recorded');
+  const tokens = usageWin.locator('.ukpi').filter({ has: usageWin.locator('.ukpi-label', { hasText: /^Tokens$/ }) });
+  assert.equal(await tokens.locator('.ukpi-sub').innerText(), '180 in · 30 out');
+  console.log('FreeHand tokens and spend in analytics and the Usage panel: OK');
   await chooseEffort('xhigh');
   await send('interrupt');
   await decide(/sleep 60/,'allow');
@@ -109,6 +128,11 @@ try {
   assert.deepEqual(JSON.parse(String((await once(provider.stdout,'data'))[0])).efforts,['low','low','low','xhigh','xhigh']);
   console.log('FreeHand picker → provider, live switch and restart: OK');
   const items = await invoke('sessions:transcript');
+  // The reloaded bridge counts spend from zero; its first turn must still add its own response.
+  const resumed = items.filter(i => i.kind === 'turn' && i.status === 'completed').at(-1);
+  assert.deepEqual([resumed.usage?.inputTokens, resumed.usage?.outputTokens], [60, 10]);
+  assert.ok(Math.abs(resumed.costUsd - 0.164) < 1e-9, String(resumed.costUsd));
+  console.log('FreeHand spend after a restart: OK');
   assert.deepEqual(items.filter(i=>i.kind==='user').map(i=>i.text),['previous message','/personal apple','interrupt','continue']);
   console.log('Interrupt, restart and exact continuation: OK');
 } finally {
