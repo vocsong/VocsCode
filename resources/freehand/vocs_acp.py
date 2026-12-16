@@ -181,7 +181,7 @@ class VocsServer(acp.Server):
         super().finish(rid, reply)
 
     def account(self, conv, reply):
-        """Send the context and spend meter, then the unreported tokens on the response (as ACP Usage)."""
+        """Send the context and spend meter, then the turn's tokens on its response (as ACP Usage)."""
         after, agent = counters(conv), conv.ctl.agent
         d = {k: max(after[k] - self.reported[k], 0) for k in COUNTERS}
         if not any(d.values()):
@@ -194,17 +194,17 @@ class VocsServer(acp.Server):
             self.spent = round(self.spent + d['cost_usd'], 6)
             meter['cost'] = dict(amount=self.spent, currency='USD')
         conv.update(**meter)
-        self.reported['cost_usd'] = after['cost_usd']
-        if 'result' not in reply:
-            # An ACP error has no usage field: the next response carries these tokens instead.
-            return reply
         self.reported = after
         # FreeHand counts cache reads and writes inside input_tokens; Vocs wants them apart.
         cached, written, out = d['cached_tokens'], d['cache_write_tokens'], d['output_tokens']
         fresh = max(d['input_tokens'] - cached - written, 0)
         usage = dict(inputTokens=fresh, cachedReadTokens=cached, cachedWriteTokens=written, outputTokens=out,
                      thoughtTokens=d['reasoning_tokens'], totalTokens=fresh + cached + written + out)
-        return {**reply, 'result': {**reply['result'], 'usage': usage}}
+        if 'result' in reply:
+            return {**reply, 'result': {**reply['result'], 'usage': usage}}
+        # A failed turn spent tokens too. ACP errors have no usage field, so they go in the error's data.
+        data = reply['error'].get('data')
+        return {**reply, 'error': {**reply['error'], 'data': {**(data if isinstance(data, dict) else {}), 'usage': usage}}}
 
 
 def serve(provider='', model=''):

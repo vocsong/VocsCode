@@ -184,15 +184,16 @@ def run(home, server):
                 result, updates = exchange(proc, 'session/prompt', prompt)
                 assert_usage(result, updates, 1, None)
                 print('unpriced turn reports tokens without spend: OK')
-                # A failed turn keeps its spend, and its tokens arrive on the next response.
+                # A failed turn reports its own spend and tokens; the next turn reports only its own.
                 prices.write_text(priced)
                 server.steps = ['printf ok', 'fail']
-                _, updates = exchange(proc, 'session/prompt', prompt, ('printf ok', 'allow'), fails=True)
-                assert_usage({}, updates, None, 4 * 0.164)
+                error, updates = exchange(proc, 'session/prompt', prompt, ('printf ok', 'allow'), fails=True)
+                assert error['code'] == -32603, error
+                assert_usage(error['data'], updates, 1, 4 * 0.164)
                 server.steps = [None]
                 result, updates = exchange(proc, 'session/prompt', prompt)
-                assert_usage(result, updates, 2, 5 * 0.164)
-                print('failed turn spend and carried tokens after unpriced history: OK')
+                assert_usage(result, updates, 1, 5 * 0.164)
+                print('failed turn usage, and spend after unpriced history: OK')
                 for choice in ('deny', 'allow', 'cancel'):
                     command = f'printf done > {choice}'
                     server.steps = [command, None]

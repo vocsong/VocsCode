@@ -116,7 +116,8 @@ class FakeAcpAgent {
       .then(() => handler(msg.params as AnyRecord, msg.id))
       .then(
         (result) => this.write({ jsonrpc: '2.0', id: msg.id, result }),
-        (e: unknown) => this.write({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e instanceof Error ? e.message : String(e) } })
+        (e: unknown) => this.write({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: e instanceof Error ? e.message : String(e),
+          ...(e && typeof e === 'object' && 'data' in e ? { data: e.data } : {}) } })
       );
   }
 
@@ -280,6 +281,29 @@ describe('acp adapter', () => {
     expect(turns.map((t) => [t.usage?.inputTokens, t.usage?.outputTokens])).toEqual([[60, 10], [60, 10]]);
     expect(turns[0].costUsd).toBeCloseTo(0.25, 12);
     expect(turns[1].costUsd).toBeCloseTo(0.15, 12);
+  });
+
+  it('records the tokens and spend a failed FreeHand turn reports on its error', async () => {
+    const h = makeHarness({ harness: 'freehand', permissionMode: 'ask' });
+    h.agent.on('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'vocs-freehand-gated-v1', version: '0.1.5' } }));
+    h.agent.on('session/new', () => ({ sessionId: 'fh' }));
+    h.agent.on('session/prompt', ({ sessionId }) => {
+      h.agent.notify('session/update', { sessionId, update: { sessionUpdate: 'usage_update', used: 900, size: 1_000, cost: { amount: 0.164, currency: 'USD' } } });
+      // ACP errors have no usage field, so the bridge sends the failed turn's tokens in the error's data.
+      throw Object.assign(new Error('The Freehand turn failed or reached a usage limit.'), {
+        data: { usage: { inputTokens: 60, cachedReadTokens: 40, cachedWriteTokens: 0, outputTokens: 10, thoughtTokens: 4, totalTokens: 110 } }
+      });
+    });
+    await h.adapter.start();
+    await h.adapter.send({ text: 'fails' });
+    await vi.waitFor(() => expect(h.adapter.busy).toBe(false));
+
+    const usage = h.events.filter((e): e is Extract<SessionEvent, { type: 'usage' }> => e.type === 'usage');
+    expect(usage.at(-1)?.totals).toMatchObject({ inputTokens: 60, cacheReadTokens: 40, outputTokens: 10, reasoningTokens: 4, turns: 0 });
+    expect(usage.at(-1)?.totals.costUsd).toBeCloseTo(0.164, 12);
+    const [turn] = turnItems(h.items);
+    expect([turn.status, turn.usage?.inputTokens, turn.usage?.outputTokens]).toEqual(['failed', 60, 10]);
+    expect(turn.costUsd).toBeCloseTo(0.164, 12);
   });
 
   it('routes FreeHand MCP through an approved Bash call and revokes the binding when it ends', async () => {
