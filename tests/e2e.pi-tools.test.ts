@@ -458,21 +458,30 @@ export default (pi) => {
       for (const expected of cases) await decided.filter({ hasText: expected.comment }).waitFor({ state: 'visible', timeout: 20_000 });
       expect(await decided.count()).toBe(cases.length);
 
-      // Unlike a question, the handoff must settle before the user responds, even in Full.
+      // Unlike a question, the merge request must settle before the user responds, even in Full.
       const merge = { url: 'https://github.com/acme/repo/pull/7', head: 'a'.repeat(40), base: 'main', summary: 'Ship the widget.', reason: 'Owner review.' };
-      await invoke(win, 'sessions:send', { id, input: { text: JSON.stringify({ calls: [
-        { id: 'request-merge', name: 'mcp__vocs_merge__request_pr_merge', arguments: merge }
-      ] }) } });
-      await expect.poll(async () => (await invoke(win, 'sessions:transcript', { id })).filter(item => item.kind === 'turn').length,
-        { timeout: 40_000 }).toBe(4);
-      const posted = await invoke(win, 'sessions:transcript', { id });
-      expect(tool(posted, 'request-merge').output).toContain('Not merged');
-      expect(posted.filter(item => item.kind === 'info' && item.mergeRequest)).toMatchObject([{ mergeRequest: { ...merge, source: 'tool', sessionId: id } }]);
+      const requestMerge = async (toolId: string, turns: number) => {
+        await invoke(win, 'sessions:send', { id, input: { text: JSON.stringify({ calls: [
+          { id: toolId, name: 'mcp__vocs_merge__request_pr_merge', arguments: merge }
+        ] }) } });
+        await expect.poll(async () => (await invoke(win, 'sessions:transcript', { id })).filter(item => item.kind === 'turn').length,
+          { timeout: 40_000 }).toBe(turns);
+        const posted = await invoke(win, 'sessions:transcript', { id });
+        expect(tool(posted, toolId).output).toContain('Not merged');
+        return posted.filter(item => item.kind === 'info' && item.mergeRequest);
+      };
+      const original = await requestMerge('request-merge', 4);
+      expect(original).toMatchObject([{ mergeRequest: { ...merge, source: 'tool', sessionId: id } }]);
       win = await restart();
       await win.getByTestId('session-row').filter({ hasText: 'Pi structured questions' }).click();
+      expect(await requestMerge('repeat-merge', 5)).toEqual(original);
       const handoff = win.getByRole('region', { name: 'Pull request handoff' });
       await handoff.getByRole('button', { name: 'Dismiss' }).click();
       await handoff.getByText('Merge request dismissed').waitFor();
+      expect(await requestMerge('request-again', 6)).toMatchObject([
+        { mergeRequest: { outcome: 'dismissed' } }, { mergeRequest: { ...merge, sessionId: id } }
+      ]);
+      await handoff.getByRole('button', { name: 'Dismiss' }).waitFor();
     } finally {
       await app?.close();
       await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

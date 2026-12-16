@@ -129,6 +129,16 @@ export function acpTurnUsage(raw: unknown): TurnUsage | undefined {
   return Object.values(usage).some((v) => v !== undefined) ? usage : undefined;
 }
 
+/**
+ * Token usage a failed `session/prompt` carries in its JSON-RPC error data. ACP errors have no usage
+ * field, so the FreeHand bridge (resources/freehand/vocs_acp.py) puts the failed turn's usage there.
+ */
+export function acpErrorUsage(error: unknown): TurnUsage | undefined {
+  if (!error || typeof error !== 'object' || !('data' in error)) return undefined;
+  const data = error.data;
+  return data && typeof data === 'object' && 'usage' in data ? acpTurnUsage(data.usage) : undefined;
+}
+
 export function mapAcpStopReason(stop: string | undefined): {
   status: Extract<TranscriptItem, { kind: 'turn' }>['status'];
   error?: string;

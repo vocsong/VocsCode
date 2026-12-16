@@ -53,17 +53,25 @@ const quotaReply: SubscriptionLimits = { groups: [{ name: 'Codex', buckets: [
 const connected = { available: true, authenticated: true, authMethod: 'subscription' } as const;
 
 describe('Usage panel', () => {
-  it('shows missing FreeHand billing as unavailable and preserves any prior recorded spend', () => {
+  it('shows FreeHand tokens with its spend as recorded, never an unpriced turn as free', () => {
     vi.stubGlobal('harness', { invoke: vi.fn() });
     const base = session();
     const meta = session({ config: { ...base.config, harness: 'freehand', maxBudgetUsd: 5 }, usage: { ...base.usage, costUsd: 0, turns: 1 } });
-    const { rerender } = render(<SessionUsage session={meta} items={[]} />);
+    const { container, rerender } = render(<SessionUsage session={meta} items={[]} />);
     expect(screen.getByText('Unavailable', { exact: true })).toBeTruthy();
-    expect(screen.getByText(/FreeHand does not report/)).toBeTruthy();
+    expect(screen.getByText('FreeHand reports charges only for models it can price.')).toBeTruthy();
     expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
     expect(screen.queryByText(/\$0\.00/)).toBeNull();
-    rerender(<SessionUsage session={{ ...meta, usage: { ...meta.usage, costUsd: 1.25 } }} items={[]} />);
-    expect(screen.getByText('$1.25 recorded')).toBeTruthy();
+    // Spend from earlier harnesses or priced turns, then an unpriced FreeHand turn that reported only tokens.
+    const unpriced: TranscriptItem[] = [
+      { id: 'fh-turn', kind: 'turn', ts: T, status: 'completed', durationMs: 4000, costUsd: 0, usage: { inputTokens: 600, outputTokens: 100, costUsd: 0 } }
+    ];
+    rerender(<SessionUsage session={{ ...meta, usage: { ...meta.usage, inputTokens: 600, outputTokens: 100, costUsd: 1.25 } }} items={unpriced} />);
+    expect(container.querySelector('.usage-hero-value')?.textContent).toBe('$1.25 recorded');
+    expect(screen.getByText('600 in · 100 out')).toBeTruthy();
+    expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: 'Cost' })).toBeNull();
+    expect(screen.queryByText(/\$0\.00/)).toBeNull();
   });
 
   it('does not display missing Cursor spend as a zero charge', () => {

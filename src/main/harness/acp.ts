@@ -11,6 +11,7 @@ import { acpModelCatalog, decodeAcpModelValue, findEffortOption, findModelOption
 import { buildAcpElicitationResponse, planAcpFormElicitation } from './acp-elicitation';
 import {
   acpChangesFromContent,
+  acpErrorUsage,
   acpHarnessCommands,
   acpToolHint,
   acpTurnUsage,
@@ -156,6 +157,8 @@ export class AcpAdapter implements HarnessAdapter {
       let res: { sessionId: string; configOptions?: unknown[] | null; modes?: acp.SessionModeState | null } | null = null;
       if (this.id === 'freehand' && meta.harnessRef.acpSessionId) {
         // FreeHand loads the exact session or fails. Never silently start an empty conversation.
+        // Its bridge reports spend from its own start (resources/freehand/vocs_acp.py), even on load.
+        this.usage.beginProcess();
         const sessionId = meta.harnessRef.acpSessionId;
         const r = await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
         res = { sessionId, configOptions: r.configOptions };
@@ -581,7 +584,7 @@ export class AcpAdapter implements HarnessAdapter {
       (e) => {
         if (this.prompt !== turn || turn.recovering) return;
         const error = this.id === 'antigravity' && isAntigravityAuthRequired(e) ? ANTIGRAVITY_SIGN_IN_MESSAGE : errorMessage(e);
-        this.finishPrompt(turn, 'failed', error, false);
+        this.finishPrompt(turn, 'failed', error, false, acpErrorUsage(e));
         this.drainQueue();
       }
     );
@@ -599,7 +602,8 @@ export class AcpAdapter implements HarnessAdapter {
     }
     if (reported) this.usage.addUsage({ ...reported, costUsd: this.estimateTurnCost(reported) });
     const completed = this.usage.finishTurn(count);
-    if (count) this.ctx.emit({ type: 'usage', totals: completed.totals });
+    // A failed turn isn't counted, but tokens it reported still belong in the session totals.
+    if (count || reported) this.ctx.emit({ type: 'usage', totals: completed.totals });
     // Only a turn the agent reported tokens for carries them, so an agent that reports none never
     // shows a 0-token turn or contributes a speed sample.
     const usage = reported ? completed.usage : undefined;

@@ -8,7 +8,7 @@ interface Endpoint { url: string; token: string }
 export class MergeGateway {
   private readonly sessions = new Map<string, { endpoint: Promise<Endpoint | null>; close: () => void }>();
 
-  open(id: string, current: () => boolean, post: (input: unknown) => boolean): Promise<Endpoint | null> {
+  open(id: string, current: () => boolean, post: (input: unknown, connected: () => boolean) => boolean | Promise<boolean>): Promise<Endpoint | null> {
     if (!current()) return Promise.resolve(null);
     const existing = this.sessions.get(id);
     if (existing) return existing.endpoint;
@@ -28,7 +28,10 @@ export class MergeGateway {
           if (size > 16_384) { res.writeHead(413).end(); return; }
           chunks.push(chunk);
         }
-        const accepted = !revoked && current() && post(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        // A cold transcript lookup can outlive the bridge's five-second request.
+        const deadline = performance.now() + 5000;
+        const connected = () => !res.destroyed && performance.now() < deadline;
+        const accepted = !revoked && current() && await post(JSON.parse(Buffer.concat(chunks).toString('utf8')), connected);
         res.writeHead(accepted ? 204 : 400).end();
       } catch { res.writeHead(400).end(); }
     });

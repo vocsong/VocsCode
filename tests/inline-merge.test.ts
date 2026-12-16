@@ -62,6 +62,10 @@ it('delivers the real MCP tool only to supported harnesses, scopes it and never 
         current = false;
         expect((await connection.call('request_pr_merge', suggestion)).isError).toBe(true);
         expect(received).toEqual([suggestion]);
+        gateway.revoke('s');
+        const disconnected = await connection.call('request_pr_merge', suggestion);
+        expect(disconnected.isError).toBe(true);
+        expect(disconnected.output).toContain('Could not confirm delivery');
       } finally { await connection.close(); }
     }
     expect((await resolveForSession({ ...scope, harness: 'pi', readOnly: true }, deps)).some(s => s.def.id === 'vocs-merge')).toBe(false);
