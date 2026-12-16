@@ -10,6 +10,14 @@ import uuid
 
 from freehand import acp, session, usercommands
 
+# FreeHand totals these in Agent.meta from each provider response but its ACP server never sends them.
+COUNTERS = ('input_tokens', 'cached_tokens', 'cache_write_tokens', 'output_tokens', 'reasoning_tokens', 'cost_usd')
+
+
+def counters(conv):
+    meta = conv.ctl.agent.meta
+    return {k: meta.get(k) or 0 for k in COUNTERS}
+
 
 class HostSlot:
     """Keep FreeHand's session socket and lease, but route tools over the private ACP pipe."""
@@ -45,6 +53,9 @@ class VocsServer(acp.Server):
         self.loading = False
         self.grants = {}
         self.gate = None
+        self.turn = None      # (request id, conversation) of the running prompt
+        self.reported = None  # Agent.meta counters already reported to Vocs
+        self.spent = 0.0      # this process's spend; Vocs declares a new epoch for every bridge it starts
         super().__init__(lambda msg: None if self.loading and msg.get('method') == 'session/update' else write(msg), overrides)
 
     def receive(self, raw):
@@ -105,6 +116,8 @@ class VocsServer(acp.Server):
         finally:
             self.loading = False
         conv = self.sessions[params['sessionId'] if load else result['sessionId']]
+        # Loading restored the session's lifetime counters; Vocs already holds those.
+        self.reported = counters(conv)
         agent = conv.ctl.agent
         previous = agent.pre_bash_hook
         if not callable(previous):
@@ -152,10 +165,46 @@ class VocsServer(acp.Server):
                 trusted = self.project and session.trust(cwd) is True
                 text = blocks[-1]['text']
                 blocks[-1]['text'] = usercommands.expand(cwd, text, project=trusted) or text
+            if not conv.active:
+                # Set before dispatching: a fast turn can finish before dispatch returns.
+                self.turn = (rid, conv)
         result = super().dispatch(method, params, rid)
         if method == 'initialize':
             result['agentInfo']['name'] = 'vocs-freehand-gated-v1'
         return result
+
+    def finish(self, rid, reply):
+        turn = self.turn
+        if turn is not None and turn[0] == rid:
+            self.turn = None
+            reply = self.account(turn[1], reply)
+        super().finish(rid, reply)
+
+    def account(self, conv, reply):
+        """Send the context and spend meter, then the turn's tokens on its response (as ACP Usage)."""
+        after, agent = counters(conv), conv.ctl.agent
+        d = {k: max(after[k] - self.reported[k], 0) for k in COUNTERS}
+        if not any(d.values()):
+            return reply
+        meter = dict(sessionUpdate='usage_update', used=agent.meta.get('last_context_tokens') or 0,
+                     size=agent.cfg.get('context_window') or 0)
+        # Only a priced response adds to cost_usd. FreeHand's cost_known flag stays False for good after
+        # one unpriced response, so judge this turn by its own spend. Unknown spend is omitted, not zero.
+        if d['cost_usd'] > 0:
+            self.spent = round(self.spent + d['cost_usd'], 6)
+            meter['cost'] = dict(amount=self.spent, currency='USD')
+        conv.update(**meter)
+        self.reported = after
+        # FreeHand counts cache reads and writes inside input_tokens; Vocs wants them apart.
+        cached, written, out = d['cached_tokens'], d['cache_write_tokens'], d['output_tokens']
+        fresh = max(d['input_tokens'] - cached - written, 0)
+        usage = dict(inputTokens=fresh, cachedReadTokens=cached, cachedWriteTokens=written, outputTokens=out,
+                     thoughtTokens=d['reasoning_tokens'], totalTokens=fresh + cached + written + out)
+        if 'result' in reply:
+            return {**reply, 'result': {**reply['result'], 'usage': usage}}
+        # A failed turn spent tokens too. ACP errors have no usage field, so they go in the error's data.
+        data = reply['error'].get('data')
+        return {**reply, 'error': {**reply['error'], 'data': {**(data if isinstance(data, dict) else {}), 'usage': usage}}}
 
 
 def serve(provider='', model=''):
