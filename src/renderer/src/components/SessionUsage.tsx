@@ -70,7 +70,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
   const stats = useMemo(() => sessionUsageStats(session, items ?? EMPTY), [session, items]);
   const [view, setView] = useState<DetailView>('turns');
   const u = session.usage;
-  const spendUnavailable = !hasSessionSpend(session.config.harness, u.costUsd);
+  const spendUnavailable = !hasSessionSpend(session.config.harness);
   // The same total every analytics tab shows: reasoning is a subset of output as the providers
   // report it, so adding it here counted those tokens twice.
   const tokens = totalTokens(u);

@@ -53,8 +53,9 @@ class VocsServer(acp.Server):
         self.loading = False
         self.grants = {}
         self.gate = None
-        self.turn = None    # (request id, conversation, counters when the prompt arrived)
-        self.spent = 0.0    # this process's spend; Vocs declares a new epoch for every bridge it starts
+        self.turn = None      # (request id, conversation) of the running prompt
+        self.reported = None  # Agent.meta counters already reported to Vocs
+        self.spent = 0.0      # this process's spend; Vocs declares a new epoch for every bridge it starts
         super().__init__(lambda msg: None if self.loading and msg.get('method') == 'session/update' else write(msg), overrides)
 
     def receive(self, raw):
@@ -115,6 +116,8 @@ class VocsServer(acp.Server):
         finally:
             self.loading = False
         conv = self.sessions[params['sessionId'] if load else result['sessionId']]
+        # Loading restored the session's lifetime counters; Vocs already holds those.
+        self.reported = counters(conv)
         agent = conv.ctl.agent
         previous = agent.pre_bash_hook
         if not callable(previous):
@@ -164,7 +167,7 @@ class VocsServer(acp.Server):
                 blocks[-1]['text'] = usercommands.expand(cwd, text, project=trusted) or text
             if not conv.active:
                 # Set before dispatching: a fast turn can finish before dispatch returns.
-                self.turn = (rid, conv, counters(conv))
+                self.turn = (rid, conv)
         result = super().dispatch(method, params, rid)
         if method == 'initialize':
             result['agentInfo']['name'] = 'vocs-freehand-gated-v1'
@@ -174,30 +177,34 @@ class VocsServer(acp.Server):
         turn = self.turn
         if turn is not None and turn[0] == rid:
             self.turn = None
-            reply = self.account(turn[1], turn[2], reply)
+            reply = self.account(turn[1], reply)
         super().finish(rid, reply)
 
-    def account(self, conv, before, reply):
-        """Send the context and spend meter, then this turn's tokens on its response (as ACP Usage)."""
+    def account(self, conv, reply):
+        """Send the context and spend meter, then the unreported tokens on the response (as ACP Usage)."""
         after, agent = counters(conv), conv.ctl.agent
-        d = {k: max(after[k] - before[k], 0) for k in COUNTERS}
+        d = {k: max(after[k] - self.reported[k], 0) for k in COUNTERS}
         if not any(d.values()):
             return reply
-        # FreeHand counts cache reads and writes inside input_tokens; Vocs wants them apart.
-        cached, written, out = d['cached_tokens'], d['cache_write_tokens'], d['output_tokens']
-        fresh = max(d['input_tokens'] - cached - written, 0)
         meter = dict(sessionUpdate='usage_update', used=agent.meta.get('last_context_tokens') or 0,
                      size=agent.cfg.get('context_window') or 0)
-        # A model FreeHand cannot price has no spend, which is not a zero charge.
-        if agent.meta.get('cost_known', True):
+        # Only a priced response adds to cost_usd. FreeHand's cost_known flag stays False for good after
+        # one unpriced response, so judge this turn by its own spend. Unknown spend is omitted, not zero.
+        if d['cost_usd'] > 0:
             self.spent = round(self.spent + d['cost_usd'], 6)
             meter['cost'] = dict(amount=self.spent, currency='USD')
         conv.update(**meter)
-        if 'result' in reply:
-            usage = dict(inputTokens=fresh, cachedReadTokens=cached, cachedWriteTokens=written, outputTokens=out,
-                         thoughtTokens=d['reasoning_tokens'], totalTokens=fresh + cached + written + out)
-            reply = {**reply, 'result': {**reply['result'], 'usage': usage}}
-        return reply
+        self.reported['cost_usd'] = after['cost_usd']
+        if 'result' not in reply:
+            # An ACP error has no usage field: the next response carries these tokens instead.
+            return reply
+        self.reported = after
+        # FreeHand counts cache reads and writes inside input_tokens; Vocs wants them apart.
+        cached, written, out = d['cached_tokens'], d['cache_write_tokens'], d['output_tokens']
+        fresh = max(d['input_tokens'] - cached - written, 0)
+        usage = dict(inputTokens=fresh, cachedReadTokens=cached, cachedWriteTokens=written, outputTokens=out,
+                     thoughtTokens=d['reasoning_tokens'], totalTokens=fresh + cached + written + out)
+        return {**reply, 'result': {**reply['result'], 'usage': usage}}
 
 
 def serve(provider='', model=''):

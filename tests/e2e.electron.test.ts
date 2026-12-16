@@ -114,8 +114,13 @@ async function runScenario(win: Page): Promise<void> {
   await win.waitForSelector('.changes', { timeout: 10_000 });
   await win.click('.panel-tab:has-text("Usage")');
   await win.waitForSelector('[data-testid="usage-panel"]');
-  // FreeHand reports spend only for models it can price.
-  expect(await win.locator('.usage-hero-value').innerText()).toMatch(harness === 'cursor' ? /^Unavailable$/ : harness === 'freehand' ? /^(\$|Unavailable$)/ : /\$/);
+  // FreeHand prices only the models it knows, so its spend shows as recorded or unavailable; its tokens always arrive.
+  expect(await win.locator('.usage-hero-value').innerText()).toMatch(harness === 'cursor' ? /^Unavailable$/ : harness === 'freehand' ? /^(Unavailable|\$[\d.]+ recorded)$/ : /\$/);
+  if (harness === 'freehand') {
+    const tokens = win.locator('.ukpi').filter({ has: win.locator('.ukpi-label', { hasText: /^Tokens$/ }) });
+    expect(await tokens.locator('.ukpi-value').innerText()).not.toBe('—');
+    expect(await tokens.locator('.ukpi-sub').innerText()).toMatch(/ in · .* out$/);
+  }
   // The live turn produced one column in the activity chart and one row in its table twin.
   expect(await win.locator('.uturn').count()).toBeGreaterThanOrEqual(1);
   expect(await win.locator('.uturn-row').count()).toBeGreaterThanOrEqual(1);

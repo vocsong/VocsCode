@@ -31,6 +31,12 @@ class Provider(BaseHTTPRequestHandler):
         number = len(self.server.calls)
         self.server.calls.append(body)
         command = self.server.steps.pop(0)
+        if command == 'fail':
+            self.send_response(500)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"scripted failure"}}')
+            return
         if command:
             item = dict(type='function_call', name='bash', id=f'fc_{number}', call_id=f'call_{number}',
                         arguments=json.dumps({'command': command}))
@@ -53,7 +59,7 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
 
 
-def exchange(proc, method, params, decision=None):
+def exchange(proc, method, params, decision=None, fails=False):
     def send(**msg):
         proc.stdin.write((json.dumps(dict(jsonrpc='2.0', **msg)) + '\n').encode())
     send(id=1, method=method, params=params)
@@ -79,28 +85,36 @@ def exchange(proc, method, params, decision=None):
         elif msg.get('method') == 'session/update':
             updates.append(msg['params']['update'])
         else:
-            assert msg['id'] == 1 and decision is None and 'result' in msg, msg
-            return msg['result'], updates
+            assert msg['id'] == 1 and decision is None and ('error' if fails else 'result') in msg, msg
+            return msg['error' if fails else 'result'], updates
 
 
 def assert_usage(result, updates, calls, spent):
-    """Each scripted call: 100 input (40 cached), 10 output (4 reasoning) at $0.164."""
-    assert result.get('usage') == dict(inputTokens=60 * calls, cachedReadTokens=40 * calls, cachedWriteTokens=0,
-                                       outputTokens=10 * calls, thoughtTokens=4 * calls, totalTokens=110 * calls), result
+    """Each priced scripted call: 100 input (40 cached), 10 output (4 reasoning) at $0.164. spent=None: unpriced."""
+    if calls is None:
+        assert 'usage' not in result, result
+    else:
+        assert result.get('usage') == dict(inputTokens=60 * calls, cachedReadTokens=40 * calls, cachedWriteTokens=0,
+                                           outputTokens=10 * calls, thoughtTokens=4 * calls, totalTokens=110 * calls), result
     meter = [u for u in updates if u['sessionUpdate'] == 'usage_update']
     assert len(meter) == 1 and meter[0]['size'] == 1000 and meter[0]['used'] > 0, meter
-    assert meter[0]['cost']['currency'] == 'USD' and abs(meter[0]['cost']['amount'] - spent) < 1e-9, meter
+    if spent is None:
+        assert 'cost' not in meter[0], meter
+    else:
+        assert meter[0]['cost']['currency'] == 'USD' and abs(meter[0]['cost']['amount'] - spent) < 1e-9, meter
 
 
 def run(home, server):
     project = home / 'project with spaces'
     project.mkdir()
     config = dict(provider='openai-responses', model='fixture', api_key_env='OFFLINE_TEST_KEY',
-                  api_base=f'http://127.0.0.1:{server.server_port}', session_titles='off', context_window=1000)
+                  api_base=f'http://127.0.0.1:{server.server_port}', session_titles='off', context_window=1000,
+                  request_max_retries=0, stream_max_retries=0, retry_budget_s=0)
     (home / 'config.json').write_text(json.dumps(config))
-    # What `freehand models --sync` caches; FreeHand prices unknown models from it.
-    pricing = dict(input=0.001, cached_input=0.0001, output=0.01)
-    (home / 'models.json').write_text(json.dumps(dict(models=dict(fixture=dict(pricing=pricing)))))
+    # What `freehand models --sync` caches; FreeHand reads it on every response to price unknown models.
+    prices = home / 'models.json'
+    priced = json.dumps(dict(models=dict(fixture=dict(pricing=dict(input=0.001, cached_input=0.0001, output=0.01)))))
+    prices.write_text(priced)
     env = dict(HOME=os.environ['HOME'], FREEHAND_HOME=str(home), PATH='/usr/bin:/bin', OFFLINE_TEST_KEY='test')
     for root, name in [(home / 'skills', 'personal'), (project / '.agents/skills', 'untrusted')]:
         skill = root / name / 'SKILL.md'
@@ -164,6 +178,21 @@ def run(home, server):
                 print('lazy MCP via host: OK')
                 assert_usage(result, updates, 2, 3 * 0.164)
                 print('multi-request turn usage and cumulative spend: OK')
+                # Unpriced: tokens but no spend (unknown is not zero). FreeHand's cost_known stays False from here on.
+                prices.unlink()
+                server.steps = [None]
+                result, updates = exchange(proc, 'session/prompt', prompt)
+                assert_usage(result, updates, 1, None)
+                print('unpriced turn reports tokens without spend: OK')
+                # A failed turn keeps its spend, and its tokens arrive on the next response.
+                prices.write_text(priced)
+                server.steps = ['printf ok', 'fail']
+                _, updates = exchange(proc, 'session/prompt', prompt, ('printf ok', 'allow'), fails=True)
+                assert_usage({}, updates, None, 4 * 0.164)
+                server.steps = [None]
+                result, updates = exchange(proc, 'session/prompt', prompt)
+                assert_usage(result, updates, 2, 5 * 0.164)
+                print('failed turn spend and carried tokens after unpriced history: OK')
                 for choice in ('deny', 'allow', 'cancel'):
                     command = f'printf done > {choice}'
                     server.steps = [command, None]
