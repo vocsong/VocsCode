@@ -70,7 +70,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
   const stats = useMemo(() => sessionUsageStats(session, items ?? EMPTY), [session, items]);
   const [view, setView] = useState<DetailView>('turns');
   const u = session.usage;
-  const spendUnavailable = !hasSessionSpend(session.config.harness);
+  const spendUnavailable = !hasSessionSpend(session.config.harness, u.costUsd);
   // The same total every analytics tab shows: reasoning is a subset of output as the providers
   // report it, so adding it here counted those tokens twice.
   const tokens = totalTokens(u);
@@ -90,7 +90,7 @@ export function SessionUsage({ session, items, readLimitsOnOpen = false }: {
         <div className="usage-hero-main">
           <div className="usage-hero-label">Session spend</div>
           <div className="usage-hero-value">{fmtSessionSpend(session.config.harness, u.costUsd)}</div>
-          {spendUnavailable && <div className="usage-hero-note">{session.config.harness === 'freehand' ? 'FreeHand does not report tokens or charges.' : 'Cursor reports tokens here, not charges.'}</div>}
+          {spendUnavailable && <div className="usage-hero-note">{session.config.harness === 'freehand' ? 'FreeHand reports charges only for models it can price.' : 'Cursor reports tokens here, not charges.'}</div>}
           <div className="usage-hero-sub">
             {turnCount} turn{turnCount === 1 ? '' : 's'} · {stats.tools.total} tool call{stats.tools.total === 1 ? '' : 's'}
             {stats.turns.totalMs > 0 ? ` · ${fmtDuration(stats.turns.totalMs)} working` : ''}

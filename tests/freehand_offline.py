@@ -38,7 +38,8 @@ class Provider(BaseHTTPRequestHandler):
             item = dict(type='message', role='assistant', id=f'msg_{number}', status='completed',
                         content=[dict(type='output_text', text='completed', annotations=[])])
         response = dict(id=f'resp_{number}', model='fixture', status='completed', output=[],
-                        usage=dict(input_tokens=100, output_tokens=10))
+                        usage=dict(input_tokens=100, output_tokens=10, input_tokens_details=dict(cached_tokens=40),
+                                   output_tokens_details=dict(reasoning_tokens=4)))
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
@@ -82,12 +83,24 @@ def exchange(proc, method, params, decision=None):
             return msg['result'], updates
 
 
+def assert_usage(result, updates, calls, spent):
+    """Each scripted call: 100 input (40 cached), 10 output (4 reasoning) at $0.164."""
+    assert result.get('usage') == dict(inputTokens=60 * calls, cachedReadTokens=40 * calls, cachedWriteTokens=0,
+                                       outputTokens=10 * calls, thoughtTokens=4 * calls, totalTokens=110 * calls), result
+    meter = [u for u in updates if u['sessionUpdate'] == 'usage_update']
+    assert len(meter) == 1 and meter[0]['size'] == 1000 and meter[0]['used'] > 0, meter
+    assert meter[0]['cost']['currency'] == 'USD' and abs(meter[0]['cost']['amount'] - spent) < 1e-9, meter
+
+
 def run(home, server):
     project = home / 'project with spaces'
     project.mkdir()
     config = dict(provider='openai-responses', model='fixture', api_key_env='OFFLINE_TEST_KEY',
-                  api_base=f'http://127.0.0.1:{server.server_port}', session_titles='off')
+                  api_base=f'http://127.0.0.1:{server.server_port}', session_titles='off', context_window=1000)
     (home / 'config.json').write_text(json.dumps(config))
+    # What `freehand models --sync` caches; FreeHand prices unknown models from it.
+    pricing = dict(input=0.001, cached_input=0.0001, output=0.01)
+    (home / 'models.json').write_text(json.dumps(dict(models=dict(fixture=dict(pricing=pricing)))))
     env = dict(HOME=os.environ['HOME'], FREEHAND_HOME=str(home), PATH='/usr/bin:/bin', OFFLINE_TEST_KEY='test')
     for root, name in [(home / 'skills', 'personal'), (project / '.agents/skills', 'untrusted')]:
         skill = root / name / 'SKILL.md'
@@ -129,21 +142,28 @@ def run(home, server):
                     assert sum(u['sessionUpdate'] == 'agent_message_chunk' for u in updates) == 1
                     assert server.calls[-1]['reasoning']['effort'] == choice
                     print('exact load, no replay, continue: OK')
+                    # A new bridge process reports spend from its own start, never the session's history.
+                    assert_usage(result, updates, 1, 0.164)
+                    print('usage after load counts this process only: OK')
                     continue
                 server.steps = [None]
-                exchange(proc, 'session/prompt', {**prompt, 'prompt': [{'type': 'text', 'text': 'instructions'},
-                                                                     {'type': 'text', 'text': '/personal apple'}]})
+                result, updates = exchange(proc, 'session/prompt', {**prompt, 'prompt': [
+                    {'type': 'text', 'text': 'instructions'}, {'type': 'text', 'text': '/personal apple'}]})
                 assert server.calls[-1]['reasoning']['effort'] == choice
                 print('session-only reasoning effort: OK')
+                assert_usage(result, updates, 1, 0.164)
+                print('turn usage and session spend: OK')
                 body = json.dumps(server.calls[-1])
                 assert 'Use the `personal` skill' in body and 'apple' in body and 'private skill body' not in body
                 print('skill expansion, arguments and trust: OK')
                 python = Path(env['HOME']) / '.local/share/vocs-code/freehand/0.1.5/current/bin/python'
                 command = f"'{python}' -m freehand mcp call fixture echo '{{}}'"
                 server.steps = [command, None]
-                exchange(proc, 'session/prompt', prompt, (command, 'allow'))
+                result, updates = exchange(proc, 'session/prompt', prompt, (command, 'allow'))
                 assert 'reply-from-host' in json.dumps(server.calls[-1])
                 print('lazy MCP via host: OK')
+                assert_usage(result, updates, 2, 3 * 0.164)
+                print('multi-request turn usage and cumulative spend: OK')
                 for choice in ('deny', 'allow', 'cancel'):
                     command = f'printf done > {choice}'
                     server.steps = [command, None]

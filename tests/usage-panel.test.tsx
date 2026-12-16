@@ -53,17 +53,19 @@ const quotaReply: SubscriptionLimits = { groups: [{ name: 'Codex', buckets: [
 const connected = { available: true, authenticated: true, authMethod: 'subscription' } as const;
 
 describe('Usage panel', () => {
-  it('shows missing FreeHand billing as unavailable and preserves any prior recorded spend', () => {
+  it('shows unpriced FreeHand billing as unavailable and the spend FreeHand reports once it prices a turn', () => {
     vi.stubGlobal('harness', { invoke: vi.fn() });
     const base = session();
     const meta = session({ config: { ...base.config, harness: 'freehand', maxBudgetUsd: 5 }, usage: { ...base.usage, costUsd: 0, turns: 1 } });
-    const { rerender } = render(<SessionUsage session={meta} items={[]} />);
+    const { container, rerender } = render(<SessionUsage session={meta} items={[]} />);
     expect(screen.getByText('Unavailable', { exact: true })).toBeTruthy();
-    expect(screen.getByText(/FreeHand does not report/)).toBeTruthy();
+    expect(screen.getByText('FreeHand reports charges only for models it can price.')).toBeTruthy();
     expect(screen.queryByRole('meter', { name: 'Budget' })).toBeNull();
     expect(screen.queryByText(/\$0\.00/)).toBeNull();
     rerender(<SessionUsage session={{ ...meta, usage: { ...meta.usage, costUsd: 1.25 } }} items={[]} />);
-    expect(screen.getByText('$1.25 recorded')).toBeTruthy();
+    expect(container.querySelector('.usage-hero-value')?.textContent).toBe('$1.25');
+    expect(screen.queryByText(/FreeHand reports charges only/)).toBeNull();
+    expect(screen.getByRole('meter', { name: 'Budget' })).toBeTruthy();
   });
 
   it('does not display missing Cursor spend as a zero charge', () => {

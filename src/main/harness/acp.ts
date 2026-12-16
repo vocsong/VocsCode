@@ -156,6 +156,8 @@ export class AcpAdapter implements HarnessAdapter {
       let res: { sessionId: string; configOptions?: unknown[] | null; modes?: acp.SessionModeState | null } | null = null;
       if (this.id === 'freehand' && meta.harnessRef.acpSessionId) {
         // FreeHand loads the exact session or fails. Never silently start an empty conversation.
+        // Its bridge reports spend from its own start (resources/freehand/vocs_acp.py), even on load.
+        this.usage.beginProcess();
         const sessionId = meta.harnessRef.acpSessionId;
         const r = await withTimeout(this.conn.loadSession({ sessionId, cwd: meta.cwd, mcpServers }), 120_000, 'session/load');
         res = { sessionId, configOptions: r.configOptions };

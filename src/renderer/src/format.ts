@@ -38,13 +38,15 @@ export function fmtCost(usd: number | undefined): string {
   return `$${usd.toFixed(2)}`;
 }
 
-export function hasSessionSpend(harness: string): boolean {
-  // Neither adapter receives attributable billing data.
-  return harness !== 'cursor' && harness !== 'freehand';
+export function hasSessionSpend(harness: string, usd: number): boolean {
+  // Cursor never receives attributable billing data. FreeHand prices only the models it knows, so
+  // until it reports a charge the spend is unknown, not zero.
+  if (harness === 'cursor') return false;
+  return harness !== 'freehand' || usd > 0;
 }
 
 export function fmtSessionSpend(harness: string, usd: number): string {
-  if (hasSessionSpend(harness)) return fmtCost(usd);
+  if (hasSessionSpend(harness, usd)) return fmtCost(usd);
   return usd > 0 ? `${fmtCost(usd)} recorded` : 'Unavailable';
 }
 

@@ -114,7 +114,8 @@ async function runScenario(win: Page): Promise<void> {
   await win.waitForSelector('.changes', { timeout: 10_000 });
   await win.click('.panel-tab:has-text("Usage")');
   await win.waitForSelector('[data-testid="usage-panel"]');
-  expect(await win.locator('.usage-hero-value').innerText()).toMatch(harness === 'freehand' || harness === 'cursor' ? /^Unavailable$/ : /\$/);
+  // FreeHand reports spend only for models it can price.
+  expect(await win.locator('.usage-hero-value').innerText()).toMatch(harness === 'cursor' ? /^Unavailable$/ : harness === 'freehand' ? /^(\$|Unavailable$)/ : /\$/);
   // The live turn produced one column in the activity chart and one row in its table twin.
   expect(await win.locator('.uturn').count()).toBeGreaterThanOrEqual(1);
   expect(await win.locator('.uturn-row').count()).toBeGreaterThanOrEqual(1);
