@@ -422,7 +422,23 @@ export function Composer({ session, attachRef }: { session: SessionMeta; attachR
   };
 
   const ctx = contextWindowUsage(session.usage);
+  const [launchingMacControl, setLaunchingMacControl] = useState(false);
+  const macCompanion = window.vocsMacControl;
+  const openMacCompanion = async () => {
+    if (!macCompanion || launchingMacControl) return;
+    setLaunchingMacControl(true);
+    try {
+      const result = await macCompanion.launch();
+      if (!result.ok) toast(result.error, 'error');
+      else toast('Freefall opened. Use Talk in its menu bar to control Mac apps.', 'info');
+    } catch {
+      toast('Could not open Freefall. Try opening it directly.', 'error');
+    } finally {
+      setLaunchingMacControl(false);
+    }
+  };
   const secondaryItems = (close: () => void) => <>
+    {macCompanion && <MenuItem hint="Mac app control" disabled={launchingMacControl || dictationPhase !== 'idle'} onClick={() => { close(); void openMacCompanion(); }}>Open Freefall</MenuItem>}
     <MenuItem onClick={() => { close(); fileInput.current?.click(); }}>Attach files</MenuItem>
     <MenuItem hint={`${fmtSessionSpend(session.config.harness, session.usage.costUsd)}${ctx ? ` · ${ctx.percent}% context` : ''}`} onClick={() => { close(); useStore.getState().setPanelTab('usage'); }}>Session usage</MenuItem>
     {(session.queued ?? 0) > 0 && <div className="run-more-note" role="status">{session.queued} messages waiting for the current turn</div>}

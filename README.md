@@ -58,6 +58,10 @@ API keys and tokens live in your OS keychain, never in a repository. A Vocs acco
 - **Using the app:** Windows 10+, macOS or Linux. Agent runtimes are optional and detected automatically, and the app installs the ones you're missing.
 - **From source:** Node 22+, npm and Git.
 
+### Voice and Mac app control
+
+Use the composer microphone to dictate a coding prompt. On macOS, **Composer options → Open Freefall** launches the separately installed [Freefall](https://freefall.run/) app for speaking to and controlling other Mac apps. Freefall manages its own permissions and provider settings; Vocs Code does not forward your draft, API keys, or session and does not give coding agents desktop access through this button.
+
 ### Using FreeHand
 
 Choose **FreeHand** in New Session or Settings → Harnesses. Install the managed Python environment, connect ChatGPT or an API key in FreeHand’s terminal, then pick a model for the new session. Windows needs a default WSL2 Linux distribution with Python 3.10+ and `python3-venv`; macOS and Linux need Python 3.10+ with `venv`. Your project must be accessible from that environment.
